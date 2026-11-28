@@ -23,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 from ...core.identity import without_model_identity
 from ...core.turns import operation_ticket
 from ...core.validation import linked
+from ...infra.inference.responses_provider import generate_image_json, thinking_budget
 from . import remotion_assets as _ra
 
 _SFX_NAMES = ("transition", "whoosh", "pop", "chime", "chapter_hit")
@@ -476,22 +477,49 @@ async def run_vlm_visual_review(
             "scenes": [],
         }
 
+    target_provider = None
+    generate_fn = None
     provider = getattr(runtime, "vision_llm", None)
-    generate_fn = getattr(provider, "generate_json", None) if provider is not None else None
-    if not callable(generate_fn):
+    if provider is not None and (
+        callable(getattr(provider, "generate_json", None))
+        or (getattr(provider, "client", None) is not None and getattr(provider, "config", None) is not None)
+    ):
+        target_provider = provider
+        generate_fn = getattr(provider, "generate_json", None)
+    if target_provider is None:
         vp = getattr(runtime, "visual_provider", None)
         api = getattr(vp, "api", None) if vp is not None else None
-        generate_fn = getattr(vp, "generate_json", None) or getattr(api, "generate_json", None)
-    if not callable(generate_fn):
+        if callable(getattr(vp, "generate_json", None)):
+            target_provider = vp
+            generate_fn = vp.generate_json
+        elif api is not None and (
+            callable(getattr(api, "generate_json", None))
+            or (getattr(api, "client", None) is not None and getattr(api, "config", None) is not None)
+        ):
+            target_provider = api
+            generate_fn = getattr(api, "generate_json", None)
+    if target_provider is None:
         op_llm = getattr(runtime, "operation_llm", None)
-        if op_llm is not None and callable(getattr(op_llm, "generate_json", None)):
+        if op_llm is not None and (
+            callable(getattr(op_llm, "generate_json", None))
+            or (getattr(op_llm, "client", None) is not None and getattr(op_llm, "config", None) is not None)
+        ):
             settings = getattr(runtime, "settings", None)
             has_key = callable(getattr(settings, "provider_key", None)) and bool(settings.provider_key("omni"))
-            is_real_api = type(op_llm).__name__ == "APIProvider"
+            is_real_api = type(op_llm).__name__ in {"APIProvider", "ResponsesClient"}
             if has_key or not is_real_api:
-                generate_fn = op_llm.generate_json
+                target_provider = op_llm
+                generate_fn = getattr(op_llm, "generate_json", None)
 
-    if not callable(generate_fn):
+    use_responses_image = (
+        target_provider is not None
+        and type(target_provider).__name__ in {"APIProvider", "ResponsesClient"}
+        and "generate_json" not in getattr(target_provider, "__dict__", {})
+        and getattr(target_provider, "client", None) is not None
+        and getattr(target_provider, "config", None) is not None
+    )
+
+    if not use_responses_image and not callable(generate_fn):
         return {
             "ok": True,
             "reviewed": False,
@@ -573,7 +601,27 @@ async def run_vlm_visual_review(
     try:
         async with asyncio.timeout(45.0), slot:
             with without_model_identity():
-                raw = await generate_fn(messages, schema, max_tokens=1024)
+                if use_responses_image:
+                    max_out = 2048
+                    cfg = target_provider.config
+                    model_name = cfg["model"] if isinstance(cfg, dict) else str(getattr(cfg, "model", ""))
+                    req_messages = (
+                        target_provider.prepare_json_messages(messages, schema, max_tokens=max_out)
+                        if callable(getattr(target_provider, "prepare_json_messages", None))
+                        else messages
+                    )
+                    raw, usage = await generate_image_json(
+                        target_provider.client,
+                        model_name,
+                        req_messages,
+                        schema,
+                        max_out,
+                        thinking_tokens=thinking_budget(max_out),
+                    )
+                    if hasattr(target_provider, "last_usage") and isinstance(usage, dict):
+                        target_provider.last_usage = usage
+                else:
+                    raw = await generate_fn(messages, schema, max_tokens=1024)
         if not isinstance(raw, dict):
             raise ValueError("视觉评审未返回 JSON 对象")
         return {

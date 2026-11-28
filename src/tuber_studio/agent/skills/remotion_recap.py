@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import re
+import time
+from collections.abc import Sequence
+from contextlib import suppress
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
 from ...core.models import StrictModel, content_hash
+from ...core.validation import linked
+from ...persona.memory.daily.models import contains_memory_credential
+from . import remotion_assets as _ra
 from .remotion_assets import (
     DEFAULT_LINE_PAUSE_SECONDS,
     DEFAULT_OUTRO_HOLD_SECONDS,
@@ -538,10 +548,18 @@ def _editorial_plan_fields(brief: OperationsRecapBrief) -> dict:
     validated_scenes = [VideoSceneSpec.model_validate(sc) for sc in normalized["scenes"]]
     estimated = estimate_recap_duration_seconds(validated_scenes)
 
+    dropped = False
     while estimated > RECAP_TARGET_MAX_SECONDS and optional_scene_ids and len(validated_scenes) > RECAP_MIN_SCENES:
         drop_id = optional_scene_ids.pop()
         validated_scenes = [sc for sc in validated_scenes if sc.scene_id != drop_id]
         estimated = estimate_recap_duration_seconds(validated_scenes)
+        dropped = True
+    if dropped:
+        re_norm = normalize_cinematic_scene_defaults({
+            "video_mode": "watched_roundup",
+            "scenes": [sc.model_dump(mode="json") for sc in validated_scenes],
+        })
+        validated_scenes = [VideoSceneSpec.model_validate(sc) for sc in re_norm["scenes"]]
 
     if not RECAP_MIN_SCENES <= len(validated_scenes) <= RECAP_MAX_SCENES:
         raise ValueError(f"复盘视频分镜数量须在 {RECAP_MIN_SCENES} 至 {RECAP_MAX_SCENES} 镜之间（当前 {len(validated_scenes)} 镜）")
@@ -659,6 +677,11 @@ def recap_plan_fields(brief: OperationsRecapBrief) -> dict:
             visual_props={"subtitle": reflection},
             lines=[VideoLineSpec(text=reflection, avatar_cue="calm")],
         ))
+    normalized_scenes = normalize_cinematic_scene_defaults({
+        "video_mode": "watched_roundup",
+        "scenes": [sc.model_dump(mode="json") for sc in scenes],
+    })["scenes"]
+    scenes = [VideoSceneSpec.model_validate(sc) for sc in normalized_scenes]
     summary = f"{brief.period_label}。{counts_text}。"
     for url in dict.fromkeys(source.url for source in brief.sources if source.url):
         if len(summary) + len(url) + 1 <= 1000:
@@ -672,3 +695,189 @@ def recap_plan_fields(brief: OperationsRecapBrief) -> dict:
         "scenes": scenes,
         "sources": [aggregate, *brief.sources],
     }
+
+
+_BVID_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
+
+
+def _detect_frame_mime(raw_bytes: bytes, declared: str | None = None) -> str | None:
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return declared if declared in _ra.IMAGE_MIME_EXTS else None
+
+
+def collect_public_watched_keyframes(
+    store,
+    runtime,
+    bvids: Sequence[str],
+    *,
+    creator_hints: dict[str, str] | None = None,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Load verified public watched-video frame stills from `browsing_materials` with explicit creator + BV attribution."""
+    clean_bvids = list(dict.fromkeys(bv for raw in bvids if (bv := str(raw or "").strip()) and _BVID_RE.fullmatch(bv)))
+    if not clean_bvids or store is None or store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browsing_materials'") is None:
+        return []
+
+    browsing_dir: Path | None = None
+    if (rt_dir := getattr(getattr(runtime, "settings", None), "runtime", None)) is not None:
+        browsing_dir = Path(rt_dir) / "browsing"
+    elif (ev_dir := getattr(getattr(getattr(runtime, "browsing", None), "evidence", None), "directory", None)) is not None:
+        browsing_dir = Path(ev_dir)
+    if browsing_dir is None or not browsing_dir.is_dir() or linked(browsing_dir):
+        return []
+
+    resolved_root = browsing_dir.resolve()
+    runtime_base = browsing_dir.parent.resolve()
+    unified = getattr(runtime, "unified_memory", None)
+    char_id = str((getattr(runtime, "character", None) or {}).get("id") or "")
+    now = time.time()
+    collected: list[dict[str, Any]] = []
+
+    for bvid in clean_bvids:
+        if len(collected) >= limit:
+            break
+        rows = store.all(
+            "SELECT id, bvid, path, expires_at FROM browsing_materials WHERE bvid=? AND expires_at>? ORDER BY created_at DESC, rowid DESC LIMIT 4",
+            (bvid, now),
+        )
+        for row in rows:
+            rel_path = Path(str(row.get("path") or f"browsing/{row['id']}.json"))
+            candidate = runtime_base / rel_path
+            if not candidate.is_file():
+                candidate = browsing_dir / f"{row['id']}.json"
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(resolved_root) or linked(candidate) or linked(resolved) or not resolved.is_file():
+                continue
+            if resolved.stat().st_size > 2 * 1024 * 1024:
+                continue
+            try:
+                material = json.loads(resolved.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                continue
+            metadata = material.get("metadata") if isinstance(material, dict) else None
+            if not isinstance(metadata, dict) or metadata.get("bvid") != bvid:
+                continue
+            raw_owner = metadata.get("owner")
+            owner_name = raw_owner.get("name") if isinstance(raw_owner, dict) else raw_owner
+            creator = " ".join(str(owner_name or metadata.get("owner_name") or (creator_hints or {}).get(bvid) or "").split()).strip()[:45]
+            title = " ".join(str(metadata.get("title") or bvid).split()).strip()[:120]
+            if not creator:
+                continue
+            try:
+                _ra.assert_public_texts(
+                    [bvid, creator, title],
+                    contains_credential_fn=contains_memory_credential,
+                    store=store,
+                    unified_memory=unified,
+                    character_id=char_id,
+                )
+            except ValueError:
+                continue
+
+            per_video = 0
+            for frame in material.get("visual_frames") or ():
+                if not isinstance(frame, dict) or frame.get("kind") == "cover":
+                    continue
+                b64 = str(frame.get("image_base64") or "").strip()
+                if not b64:
+                    continue
+                if b64.startswith("data:") and "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=True)
+                except (binascii.Error, ValueError):
+                    continue
+                mime = _detect_frame_mime(raw_bytes, frame.get("mime_type"))
+                if mime is None:
+                    continue
+                try:
+                    _ra.validate_image(raw_bytes, mime)
+                except ValueError:
+                    continue
+                collected.append({
+                    "bvid": bvid,
+                    "creator": creator,
+                    "title": title,
+                    "frame_id": str(frame.get("id") or f"f{len(collected) + 1}"),
+                    "actual_time": frame.get("actual_time"),
+                    "mime_type": mime,
+                    "image_base64": b64,
+                    "attribution": f"UP 主 {creator} · {bvid}",
+                })
+                per_video += 1
+                if per_video >= 2 or len(collected) >= limit:
+                    break
+            if per_video > 0:
+                break
+    return collected
+
+
+def stage_and_bind_watched_keyframes(
+    scenes: Sequence[dict[str, Any]],
+    keyframes: Sequence[dict[str, Any]],
+    uploads_dir: Path,
+    *,
+    existing_count: int = 0,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Save verified watched-video stills into `public/uploads/` and bind them to `UIShowcase` / `QuoteSpotlight` scenes."""
+    updated = [dict(sc) for sc in scenes]
+    if not keyframes or existing_count >= _ra.MAX_JOB_UPLOADS:
+        return updated, []
+
+    used_kf: set[int] = set()
+    staged_rels: list[str] = []
+    remaining_slots = _ra.MAX_JOB_UPLOADS - existing_count
+
+    for scene in updated:
+        if remaining_slots <= 0:
+            break
+        if scene.get("template") not in {"UIShowcase", "QuoteSpotlight"}:
+            continue
+        vp = dict(scene.get("visual_props") or {})
+        if vp.get("uploaded_image_file") or vp.get("uploaded_video_file"):
+            continue
+        citation = str(vp.get("citation_label") or "")
+        if "待审核" in citation:
+            continue
+
+        haystack = f"{scene.get('heading', '')} {vp.get('subtitle', '')} {citation} {' '.join(vp.get('bullets') or ())}"
+        chosen_idx = next(
+            (i for i, kf in enumerate(keyframes) if i not in used_kf and (kf["bvid"] in haystack or kf["creator"] in haystack)),
+            None,
+        )
+        if chosen_idx is None:
+            chosen_idx = next((i for i in range(len(keyframes)) if i not in used_kf), None)
+        if chosen_idx is None:
+            break
+
+        kf = keyframes[chosen_idx]
+        ext = _ra.IMAGE_MIME_EXTS.get(kf["mime_type"], ".jpg")
+        with suppress(ValueError):
+            safe_name, _ = _ra.save_job_upload_file(
+                uploads_dir,
+                filename=f"kf_{kf['bvid']}_{chosen_idx + 1}{ext}",
+                data_base64=kf["image_base64"],
+                mime_type=kf["mime_type"],
+            )
+            rel_path = f"uploads/{safe_name}"
+            vp["uploaded_image_file"] = rel_path
+            if kf["bvid"] in citation and kf["creator"] in citation:
+                pass
+            elif kf["creator"] in citation and citation:
+                vp["citation_label"] = f"{citation} · {kf['bvid']}"[:120]
+            else:
+                vp["citation_label"] = kf["attribution"][:120]
+            scene["visual_props"] = vp
+            used_kf.add(chosen_idx)
+            staged_rels.append(rel_path)
+            remaining_slots -= 1
+
+    return updated, staged_rels

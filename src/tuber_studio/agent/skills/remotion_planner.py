@@ -27,6 +27,9 @@ ALL_TEMPLATES: tuple[str, ...] = (
     "TitleCard", "CodeWalkthrough", "ChartCompare", "MemeCutaway", "QuoteSpotlight",
     "TimelineSummary", "ChapterBumper", "ArchitectureFlow", "UIShowcase", "KineticStatement",
 )
+_CONTENT_TEMPLATE_ROTATION: tuple[str, ...] = (
+    "QuoteSpotlight", "UIShowcase", "MemeCutaway", "KineticStatement", "ChartCompare", "TimelineSummary",
+)
 SceneTheme = Literal["dark_tech", "aqua_light", "cinema"]
 SceneTransition = Literal["cut", "fade", "slide_left", "wipe_right", "zoom_punch", "flash"]
 AvatarLayout = Literal["corner_float", "compact", "featured", "hidden"]
@@ -118,6 +121,83 @@ def _extract_points(brief_text: str, research_bundle: dict[str, Any], candidates
     return points or [topic[:80]]
 
 
+def _pick_diverse_template(
+    counts: dict[str, int], *, prev_tpl: str | None, next_tpl: str | None, cursor: int, prefer_unused: bool = True
+) -> str:
+    n = len(_CONTENT_TEMPLATE_ROTATION)
+    rotated = [_CONTENT_TEMPLATE_ROTATION[(cursor + i) % n] for i in range(n)]
+    if prefer_unused:
+        for cand in rotated:
+            if counts.get(cand, 0) == 0 and cand not in {prev_tpl, next_tpl}:
+                return cand
+    eligible = [cand for cand in rotated if cand not in {prev_tpl, next_tpl}]
+    if eligible:
+        return min(eligible, key=lambda cand: counts.get(cand, 0))
+    for cand in rotated:
+        if cand != prev_tpl:
+            return cand
+    return rotated[0]
+
+
+def _enforce_template_diversity(scenes: list[Any]) -> None:
+    """Prevent template collapse: allow TitleCard at scene 1 only, forbid adjacent duplicates, and require >=4 distinct templates when len>=6."""
+    dict_indices = [i for i, sc in enumerate(scenes) if isinstance(sc, dict)]
+    if not dict_indices:
+        return
+
+    counts: dict[str, int] = {}
+    prev_tpl: str | None = None
+    cursor = 0
+    for pos, idx in enumerate(dict_indices):
+        scene = scenes[idx]
+        raw_tpl = str(scene.get("template") or "QuoteSpotlight")
+        tpl = raw_tpl if raw_tpl in ALL_TEMPLATES else "QuoteSpotlight"
+        if (pos > 0 and tpl == "TitleCard") or (prev_tpl is not None and tpl == prev_tpl):
+            next_raw = scenes[dict_indices[pos + 1]].get("template") if pos + 1 < len(dict_indices) else None
+            next_tpl = next_raw if (isinstance(next_raw, str) and next_raw in ALL_TEMPLATES and next_raw != "TitleCard") else None
+            tpl = _pick_diverse_template(counts, prev_tpl=prev_tpl, next_tpl=next_tpl, cursor=cursor, prefer_unused=True)
+            cursor += 1
+        if tpl != raw_tpl:
+            if scene.get("theme") == _THEME_BY_TEMPLATE.get(raw_tpl) or raw_tpl == "TitleCard":
+                scene.pop("theme", None)
+            if scene.get("avatar_layout") == _AVATAR_BY_TEMPLATE.get(raw_tpl, "corner_float"):
+                scene.pop("avatar_layout", None)
+            if scene.get("camera_motion") == _CAMERA_BY_TEMPLATE.get(raw_tpl):
+                scene.pop("camera_motion", None)
+        scene["template"] = tpl
+        counts[tpl] = counts.get(tpl, 0) + 1
+        prev_tpl = tpl
+
+    while len(dict_indices) >= 6 and len({str(scenes[i].get("template")) for i in dict_indices}) < 4:
+        structural = {"ChapterBumper", "ArchitectureFlow", "CodeWalkthrough"}
+        candidates = [pos for pos in range(1, len(dict_indices)) if counts.get(str(scenes[dict_indices[pos]].get("template")), 0) > 1]
+        if not candidates:
+            break
+        candidates.sort(
+            key=lambda pos: (
+                str(scenes[dict_indices[pos]].get("template")) in structural,
+                -counts.get(str(scenes[dict_indices[pos]].get("template")), 0),
+                -pos,
+            )
+        )
+        target_pos = candidates[0]
+        target_scene = scenes[dict_indices[target_pos]]
+        old_tpl = str(target_scene.get("template"))
+        prev_t = str(scenes[dict_indices[target_pos - 1]].get("template"))
+        next_t = str(scenes[dict_indices[target_pos + 1]].get("template")) if target_pos + 1 < len(dict_indices) else None
+        new_tpl = _pick_diverse_template(counts, prev_tpl=prev_t, next_tpl=next_t, cursor=cursor, prefer_unused=True)
+        cursor += 1
+        if target_scene.get("theme") == _THEME_BY_TEMPLATE.get(old_tpl):
+            target_scene.pop("theme", None)
+        if target_scene.get("avatar_layout") == _AVATAR_BY_TEMPLATE.get(old_tpl, "corner_float"):
+            target_scene.pop("avatar_layout", None)
+        if target_scene.get("camera_motion") == _CAMERA_BY_TEMPLATE.get(old_tpl):
+            target_scene.pop("camera_motion", None)
+        target_scene["template"] = new_tpl
+        counts[old_tpl] = max(0, counts.get(old_tpl, 1) - 1)
+        counts[new_tpl] = counts.get(new_tpl, 0) + 1
+
+
 def normalize_cinematic_scene_defaults(plan_dict: dict[str, Any]) -> dict[str, Any]:
     """Fill sensible theme, avatar_layout, transition, camera_motion, and reveal_step defaults."""
     out = copy.deepcopy(plan_dict)
@@ -127,6 +207,8 @@ def normalize_cinematic_scene_defaults(plan_dict: dict[str, Any]) -> dict[str, A
     scenes = out.get("scenes")
     if not isinstance(scenes, list):
         return out
+
+    _enforce_template_diversity(scenes)
 
     prev_theme: str | None = None
     for s_idx, scene in enumerate(scenes, start=1):

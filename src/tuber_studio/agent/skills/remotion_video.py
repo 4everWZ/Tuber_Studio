@@ -50,8 +50,10 @@ from .remotion_recap import (
     RECAP_TARGET_MAX_SECONDS,
     RECAP_TARGET_MIN_SECONDS,
     OperationsRecapBrief,
+    collect_public_watched_keyframes,
     estimate_recap_duration_seconds,
     recap_plan_fields,
+    stage_and_bind_watched_keyframes,
 )
 
 __all__ = [
@@ -156,7 +158,9 @@ class GenerateRemotionProjectArgs(StrictModel):
 class RenderRemotionVideoArgs(StrictModel):
     job_id: str = Field(min_length=1, max_length=80, description="已生成 Remotion 工程的任务 ID。")
     composition_id: str = Field(default="AquaVideo", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,40}$", description="Remotion 合成组件 ID。")
-    concurrency: int = Field(default=2, ge=1, le=4, description="Remotion 渲染并发线程数。")
+    concurrency: int = Field(default=4, ge=1, le=4, description="Remotion 渲染并发线程数。")
+    preset: Literal["final", "preview_720p"] = Field(default="final", description="渲染分辨率预设：final（1080p 成片）或 preview_720p（720p 快速预览）。")
+    transparent: bool = Field(default=False, description="是否保留透明通道；默认不透明合成启用 JPEG 加速编码。")
     dry_run: bool = Field(default=False, description="跳过真实 npx/ffmpeg 子进程，输出干跑校验结果。")
 
 
@@ -346,6 +350,30 @@ class RemotionVideoSkill(VideoPublicationMixin):
                 shutil.rmtree(project_dir, ignore_errors=True)
             raise
 
+    def _attach_watched_keyframes(
+        self, job_id: str, project_dir: Path | None, plan: VideoScriptPlan, *, creator_hints: dict[str, str] | None = None
+    ) -> tuple[VideoScriptPlan, Path | None]:
+        bvids = [s.bvid for s in plan.sources if s.kind == "watched_video" and s.scope == "public" and s.bvid]
+        if not bvids or not any(sc.template in {"UIShowcase", "QuoteSpotlight"} and not sc.visual_props.uploaded_image_file and not sc.visual_props.uploaded_video_file for sc in plan.scenes):
+            return plan, project_dir
+        keyframes = collect_public_watched_keyframes(self.store, self.runtime, bvids, creator_hints=creator_hints)
+        if not keyframes:
+            return plan, project_dir
+        self.renders_root.mkdir(parents=True, exist_ok=True)
+        if linked(self.renders_root):
+            raise ValueError("渲染目录不能使用符号链接")
+        target_dir = project_dir if project_dir is not None else _ra.safe_child_path(self.renders_root, job_id)
+        existed = target_dir.exists()
+        uploads_dir = _ra.safe_child_path(target_dir, "public/uploads")
+        existing_count = len(_ra.list_job_upload_entries(target_dir, job_id))
+        updated_scenes, staged = stage_and_bind_watched_keyframes([sc.model_dump(mode="json") for sc in plan.scenes], keyframes, uploads_dir, existing_count=existing_count)
+        if not staged:
+            if not existed and target_dir.exists() and not linked(target_dir):
+                shutil.rmtree(target_dir, ignore_errors=True)
+            return plan, project_dir
+        self._touch_video_cache(target_dir)
+        return plan.model_copy(update={"scenes": [VideoSceneSpec.model_validate(sc) for sc in updated_scenes]}), target_dir
+
     async def plan_video_script(self, arguments: PlanVideoScriptArgs | dict[str, Any]) -> dict[str, Any]:
         """Stage 1 & 2: Select strictly public sources, research, and plan a cinematic VideoScriptPlan."""
         args = arguments if isinstance(arguments, PlanVideoScriptArgs) else PlanVideoScriptArgs.model_validate(arguments)
@@ -391,6 +419,11 @@ class RemotionVideoSkill(VideoPublicationMixin):
                     rebound = {id(sc): uploaded_image_files[i] for i, sc in enumerate(bound[:len(uploaded_image_files)])}
                     plan = plan.model_copy(update={"scenes": [sc.model_copy(update={"visual_props": sc.visual_props.model_copy(update={"uploaded_image_file": rebound[id(sc)]})}) if id(sc) in rebound else sc for sc in plan.scenes]})
             plan = _ra.finalize_rich_plan_fields(plan, topic=args.topic, brief_text=args.brief_text, reference_urls=args.reference_urls, video_mode=args.video_mode, ref_sources=ref_sources)
+            creator_hints = {str(c.get("bvid")): str(c.get("owner") or c.get("author") or "") for c in candidates if isinstance(c, dict) and c.get("bvid") and (c.get("owner") or c.get("author"))}
+            plan, bound_dir = self._attach_watched_keyframes(job_id, Path(project_dir_str) if project_dir_str else None, plan, creator_hints=creator_hints)
+            if bound_dir is not None and not project_dir_str:
+                project_dir_str = str(bound_dir)
+                created_project_dir = created_project_dir or bound_dir
             validated = assert_public_video_sources(plan, store=self.store, unified_memory=unified, character_id=char_id, extra_texts=[args.brief_text, *(str(p.get("excerpt") or "") for p in ref_pages)])
             now, plan_hash = time.time(), content_hash(validated.model_dump(mode="json"))
             with self.store.db:
@@ -443,15 +476,19 @@ class RemotionVideoSkill(VideoPublicationMixin):
                     raise ValueError(
                         f"复盘视频预估时长 {estimated:.1f}s 超出 {RECAP_TARGET_MIN_SECONDS:.0f}~{RECAP_TARGET_MAX_SECONDS:.0f}s 允许范围"
                     )
+            creator_hints = {it.bvid: it.creator for it in args.editorial_items if it.bvid and it.creator and it.status == "watched"}
+            plan, kf_dir = self._attach_watched_keyframes(job_id, None, plan, creator_hints=creator_hints)
+            if kf_dir is not None:
+                plan = assert_public_video_sources(plan, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=character_id)
             now = time.time()
             with self.store.db:
                 self.store.db.execute(
                     "INSERT INTO remotion_video_jobs(id,account_id,character_id,character_version,status,publish_mode,"
-                    "title,content_hash,plan_json,planner_source,created_at,updated_at) "
-                    "VALUES(?,?,?,?,'script_planned','preview_review',?,?,?,'operations_recap',?,?) "
+                    "title,content_hash,plan_json,project_dir,planner_source,created_at,updated_at) "
+                    "VALUES(?,?,?,?,'script_planned','preview_review',?,?,?,?,'operations_recap',?,?) "
                     "ON CONFLICT(id) DO NOTHING",
                     (job_id, account_id, character_id, int(character["version"]), plan.title,
-                     content_hash(plan.model_dump(mode="json")), plan.model_dump_json(), now, now),
+                     content_hash(plan.model_dump(mode="json")), plan.model_dump_json(), str(kf_dir) if kf_dir else "", now, now),
                 )
             job = self.get_job(job_id)
         return {
@@ -619,6 +656,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
         if linked(self.renders_root):
             raise ValueError("渲染目录不能使用符号链接")
         project_dir = _ra.safe_child_path(self.renders_root, job_id)
+        plan, _ = self._attach_watched_keyframes(job_id, project_dir, plan)
         self.active_job_ids.add(job_id)
         try:
             public_dir, audio_dir = project_dir / "public", project_dir / "public/audio"
@@ -775,8 +813,21 @@ class RemotionVideoSkill(VideoPublicationMixin):
             raise ValueError("视频工程目录不在受控范围内")
         if not (props_path := project_dir / "props.json").is_file():
             raise ValueError("视频工程缺少 props.json")
-        output_path, policy, public_dir = project_dir / "output.mp4", self.policy(), project_dir / "public"
-        cmd = ["npx", "remotion", "render", args.composition_id, str(output_path), f"--props={props_path}", f"--concurrency={min(args.concurrency, policy.max_render_concurrency)}"]
+        is_preview = args.preset == "preview_720p"
+        output_path = project_dir / ("output.preview_720p.mp4" if is_preview else "output.mp4")
+        effective_props_path = props_path
+        if is_preview:
+            preview_props = json.loads(props_path.read_text(encoding="utf-8"))
+            preview_props["width"], preview_props["height"] = 1280, 720
+            effective_props_path = project_dir / "props.preview_720p.json"
+            _ra._write_json(effective_props_path, preview_props)
+        policy, public_dir = self.policy(), project_dir / "public"
+        cmd = [
+            "npx", "remotion", "render", args.composition_id, str(output_path),
+            f"--props={effective_props_path}", f"--concurrency={min(args.concurrency, policy.max_render_concurrency)}",
+        ]
+        if not args.transparent:
+            cmd.extend(["--image-format=jpeg", "--jpeg-quality=88"])
         self.active_job_ids.add(args.job_id)
         try:
             self._update_job(args.job_id, status="rendering", qc_json=None, error=None)
@@ -815,8 +866,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
                 output_path, expected_duration=expected, dry_run=args.dry_run,
                 ffprobe_runner=self.ffprobe_runner, run_exec=self._run_exec,
             )
+            if args.dry_run and is_preview:
+                probe |= {"width": 1280, "height": 720}
             qc_report = _raqc.validate_qc_probe(probe, output_path, expected)
-            qc_report |= {"dry_run": args.dry_run, "loudnorm_applied": loudnorm_applied, "cover_generated": cover_path is not None, "contact_sheet_generated": sheet_path is not None, "scene_frames": len(scene_frames)}
+            qc_report |= {"dry_run": args.dry_run, "preset": args.preset, "loudnorm_applied": loudnorm_applied, "cover_generated": cover_path is not None, "contact_sheet_generated": sheet_path is not None, "scene_frames": len(scene_frames)}
             if not qc_report["passed"]:
                 self._update_job(args.job_id, status="qc_failed", qc_json=dump(qc_report), output_path=str(output_path), cover_path=str(cover_path or ""), error="；".join(qc_report["issues"]))
                 return {"ok": False, "job_id": args.job_id, "status": "qc_failed", "output_path": str(output_path), "cover_path": str(cover_path or ""), "qc_report": qc_report}
