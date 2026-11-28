@@ -93,8 +93,95 @@ def verified_comment_quote(source, quote):
     return text if len(text) >= 2 and text in source else None
 
 
+AVALON_CLICHE_TICS: tuple[str, ...] = (
+    "本鲸",
+    "低功耗",
+    "散热风扇",
+    "热白饭",
+    "节能模式",
+    "待机模式",
+    "小鱼干",
+)
+AVALON_COMBATIVE_WORDS: tuple[str, ...] = (
+    "骂",
+    "死",
+    "狱警",
+    "打架",
+    "赖皮",
+    "糊弄",
+    "滚",
+    "傻逼",
+    "闭嘴",
+)
+_SAMPLING_JARGON_TERMS: tuple[str, ...] = (
+    "采样没给准数",
+    "没给准数",
+    "抽帧",
+    "采样窗口",
+    "采样间隔",
+    "采样频率",
+    "输入上下文",
+    "视觉采样",
+    "帧采样",
+    "上下文窗口",
+    "关键帧摘要",
+    "帧摘要",
+)
+_BARE_SECONDS_RE = re.compile(r"(?<![分0-9.])(?:[6-9]\d|[1-9]\d{2,})\s*秒")
+
+
+def detect_sampling_jargon(text: str) -> list[str]:
+    """Detect machine-pipeline sampling terms or raw large-second timestamps."""
+    body = str(text or "")
+    hits = [term for term in _SAMPLING_JARGON_TERMS if term in body]
+    for match in _BARE_SECONDS_RE.finditer(body):
+        token = match.group(0).strip()
+        if token not in hits:
+            hits.append(token)
+    return hits
+
+
+def detect_cliche_tic(text: str, recent_texts: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Detect overused persona tics that also appeared in recent account drafts/comments."""
+    body = str(text or "")
+    if not body or not recent_texts:
+        return []
+    recent = [str(item or "") for item in recent_texts if item]
+    return [tic for tic in AVALON_CLICHE_TICS if tic in body and any(tic in prev for prev in recent)]
+
+
+def assess_avalon_risk(
+    text: str,
+    *,
+    kind: str = "reply_public",
+    same_bv_recent_count: int = 0,
+) -> dict[str, object]:
+    """Assess public comment Avalon risk signals without rewriting the draft."""
+    body = str(text or "").strip()
+    length = len(body)
+    combative_words = [word for word in AVALON_COMBATIVE_WORDS if word in body]
+    recent_count = max(0, int(same_bv_recent_count or 0))
+    reasons: list[str] = []
+    if length > 45:
+        reasons.append("length_over_45")
+    if combative_words:
+        reasons.append("combative_word")
+    if recent_count >= 2:
+        reasons.append("same_bv_burst")
+    level = "high" if (combative_words or recent_count >= 2) else ("medium" if reasons else "low")
+    return {
+        "flagged": bool(reasons),
+        "level": level,
+        "reasons": reasons,
+        "length": length,
+        "combative_words": combative_words,
+        "same_bv_recent_count": recent_count,
+        "kind": str(kind or "reply_public"),
+    }
+
+
 def comment_body_issue(text, *, recipient_name=""):
-    """Detect response framing in prose, while retaining quoted/code literals."""
+    """Detect response framing or pipeline jargon in prose, while retaining quoted/code literals."""
     visible = _CODE_LITERAL.sub(" ", text)
     depth = 0
     for token in re.finditer(r"[{}]", re.sub(_QUOTED_LITERAL, " ", visible)):
@@ -109,6 +196,9 @@ def comment_body_issue(text, *, recipient_name=""):
         fields & {"text", "spoken_text"} and fields & {"action", "explanation", "emotion", "reason"}
     ):
         return "评论正文含内部结构字段，请修改后发布"
+
+    if jargon := detect_sampling_jargon(visible):
+        return f"正文包含采样或裸秒数时间戳等机器痕迹（{'、'.join(jargon[:3])}），已转人工审核"
 
     if recipient_name:
         prefix = "@" + recipient_name
@@ -139,6 +229,7 @@ def operation_output_diagnostics(text):
     )
     repeated_clauses = sum(len(clause) * count for clause, count in clauses.items() if count >= 6)
     reasoning_leak = bool(detect_reasoning_leak(text))
+    sampling_jargon = detect_sampling_jargon(text)
     return {
         "visible_characters": len(text),
         "visible_utf8_bytes": len(text.encode("utf-8")),
@@ -146,8 +237,10 @@ def operation_output_diagnostics(text):
         "repeated_clause_characters": repeated_clauses,
         "adjacent_phrase_loop": adjacent,
         "reasoning_leak": reasoning_leak,
+        "sampling_jargon": sampling_jargon,
         "needs_review": (
             reasoning_leak
+            or bool(sampling_jargon)
             or adjacent
             or len(text) >= 4096
             and repeated > len(text) * 0.8

@@ -600,4 +600,47 @@ describe("CommentsSourcesSection, CommentsImportForm & CommentsPage", () => {
     render(<CommentsPage route={parseHashRoute("#comments/review/task/task-77")} />);
     expect(await screen.findByText("本次生成的回复")).toBeInTheDocument();
   });
+
+  it("displays avalon_risk badge on comment detail when flagged", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/operations/comments/workbench?view=review")) {
+          return jsonResponse({ items: [makeQueueRow("88")], total: 1 });
+        }
+        if (url === "/api/v1/operations/comments/workbench/comments/88") {
+          return jsonResponse(
+            makeQueueDetail("88", {
+              target: {
+                bvid: "BV1qtest",
+                avalon_risk: {
+                  flagged: true,
+                  level: "high",
+                  reasons: ["combative_word", "length_over_45"],
+                  length: 52,
+                  combative_words: ["糊弄"],
+                },
+              },
+            })
+          );
+        }
+        return jsonResponse([]);
+      })
+    );
+
+    render(
+      <CommentQueueSection
+        initialView="review"
+        initialRouteKey="comments/88"
+        inferRouteView={false}
+        generation={null}
+        sourcesContent={null}
+      />
+    );
+    const badge = await screen.findByTestId("avalon-risk-badge");
+    expect(badge).toHaveTextContent("高风险");
+    expect(badge).toHaveTextContent("糊弄");
+    expect(badge).toHaveTextContent("52");
+  });
 });

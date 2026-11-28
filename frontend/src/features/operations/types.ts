@@ -357,6 +357,14 @@ export interface QueueDetail extends QueueRow {
     parent?: string | number;
     dynamic_id?: string;
     image_ref?: Record<string, unknown> | null;
+    avalon_risk?: {
+      flagged?: boolean;
+      level?: string;
+      reasons?: string[];
+      length?: number;
+      combative_words?: string[];
+      same_bv_recent_count?: number;
+    } | null;
   } | null;
   send_queue?: {
     status: string;

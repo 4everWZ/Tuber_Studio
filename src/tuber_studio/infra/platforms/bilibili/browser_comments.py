@@ -421,6 +421,26 @@ class BilibiliBrowserCommentPublisher:
             "transport": "browser_ui",
         }
 
+    async def _organic_warmup(self, page, comments_host) -> None:
+        """Scroll and pause like a real reader before focusing the comment editor."""
+        await comments_host.scroll_into_view_if_needed()
+        lo, hi = self._dwell_range
+        if hi > 0:
+            await self._sleep_range((lo * 0.5, hi * 0.5))
+        if hasattr(page, "evaluate"):
+            try:
+                await page.evaluate("() => window.scrollBy && window.scrollBy(0, 120)")
+            except Exception:
+                pass
+        mouse = getattr(page, "mouse", None)
+        if mouse is not None and hasattr(mouse, "move"):
+            try:
+                await mouse.move(720, 420, steps=4)
+            except Exception:
+                pass
+        if hi > 0:
+            await self._sleep_range((lo * 0.5, hi * 0.5))
+
     async def publish_comment(
         self,
         target: dict,
@@ -443,8 +463,7 @@ class BilibiliBrowserCommentPublisher:
                 await page.goto(url, wait_until="domcontentloaded", timeout=self._navigation_timeout_ms)
                 comments_host = page.locator("bili-comments").first
                 await comments_host.wait_for(state="attached", timeout=self._navigation_timeout_ms)
-                await comments_host.scroll_into_view_if_needed()
-                await self._sleep_range(self._dwell_range)
+                await self._organic_warmup(page, comments_host)
                 await self._assert_no_login_or_captcha(page)
 
                 if is_top_level:

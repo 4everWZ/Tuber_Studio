@@ -1580,6 +1580,22 @@ export function CommentQueueSection({
               return (
                 <>
                   <h2>{QUEUE_STATUS_LABELS[sendQueue?.status || detailStatus] || "记录详情"}</h2>
+                  {target.avalon_risk?.flagged && (
+                    <p className="hint" data-testid="avalon-risk-badge">
+                      风控预检（{target.avalon_risk.level === "high" ? "高风险" : "中风险"}）：
+                      {(target.avalon_risk.reasons || [])
+                        .map((reason) =>
+                          reason === "length_over_45"
+                            ? `字数偏长(${target.avalon_risk?.length ?? ""})`
+                            : reason === "combative_word"
+                              ? `敏感刺激词(${(target.avalon_risk?.combative_words || []).join("、")})`
+                              : reason === "same_bv_burst"
+                                ? "同视频近期密集回复"
+                                : reason
+                        )
+                        .join(" · ")}
+                    </p>
+                  )}
                   {summaryMeta.length > 0 && <p className="hint">{summaryMeta.join(" · ")}</p>}
                   {sendQueue?.status === "send_waiting" && sendQueue.wake_at && (
                     <p className="hint">

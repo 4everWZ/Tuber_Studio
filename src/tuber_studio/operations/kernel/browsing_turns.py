@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from typing import Any
 from uuid import uuid4
@@ -9,7 +11,7 @@ from uuid import uuid4
 from ...core.identity import captured_identity
 from ...core.meter import GenerationMeter
 from ...core.models import content_hash
-from ...core.text import operation_output_diagnostics
+from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -23,6 +25,102 @@ from .l2_bridge import (
 from .models import ResponseDecision
 from .session import OperationTurnResult, run_tool_session
 from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession
+
+_THIRD_PARTY_UP_REF_RE = re.compile(r"(?i)(?:up主|up 主|作者|博主|主播|\bup\b)")
+_THIRD_PARTY_UP_LEADING_RE = re.compile(r"^\s*(?:up主|up 主|作者|博主|主播|\bup\b)(?:\s|[，,：:！!？?呢啊吧呀的]|$)", re.IGNORECASE)
+_THIRD_PARTY_COMPLAINT_CUES: tuple[str, ...] = (
+    "怎么",
+    "为啥",
+    "为什么",
+    "还不",
+    "不更",
+    "催更",
+    "拖更",
+    "鸽",
+    "糊弄",
+    "敷衍",
+    "骗",
+    "标题党",
+    "恰饭",
+    "水视频",
+    "什么时候更",
+    "多久更",
+    "求更",
+    "快更",
+    "取关",
+    "拉黑",
+    "吐槽",
+    "骂",
+    "吐了",
+    "太差",
+    "恶心",
+)
+
+
+def _third_party_skip_reason(
+    context: dict[str, Any],
+    bound: dict[str, Any],
+    character: dict[str, Any],
+    comment_reply: bool,
+) -> tuple[str, str] | None:
+    """Skip clear third-party dialogue or complaints aimed at another UP before calling LLM."""
+    if not comment_reply:
+        return None
+    addressing = (bound.get("thread") or {}).get("addressing") or {}
+    if addressing.get("is_explicitly_mentioned") or addressing.get("is_reply_to_self"):
+        return None
+    if addressing.get("conversation_nature") == "third_party_dialogue":
+        return ("no_interest", "该评论属于第三方对话且未提及当前账号，结构性跳过")
+    video_author = (bound.get("actor_roles") or {}).get("video_author") or {}
+    if video_author and not video_author.get("is_self"):
+        source = context.get("source") or {}
+        target = context.get("target") or {}
+        source_text = str(source.get("text") or target.get("source_text") or "").strip()
+        char_name = str(character.get("name") or "").strip()
+        if not source_text or (char_name and char_name in source_text):
+            return None
+        va_name = str(video_author.get("name") or "").strip()
+        mentions_up = bool(_THIRD_PARTY_UP_REF_RE.search(source_text)) or (
+            len(va_name) >= 2 and va_name in source_text
+        )
+        if mentions_up and (
+            _THIRD_PARTY_UP_LEADING_RE.search(source_text)
+            or any(cue in source_text for cue in _THIRD_PARTY_COMPLAINT_CUES)
+            or (len(va_name) >= 2 and va_name in source_text and ("？" in source_text or "?" in source_text))
+        ):
+            return ("no_interest", "该评论在吐槽或催促第三方 UP 主且未指向本账号，结构性跳过")
+    return None
+
+
+def _recent_account_context(engine: Any, account_id: str, bvid: str) -> tuple[list[str], int]:
+    """Return recent 10 drafts/comments for cliché dedup and same-BV recent count."""
+    if not account_id:
+        return [], 0
+    active_statuses = "('pending_review','approved','publishing','publish_uncertain','published')"
+    recent_rows = engine.browsing.store.all(
+        f"SELECT text FROM browsing_intents "
+        f"WHERE account_id=? AND status IN {active_statuses} AND COALESCE(text, '') != '' "
+        "ORDER BY COALESCE(updated_at, created_at, 0) DESC LIMIT 10",
+        (account_id,),
+    )
+    recent_texts = [str(item.get("text") or "") for item in recent_rows if item.get("text")]
+    same_bv_count = 0
+    if bvid:
+        bv_rows = engine.browsing.store.all(
+            f"SELECT target FROM browsing_intents WHERE account_id=? AND status IN {active_statuses} AND target LIKE ?",
+            (account_id, f"%{bvid}%"),
+        )
+        for item in bv_rows:
+            raw_target = item.get("target")
+            if not isinstance(raw_target, str):
+                continue
+            try:
+                parsed = json.loads(raw_target)
+            except Exception:
+                continue
+            if str(parsed.get("bvid") or "") == bvid:
+                same_bv_count += 1
+    return recent_texts, same_bv_count
 
 
 def _handoff_eligibility(engine: Any, row: dict[str, Any], thread: dict[str, Any], comment_reply: bool) -> dict[str, Any]:
@@ -138,9 +236,9 @@ def _build_browsing_tree(
         if bound.get("actor_roles"):
             extra_ctx["actor_roles"] = bound["actor_roles"]
         objective = (
-            "请像 B 站楼里顺手回一句那样，用 1-2 句鲜活简短的口语（通常 10-50 字）直接接住当前评论的话头；"
+            "请像 B 站楼里顺手回一句那样，用 1-2 句鲜活简短的口语（通常 10-35 字，尽量不超过 40 字）直接接住当前评论的话头；"
             "遇到卖惨讨口子、假装全自动、低俗擦边或「哦鲸鲸」谐音梗可以直接机灵拆台（绝不说脏话），"
-            "别套模板起手式（如「这设定太损了」「先吃为敬」「白饭已经揭盖」），也别写长段分析或说教；"
+            "别套模板起手式（如「这设定太损了」「先吃为敬」「白饭已经揭盖」），别反复堆砌「本鲸」「低功耗」「散热风扇」「热白饭」等口癖，也别写「抽帧/采样窗口/162秒」这类机器术语或长段分析；"
             "若不想回、对方没跟本账号说话、或不需要插话，请调用 skip_reply。"
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
@@ -172,9 +270,9 @@ def _build_browsing_tree(
     objectives = []
     if allow_public:
         objectives.append(
-            "如果你想发表一条视频主评，请像真实 B 站年轻观众一样直接写 1-2 句有活人感的自然短评（通常 15-55 字），"
+            "如果你想发表一条视频主评，请像真实 B 站年轻观众一样直接写 1-2 句有活人感的自然短评（通常 10-35 字，尽量不超过 40 字），"
             "挑一个最戳人的具体画面、细节或槽点开聊，也可以顺着画面自然联想或俏皮锐评（但绝不说脏话）；"
-            "每条换着用不同句式开局，避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，不要写复述全片或分点总结的长评。"
+            "每条换着用不同句式开局，避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，少用「本鲸」「低功耗」「散热风扇」「热白饭」重复口癖，不要写「抽帧/采样窗口/162秒」这类机器词或复述全片、分点总结的长评。"
         )
     else:
         objectives.append("本次仅观看与评估，不可发表公开留言；处理完互动偏好后请调用 skip_reply。")
@@ -224,6 +322,32 @@ async def run_native_browsing_response(
         or ((material or {}).get("metadata") or {}).get("bvid")
         or ""
     )
+
+    bvid = str(target.get("bvid") or "").strip()
+    if skip := _third_party_skip_reason(context, bound, character, comment_reply):
+        reason_code, explanation = skip
+        decision = ResponseDecision(
+            action="skip",
+            reason=reason_code,
+            explanation=explanation,
+            text="",
+            evidence_ids=[],
+            video_preference="none",
+            preference_reason="",
+        )
+        decision._memory_audit = memory_audit
+        decision._generation_identity = None
+        decision._generation_id = None
+        decision._comment_materials = comment_materials
+        decision._turn_result = None
+        return decision
+
+    recent_account_texts, same_bv_recent_count = _recent_account_context(
+        engine, str(row.get("account_id") or ""), bvid
+    )
+    if recent_account_texts:
+        bound = dict(bound)
+        bound["recent_account_texts"] = recent_account_texts[:10]
 
     tree, branch_id = _build_browsing_tree(
         engine,
@@ -320,7 +444,7 @@ async def run_native_browsing_response(
         if src_id and engine.browsing.publication.has_manual_draft(row, src_id["resource"], src_id["comment_id"]):
             raise ValueError("等待模型期间同源评论已有候选，合并处理")
 
-    output_tokens = int((row.get("config") or {}).get("decision_max_tokens") or 1024)
+    output_tokens = max(1024, int((row.get("config") or {}).get("decision_max_tokens") or 1024))
 
     async def invoke_native(packet_or_unused, *, web_fetch=None):
         wait = time.monotonic()
@@ -388,6 +512,8 @@ async def run_native_browsing_response(
             raise ValueError("本次未开放公开留言，可调用 skip_reply")
         return turn.model_dump()
 
+    spoken_kind = "top_level" if kind == "top_level" else "reply_public"
+
     def diagnose_result(payload: dict[str, Any]) -> str | None:
         if str(payload.get("action") or "speak") != "speak":
             return None
@@ -396,7 +522,15 @@ async def run_native_browsing_response(
         hold_comment_body(payload, text, recipient_name=recipient_name)
         if rep := engine.repetition_reason(text, recent, context):
             return rep
-        if operation_output_diagnostics(text)["needs_review"]:
+        if cliche_hits := detect_cliche_tic(text, recent_account_texts):
+            return f"近 10 条账号草稿/评论中已重复使用口癖（{'、'.join(cliche_hits)}），保留原稿转人工审核"
+        avalon = assess_avalon_risk(text, kind=spoken_kind, same_bv_recent_count=same_bv_recent_count)
+        if avalon["flagged"]:
+            return f"触发公开评论风险预检（{'、'.join(avalon['reasons'])}），保留原稿转人工审核"
+        diag = operation_output_diagnostics(text)
+        if diag["needs_review"]:
+            if diag.get("sampling_jargon"):
+                return f"正文疑似包含采样或裸秒数时间戳等机器痕迹（{'、'.join(diag['sampling_jargon'][:3])}），保留原稿转人工审核"
             return "正文包含大量重复内容；结合表达意图选择保留、修订或暂缓"
         return None
 
@@ -541,6 +675,18 @@ async def run_native_browsing_response(
                 participants,
             )
             decision._mention_selection = {"mentions": mentions, "pending_mentions": pending}
+
+        avalon_risk = assess_avalon_risk(
+            decision.text,
+            kind=spoken_kind,
+            same_bv_recent_count=same_bv_recent_count,
+        )
+        if avalon_risk["flagged"]:
+            existing_selection = dict(getattr(decision, "_mention_selection", None) or {})
+            existing_selection.setdefault("mentions", [])
+            existing_selection.setdefault("pending_mentions", [])
+            existing_selection["avalon_risk"] = avalon_risk
+            decision._mention_selection = existing_selection
 
     decision._memory_audit = memory_audit
     decision._generation_identity = binding["self_identity"]
