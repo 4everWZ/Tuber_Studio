@@ -555,3 +555,39 @@ async def test_failed_public_body_generation_preserves_source_without_any_handof
     )
     assert not messages.store.all("SELECT * FROM drafts")
     assert not messages.store.all("SELECT * FROM dm_drafts") and not messages.adapter.sent
+
+
+async def test_dm_failure_classification_separates_send_limit_terminal_and_transient(messages):
+    from tuber_studio.core.errors import PlatformRejected, SendLimitReached
+    from tuber_studio.operations.channels.direct_messages.settlement import classify_dm_rejection
+
+    assert classify_dm_rejection(PlatformRejected(2, "非法参数")) == "terminal"
+    assert classify_dm_rejection(PlatformRejected(21020, "黑名单拒收")) == "terminal"
+    assert classify_dm_rejection(PlatformRejected(-412, "平台限流")) == "transient"
+    assert classify_dm_rejection(PlatformRejected(-101, "登录失效")) == "transient"
+
+    source = incoming(messages, key="m-limit", text="方便私聊吗")
+    draft_id = messages.enqueue("message", source)
+    await finished(messages, draft_id)
+    messages.review(draft_id, "approve")
+
+    async def fail_limit(*args, **kwargs):
+        raise SendLimitReached("达到私信每小时发送上限", 9999999999.0)
+
+    messages.adapter.send = fail_limit
+    with pytest.raises(SendLimitReached):
+        await messages._send_once(draft_id)
+    draft_after_limit = messages.store.one("SELECT status,error FROM dm_drafts WHERE id=?", (draft_id,))
+    assert draft_after_limit["status"] == "approved"
+    assert draft_after_limit["error"] is None
+    assert messages.store.one("SELECT status FROM dm_attempts WHERE draft_id=? ORDER BY id DESC LIMIT 1", (draft_id,))["status"] == "cancelled"
+
+    async def fail_terminal(*args, **kwargs):
+        raise PlatformRejected(2, "非法参数")
+
+    messages.adapter.send = fail_terminal
+    with pytest.raises(PlatformRejected) as exc_info:
+        await messages.send(draft_id)
+    assert getattr(exc_info.value, "write_token", None) is None
+    assert messages.store.one("SELECT status FROM dm_drafts WHERE id=?", (draft_id,))["status"] == "failed"
+    assert messages.store.one("SELECT status FROM dm_attempts WHERE draft_id=? ORDER BY id DESC LIMIT 1", (draft_id,))["status"] == "failed"

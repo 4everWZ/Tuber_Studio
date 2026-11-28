@@ -78,7 +78,7 @@ def _turn(data, allowed, output_budget):
             raise ValueError("Responses 返回了不支持的输出类型")
     if not calls and not any(part.strip() for part in text):
         raise EmptyResponseTurn(identity)
-    return ResponseTurn(identity, tuple(calls), "".join(text), data)
+    return ResponseTurn(identity, tuple(calls), "".join(text).strip(), data)
 
 
 def thinking_budget(max_tokens):

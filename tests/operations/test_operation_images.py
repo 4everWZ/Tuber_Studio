@@ -314,3 +314,26 @@ async def test_gateway_rejection_retries_only_explicit_full_queue(monkeypatch):
     async with httpx.AsyncClient(base_url="http://gateway/v1/", transport=httpx.MockTransport(handle)) as client:
         assert await workstation_images.submit(client, {}) == "a" * 32
     assert delays == [3]
+
+
+def test_oversized_image_context_compacts_under_256k_and_preserves_idempotency(fixture, store):
+    service, scope, _ = fixture
+    medium_context = "台词片段：" + ("字幕细节" * 12000)  # ~144 KiB (>128 KiB, <256 KiB)
+    job_med = service.decide(scope, request_key="med-144k", context=medium_context, draft="这幕真不错。")
+    row_med = store.one("SELECT material FROM operation_image_jobs WHERE job_id=?", (job_med["job_id"],))
+    assert not json.loads(row_med["material"]).get("context_compacted")
+
+    huge_context = {
+        "video": {"bvid": "BV1bigtest", "title": "超长实况录屏"},
+        "segments": [{"idx": i, "summary": f"第{i}段：" + ("画面细节描述" * 400)} for i in range(40)],
+        "long_transcript": "逐字稿：" + ("很多重复但很长的台词内容，" * 12000),
+    }
+    job_big = service.decide(scope, request_key="big-compacted", context=huge_context, draft="细节好多。")
+    row_big = store.one("SELECT material FROM operation_image_jobs WHERE job_id=?", (job_big["job_id"],))
+    assert len(row_big["material"].encode("utf-8")) <= ops.MAX_IMAGE_MATERIAL_BYTES
+    packet = json.loads(row_big["material"])
+    assert packet["context_compacted"] is True
+    assert packet["context"]["video"]["bvid"] == "BV1bigtest"
+    # Idempotent repeat with identical oversized payload returns the existing job cleanly.
+    repeat = service.decide(scope, request_key="big-compacted", context=huge_context, draft="细节好多。")
+    assert repeat["job_id"] == job_big["job_id"]

@@ -8,7 +8,6 @@ from ....core.errors import PlatformRejected, SendLimitReached, UnknownPublicati
 from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import validate_operation_text
-from ....infra.inference.providers import public_error
 from ....infra.platforms.bilibili.client import PublishUncertain
 from ....infra.platforms.bilibili.messages import BilibiliMessagesAdapter, MessagePreparationCancelled
 from ...kernel.continuations import GenerationFeedback
@@ -28,10 +27,18 @@ from ..attachments import (
 from ..attachments import decision as image_decision
 from ..dynamics.materials import ensure_reflections
 from .drafter import DirectMessagesDrafterMixin
-from .models import MessageIdentityChanged, MessageInputChanged, MessagePolicy
+from .models import (
+    MessageIdentityChanged,
+    MessageInputChanged,
+    MessagePolicy,
+    classify_dm_rejection,
+    record_dm_send_error,
+)
 from .repository import DirectMessagesRepositoryMixin
 from .sync import DirectMessagesSyncMixin
 from .windowing import DirectMessagesWindowingMixin
+
+__all__ = ["DirectMessages", "classify_dm_rejection"]
 
 
 class DirectMessages(
@@ -925,17 +932,9 @@ class DirectMessages(
                     raise
                 raise UnknownPublication("私信发送结果待核对", token) from None
             except ValueError as error:
-                if token:
-                    self.operations.finish(token, "rejected")
-                self.store.execute(
-                    "UPDATE dm_drafts SET status=?,error=?,updated_at=? WHERE id=?",
-                    (previous, public_error(error), time.time(), identity),
+                record_dm_send_error(
+                    self.store, self.memes, self.operations, identity, attempt, previous, error, token, payload
                 )
-                self.store.execute("UPDATE dm_attempts SET status='failed',error=? WHERE id=?", (public_error(error), attempt))
-                if isinstance(error, PlatformRejected):
-                    error.write_token = token
-                    error.body_hash = content_hash(payload)
-                    error.sent_payload = payload
                 raise
             except Exception:
                 if token:

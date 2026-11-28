@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 from uuid import uuid4
 
 from ...core.meter import (
@@ -12,10 +14,12 @@ from ...core.meter import (
     settle_counters,
 )
 from ...core.store import dump
+from ...core.validation import linked
 from ...infra.platforms.bilibili.account import PROFILE_CACHE_KEY, signature
-from .quotas import BrowsingQuotas
+from .quotas import BrowsingQuotas, day_window, publication_time
 
 ACTIVE_ROUND_STATUSES = ("queued", "running")
+STALE_READING_TIMEOUT_SECONDS = 1800.0
 
 
 def eligible_event_heads():
@@ -169,7 +173,7 @@ class BrowsingRepository:
                 bvid TEXT NOT NULL,failures INTEGER NOT NULL,task_id TEXT NOT NULL,
                 PRIMARY KEY(account_id,character_id,character_version,bvid));
             CREATE TABLE IF NOT EXISTS browsing_materials(
-                id TEXT PRIMARY KEY,bvid TEXT,path TEXT,bytes INTEGER,expires_at REAL,created_at REAL);
+                id TEXT PRIMARY KEY,bvid TEXT,path TEXT,bytes INTEGER,expires_at REAL,created_at REAL,source_version TEXT);
             CREATE TABLE IF NOT EXISTS browsing_intents(
                 id TEXT PRIMARY KEY,account_id TEXT,character_id TEXT,character_version INTEGER,
                 source_key TEXT,kind TEXT,round_id TEXT,epoch INTEGER,auto_authorized INTEGER,
@@ -216,9 +220,34 @@ class BrowsingRepository:
             store.execute("ALTER TABLE browsing_video_progress ADD COLUMN read_state TEXT NOT NULL DEFAULT 'reading'")
         if "watch_evidence" not in progress_cols:
             store.execute("ALTER TABLE browsing_video_progress ADD COLUMN watch_evidence TEXT")
+        material_cols = {row[1] for row in store.db.execute("PRAGMA table_info(browsing_materials)")}
+        if "source_version" not in material_cols:
+            store.execute("ALTER TABLE browsing_materials ADD COLUMN source_version TEXT")
+        store.execute(
+            "CREATE INDEX IF NOT EXISTS browsing_materials_dedup ON browsing_materials(bvid,source_version,expires_at)"
+        )
         store.db.execute("""CREATE TABLE IF NOT EXISTS browsing_read_progress(
             account_id TEXT,character_id TEXT,bvid TEXT,chunk_key TEXT,result TEXT,updated_at REAL,
             PRIMARY KEY(account_id,character_id,bvid,chunk_key))""")
+
+    def recover_stale_reading(self, *, max_age_seconds: float = STALE_READING_TIMEOUT_SECONDS, now: float | None = None) -> int:
+        """Recover `browsing_video_progress` rows stuck in `read_state='reading'` beyond timeout."""
+        current = time.time() if now is None else float(now)
+        cutoff = current - max(0.0, float(max_age_seconds))
+        cursor = self.store.execute(
+            "UPDATE browsing_video_progress SET read_state='viewed',updated_at=? "
+            "WHERE read_state='reading' AND updated_at<=? "
+            "AND NOT EXISTS("
+            "  SELECT 1 FROM browsing_tasks t JOIN browsing_rounds r ON r.id=t.round_id "
+            "  WHERE r.account_id=browsing_video_progress.account_id "
+            "    AND r.character_id=browsing_video_progress.character_id "
+            "    AND t.bvid=browsing_video_progress.bvid "
+            "    AND r.status IN ('queued','running') "
+            "    AND t.status IN ('claimed','preparing','evidence_ready')"
+            ")",
+            (current, cutoff),
+        )
+        return int(cursor.rowcount or 0)
 
     def recover(self):
         now = time.time()
@@ -243,6 +272,7 @@ class BrowsingRepository:
             self.store.db.execute(
                 "UPDATE browsing_events SET status='received' WHERE status IN ('source_verified','context_ready')"
             )
+        self.recover_stale_reading(now=now)
 
     @staticmethod
     def decode(row):
@@ -493,16 +523,64 @@ class BrowsingRepository:
             )
         ]
 
-    def video_reply_limit_reached(self, row, bvid):
+    def active_video_reply_count(self, row, bvid, *, now=None):
+        """Count active drafts (`pending_review`/`approved`/in-flight) plus today's published intents for one BV."""
+        now = time.time() if now is None else now
+        timezone = row["config"].get("business_timezone", "Asia/Taipei")
+        window = day_window(timezone, now)
+        account_id = str(row["account_id"])
+        character_id = row["character_id"]
+        status = self.quotas.reply_status(
+            account_id,
+            character_id,
+            bvid,
+            row["config"].get("max_replies_per_video", 2),
+            timezone,
+            now=now,
+        )
+        quota_keys = {
+            item["source_key"]
+            for item in self.store.all(
+                "SELECT source_key FROM browsing_reply_quotas WHERE account_id=? AND character_id=? "
+                "AND bvid=? AND (status IN ('reserved','uncertain') OR (status='published' "
+                "AND published_at>=? AND published_at<?))",
+                (account_id, character_id, bvid, window["start_at"], window["next_at"]),
+            )
+        }
+        intents = self.store.all(
+            "SELECT source_key,status,receipt,updated_at FROM browsing_intents "
+            "WHERE account_id=? AND character_id=? AND kind IN ('top_level','reply_public') "
+            "AND json_extract(target,'$.bvid')=? "
+            "AND status IN ('pending_review','approved','publishing','publish_uncertain','published')",
+            (account_id, character_id, bvid),
+        )
+        extra = 0
+        for item in intents:
+            if item["source_key"] in quota_keys:
+                continue
+            if item["status"] == "published":
+                pub_at = publication_time(item.get("receipt"), item["updated_at"])
+                if not (window["start_at"] <= pub_at < window["next_at"]):
+                    continue
+            extra += 1
+        return status["published"] + status["reserved"] + extra
+
+    def video_reply_limit_reached(self, row, bvid, *, include_drafts=False):
+        limit = row["config"].get("max_replies_per_video", 2)
+        if not limit:
+            return False
+        if include_drafts:
+            return self.active_video_reply_count(row, bvid) >= limit
         return self.quotas.video_reply_limit_reached(
             row["account_id"],
             row["character_id"],
             bvid,
-            row["config"].get("max_replies_per_video", 2),
+            limit,
             row["config"].get("business_timezone", "Asia/Taipei"),
         )
 
     def content_progress(self, row, bvid):
+        self.recover_stale_reading()
         value = self.store.one(
             "SELECT material,decisions,main_decision,read_state FROM browsing_video_progress "
             "WHERE account_id=? AND character_id=? AND bvid=?",
@@ -751,3 +829,122 @@ class BrowsingRepository:
             ):
                 keys.update(json.loads(row["video_evidence"]).get("material_keys", []))
         return keys
+
+
+def cleanup_browsing_materials(store, directory, *, protected, raw_leases=None, now=None):
+    """Remove expired non-protected `browsing_materials` rows and unlink orphan JSON files."""
+    current = time.time() if now is None else float(now)
+    leases = {
+        str(path): float(until or 0.0)
+        for path, until in (raw_leases or {}).items()
+        if float(until or 0.0) > current
+    }
+    removed = 0
+    expired_rows = store.all("SELECT id FROM browsing_materials WHERE expires_at<=?", (current,))
+    expired_ids = [row["id"] for row in expired_rows if row["id"] not in protected]
+    if expired_ids:
+        placeholders = ",".join("?" for _ in expired_ids)
+        with store.db:
+            store.db.execute(f"DELETE FROM browsing_stream_frames WHERE material_id IN ({placeholders})", expired_ids)
+            store.db.execute(f"DELETE FROM browsing_materials WHERE id IN ({placeholders})", expired_ids)
+        for identity in expired_ids:
+            candidate = directory / (identity + ".json")
+            rel_path = str(Path("browsing") / (identity + ".json"))
+            if (
+                not linked(directory)
+                and not linked(candidate)
+                and candidate.is_file()
+                and str(candidate) not in leases
+                and rel_path not in leases
+            ):
+                try:
+                    candidate.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+            store.execute("DELETE FROM media_cache_access WHERE path=?", (rel_path,))
+    active_ids = {row["id"] for row in store.all("SELECT id FROM browsing_materials")} | protected
+    if directory.is_dir() and not linked(directory):
+        for entry in directory.iterdir():
+            if entry.name.startswith(".download-") or not entry.name.endswith(".json") or linked(entry) or not entry.is_file():
+                continue
+            stem = entry.stem
+            if not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", stem):
+                continue
+            rel_path = str(Path("browsing") / entry.name)
+            if stem in active_ids or str(entry) in leases or rel_path in leases:
+                continue
+            try:
+                entry.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+            store.execute("DELETE FROM media_cache_access WHERE path=?", (rel_path,))
+    return removed
+
+
+def ensure_browsing_evidence_tables(store):
+    """Initialize browsing evidence frame & dedup tables/columns on legacy stores."""
+    store.execute(
+        "CREATE TABLE IF NOT EXISTS browsing_stream_frames (material_id TEXT PRIMARY KEY,bvid TEXT NOT NULL,"
+        "cid TEXT NOT NULL,version TEXT NOT NULL,provider TEXT NOT NULL,start REAL NOT NULL,end REAL NOT NULL) "
+        "WITHOUT ROWID"
+    )
+    store.execute(
+        "CREATE INDEX IF NOT EXISTS browsing_stream_frame_scope ON "
+        "browsing_stream_frames(bvid,cid,version,provider,start,end)"
+    )
+    material_cols = {row[1] for row in store.db.execute("PRAGMA table_info(browsing_materials)")}
+    if "source_version" not in material_cols:
+        store.execute("ALTER TABLE browsing_materials ADD COLUMN source_version TEXT")
+    store.execute(
+        "CREATE INDEX IF NOT EXISTS browsing_materials_dedup ON browsing_materials(bvid,source_version,expires_at)"
+    )
+
+
+def insert_browsing_material(store, directory, identity, bvid, raw, expires_at, now, source_version):
+    """Atomically write material JSON to cache directory and insert its metadata row."""
+    path = directory / (identity + ".json")
+    temporary = directory / (".download-" + uuid4().hex)
+    try:
+        temporary.write_bytes(raw)
+        temporary.replace(path)
+        store.execute(
+            "INSERT INTO browsing_materials(id,bvid,path,bytes,expires_at,created_at,source_version) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (identity, bvid, str(Path("browsing") / path.name), len(raw), expires_at, now, source_version),
+        )
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def find_stream_frame_materials(store, bvid, cid, version, provider, timestamp, *, now):
+    """Return unexpired stream frame material IDs matching a video timestamp."""
+    return store.all(
+        "SELECT f.material_id FROM browsing_stream_frames f JOIN browsing_materials m ON m.id=f.material_id "
+        "WHERE f.bvid=? AND f.cid=? AND f.version=? AND f.provider=? AND f.start<=? AND f.end>? AND m.expires_at>? "
+        "ORDER BY m.created_at DESC, m.rowid DESC LIMIT 4",
+        (bvid, str(cid), json.dumps(version), json.dumps(provider), timestamp, timestamp, now),
+    )
+
+
+def reuse_browsing_material(store, directory, bvid, source_version, *, new_expires_at, now):
+    """Find an unexpired `(bvid, source_version)` cache file, extend its expiry, and return `(id, path)`."""
+    if not bvid or not source_version:
+        return None
+    for existing in store.all(
+        "SELECT id, expires_at FROM browsing_materials "
+        "WHERE bvid=? AND source_version=? AND expires_at>? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 4",
+        (bvid, source_version, now),
+    ):
+        existing_path = directory / (existing["id"] + ".json")
+        if linked(directory) or linked(existing_path) or not existing_path.is_file():
+            continue
+        if existing_path.stat().st_size > 2 * 1024 * 1024:
+            continue
+        refreshed_expires = max(float(existing["expires_at"]), new_expires_at)
+        store.execute("UPDATE browsing_materials SET expires_at=? WHERE id=?", (refreshed_expires, existing["id"]))
+        return existing["id"], existing_path
+    return None

@@ -1,10 +1,84 @@
 """Typed schemas and domain errors for direct-message inbox and conversation windows."""
 
+import time
 from dataclasses import dataclass
 
 from pydantic import Field, StrictInt
 
-from ....core.models import ReflectionDirection, StrictModel
+from ....core.errors import (
+    PlatformRejected,
+    SendLimitReached,
+    is_media_permission_rejection,
+    is_terminal_target_rejection,
+    platform_recovery_condition,
+    platform_rejection_kind,
+)
+from ....core.models import ReflectionDirection, StrictModel, content_hash
+from ....infra.inference.providers import public_error
+
+_TERMINAL_DM_REJECTION_CODES = frozenset(
+    {2, 21007, 21015, 21020, 21021, 21022, 21026, 21036, 21046, 21047, 21050, 21051, 21052}
+)
+_TERMINAL_DM_ERROR_MARKERS = (
+    "非法参数",
+    "黑名单",
+    "拉黑",
+    "拒收",
+    "隐私设置",
+    "对方未关注",
+    "无法发送",
+    "不能发送",
+    "账号受限",
+    "账号异常",
+)
+
+
+def classify_dm_rejection(error: PlatformRejected) -> str:
+    """Classify DM platform rejection as transient, media_permission, text_violation, terminal, or other."""
+    code = getattr(error, "code", None)
+    wait_for = getattr(error, "wait_for", None)
+    recovery = platform_recovery_condition(code)
+    if wait_for in {"rate_limit", "login"} or recovery in {"rate_limit", "login"}:
+        return "transient"
+    if is_media_permission_rejection(code):
+        return "media_permission"
+    if platform_rejection_kind(code) == "text_violation":
+        return "text_violation"
+    if (
+        is_terminal_target_rejection(code)
+        or code in _TERMINAL_DM_REJECTION_CODES
+        or any(marker in str(error) for marker in _TERMINAL_DM_ERROR_MARKERS)
+    ):
+        return "terminal"
+    return "other"
+
+
+def record_dm_send_error(store, memes, operations, identity, attempt, previous, error, token, payload):
+    """Persist failed DM attempt & draft state without enabling retry loops on terminal rejections."""
+    if token:
+        operations.finish(token, "rejected")
+    if isinstance(error, SendLimitReached):
+        store.execute("UPDATE dm_drafts SET status=?,updated_at=? WHERE id=?", (previous, time.time(), identity))
+        store.execute(
+            "UPDATE dm_attempts SET status='cancelled',error='达到私信发送频率上限，等待重试' WHERE id=?",
+            (attempt,),
+        )
+        return
+    rejection_kind = classify_dm_rejection(error) if isinstance(error, PlatformRejected) else "other"
+    is_terminal = isinstance(error, PlatformRejected) and rejection_kind == "terminal"
+    next_status = "failed" if is_terminal else previous
+    err_text = public_error(error)
+    store.execute(
+        "UPDATE dm_drafts SET status=?,error=?,updated_at=? WHERE id=?",
+        (next_status, err_text, time.time(), identity),
+    )
+    store.execute("UPDATE dm_attempts SET status='failed',error=? WHERE id=?", (err_text, attempt))
+    if is_terminal and memes:
+        memes.release(f"dm-draft:{identity}")
+    if isinstance(error, PlatformRejected) and rejection_kind == "text_violation":
+        error.write_token = token
+        error.body_hash = content_hash(payload)
+        error.sent_payload = payload
 
 
 class MessagePolicy(StrictModel):

@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 
+from .quotas import DailyReplyLimitReached, day_window
+
 
 class CommentAdmission:
     """Admits automatic channel actions onto the shared OperationsSends queue."""
@@ -13,7 +15,23 @@ class CommentAdmission:
         return not row["preview"] and self.browsing.publication._action_allowed(kind, row["config"])
 
     def review_reply_limit_reached(self, row, bvid):
-        return not self.requires_slot(row, "reply_public") and self.browsing.repo.video_reply_limit_reached(row, bvid)
+        return not self.requires_slot(row, "reply_public") and self.browsing.repo.video_reply_limit_reached(
+            row, bvid, include_drafts=True
+        )
+
+    def _has_unqueued_auto_intent(self, row, kind, bvid, recipient):
+        if kind not in {"top_level", "reply_public"} or not bvid:
+            return False
+        return bool(
+            self.browsing.store.one(
+                "SELECT 1 FROM browsing_intents i WHERE i.account_id=? AND i.character_id=? "
+                "AND i.kind=? AND i.status='pending_review' AND i.auto_authorized=1 "
+                "AND json_extract(i.target,'$.bvid')=? AND COALESCE(json_extract(i.target,'$.recipient'),'')=? "
+                "AND NOT EXISTS(SELECT 1 FROM operation_send_queue q WHERE q.channel='browsing' AND q.source_id=i.id) "
+                "LIMIT 1",
+                (str(row["account_id"]), row["character_id"], kind, bvid, str(recipient or "")),
+            )
+        )
 
     @contextmanager
     def slot(self, row, kind, bvid=None, recipient="", *, direct=None):
@@ -27,9 +45,21 @@ class CommentAdmission:
         }.get(kind, "comments")
         limits = self.browsing.comments.publication_limits() if channel == "comments" else {}
         video_reply = None
+        draft_blocked = None
         if bvid and channel == "comments":
             policy = self.browsing.policy()
-            video_reply = row["character_id"], bvid, policy["max_replies_per_video"], policy["business_timezone"]
+            limit = policy["max_replies_per_video"]
+            timezone = policy["business_timezone"]
+            if limit:
+                active_count = self.browsing.repo.active_video_reply_count(row, bvid)
+                if self._has_unqueued_auto_intent(row, kind, bvid, recipient):
+                    active_count = max(0, active_count - 1)
+                if active_count >= limit:
+                    draft_blocked = DailyReplyLimitReached(
+                        day_window(timezone),
+                        message="达到该视频回复上限（含待审草稿），暂不继续拟稿",
+                    )
+            video_reply = row["character_id"], bvid, limit, timezone
         if direct is None:
             is_direct = bool(row.get("source_pipeline") == "inbox" or (row.get("config") or {}).get("interaction_only"))
         else:
@@ -43,4 +73,4 @@ class CommentAdmission:
             video_reply=video_reply,
             direct=is_direct,
         ) as blocked:
-            yield blocked
+            yield blocked or draft_blocked

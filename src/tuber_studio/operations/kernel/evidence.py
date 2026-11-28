@@ -9,7 +9,6 @@ import math
 import re
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 from ...core.meter import BrowsingBudgetDeferred
@@ -19,6 +18,7 @@ from ...infra.inference.providers import public_error
 from ...infra.inference.validation import validate_image
 from ...infra.inference.video_vision import VideoPartText
 from ...infra.platforms.bilibili.browsing import CREDIT
+from . import repository as _ev_repo
 from .context import read_round
 from .evidence_asr import collect_subtitles_or_asr, fetch_asr_subtitle_part
 from .models import DisabledVideoEvidence, browsing_filter_reason
@@ -100,11 +100,7 @@ class BrowsingEvidence:
         if linked(self.directory):
             raise ValueError("浏览缓存目录不能使用链接")
         self.directory.mkdir(exist_ok=True)
-        self.store.execute("CREATE TABLE IF NOT EXISTS browsing_stream_frames (material_id TEXT PRIMARY KEY,bvid TEXT NOT NULL,"
-                           "cid TEXT NOT NULL,version TEXT NOT NULL,provider TEXT NOT NULL,start REAL NOT NULL,end REAL NOT NULL) "
-                           "WITHOUT ROWID")
-        self.store.execute("CREATE INDEX IF NOT EXISTS browsing_stream_frame_scope ON "
-                           "browsing_stream_frames(bvid,cid,version,provider,start,end)")
+        _ev_repo.ensure_browsing_evidence_tables(self.store)
 
     def load(self, identity, *, allow_expired=False):
         if not isinstance(identity, str) or not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", identity):
@@ -377,12 +373,13 @@ class BrowsingEvidence:
                     task=task,
                     deadline=deadline,
                     visual_requests=visual_requests,
+                    force=force,
                 ),
             ) as result:
                 return result[0], copy.deepcopy(result[1])
 
     async def _prepare(
-        self, metadata, config, *, task=None, deadline=None, visual_requests=()
+        self, metadata, config, *, task=None, deadline=None, visual_requests=(), force=False
     ):
         # Reading all parts is allowed only within the shared read/round budget.
         # A missing P remains an explicit limitation, never an empty complete video.
@@ -404,7 +401,7 @@ class BrowsingEvidence:
             visual = material.get("visual_error") or "未配置多模态视觉接口"
             kind = getattr(visual_failure, "kind", None) or (missing[0]["reason"] if missing else "no_subtitles")
             raise EvidenceUnavailable(kind, f"取材失败 · 字幕：{subtitle} · 画面：{visual}", missing_material=True)
-        return await self._store(material)
+        return await self._store(material, force=force)
 
     def cached_material(self, video, languages=None):
         """Return non-expired cached public video material without triggering platform reads."""
@@ -638,36 +635,40 @@ class BrowsingEvidence:
             material["coverage"] = "sampled_visual"
         return failure
 
-    async def _store(self, material, *, expires_at=None):
+    def _protected_material_ids(self) -> set[str]:
+        provider = getattr(getattr(self.runtime, "cache", None), "_browsing_protected_provider", None)
+        return set(provider()) if callable(provider) else set()
+
+    def cleanup_expired(self, *, now: float | None = None) -> int:
+        """Remove expired non-protected `browsing_materials` rows and unlink orphan JSON files."""
+        leases = getattr(getattr(self.runtime, "cache", None), "leases", {}) or {}
+        return _ev_repo.cleanup_browsing_materials(
+            self.store, self.directory, protected=self._protected_material_ids(), raw_leases=leases, now=now
+        )
+
+    async def _store(self, material, *, expires_at=None, force=False):
         material["source_version"] = self.source_version(material)
+        bvid, source_version, now = material["metadata"]["bvid"], material["source_version"], time.time()
+        self.cleanup_expired(now=now)
+        new_expires_at = min(expires_at, now + 21600) if expires_at is not None else now + 21600
+        if not force and (
+            reused := _ev_repo.reuse_browsing_material(
+                self.store, self.directory, bvid, source_version, new_expires_at=new_expires_at, now=now
+            )
+        ):
+            self.runtime.cache.touch(reused[1], seconds=60)
+            return reused[0], material
         raw = json.dumps(material, ensure_ascii=False, sort_keys=True).encode()
         if len(raw) > 2 * 1024 * 1024:
             raise EvidenceUnavailable("too_large", "字幕原始材料超过2MiB，未截断冒充完整读取")
         identity = uuid4().hex
-        path = self.directory / (identity + ".json")
         async with self.runtime.cache.write("browsing", len(raw)) as allowed:
             if len(raw) > allowed:
                 raise EvidenceUnavailable("cache_full", "浏览缓存空间不足")
-            temporary = self.directory / (".download-" + uuid4().hex)
-            try:
-                temporary.write_bytes(raw)
-                temporary.replace(path)
-                self.store.execute(
-                    "INSERT INTO browsing_materials VALUES(?,?,?,?,?,?)",
-                    (
-                        identity,
-                        material["metadata"]["bvid"],
-                        str(Path("browsing") / path.name),
-                        len(raw),
-                        min(expires_at, time.time() + 21600)
-                        if expires_at is not None
-                        else time.time() + 21600,
-                        time.time(),
-                    ),
-                )
-                self.runtime.cache.touch(path, seconds=60)
-            finally:
-                temporary.unlink(missing_ok=True)
+            path = _ev_repo.insert_browsing_material(
+                self.store, self.directory, identity, bvid, raw, new_expires_at, now, source_version
+            )
+            self.runtime.cache.touch(path, seconds=60)
         return identity, material
 
     @staticmethod
@@ -682,11 +683,8 @@ class BrowsingEvidence:
         version = [str(metadata["aid"]), metadata.get("published_at"), str(cid), part["duration"],
                    VideoPartText(metadata, str(cid), text_tracks).version()]
         provider = self._visual_identity()
-        matches = self.store.all(
-            "SELECT f.material_id FROM browsing_stream_frames f JOIN browsing_materials m ON m.id=f.material_id "
-            "WHERE f.bvid=? AND f.cid=? AND f.version=? AND f.provider=? AND f.start<=? AND f.end>? AND m.expires_at>? "
-            "ORDER BY m.created_at DESC, m.rowid DESC LIMIT 4",
-            (metadata["bvid"], str(cid), json.dumps(version), json.dumps(provider), timestamp, timestamp, time.time()),
+        matches = _ev_repo.find_stream_frame_materials(
+            self.store, metadata["bvid"], cid, version, provider, timestamp, now=time.time()
         )
         for item in matches:
             try:

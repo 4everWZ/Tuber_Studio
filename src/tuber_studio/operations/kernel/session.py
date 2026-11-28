@@ -109,13 +109,19 @@ async def _call_single_turn(
         or getattr(runtime, "responses_client", None)
     )
     if client is not None:
+        client_budget = getattr(getattr(client, "config", None), "max_output_tokens", None)
+        call_budget = (
+            max(1024, int(client_budget))
+            if thinking and max_output_tokens is None and type(client_budget) is int and client_budget < 1024
+            else max_output_tokens
+        )
         turn = await client.create(
             responses_input,
             tools=tools if tool_choice != "none" else (),
             tool_choice=tool_choice if tools and tool_choice != "none" else None,
             store=False,
             thinking=thinking,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=call_budget,
         )
         return turn, "responses"
 
@@ -226,6 +232,11 @@ async def run_tool_session(
     """Run native multi-turn tool-calling session until plain-text speech or terminal tool."""
     started = time.perf_counter()
     tools = operation_tool_definitions(format="responses", include=tool_names)
+    effective_max_output_tokens = (
+        max(1024, int(max_output_tokens))
+        if thinking and max_output_tokens is not None
+        else max_output_tokens
+    )
     total_usage: dict[str, int] = {}
     transport_used = "responses"
 
@@ -237,7 +248,7 @@ async def run_tool_session(
             branch_id,
             tools if allow_tools else [],
             tool_choice="auto" if allow_tools else "none",
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=effective_max_output_tokens,
             thinking=thinking,
             responses_client=responses_client,
         )
