@@ -410,7 +410,11 @@ export function LiveSceneCanvas({
           className={[
             styles.canvas,
             "scene-canvas",
-            scene.background === "ocean" ? `${styles.ocean} ocean` : scene.background,
+            scene.background === "aqua_journal"
+              ? `${styles.aquaJournal} aqua_journal`
+              : scene.background === "ocean"
+                ? `${styles.ocean} ocean`
+                : scene.background,
             editable ? `${styles.editing} editing` : "",
           ]
             .filter(Boolean)

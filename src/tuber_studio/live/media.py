@@ -34,7 +34,7 @@ class Scene(StrictModel):
     width: int = Field(default=1920, ge=640, le=3840)
     height: int = Field(default=1080, ge=360, le=2160)
     title: str = Field(default="直播节目", max_length=80)
-    background: Literal["ocean", "transparent"] = "ocean"
+    background: Literal["aqua_journal", "ocean", "transparent"] = "aqua_journal"
     items: list[SceneItem] = Field(min_length=1, max_length=32)
 
 
@@ -64,40 +64,60 @@ class Song(StrictModel):
     lyrics: list[Lyric] = Field(default_factory=list, max_length=1000)
 
 
-ObsLayoutId = Literal["chat", "game"]
-VALID_LAYOUTS: tuple[ObsLayoutId, ...] = ("chat", "game")
+ObsLayoutId = Literal["chat", "karaoke", "game"]
+VALID_LAYOUTS: tuple[ObsLayoutId, ...] = ("chat", "karaoke", "game")
 
 
 def default_scene():
+    """Bilibili-safe 1920x1080 Aqua Journal chat stage layout."""
     entries = [
-        ("title", "title", 60, 35, 1150, 135, ""),
-        ("avatar", "avatar", 220, 120, 900, 800, ""),
-        ("now", "now", 1330, 180, 530, 245, ""),
-        ("queue", "queue", 1330, 450, 530, 555, ""),
-        ("lyrics", "lyrics", 160, 795, 1070, 80, ""),
-        ("chat", "chat", 60, 955, 1200, 95, ""),
-        ("gifts", "gifts", 60, 880, 430, 65, ""),
-        ("shell", "decoration", 1130, 670, 100, 100, "🐚"),
-        ("microphone", "decoration", 935, 585, 115, 180, "🎙️"),
+        ("title", "title", 40, 16, 1840, 60, ""),
+        ("avatar", "avatar", 120, 108, 1040, 780, ""),
+        ("now", "now", 1276, 92, 604, 180, ""),
+        ("queue", "queue", 1276, 288, 604, 608, ""),
+        ("lyrics", "lyrics", 160, 904, 1080, 88, ""),
+        ("chat", "chat", 1276, 92, 604, 804, ""),
+        ("gifts", "gifts", 40, 904, 420, 64, ""),
     ]
     return Scene(
-        background="ocean",
+        background="aqua_journal",
         items=[
             SceneItem(id=i, kind=k, x=x, y=y, width=w, height=h, text=t) for i, k, x, y, w, h, t in entries
         ],
     ).model_dump()
 
 
-def default_game_scene():
-    """Compact bottom-right PiP transparent layout leaving ~75% left/center clear for games/shows."""
+def default_karaoke_scene():
+    """Bilibili-safe 1920x1080 Aqua Journal karaoke layout highlighting song queue and lyrics."""
     entries = [
-        ("title", "title", 32, 24, 520, 60, "", True),
-        ("now", "now", 32, 92, 460, 64, "", True),
-        ("avatar", "avatar", 1440, 620, 440, 420, "", True),
-        ("lyrics", "lyrics", 320, 885, 1040, 70, "", True),
-        ("chat", "chat", 320, 965, 1040, 85, "", True),
-        ("gifts", "gifts", 32, 975, 260, 75, "", True),
-        ("queue", "queue", 1440, 24, 440, 240, "", False),
+        ("title", "title", 40, 16, 1840, 60, "", True),
+        ("avatar", "avatar", 100, 108, 1060, 780, "", True),
+        ("now", "now", 1276, 92, 604, 240, "", True),
+        ("queue", "queue", 1276, 348, 604, 548, "", True),
+        ("lyrics", "lyrics", 120, 904, 1120, 88, "", True),
+        ("chat", "chat", 1276, 92, 604, 804, "", False),
+        ("gifts", "gifts", 40, 16, 320, 56, "", False),
+    ]
+    return Scene(
+        title="点歌听歌会",
+        background="aqua_journal",
+        items=[
+            SceneItem(id=i, kind=k, x=x, y=y, width=w, height=h, text=t, visible=v)
+            for i, k, x, y, w, h, t, v in entries
+        ],
+    ).model_dump()
+
+
+def default_game_scene():
+    """Compact bottom-right PiP transparent layout leaving >=80% canvas clear for games/shows."""
+    entries = [
+        ("title", "title", 40, 16, 1200, 56, "", True),
+        ("now", "now", 40, 16, 420, 56, "", False),
+        ("avatar", "avatar", 1520, 632, 360, 360, "", True),
+        ("lyrics", "lyrics", 240, 904, 1240, 88, "", True),
+        ("chat", "chat", 1276, 92, 604, 520, "", False),
+        ("gifts", "gifts", 40, 82, 360, 52, "", False),
+        ("queue", "queue", 1276, 92, 604, 520, "", False),
     ]
     return Scene(
         title="游戏节目",
@@ -111,12 +131,16 @@ def default_game_scene():
 
 def _normalize_layout(layout: str) -> ObsLayoutId:
     if layout not in VALID_LAYOUTS:
-        raise ValueError("未知场景布局，仅支持 chat 或 game")
+        raise ValueError("未知场景布局，仅支持 chat、karaoke 或 game")
     return layout  # type: ignore[return-value]
 
 
 def _default_for_layout(layout: ObsLayoutId) -> dict:
-    return default_game_scene() if layout == "game" else default_scene()
+    if layout == "game":
+        return default_game_scene()
+    if layout == "karaoke":
+        return default_karaoke_scene()
+    return default_scene()
 
 
 def _validate_scene_dict(value) -> dict:
@@ -185,11 +209,11 @@ class LiveMedia:
 
     def _profiles(self) -> dict[str, dict]:
         raw = self.store.get("live_scene_profiles")
-        if isinstance(raw, dict) and "chat" in raw and "game" in raw:
-            return {"chat": raw["chat"], "game": raw["game"]}
-        chat_scene = (raw.get("chat") if isinstance(raw, dict) else None) or self.store.get("live_scene") or default_scene()
-        game_scene = (raw.get("game") if isinstance(raw, dict) else None) or default_game_scene()
-        return {"chat": chat_scene, "game": game_scene}
+        raw_dict = raw if isinstance(raw, dict) else {}
+        chat_scene = raw_dict.get("chat") or self.store.get("live_scene") or default_scene()
+        karaoke_scene = raw_dict.get("karaoke") or default_karaoke_scene()
+        game_scene = raw_dict.get("game") or default_game_scene()
+        return {"chat": chat_scene, "karaoke": karaoke_scene, "game": game_scene}
 
     def scene_for(self, layout: str) -> dict:
         target = _normalize_layout(layout)
@@ -211,7 +235,11 @@ class LiveMedia:
             "active_layout": ls["active_layout"],
             "layout_locked": ls["layout_locked"],
             "profiles": self._profiles(),
-            "defaults": {"chat": default_scene(), "game": default_game_scene()},
+            "defaults": {
+                "chat": default_scene(),
+                "karaoke": default_karaoke_scene(),
+                "game": default_game_scene(),
+            },
         }
 
     def scene(self, layout: str | None = None):

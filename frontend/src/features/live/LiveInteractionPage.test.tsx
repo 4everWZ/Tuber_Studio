@@ -112,20 +112,20 @@ function buildFineSettings() {
   };
 }
 
-function makeScene(layout: "chat" | "game", title: string): SceneData {
+function makeScene(layout: "chat" | "karaoke" | "game", title: string): SceneData {
   return {
     width: 1920,
     height: 1080,
     title,
-    background: layout === "game" ? "transparent" : "ocean",
+    background: layout === "game" ? "transparent" : "aqua_journal",
     items: [
       {
         id: "avatar",
         kind: "avatar",
-        x: layout === "game" ? 1440 : 220,
-        y: layout === "game" ? 620 : 120,
-        width: layout === "game" ? 440 : 400,
-        height: layout === "game" ? 420 : 400,
+        x: layout === "game" ? 1520 : 120,
+        y: layout === "game" ? 632 : 108,
+        width: layout === "game" ? 360 : 1040,
+        height: layout === "game" ? 360 : 780,
         z: 2,
         visible: true,
         locked: false,
@@ -687,8 +687,9 @@ describe("LiveInteractionPage & Dual-Layout LiveScenePage", () => {
 
   it("supports dual OBS layout editing (chat vs game), transparent checkerboard preview, and layout-scoped reset/save in LiveScenePage", async () => {
     const requests: Array<{ url: string; method: string; body?: unknown }> = [];
-    const profiles: Record<"chat" | "game", SceneData> = {
+    const profiles: Record<"chat" | "karaoke" | "game", SceneData> = {
       chat: makeScene("chat", "深海闲聊主舞台"),
+      karaoke: makeScene("karaoke", "点歌听歌会"),
       game: makeScene("game", "游戏 PiP 透明层"),
     };
 
@@ -742,6 +743,12 @@ describe("LiveInteractionPage & Dual-Layout LiveScenePage", () => {
     await waitFor(() => {
       expect((document.getElementById("scene-title") as HTMLInputElement).value).toBe("深海闲聊主舞台");
       expect(document.getElementById("scene-layout-locked-badge")?.textContent).toContain("已手动锁定");
+    });
+
+    // Switch to karaoke profile -> loads aqua_journal karaoke layout
+    fireEvent.click(document.querySelector('[data-scene-profile="karaoke"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect((document.getElementById("scene-title") as HTMLInputElement).value).toBe("点歌听歌会");
     });
 
     // Switch to game profile -> loads transparent PiP layout & shows checkerboard preview

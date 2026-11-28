@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { BroadcastStage } from "./BroadcastStage";
 import type {
   ExtendedLiveShowsStatusData,
   LivePollState,
@@ -6,7 +7,6 @@ import type {
   RundownRuntimeState,
 } from "./consoleTypes";
 import { formatElapsed, formatSongQuality } from "./liveControls";
-import { LiveSceneCanvas } from "./LiveSceneCanvas";
 import styles from "./LiveWorkbench.module.css";
 import { OvertimeHud } from "./OvertimeHud";
 import { ShowStageLayer } from "./ShowStageLayer";
@@ -115,7 +115,11 @@ export function StageMonitor({
         <div className={styles.topBarCluster}>
           <h2 id="desk-program-title">主舞台监视器</h2>
           <span className={styles.deskChip} data-stage-layout-badge>
-            {activeLayout === "game" ? "🎮 游戏布局" : "💬 闲聊布局"}
+            {activeLayout === "game"
+              ? "🎮 游戏布局"
+              : activeLayout === "karaoke"
+                ? "🎤 歌回布局"
+                : "💬 闲聊布局"}
           </span>
         </div>
 
@@ -144,17 +148,25 @@ export function StageMonitor({
         data-desk-preview
         data-layer-mode={layerMode}
       >
-        {layerMode !== "show_only" && (
-          <LiveSceneCanvas scene={view?.scene} view={view} editable={false} />
-        )}
-        {layerMode !== "scene_only" && (
+        {layerMode !== "show_only" ? (
+          <BroadcastStage
+            scene={view?.scene}
+            view={view}
+            shows={shows}
+            poll={poll}
+            rundown={rundown}
+            layout={activeLayout}
+            showsEnabled={layerMode === "all"}
+          />
+        ) : (
           <>
             <ShowStageLayer
               shows={shows}
               poll={poll}
               rundown={rundown}
-              previewStandby={layerMode === "show_only"}
+              previewStandby
               compact
+              theme={activeLayout === "game" ? "dark_glass" : "aqua_journal"}
             />
             <OvertimeHud
               shows={shows}

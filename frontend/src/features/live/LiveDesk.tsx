@@ -260,7 +260,7 @@ export function LiveDesk({
           setShows((prev) => ({ ...(prev || {}), scene_layout: res }));
         }
         return patch.layout
-          ? `已切换至${patch.layout === "game" ? "游戏" : "闲聊"} OBS 布局。`
+          ? `已切换至${patch.layout === "game" ? "游戏" : patch.layout === "karaoke" ? "歌回" : "闲聊"} OBS 布局。`
           : res?.layout_locked
             ? "已锁定当前 OBS 布局。"
             : "已解锁 OBS 布局自动切换。";

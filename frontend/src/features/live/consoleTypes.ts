@@ -8,7 +8,7 @@ import type {
   TurtleSoupStatusData,
 } from "./types";
 
-export type ObsLayoutId = "chat" | "game";
+export type ObsLayoutId = "chat" | "karaoke" | "game";
 
 export interface SceneLayoutState {
   active_layout: ObsLayoutId;
@@ -140,6 +140,8 @@ export interface ShowStageLayerProps {
   character?: LiveShowsStatusData["character"];
   previewStandby?: boolean;
   compact?: boolean;
+  embedded?: boolean;
+  theme?: "aqua_journal" | "dark_glass";
   className?: string;
 }
 

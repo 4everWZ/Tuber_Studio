@@ -1,22 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPost, apiRequest, studioPath, studioWsUrl } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
-import { LiveSceneCanvas } from "./LiveSceneCanvas";
-import { OvertimeHud } from "./OvertimeHud";
+import { BroadcastStage } from "./BroadcastStage";
 import styles from "./OverlayPlayer.module.css";
 import type {
   ExtendedLiveShowsStatusData,
   ObsLayoutId,
-  RundownRuntimeState,
 } from "./consoleTypes";
 import { buildSilentWavBlob } from "./liveControls";
 import type {
-  ColdDirectorStatusData,
   LiveViewData,
   OverlayActiveJob,
   OverlayPlayMessage,
   OverlayWsMessage,
-  OvertimeStatusData,
   PlaybackSnapshot,
 } from "./types";
 
@@ -25,8 +21,13 @@ const AUTH_CLOSE_CODES = new Set([1008, 4401, 4403]);
 function readRequestedLayout(): ObsLayoutId | null {
   if (typeof window === "undefined") return null;
   const raw = new URLSearchParams(window.location.search).get("layout");
-  if (raw === "game" || raw === "chat") return raw;
+  if (raw === "game" || raw === "karaoke" || raw === "chat") return raw;
   return null;
+}
+
+function readShowsEnabled(): boolean {
+  if (typeof window === "undefined") return true;
+  return new URLSearchParams(window.location.search).get("shows") !== "0";
 }
 
 function computeMouth(job: OverlayActiveJob | null, audio: HTMLAudioElement): number {
@@ -58,9 +59,7 @@ function buildProjectionPlayback(
 
 export function OverlayPlayerApp() {
   const [projectionView, setProjectionView] = useState<LiveViewData | null>(null);
-  const [overtime, setOvertime] = useState<OvertimeStatusData | null>(null);
-  const [coldDirector, setColdDirector] = useState<ColdDirectorStatusData | null>(null);
-  const [rundown, setRundown] = useState<RundownRuntimeState | null>(null);
+  const [shows, setShows] = useState<ExtendedLiveShowsStatusData | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<{
     text: string;
     error: boolean;
@@ -94,7 +93,7 @@ export function OverlayPlayerApp() {
     const currentView = viewRef.current;
     if (!currentView) return;
     const audio = getAudio();
-    const playback = buildProjectionPlayback(activeRef.current, audio);
+    const playback = buildProjectionPlayback(activeRef.current, audio) ?? currentView.playback ?? null;
     setProjectionView({ ...currentView, playback });
   }, [getAudio]);
 
@@ -153,6 +152,9 @@ export function OverlayPlayerApp() {
       audio.load?.();
     } catch {
       // Ignore unimplemented jsdom HTMLMediaElement.load
+    }
+    if (viewRef.current) {
+      viewRef.current = { ...viewRef.current, playback: null };
     }
     draw();
   }, [getAudio, draw]);
@@ -253,10 +255,7 @@ export function OverlayPlayerApp() {
         draw();
       }
       if (showsRes.status === "fulfilled" && showsRes.value && typeof showsRes.value === "object") {
-        const shows = showsRes.value;
-        if ("overtime" in shows) setOvertime(shows.overtime ?? null);
-        if ("cold_director" in shows) setColdDirector(shows.cold_director ?? null);
-        if ("rundown" in shows) setRundown(shows.rundown ?? null);
+        setShows(showsRes.value);
       }
     } catch {
       // The playback websocket owns connection failure and cancellation.
@@ -459,19 +458,24 @@ export function OverlayPlayerApp() {
     }
   };
 
+  const requestedLayout = readRequestedLayout();
+  const showsEnabled = readShowsEnabled();
+
   return (
     <div className={styles.overlayRoot}>
-      <LiveSceneCanvas
+      <BroadcastStage
         id="scene"
         className={styles.sceneBox}
         scene={projectionView?.scene}
         view={projectionView}
-        editable={false}
+        shows={shows}
+        layout={requestedLayout}
+        showsEnabled={showsEnabled}
         readMouth={readCurrentMouth}
       />
-      <OvertimeHud overtime={overtime} coldDirector={coldDirector} rundown={rundown} />
       <span
         id="connection"
+        hidden={!connectionStatus.text}
         className={
           connectionStatus.error
             ? `connection error ${styles.connection} ${styles.connectionError}`

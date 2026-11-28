@@ -32,7 +32,7 @@ const FALLBACK_GAME_CATALOG: RundownGameCatalogItem[] = [
   {
     kind: "song_party",
     label: "点歌听歌会",
-    default_layout: "chat",
+    default_layout: "karaoke",
     description: "弹幕点歌合唱与轻氛围伴播。",
   },
   {
@@ -58,7 +58,7 @@ const SEGMENT_KIND_OPTIONS: Array<{
   { kind: "draw_and_guess", label: "🎨 你画我猜 2.0", defaultLayout: "game" },
   { kind: "turtle_soup", label: "🐢 灵魂海龟汤", defaultLayout: "game" },
   { kind: "roast_radio", label: "🎙️ 锐评辩论", defaultLayout: "chat" },
-  { kind: "song_party", label: "🎵 点歌听歌会", defaultLayout: "chat" },
+  { kind: "song_party", label: "🎵 点歌听歌会", defaultLayout: "karaoke" },
   { kind: "stardew_valley", label: "🌾 星露谷物语", defaultLayout: "game" },
   { kind: "pvz", label: "🌻 植物大战僵尸", defaultLayout: "game" },
 ];
@@ -781,6 +781,7 @@ export function RundownBuilderPanel({
                     }
                   >
                     <option value="chat">💬 闲聊全屏布局 (chat)</option>
+                    <option value="karaoke">🎤 歌回点歌布局 (karaoke)</option>
                     <option value="game">🎮 游戏画中画布局 (game)</option>
                   </select>
                 </label>

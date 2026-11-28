@@ -8,7 +8,7 @@ export type SceneItemKind =
   | "gifts"
   | "decoration";
 
-export type SceneBackground = "ocean" | "transparent";
+export type SceneBackground = "aqua_journal" | "ocean" | "transparent";
 
 export interface SceneItem {
   id: string;

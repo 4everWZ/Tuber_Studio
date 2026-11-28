@@ -1,0 +1,784 @@
+.viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: transparent;
+  border-radius: inherit;
+  isolation: isolate;
+}
+
+.stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: top left;
+  overflow: hidden;
+  font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  box-sizing: border-box;
+}
+
+/* ── Backgrounds ── */
+.bgAquaJournal {
+  color: #0f223d;
+  background:
+    radial-gradient(ellipse at 14% 16%, rgba(186, 230, 253, 0.58), transparent 46%),
+    radial-gradient(ellipse at 86% 84%, rgba(153, 246, 228, 0.46), transparent 42%),
+    radial-gradient(ellipse at 72% 18%, rgba(254, 243, 199, 0.42), transparent 36%),
+    linear-gradient(155deg, #f8fbff 0%, #f3f9ff 48%, #e9f5fe 100%);
+}
+
+.bgAquaJournal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(14, 165, 233, 0.14) 1px, transparent 1px);
+  background-size: 28px 28px;
+  pointer-events: none;
+}
+
+.bgOcean {
+  color: #f0f9ff;
+  background:
+    radial-gradient(ellipse at 80% 10%, rgba(119, 231, 234, 0.45), transparent 48%),
+    radial-gradient(ellipse at 20% 85%, rgba(56, 189, 248, 0.25), transparent 45%),
+    linear-gradient(125deg, #0b3353 0%, #0d5b7a 52%, #0a3c61 100%);
+}
+
+.bgTransparent {
+  background: transparent;
+}
+
+/* ── Theme Tokens ── */
+.themeLight {
+  --bs-surface: rgba(255, 255, 255, 0.86);
+  --bs-surface-strong: rgba(255, 255, 255, 0.94);
+  --bs-surface-muted: rgba(236, 246, 255, 0.85);
+  --bs-border: rgba(14, 165, 233, 0.28);
+  --bs-border-teal: rgba(13, 148, 136, 0.3);
+  --bs-border-amber: rgba(217, 119, 6, 0.32);
+  --bs-ink: #0f223d;
+  --bs-ink-soft: #334e6f;
+  --bs-muted: #647d9c;
+  --bs-accent: #0284c7;
+  --bs-accent-soft: rgba(14, 165, 233, 0.12);
+  --bs-teal: #0d9488;
+  --bs-teal-soft: rgba(13, 148, 136, 0.12);
+  --bs-amber: #d97706;
+  --bs-amber-soft: rgba(217, 119, 6, 0.14);
+  --bs-shadow: 0 14px 34px rgba(15, 34, 61, 0.08), 0 2px 8px rgba(14, 165, 233, 0.06);
+  --bs-track: rgba(203, 213, 225, 0.58);
+}
+
+.themeDarkGlass {
+  --bs-surface: rgba(10, 18, 34, 0.82);
+  --bs-surface-strong: rgba(12, 21, 38, 0.9);
+  --bs-surface-muted: rgba(20, 32, 56, 0.82);
+  --bs-border: rgba(56, 189, 248, 0.34);
+  --bs-border-teal: rgba(45, 212, 191, 0.36);
+  --bs-border-amber: rgba(251, 191, 36, 0.38);
+  --bs-ink: #f8fafc;
+  --bs-ink-soft: #cbd5e1;
+  --bs-muted: #94a3b8;
+  --bs-accent: #38bdf8;
+  --bs-accent-soft: rgba(56, 189, 248, 0.18);
+  --bs-teal: #2dd4bf;
+  --bs-teal-soft: rgba(45, 212, 191, 0.16);
+  --bs-amber: #fbbf24;
+  --bs-amber-soft: rgba(251, 191, 36, 0.18);
+  --bs-shadow: 0 14px 36px rgba(2, 6, 23, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --bs-track: rgba(30, 41, 59, 0.86);
+}
+
+/* ── TopBroadcastRibbon (y: 16..76) ── */
+.topRibbon {
+  position: absolute;
+  left: 40px;
+  top: 16px;
+  width: 1840px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 14px;
+  box-sizing: border-box;
+  border-radius: 18px;
+  background: var(--bs-surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--bs-border);
+  box-shadow: var(--bs-shadow);
+  color: var(--bs-ink);
+  z-index: 30;
+  pointer-events: none;
+}
+
+.topRibbonGame {
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: none;
+  box-shadow: none;
+}
+
+.ribbonCluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ribbonCapsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 14px;
+  background: var(--bs-surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--bs-border);
+  box-shadow: var(--bs-shadow);
+  color: var(--bs-ink);
+}
+
+.liveDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--bs-teal);
+  box-shadow: 0 0 0 4px var(--bs-teal-soft);
+  flex: none;
+}
+
+.channelTitle {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: var(--bs-ink);
+  white-space: nowrap;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.characterChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--bs-accent-soft);
+  color: var(--bs-accent);
+  border: 1px solid var(--bs-border);
+  white-space: nowrap;
+}
+
+.mutedChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(225, 29, 72, 0.14);
+  color: #e11d48;
+  border: 1px solid rgba(225, 29, 72, 0.3);
+  white-space: nowrap;
+}
+
+.rundownPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bs-accent-soft);
+  border: 1px solid var(--bs-border);
+  color: var(--bs-ink);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rundownTimer {
+  color: var(--bs-accent);
+  font-weight: 800;
+}
+
+.overtimeCapsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bs-amber-soft);
+  border: 1px solid var(--bs-border-amber);
+  color: var(--bs-ink);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.overtimeTitle {
+  font-weight: 750;
+  color: var(--bs-amber);
+}
+
+.overtimeTrack {
+  width: 92px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bs-track);
+  overflow: hidden;
+  flex: none;
+}
+
+.overtimeFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #f59e0b);
+  transition: width 0.35s ease;
+}
+
+.overtimeMeta {
+  color: var(--bs-ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.overtimeStatusLine {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bs-ink-soft);
+  font-size: 12px;
+}
+
+.nowPlayingPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bs-teal-soft);
+  border: 1px solid var(--bs-border-teal);
+  color: var(--bs-ink);
+  font-size: 13px;
+  font-weight: 700;
+  max-width: 300px;
+  white-space: nowrap;
+}
+
+.nowPlayingText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coldBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--bs-surface-muted);
+  border: 1px solid var(--bs-border);
+  color: var(--bs-ink-soft);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.giftToast {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--bs-amber-soft);
+  border: 1px solid var(--bs-border-amber);
+  color: var(--bs-ink);
+  font-size: 13px;
+  font-weight: 650;
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── AvatarStageSlot ── */
+.avatarSlot {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.avatarSlotStage {
+  left: 96px;
+  top: 108px;
+  width: 1080px;
+  height: 780px;
+}
+
+.avatarSlotPip {
+  left: 1520px;
+  top: 632px;
+  width: 360px;
+  height: 360px;
+}
+
+.avatarAura {
+  position: absolute;
+  bottom: 24px;
+  width: 62%;
+  height: 76px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(14, 165, 233, 0.22), transparent 72%);
+  filter: blur(8px);
+  pointer-events: none;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.avatarAuraSpeaking {
+  background: radial-gradient(ellipse at center, rgba(13, 148, 136, 0.34), transparent 72%);
+  transform: scale(1.08);
+}
+
+.avatarBody {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: aquaBreathe 4.6s ease-in-out infinite;
+  transition: transform 0.12s ease-out;
+}
+
+.avatarBodyPip {
+  animation: aquaBreathe 5.2s ease-in-out infinite;
+}
+
+.avatarImg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 16px 26px rgba(15, 34, 61, 0.18));
+}
+
+.avatarImgPip {
+  filter: drop-shadow(0 10px 20px rgba(2, 6, 23, 0.38));
+}
+
+.avatarEmpty {
+  padding: 16px 26px;
+  border-radius: 18px;
+  background: var(--bs-surface);
+  border: 1px solid var(--bs-border);
+  color: var(--bs-ink-soft);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+/* ── Mutually Exclusive RightStageSlot (x: 1276..1880, y: 92..896) ── */
+.rightSlot {
+  position: absolute;
+  left: 1276px;
+  top: 92px;
+  width: 604px;
+  height: 804px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  overflow: hidden;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.rightSlotGame {
+  height: 524px;
+}
+
+.rightCard {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bs-surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--bs-border);
+  border-radius: 22px;
+  box-shadow: var(--bs-shadow);
+  padding: 20px 22px;
+  color: var(--bs-ink);
+}
+
+.karaokeStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--bs-accent);
+  letter-spacing: 0.3px;
+}
+
+.sectionPill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--bs-accent-soft);
+  color: var(--bs-accent);
+  border: 1px solid var(--bs-border);
+}
+
+.nowRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.disc {
+  width: 78px;
+  height: 78px;
+  border-radius: 18px;
+  flex: none;
+  background: linear-gradient(135deg, #0284c7, #0d9488);
+  border: 1px solid var(--bs-border);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.discImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.songMeta {
+  min-width: 0;
+  flex: 1;
+}
+
+.songTitle {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--bs-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.songSub {
+  margin: 0;
+  font-size: 14px;
+  color: var(--bs-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.songProgress {
+  margin-top: 14px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bs-track);
+  overflow: hidden;
+}
+
+.songProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #0d9488);
+  transition: width 0.2s linear;
+}
+
+.queueCard {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.queueList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.queueItem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--bs-surface-muted);
+  border: 1px solid var(--bs-border);
+}
+
+.queueIndex {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  background: var(--bs-accent-soft);
+  color: var(--bs-accent);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.queueInfo {
+  min-width: 0;
+  flex: 1;
+}
+
+.queueSongTitle {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--bs-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queueRequester {
+  display: block;
+  font-size: 12px;
+  color: var(--bs-muted);
+  margin-top: 2px;
+}
+
+.queueEmpty {
+  margin: 12px 0 0;
+  font-size: 15px;
+  color: var(--bs-muted);
+  line-height: 1.6;
+}
+
+/* ── DanmakuBubbleFeed (xfgryujk/blivechat inspired) ── */
+.danmakuFeed {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 6px 2px;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 100%);
+}
+
+.danmakuBubble {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: var(--bs-surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--bs-border);
+  box-shadow: 0 10px 24px rgba(15, 34, 61, 0.06);
+  animation: bubbleRise 0.28s ease;
+}
+
+.danmakuGiftBubble {
+  background: var(--bs-amber-soft);
+  border-color: var(--bs-border-amber);
+}
+
+.danmakuAvatarBadge {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 14px;
+  font-weight: 800;
+  background: var(--bs-accent-soft);
+  color: var(--bs-accent);
+  border: 1px solid var(--bs-border);
+}
+
+.danmakuGiftBadge {
+  background: var(--bs-amber-soft);
+  color: var(--bs-amber);
+  border-color: var(--bs-border-amber);
+}
+
+.danmakuBody {
+  min-width: 0;
+  flex: 1;
+}
+
+.danmakuMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.danmakuAuthor {
+  font-size: 14px;
+  font-weight: 750;
+  color: var(--bs-accent);
+}
+
+.danmakuRoleBadge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bs-teal-soft);
+  color: var(--bs-teal);
+}
+
+.danmakuText {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--bs-ink);
+  overflow-wrap: anywhere;
+}
+
+.danmakuIdleHint {
+  align-self: flex-end;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--bs-surface);
+  border: 1px solid var(--bs-border);
+  color: var(--bs-muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ── CaptionLowerThird (y: 904..992, clearing bottom 88px Bilibili controls) ── */
+.captionLowerThird {
+  position: absolute;
+  left: 160px;
+  top: 904px;
+  width: 1600px;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 25;
+  pointer-events: none;
+}
+
+.captionLowerThirdGame {
+  left: 180px;
+  width: 1310px;
+}
+
+.captionPill {
+  max-width: 100%;
+  padding: 12px 32px;
+  border-radius: 999px;
+  background: var(--bs-surface-strong);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--bs-border);
+  box-shadow: var(--bs-shadow);
+  color: var(--bs-ink);
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.captionPillDark {
+  background: rgba(9, 14, 28, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #f8fafc;
+  text-shadow:
+    -1px -1px 0 rgba(2, 6, 23, 0.9),
+    1px -1px 0 rgba(2, 6, 23, 0.9),
+    -1px 1px 0 rgba(2, 6, 23, 0.9),
+    1px 1px 0 rgba(2, 6, 23, 0.9);
+}
+
+.aiLabel {
+  position: absolute;
+  bottom: 12px;
+  left: 40px;
+  font-size: 14px;
+  color: var(--bs-muted);
+  pointer-events: none;
+  z-index: 15;
+}
+
+@keyframes aquaBreathe {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.012);
+  }
+}
+
+@keyframes bubbleRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatarBody,
+  .avatarBodyPip,
+  .danmakuBubble {
+    animation: none !important;
+  }
+}

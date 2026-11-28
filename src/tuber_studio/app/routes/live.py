@@ -9,7 +9,6 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Literal
 from uuid import UUID
 
 from fastapi import Body, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -24,7 +23,9 @@ from ...live.media import (
     MAX_UPLOAD,
     MEDIA_TYPES,
     MusicSettings,
+    ObsLayoutId,
     default_game_scene,
+    default_karaoke_scene,
     default_scene,
     inspect_audio,
 )
@@ -56,7 +57,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
     view_dep = [Depends(auth.require_view)]
     prefix = "/api/v1/live"
 
-    def view(*, operator: bool = False, layout: Literal["chat", "game"] | None = None):
+    def view(*, operator: bool = False, layout: ObsLayoutId | None = None):
         queued = []
         for identity in runtime.live.queue:
             job = store.job(identity)
@@ -145,7 +146,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             temporary.unlink(missing_ok=True)
 
     @app.get(prefix + "/view", dependencies=view_dep, responses=ERROR_RESPONSES, tags=["live"])
-    async def live_view(request: Request, layout: Literal["chat", "game"] | None = Query(default=None)):
+    async def live_view(request: Request, layout: ObsLayoutId | None = Query(default=None)):
         return view(operator=auth.admin_ok(request), layout=layout)
 
     @app.get(prefix + "/studio", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
@@ -178,13 +179,13 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         return media.scene_profiles()
 
     @app.get(prefix + "/scene", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
-    async def get_scene(layout: Literal["chat", "game"] | None = Query(default=None)):
+    async def get_scene(layout: ObsLayoutId | None = Query(default=None)):
         return media.scene(layout=layout)
 
     @app.put(prefix + "/scene", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def save_scene(
         data: dict = Body(...),
-        layout: Literal["chat", "game"] | None = Query(default=None),
+        layout: ObsLayoutId | None = Query(default=None),
     ):
         payload = dict(data)
         body_layout = payload.pop("layout", None)
@@ -195,8 +196,12 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         return saved
 
     @app.get(prefix + "/scene/default", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
-    async def reset_scene(layout: Literal["chat", "game"] | None = Query(default=None)):
-        return default_game_scene() if layout == "game" else default_scene()
+    async def reset_scene(layout: ObsLayoutId | None = Query(default=None)):
+        if layout == "game":
+            return default_game_scene()
+        if layout == "karaoke":
+            return default_karaoke_scene()
+        return default_scene()
 
     @app.post(prefix + "/scene/layout", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def set_scene_layout(data: dict = Body(default_factory=dict)):

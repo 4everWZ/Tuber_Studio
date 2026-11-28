@@ -249,6 +249,20 @@ export function BroadcastTopBar({
                 <button
                   type="button"
                   role="menuitem"
+                  data-copy-obs="karaoke"
+                  onClick={() => {
+                    onCopyUrl(
+                      buildOverlayLayoutUrl(overlayUrl, "karaoke"),
+                      "/overlay?layout=karaoke (歌回固定源)"
+                    );
+                    setObsMenuOpen(false);
+                  }}
+                >
+                  复制 /overlay?layout=karaoke (歌回固定源)
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   data-copy-obs="chat"
                   onClick={() => {
                     onCopyUrl(
@@ -328,6 +342,15 @@ export function BroadcastTopBar({
               onClick={() => onLayoutChange({ layout: "chat" })}
             >
               💬 闲聊布局
+            </button>
+            <button
+              type="button"
+              data-layout-btn="karaoke"
+              aria-pressed={sceneLayout.active_layout === "karaoke"}
+              disabled={!canAct}
+              onClick={() => onLayoutChange({ layout: "karaoke" })}
+            >
+              🎤 歌回布局
             </button>
             <button
               type="button"

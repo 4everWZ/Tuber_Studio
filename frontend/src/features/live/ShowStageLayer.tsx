@@ -179,6 +179,8 @@ export function ShowStageLayer({
   character,
   previewStandby = false,
   compact = false,
+  embedded = false,
+  theme = "aqua_journal",
   className,
 }: ShowStageLayerProps) {
   const charName = resolveCharacterName(character ?? shows?.character);
@@ -237,7 +239,12 @@ export function ShowStageLayer({
 
   const hasActiveContent = visible || showTurtleSoup || showRoastRadio || showPoll;
   const stackClass = [
-    compact ? styles.stageLayerCompact : styles.overlayStack,
+    embedded
+      ? styles.stageLayerEmbedded
+      : compact
+        ? styles.stageLayerCompact
+        : styles.overlayStack,
+    theme === "dark_glass" ? styles.themeDarkGlass : styles.themeAquaJournal,
     className ?? "",
   ]
     .filter(Boolean)

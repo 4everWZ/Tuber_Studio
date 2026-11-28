@@ -425,6 +425,128 @@ describe("OverlayPlayerApp", () => {
       expect(pill?.textContent).toContain("12:05");
     });
   });
+
+  it("supports ?layout=karaoke, ?shows=0, mutually exclusive RightStageSlot, and hides idle CaptionLowerThird", async () => {
+    window.history.replaceState(null, "", "/overlay?layout=karaoke");
+    let showActive = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view?layout=karaoke")) {
+          const payload = buildViewPayload();
+          payload.scene.background = "aqua_journal";
+          return Response.json({
+            ...payload,
+            playback: {
+              started: true,
+              paused: false,
+              position: 12,
+              duration: 180,
+              song: {
+                mode: "direct",
+                requester: "星海",
+                song: {
+                  id: "s1",
+                  title: "浅海手账",
+                  artist: "Aqua",
+                  lyrics: [{ time: 5, text: "微光落在笔记本的边缘" }],
+                },
+              },
+            },
+            queue: [
+              {
+                id: "q1",
+                type: "song",
+                requester: "路人甲",
+                media: { mode: "direct", song: { id: "s2", title: "深海回响" } },
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/api/v1/live/shows/status")) {
+          return Response.json({
+            draw_and_guess: showActive
+              ? { active: true, state: "drawing", remaining: 40, category: "动物", revealed_strokes: [] }
+              : { active: false, state: "idle" },
+            scene_layout: { active_layout: "karaoke", layout_locked: false },
+          });
+        }
+        return Response.json({});
+      })
+    );
+
+    const { unmount } = render(<OverlayPlayerApp />);
+
+    await waitFor(() => {
+      const stage = document.querySelector("[data-broadcast-stage]");
+      expect(stage?.getAttribute("data-stage-layout")).toBe("karaoke");
+      expect(document.querySelector("[data-right-slot-mode]")?.getAttribute("data-right-slot-mode")).toBe(
+        "karaoke"
+      );
+      expect(document.querySelector("[data-karaoke-panel]")?.textContent).toContain("深海回响");
+      expect(document.querySelector('[data-stage-zone="caption-lower-third"]')?.textContent).toContain(
+        "微光落在笔记本的边缘"
+      );
+      expect(document.querySelector("[data-ribbon-now-playing]")).toBeNull();
+    });
+    unmount();
+
+    // Active show takes RightStageSlot and collapses song into TopBroadcastRibbon
+    showActive = true;
+    const second = render(<OverlayPlayerApp />);
+    await waitFor(() => {
+      expect(document.querySelector("[data-right-slot-mode]")?.getAttribute("data-right-slot-mode")).toBe(
+        "show"
+      );
+      expect(document.getElementById("draw-guess-container")?.hidden).toBe(false);
+      expect(document.querySelector("[data-ribbon-now-playing]")?.textContent).toContain("浅海手账");
+    });
+    second.unmount();
+
+    // ?shows=0 suppresses active show and returns RightStageSlot to karaoke
+    window.history.replaceState(null, "", "/overlay?layout=karaoke&shows=0");
+    render(<OverlayPlayerApp />);
+    await waitFor(() => {
+      expect(document.querySelector("[data-right-slot-mode]")?.getAttribute("data-right-slot-mode")).toBe(
+        "karaoke"
+      );
+      expect(document.getElementById("draw-guess-container")).toBeNull();
+    });
+  });
+
+  it("renders DanmakuBubbleFeed in chat layout and hides CaptionLowerThird when idle", async () => {
+    window.history.replaceState(null, "", "/overlay?layout=chat");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view?layout=chat")) {
+          const payload = buildViewPayload();
+          payload.scene.background = "aqua_journal";
+          return Response.json({
+            ...payload,
+            events: [
+              { id: 1, type: "chat", display_name: "珊瑚", text: "今天的手账画面好清新！" },
+              { id: 2, type: "gift", display_name: "海月", text: "白饭应援 x1" },
+            ],
+          });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<OverlayPlayerApp />);
+    await waitFor(() => {
+      expect(document.querySelector("[data-right-slot-mode]")?.getAttribute("data-right-slot-mode")).toBe(
+        "danmaku"
+      );
+      expect(document.querySelector("[data-danmaku-feed]")?.textContent).toContain("今天的手账画面好清新！");
+      expect(document.querySelector("[data-ribbon-gift-toast]")?.textContent).toContain("海月");
+      expect(document.querySelector('[data-stage-zone="caption-lower-third"]')).toBeNull();
+    });
+  });
 });
 
 describe("Live2DAvatarCanvas", () => {

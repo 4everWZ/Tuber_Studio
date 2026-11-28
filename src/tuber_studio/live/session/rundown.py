@@ -6,7 +6,7 @@ import time
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from ...core.models import StrictModel
 from ..activity_filter import LivePoll
@@ -44,7 +44,7 @@ GAME_CATALOG: list[dict[str, str]] = [
     {
         "kind": "song_party",
         "label": "点歌听歌会",
-        "default_layout": "chat",
+        "default_layout": "karaoke",
         "description": "弹幕点歌与歌词陪伴歌唱环节",
     },
     {
@@ -89,6 +89,13 @@ class RundownSegment(StrictModel):
     auto_start_show: bool = True
     graceful_finish: bool = True
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_layout_for_kind(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "obs_layout" not in data and data.get("kind") == "song_party":
+            return {**data, "obs_layout": "karaoke"}
+        return data
 
     @field_validator("title")
     @classmethod
@@ -285,7 +292,7 @@ def build_presets() -> list[dict[str, Any]]:
                         title="夜间点歌听歌会",
                         kind="song_party",
                         duration_minutes=20,
-                        obs_layout="chat",
+                        obs_layout="karaoke",
                         auto_start_show=False,
                         graceful_finish=False,
                     ),

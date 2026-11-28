@@ -142,6 +142,7 @@ export function DrawGuessOverlayApp() {
         poll={livePoll}
         rundown={rundown}
         previewStandby={previewMode}
+        theme="aqua_journal"
       />
     </div>
   );

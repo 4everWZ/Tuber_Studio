@@ -94,10 +94,18 @@ export function LiveScenePage({
       setView(nextView);
       setVoiceProfile(sysStatus?.character?.voice_profile || "");
 
-      if (profilesRes && profilesRes.profiles && (profilesRes.profiles.chat || profilesRes.profiles.game)) {
+      if (
+        profilesRes &&
+        profilesRes.profiles &&
+        (profilesRes.profiles.chat || profilesRes.profiles.karaoke || profilesRes.profiles.game)
+      ) {
         setProfilesSupported(true);
         setProfilesMap(profilesRes.profiles);
-        if (profilesRes.active_layout === "chat" || profilesRes.active_layout === "game") {
+        if (
+          profilesRes.active_layout === "chat" ||
+          profilesRes.active_layout === "karaoke" ||
+          profilesRes.active_layout === "game"
+        ) {
           setActiveLayout(profilesRes.active_layout);
         }
         setLayoutLocked(Boolean(profilesRes.layout_locked));
@@ -162,7 +170,11 @@ export function LiveScenePage({
       if (profilesRes?.profiles) {
         setProfilesSupported(true);
         setProfilesMap(profilesRes.profiles);
-        if (profilesRes.active_layout === "chat" || profilesRes.active_layout === "game") {
+        if (
+          profilesRes.active_layout === "chat" ||
+          profilesRes.active_layout === "karaoke" ||
+          profilesRes.active_layout === "game"
+        ) {
           setActiveLayout(profilesRes.active_layout);
         }
         setLayoutLocked(Boolean(profilesRes.layout_locked));
@@ -356,6 +368,18 @@ export function LiveScenePage({
           <button
             type="button"
             className={sceneStyles.profileBtn}
+            data-scene-profile="karaoke"
+            aria-pressed={selectedLayout === "karaoke"}
+            onClick={() => void handleSelectProfile("karaoke")}
+          >
+            <span>🎤 歌回 OBS 布局 (karaoke)</span>
+            {activeLayout === "karaoke" && (
+              <span className={sceneStyles.activeBadge}>当前直播生效</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={sceneStyles.profileBtn}
             data-scene-profile="game"
             aria-pressed={selectedLayout === "game"}
             onClick={() => void handleSelectProfile("game")}
@@ -368,7 +392,12 @@ export function LiveScenePage({
         </div>
         <div className={sceneStyles.profileStatusMeta}>
           <span id="scene-active-layout-label">
-            直播间当前输出：{activeLayout === "game" ? "🎮 游戏布局 (game)" : "💬 闲聊布局 (chat)"}
+            直播间当前输出：
+            {activeLayout === "game"
+              ? "🎮 游戏布局 (game)"
+              : activeLayout === "karaoke"
+                ? "🎤 歌回布局 (karaoke)"
+                : "💬 闲聊布局 (chat)"}
           </span>
           {layoutLocked ? (
             <span id="scene-layout-locked-badge" className={sceneStyles.lockedBadge}>
@@ -438,7 +467,7 @@ export function LiveScenePage({
               背景
               <select
                 id="scene-background"
-                value={draftScene?.background ?? "ocean"}
+                value={draftScene?.background ?? "aqua_journal"}
                 onChange={(e) => {
                   if (!draftScene) return;
                   markChanged({
@@ -447,6 +476,7 @@ export function LiveScenePage({
                   });
                 }}
               >
+                <option value="aqua_journal">浅海手账</option>
                 <option value="ocean">深海小窝</option>
                 <option value="transparent">透明 · OBS 叠加</option>
               </select>
@@ -481,8 +511,13 @@ export function LiveScenePage({
         <section className={styles.stageArea}>
           <div className={styles.stageToolbar}>
             <span>
-              <i className={styles.dot} /> 场景编排（{selectedLayout === "game" ? "游戏 PiP" : "闲聊主舞台"}）{" "}
-              <small>预览静音</small>
+              <i className={styles.dot} /> 场景编排（
+              {selectedLayout === "game"
+                ? "游戏 PiP"
+                : selectedLayout === "karaoke"
+                  ? "歌回点歌"
+                  : "闲聊主舞台"}
+              ） <small>预览静音</small>
               {isTransparent && (
                 <span className={sceneStyles.transparentTag} data-transparent-preview="true" style={{ marginLeft: 8 }}>
                   透明棋盘预览 · OBS 叠加

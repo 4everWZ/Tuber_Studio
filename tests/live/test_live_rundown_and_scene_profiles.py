@@ -11,10 +11,10 @@ from tuber_studio.app import create_app
 from tuber_studio.core.models import Event
 from tuber_studio.live.activity_filter import LiveActivityFilter, LivePoll
 from tuber_studio.live.facade import live_facade
-from tuber_studio.live.media import default_game_scene, default_scene
+from tuber_studio.live.media import default_game_scene, default_karaoke_scene, default_scene
 from tuber_studio.live.session.cold_director import ColdRoomDirector
 from tuber_studio.live.session.overtime_theater import OvertimeTheater
-from tuber_studio.live.session.rundown import GAME_CATALOG, RundownPlan, build_presets
+from tuber_studio.live.session.rundown import GAME_CATALOG, RundownPlan, RundownSegment, build_presets
 
 
 class _OverlayRecorder:
@@ -25,29 +25,54 @@ class _OverlayRecorder:
         self.messages.append(message)
 
 
-def test_dual_scene_layouts_and_profile_persistence(runtime):
+def test_three_scene_layouts_and_profile_persistence(runtime):
     chat_def = default_scene()
+    karaoke_def = default_karaoke_scene()
     game_def = default_game_scene()
-    assert chat_def["background"] == "ocean"
+    assert chat_def["background"] == "aqua_journal"
+    assert karaoke_def["background"] == "aqua_journal"
     assert game_def["background"] == "transparent"
+    assert not any(item["kind"] == "decoration" for item in chat_def["items"])
 
     avatar = next(item for item in game_def["items"] if item["kind"] == "avatar")
-    assert (avatar["x"], avatar["y"], avatar["width"], avatar["height"]) == (1440, 620, 440, 420)
+    assert (avatar["x"], avatar["y"], avatar["width"], avatar["height"]) == (1520, 632, 360, 360)
+    # Bilibili bottom 88px safe-zone check (y + height <= 992)
     assert all(
-        item["x"] + item["width"] <= game_def["width"] and item["y"] + item["height"] <= game_def["height"]
+        item["x"] + item["width"] <= game_def["width"] and item["y"] + item["height"] <= 992
         for item in game_def["items"]
+    )
+    assert all(
+        item["x"] + item["width"] <= chat_def["width"] and item["y"] + item["height"] <= 992
+        for item in chat_def["items"]
     )
 
     media = runtime.live.media
     assert media.layout_state() == {"active_layout": "chat", "layout_locked": False}
     assert media.scene() == chat_def
+    assert media.scene_for("karaoke") == karaoke_def
     assert media.scene_for("game") == game_def
+
+    # Backward compatibility: legacy saved profiles missing "karaoke" get filled with default_karaoke_scene()
+    media.store.set("live_scene_profiles", {"chat": chat_def, "game": game_def})
+    profiles = media.scene_profiles()
+    assert set(profiles["profiles"]) == {"chat", "karaoke", "game"}
+    assert profiles["profiles"]["karaoke"] == karaoke_def
+
+    # song_party defaults to karaoke layout
+    song_seg = RundownSegment(title="夜间点歌", kind="song_party")
+    assert song_seg.obs_layout == "karaoke"
+    assert next(g for g in GAME_CATALOG if g["kind"] == "song_party")["default_layout"] == "karaoke"
 
     custom_game = default_game_scene()
     custom_game["title"] = "星露谷游戏布局"
     assert media.save_scene_for("game", custom_game)["title"] == "星露谷游戏布局"
-    # Saving game profile does not overwrite chat profile
+    # Saving game profile does not overwrite chat or karaoke profiles
     assert media.scene_for("chat")["title"] == chat_def["title"]
+    assert media.scene_for("karaoke")["title"] == karaoke_def["title"]
+
+    media.set_layout(layout="karaoke", locked=False)
+    assert media.layout_state() == {"active_layout": "karaoke", "layout_locked": False}
+    assert media.scene()["title"] == karaoke_def["title"]
 
     media.set_layout(layout="game", locked=True)
     assert media.layout_state() == {"active_layout": "game", "layout_locked": True}
@@ -201,7 +226,7 @@ async def test_barrage_rundown_commands_and_runner_scene_push(runtime):
     r3 = await runtime.submit(Event(type="chat", platform_user_id="u4", display_name="水友4", text="#继续聊"))
     assert r3["status"] == "queued"
     assert runtime.live.media.layout_state()["active_layout"] == "chat"
-    assert any(m.get("type") == "scene" and m["scene"]["background"] == "ocean" for m in player.messages)
+    assert any(m.get("type") == "scene" and m["scene"]["background"] == "aqua_journal" for m in player.messages)
 
 
 def test_cold_director_and_overtime_fine_config_methods():
@@ -241,11 +266,16 @@ def test_live_rundown_scene_profiles_and_fine_settings_routes(settings):
         client.post("/api/v1/system/auth/overlay", json={"token": settings.overlay_token}).raise_for_status()
         client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).raise_for_status()
 
-        # Scene profiles + dual layout PUT/GET/default/view
+        # Scene profiles + 3-layout PUT/GET/default/view
         profiles = client.get("/api/v1/live/scene/profiles").raise_for_status().json()
         assert profiles["active_layout"] == "chat"
-        assert profiles["profiles"]["chat"]["background"] == "ocean"
+        assert set(profiles["profiles"]) == {"chat", "karaoke", "game"}
+        assert profiles["profiles"]["chat"]["background"] == "aqua_journal"
+        assert profiles["profiles"]["karaoke"]["background"] == "aqua_journal"
         assert profiles["profiles"]["game"]["background"] == "transparent"
+
+        karaoke_scene = client.get("/api/v1/live/scene/default?layout=karaoke").raise_for_status().json()
+        assert karaoke_scene["title"] == "点歌听歌会"
 
         game_scene = client.get("/api/v1/live/scene/default?layout=game").raise_for_status().json()
         game_scene["title"] = "定制游戏HUD"

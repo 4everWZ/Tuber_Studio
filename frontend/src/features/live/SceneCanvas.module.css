@@ -14,8 +14,76 @@
   top: 0;
   transform-origin: top left;
   overflow: hidden;
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: #eefbff;
+}
+
+.aquaJournal {
+  color: #0f223d;
+  background:
+    radial-gradient(ellipse at 14% 16%, rgba(186, 230, 253, 0.55), transparent 46%),
+    radial-gradient(ellipse at 86% 84%, rgba(153, 246, 228, 0.45), transparent 42%),
+    radial-gradient(ellipse at 72% 18%, rgba(254, 243, 199, 0.4), transparent 36%),
+    linear-gradient(155deg, #f8fbff 0%, #f3f9ff 48%, #e9f5fe 100%);
+}
+
+.aquaJournal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(14, 165, 233, 0.14) 1px, transparent 1px);
+  background-size: 28px 28px;
+  pointer-events: none;
+}
+
+.aquaJournal .card {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: 20px;
+  box-shadow: 0 18px 42px rgba(15, 34, 61, 0.08), 0 2px 10px rgba(14, 165, 233, 0.06);
+  color: #0f223d;
+}
+
+.aquaJournal .item h3 {
+  color: #0284c7;
+}
+
+.aquaJournal .itemTitle strong {
+  color: #0f223d;
+  text-shadow: none;
+}
+
+.aquaJournal .itemTitle small {
+  color: #334e6f;
+}
+
+.aquaJournal .songDetail,
+.aquaJournal .itemQueue li small {
+  color: #647d9c;
+}
+
+.aquaJournal .itemQueue li b,
+.aquaJournal .itemChat b {
+  color: #0284c7;
+}
+
+.aquaJournal .itemLyrics .body {
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  color: #0f223d;
+  text-shadow: none;
+}
+
+.aquaJournal .itemGifts .body {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  color: #0f223d;
+}
+
+.aquaJournal .aiLabel {
+  color: #647d9c;
 }
 
 .ocean {
@@ -23,36 +91,6 @@
     radial-gradient(ellipse at 80% 10%, #77e7eaa6, transparent 47%),
     radial-gradient(ellipse at 72% 95%, #795cc799, transparent 37%),
     linear-gradient(115deg, #523d57, #174d69 32%, #087fa1 67%, #083d64);
-}
-
-.ocean::before {
-  content: "";
-  position: absolute;
-  inset: 80px 95px 70px 320px;
-  border: 18px solid #b8e8d063;
-  border-bottom: 27px solid #d6cba671;
-  border-radius: 48% 48% 20px 20px;
-  box-shadow: 0 0 80px #89f8f24d, inset 0 0 120px #91f7ff44;
-  background: repeating-linear-gradient(
-    112deg,
-    transparent 0 100px,
-    #bcfffc12 120px 145px,
-    transparent 200px 340px
-  );
-  pointer-events: none;
-}
-
-.ocean::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 95px;
-  z-index: -1;
-  background: linear-gradient(#deb98744, #b0889766);
-  border-top: 6px solid #b7efe846;
-  pointer-events: none;
 }
 
 .bubbles {
@@ -171,14 +209,14 @@
 }
 
 .record::before {
-  content: "🐋";
+  content: "";
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  font-size: 30px;
-  background: #6bd5e0;
+  border: 6px solid #6bd5e0;
+  background: #0f223d;
 }
 
 .recordImg {
