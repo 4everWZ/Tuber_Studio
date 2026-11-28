@@ -16594,7 +16594,7 @@ export interface operations {
     get_scene_api_v1_live_scene_get: {
         parameters: {
             query?: {
-                layout?: ("chat" | "game") | null;
+                layout?: ("chat" | "karaoke" | "game") | null;
             };
             header?: never;
             path?: never;
@@ -16688,7 +16688,7 @@ export interface operations {
     save_scene_api_v1_live_scene_put: {
         parameters: {
             query?: {
-                layout?: ("chat" | "game") | null;
+                layout?: ("chat" | "karaoke" | "game") | null;
             };
             header?: never;
             path?: never;
@@ -16788,7 +16788,7 @@ export interface operations {
     reset_scene_api_v1_live_scene_default_get: {
         parameters: {
             query?: {
-                layout?: ("chat" | "game") | null;
+                layout?: ("chat" | "karaoke" | "game") | null;
             };
             header?: never;
             path?: never;
@@ -18498,7 +18498,7 @@ export interface operations {
     live_view_api_v1_live_view_get: {
         parameters: {
             query?: {
-                layout?: ("chat" | "game") | null;
+                layout?: ("chat" | "karaoke" | "game") | null;
             };
             header?: never;
             path?: never;
