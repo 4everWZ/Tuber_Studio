@@ -10,6 +10,11 @@ import {
 } from "@/shared/api/client";
 import type { SystemSettings } from "@/shared/hooks/useAppSession";
 import { errorMessage } from "@/shared/lib/errors";
+import {
+  CONTROL_SYNC_EVENT,
+  SessionOverrideBanner,
+  type ControlSyncEventDetail,
+} from "@/shared/ui/SessionOverrideBanner";
 import { BroadcastTopBar } from "./BroadcastTopBar";
 import type {
   ExtendedLiveShowsStatusData,
@@ -164,7 +169,29 @@ export function LiveDesk({
     const timer = setInterval(() => {
       void refresh();
     }, 1000);
-    return () => clearInterval(timer);
+    const onControlSync = (event: Event) => {
+      const detail = (event as CustomEvent<ControlSyncEventDetail>).detail;
+      if (
+        detail?.domain &&
+        detail.domain !== "live" &&
+        (!Array.isArray(detail.domains) || !detail.domains.includes("live"))
+      ) {
+        return;
+      }
+      if (
+        Array.isArray(detail?.domains) &&
+        detail.domains.length > 0 &&
+        !detail.domains.includes("live")
+      ) {
+        return;
+      }
+      void refresh();
+    };
+    window.addEventListener(CONTROL_SYNC_EVENT, onControlSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(CONTROL_SYNC_EVENT, onControlSync);
+    };
   }, [visible, refresh]);
 
   const runAction = useCallback(
@@ -415,6 +442,8 @@ export function LiveDesk({
         onCopyUrl={(url, label) => void handleCopyUrl(url, label)}
         renderViewLink={renderViewLink}
       />
+
+      <SessionOverrideBanner domain="live" onCleared={() => void refresh()} />
 
       <div className={styles.deskNotices}>
         <p data-desk-feature className={styles.deskHint} role="status">

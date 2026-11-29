@@ -11,6 +11,7 @@ import { streamAgentChat, subscribeAgentChatEvents } from "@/shared/api/sse";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useCharacterDisplay } from "@/shared/hooks/useCharacterDisplay";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import {
   calmChatMessage,
   createRequestId,
@@ -795,10 +796,24 @@ export function useOperatorChatStream({
           }
           if (
             result?.card?.type === "operation_control" ||
+            result?.card?.type === "control_receipt" ||
             result?.task_delivery ||
             payload.intent?.action === "start_operations" ||
             payload.intent?.action === "stop"
           ) {
+            if (result?.card?.type === "control_receipt") {
+              const receiptData = result.card.data || {};
+              dispatchControlSync({
+                scope: typeof receiptData.scope === "string" ? receiptData.scope : undefined,
+                batch_id: typeof receiptData.batch_id === "string" ? receiptData.batch_id : undefined,
+                action: "applied",
+                active_overrides:
+                  typeof receiptData.active_overrides === "object" && receiptData.active_overrides !== null
+                    ? (receiptData.active_overrides as Record<string, unknown>)
+                    : undefined,
+                refresh: true,
+              });
+            }
             dispatchAutomationSync({ refresh: true });
             void refreshStatus().catch(() => {});
           }
@@ -912,7 +927,28 @@ export function useOperatorChatStream({
             signal: streamController.signal,
             onUnauthorized,
             onEvent(event, data) {
-              if (cancelled || event !== "delivery") return;
+              if (cancelled) return;
+              if (event === "control_updated") {
+                const payload =
+                  typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+                dispatchControlSync({
+                  domains: Array.isArray(payload.domains) ? (payload.domains as string[]) : undefined,
+                  scope: typeof payload.scope === "string" ? payload.scope : undefined,
+                  batch_id: typeof payload.batch_id === "string" ? payload.batch_id : undefined,
+                  action: typeof payload.action === "string" ? payload.action : undefined,
+                  active_overrides:
+                    typeof payload.active_overrides === "object" && payload.active_overrides !== null
+                      ? (payload.active_overrides as Record<string, unknown>)
+                      : undefined,
+                  refresh: true,
+                });
+                dispatchAutomationSync({ refresh: true });
+                if (!pendingRef.current) {
+                  void refresh();
+                }
+                return;
+              }
+              if (event !== "delivery") return;
               if (typeof data === "object" && data !== null && "request_id" in data) {
                 const turn = data as ChatTurn;
                 if (nearEnd()) {

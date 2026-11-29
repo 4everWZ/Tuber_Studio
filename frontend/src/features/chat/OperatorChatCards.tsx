@@ -6,6 +6,7 @@ import { MarkdownText } from "@/shared/ui/MarkdownText";
 import { MentionLinks, type PublicMention } from "@/shared/ui/MentionLinksAndEditor";
 import { StatusPill, type StatusPillTone } from "@/shared/ui/StatusPill";
 import { AssistantAnswer, MemoryUpdatedPill } from "./AssistantAnswer";
+import { ControlBatchCard } from "./ControlBatchCard";
 import { DynamicPublicationApproval } from "./DynamicPublicationApproval";
 import { OperationControlCard } from "./OperationControlCard";
 import {
@@ -1327,6 +1328,21 @@ export function OperatorChatCards({
 
   if (type === "live_studio_hud" || type === "live_confirmation") {
     return <LiveCard requestId={turn.request_id} type={type} initial={data as LiveCardData} />;
+  }
+
+  if (
+    type === "control_receipt" ||
+    type === "control_confirmation" ||
+    type === "control_t2_blocked"
+  ) {
+    return (
+      <ControlBatchCard
+        requestId={turn.request_id}
+        type={type}
+        initial={data}
+        onUpdated={() => onChatChanged()}
+      />
+    );
   }
 
   return null;
