@@ -23,7 +23,6 @@ from tuber_studio.infra.platforms.bilibili.browser_comments import (
 )
 from tuber_studio.infra.platforms.bilibili.browsing import BrowsingAdapter
 from tuber_studio.infra.platforms.bilibili.client import (
-    BILIBILI_WEB_USER_AGENT,
     BilibiliAccountExpired,
     BilibiliAdapter,
     PlatformReadError,
@@ -253,7 +252,9 @@ def test_resolve_browser_profile_dir_and_read_only_fallback(tmp_path, monkeypatc
     assert fallback == fallback_base / "tuber_studio" / "bilibili_browser_profile" / "42"
 
 
-async def test_launch_flags_cookie_sync_and_context_lifecycle(tmp_path):
+async def test_launch_flags_cookie_sync_and_context_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.delenv("BILIBILI_COMMENT_PROXY", raising=False)
+    monkeypatch.delenv("TUBER_BILIBILI_BROWSER_TIMEZONE", raising=False)
     publisher, context, runtime = _make_publisher(tmp_path)
     target = {"resource_type": "video", "type": 1, "oid": "123", "bvid": BV, "root": "0", "parent": "0"}
 
@@ -265,10 +266,11 @@ async def test_launch_flags_cookie_sync_and_context_lifecycle(tmp_path):
     assert launch["user_data_dir"] == str(tmp_path / "profile" / CREDS["uid"])
     assert launch["executable_path"] == "/usr/bin/chromium"
     assert launch["headless"] is True
-    assert launch["user_agent"] == BILIBILI_WEB_USER_AGENT
+    assert "user_agent" not in launch
     assert launch["viewport"] == {"width": 1440, "height": 900}
     assert launch["locale"] == "zh-CN"
-    assert launch["timezone_id"] == "Asia/Taipei"
+    assert "timezone_id" not in launch
+    assert "proxy" not in launch
     assert launch["args"] == list(CHROMIUM_LAUNCH_ARGS)
 
     assert len(context.add_cookies_calls) == 1
@@ -593,3 +595,33 @@ def test_remotion_policy_defaults_raised():
     policy = VideoProductionPolicy()
     assert policy.max_render_concurrency == 4
     assert policy.render_timeout_seconds == 1800.0
+
+
+async def test_optional_timezone_ckmd5_and_comment_only_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("TUBER_BILIBILI_BROWSER_TIMEZONE", "Asia/Shanghai")
+    monkeypatch.setenv("BILIBILI_COMMENT_PROXY", "http://127.0.0.1:18080")
+    publisher, context, runtime = _make_publisher(tmp_path, dedeuserid_ckmd5="ckmd5-value")
+    target = {"resource_type": "video", "type": 1, "oid": "123", "bvid": BV, "root": "0", "parent": "0"}
+    await publisher.publish_comment(target, "测试可选代理与时区")
+    launch = runtime.launch_calls[0]
+    assert launch["timezone_id"] == "Asia/Shanghai"
+    assert launch["proxy"] == {"server": "http://127.0.0.1:18080"}
+    assert "user_agent" not in launch
+    assert {c["name"]: c["value"] for c in context.add_cookies_calls[0]} == {
+        "SESSDATA": CREDS["sessdata"],
+        "bili_jct": CREDS["csrf"],
+        "DedeUserID": CREDS["uid"],
+        "DedeUserID__ckMd5": "ckmd5-value",
+    }
+    await publisher.aclose()
+
+    # BilibiliAdapter isolates BILIBILI_COMMENT_PROXY to comment HTTP/browser publisher only.
+    adapter = BilibiliAdapter(CREDS | {"DedeUserID__ckMd5": "ckmd5-value"})
+    try:
+        comment_client = await adapter._get_comment_http_client()
+        assert comment_client is not adapter.client
+        assert comment_client is not adapter.anon_client
+        assert adapter._get_browser_comment_publisher()._proxy == "http://127.0.0.1:18080"
+        assert adapter._get_browser_comment_publisher()._dedeuserid_ckmd5 == "ckmd5-value"
+    finally:
+        await adapter.close()

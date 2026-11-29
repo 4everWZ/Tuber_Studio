@@ -980,7 +980,8 @@ class BrowsingAdapter(BilibiliAdapter):
                     mentions=browser_target.get("mentions", ()),
                 )
 
-        await self.ensure_session_cookies()
+        comment_client = await self._get_comment_http_client()
+        await self.ensure_session_cookies(target_client=comment_client if comment_client is not self.client else None)
         params = await self.wbi_params()
         from .images import comment_pictures
 
@@ -997,7 +998,7 @@ class BrowsingAdapter(BilibiliAdapter):
         bvid_raw = str(target.get("bvid") or "").strip()
         referer = f"https://www.bilibili.com/video/{bvid_raw}/" if _BV.fullmatch(bvid_raw) else "https://www.bilibili.com/"
         try:
-            response = await self.client.post(
+            response = await comment_client.post(
                 "/x/v2/reply/add",
                 params=params,
                 headers={"Origin": "https://www.bilibili.com", "Referer": referer},

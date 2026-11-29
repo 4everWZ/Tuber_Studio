@@ -192,6 +192,7 @@ class BilibiliAdapter:
         pre_comment_engagement: bool | None = None,
         pre_comment_dwell_range: tuple[float, float] = (4.0, 12.0),
         comment_transport: str | None = None,
+        comment_proxy: str | None = None,
         browser_profile_dir: str | os.PathLike[str] | None = None,
         browser_publisher=None,
     ):
@@ -199,6 +200,9 @@ class BilibiliAdapter:
         self._sessdata = str(credential.get("sessdata") or "")
         self._csrf = str(credential.get("csrf") or "")
         self._uid = str(credential.get("uid") or "")
+        self._dedeuserid_ckmd5 = str(
+            credential.get("DedeUserID__ckMd5") or credential.get("dedeuserid_ckmd5") or ""
+        )
         cookies = {}
         if self._sessdata:
             cookies["SESSDATA"] = self._sessdata
@@ -206,6 +210,8 @@ class BilibiliAdapter:
             cookies["bili_jct"] = self._csrf
         if self._uid:
             cookies["DedeUserID"] = self._uid
+        if self._dedeuserid_ckmd5:
+            cookies["DedeUserID__ckMd5"] = self._dedeuserid_ckmd5
         self.client = httpx.AsyncClient(
             base_url="https://api.bilibili.com",
             headers=bilibili_web_headers(),
@@ -223,6 +229,7 @@ class BilibiliAdapter:
         self._default_anon_client = self.anon_client
         self._bootstrap_session_cookies = bootstrap_session_cookies
         self._session_cookies_bootstrapped = False
+        self._session_proxy_cookies_bootstrapped = False
         self._session_bootstrap_lock = asyncio.Lock()
         self._pre_comment_engagement = pre_comment_engagement
         self._pre_comment_dwell_range = (
@@ -230,6 +237,9 @@ class BilibiliAdapter:
             max(0.0, float(pre_comment_dwell_range[1])),
         )
         self._comment_transport = comment_transport
+        self._comment_proxy = comment_proxy
+        self._comment_proxy_client: httpx.AsyncClient | None = None
+        self._comment_proxy_url: str | None = None
         self._browser_profile_dir = browser_profile_dir
         self._browser_publisher = browser_publisher
         self._recent_video_reads: dict[str, tuple[float, dict]] = {}
@@ -263,6 +273,39 @@ class BilibiliAdapter:
             raise ValueError("已指定 browser_ui 评论通道，但未检测到 Playwright 或 Chromium")
         return "http_api"
 
+    def _resolve_comment_proxy(self) -> str | None:
+        raw = self._comment_proxy if self._comment_proxy is not None else os.getenv("BILIBILI_COMMENT_PROXY", "")
+        return str(raw or "").strip() or None
+
+    async def _get_comment_http_client(self) -> httpx.AsyncClient:
+        """Return an httpx client for comment publication, honoring optional BILIBILI_COMMENT_PROXY."""
+        proxy = None if self._is_mock_transport() else self._resolve_comment_proxy()
+        if not proxy:
+            return self.client
+        if self._comment_proxy_client is not None and self._comment_proxy_url != proxy:
+            await self._comment_proxy_client.aclose()
+            self._comment_proxy_client = None
+            self._session_proxy_cookies_bootstrapped = False
+        if self._comment_proxy_client is None:
+            self._comment_proxy_client = httpx.AsyncClient(
+                base_url="https://api.bilibili.com",
+                headers=bilibili_web_headers(),
+                cookies=dict(self.client.cookies),
+                timeout=httpx.Timeout(45, connect=10),
+                follow_redirects=False,
+                proxy=proxy,
+            )
+            self._comment_proxy_url = proxy
+        for name, val in (
+            ("SESSDATA", self._sessdata),
+            ("bili_jct", self._csrf),
+            ("DedeUserID", self._uid),
+            ("DedeUserID__ckMd5", self._dedeuserid_ckmd5),
+        ):
+            if val:
+                self._comment_proxy_client.cookies.set(name, val, domain=".bilibili.com", path="/")
+        return self._comment_proxy_client
+
     def _get_browser_comment_publisher(self):
         if self._browser_publisher is None:
             from .browser_comments import BilibiliBrowserCommentPublisher
@@ -271,7 +314,9 @@ class BilibiliAdapter:
                 sessdata=self._sessdata,
                 csrf=self._csrf,
                 uid=self._uid,
+                dedeuserid_ckmd5=self._dedeuserid_ckmd5,
                 profile_dir=self._browser_profile_dir,
+                proxy=self._resolve_comment_proxy(),
             )
         return self._browser_publisher
 
@@ -335,22 +380,32 @@ class BilibiliAdapter:
         ts = self._recent_comment_reads.get((str(oid), int(comment_type), str(root or "0")))
         return ts is not None and (time.monotonic() - ts) <= fresh_seconds
 
-    async def ensure_session_cookies(self, *, force: bool = False) -> dict[str, str]:
+    async def ensure_session_cookies(
+        self, *, force: bool = False, target_client: httpx.AsyncClient | None = None
+    ) -> dict[str, str]:
         """Bootstrap official Bilibili session cookies (buvid3/buvid4/b_nut) once per session."""
-        if not force and self._session_cookies_bootstrapped:
+        client = target_client or self.client
+        is_proxy_client = target_client is not None and target_client is self._comment_proxy_client
+        bootstrapped = (
+            self._session_proxy_cookies_bootstrapped if is_proxy_client else self._session_cookies_bootstrapped
+        )
+        if not force and bootstrapped:
             return {
                 name: val
                 for name in ("buvid3", "buvid4", "b_nut")
-                if (val := self.client.cookies.get(name))
+                if (val := client.cookies.get(name))
             }
         if not self._should_bootstrap_session_cookies(force=force):
             return {}
         async with self._session_bootstrap_lock:
-            if not force and self._session_cookies_bootstrapped:
+            bootstrapped = (
+                self._session_proxy_cookies_bootstrapped if is_proxy_client else self._session_cookies_bootstrapped
+            )
+            if not force and bootstrapped:
                 return {
                     name: val
                     for name in ("buvid3", "buvid4", "b_nut")
-                    if (val := self.client.cookies.get(name))
+                    if (val := client.cookies.get(name))
                 }
             any_succeeded = False
             home_headers = bilibili_web_headers(
@@ -362,17 +417,17 @@ class BilibiliAdapter:
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
             }
             try:
-                home_resp = await self.client.get("https://www.bilibili.com/", headers=home_headers)
+                home_resp = await client.get("https://www.bilibili.com/", headers=home_headers)
                 if home_resp.status_code < 500:
                     any_succeeded = True
                 for cookie_name in ("b_nut", "buvid3", "buvid4"):
-                    val = home_resp.cookies.get(cookie_name) or self.client.cookies.get(cookie_name)
-                    if val and not self.client.cookies.get(cookie_name, domain=".bilibili.com"):
-                        self.client.cookies.set(cookie_name, str(val), domain=".bilibili.com", path="/")
+                    val = home_resp.cookies.get(cookie_name) or client.cookies.get(cookie_name)
+                    if val and not client.cookies.get(cookie_name, domain=".bilibili.com"):
+                        client.cookies.set(cookie_name, str(val), domain=".bilibili.com", path="/")
             except (httpx.HTTPError, ValueError):
                 pass
             try:
-                spi_resp = await self.client.get(
+                spi_resp = await client.get(
                     "/x/frontend/finger/spi",
                     headers=bilibili_web_headers(referer="https://www.bilibili.com/", origin="https://www.bilibili.com"),
                 )
@@ -382,17 +437,20 @@ class BilibiliAdapter:
                         any_succeeded = True
                         data = payload["data"]
                         if b_3 := str(data.get("b_3") or "").strip():
-                            self.client.cookies.set("buvid3", b_3, domain=".bilibili.com", path="/")
+                            client.cookies.set("buvid3", b_3, domain=".bilibili.com", path="/")
                         if b_4 := str(data.get("b_4") or "").strip():
-                            self.client.cookies.set("buvid4", b_4, domain=".bilibili.com", path="/")
+                            client.cookies.set("buvid4", b_4, domain=".bilibili.com", path="/")
             except (httpx.HTTPError, ValueError, TypeError):
                 pass
-            if any_succeeded or any(self.client.cookies.get(k) for k in ("buvid3", "buvid4", "b_nut")):
-                self._session_cookies_bootstrapped = True
+            if any_succeeded or any(client.cookies.get(k) for k in ("buvid3", "buvid4", "b_nut")):
+                if is_proxy_client:
+                    self._session_proxy_cookies_bootstrapped = True
+                else:
+                    self._session_cookies_bootstrapped = True
             return {
                 name: val
                 for name in ("buvid3", "buvid4", "b_nut")
-                if (val := self.client.cookies.get(name))
+                if (val := client.cookies.get(name))
             }
 
     async def _prepare_comment_engagement(
@@ -494,6 +552,8 @@ class BilibiliAdapter:
     async def close(self):
         if self._browser_publisher is not None:
             await self._browser_publisher.aclose()
+        if self._comment_proxy_client is not None:
+            await self._comment_proxy_client.aclose()
         await self.anon_client.aclose()
         await self.client.aclose()
 
@@ -807,7 +867,8 @@ class BilibiliAdapter:
                 "root": root,
                 "parent": parent,
             }
-        await self.ensure_session_cookies()
+        comment_client = await self._get_comment_http_client()
+        await self.ensure_session_cookies(target_client=comment_client if comment_client is not self.client else None)
         info = await self._video(video_id)
         pages = info.get("pages") or []
         cid = info.get("cid") or (pages[0].get("cid") if pages and isinstance(pages[0], dict) else None)
@@ -822,7 +883,7 @@ class BilibiliAdapter:
         if before_send is not None:
             before_send()
         try:
-            response = await self.client.post(
+            response = await comment_client.post(
                 "/x/v2/reply/add",
                 headers={
                     "Origin": "https://www.bilibili.com",

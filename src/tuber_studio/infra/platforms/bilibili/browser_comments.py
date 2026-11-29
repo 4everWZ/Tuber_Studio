@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ....core.errors import PlatformRejected, PublishUncertain, platform_rejection
 from ....core.text import validate_comment_body
-from .client import _BV, BILIBILI_WEB_USER_AGENT, BilibiliAccountExpired, PlatformReadError, _positive_id
+from .client import _BV, BilibiliAccountExpired, PlatformReadError, _positive_id
 
 try:
     from playwright.async_api import async_playwright
@@ -210,11 +210,14 @@ class BilibiliBrowserCommentPublisher:
         sessdata: str = "",
         csrf: str = "",
         uid: str = "",
+        dedeuserid_ckmd5: str = "",
         profile_dir: Path | str | None = None,
         data_root: Path | str | None = None,
         settings: object | None = None,
         executable_path: str | None = None,
         headless: bool = True,
+        timezone_id: str | None = None,
+        proxy: str | None = None,
         dwell_range: tuple[float, float] = (5.0, 10.0),
         keystroke_delay_ms: tuple[int, int] = (35, 85),
         post_type_delay_range: tuple[float, float] = (1.0, 2.0),
@@ -225,6 +228,7 @@ class BilibiliBrowserCommentPublisher:
         self._sessdata = str(sessdata or "")
         self._csrf = str(csrf or "")
         self._uid = str(uid or "")
+        self._dedeuserid_ckmd5 = str(dedeuserid_ckmd5 or "")
         self.profile_dir = (
             Path(profile_dir)
             if profile_dir is not None
@@ -232,6 +236,10 @@ class BilibiliBrowserCommentPublisher:
         )
         self._executable_path = executable_path
         self.headless = bool(headless)
+        raw_tz = timezone_id if timezone_id is not None else os.getenv("TUBER_BILIBILI_BROWSER_TIMEZONE", "")
+        self._timezone_id = str(raw_tz or "").strip() or None
+        raw_proxy = proxy if proxy is not None else os.getenv("BILIBILI_COMMENT_PROXY", "")
+        self._proxy = str(raw_proxy or "").strip() or None
         self._dwell_range = (max(0.0, float(dwell_range[0])), max(0.0, float(dwell_range[1])))
         lo_ms, hi_ms = int(keystroke_delay_ms[0]), int(keystroke_delay_ms[1])
         self._keystroke_delay_ms = (max(0, lo_ms), max(0, lo_ms, hi_ms))
@@ -266,12 +274,14 @@ class BilibiliBrowserCommentPublisher:
         launch_kwargs = {
             "user_data_dir": str(self.profile_dir),
             "headless": self.headless,
-            "user_agent": BILIBILI_WEB_USER_AGENT,
             "viewport": {"width": 1440, "height": 900},
             "locale": "zh-CN",
-            "timezone_id": "Asia/Taipei",
             "args": list(CHROMIUM_LAUNCH_ARGS),
         }
+        if self._timezone_id:
+            launch_kwargs["timezone_id"] = self._timezone_id
+        if self._proxy:
+            launch_kwargs["proxy"] = {"server": self._proxy}
         if executable:
             launch_kwargs["executable_path"] = executable
         self._context = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
@@ -288,6 +298,7 @@ class BilibiliBrowserCommentPublisher:
             ("SESSDATA", self._sessdata),
             ("bili_jct", self._csrf),
             ("DedeUserID", self._uid),
+            ("DedeUserID__ckMd5", self._dedeuserid_ckmd5),
         )
         to_add = [
             {"name": name, "value": value, "domain": ".bilibili.com", "path": "/"}
