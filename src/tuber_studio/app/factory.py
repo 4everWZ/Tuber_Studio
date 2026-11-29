@@ -29,6 +29,7 @@ from .lifespan import build_lifespan
 from .middleware import AuthContext, register_http_middleware
 from .routes import (
     register_agent_routes,
+    register_control_routes,
     register_entry_routes,
     register_live_routes,
     register_operations_channel_routes,
@@ -84,7 +85,7 @@ def register_all_routes(
             register_device_tools(runtime.tasks, runtime.live_facade),
         ),
     )
-    register_agent_routes(
+    operator_chat = register_agent_routes(
         app,
         runtime,
         store,
@@ -95,6 +96,8 @@ def register_all_routes(
         auth.require_admin,
         call_guards=call_guards,
     )
+    app.state.operator_chat = operator_chat
+    register_control_routes(app, runtime, operator_chat, auth.require_admin)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_persona_routes(app, settings, runtime, store, comments, memes, auth.require_admin)
     register_operations_routes(

@@ -24,7 +24,7 @@ from ..persona.characters.presets import upgrade_bundled_characters
 from .factory import register_all_routes
 from .runtime import Runtime
 
-API_V1_DOMAINS = ("system", "persona", "operations", "live", "agent")
+API_V1_DOMAINS = ("system", "persona", "operations", "live", "agent", "control")
 API_V1_PREFIXES = tuple(f"/api/v1/{domain}/" for domain in API_V1_DOMAINS)
 
 

@@ -2,6 +2,7 @@
 
 from .agent import register_agent_routes
 from .agent_tasks import register_task_routes
+from .control import register_control_routes
 from .entries import register_entry_routes
 from .live import register_live_routes
 from .operations import register_browsing_routes, register_operations_routes
@@ -13,6 +14,7 @@ from .video_production import register_video_production_routes
 __all__ = [
     "register_agent_routes",
     "register_browsing_routes",
+    "register_control_routes",
     "register_entry_routes",
     "register_live_routes",
     "register_operations_channel_routes",

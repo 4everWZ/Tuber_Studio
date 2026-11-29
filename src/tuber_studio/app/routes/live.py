@@ -19,6 +19,7 @@ from pydantic import Field
 from ...core.models import Event, StrictModel
 from ...live.activity_filter import LivePoll
 from ...live.avatar import LiveAvatar
+from ...live.facade import live_facade
 from ...live.games.stardew_device import DeviceCommand, create_stardew_device
 from ...live.media import (
     MAX_UPLOAD,
@@ -58,11 +59,31 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         runtime.live_facade.attach_stardew_device(device)
 
     media, store = runtime.live.media, runtime.store
+    facade = live_facade(runtime)
     avatar = LiveAvatar(settings)
     oc_avatar = LiveOcAvatar(settings, store)
     admin_dep = [Depends(auth.require_admin)]
     view_dep = [Depends(auth.require_view)]
     prefix = "/api/v1/live"
+
+    def _overrides_payload() -> dict:
+        return facade.active_overrides()
+
+    def _effective_oc_projection(character_id: str) -> dict:
+        oc_proj_fn = getattr(facade, "oc_projection", None)
+        if callable(oc_proj_fn):
+            return oc_proj_fn(character_id)
+        raw_variant = getattr(facade, "oc_variant", None)
+        effective_variant = raw_variant() if callable(raw_variant) else raw_variant
+        if effective_variant and effective_variant != oc_avatar.get_variant():
+            class _VariantStore:
+                def get(self, key: str, default=None):
+                    if key == "live_oc_variant":
+                        return effective_variant
+                    return store.get(key, default)
+
+            return LiveOcAvatar(settings, _VariantStore()).projection(character_id)
+        return oc_avatar.projection(character_id)
 
     def view(*, operator: bool = False, layout: ObsLayoutId | None = None):
         queued = []
@@ -101,8 +122,8 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         character = runtime.character
         show = performance(store)
         return {
-            "scene": media.scene(layout=layout),
-            "scene_layout": media.layout_state(),
+            "scene": facade.scene_config(layout=layout),
+            "scene_layout": facade.layout_state(),
             "queue": queued,
             "events": list(reversed(events)),
             "character": {
@@ -118,7 +139,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             },
             "assets": settings.assets(character) if show["pets_enabled"] else [],
             "live2d": None,
-            "oc_avatar": oc_avatar.projection(character["id"]),
+            "oc_avatar": _effective_oc_projection(character["id"]),
             "playback": runtime.live.playback,
             "state": runtime.live.state,
             "muted": runtime.live.muted,
@@ -126,7 +147,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             "overlay_connected": runtime.live.overlay is not None,
             "activities": list(runtime.live.recent_activities),
             "poll": runtime.live.activity_filter.public_poll(),
-            "weather_attribution": bool(runtime.live.options().weather and not settings.data.get("commercial_mode")),
+            "weather_attribution": bool(facade.live_options().get("weather") and not settings.data.get("commercial_mode")),
         }
 
     async def receive_upload(request: Request, allowed: int):
@@ -153,6 +174,10 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         finally:
             temporary.unlink(missing_ok=True)
 
+    @app.get(prefix + "/status", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def live_status():
+        return facade.status() | {"active_overrides": _overrides_payload()}
+
     @app.get(prefix + "/view", dependencies=view_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def live_view(request: Request, layout: ObsLayoutId | None = Query(default=None)):
         return view(operator=auth.admin_ok(request), layout=layout)
@@ -165,6 +190,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             | {
                 "live_enabled": settings.data.get("features", {}).get("live_enabled", False),
                 "inference_transitioning": False,
+                "active_overrides": _overrides_payload(),
             }
         )
 
@@ -218,7 +244,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.get(prefix + "/scene", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def get_scene(layout: ObsLayoutId | None = Query(default=None)):
-        return media.scene(layout=layout)
+        return facade.scene_config(layout=layout) | {"active_overrides": _overrides_payload()}
 
     @app.put(prefix + "/scene", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def save_scene(
@@ -226,12 +252,13 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         layout: ObsLayoutId | None = Query(default=None),
     ):
         payload = dict(data)
+        payload.pop("active_overrides", None)
         body_layout = payload.pop("layout", None)
         resolved = layout or body_layout
-        saved = media.save_scene(payload, layout=resolved)
-        if resolved is None or resolved == media.layout_state()["active_layout"]:
+        saved = facade.save_scene_config(payload, layout=resolved)
+        if resolved is None or resolved == facade.layout_state()["active_layout"]:
             await runtime.live.send_overlay({"type": "scene", "scene": saved})
-        return saved
+        return saved | {"active_overrides": _overrides_payload()}
 
     @app.get(prefix + "/scene/default", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def reset_scene(layout: ObsLayoutId | None = Query(default=None)):
@@ -243,29 +270,29 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/scene/layout", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def set_scene_layout(data: dict = Body(default_factory=dict)):
-        state = media.set_layout(layout=data.get("layout"), locked=data.get("locked"))
-        scene = media.scene()
+        state = facade.set_layout(layout=data.get("layout"), locked=data.get("locked"))
+        scene = facade.scene_config()
         await runtime.live.send_overlay({"type": "scene", "scene": scene})
-        return state | {"scene": scene}
+        return state | {"scene": scene, "active_overrides": _overrides_payload()}
 
     @app.post(prefix + "/scene/oc-variant", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def set_scene_oc_variant(data: OcVariantUpdate):
-        result = oc_avatar.set_variant(data.variant)
-        projection = oc_avatar.projection(runtime.character["id"])
+        result = facade.set_oc_variant(data.variant)
+        projection = _effective_oc_projection(runtime.character["id"])
         await runtime.live.send_overlay({"type": "scene"})
-        return result | {"oc_avatar": projection}
+        return result | {"oc_avatar": projection, "active_overrides": _overrides_payload()}
 
     @app.get(prefix + "/music", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def music():
         return {
-            "settings": media.config(),
+            "settings": facade.music_config(),
             "songs": media.songs(),
             "singing": media.singing.describe(runtime.character),
         }
 
     @app.put(prefix + "/music", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def save_music(data: MusicSettings):
-        return media.save_music_settings(data, runtime.character)
+        return facade.save_music_settings(data.model_dump(), runtime.character)
 
     @app.put(prefix + "/songs/{identity}", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def save_song(identity: str, data: dict = Body(...)):
@@ -291,11 +318,11 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.get(prefix + "/online", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def online_status():
-        return runtime.live.online_songs.status()
+        return facade.online_music_status()
 
     @app.put(prefix + "/online", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def configure_online(data: SongRequestSettings):
-        return await runtime.live.online_songs.configure(data.model_dump())
+        return await facade.save_online_music_config(data.model_dump())
 
     @app.post(prefix + "/online/restart", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def restart_online():
@@ -339,11 +366,11 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.get(prefix + "/options", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def live_options():
-        return runtime.live.options()
+        return facade.live_options()
 
     @app.put(prefix + "/options", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def set_live_options(data: LiveOptions):
-        return runtime.live.set_options(data)
+        return facade.update_live_options(data.model_dump())
 
     @app.post(prefix + "/poll/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_poll(data: LivePoll):
@@ -408,7 +435,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     async def _push_scene_if_changed(result: dict | None) -> None:
         if result and result.get("scene_changed"):
-            await runtime.live.send_overlay({"type": "scene", "scene": media.scene()})
+            await runtime.live.send_overlay({"type": "scene", "scene": facade.scene_config()})
 
     async def _sync_rundown() -> None:
         if runtime.live.rundown.active and not runtime.live.rundown.paused:
@@ -427,62 +454,64 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             "overtime": runtime.live.overtime_theater.status(),
             "poll": runtime.live.activity_filter.public_poll(),
             "rundown": runtime.live.rundown.state(),
-            "scene_layout": media.layout_state(),
+            "scene_layout": facade.layout_state(),
         }
 
     @app.get(prefix + "/rundown", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def get_rundown():
         await _sync_rundown()
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status() | {"active_overrides": _overrides_payload()}
 
     @app.put(prefix + "/rundown", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def put_rundown(data: dict = Body(...)):
-        runtime.live.rundown.save_plan(data)
-        return runtime.live.rundown.snapshot()
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        facade.save_rundown_plan(payload)
+        return facade.rundown_status() | {"active_overrides": _overrides_payload()}
 
     @app.post(prefix + "/rundown/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_rundown(data: dict = Body(default_factory=dict)):
         res = await runtime.live.rundown.start(mode=data.get("mode"))
         await _push_scene_if_changed(res)
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/pause", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def pause_rundown():
         runtime.live.rundown.pause()
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/resume", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def resume_rundown():
         runtime.live.rundown.resume()
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/stop", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def stop_rundown():
         runtime.live.rundown.stop()
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/next", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def next_rundown(data: dict = Body(default_factory=dict)):
         res = await runtime.live.rundown.next(force=bool(data.get("force", True)))
         await _push_scene_if_changed(res)
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/jump", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def jump_rundown(data: dict = Body(...)):
         res = await runtime.live.rundown.jump(index=data.get("index"), segment_id=data.get("segment_id"))
         await _push_scene_if_changed(res)
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/vote-now", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def vote_now_rundown(data: dict = Body(default_factory=dict)):
         res = await runtime.live.rundown.open_game_vote(duration_seconds=data.get("duration_seconds"))
-        return runtime.live.rundown.snapshot() | {"poll": res["poll"]}
+        return facade.rundown_status() | {"poll": res["poll"]}
 
     @app.post(prefix + "/rundown/settle-vote", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def settle_vote_rundown():
         res = await runtime.live.rundown.settle_vote()
         await _push_scene_if_changed(res)
-        return runtime.live.rundown.snapshot() | {
+        return facade.rundown_status() | {
             "vote_result": res.get("vote_result"),
             "fallback": res.get("fallback", False),
         }
@@ -494,7 +523,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             minutes=None if raw_mins is None else int(raw_mins)
         )
         await _push_scene_if_changed(res)
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.post(prefix + "/rundown/adjust-time", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def adjust_time_rundown(data: dict = Body(...)):
@@ -502,15 +531,17 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             delta_minutes=data.get("delta_minutes"),
             set_remaining_minutes=data.get("set_remaining_minutes"),
         )
-        return runtime.live.rundown.snapshot()
+        return facade.rundown_status()
 
     @app.get(prefix + "/fine-settings", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def get_fine_settings():
-        return runtime.live.fine_settings()
+        return facade.fine_settings()
 
     @app.put(prefix + "/fine-settings", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def put_fine_settings(data: dict = Body(...)):
-        return runtime.live.save_fine_settings(data)
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        return facade.update_fine_settings(payload)
 
     @app.post(prefix + "/shows/turtle-soup/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_turtle_soup(data: dict = Body(default_factory=dict)):
@@ -608,11 +639,13 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.get(prefix + "/interactive-rules", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def get_interactive_rules():
-        return runtime.live.interactive_rules.get_rules().model_dump()
+        return facade.interactive_rules() | {"active_overrides": _overrides_payload()}
 
     @app.put(prefix + "/interactive-rules", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def put_interactive_rules(data: dict = Body(...)):
-        return runtime.live.interactive_rules.save_rules(data)
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        return facade.update_interactive_rules(payload) | {"active_overrides": _overrides_payload()}
 
     @app.get(prefix + "/games/status", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def get_games_status():
