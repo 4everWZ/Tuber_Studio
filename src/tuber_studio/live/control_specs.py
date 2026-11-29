@@ -738,7 +738,27 @@ class LiveControlProvider:
                         flatten_dotted_dict(combined) | flatten_dotted_dict(explicit_override)
                     )
                 raw_payload["session_override"] = combined
-                return await session.live_schedules.create(raw_payload)
+                created = await session.live_schedules.create(raw_payload)
+                if isinstance(created, dict):
+                    return {
+                        key: created[key]
+                        for key in (
+                            "id",
+                            "kind",
+                            "label",
+                            "status",
+                            "start_local_display",
+                            "end_local_display",
+                            "start_time",
+                            "end_time",
+                            "duration_minutes",
+                            "next_start_local_display",
+                            "weekday_labels",
+                            "session_override",
+                        )
+                        if key in created
+                    }
+                return created
 
             patch = (
                 session.overrides.preset_patch(str(val))
@@ -751,7 +771,9 @@ class LiveControlProvider:
 
         # scope == "session"
         if op.target == "session.start":
-            return await session.control("start")
+            res = await session.control("start")
+            state = res.get("state", "live") if isinstance(res, dict) else "live"
+            return {"started": True, "state": str(state or "live")}
         if op.target == "overrides.clear":
             return await self.clear_overrides(runtime)
         if op.target == "rundown.extend_minutes":

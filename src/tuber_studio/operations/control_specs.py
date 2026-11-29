@@ -675,14 +675,28 @@ class OperationsControlProvider:
 
         # scope == "session"
         if op.target == "automation.start":
-            return await svc.set_enabled(True)
+            res = await svc.set_enabled(True)
+            state = res.get("state") if isinstance(res, dict) else None
+            policy = res.get("policy") if isinstance(res, dict) and isinstance(res.get("policy"), dict) else {}
+            return {
+                "enabled": True,
+                "state": str(state or "running"),
+                "emergency": bool(policy.get("emergency", False)),
+            }
         if op.target == "automation.stop":
             emergency = False
             if isinstance(val, dict):
                 emergency = bool(val.get("emergency", False))
             elif isinstance(op.params, dict):
                 emergency = bool(op.params.get("emergency", False))
-            return await svc.stop(emergency=emergency)
+            res = await svc.stop(emergency=emergency)
+            state = res.get("state") if isinstance(res, dict) else None
+            policy = res.get("policy") if isinstance(res, dict) and isinstance(res.get("policy"), dict) else {}
+            return {
+                "enabled": False,
+                "state": str(state or ("emergency" if emergency else "off")),
+                "emergency": bool(policy.get("emergency", emergency)),
+            }
         if op.target == "automation.enabled":
             return await svc.set_enabled(bool(val))
         if op.target == "overrides.clear":

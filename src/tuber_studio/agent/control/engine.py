@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import time
 from typing import Any
@@ -141,6 +142,136 @@ async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+_SENSITIVE_ACTION_KEYS = frozenset(
+    {
+        "deployment",
+        "character",
+        "credentials",
+        "token",
+        "cookie",
+        "business_host",
+        "business_data",
+        "inference_url",
+        "provider_keys",
+    }
+)
+_ACTION_AFTER_MAX_BYTES = 1024
+_SAFE_SCHEDULE_DISPLAY_KEYS = (
+    "id",
+    "kind",
+    "label",
+    "status",
+    "start_local_display",
+    "end_local_display",
+    "start_local",
+    "end_local",
+    "start_time",
+    "end_time",
+    "duration_minutes",
+    "next_start_local_display",
+    "weekday_labels",
+    "scope_discovery",
+    "scope_inbox",
+    "session_override",
+)
+
+
+def _contains_sensitive_key(value: Any) -> bool:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).lower() in _SENSITIVE_ACTION_KEYS or _contains_sensitive_key(v):
+                return True
+    elif isinstance(value, list):
+        return any(_contains_sensitive_key(item) for item in value)
+    return False
+
+
+def _json_byte_size(value: Any) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
+    except Exception:
+        return len(str(value).encode("utf-8"))
+
+
+def _safe_fallback(fallback: Any) -> Any:
+    if fallback is None or isinstance(fallback, (bool, int, float)):
+        return fallback
+    if isinstance(fallback, str) and _json_byte_size(fallback) <= _ACTION_AFTER_MAX_BYTES:
+        return fallback
+    if (
+        isinstance(fallback, dict)
+        and not _contains_sensitive_key(fallback)
+        and _json_byte_size(fallback) <= _ACTION_AFTER_MAX_BYTES
+    ):
+        return fallback
+    return True
+
+
+def _sanitize_action_after(target: str, result: Any, fallback: Any) -> Any:
+    """Project action execution results into compact, privacy-safe values for receipts & audit."""
+    if result is None:
+        return _safe_fallback(fallback)
+
+    if target == "session.start":
+        if isinstance(result, dict):
+            state = result.get("state")
+            return {
+                "started": bool(result.get("started", True)),
+                "state": str(state or "live"),
+            }
+        if isinstance(result, str):
+            return result
+        return _safe_fallback(fallback)
+
+    if target in {"automation.start", "automation.stop"}:
+        default_enabled = target == "automation.start"
+        if isinstance(result, dict):
+            policy = result.get("policy") if isinstance(result.get("policy"), dict) else {}
+            enabled = result.get("enabled")
+            if enabled is None:
+                enabled = policy.get("enabled", default_enabled)
+            if target == "automation.stop":
+                enabled = False
+            state = result.get("state") or ("running" if enabled else "off")
+            out: dict[str, Any] = {
+                "enabled": bool(enabled),
+                "state": str(state),
+            }
+            if "emergency" in result or "emergency" in policy:
+                out["emergency"] = bool(result.get("emergency", policy.get("emergency", False)))
+            return out
+        if isinstance(result, str):
+            return result
+        return _safe_fallback(fallback)
+
+    if target in {"schedule.create", "schedules.create"}:
+        if isinstance(result, dict) and any(
+            k in result for k in ("id", "kind", "label", "status", "start_local_display", "end_local_display")
+        ):
+            projected = {
+                key: result[key]
+                for key in _SAFE_SCHEDULE_DISPLAY_KEYS
+                if key in result and not _contains_sensitive_key(result[key])
+            }
+            if projected:
+                return projected
+
+    if target == "schedules.cancel" and isinstance(result, dict):
+        if _contains_sensitive_key(result) or _json_byte_size(result) > _ACTION_AFTER_MAX_BYTES:
+            compact = {k: result[k] for k in ("id", "kind", "label", "status") if k in result}
+            return compact or _safe_fallback(fallback)
+
+    if target.startswith("memory.public.") and isinstance(result, (str, bool)):
+        return result
+
+    if isinstance(result, (dict, list)):
+        if _contains_sensitive_key(result) or _json_byte_size(result) > _ACTION_AFTER_MAX_BYTES:
+            return _safe_fallback(fallback)
+        return result
+
+    return result
 
 
 class ControlPlaneEngine:
@@ -433,8 +564,8 @@ class ControlPlaneEngine:
                     actual_after = prov.read_value(runtime, op.target, scope=batch.scope)
                 except Exception:
                     actual_after = diff.after
-            elif diff.kind == "action" and op.op_id in action_results and action_results[op.op_id] is not None:
-                actual_after = action_results[op.op_id]
+            elif diff.kind == "action" and op.op_id in action_results:
+                actual_after = _sanitize_action_after(op.target, action_results[op.op_id], diff.after)
             updated_diff = diff.model_copy(update={"after": actual_after})
             final_diffs.append(updated_diff)
             after_entries.append(

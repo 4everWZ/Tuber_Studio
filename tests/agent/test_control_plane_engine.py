@@ -455,3 +455,279 @@ def test_system_health_snapshot_sanitizes_secrets_and_urls(tmp_path):
     assert "operations" in health
     assert "schedules" in health
     assert "overrides" in health
+
+
+async def test_action_receipts_and_audit_sanitize_live_and_operations_lifecycle(settings, monkeypatch):
+    import json
+
+    from tests.support.operations_helpers import ControlledPlatform
+    from tuber_studio.app import create_app
+    from tuber_studio.live.control_specs import LiveControlProvider
+    from tuber_studio.operations.control_specs import OperationsControlProvider
+
+    settings.data["features"]["live_enabled"] = True
+    settings.data["omni"]["base_url"] = "http://192.168.99.42:8000/v1"
+    app = create_app(settings, adapter=ControlledPlatform())
+    rt = app.state.runtime
+
+    async def _ok_preflight(*, for_automation: bool = False):
+        del for_automation
+        rt.browsing.account = "acct-test"
+        rt.browsing.blockers = []
+        rt.browsing.ready_signature = rt.browsing.credential_signature()
+
+    monkeypatch.setattr(rt.browsing, "preflight", _ok_preflight)
+
+    registry = ControlRegistry(providers=[LiveControlProvider(), OperationsControlProvider(), SystemControlProvider()])
+    audit = ControlAuditStore(rt.store)
+    engine = ControlPlaneEngine(registry, audit)
+
+    start_receipt = await engine.commit_batch(
+        rt,
+        ControlBatch(
+            scope="session",
+            ops=[
+                ControlOp(op_id="op_live_start", domain="live", target="session.start", value=True),
+                ControlOp(op_id="op_auto_start", domain="operations", target="automation.start", value=True),
+            ],
+        ),
+        request_id="req-privacy-start",
+    )
+    stop_receipt = await engine.commit_batch(
+        rt,
+        ControlBatch(
+            scope="session",
+            ops=[
+                ControlOp(op_id="op_auto_stop", domain="operations", target="automation.stop", value=True),
+            ],
+        ),
+        request_id="req-privacy-stop",
+    )
+    await rt.live.control("stop")
+
+    start_diffs = {d.target: d.after for d in start_receipt.diffs}
+    assert start_diffs["session.start"] == {"started": True, "state": "live"}
+    assert start_diffs["automation.start"] == {"enabled": True, "state": "running", "emergency": False}
+    assert stop_receipt.diffs[0].after == {"enabled": False, "state": "off", "emergency": False}
+
+    for receipt in (start_receipt, stop_receipt):
+        record = audit.get_batch(receipt.batch_id)
+        assert record is not None
+        for payload in (
+            [d.after for d in receipt.diffs],
+            record["after"],
+        ):
+            wire = json.dumps(payload, ensure_ascii=False)
+            assert len(wire.encode("utf-8")) < 1024
+            for forbidden in (
+                "deployment",
+                "business_host",
+                "business_data",
+                "inference_url",
+                "character",
+                "192.168.99.42",
+                str(settings.runtime),
+            ):
+                assert forbidden not in wire
+
+
+async def test_engine_sanitize_action_after_defense_in_depth(tmp_path):
+    import json
+
+    rt = _make_runtime(tmp_path)
+    leaked_blob = {
+        "state": "live",
+        "deployment": {
+            "mode": "service",
+            "business_data": "/var/lib/tuber-secret-data",
+            "business_host": "internal-mac-studio.local",
+            "inference_url": "http://10.0.0.99:8000/v1",
+        },
+        "character": {"id": "whale", "name": "Aqua", "prompt": "secret" * 300},
+        "credentials": {"token": "tok-123", "cookie": "SESSDATA=abc"},
+    }
+
+    class _LeakyProvider:
+        domain = "live"
+
+        def specs(self):
+            return [
+                ControlFieldSpec(
+                    domain="live",
+                    target="session.start",
+                    title="开启直播会话",
+                    value_schema={"type": ["boolean", "null"]},
+                    risk_tier="T1",
+                    allowed_scopes=["session"],
+                    kind="action",
+                ),
+                ControlFieldSpec(
+                    domain="live",
+                    target="schedule.create",
+                    title="创建排班",
+                    value_schema={"type": "object"},
+                    risk_tier="T1",
+                    allowed_scopes=["schedule"],
+                    kind="action",
+                ),
+                ControlFieldSpec(
+                    domain="live",
+                    target="rundown.extend_minutes",
+                    title="延长环节",
+                    value_schema={"type": "integer"},
+                    risk_tier="T0",
+                    allowed_scopes=["session"],
+                    kind="action",
+                ),
+                ControlFieldSpec(
+                    domain="live",
+                    target="overrides.clear",
+                    title="清除覆盖",
+                    value_schema={"type": "boolean"},
+                    risk_tier="T0",
+                    allowed_scopes=["session"],
+                    kind="action",
+                ),
+            ]
+
+        def resolve_risk_tier(self, target, value=None, params=None):
+            del value, params
+            return next(s.risk_tier for s in self.specs() if s.target == target)
+
+        def expand_macros(self, ops):
+            return list(ops)
+
+        def read_snapshot(self, runtime, *, scope="session"):
+            del runtime, scope
+            return {}
+
+        def read_value(self, runtime, target, *, scope="session"):
+            del runtime, target, scope
+            return None
+
+        async def apply_op(self, runtime, op, *, scope="session", schedule_ref=None):
+            del runtime, scope, schedule_ref
+            if op.target == "session.start":
+                return leaked_blob
+            if op.target == "schedule.create":
+                return {
+                    "id": "lsc-1",
+                    "kind": "once_window",
+                    "label": "今晚播",
+                    "status": "scheduled",
+                    "start_local_display": "2026-11-30 20:00",
+                    "end_local_display": "2026-11-30 22:00",
+                    "next_start_local_display": "2026-11-30 20:00",
+                    "session_override": {"scene": {"oc_variant": "q"}},
+                    "deployment": leaked_blob["deployment"],
+                    "character": leaked_blob["character"],
+                }
+            if op.target == "rundown.extend_minutes":
+                return {"remaining_seconds": 900, "extended_minutes": 10}
+            return {"active": False, "count": 0, "overrides": {}}
+
+        def active_overrides(self, runtime):
+            del runtime
+            return {"active": False}
+
+        def internal_only_fields(self):
+            return {}
+
+    class _LeakyOpsProvider:
+        domain = "operations"
+
+        def specs(self):
+            return [
+                ControlFieldSpec(
+                    domain="operations",
+                    target="automation.start",
+                    title="开启自主运营",
+                    value_schema={"type": ["boolean", "null"]},
+                    risk_tier="T1",
+                    allowed_scopes=["session"],
+                    kind="action",
+                ),
+                ControlFieldSpec(
+                    domain="operations",
+                    target="automation.stop",
+                    title="停止自主运营",
+                    value_schema={"type": ["boolean", "null"]},
+                    risk_tier="T0",
+                    allowed_scopes=["session"],
+                    kind="action",
+                ),
+            ]
+
+        def resolve_risk_tier(self, target, value=None, params=None):
+            del value, params
+            return next(s.risk_tier for s in self.specs() if s.target == target)
+
+        def expand_macros(self, ops):
+            return list(ops)
+
+        def read_snapshot(self, runtime, *, scope="session"):
+            del runtime, scope
+            return {}
+
+        def read_value(self, runtime, target, *, scope="session"):
+            del runtime, target, scope
+            return False
+
+        async def apply_op(self, runtime, op, *, scope="session", schedule_ref=None):
+            del runtime, scope, schedule_ref
+            return {
+                "state": "running" if op.target == "automation.start" else "off",
+                "policy": {"enabled": op.target == "automation.start", "emergency": False},
+                "deployment": leaked_blob["deployment"],
+                "padding": "x" * 2048,
+            }
+
+        def active_overrides(self, runtime):
+            del runtime
+            return {"active": False}
+
+        def internal_only_fields(self):
+            return {}
+
+    registry = ControlRegistry(providers=[_LeakyProvider(), _LeakyOpsProvider(), SystemControlProvider()])
+    audit = ControlAuditStore(rt.store)
+    engine = ControlPlaneEngine(registry, audit)
+
+    receipt = await engine.commit_batch(
+        rt,
+        ControlBatch(
+            scope="session",
+            ops=[
+                ControlOp(op_id="a1", domain="live", target="session.start", value=True),
+                ControlOp(op_id="a2", domain="operations", target="automation.start", value=True),
+                ControlOp(op_id="a3", domain="operations", target="automation.stop", value=True),
+                ControlOp(op_id="a4", domain="live", target="rundown.extend_minutes", value=10),
+                ControlOp(op_id="a5", domain="live", target="overrides.clear", value=True),
+            ],
+        ),
+        request_id="req-leaky-session",
+    )
+    by_target = {d.target: d.after for d in receipt.diffs}
+    assert by_target["session.start"] == {"started": True, "state": "live"}
+    assert by_target["automation.start"] == {"enabled": True, "state": "running", "emergency": False}
+    assert by_target["automation.stop"] == {"enabled": False, "state": "off", "emergency": False}
+    assert by_target["rundown.extend_minutes"] == {"remaining_seconds": 900, "extended_minutes": 10}
+    assert by_target["overrides.clear"] == {"active": False, "count": 0, "overrides": {}}
+
+    sched_receipt = await engine.commit_batch(
+        rt,
+        ControlBatch(
+            scope="schedule",
+            ops=[ControlOp(op_id="s1", domain="live", target="schedule.create", value={"kind": "duration"})],
+        ),
+        request_id="req-leaky-sched",
+    )
+    sched_after = sched_receipt.diffs[0].after
+    assert sched_after["id"] == "lsc-1"
+    assert sched_after["start_local_display"] == "2026-11-30 20:00"
+    assert sched_after["session_override"] == {"scene": {"oc_variant": "q"}}
+
+    for rec_id in (receipt.batch_id, sched_receipt.batch_id):
+        wire = json.dumps(audit.get_batch(rec_id)["after"], ensure_ascii=False)
+        for forbidden in ("deployment", "business_host", "business_data", "inference_url", "character", "credentials", "SESSDATA"):
+            assert forbidden not in wire
