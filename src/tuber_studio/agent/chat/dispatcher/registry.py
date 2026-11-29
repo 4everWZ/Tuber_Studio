@@ -1,8 +1,9 @@
 """CapabilityDispatcher entry point coordinating domain dispatch modules."""
 
+from ...control import ControlAuditStore, ControlPlaneEngine, ControlRegistry
 from ..context import ChatContext
 from ..lookup import workbench_tools
-from . import action_handlers, publication_handlers, read_handlers, scope_guard
+from . import action_handlers, control_handlers, publication_handlers, read_handlers, scope_guard
 
 _READ_KINDS = frozenset({
     "workbench_capabilities",
@@ -30,10 +31,32 @@ _READ_KINDS = frozenset({
 class CapabilityDispatcher:
     """Executes resolved intents against domain services and builds DeliveryPackets."""
 
-    def __init__(self, context: ChatContext, *, generation_slot, model_caller):
+    def __init__(self, context: ChatContext, *, generation_slot, model_caller, on_control_updated=None):
         self.ctx = context
         self._generation_slot = generation_slot
         self._model = model_caller
+        self.on_control_updated = on_control_updated
+        self.control_registry = ControlRegistry.for_runtime(context.runtime)
+        self.control_audit = ControlAuditStore(context.store)
+        self.control_engine = ControlPlaneEngine(self.control_registry, self.control_audit)
+
+    def notify_control_updated(
+        self,
+        *,
+        domains: list[str],
+        scope: str,
+        batch_id: str | None = None,
+        action: str = "applied",
+        active_overrides: dict | None = None,
+    ) -> None:
+        if callable(self.on_control_updated):
+            self.on_control_updated(
+                domains=domains,
+                scope=scope,
+                batch_id=batch_id,
+                action=action,
+                active_overrides=active_overrides,
+            )
 
     def delegation_reads(self):
         return action_handlers.delegation_reads(self)
@@ -97,6 +120,23 @@ class CapabilityDispatcher:
 
     async def refresh_confirmation(self, request_id):
         return await action_handlers.refresh_confirmation(self, request_id)
+
+    async def confirm_control_batch(self, request_id, selected_op_ids, *, scope_override=None):
+        return await control_handlers.confirm_control_batch(
+            self, request_id, selected_op_ids, scope_override=scope_override,
+        )
+
+    async def undo_control_batch(self, batch_id):
+        return await control_handlers.undo_control_batch(self, batch_id)
+
+    def control_catalog(self):
+        return control_handlers.control_catalog(self)
+
+    def control_overrides(self, domain=None):
+        return control_handlers.control_overrides(self, domain=domain)
+
+    async def clear_control_overrides(self, domain):
+        return await control_handlers.clear_control_overrides(self, domain)
 
     async def update_video(self, request_id, *, resume):
         return await action_handlers.update_video(self, request_id, resume=resume)

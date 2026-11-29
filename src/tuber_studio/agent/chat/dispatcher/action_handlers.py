@@ -47,6 +47,7 @@ from ..models import (
     VideoSelection,
 )
 from ..sse_events import calm_constraint_message
+from . import control_handlers
 
 
 def delegation_reads(dispatcher):
@@ -300,6 +301,9 @@ async def confirm_control(dispatcher, request_id, action, confirmation):
 
 async def refresh_confirmation(dispatcher, request_id):
     ctx = dispatcher.ctx
+    initial = ctx.current_turn(request_id)
+    if (json.loads(initial["result"]).get("card") or {}).get("type") == "control_confirmation":
+        return await control_handlers.refresh_control_confirmation(dispatcher, request_id)
     async with ctx.lock:
         row = ctx.current_turn(request_id)
         result = json.loads(row["result"])
@@ -706,6 +710,16 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
             "tool_receipt": {"action": "create", "group": "operation_schedules", "values": created},
         }
+    if kind == "configure_control":
+        return await control_handlers.handle_configure_control(
+            dispatcher,
+            intent,
+            char,
+            request_id,
+            data,
+            task_context,
+            clarification=clarification,
+        )
     if kind in _CONTROL_ACTIONS:
         message = "确认后开启直播会话。" if kind == "start_live" else "可以在这里查看或调整自主运营权限。"
         return {
