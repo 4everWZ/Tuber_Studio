@@ -352,6 +352,7 @@ class ControlPlaneEngine:
         ]
 
         applied_entries: list[tuple[ControlOp, ControlDiffItem]] = []
+        action_results: dict[str, Any] = {}
         try:
             for op, diff in selected_pairs:
                 spec = self.registry.spec_for(op.domain, op.target)
@@ -359,7 +360,7 @@ class ControlPlaneEngine:
                     applied_entries.append((op, diff))
                     continue
                 prov = self.registry.provider(op.domain)
-                await _maybe_await(
+                applied_result = await _maybe_await(
                     prov.apply_op(
                         runtime,
                         op,
@@ -367,6 +368,7 @@ class ControlPlaneEngine:
                         schedule_ref=batch.schedule_ref,
                     )
                 )
+                action_results[op.op_id] = applied_result
                 applied_entries.append((op, diff))
         except Exception:
             for applied_op, applied_diff in reversed(applied_entries):
@@ -418,6 +420,8 @@ class ControlPlaneEngine:
                     actual_after = prov.read_value(runtime, op.target, scope=batch.scope)
                 except Exception:
                     actual_after = diff.after
+            elif diff.kind == "action" and op.op_id in action_results and action_results[op.op_id] is not None:
+                actual_after = action_results[op.op_id]
             updated_diff = diff.model_copy(update={"after": actual_after})
             final_diffs.append(updated_diff)
             after_entries.append(

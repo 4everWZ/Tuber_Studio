@@ -175,15 +175,18 @@ def _schedule_display_fragment(sched: Any) -> str:
     if not isinstance(sched, dict):
         return ""
     label = str(sched.get("label") or "").strip()
-    if sched.get("status") == "active" and sched.get("end_local_display"):
-        return f"已开启自主运营（{label}），预计将于 {sched['end_local_display']} 自动停止。"
+    if sched.get("status") == "active" and (sched.get("end_local_display") or sched.get("end_local")):
+        end_disp = sched.get("end_local_display") or sched.get("end_local")
+        return f"已开启自主运营（{label}），预计将于 {end_disp} 自动停止。"
     if sched.get("kind") == "daily_window" and sched.get("start_time") and sched.get("end_time"):
         days = "、".join(sched.get("weekday_labels") or ()) or "每天"
         next_disp = sched.get("next_start_local_display")
         extra = f"（下次于 {next_disp} 开启）" if next_disp else ""
         return f"已设置{days} {sched['start_time']}–{sched['end_time']} 自动运营{extra}。"
-    if sched.get("start_local_display") and sched.get("end_local_display"):
-        return f"已预约在 {sched['start_local_display']} 至 {sched['end_local_display']} 自动开启自主运营。"
+    start_disp = sched.get("start_local_display") or sched.get("start_local")
+    end_disp = sched.get("end_local_display") or sched.get("end_local")
+    if start_disp and end_disp:
+        return f"已预约在 {start_disp} 至 {end_disp} 自动开启自主运营。"
     return f"已创建定时自主运营计划（{label}）。" if label else ""
 
 
@@ -363,8 +366,8 @@ async def handle_start_operations(
     """Route start_operations through ControlPlane T1 confirmation card."""
     ctx = dispatcher.ctx
     registry = dispatcher.control_registry
-    scope_hint = getattr(intent, "control_scope_hint", None) or "session"
-    if scope_hint == "auto":
+    scope_hint = getattr(intent, "control_scope_hint", None) or "auto"
+    if scope_hint == "auto" and not re.search(r"分钟|小时|定时|排班|预约|\d{1,2}\s*[:：点时]", data.message):
         scope_hint = "session"
     compile_ctx = dict(task_context or {})
     compile_ctx["force_start_operations"] = True
@@ -390,7 +393,8 @@ async def handle_start_operations(
         return {"reply_text": calm_constraint_message(err), "card": None}
 
     ops = list(batch.ops)
-    if not any(op.target == "automation.start" for op in ops):
+    has_sched_create = any(op.target in {"schedules.create", "schedule.create"} for op in ops)
+    if not has_sched_create and not any(op.target == "automation.start" for op in ops):
         ops.append(ControlOp(domain="operations", target="automation.start", value=True))
 
     settings_now = ctx.browsing.effective() if hasattr(ctx.browsing, "effective") else ctx.browsing.policy()
@@ -640,6 +644,9 @@ async def confirm_control_batch(
         }
         result["reply_text"] = _receipt_summary_text(receipt)
         result["binding"] = ctx.control_binding(char)
+        result["account_id"] = ctx.account()
+        if "execution_scope" in result:
+            result["execution_scope"] = ctx.runtime.tasks.scope()
         ctx.store.execute(
             "UPDATE operator_chat_turns SET result=? WHERE request_id=?",
             (dump(result), request_id),

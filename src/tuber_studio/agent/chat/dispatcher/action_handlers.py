@@ -773,7 +773,7 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             "binding": ctx.control_binding(char),
             "card": {
                 "type": "live_confirmation" if kind == "start_live" else "operation_control",
-                "data": {} if kind == "start_live" else browsing_status(ctx.browsing),
+                "data": {},
             },
         }
     if kind == "stop":

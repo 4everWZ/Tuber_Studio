@@ -26,6 +26,7 @@ _SCHEDULE_CUE = re.compile(
     r"(?:上午|早上|凌晨|中午|下午|晚上)?\s*(?:\d{1,2}|[一二两三四五六七八九十]+)\s*[:：点时]"
     r"|\d{1,2}\s*[:：点时]\s*(?:半|[0-5]?\d)?\s*(?:到|至|-|—|~|～)\s*(?:上午|早上|凌晨|中午|下午|晚上)?\s*\d{1,2}\s*[:：点时]"
     r"|(?:运营|刷视频|回私信|探索|inbox).{0,10}(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*个?(?:分钟|小时)"
+    r"|(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*个?(?:分钟|小时).{0,8}(?:视频|运营|私信|探索|直播|停|关)"
     r"|定时|预约|排班|\d+\s*(?:分钟|小时).*直播",
     re.I,
 )
@@ -684,7 +685,15 @@ async def compile_control_batch(
                 )
         calls = getattr(reply, "calls", None) or ()
         if len(calls) != 1 or calls[0].name != "emit_control_batch":
-            raise ControlClarificationNeeded("没能解析出明确的控制指令，请再具体说明要调整哪些设置。")
+            return _deterministic_fallback_compile(
+                runtime,
+                registry,
+                domains=selected_domains,
+                scope=inferred_scope,
+                scope_source=scope_source,
+                message=message,
+                context=context,
+            )
         raw_args = calls[0].arguments
         if isinstance(raw_args, str):
             raw_args = json.loads(raw_args)
@@ -707,6 +716,16 @@ async def compile_control_batch(
     if callable(gen_assistant):
         schema = _compiler_tool(selected_domains)["parameters"] | {"title": "ControlBatch"}
         raw = await gen_assistant(messages, schema, max_tokens=1024, on_content=None, on_stage=None)
+        if not isinstance(raw, dict) or "ops" not in raw:
+            return _deterministic_fallback_compile(
+                runtime,
+                registry,
+                domains=selected_domains,
+                scope=inferred_scope,
+                scope_source=scope_source,
+                message=message,
+                context=context,
+            )
         batch = _normalize_compiled_batch(
             raw,
             registry=registry,
