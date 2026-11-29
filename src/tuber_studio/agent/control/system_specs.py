@@ -286,6 +286,9 @@ def _sanitized_operations_health(runtime: Any) -> tuple[dict[str, Any], dict[str
         except Exception:
             pass
 
+        quotas.setdefault("used_per_hour", 0)
+        quotas.setdefault("used_per_day", 0)
+
     if getattr(ops_facade, "operations_facade", None) is not None and browsing is not None:
         try:
             facade = ops_facade.operations_facade(runtime)
