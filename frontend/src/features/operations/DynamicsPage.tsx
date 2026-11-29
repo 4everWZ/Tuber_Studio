@@ -748,7 +748,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
                 type="text"
                 value={topicInput}
                 disabled={busy}
-                placeholder="留空则由大肥鱼自主决定是否起草"
+                placeholder="留空则由 Aqua 自主决定是否起草"
                 onChange={(e) => setTopicInput(e.target.value)}
               />
             </label>

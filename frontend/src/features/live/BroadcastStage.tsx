@@ -272,10 +272,10 @@ export function BroadcastStage({
   const channelTitle =
     activeScene?.title ||
     (resolvedLayout === "karaoke"
-      ? "点歌听歌会"
+      ? "Aqua · 浅海听歌会"
       : resolvedLayout === "game"
-        ? "游戏节目"
-        : "浅海手账直播间");
+        ? "Aqua · 游戏节目"
+        : "Aqua 的浅海手账");
 
   const renderAvatarContent = () => {
     if (!avatarVisible) return null;
@@ -291,7 +291,7 @@ export function BroadcastStage({
         if (reducedMotion && !stillUsable && url.toLowerCase().endsWith(".gif")) {
           fallback = (
             <span className={`${styles.avatarEmpty} avatar-empty`}>
-              {view?.character?.name || "角色"}
+              {view?.character?.name || "Aqua"}
             </span>
           );
         } else {
@@ -300,7 +300,7 @@ export function BroadcastStage({
             <img
               className={`${styles.avatarImg} ${isGame ? styles.avatarImgPip : ""}`}
               src={source}
-              alt={view?.character?.name || "角色"}
+              alt={view?.character?.name || "Aqua"}
               draggable={false}
               onError={() => markAssetFailed(source)}
             />
@@ -463,9 +463,7 @@ export function BroadcastStage({
           <div className={`${styles.ribbonCluster} ${isGame ? styles.ribbonCapsule : ""}`}>
             <span className={styles.liveDot} aria-hidden="true" />
             <span className={styles.channelTitle}>{channelTitle}</span>
-            {view?.character?.name && (
-              <span className={styles.characterChip}>{view.character.name}</span>
-            )}
+            <span className={styles.characterChip}>{view?.character?.name || "Aqua"}</span>
             {view?.muted && <span className={styles.mutedChip}>已静音</span>}
           </div>
 

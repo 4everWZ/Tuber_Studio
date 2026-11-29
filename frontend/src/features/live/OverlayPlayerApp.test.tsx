@@ -111,7 +111,7 @@ function buildViewPayload() {
     },
     queue: [],
     events: [],
-    character: { id: "whale", version: 1, name: "大肥鱼" },
+    character: { id: "whale", version: 1, name: "Aqua" },
     performance: { pets_enabled: true, avatar_enabled: false },
     assets: [{ id: "idle", url: "/assets/whale/idle.png" }],
     live2d: null,

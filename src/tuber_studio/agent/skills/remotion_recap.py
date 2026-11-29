@@ -47,7 +47,7 @@ _EDITORIAL_STATUS = {
     "pending_comment": ("pending_review",),
     "pending_dynamic": ("pending_review",),
 }
-_RECAP_TAGS = ["大肥鱼", "deepseek", "运营复盘", "视频盘点"]
+_RECAP_TAGS = ["Aqua", "大肥鱼", "deepseek", "运营复盘", "视频盘点"]
 _PUBLIC_LINK = re.compile(r"https?://[^\s<>\"'“”‘’，。！？、；]+", re.IGNORECASE)
 _QUOTED_PHRASE_RE = re.compile(r"[「『《“\"]([^」』》”\"\n]{2,16})[」』》”\"]")
 

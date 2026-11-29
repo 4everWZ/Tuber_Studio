@@ -246,7 +246,7 @@ export function LiveSceneCanvas({
         if (reducedMotion && !stillUsable && url.toLowerCase().endsWith(".gif")) {
           fallbackContent = (
             <span className={`${styles.avatarEmpty} avatar-empty`}>
-              {view.character?.name || "角色"}
+              {view.character?.name || "Aqua"}
             </span>
           );
         } else {
@@ -254,7 +254,7 @@ export function LiveSceneCanvas({
           fallbackContent = (
             <img
               src={source}
-              alt={view.character?.name || "角色"}
+              alt={view.character?.name || "Aqua"}
               draggable={false}
               onError={() => markAssetFailed(source)}
             />

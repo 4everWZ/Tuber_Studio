@@ -33,7 +33,7 @@ class SceneItem(StrictModel):
 class Scene(StrictModel):
     width: int = Field(default=1920, ge=640, le=3840)
     height: int = Field(default=1080, ge=360, le=2160)
-    title: str = Field(default="直播节目", max_length=80)
+    title: str = Field(default="Aqua 的浅海手账", max_length=80)
     background: Literal["aqua_journal", "ocean", "transparent"] = "aqua_journal"
     items: list[SceneItem] = Field(min_length=1, max_length=32)
 
@@ -80,6 +80,7 @@ def default_scene():
         ("gifts", "gifts", 40, 904, 420, 64, ""),
     ]
     return Scene(
+        title="Aqua 的浅海手账",
         background="aqua_journal",
         items=[
             SceneItem(id=i, kind=k, x=x, y=y, width=w, height=h, text=t) for i, k, x, y, w, h, t in entries
@@ -99,7 +100,7 @@ def default_karaoke_scene():
         ("gifts", "gifts", 40, 16, 320, 56, "", False),
     ]
     return Scene(
-        title="点歌听歌会",
+        title="Aqua · 浅海听歌会",
         background="aqua_journal",
         items=[
             SceneItem(id=i, kind=k, x=x, y=y, width=w, height=h, text=t, visible=v)
@@ -120,7 +121,7 @@ def default_game_scene():
         ("queue", "queue", 1276, 92, 604, 520, "", False),
     ]
     return Scene(
-        title="游戏节目",
+        title="Aqua · 游戏节目",
         background="transparent",
         items=[
             SceneItem(id=i, kind=k, x=x, y=y, width=w, height=h, text=t, visible=v)

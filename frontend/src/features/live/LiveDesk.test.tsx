@@ -17,7 +17,7 @@ function makeStudioView(overrides: Partial<LiveStudioData> = {}): LiveStudioData
     muted: false,
     live_enabled: true,
     overlay_connected: false,
-    character: { id: "whale", version: 1, name: "大肥鱼" },
+    character: { id: "whale", version: 1, name: "Aqua" },
     performance: { pets_enabled: true, avatar_enabled: false },
     assets: [{ id: "idle", url: "/assets/whale/idle.png" }],
     live2d: null,
@@ -570,7 +570,7 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
 
   it("uploads and deletes local songs, gates singing option, and filters online song covers", async () => {
     let songs = [
-      { id: "song-1", title: "深海摇篮曲", artist: "大肥鱼", live_allowed: true, vocal: "abc" },
+      { id: "song-1", title: "深海摇篮曲", artist: "Aqua", live_allowed: true, vocal: "abc" },
     ];
     const requests: Array<{ url: string; method: string; body?: unknown }> = [];
 

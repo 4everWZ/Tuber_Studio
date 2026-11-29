@@ -651,7 +651,7 @@ export function LiveScenePage({
           </fieldset>
           <div className={styles.voiceSummary}>
             <h3>当前角色</h3>
-            <strong id="character-name">{view?.character?.name || "—"}</strong>
+            <strong id="character-name">{view?.character?.name || "Aqua"}</strong>
             <p id="voice-state" className="hint">
               {voiceProfile ? `说话音色：${voiceProfile}` : "正在读取声音状态"}
             </p>

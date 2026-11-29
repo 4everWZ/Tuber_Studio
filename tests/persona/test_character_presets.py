@@ -96,7 +96,8 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert main["style"]["max_chars"] == 120
     assert {"Aqua", "本鲸"} <= set(main["style"]["catchphrases"])
     assert "大肥鱼" not in main["style"]["catchphrases"]
-    assert {"大肥鱼", "讨饭", "讨白饭", "哦鲸鲸", "这设定太损了", "先吃为敬", "白饭已经揭盖", "我记下了", "比刚才稳", "你自己掂量"} <= set(main["core"]["blacklist"])
+    assert "胖鱼" not in main["style"]["catchphrases"]
+    assert {"大肥鱼", "胖鱼", "讨饭", "讨白饭", "哦鲸鲸", "这设定太损了", "先吃为敬", "白饭已经揭盖", "我记下了", "比刚才稳", "你自己掂量"} <= set(main["core"]["blacklist"])
     assert "白饭" not in main["core"]["blacklist"]
     assert "Jetson" not in main["core"]["blacklist"]
     from tuber_studio.persona.characters.presets import _LEGACY, _REPLACEMENTS

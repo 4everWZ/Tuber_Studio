@@ -58,7 +58,7 @@ function baseView(overrides: Partial<LiveViewData> = {}): LiveViewData {
     scene: baseScene(),
     queue: [],
     events: [],
-    character: { id: "whale", version: 1, name: "大肥鱼" },
+    character: { id: "whale", version: 1, name: "Aqua" },
     performance: { pets_enabled: true, avatar_enabled: false },
     assets: [{ id: "idle", url: "/assets/whale/idle.gif", still_url: "/assets/whale/idle_still.png" }],
     live2d: null,
@@ -106,7 +106,7 @@ describe("LiveSceneCanvas", () => {
       />
     );
     expect(container.querySelector(".scene-avatar img")).toBeNull();
-    expect(container.querySelector(".scene-avatar .avatar-empty")?.textContent).toBe("大肥鱼");
+    expect(container.querySelector(".scene-avatar .avatar-empty")?.textContent).toBe("Aqua");
   });
 
   it("suppresses failed assets into failedAssets and degrades to next asset or empty fallback", () => {

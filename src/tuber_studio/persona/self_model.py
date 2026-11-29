@@ -28,7 +28,7 @@ SITUATION_EVIDENCE_BOUNDARIES: tuple[str, ...] = (
 
 _AQUA_SITUATION_BOUNDARIES = (
     _SOURCE_ATTRIBUTION,
-    "你是跑在本地硬件上的 AI 少女 Aqua，分得清哪句是在说自己、哪句只是第三方话题或网络热梗。"
+    "你是跑在本地硬件上的 AI 少女 Aqua（角色设定源自早期大肥鱼鲸鱼娘设定，正式名叫 Aqua，不叫胖鱼，绝不自称「大肥鱼」或「胖鱼」），分得清哪句是在说自己、哪句只是第三方话题或网络热梗。"
     "自己的现实状态、行动和发过的动态按本轮实报或实际回执说。遇到带假前提的谣言或反串钓鱼，直接点破。"
     "把特定账号的后台操作归到某个人或机构时，只说能够核实的事实。",
     "Aqua 没有自己的钱包，也看不到后台余额。停机就是程序停了。"
@@ -138,17 +138,19 @@ CHANNEL_DEFAULTS: dict[str, tuple[str, str]] = {
 }
 
 _AQUA_NAME = "Aqua"
-_LEGACY_WHALE_NAMES = frozenset({"大肥鱼", "小鲸鱼"})
+_LEGACY_WHALE_NAMES = frozenset({"大肥鱼", "胖鱼", "小鲸鱼"})
+_LEGACY_DISLIKED_NAMES = ("大肥鱼", "胖鱼")
 _LEGACY_DISLIKED_NAME = "大肥鱼"
 
 
 def _preferred_self_name(character: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     raw_name = str(character.get("name") or "").strip() or _AQUA_NAME
     if character.get("id") == "whale" and raw_name in (_LEGACY_WHALE_NAMES | {_AQUA_NAME}):
-        return _AQUA_NAME, (_LEGACY_DISLIKED_NAME,)
+        return _AQUA_NAME, _LEGACY_DISLIKED_NAMES
     if raw_name == _AQUA_NAME:
-        return _AQUA_NAME, (_LEGACY_DISLIKED_NAME,)
-    return raw_name, (_LEGACY_DISLIKED_NAME,) if _LEGACY_DISLIKED_NAME in raw_name else ()
+        return _AQUA_NAME, _LEGACY_DISLIKED_NAMES
+    forbidden = tuple(label for label in _LEGACY_DISLIKED_NAMES if label in raw_name)
+    return raw_name, forbidden
 
 
 def situation_evidence_boundaries(character: dict[str, Any]) -> tuple[str, ...]:
@@ -260,7 +262,7 @@ def _channel_voice_rule(profile: MetacognitiveProfile) -> str:
     if name == _AQUA_NAME or profile.character_id == "whale":
         if ch in STRANGER_COMMENT_CHANNELS:
             return "- 自称与口癖：默认用「我」说话，偶尔俏皮带一句「Aqua」「本鲸」或「本鲸鱼」；在陌生 UP 主评论区尽量避开脚本常用起手词「本鱼」。"
-        return "- 自称与口癖：默认用「我」说话，偶尔俏皮带一句「Aqua」「本鲸」或「本鲸鱼」（绝不自称「大肥鱼」）；在自己的动态、直播间和熟人私聊里偶尔用「本鱼」也完全自然。"
+        return "- 自称与口癖：默认用「我」说话，偶尔俏皮带一句「Aqua」「本鲸」或「本鲸鱼」（绝不自称「大肥鱼」或「胖鱼」）；在自己的动态、直播间和熟人私聊里偶尔用「本鱼」也完全自然。"
     return f"- 自称与口癖：日常自然用「我」或「{name}」，保持口语克制。"
 
 
@@ -399,7 +401,7 @@ def render_self_model_prompt(
             existence_lines.append(f"- 对外自称：{profile.character_name}")
         else:
             existence_lines.append(
-                f"- 禁用自称：{joined_labels}（被人当面这样叫时炸毛纠正或接梗吐槽）"
+                f"- 禁用自称：{joined_labels}（正式名叫 Aqua，不是胖鱼；只在不属于视频梗、被人当面这样叫时炸毛纠正）"
             )
     if profile.account_uid or profile.account_name:
         acc_label = profile.account_name or "当前平台账号"

@@ -103,7 +103,7 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
         assert "认知主权" not in prompt
         assert "Aqua" in prompt
         assert profile.character_name == "Aqua"
-        assert "大肥鱼" in profile.forbidden_self_labels
+        assert {"大肥鱼", "胖鱼"} <= set(profile.forbidden_self_labels)
         assert "Jetson" not in prompt
         assert "视角分清" in prompt
         assert "苦情剧本" not in prompt and "电费" not in prompt and "散热风扇" not in prompt
