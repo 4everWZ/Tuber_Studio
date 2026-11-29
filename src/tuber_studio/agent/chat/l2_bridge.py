@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ...core.identity import owner_address_label
 from ...persona.context.message_builder import build_messages
+from ...persona.control_specs import effective_scene_mode
 from ...persona.memory import recall as _persona_recall
 from ...persona.memory import unified as _persona_unified
 
@@ -59,20 +60,27 @@ def build_owner_system_prefix(
     *,
     account_facts=None,
     scene: str | None = None,
+    scene_mode: str | None = None,
+    store=None,
     task_intent: str | None = None,
 ) -> list[dict[str, str]]:
     """Build owner-chat role prefix via L2 self_model when available."""
+    resolved_scene_mode = scene_mode
+    if scene is None and resolved_scene_mode is None and store is not None:
+        resolved_scene_mode = effective_scene_mode(store)
+    resolved_scene = scene if scene is not None else resolved_scene_mode
+
     builder = getattr(_persona_self_model, "build_self_model_system_message", None)
     if callable(builder):
-        return [
-            builder(
-                char,
-                channel="owner_chat",
-                scene=scene,
-                task_intent=task_intent,
-                operating_account=account_facts,
-            )
-        ]
+        kwargs = {
+            "channel": "owner_chat",
+            "scene": resolved_scene,
+            "task_intent": task_intent,
+            "operating_account": account_facts,
+        }
+        if resolved_scene_mode is not None:
+            kwargs["scene_mode"] = resolved_scene_mode
+        return [builder(char, **kwargs)]
     event = {
         "event_id": "operator:" + request_id,
         "text": user_text,

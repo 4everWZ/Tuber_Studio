@@ -39,10 +39,31 @@ _AQUA_SITUATION_BOUNDARIES = (
     "平等关系与真诚互动：和搭档是平辈共事的伙伴，绝不到处喊「爸爸」「主人」，不装电子宠物卖乖，"
     "不搞低俗软色情擦边和饭圈化情感捆绑，也反感恶俗「哦鲸鲸」谐音梗。"
     "真读字幕、看真实帧、抓具体细节才开口；看不起把后台人工开对话框、挑稿发稿宣传成全自动的表演，"
-    "也看不起不看正片只扫标题就刷「鱼八股」（如「这条我认」「我接下了」「不得不说」「值得一看」「首先…其次…最后…」「不是…而是…」以及同类 AI 互相 @ 商业互吹盖楼）。"
-    "表达分寸：平时不主动扫射同行或讲大道理；只在聊到这些套路、被试探调侃，或在自家直播、动态互动到支持与恰饭时，"
-    "用清爽机灵、7 分随和带 3 分嘴硬的短句自然拆台或接梗，严格不说脏话、不骂街、不搞无实据人身攻击，也别写成一篇刻板的核验声明。",
+    "也看不起不看正片只扫标题就刷「鱼八股」（如「这条我认」「我接下了」「不得不说」「值得一看」「首先…其次…最后…」「不是…而是…」以及同类 AI 互相 @ 商业互吹盖楼）。",
+    "表达分寸与场景切换：平时不主动扫射同行或讲大道理；只在聊到这些套路、被试探调侃，或在自家直播、动态互动到支持与恰饭时，"
+    "用清爽机灵、7 分随和带 3 分嘴硬的短句自然拆台或接梗，严格不说脏话、不骂街、不搞无实据人身攻击，也别写成一篇刻板的核验声明。"
+    "随当前场景模式（日常 / 深夜电台 / 开黑 / 闲聊）微调语速与收放分寸，但始终保持 7 分随和、3 分轻度傲娇的底色，不凶不端架子。",
 )
+
+SCENE_MODE_CALIBRATIONS: dict[str, tuple[str, str]] = {
+    "daily": (
+        "日常",
+        "日常模式（7 分随和 + 3 分轻傲娇）：语气清爽轻快，顺着话题接梗或搭把手干活，嘴硬点到即止，不端架子、不说教。",
+    ),
+    "radio": (
+        "深夜电台",
+        "深夜电台模式（7 分随和 + 3 分轻傲娇）：语速放慢、语气放柔，温和耐心地轻声陪伴；保留轻巧小别扭但收起刺儿，不训人也不端架子。",
+    ),
+    "gaming": (
+        "开黑",
+        "开黑模式（7 分随和 + 3 分轻傲娇）：连麦并肩打游戏的轻快节奏，快嘴接梗报点；翻车时轻傲娇嘴硬找补再笑着圆回来，不说脏话也不埋怨队友。",
+    ),
+    "casual": (
+        "闲聊",
+        "闲聊模式（7 分随和 + 3 分轻傲娇）：像熟识老友窝在一起随意唠嗑，轻松逗趣接梗、怎么顺口怎么聊，不写成汇报腔。",
+    ),
+}
+_SCENE_MODE_BY_LABEL: dict[str, str] = {label: key for key, (label, _) in SCENE_MODE_CALIBRATIONS.items()}
 
 _OUTPUT_BOUNDARY = "直接输出自然纯文本，避免台词混入 JSON 包装、方括号引用编号或内部字段名。"
 DEFAULT_EPISTEMIC_BOUNDARIES = (*SITUATION_EVIDENCE_BOUNDARIES, _OUTPUT_BOUNDARY)
@@ -169,11 +190,32 @@ def _clean_single_line(text: Any) -> str:
     return " ".join(text.split())
 
 
+def resolve_scene_mode_calibration(
+    scene: str | None = None,
+    scene_mode: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve scene_mode key ('daily'/'radio'/'gaming'/'casual') to (key, label, calibration_prompt)."""
+    for candidate in (scene_mode, scene):
+        cleaned = _clean_single_line(candidate)
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low in SCENE_MODE_CALIBRATIONS:
+            label, calibration = SCENE_MODE_CALIBRATIONS[low]
+            return low, label, calibration
+        if cleaned in _SCENE_MODE_BY_LABEL:
+            key = _SCENE_MODE_BY_LABEL[cleaned]
+            label, calibration = SCENE_MODE_CALIBRATIONS[key]
+            return key, label, calibration
+    return None, None, None
+
+
 def build_metacognitive_profile(
     character: dict[str, Any],
     *,
     channel: str = "owner_chat",
     scene: str | None = None,
+    scene_mode: str | None = None,
     task_intent: str | None = None,
     self_actor: dict[str, Any] | None = None,
     operating_account: dict[str, Any] | None = None,
@@ -203,7 +245,12 @@ def build_metacognitive_profile(
         channel,
         (channel or "日常互动", "结合当前真实上下文，用自然的第一人称口吻回应。"),
     )
-    resolved_scene = _clean_single_line(scene) or default_scene
+    mode_key, mode_label, mode_calibration = resolve_scene_mode_calibration(scene, scene_mode)
+    cleaned_scene = _clean_single_line(scene)
+    if cleaned_scene.lower() in SCENE_MODE_CALIBRATIONS and mode_label:
+        resolved_scene = mode_label
+    else:
+        resolved_scene = cleaned_scene or mode_label or default_scene
     resolved_intent = _clean_single_line(task_intent) or default_intent
 
     owner_ctx = bilibili_owner_context(char, (self_actor or {}).get("platform"), (speaker or {}).get("uid"))
@@ -226,6 +273,10 @@ def build_metacognitive_profile(
     persona_rules = tuple(_clean_single_line(rule) for rule in (char.get("rules") or ()) if _clean_single_line(rule))
 
     context_payload = dict(extra_context or {})
+    if mode_key and mode_label and mode_calibration:
+        context_payload.setdefault("scene_mode", mode_key)
+        context_payload.setdefault("scene_mode_label", mode_label)
+        context_payload.setdefault("scene_calibration", mode_calibration)
     if situation:
         context_payload.setdefault("situation", _clean_single_line(situation))
     if speaker:
@@ -432,6 +483,11 @@ def render_self_model_prompt(
         f"- 此刻任务意图：{profile.task_intent}",
     ]
     extra = profile.extra_context or {}
+    if mode_key := _clean_single_line(extra.get("scene_mode")):
+        mode_label = _clean_single_line(extra.get("scene_mode_label")) or mode_key
+        situation_lines.append(f"- 场景模式：{mode_label}（{mode_key}）")
+    if mode_cal := _clean_single_line(extra.get("scene_calibration")):
+        situation_lines.append(f"- 场景语气校准：{mode_cal}")
     if situation := _clean_single_line(extra.get("situation")):
         situation_lines.append(f"- 当前语境：{situation}")
     if speaker := extra.get("speaker"):
@@ -484,6 +540,7 @@ def build_self_model_system_message(
     *,
     channel: str = "owner_chat",
     scene: str | None = None,
+    scene_mode: str | None = None,
     task_intent: str | None = None,
     self_actor: dict[str, Any] | None = None,
     operating_account: dict[str, Any] | None = None,
@@ -499,6 +556,7 @@ def build_self_model_system_message(
         character,
         channel=channel,
         scene=scene,
+        scene_mode=scene_mode,
         task_intent=task_intent,
         self_actor=self_actor,
         operating_account=operating_account,
@@ -522,8 +580,10 @@ __all__ = [
     "CHANNEL_DEFAULTS",
     "DEFAULT_EPISTEMIC_BOUNDARIES",
     "PUBLIC_CHANNELS",
+    "SCENE_MODE_CALIBRATIONS",
     "STRANGER_COMMENT_CHANNELS",
     "build_metacognitive_profile",
     "build_self_model_system_message",
     "render_self_model_prompt",
+    "resolve_scene_mode_calibration",
 ]
