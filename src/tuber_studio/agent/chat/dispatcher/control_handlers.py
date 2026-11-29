@@ -55,6 +55,7 @@ def _receipt_card_data(
     scope_source: str = "explicit",
     undone: bool = False,
 ) -> dict[str, Any]:
+    diff_items = [item.model_dump(mode="json") for item in (receipt.diffs or receipt.applied_ops)]
     return {
         "batch_id": receipt.batch_id,
         "request_id": receipt.request_id,
@@ -62,7 +63,8 @@ def _receipt_card_data(
         "scope_source": scope_source,
         "status": "undone" if undone else receipt.status,
         "max_risk_tier": receipt.max_risk_tier,
-        "applied_ops": [item.model_dump(mode="json") for item in receipt.applied_ops],
+        "applied_ops": diff_items,
+        "diffs": diff_items,
         "blocked_t2": [item.model_dump(mode="json") for item in receipt.blocked_t2_ops],
         "active_overrides": receipt.active_overrides,
         "undoable": bool(receipt.undoable and not undone),
@@ -99,7 +101,7 @@ def _t2_blocked_card_data(preview: ControlPlanPreview) -> dict[str, Any]:
 
 def _receipt_summary_text(receipt: ControlExecutionReceipt) -> str:
     label = _SCOPE_LABELS.get(receipt.scope, receipt.scope)
-    count = len(receipt.applied_ops)
+    count = len(receipt.diffs or receipt.applied_ops)
     text = f"已执行 {count} 项控制调整（{label}）。"
     if receipt.blocked_t2_ops:
         text += f"另有 {len(receipt.blocked_t2_ops)} 项高风险设置需在设置页手动操作。"

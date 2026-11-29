@@ -5,11 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from tuber_studio.core.control_plane import (
-    ControlBatch,
-    ControlFieldSpec,
-    ControlOp,
-)
 
 from tuber_studio.agent.control import (
     ControlAuditStore,
@@ -22,6 +17,11 @@ from tuber_studio.agent.control import (
     infer_control_scope,
 )
 from tuber_studio.core.config import Settings
+from tuber_studio.core.control_plane import (
+    ControlBatch,
+    ControlFieldSpec,
+    ControlOp,
+)
 from tuber_studio.core.store import Store
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 

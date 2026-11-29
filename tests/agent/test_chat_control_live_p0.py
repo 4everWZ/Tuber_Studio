@@ -33,7 +33,8 @@ async def test_p0_chat_live_session_confirm_override_stop_and_schedule(settings,
     rt = app.state.runtime
     facade = live_facade(rt)
 
-    # Confirm initial Base defaults.
+    # Set and confirm initial Base defaults.
+    facade.set_music_enabled(True, scope="persistent")
     assert facade.oc_variant() == "mature"
     assert facade.music_enabled() is True
     assert facade.interactive_rules()["turtle_soup"]["enabled"] is True

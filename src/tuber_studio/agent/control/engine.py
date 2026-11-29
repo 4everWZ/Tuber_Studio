@@ -307,7 +307,7 @@ class ControlPlaneEngine:
         if not selected_pairs:
             domains = sorted({item.domain for item in preview.blocked_t2_ops} or {"live"})
             return ControlExecutionReceipt(
-                batch_id="",
+                batch_id=f"noop_{uuid4().hex[:12]}",
                 request_id=str(request_id),
                 scope=batch.scope,
                 status="noop",
@@ -452,7 +452,7 @@ class ControlPlaneEngine:
             scope=batch.scope,
             status="applied",
             max_risk_tier=max_tier,
-            applied_ops=final_diffs,
+            applied_ops=selected_ops,
             diffs=final_diffs,
             blocked_t2_ops=preview.blocked_t2_ops,
             active_overrides=self._collect_active_overrides(runtime, domains),
