@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from ...core.control_plane import (
@@ -618,6 +619,23 @@ def _normalize_compiled_batch(
     return ControlBatch.model_validate(data)
 
 
+def _json_safe(value: Any) -> Any:
+    """Recursively convert runtime context objects into JSON-serializable values."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return _json_safe(value.model_dump())
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _json_safe(dataclasses.asdict(value))
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(v) for v in value]
+    return str(value)
+
+
 async def compile_control_batch(
     runtime: Any,
     registry: ControlRegistry,
@@ -652,7 +670,7 @@ async def compile_control_batch(
         "6. 查询系统/网关/配额健康度时生成 system.health（value=null）。\n"
         "7. 若用户意图不明确或找不到匹配 target，ops 返回空数组。"
     )
-    user_payload = {
+    user_payload = _json_safe({
         "message": message,
         "scope_hint": scope_hint,
         "inferred_scope": inferred_scope,
@@ -660,7 +678,7 @@ async def compile_control_batch(
         "schema": compact_schema,
         "snapshot": current_snapshot,
         "context": context or {},
-    }
+    })
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": dump(user_payload)},
