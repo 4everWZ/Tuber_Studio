@@ -301,4 +301,91 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
       expect(screen.getByText("已关闭自动修订，现有处理记录保留。")).toBeInTheDocument();
     });
   });
+
+  it("mounts SessionOverrideBanner for operations and refreshes settings/quotas on tuber:control-sync", async () => {
+    let statusFetches = 0;
+    let quotaFetches = 0;
+    let currentMaxPerHour = 5;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/control/overrides") {
+          return jsonResponse({
+            overrides: {
+              operations: {
+                active: true,
+                scope: "session",
+                count: 1,
+                flat_overrides: { "quotas.max_per_hour": 3 },
+              },
+            },
+          });
+        }
+        if (url === "/api/v1/operations/automation") {
+          statusFetches += 1;
+          return jsonResponse(
+            makeStatus({
+              settings: {
+                ...makeStatus().settings,
+                max_per_hour: currentMaxPerHour,
+              },
+            })
+          );
+        }
+        if (url === "/api/v1/operations/control/quotas") {
+          quotaFetches += 1;
+          return jsonResponse({
+            max_per_hour: currentMaxPerHour,
+            max_per_day: 20,
+            direct_quota_reserve: 2,
+            recipient_cooldown_seconds: 120,
+            used_per_hour: 0,
+            used_per_day: 0,
+            remaining_per_hour: currentMaxPerHour,
+            remaining_per_day: 20,
+            discovery_deferred: false,
+          });
+        }
+        if (url === "/api/v1/operations/account/bilibili") {
+          return jsonResponse({ state: "logged_in", configured: { sessdata: true, csrf: true } });
+        }
+        if (url === "/api/v1/operations/discovery") {
+          return jsonResponse({ state: "off", discovery_source: { mode: "popular" } });
+        }
+        if (url === "/api/v1/operations/dynamics/policy") {
+          return jsonResponse({ enabled: false, auto_publish: false });
+        }
+        if (url === "/api/v1/operations/messages") {
+          return jsonResponse({ policy: { enabled: false }, users: [], drafts: [] });
+        }
+        if (url === "/api/v1/operations/recovery-policy") {
+          return jsonResponse({ max_recoveries: 3 });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    const { container } = render(<AutomationSettingsPage />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-session-override-banner="operations"]')).not.toBeNull();
+    });
+    const beforeStatusFetches = statusFetches;
+    const beforeQuotaFetches = quotaFetches;
+
+    currentMaxPerHour = 3;
+    window.dispatchEvent(
+      new CustomEvent("tuber:control-sync", {
+        detail: { domain: "operations", domains: ["operations"], action: "applied", refresh: true },
+      })
+    );
+
+    await waitFor(() => {
+      expect(statusFetches).toBeGreaterThan(beforeStatusFetches);
+      expect(quotaFetches).toBeGreaterThan(beforeQuotaFetches);
+      expect((document.getElementById("op-max-per-hour") as HTMLInputElement).value).toBe("3");
+    });
+  });
 });

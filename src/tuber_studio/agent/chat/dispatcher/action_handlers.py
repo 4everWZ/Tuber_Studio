@@ -40,6 +40,7 @@ from ..models import (
     _MENTIONED_BV,
     _PART,
     _POLICY_FIELDS,
+    _T2_OPERATION_POLICY_FIELDS,
     _TASK_CONTROLS,
     _TIMECODE,
     _WORKSHOP_OBJECTS,
@@ -220,7 +221,7 @@ def game_action(dispatcher, intent, request_id):
     }
 
 
-async def stop(dispatcher, reference, tasks):
+async def stop(dispatcher, reference, tasks, *, request_id=""):
     ctx = dispatcher.ctx
     active = [key for key, task in tasks.items() if task["status"] in _ACTIVE_VIDEO_STATES]
     if control_policy(ctx.browsing)["enabled"] or control_starting(ctx.browsing):
@@ -229,9 +230,19 @@ async def stop(dispatcher, reference, tasks):
         active.append("live")
     if reference is None and len(active) == 1:
         reference = active[0]
-    if reference == "operations" and reference in active:
-        await stop_browsing(ctx.browsing)
-        return {"reply_text": "已请求自主运营收尾。", "binding": ctx.control_binding(ctx.runtime.character),
+    if reference == "operations":
+        if getattr(dispatcher, "control_registry", None) and dispatcher.control_registry.has_domain("operations"):
+            return await control_handlers.handle_stop_operations(
+                dispatcher,
+                ctx.runtime.character,
+                str(request_id or ""),
+                already_off=reference not in active,
+            )
+        if reference in active:
+            await stop_browsing(ctx.browsing)
+            return {"reply_text": "已请求自主运营收尾。", "binding": ctx.control_binding(ctx.runtime.character),
+                    "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)}}
+        return {"reply_text": "自主运营当前已停止。", "binding": ctx.control_binding(ctx.runtime.character),
                 "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)}}
     if reference == "live" and reference in active:
         await ctx.runtime.control("stop")
@@ -241,9 +252,6 @@ async def stop(dispatcher, reference, tasks):
             return ctx.video_result(reference, "这条视频任务当前未运行。")
         await update_full_video(ctx.browsing, reference, resume=False)
         return ctx.video_result(reference, "已请求停止指定视频任务。")
-    if reference == "operations":
-        return {"reply_text": "自主运营当前已停止。", "binding": ctx.control_binding(ctx.runtime.character),
-                "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)}}
     if reference == "live":
         return {"reply_text": "直播会话当前已停止。", "card": {"type": "live_studio_hud", "data": {}}}
     return {"reply_text": "要停自主运营、直播还是某个指定视频？" if active else "当前没有在运行的任务。", "card": None}
@@ -272,6 +280,8 @@ async def confirm_control(dispatcher, request_id, action, confirmation):
                 raise HTTPException(409, "账号或角色已切换，请重新操作。")
 
         check(result["binding"])
+        if any(set(values[group]) & t2_keys for group, t2_keys in _T2_OPERATION_POLICY_FIELDS.items()):
+            raise HTTPException(403, "自动发布权限属于高风险设置，请前往 #automation 设置页手动修改。")
         if any(set(values[group]) - keys for group, keys in _POLICY_FIELDS.items()):
             raise HTTPException(400, "运营权限包含未知设置")
         if action == "live":
@@ -555,6 +565,16 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             "card": {"type": "video_browsing", "data": row | {"full_video": True, "selection": selection_dump}},
         }
     if kind == "start_operations":
+        if getattr(dispatcher, "control_registry", None) and dispatcher.control_registry.has_domain("operations"):
+            return await control_handlers.handle_start_operations(
+                dispatcher,
+                intent,
+                char,
+                request_id,
+                data,
+                task_context,
+                clarification=clarification,
+            )
         policy = control_policy(ctx.browsing)
         settings_now = ctx.browsing.policy()
         if control_starting(ctx.browsing):
@@ -580,6 +600,16 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
         }
     if kind == "schedule_operations":
+        if getattr(dispatcher, "control_registry", None) and dispatcher.control_registry.has_domain("operations"):
+            return await control_handlers.handle_schedule_operations(
+                dispatcher,
+                intent,
+                char,
+                request_id,
+                data,
+                task_context,
+                clarification=clarification,
+            )
         spec = intent.operation_schedule
         if spec is None:
             return {
@@ -721,14 +751,33 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             clarification=clarification,
         )
     if kind in _CONTROL_ACTIONS:
+        if kind == "operation_control" and getattr(dispatcher, "control_registry", None) and dispatcher.control_registry.has_domain("operations"):
+            if re.search(
+                r"每小时|每天|预留|冷却|只开|不开|开启|关闭|停掉|停了|发评方式|comment_transport|auto_publish|auto_send|自动.{0,3}(?:发|赞|收藏)",
+                data.message,
+                re.I,
+            ):
+                return await control_handlers.handle_configure_control(
+                    dispatcher,
+                    intent,
+                    char,
+                    request_id,
+                    data,
+                    task_context,
+                    clarification=clarification,
+                    default_domains=["operations"],
+                )
         message = "确认后开启直播会话。" if kind == "start_live" else "可以在这里查看或调整自主运营权限。"
         return {
             "reply_text": message,
             "binding": ctx.control_binding(char),
-            "card": {"type": "live_confirmation" if kind == "start_live" else "operation_control", "data": {}},
+            "card": {
+                "type": "live_confirmation" if kind == "start_live" else "operation_control",
+                "data": {} if kind == "start_live" else browsing_status(ctx.browsing),
+            },
         }
     if kind == "stop":
-        return await dispatcher.stop(reference, tasks)
+        return await dispatcher.stop(reference, tasks, request_id=request_id)
     if kind == "resume_video":
         if reference not in tasks:
             return {"reply_text": "要继续哪一个指定视频任务？", "card": None}

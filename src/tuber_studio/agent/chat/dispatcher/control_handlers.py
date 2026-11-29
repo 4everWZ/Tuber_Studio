@@ -12,22 +12,38 @@ from fastapi import HTTPException
 from ....core.control_plane import (
     ControlBatch,
     ControlExecutionReceipt,
+    ControlOp,
     ControlPlanPreview,
     ControlScope,
 )
 from ....core.store import dump
+from ....operations.facade import (
+    browsing_status,
+    list_operation_schedules,
+)
 from ...control import (
     ControlClarificationNeeded,
     ControlConflictError,
     compile_control_batch,
 )
+from ..lookup import operator_facts
+from ..sse_events import calm_constraint_message
 
 _SYSTEM_CUE = re.compile(
-    r"系统健康|健康摘要|系统状态|凭据|密钥|api[_ -]?key|网关|登录|号主绑定|清库|清理.{0,4}库|记忆总开关|历史引用.{0,4}开关",
+    r"系统健康|健康摘要|系统状态|网关.*健康|配额.*健康|健康度|27[Bb]|模型.*状态|部署模式|"
+    r"凭据|密钥|api[_ -]?key|网关|登录|号主绑定|清库|清理.{0,4}库|记忆总开关|历史引用.{0,4}开关",
+    re.I,
+)
+_HEALTH_QUERY_CUE = re.compile(r"系统健康|健康摘要|系统状态|网关.*健康|配额.*健康|健康度|模型.*状态", re.I)
+_OPERATIONS_CUE = re.compile(
+    r"自主运营|刷视频|探索|discovery|inbox|私信|回私信|发评|主评|跟帖|点赞|收藏|动态|"
+    r"发评方式|comment_transport|每小时最多|每天最多|配额|预留|冷却|"
+    r"自动.{0,3}(?:发评|发主评|主评|回复评论|跟帖|回评|点赞|收藏|发私信|私信|发动态|发布)|"
+    r"auto_publish|auto_send|(?:把|将)?(?:自主)?运营(?:停了|停掉|停止|关闭|关掉)|停止(?:自主)?运营",
     re.I,
 )
 _LIVE_CUE = re.compile(
-    r"直播|开播|preset|chat|歌回|点歌|海龟汤|你画我猜|吐槽|Q\s*版|成熟版|形象|立绘|画布|节目单|排班|预约|恢复默认|覆盖",
+    r"直播|开播|preset|chat|歌回|点歌|海龟汤|你画我猜|吐槽|Q\s*版|成熟版|形象|立绘|画布|节目单",
     re.I,
 )
 _SCOPE_LABELS = {
@@ -37,16 +53,72 @@ _SCOPE_LABELS = {
 }
 
 
-def _infer_domains(message: str, explicit: list[str]) -> list[str]:
+def _infer_domains(
+    message: str,
+    explicit: list[str],
+    *,
+    default_domains: list[str] | None = None,
+) -> list[str]:
     if explicit:
         return list(dict.fromkeys(explicit))
     has_sys = bool(_SYSTEM_CUE.search(message))
+    has_ops = bool(_OPERATIONS_CUE.search(message))
     has_live = bool(_LIVE_CUE.search(message))
-    if has_sys and has_live:
-        return ["live", "system"]
-    if has_sys:
+    if _HEALTH_QUERY_CUE.search(message) and not re.search(
+        r"开启|打开|关闭|停|每小时|每天|预留|冷却|自动.{0,3}(?:发|赞|收藏)|只开|不开",
+        message,
+    ):
         return ["system"]
-    return ["live"]
+    domains: list[str] = []
+    if has_ops:
+        domains.append("operations")
+    if has_live:
+        domains.append("live")
+    if has_sys:
+        domains.append("system")
+    return domains or list(default_domains or ["live"])
+
+
+def _format_health_reply(health: Any) -> str:
+    if not isinstance(health, dict):
+        return "已读取当前系统健康摘要。"
+    model = health.get("model") if isinstance(health.get("model"), dict) else {}
+    gateway = health.get("gateway") if isinstance(health.get("gateway"), dict) else {}
+    ops = health.get("operations") if isinstance(health.get("operations"), dict) else {}
+    quotas = ops.get("quotas") if isinstance(ops.get("quotas"), dict) else (
+        health.get("quotas") if isinstance(health.get("quotas"), dict) else {}
+    )
+    schedules = health.get("schedules") if isinstance(health.get("schedules"), dict) else {}
+    parts: list[str] = []
+    chat_m = model.get("chat_model") or model.get("active_model") or "未配置"
+    bg_m = model.get("background_model") or model.get("responses_model") or "未配置"
+    parts.append(f"模型：对话 {chat_m} / 后台 {bg_m}")
+    gw_ok = "正常" if gateway.get("connected") else "未连接"
+    if gateway.get("latency_ms") is not None:
+        gw_ok += f"（{gateway['latency_ms']} ms）"
+    parts.append(f"网关：{gw_ok}")
+    hr_lim = quotas.get("max_per_hour")
+    hr_used = quotas.get("used_per_hour", 0)
+    day_lim = quotas.get("max_per_day")
+    day_used = quotas.get("used_per_day", 0)
+    if hr_lim is not None or day_lim is not None:
+        hr_text = "不限" if hr_lim == 0 else str(hr_lim)
+        day_text = "不限" if day_lim == 0 else str(day_lim)
+        parts.append(f"配额：每小时 {hr_used}/{hr_text}，每日 {day_used}/{day_text}")
+    vis = ops.get("visibility_risk") if isinstance(ops.get("visibility_risk"), dict) else {}
+    if vis.get("active"):
+        parts.append("可见性风险保护中")
+    sched_n = schedules.get("total_active_count", 0)
+    if sched_n:
+        parts.append(f"活跃/待执行排班 {sched_n} 项")
+    return "当前系统与配额健康摘要：" + "；".join(parts) + "。"
+
+
+def _is_pure_health_read(diffs: list[Any]) -> bool:
+    return bool(diffs) and all(
+        getattr(item, "domain", None) == "system" and getattr(item, "target", None) == "system.health"
+        for item in diffs
+    )
 
 
 def _receipt_card_data(
@@ -99,10 +171,46 @@ def _t2_blocked_card_data(preview: ControlPlanPreview) -> dict[str, Any]:
     }
 
 
-def _receipt_summary_text(receipt: ControlExecutionReceipt) -> str:
-    label = _SCOPE_LABELS.get(receipt.scope, receipt.scope)
-    count = len(receipt.diffs or receipt.applied_ops)
-    text = f"已执行 {count} 项控制调整（{label}）。"
+def _schedule_display_fragment(sched: Any) -> str:
+    if not isinstance(sched, dict):
+        return ""
+    label = str(sched.get("label") or "").strip()
+    if sched.get("status") == "active" and sched.get("end_local_display"):
+        return f"已开启自主运营（{label}），预计将于 {sched['end_local_display']} 自动停止。"
+    if sched.get("kind") == "daily_window" and sched.get("start_time") and sched.get("end_time"):
+        days = "、".join(sched.get("weekday_labels") or ()) or "每天"
+        next_disp = sched.get("next_start_local_display")
+        extra = f"（下次于 {next_disp} 开启）" if next_disp else ""
+        return f"已设置{days} {sched['start_time']}–{sched['end_time']} 自动运营{extra}。"
+    if sched.get("start_local_display") and sched.get("end_local_display"):
+        return f"已预约在 {sched['start_local_display']} 至 {sched['end_local_display']} 自动开启自主运营。"
+    return f"已创建定时自主运营计划（{label}）。" if label else ""
+
+
+def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool = False) -> str:
+    if _is_pure_health_read(receipt.diffs):
+        text = _format_health_reply(receipt.diffs[0].after)
+        if receipt.blocked_t2_ops:
+            text += f"另有 {len(receipt.blocked_t2_ops)} 项高风险设置需在设置页手动操作。"
+        return text
+
+    sched_msgs = [
+        _schedule_display_fragment(diff.after)
+        for diff in receipt.diffs
+        if diff.target in {"schedules.create", "schedule.create"}
+    ]
+    sched_msgs = [m for m in sched_msgs if m]
+    if sched_msgs:
+        text = " ".join(sched_msgs)
+    elif any(diff.target == "automation.stop" for diff in receipt.diffs):
+        text = "自主运营当前已停止。" if already_off else "已请求自主运营收尾。"
+    elif any(diff.target == "schedules.cancel" for diff in receipt.diffs):
+        cancelled_n = sum(1 for diff in receipt.diffs if diff.target == "schedules.cancel")
+        text = f"已取消 {cancelled_n} 项定时自主运营计划。"
+    else:
+        label = _SCOPE_LABELS.get(receipt.scope, receipt.scope)
+        count = len(receipt.diffs or receipt.applied_ops)
+        text = f"已执行 {count} 项控制调整（{label}）。"
     if receipt.blocked_t2_ops:
         text += f"另有 {len(receipt.blocked_t2_ops)} 项高风险设置需在设置页手动操作。"
     return text
@@ -125,40 +233,20 @@ def _collect_all_overrides(dispatcher: Any) -> dict[str, Any]:
     return out
 
 
-async def handle_configure_control(
+async def _execute_or_preview_batch(
     dispatcher: Any,
-    intent: Any,
     char: dict[str, Any],
     request_id: str,
-    data: Any,
-    task_context: dict[str, Any],
+    batch: ControlBatch,
+    domains: list[str],
     *,
-    clarification: dict[str, Any],
+    already_off: bool = False,
 ) -> dict[str, Any]:
-    """Run Stage-2 compilation and preview/commit control batch for configure_control intents."""
     ctx = dispatcher.ctx
-    registry = dispatcher.control_registry
     engine = dispatcher.control_engine
     audit = dispatcher.control_audit
 
-    domains = _infer_domains(data.message, list(getattr(intent, "control_domains", ()) or ()))
-    scope_hint = getattr(intent, "control_scope_hint", None) or "auto"
-
-    try:
-        batch = await compile_control_batch(
-            ctx.runtime,
-            registry,
-            domains=domains,
-            scope_hint=scope_hint,
-            message=data.message,
-            context=task_context,
-        )
-        preview = engine.preview_batch(ctx.runtime, batch)
-    except ControlClarificationNeeded as err:
-        return {"reply_text": str(err), "card": None, **clarification}
-    except ValueError as err:
-        return {"reply_text": str(err), "card": None}
-
+    preview = engine.preview_batch(ctx.runtime, batch)
     if not preview.executable_ops and preview.blocked_t2_ops:
         return {
             "reply_text": "所涉及的设置属于高风险权限项，请前往对应设置页手动调整。",
@@ -170,6 +258,25 @@ async def handle_configure_control(
             receipt = await engine.commit_batch(ctx.runtime, batch, request_id=request_id)
         except ControlConflictError as err:
             return {"reply_text": str(err), "card": None}
+        except ValueError as err:
+            return {"reply_text": calm_constraint_message(err), "card": None}
+
+        if _is_pure_health_read(receipt.diffs):
+            health_val = receipt.diffs[0].after
+            return {
+                "reply_text": _receipt_summary_text(receipt),
+                "binding": ctx.control_binding(char),
+                "card": {
+                    "type": "control_receipt",
+                    "data": _receipt_card_data(receipt, scope_source=preview.scope_source),
+                },
+                "tool_receipt": {
+                    "action": "read",
+                    "group": "system.health",
+                    "values": health_val,
+                },
+            }
+
         domains_touched = sorted({d.domain for d in receipt.applied_ops} or set(domains))
         dispatcher.notify_control_updated(
             domains=domains_touched,
@@ -179,7 +286,7 @@ async def handle_configure_control(
             active_overrides=receipt.active_overrides,
         )
         return {
-            "reply_text": _receipt_summary_text(receipt),
+            "reply_text": _receipt_summary_text(receipt, already_off=already_off),
             "binding": ctx.control_binding(char),
             "card": {
                 "type": "control_receipt",
@@ -201,6 +308,259 @@ async def handle_configure_control(
             "data": _confirmation_card_data(preview, request_id=request_id),
         },
     }
+
+
+async def handle_configure_control(
+    dispatcher: Any,
+    intent: Any,
+    char: dict[str, Any],
+    request_id: str,
+    data: Any,
+    task_context: dict[str, Any],
+    *,
+    clarification: dict[str, Any],
+    default_domains: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run Stage-2 compilation and preview/commit control batch for configure_control intents."""
+    ctx = dispatcher.ctx
+    registry = dispatcher.control_registry
+
+    domains = _infer_domains(
+        data.message,
+        list(getattr(intent, "control_domains", ()) or ()),
+        default_domains=default_domains,
+    )
+    scope_hint = getattr(intent, "control_scope_hint", None) or "auto"
+    compile_ctx = dict(task_context or {})
+    compile_ctx.setdefault("now_iso", operator_facts.now(ctx.browsing).isoformat())
+
+    try:
+        batch = await compile_control_batch(
+            ctx.runtime,
+            registry,
+            domains=domains,
+            scope_hint=scope_hint,
+            message=data.message,
+            context=compile_ctx,
+        )
+        return await _execute_or_preview_batch(dispatcher, char, request_id, batch, domains)
+    except ControlClarificationNeeded as err:
+        return {"reply_text": str(err), "card": None, **clarification}
+    except ValueError as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
+
+
+async def handle_start_operations(
+    dispatcher: Any,
+    intent: Any,
+    char: dict[str, Any],
+    request_id: str,
+    data: Any,
+    task_context: dict[str, Any],
+    *,
+    clarification: dict[str, Any],
+) -> dict[str, Any]:
+    """Route start_operations through ControlPlane T1 confirmation card."""
+    ctx = dispatcher.ctx
+    registry = dispatcher.control_registry
+    scope_hint = getattr(intent, "control_scope_hint", None) or "session"
+    if scope_hint == "auto":
+        scope_hint = "session"
+    compile_ctx = dict(task_context or {})
+    compile_ctx["force_start_operations"] = True
+    compile_ctx.setdefault("now_iso", operator_facts.now(ctx.browsing).isoformat())
+
+    try:
+        batch = await compile_control_batch(
+            ctx.runtime,
+            registry,
+            domains=["operations"],
+            scope_hint=scope_hint,
+            message=data.message,
+            context=compile_ctx,
+        )
+    except ControlClarificationNeeded:
+        batch = ControlBatch(
+            scope="session",
+            scope_source="inferred",
+            optimistic_scope_hash=registry.scope_hash(ctx.runtime, ["operations"], scope="session"),
+            ops=[ControlOp(domain="operations", target="automation.start", value=True)],
+        )
+    except ValueError as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
+
+    ops = list(batch.ops)
+    if not any(op.target == "automation.start" for op in ops):
+        ops.append(ControlOp(domain="operations", target="automation.start", value=True))
+
+    settings_now = ctx.browsing.effective() if hasattr(ctx.browsing, "effective") else ctx.browsing.policy()
+    has_pipe_op = any(
+        op.target in {"pipelines.discovery_enabled", "pipelines.inbox_enabled"}
+        for op in ops
+    )
+    if not has_pipe_op and not settings_now.get("inbox_enabled") and not settings_now.get("discovery_enabled"):
+        ops = [
+            ControlOp(domain="operations", target="pipelines.discovery_enabled", value=True),
+            ControlOp(domain="operations", target="pipelines.inbox_enabled", value=True),
+            *ops,
+        ]
+    batch = batch.model_copy(update={"ops": ops})
+    try:
+        return await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
+    except ValueError as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
+
+
+async def handle_stop_operations(
+    dispatcher: Any,
+    char: dict[str, Any],
+    request_id: str,
+    *,
+    already_off: bool = False,
+) -> dict[str, Any]:
+    """Route stopping operations through T0 ControlBatch receipt + SSE sync."""
+    ctx = dispatcher.ctx
+    registry = dispatcher.control_registry
+    scope_hash = registry.scope_hash(ctx.runtime, ["operations"], scope="session")
+    batch = ControlBatch(
+        scope="session",
+        scope_source="explicit",
+        optimistic_scope_hash=scope_hash,
+        ops=[ControlOp(domain="operations", target="automation.stop", value=True)],
+    )
+    return await _execute_or_preview_batch(
+        dispatcher,
+        char,
+        request_id,
+        batch,
+        ["operations"],
+        already_off=already_off,
+    )
+
+
+async def handle_schedule_operations(
+    dispatcher: Any,
+    intent: Any,
+    char: dict[str, Any],
+    request_id: str,
+    data: Any,
+    task_context: dict[str, Any],
+    *,
+    clarification: dict[str, Any],
+) -> dict[str, Any]:
+    """Route schedule_operations (create -> T1 confirmation, cancel -> T0 receipt, list -> read)."""
+    ctx = dispatcher.ctx
+    registry = dispatcher.control_registry
+    spec = getattr(intent, "operation_schedule", None)
+    if spec is None:
+        return {
+            "reply_text": "你想让我运营多长时间，或在哪段时间自动开启与停止？",
+            "card": None,
+            **clarification,
+        }
+
+    if spec.operation == "list":
+        items = list_operation_schedules(ctx.browsing, include_finished=False)
+        if not items:
+            return {
+                "reply_text": "当前没有在运行或待执行的定时自主运营计划。",
+                "binding": ctx.control_binding(char),
+                "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
+                "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"count": 0}},
+            }
+        lines = []
+        for idx, item in enumerate(items, 1):
+            if item["status"] == "active":
+                lines.append(f"{idx}. {item['label']}（进行中，将于 {item['end_local_display']} 自动停止）")
+            elif item["kind"] == "daily_window":
+                days = "、".join(item["weekday_labels"]) if item["weekday_labels"] else "每天"
+                lines.append(f"{idx}. {item['label']}（{days} {item['start_time']}–{item['end_time']}）")
+            else:
+                lines.append(f"{idx}. {item['label']}（{item['start_local_display']} 到 {item['end_local_display']}）")
+        return {
+            "reply_text": "当前的定时自主运营计划：\n" + "\n".join(lines),
+            "binding": ctx.control_binding(char),
+            "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
+            "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"items": items}},
+        }
+
+    if spec.operation == "cancel":
+        items = list_operation_schedules(ctx.browsing, include_finished=False)
+        if spec.schedule_id:
+            targets = [item for item in items if item["id"] == spec.schedule_id]
+            if not targets:
+                return {"reply_text": "找不到对应的定时运营计划。", "card": None}
+        elif not items:
+            return {
+                "reply_text": "当前没有进行中或待执行的定时自主运营计划。",
+                "binding": ctx.control_binding(char),
+                "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
+            }
+        elif len(items) == 1 or re.search(r"全部|所有|都", data.message):
+            targets = items
+        else:
+            choices = "\n".join(f"{idx}. {item['label']}" for idx, item in enumerate(items, 1))
+            return {"reply_text": "有多个定时运营计划，你想取消哪一个？\n" + choices, "card": None, **clarification}
+        ops = [
+            ControlOp(
+                domain="operations",
+                target="schedules.cancel",
+                value=True,
+                params={"schedule_id": item["id"]},
+            )
+            for item in targets
+        ]
+        batch = ControlBatch(
+            scope="session",
+            scope_source="explicit",
+            optimistic_scope_hash=registry.scope_hash(ctx.runtime, ["operations"], scope="session"),
+            ops=ops,
+        )
+        res = await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
+        if res.get("tool_receipt"):
+            res["tool_receipt"] = {
+                "action": "update",
+                "group": "operation_schedules",
+                "values": {"cancelled_ids": [item["id"] for item in targets]},
+            }
+        return res
+
+    # spec.operation == "create"
+    now_dt = operator_facts.now(ctx.browsing)
+    compile_ctx = dict(task_context or {})
+    compile_ctx["now_iso"] = now_dt.isoformat()
+    compile_ctx["operation_schedule"] = spec.model_dump(mode="json")
+
+    try:
+        batch = await compile_control_batch(
+            ctx.runtime,
+            registry,
+            domains=["operations"],
+            scope_hint="schedule",
+            message=data.message,
+            context=compile_ctx,
+        )
+    except ControlClarificationNeeded as err:
+        return {"reply_text": str(err), "card": None, **clarification}
+    except ValueError as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
+
+    ops = list(batch.ops)
+    if not spec.scope_discovery and not any(op.target == "pipelines.discovery_enabled" for op in ops):
+        ops.insert(0, ControlOp(domain="operations", target="pipelines.discovery_enabled", value=False))
+    if not spec.scope_inbox and not any(op.target == "pipelines.inbox_enabled" for op in ops):
+        ops.insert(0, ControlOp(domain="operations", target="pipelines.inbox_enabled", value=False))
+    if not any(op.target == "schedules.create" for op in ops):
+        return {
+            "reply_text": "请告诉我持续时长（例如 1 小时）或具体的起止时间段。",
+            "card": None,
+            **clarification,
+        }
+    batch = batch.model_copy(update={"ops": ops})
+    try:
+        return await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
+    except ValueError as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
 
 
 async def confirm_control_batch(
@@ -271,7 +631,7 @@ async def confirm_control_batch(
         except ControlConflictError as err:
             raise HTTPException(409, detail={"code": err.code, "message": str(err)}) from None
         except ValueError as err:
-            raise HTTPException(400, str(err)) from None
+            raise HTTPException(400, calm_constraint_message(err)) from None
 
         audit.delete_pending_preview(request_id)
         result["card"] = {

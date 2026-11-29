@@ -18,14 +18,21 @@ from ...core.control_plane import (
 from ...core.identity import without_model_identity
 from ...core.store import dump
 from ...live.facade import live_facade
+from ...operations import facade as ops_facade
 from .registry import ControlRegistry
 
 _SCHEDULE_CUE = re.compile(
-    r"(?:今天|今日|今晚|明天|明日|明晚|后天|每天|每日|每周[一二三四五六日天]*)\s*"
+    r"(?:今天|今日|今晚|明天|明日|明晚|后天|每天|每日|天天|每周[一二三四五六日天]*)\s*"
     r"(?:上午|早上|凌晨|中午|下午|晚上)?\s*(?:\d{1,2}|[一二两三四五六七八九十]+)\s*[:：点时]"
-    r"|定时|预约|排班|\d+\s*(?:分钟|小时).*直播"
+    r"|\d{1,2}\s*[:：点时]\s*(?:半|[0-5]?\d)?\s*(?:到|至|-|—|~|～)\s*(?:上午|早上|凌晨|中午|下午|晚上)?\s*\d{1,2}\s*[:：点时]"
+    r"|(?:运营|刷视频|回私信|探索|inbox).{0,10}(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*个?(?:分钟|小时)"
+    r"|定时|预约|排班|\d+\s*(?:分钟|小时).*直播",
+    re.I,
 )
-_SESSION_CUE = re.compile(r"今晚|这场|这次|本场|临时|等会|待会|马上|只开|开播|开始直播")
+_SESSION_CUE = re.compile(
+    r"今晚|这场|这次|本场|临时|等会|待会|马上|只开|开播|开始直播"
+    r"|停了|停掉|停止.*运营|关闭.*运营|开启.*运营|启动.*运营|开始.*运营|开始运营|自主运营|恢复默认|清除.*覆盖|取消.*覆盖"
+)
 _PERSISTENT_CUE = re.compile(r"永久|默认|以后都|一直|长期")
 
 _T2_FALLBACK_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
@@ -36,6 +43,14 @@ _T2_FALLBACK_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (re.compile(r"清理.{0,6}库|清库|重置.{0,6}库", re.I), "system", "system.database_cleanup"),
     (re.compile(r"记忆总开关|长期记忆.{0,4}开关|(?:开启|关闭|禁用|启用)长期记忆", re.I), "system", "system.memory_master_switch"),
     (re.compile(r"历史引用.{0,4}开关|私聊历史.{0,4}开关|(?:开启|关闭|禁用|启用)历史引用", re.I), "system", "system.history_master_switch"),
+    (re.compile(r"自动.{0,3}(?:发评|发主评|主评)|top_level_auto_publish", re.I), "operations", "browsing.top_level_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:回复评论|跟帖|回评)|reply_auto_publish", re.I), "operations", "browsing.reply_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:点?赞评论|评论点赞)|comment_like_auto_publish", re.I), "operations", "browsing.comment_like_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:给视频点赞|视频点赞)|video_like_auto_publish", re.I), "operations", "browsing.video_like_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:收藏视频|视频收藏)|video_fav_auto_publish", re.I), "operations", "browsing.video_fav_auto_publish"),
+    (re.compile(r"自动.{0,3}点赞动态|dynamic_like_auto_publish", re.I), "operations", "browsing.dynamic_like_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:发私信|私信)|auto_send", re.I), "operations", "messages.auto_send"),
+    (re.compile(r"自动.{0,3}(?:发动态|发布动态)|dynamics\.auto_publish", re.I), "operations", "dynamics.auto_publish"),
 )
 
 
@@ -78,11 +93,12 @@ def infer_control_scope(
         return scope_hint, "explicit"  # type: ignore[return-value]
 
     text = message.strip()
-    if _SCHEDULE_CUE.search(text):
+    is_cancel_sched = bool(re.search(r"(?:取消|关掉|关闭|停掉|撤掉|删除).{0,10}(?:定时|时间段|每日|每天|排班|计划)", text))
+    if _SCHEDULE_CUE.search(text) and not is_cancel_sched:
         return "schedule", "inferred"
     if _PERSISTENT_CUE.search(text) and not _SESSION_CUE.search(text):
         return "persistent", "explicit"
-    if _SESSION_CUE.search(text):
+    if _SESSION_CUE.search(text) or is_cancel_sched:
         return "session", "inferred"
 
     try:
@@ -92,6 +108,19 @@ def infer_control_scope(
         ov = facade.active_overrides()
         if isinstance(ov, dict) and ov.get("active"):
             return "session", "inferred"
+    except Exception:
+        pass
+    try:
+        browsing = getattr(runtime, "browsing", None)
+        if browsing is not None:
+            ctrl = ops_facade.control_policy(browsing)
+            if isinstance(ctrl, dict) and ctrl.get("enabled"):
+                return "session", "inferred"
+        facade_factory = getattr(ops_facade, "operations_facade", None)
+        if callable(facade_factory):
+            ov = facade_factory(runtime).active_overrides()
+            if isinstance(ov, dict) and ov.get("active"):
+                return "session", "inferred"
     except Exception:
         pass
     return "persistent", "inferred"
@@ -165,6 +194,309 @@ def _parse_schedule_time_cue(message: str, now_dt: datetime | None = None) -> di
     }
 
 
+_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_WEEKDAY_CN = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+
+
+def _parse_cn_num(token: str) -> float | None:
+    if not token:
+        return None
+    if token == "半":
+        return 0.5
+    if re.fullmatch(r"\d+(?:\.\d+)?", token):
+        return float(token)
+    if token in _CN_NUM:
+        return float(_CN_NUM[token])
+    if token.startswith("十") and len(token) == 2 and token[1] in _CN_NUM:
+        return float(10 + _CN_NUM[token[1]])
+    return None
+
+
+def _parse_hhmm(hour_tok: str, min_tok: str | None, *, pm_hint: bool) -> str | None:
+    h_val = _parse_cn_num(hour_tok)
+    if h_val is None or h_val != int(h_val):
+        return None
+    hour = int(h_val)
+    minute = 30 if min_tok == "半" else int(min_tok or 0)
+    if pm_hint and 1 <= hour <= 11:
+        hour += 12
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _parse_operation_schedule_cue(
+    message: str,
+    *,
+    scope_discovery: bool,
+    scope_inbox: bool,
+    now_dt: datetime | None = None,
+    timezone: str = "Asia/Taipei",
+) -> dict[str, Any] | None:
+    now_dt = now_dt or datetime.now()
+    text = message.strip()
+    win = re.search(
+        r"(?:(今天|今日|今晚|明天|明日|明晚|后天|每天|每日|天天|每周[一二三四五六日天]+)\s*)?"
+        r"(?:(上午|早上|凌晨|中午|下午|晚上|今晚|明晚)\s*)?"
+        r"(\d{1,2}|[一二两三四五六七八九十]+)\s*(?:[:：]|([点时])\s*(半|[0-5]?\d)?)?"
+        r"(?:(\d{2}))?\s*(?:到|至|\-|—|~|～)\s*"
+        r"(?:(上午|早上|凌晨|中午|下午|晚上)\s*)?"
+        r"(\d{1,2}|[一二两三四五六七八九十]+)\s*(?:[:：]|([点时])\s*(半|[0-5]?\d)?)?"
+        r"(?:(\d{2}))?",
+        text,
+    )
+    if win and (any(sep in win.group(0) for sep in (":", "：")) or (win.group(4) and win.group(9))):
+        g_day, g_s_ampm, g_sh, g_s_unit, g_sm_word, g_sm_colon, g_e_ampm, g_eh, g_e_unit, g_em_word, g_em_colon = win.groups()
+        s_pm = bool((g_s_ampm or g_day or "") in {"下午", "晚上", "今晚", "明晚"})
+        e_pm = bool((g_e_ampm or g_s_ampm or g_day or "") in {"下午", "晚上", "今晚", "明晚"})
+        sm = g_sm_colon if (g_sm_colon is not None and not g_s_unit) else g_sm_word
+        em = g_em_colon if (g_em_colon is not None and not g_e_unit) else g_em_word
+        start_time = _parse_hhmm(g_sh, sm, pm_hint=s_pm)
+        end_time = _parse_hhmm(g_eh, em, pm_hint=e_pm)
+        if start_time and end_time:
+            sh = int(start_time.split(":")[0])
+            eh = int(end_time.split(":")[0])
+            if e_pm and g_e_ampm != "中午" and eh == 12 and sh >= 18:
+                end_time = f"00:{end_time.split(':')[1]}"
+            if start_time != end_time:
+                is_daily = bool(
+                    (g_day and g_day.startswith(("每", "天")))
+                    or re.search(r"每[天日]|天天|每周", text)
+                )
+                weekdays = sorted({_WEEKDAY_CN[ch] for ch in re.findall(r"(?:每周|周)([一二三四五六日天])", text)})
+                if is_daily:
+                    return {
+                        "kind": "daily_window",
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "weekdays": weekdays,
+                        "timezone": timezone,
+                        "scope_discovery": scope_discovery,
+                        "scope_inbox": scope_inbox,
+                        "label": "对话每日定时运营",
+                    }
+                day_offset = 1 if (g_day in {"明天", "明日", "明晚"} or re.search(r"明天|明日|明晚", text)) else (
+                    2 if (g_day == "后天" or "后天" in text) else 0
+                )
+                target_date = now_dt.date() + timedelta(days=day_offset)
+                if m_date := re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text):
+                    try:
+                        target_date = datetime.strptime(m_date.group(1), "%Y-%m-%d").date()
+                    except ValueError:
+                        pass
+                elif day_offset == 0 and end_time <= now_dt.strftime("%H:%M") and start_time <= end_time:
+                    target_date += timedelta(days=1)
+                end_date = target_date + timedelta(days=1 if end_time < start_time else 0)
+                return {
+                    "kind": "once_window",
+                    "start_local": f"{target_date.isoformat()} {start_time}",
+                    "end_local": f"{end_date.isoformat()} {end_time}",
+                    "timezone": timezone,
+                    "scope_discovery": scope_discovery,
+                    "scope_inbox": scope_inbox,
+                    "label": "对话定时自主运营",
+                }
+
+    minutes: int | None = None
+    if half := re.search(r"(\d+|[一二两三四五六七八九十]+)\s*个半\s*小时", text):
+        whole = _parse_cn_num(half.group(1))
+        if whole is not None:
+            minutes = int(round((whole + 0.5) * 60))
+    elif hrs := re.search(r"(\d+(?:\.\d+)?|半|[一二两三四五六七八九十]+)\s*个?小时", text):
+        val = _parse_cn_num(hrs.group(1))
+        if val is not None:
+            minutes = int(round(val * 60))
+    elif mins := re.search(r"(\d+|[一二两三四五六七八九十]+)\s*分钟", text):
+        val = _parse_cn_num(mins.group(1))
+        if val is not None:
+            minutes = int(round(val))
+    if minutes is not None and 1 <= minutes <= 1440:
+        return {
+            "kind": "duration",
+            "duration_minutes": minutes,
+            "timezone": timezone,
+            "scope_discovery": scope_discovery,
+            "scope_inbox": scope_inbox,
+            "label": f"对话定时自主运营 {minutes} 分钟",
+        }
+    return None
+
+
+def _build_ops_schedule_payload_from_spec(
+    spec: dict[str, Any],
+    *,
+    scope_discovery: bool,
+    scope_inbox: bool,
+    now_dt: datetime,
+    timezone: str,
+) -> dict[str, Any] | None:
+    kind = spec.get("kind") or (
+        "duration"
+        if spec.get("duration_minutes") is not None
+        else ("daily_window" if spec.get("start_time") and spec.get("end_time") else None)
+    )
+    if kind is None:
+        return None
+    payload: dict[str, Any] = {
+        "kind": kind,
+        "timezone": timezone,
+        "scope_discovery": bool(spec.get("scope_discovery", scope_discovery)),
+        "scope_inbox": bool(spec.get("scope_inbox", scope_inbox)),
+    }
+    if spec.get("label"):
+        payload["label"] = str(spec["label"])
+    if kind == "duration":
+        mins = spec.get("duration_minutes")
+        if mins is None:
+            return None
+        payload["duration_minutes"] = int(mins)
+        payload.setdefault("label", f"对话定时自主运营 {int(mins)} 分钟")
+    elif kind == "once_window":
+        st = spec.get("start_time")
+        et = spec.get("end_time")
+        if spec.get("start_local") and spec.get("end_local"):
+            payload["start_local"] = spec["start_local"]
+            payload["end_local"] = spec["end_local"]
+        elif st and et:
+            raw_date = spec.get("local_date")
+            if isinstance(raw_date, str) and raw_date:
+                target_date = datetime.strptime(raw_date, "%Y-%m-%d").date()
+            else:
+                target_date = now_dt.date()
+                if et <= now_dt.strftime("%H:%M") and st <= et:
+                    target_date += timedelta(days=1)
+            end_date = target_date + timedelta(days=1 if et < st else 0)
+            payload["start_local"] = f"{target_date.isoformat()} {st}"
+            payload["end_local"] = f"{end_date.isoformat()} {et}"
+        else:
+            return None
+        payload.setdefault("label", "对话定时自主运营")
+    elif kind == "daily_window":
+        st = spec.get("start_time")
+        et = spec.get("end_time")
+        if not st or not et:
+            return None
+        payload["start_time"] = st
+        payload["end_time"] = et
+        payload["weekdays"] = list(spec.get("weekdays") or [])
+        payload.setdefault("label", "对话每日定时运营")
+    return payload
+
+
+def _compile_operations_fallback(
+    runtime: Any,
+    registry: ControlRegistry,
+    *,
+    scope: ControlScope,
+    message: str,
+    context: dict[str, Any] | None,
+) -> tuple[list[ControlOp], dict[str, Any] | None]:
+    ops: list[ControlOp] = []
+    schedule_ref: dict[str, Any] | None = None
+    text = message.strip()
+
+    def has_spec(target: str) -> bool:
+        return registry.spec_for("operations", target) is not None
+
+    if re.search(r"恢复默认|清除.*覆盖|取消.*覆盖", text) and has_spec("overrides.clear"):
+        ops.append(ControlOp(domain="operations", target="overrides.clear", value=True))
+
+    if re.search(r"(?:取消|关掉|关闭|停掉|撤掉|删除).{0,10}(?:定时|时间段|每日|每天|排班|计划)", text) and has_spec("schedules.cancel"):
+        sched_id = (context or {}).get("schedule_id")
+        ops.append(
+            ControlOp(
+                domain="operations",
+                target="schedules.cancel",
+                value=True,
+                params={"schedule_id": sched_id} if sched_id else {},
+            )
+        )
+        return ops, None
+
+    is_stop = bool(re.search(r"(?:把|将)?(?:自主)?运营(?:停了|停掉|停止|关闭|关掉)|停止(?:自主)?运营|停一下运营", text))
+    if is_stop and has_spec("automation.stop"):
+        ops.append(ControlOp(domain="operations", target="automation.stop", value=True))
+        return ops, None
+
+    # Pipeline toggles
+    disc_val: bool | None = None
+    inbox_val: bool | None = None
+    if re.search(r"只开\s*(?:inbox|私信|消息响应)|只回私信", text, re.I):
+        inbox_val = True
+        disc_val = False
+    elif re.search(r"只开(?:主动)?(?:探索|刷视频)|只刷视频", text, re.I):
+        disc_val = True
+        inbox_val = False
+
+    if re.search(r"不开(?:主动)?(?:刷视频|探索)|关[闭掉]?(?:主动)?(?:刷视频|探索)|停掉(?:主动)?(?:刷视频|探索)", text):
+        disc_val = False
+    elif re.search(r"开(?:启|通)?(?:主动)?(?:刷视频|探索)|打开(?:主动)?(?:刷视频|探索)", text) and disc_val is None:
+        disc_val = True
+
+    if re.search(r"不开\s*inbox|关[闭掉]?\s*inbox|不开私信|不回私信|关[闭掉]?私信", text, re.I):
+        inbox_val = False
+    elif re.search(r"(?:只?开(?:启|通)?|打开)\s*inbox|(?:只?开(?:启|通)?|打开)私信|回私信", text, re.I) and inbox_val is None:
+        inbox_val = True
+
+    if inbox_val is not None and has_spec("pipelines.inbox_enabled"):
+        ops.append(ControlOp(domain="operations", target="pipelines.inbox_enabled", value=inbox_val))
+    if disc_val is not None and has_spec("pipelines.discovery_enabled"):
+        ops.append(ControlOp(domain="operations", target="pipelines.discovery_enabled", value=disc_val))
+
+    # Quotas
+    if (m_hr := re.search(r"每小时最多发?\s*(\d+)\s*条", text)) and has_spec("quotas.max_per_hour"):
+        ops.append(ControlOp(domain="operations", target="quotas.max_per_hour", value=int(m_hr.group(1))))
+    if (m_day := re.search(r"(?:每天最多发?|每日(?:上限|最多))\s*(\d+)\s*条?", text)) and has_spec("quotas.max_per_day"):
+        ops.append(ControlOp(domain="operations", target="quotas.max_per_day", value=int(m_day.group(1))))
+    if (m_res := re.search(r"(?:直接互动)?预留\s*(\d+)\s*条?", text)) and has_spec("quotas.direct_quota_reserve"):
+        ops.append(ControlOp(domain="operations", target="quotas.direct_quota_reserve", value=int(m_res.group(1))))
+    if (m_cd := re.search(r"(?:冷却|间隔)\s*(\d+)\s*秒", text)) and has_spec("quotas.recipient_cooldown_seconds"):
+        ops.append(ControlOp(domain="operations", target="quotas.recipient_cooldown_seconds", value=int(m_cd.group(1))))
+
+    # Comment transport
+    if re.search(r"browser_ui|浏览器发评|网页发评", text, re.I) and has_spec("channels.comment_transport"):
+        ops.append(ControlOp(domain="operations", target="channels.comment_transport", value="browser_ui"))
+    elif re.search(r"http_api|接口发评|api\s*发评", text, re.I) and has_spec("channels.comment_transport"):
+        ops.append(ControlOp(domain="operations", target="channels.comment_transport", value="http_api"))
+
+    # Schedule or start
+    if scope == "schedule" and has_spec("schedules.create"):
+        browsing = getattr(runtime, "browsing", None)
+        tz = ops_facade.business_timezone(browsing) if browsing is not None else "Asia/Taipei"
+        raw_now = (context or {}).get("now_iso")
+        now_dt = datetime.fromisoformat(raw_now) if isinstance(raw_now, str) and raw_now else datetime.now()
+        sched_spec = (context or {}).get("operation_schedule")
+        scope_disc = disc_val if disc_val is not None else True
+        scope_inb = inbox_val if inbox_val is not None else True
+        sched_payload = None
+        if isinstance(sched_spec, dict) and sched_spec.get("operation", "create") == "create":
+            sched_payload = _build_ops_schedule_payload_from_spec(
+                sched_spec,
+                scope_discovery=scope_disc,
+                scope_inbox=scope_inb,
+                now_dt=now_dt,
+                timezone=tz,
+            )
+        if sched_payload is None:
+            sched_payload = _parse_operation_schedule_cue(
+                text,
+                scope_discovery=scope_disc,
+                scope_inbox=scope_inb,
+                now_dt=now_dt,
+                timezone=tz,
+            )
+        if sched_payload is not None:
+            schedule_ref = sched_payload
+            ops.append(ControlOp(domain="operations", target="schedules.create", value=sched_payload))
+    elif (
+        (context or {}).get("force_start_operations")
+        or re.search(r"开启(?:自主)?运营|启动(?:自主)?运营|开始(?:自主)?运营|打开(?:自主)?运营|开始运营", text)
+    ) and has_spec("automation.start"):
+        ops.append(ControlOp(domain="operations", target="automation.start", value=True))
+
+    return ops, schedule_ref
+
+
 def _deterministic_fallback_compile(
     runtime: Any,
     registry: ControlRegistry,
@@ -175,16 +507,31 @@ def _deterministic_fallback_compile(
     message: str,
     context: dict[str, Any] | None = None,
 ) -> ControlBatch:
-    del context
     ops: list[ControlOp] = []
     schedule_ref: dict[str, Any] | None = None
 
     for pattern, dom, target in _T2_FALLBACK_PATTERNS:
         if dom in domains and pattern.search(message) and registry.spec_for(dom, target):
-            ops.append(ControlOp(domain=dom, target=target, value={"requested": True}))  # type: ignore[arg-type]
+            ops.append(ControlOp(domain=dom, target=target, value={"requested": True} if dom == "system" else True))  # type: ignore[arg-type]
 
-    if "system" in domains and re.search(r"系统健康|健康摘要|系统状态", message) and registry.spec_for("system", "system.health"):
+    if (
+        "system" in domains
+        and re.search(r"系统健康|健康摘要|系统状态|网关.*健康|配额.*健康|健康度|27[Bb]|模型.*状态", message)
+        and registry.spec_for("system", "system.health")
+    ):
         ops.append(ControlOp(domain="system", target="system.health", value=None))
+
+    if "operations" in domains:
+        ops_ops, ops_sched = _compile_operations_fallback(
+            runtime,
+            registry,
+            scope=scope,
+            message=message,
+            context=context,
+        )
+        ops.extend(ops_ops)
+        if ops_sched is not None:
+            schedule_ref = ops_sched
 
     if "live" in domains:
         if re.search(r"恢复默认|清除.*覆盖|取消.*覆盖", message) and registry.spec_for("live", "overrides.clear"):
@@ -230,7 +577,7 @@ def _deterministic_fallback_compile(
                 ops.append(ControlOp(domain="live", target="session.start", value=True))
 
     if not ops:
-        raise ControlClarificationNeeded("你想调整哪些具体设置或控制项？可以说一下预设、形象、开关或时间安排。")
+        raise ControlClarificationNeeded("你想调整哪些具体设置或控制项？可以说一下预设、形象、开关、配额或时间安排。")
 
     scope_hash = registry.scope_hash(runtime, domains, scope=scope)
     return ControlBatch(
@@ -293,11 +640,16 @@ async def compile_control_batch(
         "你是控制面 Stage-2 编译器。严格依据提供的 domain schema 与当前快照，将用户指令编译为 ControlBatch。\n"
         "规则：\n"
         "1. 只能使用 schema 中已声明的 domain 和 target，严禁编造字段名。\n"
-        "2. 涉及『今晚/这场/这次/临时/等会』或当前正在直播的场次调整选 scope=session；"
-        "涉及未来具体时刻/预约排班选 scope=schedule 并生成 schedule.create 动作；明确永久/默认配置选 scope=persistent。\n"
-        "3. 如含预设（如 preset=chat_only/karaoke/game），将 preset 放在 ops 前面，再放显式覆盖项（如 scene.oc_variant、music.enabled）。\n"
-        "4. T2 高风险项如果被用户明确提及，保留对应 system.* target，交由引擎拦截并提示设置页链接。\n"
-        "5. 若用户意图不明确或找不到匹配 target，ops 返回空数组。"
+        "2. 涉及『今晚/这场/这次/临时/等会』或当前运行中的临时调整选 scope=session；"
+        "涉及未来具体时刻/时间段/时长排班选 scope=schedule，并在 ops 末尾生成 schedule.create（live域）或 schedules.create（operations域）；"
+        "明确永久/默认配置选 scope=persistent。\n"
+        "3. 如含 live 预设（preset=chat_only/karaoke/game），将 preset 放在 ops 前面，再放显式覆盖项。\n"
+        "4. 如含 operations 排班（如『今晚 10 点到 12 点只开 inbox，不开主动刷视频，每小时最多 3 条』），"
+        "先放 pipelines.inbox_enabled / pipelines.discovery_enabled / quotas.* / channels.* 等覆盖项，再放 schedules.create。\n"
+        "5. T2 高风险项（如 system.* 凭据/网关/登录/清库/总开关，或 operations *_auto_publish / auto_send）如果被用户明确提及，"
+        "保留对应 target 交由引擎拦截并提示设置页链接。\n"
+        "6. 查询系统/网关/配额健康度时生成 system.health（value=null）。\n"
+        "7. 若用户意图不明确或找不到匹配 target，ops 返回空数组。"
     )
     user_payload = {
         "message": message,

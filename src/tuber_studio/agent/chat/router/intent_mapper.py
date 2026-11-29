@@ -106,6 +106,11 @@ def _infer_operation_schedule_from_text(message: str, now) -> OperationScheduleS
         em = g_em_colon if (g_em_colon is not None and not g_e_unit) else g_em_word
         start_time = _parse_hhmm_parts(g_sh, sm, pm_hint=s_pm)
         end_time = _parse_hhmm_parts(g_eh, em, pm_hint=e_pm)
+        if start_time and end_time:
+            sh = int(start_time.split(":")[0])
+            eh = int(end_time.split(":")[0])
+            if e_pm and g_e_ampm != "中午" and eh == 12 and sh >= 18:
+                end_time = f"00:{end_time.split(':')[1]}"
         if start_time and end_time and start_time != end_time:
             is_daily = bool(
                 (g_day and (g_day.startswith(("每", "天"))))

@@ -2,10 +2,15 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useUnsavedGuard } from "@/shared";
 import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { emitNotice, errorMessage, safeMessage } from "@/shared/lib/errors";
+import { useOperationsControl } from "@/shared/operations/operationsStore";
+import {
+  CONTROL_SYNC_EVENT,
+  SessionOverrideBanner,
+  type ControlSyncEventDetail,
+} from "@/shared/ui/SessionOverrideBanner";
 import { DiscoverySourceForm } from "./DiscoveryPanel";
 import { OperationRecoveryPolicyForm } from "./OperationRecoveryPolicyForm";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
-import { useOperationsControl } from "@/shared/operations/operationsStore";
 import { deriveAutomaticSendingWarning, PermissionMatrix } from "./PermissionMatrix";
 import { DynamicPolicyForm, MessagePolicyForm } from "./PolicyForms";
 import { closeoutHasWork, isCloseoutRunning } from "./ScheduleCloseout";
@@ -74,6 +79,7 @@ export function AutomationSettingsPage() {
       control.refreshStatus(),
       control.refreshAccount(),
       control.refreshDiscovery(),
+      control.refreshQuotas(),
       loadExtraPolicies(),
     ]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,6 +87,29 @@ export function AutomationSettingsPage() {
 
   useEffect(() => {
     void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onControlSync = (event: Event) => {
+      const detail = (event as CustomEvent<ControlSyncEventDetail>).detail;
+      const domains = detail?.domains;
+      if (
+        detail?.domain &&
+        detail.domain !== "operations" &&
+        (!Array.isArray(domains) || !domains.includes("operations"))
+      ) {
+        return;
+      }
+      if (Array.isArray(domains) && domains.length > 0 && !domains.includes("operations")) {
+        return;
+      }
+      void refreshAll();
+    };
+    window.addEventListener(CONTROL_SYNC_EVENT, onControlSync);
+    return () => {
+      window.removeEventListener(CONTROL_SYNC_EVENT, onControlSync);
+    };
   }, [refreshAll]);
 
   // Sync round settings from server when not dirty (preserving 0 via ??)
@@ -183,6 +212,8 @@ export function AutomationSettingsPage() {
           </a>
         </div>
       </div>
+
+      <SessionOverrideBanner domain="operations" onCleared={() => void refreshAll()} />
 
       {/* Operations Controls */}
       <section className="win-group-box" id="operations-controls" data-workspace-anchor="">

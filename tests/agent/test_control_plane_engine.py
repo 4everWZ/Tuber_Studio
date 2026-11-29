@@ -432,3 +432,26 @@ async def test_compiler_scope_inference_responses_client_and_fallback(tmp_path):
     assert batch_llm.optimistic_scope_hash
     assert len(seen_calls) == 1
     assert "system.provider_credentials" not in str(seen_calls[0]["input"])
+
+
+def test_system_health_snapshot_sanitizes_secrets_and_urls(tmp_path):
+    rt = _make_runtime(tmp_path)
+    rt.settings.data["omni"]["responses_model"] = "qwen3-27b"
+    rt.gateway_diagnostics = {
+        "connected": False,
+        "latency_ms": 42.5,
+        "error": "connect failed to http://192.168.50.10:8000/v1 with Bearer sk-secret1234567890",
+    }
+    sys_prov = SystemControlProvider()
+    health = sys_prov.read_value(rt, "system.health", scope="session")
+    wire = str(health)
+    assert "secret-token-never-expose" not in wire
+    assert "sk-secret1234567890" not in wire
+    assert "192.168.50.10" not in wire
+    assert "[redacted-url]" in health["gateway"]["last_error"]
+    assert health["gateway"]["latency_ms"] == 42.5
+    assert health["model"]["chat_model"] == "qwen3-27b"
+    assert health["deployment"]["mode"] == "service"
+    assert "operations" in health
+    assert "schedules" in health
+    assert "overrides" in health

@@ -916,4 +916,89 @@ describe("ChatPage", () => {
       requestedUrls.some((u) => u.includes("/whep") || u.includes("/private-call/avatars/"))
     ).toBe(false);
   });
+
+  it("renders OperationControlCard in Chat without T2 auto-publish toggles and links to #automation", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/agent/chat?limit=")) {
+          return new Response(
+            JSON.stringify({
+              character: "Aqua",
+              character_id: "whale",
+              avatar: "/assets/whale/idle.gif",
+              turns: [
+                {
+                  request_id: "op-card-turn-1",
+                  message: "自主运营",
+                  reply_text: "可以在这里查看或调整自主运营权限。",
+                  card: {
+                    type: "operation_control",
+                    data: {
+                      account_id: "100",
+                      character: { id: "whale", version: 1 },
+                      state: "off",
+                      policy: { enabled: false, emergency: false },
+                      settings: {
+                        discovery_enabled: true,
+                        top_level_enabled: true,
+                        top_level_auto_publish: false,
+                        reply_enabled: true,
+                        reply_auto_publish: true,
+                      },
+                      base: {
+                        messages: { enabled: true, auto_send: false },
+                        dynamics: { enabled: false, auto_publish: false },
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/api/v1/agent/attention") {
+          return new Response(JSON.stringify({ count: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/v1/agent/private-call") {
+          return new Response(JSON.stringify({ configured: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/v1/agent/chat/events") {
+          return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
+        }
+        if (url === "/api/v1/operations/automation") {
+          return new Response(
+            JSON.stringify({
+              account_id: "100",
+              character: { id: "whale", version: 1 },
+              state: "off",
+              policy: { enabled: false, emergency: false },
+              settings: { discovery_enabled: true, top_level_enabled: true, top_level_auto_publish: false },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      })
+    );
+
+    render(
+      <AppSessionProvider value={makeSession()}>
+        <ChatPage />
+      </AppSessionProvider>
+    );
+
+    const autoLink = await screen.findByRole("link", { name: "前往自动化设置页修改自动发布权限" });
+    expect(autoLink).toHaveAttribute("href", "#automation");
+    expect(screen.queryByRole("option", { name: /自动执行|自动发布|自动发送/ })).toBeNull();
+    expect(screen.getByText("自动发布（设置页管理）")).toBeInTheDocument();
+  });
 });
