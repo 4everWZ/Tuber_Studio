@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
+import { Oc3DAvatarCanvas } from "./Oc3DAvatarCanvas";
 import { OcAvatarStage } from "./OcAvatarStage";
 import { formatSongQuality, sanitizeCoverUrl } from "./liveControls";
 import styles from "./SceneCanvas.module.css";
@@ -68,6 +69,7 @@ export function LiveSceneCanvas({
   });
   const scaleRef = useRef(1);
   const [failedAssets, setFailedAssets] = useState<Set<string>>(() => new Set());
+  const [oc3dActive, setOc3dActive] = useState(false);
   const [live2dActive, setLive2dActive] = useState(false);
   const [live2dFailed, setLive2dFailed] = useState(false);
 
@@ -229,12 +231,20 @@ export function LiveSceneCanvas({
     [onWarning]
   );
 
-  const ocAvatar =
-    view?.oc_avatar?.status === "available" &&
-    view.oc_avatar.idle_url &&
-    !failedAssets.has(studioPath(view.oc_avatar.idle_url))
-      ? view.oc_avatar
+  const ocManifest = view?.oc_avatar?.status === "available" ? view.oc_avatar : null;
+  const oc3dUrl =
+    ocManifest?.renderer === "glb" &&
+    ocManifest.model_3d_url &&
+    !failedAssets.has(studioPath(ocManifest.model_3d_url))
+      ? ocManifest.model_3d_url
       : null;
+
+  useEffect(() => {
+    setOc3dActive(false);
+  }, [oc3dUrl]);
+
+  const ocAvatar =
+    ocManifest?.idle_url && !failedAssets.has(studioPath(ocManifest.idle_url)) ? ocManifest : null;
 
   const mouthSample = Math.max(0, Math.min(1, readMouth?.() ?? view?.playback?.mouth ?? 0));
 
@@ -243,10 +253,10 @@ export function LiveSceneCanvas({
       return null;
     }
 
-    const showLive2D = Boolean(live2dManifest && !live2dFailed);
+    const showLive2D = Boolean(!oc3dActive && live2dManifest && !live2dFailed);
 
     let fallbackContent: React.ReactNode = null;
-    if (!showLive2D || !live2dActive) {
+    if (!oc3dActive && (!showLive2D || !live2dActive)) {
       if (ocAvatar) {
         fallbackContent = (
           <OcAvatarStage
@@ -281,7 +291,7 @@ export function LiveSceneCanvas({
             />
           );
         }
-      } else {
+      } else if (!oc3dUrl) {
         fallbackContent = <span className={`${styles.avatarEmpty} avatar-empty`}>等待角色素材</span>;
       }
     }
@@ -302,6 +312,22 @@ export function LiveSceneCanvas({
                 setLive2dFailed(true);
               }
               onLive2DState?.(active);
+            }}
+          />
+        )}
+        {oc3dUrl && ocManifest && (
+          <Oc3DAvatarCanvas
+            modelUrl={oc3dUrl}
+            variant={ocManifest.variant}
+            layoutMode={scene?.background === "transparent" ? "pip" : "stage"}
+            playback={view.playback}
+            readMouth={readMouth}
+            characterName={view.character?.name || "Aqua"}
+            reducedMotion={reducedMotion}
+            onActive={setOc3dActive}
+            onError={(failedUrl) => {
+              setOc3dActive(false);
+              markAssetFailed(failedUrl);
             }}
           />
         )}

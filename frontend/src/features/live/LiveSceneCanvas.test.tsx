@@ -401,4 +401,45 @@ describe("LiveSceneCanvas", () => {
       );
     });
   });
+
+  it("shows 3D OC indicator in LiveScenePage when variants_3d are installed and degrades safely without WebGL", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view")) {
+          return Response.json(
+            baseView({
+              oc_avatar: {
+                status: "available",
+                variant: "mature",
+                variants: ["mature", "q"],
+                variants_3d: ["mature", "q"],
+                renderer: "glb",
+                model_3d_url: "/media/oc/whale/mature/model.glb",
+                idle_url: "/media/oc/whale/mature/idle.png",
+                talking_url: "/media/oc/whale/mature/talking.png",
+                blink_url: "/media/oc/whale/mature/blink.png",
+              },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/system/status")) {
+          return Response.json({ character: { voice_profile: "whale_reference" } });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<LiveScenePage visible onFeedback={vi.fn()} />);
+    await waitFor(() => {
+      const mBtn = document.querySelector('[data-oc-variant-btn="mature"]') as HTMLButtonElement | null;
+      const qBtn = document.querySelector('[data-oc-variant-btn="q"]') as HTMLButtonElement | null;
+      expect(mBtn?.textContent).toContain("3D");
+      expect(qBtn?.textContent).toContain("3D");
+      expect(document.querySelector("[data-oc-avatar]")?.getAttribute("src")).toBe(
+        "/media/oc/whale/mature/idle.png"
+      );
+    });
+  });
 });

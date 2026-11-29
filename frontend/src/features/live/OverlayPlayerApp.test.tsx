@@ -703,4 +703,33 @@ describe("Live2DAvatarCanvas", () => {
     });
     expect(container.querySelector("[data-oc-avatar]")?.getAttribute("data-oc-state")).toBe("idle");
   });
+
+  it("falls back cleanly from 3D GLB OC canvas to 2D OcAvatarStage when WebGL is unavailable", () => {
+    const onWarning = vi.fn();
+    const view: LiveViewData = {
+      ...(buildViewPayload() as unknown as LiveViewData),
+      oc_avatar: {
+        status: "available",
+        variant: "mature",
+        variants: ["mature", "q"],
+        variants_3d: ["mature", "q"],
+        renderer: "glb",
+        model_3d_url: "/media/oc/whale/mature/model.glb",
+        idle_url: "/media/oc/whale/mature/idle.png",
+        talking_url: "/media/oc/whale/mature/talking.png",
+        blink_url: "/media/oc/whale/mature/blink.png",
+      },
+    };
+
+    const { container } = render(
+      <BroadcastStage scene={view.scene} view={view} onWarning={onWarning} />
+    );
+
+    // jsdom lacks WebGL so Oc3DAvatarCanvas falls back cleanly to 2D OcAvatarStage
+    const fallbackImg = container.querySelector("[data-oc-avatar]") as HTMLImageElement | null;
+    expect(fallbackImg).not.toBeNull();
+    expect(fallbackImg?.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
+    expect(container.querySelector("[data-oc-3d-avatar]")).toBeNull();
+    expect(onWarning).toHaveBeenCalled();
+  });
 });

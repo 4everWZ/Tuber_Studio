@@ -708,7 +708,7 @@ export function LiveScenePage({
                   disabled={busy}
                   onClick={() => void handleOcVariantChange("mature")}
                 >
-                  常规立绘 OC (mature)
+                  常规{view?.oc_avatar?.variants_3d?.includes("mature") ? " 3D" : "立绘"} OC (mature)
                 </button>
                 <button
                   type="button"
@@ -718,7 +718,7 @@ export function LiveScenePage({
                   disabled={busy}
                   onClick={() => void handleOcVariantChange("q")}
                 >
-                  Q 版 OC (q)
+                  Q 版{view?.oc_avatar?.variants_3d?.includes("q") ? " 3D" : ""} OC (q)
                 </button>
               </div>
             </div>

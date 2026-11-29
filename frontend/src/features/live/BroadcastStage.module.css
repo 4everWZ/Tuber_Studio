@@ -398,6 +398,23 @@
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 80%, transparent 100%);
 }
 
+.oc3dCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 16px 26px rgba(15, 34, 61, 0.18));
+}
+
+.oc3dCanvasPip {
+  filter: drop-shadow(0 10px 20px rgba(2, 6, 23, 0.42));
+  mask-image: linear-gradient(to bottom, #000 0%, #000 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 86%, transparent 100%);
+}
+
+.avatarBodyStatic {
+  animation: none;
+}
+
 .avatarEmpty {
   padding: 16px 26px;
   border-radius: 18px;

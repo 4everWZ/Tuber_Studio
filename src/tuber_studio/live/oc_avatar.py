@@ -24,6 +24,7 @@ VALID_VARIANTS: tuple[OcVariant, ...] = ("mature", "q")
 VALID_STATES: tuple[OcState, ...] = ("idle", "talking", "blink")
 PREFIX = "/media/oc"
 MAX_PORTRAIT_BYTES = 16 * 1024 * 1024
+MAX_MODEL_3D_BYTES = 64 * 1024 * 1024
 
 _SAFE_CHARACTER_ID = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -606,6 +607,37 @@ class LiveOcAvatar:
         except (OSError, ValueError, FileNotFoundError):
             return False
 
+    def _locate_model_3d(self, character_id: str, variant: OcVariant) -> Path | None:
+        safe_id = _validate_character_id(character_id)
+        if safe_id != "whale":
+            return None
+        runtime_dir = self.settings.runtime
+        if runtime_dir.is_symlink():
+            raise ValueError("运行目录不允许使用符号链接")
+        artifacts_dir = runtime_dir / "private-artifacts"
+        if artifacts_dir.is_symlink():
+            raise ValueError("OC 素材目录不允许使用符号链接")
+        oc3d_dir = artifacts_dir / "oc-3d"
+        if oc3d_dir.is_symlink():
+            raise ValueError("OC 3D 模型目录不允许使用符号链接")
+        if not oc3d_dir.is_dir():
+            return None
+        model_path = oc3d_dir / f"{variant}.glb"
+        if model_path.is_symlink():
+            raise ValueError("OC 3D 模型不允许使用符号链接")
+        if not model_path.is_file():
+            return None
+        resolved = _assert_contained_regular(model_path, oc3d_dir, "OC 3D 模型")
+        if resolved.stat().st_size > MAX_MODEL_3D_BYTES:
+            raise ValueError("OC 3D 模型文件过大")
+        return resolved
+
+    def _has_model_3d(self, character_id: str, variant: OcVariant) -> bool:
+        try:
+            return self._locate_model_3d(character_id, variant) is not None
+        except (OSError, ValueError):
+            return False
+
     def _ensure_cached(self, character_id: str, variant: OcVariant) -> tuple[Path, str]:
         safe_id = _validate_character_id(character_id)
         data, digest, geom_variant = self._locate_source(safe_id, variant)
@@ -645,32 +677,63 @@ class LiveOcAvatar:
     def projection(self, character_id: str) -> dict[str, Any]:
         safe_id = _validate_character_id(character_id)
         active = self.get_variant()
-        available = [v for v in VALID_VARIANTS if self._has_source(safe_id, v)]
+        available_2d = [v for v in VALID_VARIANTS if self._has_source(safe_id, v)]
+        available_3d = [v for v in VALID_VARIANTS if self._has_model_3d(safe_id, v)]
+        available = [v for v in VALID_VARIANTS if v in available_2d or v in available_3d]
         if not available:
             return {
                 "status": "unavailable",
                 "variant": active,
                 "variants": [],
+                "variants_3d": [],
+                "renderer": "portrait",
             }
         chosen: OcVariant = active if active in available else available[0]
-        try:
-            _, digest = self._ensure_cached(safe_id, chosen)
-        except (OSError, ValueError):
+        quoted_id = quote(safe_id, safe="")
+
+        digest_2d: str | None = None
+        if chosen in available_2d:
+            try:
+                _, digest_2d = self._ensure_cached(safe_id, chosen)
+            except (OSError, ValueError):
+                digest_2d = None
+
+        has_chosen_3d = chosen in available_3d
+        model_digest_3d: str | None = None
+        if has_chosen_3d:
+            try:
+                model_path = self._locate_model_3d(safe_id, chosen)
+                if model_path is not None:
+                    with model_path.open("rb") as handle:
+                        model_digest_3d = hashlib.file_digest(handle, "sha256").hexdigest()
+            except (OSError, ValueError):
+                has_chosen_3d = False
+                model_digest_3d = None
+
+        if digest_2d is None and not has_chosen_3d:
             return {
                 "status": "unavailable",
                 "variant": active,
                 "variants": [],
+                "variants_3d": list(available_3d),
+                "renderer": "portrait",
             }
-        quoted_id = quote(safe_id, safe="")
-        version_q = f"?v={digest[:12]}"
-        return {
+
+        payload: dict[str, Any] = {
             "status": "available",
             "variant": chosen,
             "variants": list(available),
-            "idle_url": f"{PREFIX}/{quoted_id}/{chosen}/idle.png{version_q}",
-            "talking_url": f"{PREFIX}/{quoted_id}/{chosen}/talking.png{version_q}",
-            "blink_url": f"{PREFIX}/{quoted_id}/{chosen}/blink.png{version_q}",
+            "variants_3d": list(available_3d),
+            "renderer": "glb" if has_chosen_3d else "portrait",
         }
+        if digest_2d is not None:
+            version_q = f"?v={digest_2d[:12]}"
+            payload["idle_url"] = f"{PREFIX}/{quoted_id}/{chosen}/idle.png{version_q}"
+            payload["talking_url"] = f"{PREFIX}/{quoted_id}/{chosen}/talking.png{version_q}"
+            payload["blink_url"] = f"{PREFIX}/{quoted_id}/{chosen}/blink.png{version_q}"
+        if has_chosen_3d and model_digest_3d is not None:
+            payload["model_3d_url"] = f"{PREFIX}/{quoted_id}/{chosen}/model.glb?v={model_digest_3d[:12]}"
+        return payload
 
     def file(self, character_id: str, variant: str, state: str) -> Path:
         safe_id = _validate_character_id(character_id)
@@ -679,3 +742,11 @@ class LiveOcAvatar:
         cache_dir, _ = self._ensure_cached(safe_id, norm_variant)
         path = cache_dir / f"{norm_state}.png"
         return _assert_contained_regular(path, cache_dir, "OC 缓存文件")
+
+    def model_file(self, character_id: str, variant: str) -> Path:
+        safe_id = _validate_character_id(character_id)
+        norm_variant = _normalize_variant(variant)
+        resolved = self._locate_model_3d(safe_id, norm_variant)
+        if resolved is None:
+            raise FileNotFoundError("OC 3D 模型文件未安装")
+        return resolved

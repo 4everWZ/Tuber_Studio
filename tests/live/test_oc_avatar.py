@@ -179,3 +179,61 @@ def test_live_oc_routes_view_media_and_variant_switch(settings):
         studio_data = client.get("/api/v1/live/studio").raise_for_status().json()
         assert studio_data["oc_avatar"]["variant"] == "q"
         assert studio_data["oc_avatar"]["idle_url"].startswith("/media/oc/whale/q/idle.png")
+        assert studio_data["oc_avatar"]["renderer"] == "portrait"
+        assert studio_data["oc_avatar"]["variants_3d"] == []
+
+
+def test_oc_avatar_3d_glb_projection_serving_and_symlink_guards(settings, tmp_path):
+    oc3d_dir = settings.runtime / "private-artifacts" / "oc-3d"
+    oc3d_dir.mkdir(parents=True, exist_ok=True)
+    fake_mature_glb = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON"
+    fake_q_glb = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON_Q"
+    mature_digest = hashlib.sha256(fake_mature_glb).hexdigest()[:12]
+    q_digest = hashlib.sha256(fake_q_glb).hexdigest()[:12]
+    (oc3d_dir / "mature.glb").write_bytes(fake_mature_glb)
+    (oc3d_dir / "q.glb").write_bytes(fake_q_glb)
+
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/media/oc/whale/mature/model.glb").status_code == 401
+
+        client.post("/api/v1/system/auth/overlay", json={"token": settings.overlay_token}).raise_for_status()
+        view_data = client.get("/api/v1/live/view").raise_for_status().json()
+        oc_proj = view_data["oc_avatar"]
+        assert oc_proj["status"] == "available"
+        assert oc_proj["renderer"] == "glb"
+        assert oc_proj["variant"] == "mature"
+        assert oc_proj["variants_3d"] == ["mature", "q"]
+        assert oc_proj["model_3d_url"] == f"/media/oc/whale/mature/model.glb?v={mature_digest}"
+
+        glb_res = client.get(oc_proj["model_3d_url"])
+        assert glb_res.status_code == 200
+        assert glb_res.headers["content-type"] == "model/gltf-binary"
+        assert glb_res.content == fake_mature_glb
+
+        assert client.get("/media/oc/other/mature/model.glb").status_code == 404
+        assert client.get("/media/oc/whale/bad/model.glb").status_code == 404
+
+        client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).raise_for_status()
+        switched = client.post("/api/v1/live/scene/oc-variant", json={"variant": "q"}).raise_for_status().json()
+        assert switched["oc_avatar"]["renderer"] == "glb"
+        assert switched["oc_avatar"]["model_3d_url"] == f"/media/oc/whale/q/model.glb?v={q_digest}"
+
+        q_res = client.get("/media/oc/whale/q/model.glb")
+        assert q_res.status_code == 200
+        assert q_res.content == fake_q_glb
+
+    # Symlink rejection on .glb file
+    outside = tmp_path / "outside.glb"
+    outside.write_bytes(fake_mature_glb)
+    (oc3d_dir / "mature.glb").unlink()
+    try:
+        (oc3d_dir / "mature.glb").symlink_to(outside)
+    except OSError:
+        pytest.skip("Symlink creation requires elevated privileges on this Windows host")
+    store = Store(settings.runtime / "studio-sym.sqlite3", [])
+    try:
+        oc = LiveOcAvatar(settings, store)
+        with pytest.raises(ValueError, match="符号链接"):
+            oc.model_file("whale", "mature")
+    finally:
+        store.close()

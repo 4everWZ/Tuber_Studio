@@ -61,6 +61,9 @@ export interface OcAvatarManifest {
   status: "available" | "unavailable" | string;
   variant: OcVariant | string;
   variants?: string[];
+  variants_3d?: string[];
+  renderer?: "glb" | "portrait" | string;
+  model_3d_url?: string;
   idle_url?: string;
   talking_url?: string;
   blink_url?: string;

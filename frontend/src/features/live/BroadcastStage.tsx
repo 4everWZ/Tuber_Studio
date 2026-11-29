@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import styles from "./BroadcastStage.module.css";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
+import { Oc3DAvatarCanvas } from "./Oc3DAvatarCanvas";
 import { OcAvatarStage } from "./OcAvatarStage";
 import { ShowStageLayer } from "./ShowStageLayer";
 import type {
@@ -110,6 +111,7 @@ export function BroadcastStage({
     top: 0,
   });
   const [failedAssets, setFailedAssets] = useState<Set<string>>(() => new Set());
+  const [oc3dActive, setOc3dActive] = useState(false);
   const [live2dActive, setLive2dActive] = useState(false);
   const [live2dFailed, setLive2dFailed] = useState(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
@@ -278,18 +280,26 @@ export function BroadcastStage({
         ? "Aqua · 游戏节目"
         : "Aqua 的浅海手账");
 
-  const ocAvatar =
-    view?.oc_avatar?.status === "available" &&
-    view.oc_avatar.idle_url &&
-    !failedAssets.has(studioPath(view.oc_avatar.idle_url))
-      ? view.oc_avatar
+  const ocManifest = view?.oc_avatar?.status === "available" ? view.oc_avatar : null;
+  const oc3dUrl =
+    ocManifest?.renderer === "glb" &&
+    ocManifest.model_3d_url &&
+    !failedAssets.has(studioPath(ocManifest.model_3d_url))
+      ? ocManifest.model_3d_url
       : null;
+
+  useEffect(() => {
+    setOc3dActive(false);
+  }, [oc3dUrl]);
+
+  const ocAvatar =
+    ocManifest?.idle_url && !failedAssets.has(studioPath(ocManifest.idle_url)) ? ocManifest : null;
 
   const renderAvatarContent = () => {
     if (!avatarVisible) return null;
-    const showLive2D = Boolean(live2dManifest && !live2dFailed);
+    const showLive2D = Boolean(!oc3dActive && live2dManifest && !live2dFailed);
     let fallback: React.ReactNode = null;
-    if (!showLive2D || !live2dActive) {
+    if (!oc3dActive && (!showLive2D || !live2dActive)) {
       if (ocAvatar) {
         fallback = (
           <OcAvatarStage
@@ -325,7 +335,7 @@ export function BroadcastStage({
             />
           );
         }
-      } else {
+      } else if (!oc3dUrl) {
         fallback = <span className={`${styles.avatarEmpty} avatar-empty`}>等待角色素材</span>;
       }
     }
@@ -346,6 +356,23 @@ export function BroadcastStage({
                 setLive2dFailed(true);
               }
               onLive2DState?.(active);
+            }}
+          />
+        )}
+        {oc3dUrl && ocManifest && (
+          <Oc3DAvatarCanvas
+            modelUrl={oc3dUrl}
+            variant={ocManifest.variant}
+            layoutMode={isGame ? "pip" : "stage"}
+            playback={view?.playback}
+            readMouth={readMouth}
+            characterName={view?.character?.name || "Aqua"}
+            reducedMotion={reducedMotion}
+            className={`${styles.oc3dCanvas} ${isGame ? styles.oc3dCanvasPip : ""}`}
+            onActive={setOc3dActive}
+            onError={(failedUrl) => {
+              setOc3dActive(false);
+              markAssetFailed(failedUrl);
             }}
           />
         )}
@@ -574,9 +601,9 @@ export function BroadcastStage({
               />
             )}
             <div
-              className={`${styles.avatarBody} ${isGame ? styles.avatarBodyPip : ""}`}
+              className={`${styles.avatarBody} ${isGame ? styles.avatarBodyPip : ""} ${oc3dActive ? styles.avatarBodyStatic : ""}`}
               style={
-                !reducedMotion && isSpeaking
+                !oc3dActive && !reducedMotion && isSpeaking
                   ? {
                       transform: `translateY(${(-mouthSample * 3).toFixed(1)}px) scale(${(1 + mouthSample * 0.025).toFixed(3)}) rotate(${(mouthSample * 0.7).toFixed(2)}deg)`,
                     }

@@ -177,6 +177,23 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         return FileResponse(path, headers={"Cache-Control": "private, max-age=60"})
 
     @app.get(
+        "/media/oc/{character_id}/{variant}/model.glb",
+        dependencies=view_dep,
+        responses=ERROR_RESPONSES,
+        tags=["live"],
+    )
+    async def oc_avatar_model_file(character_id: str, variant: str):
+        try:
+            path = oc_avatar.model_file(character_id, variant)
+        except (OSError, KeyError, TypeError, ValueError, FileNotFoundError):
+            raise HTTPException(404, "OC 3D 模型文件未安装") from None
+        return FileResponse(
+            path,
+            media_type="model/gltf-binary",
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+    @app.get(
         "/media/oc/{character_id}/{variant}/{state}.png",
         dependencies=view_dep,
         responses=ERROR_RESPONSES,
