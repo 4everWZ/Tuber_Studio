@@ -19,8 +19,8 @@ from .kernel.telemetry import flow_window
 def send_permissions(svc):
     """Return current auto/review capability permissions across channels for resume checks."""
     config = svc.configured()
-    saved = svc.store.get("message_policy", {})
-    dynamics = svc.store.get("dynamic_policy", {})
+    saved = svc.messages.policy()
+    dynamics = svc.dynamics.policy()
     return {
         "browsing": {key: value for key, value in config.items() if key.endswith(("_enabled", "_auto_publish"))},
         "messages": {key: saved.get(key) for key in ("enabled", "auto_send", "allow_comment_handoff")},

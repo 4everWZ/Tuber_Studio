@@ -1,19 +1,28 @@
 """Lifecycle control, policy/status projection, preflight, and start/stop coordination."""
 
 import asyncio
+import os
 import time
 from uuid import uuid4
 
 from ..core.config import operation_profile
+from ..core.control_plane import ControlScope
 from ..core.store import dump
 from ..infra.inference.providers import public_error
+from ..persona.assets.illustration_policy import illustration_policy as read_base_illustration_policy
+from ..persona.assets.illustration_policy import save_illustration_policy
 from .channels.direct_messages import MessagePolicy
 from .kernel.evidence import BrowsingEvidence
 from .kernel.models import BrowsingPolicy
+from .kernel.overrides import (
+    VALID_COMMENT_TRANSPORTS,
+    effective_illustration_policy,
+    is_operation_t2_key,
+)
 
 
-def policy(svc):
-    """Return validated `browsing_policy` merged with schema defaults."""
+def base_policy(svc):
+    """Return validated Base `browsing_policy` from KV merged with schema defaults (no overrides)."""
     saved = svc.store.get("browsing_policy") or {}
     if not saved:
         return BrowsingPolicy().model_dump()
@@ -24,13 +33,93 @@ def policy(svc):
         return merged
 
 
+def policy(svc):
+    """Return effective `browsing_policy` (Base + active operations/pipeline overrides)."""
+    return svc.operations.effective_browsing_policy()
+
+
+def base_illustration_policy(svc) -> dict:
+    """Return Base IllustrationPolicy dictionary without session/schedule overrides."""
+    return read_base_illustration_policy(svc.store).model_dump()
+
+
+def illustration_policy_effective(svc) -> dict:
+    """Return effective IllustrationPolicy dictionary (Base + active overrides)."""
+    return effective_illustration_policy(svc.store, svc.overrides.effective_dict()).model_dump()
+
+
+def set_illustration_policy(svc, patch: dict, *, scope: ControlScope | None = None) -> dict:
+    """Update IllustrationPolicy persistently or inside active session override."""
+    if not isinstance(patch, dict) or set(patch) - {"use_memes", "generate_images"}:
+        raise ValueError("未知配图策略字段")
+    use_ov = scope == "session" or (scope is None and svc.overrides.active() is not None)
+    if use_ov:
+        ov_patch = {f"illustrations.{k}": v for k, v in patch.items()}
+        if ov_patch:
+            svc.overrides.apply_session_patch(ov_patch)
+        return illustration_policy_effective(svc)
+    merged = base_illustration_policy(svc) | patch
+    save_illustration_policy(svc.store, merged)
+    return illustration_policy_effective(svc)
+
+
+def base_comment_transport(svc) -> str:
+    """Return Base comment_transport (`auto`, `http_api`, or `browser_ui`)."""
+    saved = svc.store.get("operation_comment_transport")
+    if isinstance(saved, str) and saved.strip().lower() in VALID_COMMENT_TRANSPORTS:
+        return saved.strip().lower()
+    initial = getattr(svc, "_initial_adapter_comment_transport", None)
+    if isinstance(initial, str) and initial.strip().lower() in VALID_COMMENT_TRANSPORTS:
+        return initial.strip().lower()
+    env_mode = os.getenv("TUBER_BILIBILI_COMMENT_TRANSPORT", "auto").strip().lower()
+    return env_mode if env_mode in VALID_COMMENT_TRANSPORTS else "auto"
+
+
+def comment_transport(svc) -> str:
+    """Return effective comment_transport (Base + active channel override)."""
+    ov = svc.overrides.effective_dict().get("channels")
+    if isinstance(ov, dict):
+        mode = ov.get("comment_transport")
+        if isinstance(mode, str) and mode.strip().lower() in VALID_COMMENT_TRANSPORTS:
+            return mode.strip().lower()
+    return base_comment_transport(svc)
+
+
+def sync_comment_transport(svc) -> str:
+    """Propagate effective comment_transport onto active BilibiliAdapter instances."""
+    ov = svc.overrides.effective_dict().get("channels")
+    has_override = isinstance(ov, dict) and isinstance(ov.get("comment_transport"), str)
+    saved = svc.store.get("operation_comment_transport")
+    has_kv = isinstance(saved, str) and saved.strip().lower() in VALID_COMMENT_TRANSPORTS
+    target_val = comment_transport(svc) if (has_override or has_kv) else getattr(
+        svc, "_initial_adapter_comment_transport", None
+    )
+    for adapter in (getattr(svc, "adapter", None), getattr(getattr(svc, "bilibili_account", None), "adapter", None)):
+        if adapter is not None and hasattr(adapter, "_comment_transport"):
+            adapter._comment_transport = target_val
+    return comment_transport(svc)
+
+
+def set_comment_transport(svc, mode: str, *, scope: ControlScope | None = None) -> str:
+    """Validate and update comment_transport persistently or in active session override."""
+    if not isinstance(mode, str) or mode.strip().lower() not in VALID_COMMENT_TRANSPORTS:
+        raise ValueError("comment_transport 仅支持 auto、http_api 或 browser_ui")
+    normalized = mode.strip().lower()
+    use_ov = scope == "session" or (scope is None and svc.overrides.active() is not None)
+    if use_ov:
+        svc.overrides.apply_session_patch({"channels.comment_transport": normalized})
+    else:
+        svc.store.set("operation_comment_transport", normalized)
+    return sync_comment_transport(svc)
+
+
 def configured(svc):
-    """Return effective base policy overlayed with live DM flags and active review session."""
-    messages = MessagePolicy.model_validate(svc.store.get("message_policy", {})).model_dump()
+    """Return effective policy overlayed with effective DM flags and active review session."""
+    messages = svc.messages.policy() if hasattr(svc, "messages") else MessagePolicy.model_validate(svc.store.get("message_policy", {})).model_dump()
     base = svc.policy() | {
-        "message_poll_enabled": messages["enabled"] and messages["auto_poll"],
-        "message_reply_enabled": messages["enabled"] and messages["auto_send"],
-        "comment_handoff_enabled": messages["enabled"] and messages["allow_comment_handoff"],
+        "message_poll_enabled": bool(messages.get("enabled")) and bool(messages.get("auto_poll")),
+        "message_reply_enabled": bool(messages.get("enabled")) and bool(messages.get("auto_send")),
+        "comment_handoff_enabled": bool(messages.get("enabled")) and bool(messages.get("allow_comment_handoff")),
     }
     review = svc.store.get("browsing_review_session") or {}
     character = svc.runtime.character
@@ -64,8 +153,13 @@ def has_interactions(svc, config=None):
 def permissions(svc):
     """Project coarse channel permission summary for UI and resume checks."""
     config = svc.configured()
-    messages = MessagePolicy.model_validate(svc.store.get("message_policy", {}))
-    dynamics = svc.store.get("dynamic_policy") or {}
+    ov = svc.overrides.effective_dict()
+    msg_base = svc.messages.base_policy() if hasattr(svc, "messages") else MessagePolicy.model_validate(svc.store.get("message_policy", {})).model_dump()
+    msg_ov = {k: v for k, v in (ov.get("messages") or {}).items() if k != "auto_send"} if isinstance(ov.get("messages"), dict) else {}
+    messages = MessagePolicy.model_validate(msg_base | msg_ov)
+    dyn_base = svc.dynamics.base_policy() if hasattr(svc, "dynamics") else (svc.store.get("dynamic_policy") or {})
+    dyn_ov = {k: v for k, v in (ov.get("dynamics") or {}).items() if k != "auto_publish"} if isinstance(ov.get("dynamics"), dict) else {}
+    dynamics = dyn_base | dyn_ov
 
     def mode(enabled, automatic):
         return "auto" if enabled and automatic else "review" if enabled else "off"
@@ -157,12 +251,15 @@ def inbox_status(svc) -> dict:
     effective_state = state if state != "running" else ("running" if enabled else "off")
     if effective_state == "running" and svc.has_uncertain_writes():
         effective_state = "frozen"
+    ov_msg = (svc.overrides.effective_dict().get("messages") or {}) if hasattr(svc, "overrides") else {}
+    dm_base = svc.store.get("message_policy") or {}
+    dm_enabled = bool(ov_msg["enabled"]) if "enabled" in ov_msg else bool(dm_base.get("enabled"))
     return {
         "enabled": enabled,
         "configured_enabled": bool(svc.configured().get("inbox_enabled")),
         "state": effective_state,
         "pending_events": pending_events,
-        "dm_enabled": bool((svc.store.get("message_policy") or {}).get("enabled")),
+        "dm_enabled": dm_enabled,
         "read_gate": {"allowed": True},
     }
 
@@ -204,16 +301,21 @@ def status(svc):
         "permissions": svc.permissions(),
         "base": {
             "comments": svc.comments.policy()["base"],
-            "messages": MessagePolicy.model_validate(svc.store.get("message_policy", {})).model_dump(),
-            "dynamics": svc.store.get("dynamic_policy", {}),
-            "browsing": svc.policy(),
+            "messages": svc.messages.base_policy(),
+            "dynamics": svc.dynamics.base_policy(),
+            "browsing": base_policy(svc),
+            "illustrations": base_illustration_policy(svc),
+            "comment_transport": base_comment_transport(svc),
         },
         "effective": {
             "comments": svc.comments.policy(),
             "messages": svc.messages.policy(),
             "dynamics": svc.dynamics.policy(),
             "browsing": svc.effective(),
+            "illustrations": illustration_policy_effective(svc),
+            "comment_transport": comment_transport(svc),
         },
+        "active_overrides": svc.overrides.summary(),
         "vision": svc.evidence.visual.capabilities(),
         "active_round": rounds[0] if rounds else None,
         "active_rounds": rounds,
@@ -257,8 +359,8 @@ def status(svc):
     }
 
 
-async def configure(svc, data):
-    """Validate and persist browsing/control policy updates and notify runners."""
+async def configure(svc, data, *, scope: ControlScope | None = None):
+    """Validate and persist browsing/control policy updates (or active override) and notify runners."""
     if not isinstance(data, dict):
         raise ValueError("设置必须为对象")
     raw = dict(data)
@@ -275,21 +377,51 @@ async def configure(svc, data):
             control_patch[key] = raw.pop(key)
     if "business_timezone" in raw and isinstance(raw["business_timezone"], str) and raw["business_timezone"].strip():
         raw["business_timezone"] = raw["business_timezone"].strip()
-    if raw:
-        merged = svc.policy() | raw
-        validated = BrowsingPolicy.model_validate(merged).model_dump()
-        if (
-            validated.get("review_session_id")
-            and (svc.store.get("browsing_review_session") or {}).get("state") not in {"starting", "running"}
-        ):
-            validated.pop("review_session_id", None)
-        svc.store.set("browsing_policy", validated)
-    if control_patch:
-        svc.operations.configure(
-            control_patch,
-            account_id=svc.account,
-            character=svc.runtime.character,
-        )
+
+    use_ov = scope == "session" or (scope is None and svc.overrides.active() is not None)
+    if use_ov:
+        ov_patch: dict = {}
+        t2_persistent: dict = {}
+        current_base = base_policy(svc)
+        for key, value in raw.items():
+            if is_operation_t2_key(key):
+                if scope == "session":
+                    raise ValueError(f"高风险自动发布开关不支持临时覆盖: {key}")
+                if value != current_base.get(key):
+                    t2_persistent[key] = value
+                continue
+            if key in {"discovery_enabled", "inbox_enabled"}:
+                ov_patch[f"pipelines.{key}"] = value
+            else:
+                ov_patch[f"browsing.{key}"] = value
+        for key, value in control_patch.items():
+            ov_patch[f"quotas.{key}"] = value
+        if ov_patch:
+            svc.overrides.apply_session_patch(ov_patch)
+        if t2_persistent:
+            validated = BrowsingPolicy.model_validate(current_base | t2_persistent).model_dump()
+            if (
+                validated.get("review_session_id")
+                and (svc.store.get("browsing_review_session") or {}).get("state") not in {"starting", "running"}
+            ):
+                validated.pop("review_session_id", None)
+            svc.store.set("browsing_policy", validated)
+    else:
+        if raw:
+            merged = base_policy(svc) | raw
+            validated = BrowsingPolicy.model_validate(merged).model_dump()
+            if (
+                validated.get("review_session_id")
+                and (svc.store.get("browsing_review_session") or {}).get("state") not in {"starting", "running"}
+            ):
+                validated.pop("review_session_id", None)
+            svc.store.set("browsing_policy", validated)
+        if control_patch:
+            svc.operations.configure(
+                control_patch,
+                account_id=svc.account,
+                character=svc.runtime.character,
+            )
     svc.changed.set()
     svc.interactions_changed.set()
     svc.notification_schedule.set()
@@ -361,6 +493,8 @@ async def current_account(svc, expected=None):
         visual = svc.visual_provider
         await svc.evidence.close()
         svc.adapter = svc.bilibili_account.adapter
+        svc._initial_adapter_comment_transport = getattr(svc.adapter, "_comment_transport", None)
+        sync_comment_transport(svc)
         svc.notifications.adapter = svc.adapter
         svc.evidence = BrowsingEvidence(svc.runtime, svc.adapter, svc._read, visual)
         if hasattr(svc.adapter, "request_gate"):
@@ -653,6 +787,9 @@ def finish_stop(svc, *, emergency=False, stop_sends=True):
     svc.operations.configure({"enabled": False, **({"emergency": True} if emergency else {})})
     if (was_enabled or emergency) and not svc.closed:
         svc.schedules.on_manual_stop(emergency=emergency)
+    if not svc.closed:
+        svc.overrides.clear()
+        sync_comment_transport(svc)
     svc.notifications.pause(svc.account)
     review = svc.store.get("browsing_review_session") or {}
     if review.get("state") in {"starting", "running", "draining"}:

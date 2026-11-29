@@ -13,7 +13,6 @@ from ....core.models import OperationReply, content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
 from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
-from ....persona.assets.illustration_policy import illustration_policy
 from ....persona.assets.meme_selection import select_meme
 from ...kernel.control import canonical_intent
 from ...kernel.feedback import (
@@ -21,6 +20,7 @@ from ...kernel.feedback import (
     generation_view,
 )
 from ...kernel.generation import generate_with_recovery, generation_requires_review, reply_generation_binding
+from ...kernel.overrides import effective_illustration_policy
 from ..attachments import (
     queue_image,
     row_ref,
@@ -543,13 +543,13 @@ class DirectMessagesDrafterMixin:
                             check.setdefault("output", {})["needs_review"] = True
                         reflection = getattr(reply, "public_reflection", None)
                 selected, selection_failed = None, False
-                if (reply and not preserve_attachments and illustration_policy(self.store).use_memes and self.memes
+                if (reply and not preserve_attachments and effective_illustration_policy(self.store).use_memes and self.memes
                         and not workstation_image_decisions(self.runtime)):
                     try:
                         selected = await select_meme(
                             self.runtime, self.memes, character, event, reply.spoken_text
                         )
-                        if not illustration_policy(self.store).use_memes:
+                        if not effective_illustration_policy(self.store).use_memes:
                             selected = None
                         check["meme_selection"] = {"state": "selected" if selected else "text"}
                     except Exception:

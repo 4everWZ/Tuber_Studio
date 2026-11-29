@@ -55,9 +55,11 @@ class OperationsService:
         self.comments, self.messages, self.dynamics = comments, messages, dynamics
         self.bilibili_account = bilibili_account or comments.account
         self.operations, self.repo = runtime.operations, runtime.browsing_repository
+        self.overrides = self.operations.overrides
         if getattr(self.repo, "batches", None) is None:
             self.repo.batches = BrowsingBatchStore(store)
         self.adapter = self.bilibili_account.adapter
+        self._initial_adapter_comment_transport = getattr(self.adapter, "_comment_transport", None)
         self.read_gate = PlatformReadGate(read_interval=read_interval)
         self.evidence = BrowsingEvidence(runtime, self.adapter, self._read, visual)
         self.notifications = NotificationInbox(store, self._read, self.adapter)
@@ -102,6 +104,7 @@ class OperationsService:
             self.adapter.request_gate = self._gate
         install_flow_ledger(store)
         ensure_comment_timeline(store)
+        self.sync_comment_transport()
 
     @property
     def read_interval(self):
@@ -144,8 +147,32 @@ class OperationsService:
     async def resume_continuation(self, identity, continuation_id):
         return await self.publication.resume_continuation(identity, continuation_id)
 
+    def base_policy(self):
+        return lifecycle.base_policy(self)
+
     def policy(self):
         return lifecycle.policy(self)
+
+    def base_illustration_policy(self) -> dict:
+        return lifecycle.base_illustration_policy(self)
+
+    def illustration_policy(self) -> dict:
+        return lifecycle.illustration_policy_effective(self)
+
+    def set_illustration_policy(self, patch: dict, *, scope=None) -> dict:
+        return lifecycle.set_illustration_policy(self, patch, scope=scope)
+
+    def base_comment_transport(self) -> str:
+        return lifecycle.base_comment_transport(self)
+
+    def comment_transport(self) -> str:
+        return lifecycle.comment_transport(self)
+
+    def set_comment_transport(self, mode: str, *, scope=None) -> str:
+        return lifecycle.set_comment_transport(self, mode, scope=scope)
+
+    def sync_comment_transport(self) -> str:
+        return lifecycle.sync_comment_transport(self)
 
     def configured(self):
         return lifecycle.configured(self)
@@ -180,8 +207,8 @@ class OperationsService:
     def status(self):
         return lifecycle.status(self)
 
-    async def configure(self, data):
-        return await lifecycle.configure(self, data)
+    async def configure(self, data, *, scope=None):
+        return await lifecycle.configure(self, data, scope=scope)
 
     async def set_discovery_enabled(self, enabled: bool):
         return await lifecycle.set_discovery_enabled(self, enabled)

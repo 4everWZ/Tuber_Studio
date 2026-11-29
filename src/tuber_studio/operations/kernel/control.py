@@ -12,6 +12,7 @@ from ...core.errors import SendLimitReached
 from ...core.models import StrictModel
 from .claims import OperationClaims
 from .models import BrowsingPolicy
+from .overrides import OperationOverrideLayer
 from .quotas import BrowsingQuotas
 from .revisions import OperationRevisions
 
@@ -110,6 +111,7 @@ class OperationsControl:
         self.revisions = OperationRevisions(store)
         self.browsing_quotas = BrowsingQuotas(store)
         self.claims = OperationClaims(store)
+        self.overrides = OperationOverrideLayer(store)
         # No HTTP write is resumed after process loss, regardless of worker lease.
         with store.db:
             store.db.execute(
@@ -151,7 +153,7 @@ class OperationsControl:
             self._admitted.discard(done)
             done.set_result(None)
 
-    def policy(self):
+    def base_policy(self):
         value = OperationsPolicy.model_validate(self.store.get("operations_policy", {})).model_dump()
         return value | self.store.get(
             "operations_binding",
@@ -164,10 +166,48 @@ class OperationsControl:
             },
         )
 
+    def policy(self):
+        base = self.base_policy()
+        quotas_ov = self.overrides.effective_dict().get("quotas")
+        if not isinstance(quotas_ov, dict) or not quotas_ov:
+            return base
+        safe_patch = {
+            k: v
+            for k, v in quotas_ov.items()
+            if k in OperationsPolicy.model_fields and k not in {"enabled", "emergency"}
+        }
+        if not safe_patch:
+            return base
+        merged = {key: base[key] for key in OperationsPolicy.model_fields} | safe_patch
+        validated = OperationsPolicy.model_validate(merged).model_dump()
+        return base | {k: validated[k] for k in safe_patch}
+
+    def effective_browsing_policy(self) -> dict:
+        """Return Base BrowsingPolicy merged with active browsing & pipeline overrides."""
+        saved = self.store.get("browsing_policy") or {}
+        base = BrowsingPolicy().model_dump() | saved if saved else BrowsingPolicy().model_dump()
+        ov = self.overrides.effective_dict()
+        patch: dict = {}
+        browsing_ov = ov.get("browsing")
+        if isinstance(browsing_ov, dict):
+            for k, v in browsing_ov.items():
+                if k in BrowsingPolicy.model_fields and not k.endswith("_auto_publish"):
+                    patch[k] = v
+        pipelines_ov = ov.get("pipelines")
+        if isinstance(pipelines_ov, dict):
+            for k in ("discovery_enabled", "inbox_enabled"):
+                if k in pipelines_ov:
+                    patch[k] = bool(pipelines_ov[k])
+        merged = base | patch
+        try:
+            return BrowsingPolicy.model_validate(merged).model_dump()
+        except Exception:
+            return merged
+
     def configure(self, patch, *, account_id=None, character=None):
         if not isinstance(patch, dict) or set(patch) - set(OperationsPolicy.model_fields):
             raise ValueError("未知自动化控制字段")
-        old = self.policy()
+        old = self.base_policy()
         base = {key: old[key] for key in OperationsPolicy.model_fields}
         value = OperationsPolicy.model_validate(base | patch).model_dump()
         if value["emergency"] and patch.get("enabled") is True:
@@ -200,11 +240,19 @@ class OperationsControl:
             )
             if limits := {key: value[key] for key in ("max_per_hour", "max_per_day") if key in patch}:
                 self.store.db.execute("INSERT OR REPLACE INTO kv VALUES('operation_explicit_account_limits',?)",
-                                      (json.dumps(self.account_limits() | limits),))
+                                      (json.dumps(self.base_account_limits() | limits),))
         return self.policy()
 
-    def account_limits(self):
+    def base_account_limits(self):
         return self.store.get("operation_explicit_account_limits", {})
+
+    def account_limits(self):
+        base = self.base_account_limits()
+        quotas_ov = self.overrides.effective_dict().get("quotas")
+        if not isinstance(quotas_ov, dict) or not quotas_ov:
+            return base
+        ov_limits = {k: quotas_ov[k] for k in ("max_per_hour", "max_per_day") if k in quotas_ov}
+        return base | ov_limits
 
     def effective(self, channel, base):
         result = dict(base)

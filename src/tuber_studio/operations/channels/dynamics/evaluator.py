@@ -15,12 +15,12 @@ from ....core.models import content_hash
 from ....core.text import MAX_OPERATION_TEXT_BYTES, operation_character, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
-from ....persona.assets.illustration_policy import illustration_policy
 from ....persona.assets.meme_selection import select_meme
 from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.delivery import memory_source_allowed
 from ....persona.memory import recall as recall_memory
 from ...kernel.generation import generate_with_recovery
+from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
 from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, mention_requests
 from .materials import MaterialFilter, dynamic_model_material, public_reads, reflections, source_links
@@ -747,7 +747,7 @@ class DynamicsEvaluatorMixin:
                         raise ValueError("动态素材或账号已变化")
                     if (
                         data["action"] == "post" and data["illustration"] == "picture"
-                        and illustration_policy(self.store).use_memes and self.memes and not workstation_image_decisions(self.runtime)
+                        and effective_illustration_policy(self.store).use_memes and self.memes and not workstation_image_decisions(self.runtime)
                     ):
                         try:
                             selected = await select_meme(
@@ -760,7 +760,7 @@ class DynamicsEvaluatorMixin:
                             )
                         except Exception:
                             selection_failed = True
-                        if not illustration_policy(self.store).use_memes:
+                        if not effective_illustration_policy(self.store).use_memes:
                             selected = None
                         if not authorized(include_enabled=False):
                             raise ValueError("选图期间运营来源或授权已变化")

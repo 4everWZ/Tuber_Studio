@@ -32,6 +32,7 @@ from .models import (
     MessageInputChanged,
     MessagePolicy,
     classify_dm_rejection,
+    effective_message_policy,
     record_dm_send_error,
 )
 from .repository import DirectMessagesRepositoryMixin
@@ -72,10 +73,14 @@ class DirectMessages(
         self.active_credential = None
         self._init_storage(store)
 
+    def base_policy(self):
+        return MessagePolicy.model_validate(self.store.get("message_policy", {})).model_dump()
+
     def policy(self):
-        base = MessagePolicy.model_validate(self.store.get("message_policy", {})).model_dump()
+        base = self.base_policy()
+        merged = effective_message_policy(self.operations, base)
         return {
-            **self.operations.effective("messages", base),
+            **self.operations.effective("messages", merged),
             "base": base,
             "automation_override": self.operations.policy()["enabled"],
             "emergency": self.operations.policy()["emergency"],
@@ -88,11 +93,12 @@ class DirectMessages(
 
     async def configure(self, value):
         value = MessagePolicy.model_validate(value).model_dump()
-        old = self.policy()
+        old = self.base_policy()
+        creds_ok = bool(self.account.credentials.get("sessdata") and self.account.credentials.get("csrf"))
         if value["auto_poll"] or value["auto_send"]:
             if not value["enabled"]:
                 raise ValueError("请先启用私信功能")
-            if not self.injected and not old["credentials_configured"]:
+            if not self.injected and not creds_ok:
                 raise ValueError("自动收发私信需要先配置现有B站账号凭证")
         if value["enabled"] and not old["enabled"]:
             self.enabled_at = int(time.time())

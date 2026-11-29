@@ -6,8 +6,10 @@ import re
 import time
 import unicodedata
 
+from pydantic import Field
+
 from ....core.errors import SendLimitReached
-from ....core.models import content_hash
+from ....core.models import StrictModel, content_hash
 from ....persona.memory import recall as recall_memory
 from ...kernel.feedback import FeedbackPublication, continuation_view, generation_view
 from ..attachments import decision, image_choice, row_ref, uploads
@@ -16,14 +18,17 @@ from .materials import ensure_reflections
 
 MAX_SAFE_INTEGER = (1 << 53) - 1  # Exact integer range shared with browser JSON.
 
-DEFAULT_POLICY = {
-    "enabled": False,
-    "auto_publish": True,
-    "evaluate_interval_seconds": 1800,
-    "min_post_interval_seconds": 21600,
-    "max_posts_per_day": 2,
-    "memory_summary_max_tokens": 2048,
-}
+
+class DynamicsPolicy(StrictModel):
+    enabled: bool = False
+    auto_publish: bool = True
+    evaluate_interval_seconds: int = Field(default=1800, ge=1, le=MAX_SAFE_INTEGER)
+    min_post_interval_seconds: int = Field(default=21600, ge=0, le=MAX_SAFE_INTEGER)
+    max_posts_per_day: int = Field(default=2, ge=0, le=MAX_SAFE_INTEGER)
+    memory_summary_max_tokens: int = Field(default=2048, ge=1, le=MAX_SAFE_INTEGER)
+
+
+DEFAULT_POLICY = DynamicsPolicy().model_dump()
 
 # Older rows retain their diagnostics in storage. The workbench presents their
 # current draft or publication state.
@@ -160,9 +165,19 @@ class DynamicsRepositoryMixin:
                 self._status(row["id"], "invalidated", "旧稿使用了未经披露授权的私聊素材，请从公开来源重新起草")
 
 
+    def base_policy(self):
+        return DEFAULT_POLICY | self.store.get("dynamic_policy", {})
+
     def policy(self):
-        base = DEFAULT_POLICY | self.store.get("dynamic_policy", {})
-        policy = self.operations.effective("dynamics", base) | {
+        base = self.base_policy()
+        ov_root = self.operations.overrides.effective_dict() if hasattr(self.operations, "overrides") else {}
+        dyn_ov = ov_root.get("dynamics") if isinstance(ov_root, dict) else None
+        if isinstance(dyn_ov, dict) and dyn_ov:
+            safe_ov = {k: v for k, v in dyn_ov.items() if k in DEFAULT_POLICY and k != "auto_publish"}
+            effective_base = base | safe_ov
+        else:
+            effective_base = base
+        policy = self.operations.effective("dynamics", effective_base) | {
             "base": base,
             "credentials_configured": bool(self.account.credentials_configured),
             **self.store.get(
@@ -181,7 +196,7 @@ class DynamicsRepositoryMixin:
     async def set_policy(self, patch):
         if not isinstance(patch, dict) or not set(patch) <= set(DEFAULT_POLICY):
             raise ValueError("未知动态运营策略字段")
-        data = DEFAULT_POLICY | self.store.get("dynamic_policy", {}) | patch
+        data = self.base_policy() | patch
         for name in ("enabled", "auto_publish"):
             if type(data[name]) is not bool:
                 raise ValueError("运营开关须为布尔值")

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 
+from ..core.control_plane import ControlScope
+from ..persona.assets.illustration_policy import IllustrationPolicy
 from .activity import acknowledge_issues, activity, clear_issues, history, issue_history
 from .channels.attachments.attachments import (
     checked_image,
@@ -24,12 +26,31 @@ from .channels.comments.timeline import (
     resource_key,
 )
 from .channels.direct_messages import MessagePolicy
+from .channels.dynamics import DynamicsPolicy
+from .control_specs import OPERATIONS_INTERNAL_ONLY_FIELDS, OperationsControlProvider
 from .kernel.caption_corrections import CORRECTED_VIDEOS, corrected_caption
-from .kernel.control import canonical_intent
+from .kernel.control import OperationsPolicy, canonical_intent
 from .kernel.feedback import FeedbackPublication
 from .kernel.models import BrowsingPolicy
+from .kernel.overrides import (
+    OPERATION_T2_TARGETS,
+    OperationOverrideLayer,
+    is_operation_t2_key,
+    validate_operation_override,
+)
 from .kernel.quotas import day_window
 from .kernel.schedules import OperationScheduleCreate, OperationScheduleUpdate
+from .pulse import heartbeat_pulse_snapshot, select_video_candidates
+
+
+def operation_control_provider() -> OperationsControlProvider:
+    """Return the L3 operations Control Plane provider instance."""
+    return OperationsControlProvider()
+
+
+def operations_facade(runtime) -> OperationsFacade:
+    """Construct an OperationsFacade bound to a Runtime's store and browsing service."""
+    return OperationsFacade(runtime.store, runtime.browsing)
 
 
 def history_scope(browsing) -> tuple[str, str, int]:
@@ -168,7 +189,52 @@ class OperationsFacade:
     def status(self) -> dict:
         return self.service.status()
 
-    async def configure_control(self, patch: dict) -> dict:
+    def _use_override(self, scope: ControlScope | None) -> bool:
+        if scope == "persistent":
+            return False
+        if scope == "session":
+            return True
+        return self.service.overrides.active() is not None
+
+    def control_provider(self) -> OperationsControlProvider:
+        return OperationsControlProvider()
+
+    def active_overrides(self) -> dict:
+        return self.service.overrides.summary()
+
+    def clear_overrides(self) -> dict:
+        summary = self.service.overrides.clear()
+        self.service.sync_comment_transport()
+        self.service.changed.set()
+        self.service.interactions_changed.set()
+        self.service.sends.changed.set()
+        return summary
+
+    def comment_transport(self) -> str:
+        return self.service.comment_transport()
+
+    def configure_comment_transport(self, transport: str, *, scope: ControlScope | None = None) -> str:
+        return self.service.set_comment_transport(transport, scope=scope)
+
+    def configure_illustrations(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        return self.service.set_illustration_policy(patch, scope=scope)
+
+    async def configure_control(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        if self._use_override(scope):
+            ov_keys = {k: v for k, v in patch.items() if k not in {"enabled", "emergency"}}
+            life_keys = {k: v for k, v in patch.items() if k in {"enabled", "emergency"}}
+            if life_keys and scope == "session":
+                raise ValueError("启停与急停状态不支持临时覆盖")
+            if ov_keys:
+                self.service.overrides.apply_session_patch({f"quotas.{k}": v for k, v in ov_keys.items()})
+                self.service.changed.set()
+                self.service.interactions_changed.set()
+                self.service.sends.changed.set()
+            if life_keys:
+                self.service.operations.configure(
+                    life_keys, account_id=self.service.account, character=self.service.runtime.character
+                )
+            return self.status()
         self.service.operations.configure(
             patch,
             account_id=self.service.account,
@@ -176,11 +242,45 @@ class OperationsFacade:
         )
         return self.status()
 
-    async def configure_discovery(self, patch: dict) -> dict:
-        return await self.service.configure(patch)
+    async def configure_discovery(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        return await self.service.configure(patch, scope=scope)
 
-    async def configure_inbox(self, patch: dict) -> dict:
-        return await self.service.configure(patch)
+    async def configure_inbox(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        return await self.service.configure(patch, scope=scope)
+
+    async def configure_messages(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        if self._use_override(scope):
+            base = self.messages.base_policy()
+            ov_patch = {f"messages.{k}": v for k, v in patch.items() if not is_operation_t2_key(k)}
+            t2_patch = {
+                k: v for k, v in patch.items() if is_operation_t2_key(k) and (scope == "session" or v != base.get(k))
+            }
+            if t2_patch and scope == "session":
+                raise ValueError("私信自动发送属于高风险开关，不支持临时覆盖")
+            if ov_patch:
+                self.service.overrides.apply_session_patch(ov_patch)
+                self.messages.changed.set()
+            if t2_patch:
+                await self.messages.configure(base | t2_patch)
+            return self.messages.policy()
+        return await self.messages.configure(self.messages.base_policy() | patch)
+
+    async def configure_dynamics(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        if self._use_override(scope):
+            base = self.dynamics.base_policy()
+            ov_patch = {f"dynamics.{k}": v for k, v in patch.items() if not is_operation_t2_key(k)}
+            t2_patch = {
+                k: v for k, v in patch.items() if is_operation_t2_key(k) and (scope == "session" or v != base.get(k))
+            }
+            if t2_patch and scope == "session":
+                raise ValueError("动态自动发布属于高风险开关，不支持临时覆盖")
+            if ov_patch:
+                self.service.overrides.apply_session_patch(ov_patch)
+                self.dynamics.changed.set()
+            if t2_patch:
+                await self.dynamics.set_policy(t2_patch)
+            return self.dynamics.policy()
+        return await self.dynamics.set_policy(patch)
 
     async def set_discovery_enabled(self, enabled: bool) -> dict:
         return await self.service.set_discovery_enabled(enabled)
@@ -368,12 +468,13 @@ def browsing_visual_provider(browsing, runtime=None):
     return getattr(runtime, "visual_provider", None) if runtime is not None else None
 
 
-async def configure_browsing(browsing, patch: dict):
-    return await _raw_browsing(browsing).configure(patch)
+async def configure_browsing(browsing, patch: dict, *, scope: ControlScope | None = None):
+    return await _raw_browsing(browsing).configure(patch, scope=scope)
 
 
-async def configure_messages(browsing, patch: dict):
-    return await _raw_browsing(browsing).messages.configure(patch)
+async def configure_messages(browsing, patch: dict, *, scope: ControlScope | None = None):
+    raw = _raw_browsing(browsing)
+    return await OperationsFacade(raw.store, raw).configure_messages(patch, scope=scope)
 
 
 async def set_browsing_enabled(browsing, enabled: bool, *, guard=None):
@@ -549,280 +650,22 @@ def find_write_attempt_by_intent(target, *, account_id: str, character_id: str, 
     return row
 
 
-def _extract_video_candidate(row: dict, *, source_kind: str) -> dict | None:
-    material = decode_target_json(row.get("material"))
-    payload = decode_target_json(row.get("payload"))
-    meta = material.get("metadata") if isinstance(material.get("metadata"), dict) else {}
-    if not meta and isinstance(payload.get("metadata"), dict):
-        meta = payload["metadata"]
-    bvid = str(row.get("bvid") or meta.get("bvid") or "").strip()
-    if not bvid:
-        return None
-    title = str(meta.get("title") or payload.get("title") or bvid).strip()
-    owner = str(meta.get("owner") or payload.get("owner") or "").strip()
-    owner_uid = str(meta.get("owner_uid") or payload.get("owner_uid") or "").strip()
-    duration = float(meta.get("duration") or payload.get("duration") or 0.0)
-    tags = [str(t).strip() for t in (meta.get("tags") or payload.get("tags") or ()) if str(t).strip()][:10]
-    excerpts: list[str] = []
-    for part in material.get("parts") or ():
-        if not isinstance(part, dict):
-            continue
-        for seg in (part.get("segments") or ())[:6]:
-            if isinstance(seg, dict) and seg.get("text"):
-                excerpts.append(" ".join(str(seg["text"]).split())[:180])
-            if len(excerpts) >= 6:
-                break
-        if len(excerpts) >= 6:
-            break
-    summary = str(meta.get("description") or payload.get("explanation") or "").strip()[:300]
-    if not summary and excerpts:
-        summary = " / ".join(excerpts[:3])[:300]
-    sources_meta = payload.get("sources") if isinstance(payload.get("sources"), list) else []
-    popular = any(isinstance(s, dict) and s.get("source") in {"popular", "recommend", "search"} for s in sources_meta)
-    return {
-        "bvid": bvid,
-        "title": title,
-        "owner": owner,
-        "owner_uid": owner_uid,
-        "duration": duration,
-        "tags": tags,
-        "url": f"https://www.bilibili.com/video/{bvid}",
-        "summary": summary,
-        "segments_preview": excerpts,
-        "popular": popular,
-        "read_state": str(row.get("read_state") or row.get("status") or ("watched" if row.get("decisions") is not None else "")),
-        "source_kind": source_kind,
-        "scope": "public",
-        "updated_at": float(row.get("updated_at") or row.get("created_at") or 0.0),
-    }
-
-
-def select_video_candidates(
-    browsing,
-    *,
-    store=None,
-    limit: int = 8,
-    query: str | None = None,
-) -> list[dict]:
-    """Return strictly public watched/discovered Bilibili video candidates for content production."""
-    raw = _raw_browsing(browsing) if browsing is not None else None
-    db_store = store or getattr(raw, "store", None)
-    if db_store is None:
-        return []
-    account_id = ""
-    character_id = ""
-    if raw is not None and hasattr(raw, "discovery"):
-        scope = raw.discovery.history_scope()
-        account_id, character_id = str(scope[0] or ""), str(scope[1] or "")
-    candidates: dict[str, dict] = {}
-    needle = " ".join((query or "").split()).casefold()
-
-    if _facade_table_exists(db_store, "browsing_video_progress"):
-        clauses, params = [], []
-        if account_id:
-            clauses.append("account_id=?")
-            params.append(account_id)
-        if character_id:
-            clauses.append("character_id=?")
-            params.append(character_id)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = db_store.all(
-            f"SELECT bvid, material, decisions, updated_at FROM browsing_video_progress {where} "
-            "ORDER BY updated_at DESC LIMIT 40",
-            tuple(params),
-        )
-        for row in rows:
-            item = _extract_video_candidate(row, source_kind="watched_video")
-            if item is not None:
-                candidates.setdefault(item["bvid"], item)
-
-    if _facade_table_exists(db_store, "browsing_tasks"):
-        rows = db_store.all(
-            "SELECT bvid, status, payload, updated_at, created_at FROM browsing_tasks "
-            "WHERE bvid IS NOT NULL AND status IN ('selected','viewed_without_comment','evidence_ready','comments_checked') "
-            "ORDER BY updated_at DESC LIMIT 40"
-        )
-        for row in rows:
-            item = _extract_video_candidate(row, source_kind="discovered_video")
-            if item is not None and item["bvid"] not in candidates:
-                candidates[item["bvid"]] = item
-
-    ordered = list(candidates.values())
-    if needle:
-        filtered = [
-            item
-            for item in ordered
-            if needle in f"{item['bvid']} {item['title']} {' '.join(item['tags'])} {item['summary']}".casefold()
-        ]
-        ordered = filtered
-    ordered.sort(key=lambda item: (bool(item["popular"]), item["updated_at"]), reverse=True)
-    return ordered[: max(1, min(int(limit), 30))]
-
-
-def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dict:
-    """Collect read-only local health & hot-topic signals across Discovery, Inbox, DM, and Dynamics."""
-    raw = _raw_browsing(browsing) if browsing is not None else None
-    db_store = store or getattr(raw, "store", None)
-    if raw is None:
-        return {
-            "account_id": "",
-            "character_id": "",
-            "control_state": "off",
-            "automatic_ready": False,
-            "account_error": None,
-            "credentials_configured": False,
-            "discovery": {"state": "off", "enabled": False, "error": None, "attention": []},
-            "inbox": {
-                "state": "off",
-                "enabled": False,
-                "pending_events": 0,
-                "dm_enabled": False,
-                "dm_error": None,
-                "dm_pending": 0,
-                "dm_pending_ids": [],
-                "dm_latest_created_at": 0.0,
-            },
-            "dynamics": {
-                "enabled": False,
-                "auto_publish": False,
-                "pending_review": 0,
-                "pending_ids": [],
-                "pending_latest_created_at": 0.0,
-                "uncertain": 0,
-                "error": None,
-            },
-            "writes": {"uncertain_count": 0, "uncertain_ids": []},
-            "hot_topics": select_video_candidates(None, store=db_store, limit=hot_limit),
-        }
-
-    ops_policy = raw.operations.policy() if hasattr(raw, "operations") else {}
-    discovery_obj = getattr(raw, "discovery", None)
-    scoped_account = str(discovery_obj.history_scope()[0] or "") if discovery_obj is not None else ""
-    account_id = str(getattr(raw, "account", None) or ops_policy.get("account_id") or scoped_account or "")
-    character_id = str((getattr(getattr(raw, "runtime", None), "character", None) or {}).get("id") or "")
-    control_state = raw.control_state(ops_policy) if hasattr(raw, "control_state") else "off"
-    disc_state = discovery_obj.state if discovery_obj is not None else "off"
-    disc_enabled = bool(getattr(discovery_obj, "enabled", False))
-    disc_error = getattr(raw, "last_error", None) or getattr(discovery_obj, "error", None)
-    disc_attention = getattr(discovery_obj, "attention", None)
-    read_gate = getattr(raw, "read_gate", None)
-    disc_cooldown = None
-    if read_gate is not None:
-        gate_info = read_gate.status(account_id).get("discovery_backoff") or {}
-        disc_cooldown = gate_info.get("until")
-
-    inbox_info = raw.inbox_status() if hasattr(raw, "inbox_status") else {"enabled": False, "state": "off", "pending_events": 0, "dm_enabled": False}
-    messages_svc = getattr(raw, "messages", None)
-    dm_error = getattr(messages_svc, "error", None)
-    dm_pending = 0
-    dm_pending_ids: list[str] = []
-    dm_latest_created_at = 0.0
-    if db_store is not None and _facade_table_exists(db_store, "dm_drafts"):
-        dm_rows = db_store.all(
-            "SELECT id, created_at FROM dm_drafts "
-            "WHERE status IN ('pending_review','queued','publish_uncertain') "
-            "ORDER BY created_at DESC, id DESC"
-        )
-        dm_pending = len(dm_rows)
-        dm_pending_ids = [str(row["id"]) for row in dm_rows]
-        if dm_rows:
-            dm_latest_created_at = max(float(row["created_at"] or 0.0) for row in dm_rows)
-
-    dynamics_svc = getattr(raw, "dynamics", None)
-    dyn_policy = dynamics_svc.policy() if dynamics_svc is not None and hasattr(dynamics_svc, "policy") else {}
-    dyn_error = getattr(dynamics_svc, "error", None)
-    dyn_pending = dyn_uncertain = 0
-    dyn_pending_ids: list[str] = []
-    dyn_pending_latest_created_at = 0.0
-    if db_store is not None and _facade_table_exists(db_store, "dynamic_posts"):
-        p_rows = db_store.all(
-            "SELECT id, created_at FROM dynamic_posts "
-            "WHERE status IN ('pending_review','approved') "
-            "ORDER BY created_at DESC, id DESC"
-        )
-        u_row = db_store.one("SELECT COUNT(*) AS n FROM dynamic_posts WHERE status='publish_uncertain'")
-        dyn_pending = len(p_rows)
-        dyn_pending_ids = [str(row["id"]) for row in p_rows]
-        if p_rows:
-            dyn_pending_latest_created_at = max(float(row["created_at"] or 0.0) for row in p_rows)
-        dyn_uncertain = int(u_row["n"]) if u_row else 0
-
-    uncertain_writes = 0
-    uncertain_ids: list[str] = []
-    if db_store is not None and _facade_table_exists(db_store, "operation_write_attempts"):
-        u_rows = db_store.all(
-            "SELECT token FROM operation_write_attempts WHERE resolved_status='uncertain' "
-            "ORDER BY started_at DESC, token DESC"
-        )
-        uncertain_writes = len(u_rows)
-        uncertain_ids = [str(row["token"]) for row in u_rows]
-
-    acct_svc = getattr(raw, "bilibili_account", None)
-    creds_ok = bool(getattr(acct_svc, "credentials_configured", False))
-    acct_status = acct_svc.status() if (acct_svc is not None and callable(getattr(acct_svc, "status", None))) else {}
-    acct_error: str | None = None
-    if isinstance(acct_status, dict):
-        raw_err = acct_status.get("error")
-        if isinstance(raw_err, str) and raw_err.strip():
-            acct_error = raw_err.strip()
-        elif acct_status.get("state") in {"expired", "restricted", "error"}:
-            acct_error = f"B站账号状态异常：{acct_status['state']}"
-    if not acct_error and acct_svc is not None:
-        raw_attr = getattr(acct_svc, "account_error", None) or getattr(acct_svc, "error", None)
-        if isinstance(raw_attr, str) and raw_attr.strip():
-            acct_error = raw_attr.strip()
-    blockers = list(getattr(raw, "blockers", ()) or ())
-    return {
-        "account_id": account_id,
-        "character_id": character_id,
-        "control_state": control_state,
-        "automatic_ready": bool(creds_ok and not blockers and not uncertain_writes),
-        "account_error": acct_error,
-        "credentials_configured": creds_ok,
-        "blockers": blockers,
-        "discovery": {
-            "state": disc_state,
-            "enabled": disc_enabled,
-            "error": disc_error,
-            "attention": [disc_attention] if disc_attention else [],
-            "read_cooldown_until": disc_cooldown,
-        },
-        "inbox": {
-            "state": inbox_info.get("state", "off"),
-            "enabled": bool(inbox_info.get("enabled")),
-            "pending_events": int(inbox_info.get("pending_events") or 0),
-            "dm_enabled": bool(inbox_info.get("dm_enabled")),
-            "dm_error": dm_error,
-            "dm_pending": dm_pending,
-            "dm_pending_ids": dm_pending_ids,
-            "dm_latest_created_at": dm_latest_created_at,
-        },
-        "dynamics": {
-            "enabled": bool(dyn_policy.get("enabled", False)),
-            "auto_publish": bool(dyn_policy.get("auto_publish", False)),
-            "pending_review": dyn_pending,
-            "pending_ids": dyn_pending_ids,
-            "pending_latest_created_at": dyn_pending_latest_created_at,
-            "uncertain": dyn_uncertain,
-            "error": dyn_error,
-        },
-        "writes": {
-            "uncertain_count": uncertain_writes,
-            "uncertain_ids": uncertain_ids,
-        },
-        "hot_topics": select_video_candidates(raw, store=db_store, limit=hot_limit),
-    }
-
-
 __all__ = [
     "BrowsingPolicy",
     "COMMENT_ID",
     "CORRECTED_VIDEOS",
+    "DynamicsPolicy",
     "FeedbackPublication",
+    "IllustrationPolicy",
     "MessagePolicy",
+    "OPERATIONS_INTERNAL_ONLY_FIELDS",
+    "OPERATION_T2_TARGETS",
+    "OperationOverrideLayer",
     "OperationScheduleCreate",
     "OperationScheduleUpdate",
+    "OperationsControlProvider",
     "OperationsFacade",
+    "OperationsPolicy",
     "VIDEO_ID",
     "acknowledge_issues",
     "active_operation_schedule",
@@ -878,7 +721,9 @@ __all__ = [
     "issue_history",
     "list_operation_schedules",
     "material_excerpt_state",
+    "operation_control_provider",
     "operation_status_snapshot",
+    "operations_facade",
     "propose_dynamic_edit",
     "queue_full_video",
     "read_video_metadata",
@@ -897,5 +742,6 @@ __all__ = [
     "stop_browsing",
     "update_full_video",
     "update_operation_schedule",
+    "validate_operation_override",
     "video_clip_adapter",
 ]

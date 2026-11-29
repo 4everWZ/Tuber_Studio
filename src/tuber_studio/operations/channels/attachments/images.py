@@ -15,7 +15,6 @@ from ....infra.inference.http_api import InferenceBudgetExceeded
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.account import account_comment_capabilities
 from ....persona.assets.gallery_search import model_fields, shortlist
-from ....persona.assets.illustration_policy import illustration_policy
 from ....persona.assets.workstation_images import (
     ImageBrief,
     gateway,
@@ -25,6 +24,7 @@ from ....persona.assets.workstation_images import (
     submit,
 )
 from ....persona.characters.references import resolve_reference
+from ...kernel.overrides import effective_illustration_policy
 from .capabilities import comment_attachment_allowed, is_animated_image, video_top_level_images
 
 MAX_IMAGE_MATERIAL_BYTES = 256 * 1024
@@ -144,7 +144,7 @@ def scope_key(scope):
 
 
 def image_permissions(store):
-    policy = illustration_policy(store)
+    policy = effective_illustration_policy(store)
     return policy.use_memes, policy.generate_images
 
 

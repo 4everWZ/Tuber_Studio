@@ -83,14 +83,25 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
             self.queue.task_done()
 
     def policy(self):
-        configured = BrowsingPolicy.model_validate(self.store.get("browsing_policy", {}))
+        base_cfg = BrowsingPolicy.model_validate(self.store.get("browsing_policy", {}))
+        eff_dict = (
+            self.operations.effective_browsing_policy()
+            if hasattr(self.operations, "effective_browsing_policy")
+            else base_cfg.model_dump()
+        )
+        configured = BrowsingPolicy.model_validate(eff_dict)
         credentials = self.account.credentials_configured
         base = {
+            "auto_reply": base_cfg.reply_enabled and base_cfg.reply_auto_publish,
+            "max_replies_per_hour": base_cfg.max_per_hour,
+            "max_replies_per_day": base_cfg.max_per_day,
+        }
+        effective_input = {
             "auto_reply": configured.reply_enabled and configured.reply_auto_publish,
             "max_replies_per_hour": configured.max_per_hour,
             "max_replies_per_day": configured.max_per_day,
         }
-        data = self.operations.effective("comments", base)
+        data = self.operations.effective("comments", effective_input)
         data["auto_reply"] = data["auto_reply"] and credentials
         return data | {
             "base": base,
@@ -400,13 +411,22 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                                     memory_kind=check.get("memory_kind"))
 
     def publication_limits(self):
-        policy = BrowsingPolicy.model_validate(self.store.get("browsing_policy", {}))
+        eff_dict = (
+            self.operations.effective_browsing_policy()
+            if hasattr(self.operations, "effective_browsing_policy")
+            else self.store.get("browsing_policy", {})
+        )
+        policy = BrowsingPolicy.model_validate(eff_dict)
         return {"max_per_hour": policy.max_per_hour, "max_per_day": policy.max_per_day}
 
     def _reserve_daily_video_reply(self, token, row, account_id):
         if not (row.get("video_id") or "").startswith("BV"):
             return
-        policy = self.store.get("browsing_policy", {})
+        policy = (
+            self.operations.effective_browsing_policy()
+            if hasattr(self.operations, "effective_browsing_policy")
+            else self.store.get("browsing_policy", {})
+        )
         self.runtime.browsing_quotas.reserve_reply(
             token,
             account_id,

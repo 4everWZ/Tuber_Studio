@@ -93,6 +93,16 @@ class MessagePolicy(StrictModel):
     recipient_cooldown_seconds: int = Field(default=120, ge=10, le=86400)
 
 
+def effective_message_policy(operations, base: dict) -> dict:
+    """Merge Base MessagePolicy dict with active operations override (excluding auto_send)."""
+    ov_root = operations.overrides.effective_dict() if hasattr(operations, "overrides") else {}
+    msg_ov = ov_root.get("messages") if isinstance(ov_root, dict) else None
+    if not isinstance(msg_ov, dict) or not msg_ov:
+        return base
+    safe_ov = {k: v for k, v in msg_ov.items() if k in MessagePolicy.model_fields and k != "auto_send"}
+    return MessagePolicy.model_validate(base | safe_ov).model_dump() if safe_ov else base
+
+
 class IncomingMessage(StrictModel):
     platform: str = Field(default="bilibili", pattern=r"^[a-z0-9_-]{1,32}$")
     message_id: str = Field(min_length=1, max_length=100)

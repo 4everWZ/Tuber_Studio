@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from ...core.control_plane import merge_effective_dict
 from ...core.models import StrictModel
 from ...core.store import dump
 from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime, parse_local_datetime
 from ...infra.inference.providers import public_error
 from .closeouts import OperationCloseoutConfig, OperationCloseouts
+from .overrides import validate_operation_override
 
 
 class OperationScheduleCreate(StrictModel):
@@ -35,10 +37,25 @@ class OperationScheduleCreate(StrictModel):
     scope_discovery: bool = True
     scope_inbox: bool = True
     closeout: OperationCloseoutConfig = Field(default_factory=OperationCloseoutConfig)
+    session_override: dict[str, Any] | None = None
+
+    @field_validator("session_override")
+    @classmethod
+    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_operation_override(value)
 
     @model_validator(mode="after")
     def validate_schedule(self):
         self.label = " ".join(self.label.split())
+        if isinstance(self.session_override, dict):
+            pipelines = self.session_override.get("pipelines")
+            if isinstance(pipelines, dict):
+                if "discovery_enabled" in pipelines:
+                    self.scope_discovery = bool(pipelines["discovery_enabled"])
+                if "inbox_enabled" in pipelines:
+                    self.scope_inbox = bool(pipelines["inbox_enabled"])
         if not self.scope_discovery and not self.scope_inbox:
             raise ValueError("至少需要勾选主动探索（Discovery）或消息响应（Inbox）其中一项")
         if self.timezone is not None:
@@ -78,6 +95,14 @@ class OperationScheduleUpdate(StrictModel):
     action: Literal["cancel"] | None = None
     label: str | None = Field(default=None, max_length=120)
     closeout: OperationCloseoutConfig | None = None
+    session_override: dict[str, Any] | None = None
+
+    @field_validator("session_override")
+    @classmethod
+    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_operation_override(value)
 
 
 class OperationSchedules:
@@ -119,8 +144,11 @@ class OperationSchedules:
                 ON operation_schedules(enabled, status, start_at, end_at);
             """
         )
-        if "closeout" not in {row[1] for row in self.store.db.execute("PRAGMA table_info(operation_schedules)")}:
+        cols = {row[1] for row in self.store.db.execute("PRAGMA table_info(operation_schedules)")}
+        if "closeout" not in cols:
             self.store.execute("ALTER TABLE operation_schedules ADD COLUMN closeout TEXT NOT NULL DEFAULT '{}'")
+        if "session_override" not in cols:
+            self.store.execute("ALTER TABLE operation_schedules ADD COLUMN session_override TEXT NOT NULL DEFAULT '{}'")
         self.closeouts = OperationCloseouts(service, daily_window_bounds)
 
     def _default_timezone(self) -> str:
@@ -264,9 +292,127 @@ class OperationSchedules:
             "last_error": row.get("last_error"),
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
+            "session_override": self._parse_override(row.get("session_override")),
             "closeout": self.closeouts.config(row).model_dump(),
             "closeout_runs": self.closeouts.list(row["id"]),
         }
+
+    @staticmethod
+    def _parse_override(raw: Any) -> dict[str, Any]:
+        if isinstance(raw, dict):
+            return dict(raw)
+        if not raw or not isinstance(raw, str):
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def _notify_override_change(self) -> None:
+        if hasattr(self.service, "sync_comment_transport"):
+            self.service.sync_comment_transport()
+        for attr in ("changed", "interactions_changed", "notification_schedule"):
+            ev = getattr(self.service, attr, None)
+            if ev is not None:
+                ev.set()
+        sends = getattr(self.service, "sends", None)
+        if sends is not None and getattr(sends, "changed", None) is not None:
+            sends.changed.set()
+
+    def _build_schedule_patch(
+        self,
+        *,
+        session_override: dict[str, Any] | None,
+        scope_discovery: bool,
+        scope_inbox: bool,
+    ) -> dict[str, Any]:
+        patch = dict(session_override or {})
+        base = self.service.base_policy() if hasattr(self.service, "base_policy") else self.service.policy()
+        pipe_ov = dict(patch.get("pipelines") or {}) if isinstance(patch.get("pipelines"), dict) else {}
+        if bool(base.get("discovery_enabled")) != bool(scope_discovery) or "discovery_enabled" in pipe_ov:
+            pipe_ov.setdefault("discovery_enabled", bool(scope_discovery))
+        if bool(base.get("inbox_enabled")) != bool(scope_inbox) or "inbox_enabled" in pipe_ov:
+            pipe_ov.setdefault("inbox_enabled", bool(scope_inbox))
+        if pipe_ov:
+            patch["pipelines"] = pipe_ov
+        return patch
+
+    def _apply_schedule_override(
+        self,
+        schedule_id: str,
+        session_override: dict[str, Any] | None,
+        *,
+        scope_discovery: bool,
+        scope_inbox: bool,
+    ) -> None:
+        layer = getattr(self.service, "overrides", None)
+        if layer is None:
+            return
+        patch = self._build_schedule_patch(
+            session_override=session_override,
+            scope_discovery=scope_discovery,
+            scope_inbox=scope_inbox,
+        )
+        if patch:
+            layer.apply_session_patch(patch, scope="schedule", schedule_id=schedule_id, replace=True)
+            self._notify_override_change()
+
+    def _clear_overrides_for_ended(self, ended_rows: list[dict]) -> None:
+        layer = getattr(self.service, "overrides", None)
+        if layer is None:
+            return
+        active = layer.active()
+        ended_ids = {row["id"] for row in ended_rows if row.get("id")}
+        if active is None or active.get("schedule_id") not in ended_ids:
+            return
+        other = self.store.one(
+            "SELECT id, scope_discovery, scope_inbox, session_override FROM operation_schedules "
+            "WHERE enabled=1 AND status='active' ORDER BY COALESCE(end_at, 9999999999) ASC, updated_at DESC LIMIT 1"
+        )
+        if other:
+            other_ov = self._parse_override(other.get("session_override"))
+            other_patch = self._build_schedule_patch(
+                session_override=other_ov,
+                scope_discovery=bool(other.get("scope_discovery", 1)),
+                scope_inbox=bool(other.get("scope_inbox", 1)),
+            )
+            if other_patch:
+                layer.apply_session_patch(
+                    other_patch, scope="schedule", schedule_id=other["id"], replace=True
+                )
+                self._notify_override_change()
+                return
+        layer.clear()
+        self._notify_override_change()
+
+    def update_session_override(
+        self, schedule_id: str, patch: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]:
+        """Update or merge validated session_override on an existing operation schedule."""
+        row = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))
+        if row is None:
+            raise ValueError("找不到指定的定时运营计划")
+        current = {} if replace else self._parse_override(row.get("session_override"))
+        candidate = merge_effective_dict(current, patch)
+        validated = validate_operation_override(candidate)
+        now = time.time()
+        pipelines = validated.get("pipelines") if isinstance(validated.get("pipelines"), dict) else {}
+        next_disc = bool(pipelines["discovery_enabled"]) if "discovery_enabled" in pipelines else bool(row["scope_discovery"])
+        next_inbox = bool(pipelines["inbox_enabled"]) if "inbox_enabled" in pipelines else bool(row["scope_inbox"])
+        if not next_disc and not next_inbox:
+            raise ValueError("至少需要保留主动探索（Discovery）或消息响应（Inbox）其中一项")
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE operation_schedules SET session_override=?, scope_discovery=?, scope_inbox=?, updated_at=? WHERE id=?",
+                (dump(validated), int(next_disc), int(next_inbox), now, schedule_id),
+            )
+        if row["status"] == "active":
+            self._apply_schedule_override(
+                schedule_id, validated, scope_discovery=next_disc, scope_inbox=next_inbox
+            )
+        updated = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))
+        return self._serialize(updated, now=now)
 
     def list(self, *, now: float | None = None, include_finished: bool = True) -> list[dict]:
         """Return serialized operation schedules ordered active -> scheduled -> recent finished."""
@@ -294,28 +440,44 @@ class OperationSchedules:
         )
         return self._serialize(row, now=now) if row else None
 
-    async def _activate_service(self, *, scope_discovery: bool, scope_inbox: bool) -> None:
+    async def _activate_service(
+        self,
+        *,
+        scope_discovery: bool,
+        scope_inbox: bool,
+        schedule_id: str | None = None,
+        session_override: dict[str, Any] | None = None,
+    ) -> None:
         if self.service.operations.policy()["emergency"]:
             raise ValueError("紧急停止仍有效")
         if self.service.operations.draining:
             raise ValueError("当前动作正在收尾，请稍后再试")
         if self.service.operations.starting:
             raise ValueError("自主运营正在启动")
-        previous_policy = self.service.policy()
-        patch = {}
-        if bool(previous_policy.get("discovery_enabled")) != bool(scope_discovery):
-            patch["discovery_enabled"] = bool(scope_discovery)
-        if bool(previous_policy.get("inbox_enabled")) != bool(scope_inbox):
-            patch["inbox_enabled"] = bool(scope_inbox)
-        if patch:
-            await self.service.configure(patch)
+        layer = getattr(self.service, "overrides", None)
+        prev_override = layer.active() if layer is not None else None
+        if schedule_id is not None:
+            self._apply_schedule_override(
+                schedule_id,
+                session_override,
+                scope_discovery=scope_discovery,
+                scope_inbox=scope_inbox,
+            )
         if not self.service.operations.policy()["enabled"]:
             try:
                 await self.service.set_enabled(True)
             except Exception:
-                if patch:
-                    revert = {key: previous_policy[key] for key in patch}
-                    await self.service.configure(revert)
+                if layer is not None and schedule_id is not None:
+                    if prev_override and prev_override.get("overrides"):
+                        layer.apply_session_patch(
+                            prev_override["overrides"],
+                            scope=str(prev_override.get("scope") or "session"),
+                            schedule_id=prev_override.get("schedule_id"),
+                            replace=True,
+                        )
+                    else:
+                        layer.clear()
+                    self._notify_override_change()
                 raise
 
     async def create(self, payload: dict | OperationScheduleCreate, *, now: float | None = None) -> dict:
@@ -372,10 +534,13 @@ class OperationSchedules:
                 start_at, end_at = act_s, act_e
                 last_run_key = active_key
 
+        validated_override = model.session_override or {}
         if activate_now:
             await self._activate_service(
                 scope_discovery=model.scope_discovery,
                 scope_inbox=model.scope_inbox,
+                schedule_id=schedule_id,
+                session_override=validated_override,
             )
             account_id, character_id, character_version = self._scope_snapshot()
 
@@ -387,8 +552,8 @@ class OperationSchedules:
                     id, kind, label, status, enabled, scope_discovery, scope_inbox,
                     start_at, end_at, duration_minutes, start_time, end_time, weekdays,
                     timezone, account_id, character_id, character_version, last_run_key,
-                    last_error, created_at, updated_at, closeout
-                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)
+                    last_error, created_at, updated_at, closeout, session_override
+                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)
                 """,
                 (
                     schedule_id,
@@ -411,6 +576,7 @@ class OperationSchedules:
                     now,
                     now,
                     model.closeout.model_dump_json(),
+                    dump(validated_override),
                 ),
             )
         self._wake.set()
@@ -475,17 +641,33 @@ class OperationSchedules:
             next_status = "scheduled"
             next_error = None
 
+        next_override = (
+            self._parse_override(row.get("session_override"))
+            if model.session_override is None
+            else model.session_override
+        )
+        pipelines = next_override.get("pipelines") if isinstance(next_override.get("pipelines"), dict) else {}
+        next_disc = bool(pipelines["discovery_enabled"]) if "discovery_enabled" in pipelines else bool(row["scope_discovery"])
+        next_inbox = bool(pipelines["inbox_enabled"]) if "inbox_enabled" in pipelines else bool(row["scope_inbox"])
+
         with self.store.db:
             self.store.db.execute(
-                "UPDATE operation_schedules SET label=?, enabled=?, status=?, start_at=?, end_at=?, "
-                "last_error=?, updated_at=?, closeout=? WHERE id=?",
-                (next_label, int(next_enabled), next_status, next_start, next_end, next_error, now,
-                 model.closeout.model_dump_json() if model.closeout else row["closeout"], schedule_id),
+                "UPDATE operation_schedules SET label=?, enabled=?, status=?, scope_discovery=?, scope_inbox=?, "
+                "start_at=?, end_at=?, last_error=?, updated_at=?, closeout=?, session_override=? WHERE id=?",
+                (next_label, int(next_enabled), next_status, int(next_disc), int(next_inbox),
+                 next_start, next_end, next_error, now,
+                 model.closeout.model_dump_json() if model.closeout else row["closeout"],
+                 dump(next_override), schedule_id),
             )
             if model.action == "cancel" or model.enabled is False:
                 self.closeouts.cancel(schedule_id)
         if was_active and next_status != "active":
             await self._stop_service_if_no_active()
+            self._clear_overrides_for_ended([row])
+        elif was_active and model.session_override is not None:
+            self._apply_schedule_override(
+                schedule_id, next_override, scope_discovery=next_disc, scope_inbox=next_inbox
+            )
         if next_enabled and not was_active:
             await self.tick(now=now)
         self._wake.set()
@@ -505,6 +687,7 @@ class OperationSchedules:
             self.store.db.execute("DELETE FROM operation_schedules WHERE id=?", (schedule_id,))
         if was_active:
             await self._stop_service_if_no_active()
+            self._clear_overrides_for_ended([row])
         self._wake.set()
         return serialized
 
@@ -536,6 +719,7 @@ class OperationSchedules:
         """Advance expired and due schedules against wall-clock `now`."""
         now = time.time() if now is None else float(now)
         expired_ids: list[str] = []
+        ended_rows: list[dict] = []
         due_rows: list[tuple[dict, str, float, float]] = []
 
         async with self._tick_lock:
@@ -554,6 +738,7 @@ class OperationSchedules:
                             if row["status"] == "active":
                                 self.closeouts.enqueue(row, start_at, end_at)
                                 expired_ids.append(row["id"])
+                                ended_rows.append(row)
                             continue
                         if start_at <= now < end_at:
                             due_rows.append((row, "", start_at, end_at))
@@ -567,6 +752,7 @@ class OperationSchedules:
                                 (now, row["id"]),
                             )
                             expired_ids.append(row["id"])
+                            ended_rows.append(row)
                             row = dict(row, status="scheduled", start_at=None, end_at=None)
                         active_key, act_s, act_e, _, _ = daily_window_bounds(
                             now, row["start_time"], row["end_time"], row["timezone"], weekdays
@@ -581,6 +767,7 @@ class OperationSchedules:
 
             if expired_ids:
                 await self._stop_service_if_no_active()
+                self._clear_overrides_for_ended(ended_rows)
 
             for row, run_key, win_start, win_end in due_rows:
                 need_start = row["status"] != "active" or not self.service.operations.policy()["enabled"]
@@ -597,6 +784,8 @@ class OperationSchedules:
                     await self._activate_service(
                         scope_discovery=bool(row["scope_discovery"]),
                         scope_inbox=bool(row["scope_inbox"]),
+                        schedule_id=row["id"],
+                        session_override=self._parse_override(row.get("session_override")),
                     )
                 except Exception as error:
                     with self.store.db:
