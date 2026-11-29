@@ -409,7 +409,7 @@ def _compile_operations_fallback(
             ControlOp(
                 domain="operations",
                 target="schedules.cancel",
-                value=True,
+                value=sched_id or None,
                 params={"schedule_id": sched_id} if sched_id else {},
             )
         )

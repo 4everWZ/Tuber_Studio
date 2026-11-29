@@ -509,7 +509,7 @@ async def handle_schedule_operations(
             ControlOp(
                 domain="operations",
                 target="schedules.cancel",
-                value=True,
+                value=item["id"],
                 params={"schedule_id": item["id"]},
             )
             for item in targets
