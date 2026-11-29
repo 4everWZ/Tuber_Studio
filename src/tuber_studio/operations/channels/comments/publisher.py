@@ -417,7 +417,14 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
             else self.store.get("browsing_policy", {})
         )
         policy = BrowsingPolicy.model_validate(eff_dict)
-        return {"max_per_hour": policy.max_per_hour, "max_per_day": policy.max_per_day}
+        limits = {"max_per_hour": policy.max_per_hour, "max_per_day": policy.max_per_day}
+        ov_root = self.operations.overrides.effective_dict() if hasattr(self.operations, "overrides") else {}
+        quotas_ov = ov_root.get("quotas") if isinstance(ov_root, dict) else None
+        if isinstance(quotas_ov, dict):
+            for key in ("max_per_hour", "max_per_day"):
+                if key in quotas_ov:
+                    limits[key] = quotas_ov[key]
+        return limits
 
     def _reserve_daily_video_reply(self, token, row, account_id):
         if not (row.get("video_id") or "").startswith("BV"):

@@ -121,6 +121,9 @@ async def test_operation_override_layer_restart_persistence_and_stop_clears(tmp_
         assert svc1.policy()["keywords"] == ["今晚限定"]
         assert svc1.operations.policy()["max_per_hour"] == 3
         assert svc1.operations.policy()["max_per_day"] == 0
+        assert svc1.status()["policy"]["max_per_hour"] == 3
+        assert svc1.status()["policy"]["max_per_day"] == 0
+        assert svc1.comments.publication_limits() == {"max_per_hour": 3, "max_per_day": 0}
         assert svc1.operations.account_limits()["max_per_hour"] == 3
         assert svc1.operations.account_limits()["max_per_day"] == 0
         assert svc1.operations.policy()["direct_quota_reserve"] == 0

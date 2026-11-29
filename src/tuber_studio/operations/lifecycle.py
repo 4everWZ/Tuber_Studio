@@ -275,6 +275,13 @@ def status(svc):
     review = svc.store.get("browsing_review_session") or {}
     uncertain = svc.has_uncertain_writes()
     gate_status = svc.read_gate.status(account or svc.account or "")
+    explicit_limits = svc.operations.account_limits()
+    quotas_ov = (svc.overrides.effective_dict().get("quotas") or {}) if hasattr(svc, "overrides") else {}
+    pub_limits = {
+        k: v
+        for k, v in svc.comments.publication_limits().items()
+        if k not in explicit_limits and k not in quotas_ov
+    }
     return {
         "status_sequence": svc.status_sequence,
         "started_at": svc.started_at,
@@ -295,7 +302,7 @@ def status(svc):
         "character": {"id": character_id, "version": character_version},
         "character_id": character_id,
         "character_version": character_version,
-        "policy": control | svc.comments.publication_limits(),
+        "policy": control | pub_limits,
         "settings": svc.policy(),
         "effective_settings": svc.effective(),
         "permissions": svc.permissions(),
