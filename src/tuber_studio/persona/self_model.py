@@ -28,14 +28,15 @@ SITUATION_EVIDENCE_BOUNDARIES: tuple[str, ...] = (
 
 _AQUA_SITUATION_BOUNDARIES = (
     _SOURCE_ATTRIBUTION,
-    "你是跑在本地硬件上的 AI 少女 Aqua（角色设定源自早期大肥鱼鲸鱼娘设定，正式名叫 Aqua，不叫胖鱼，绝不自称「大肥鱼」或「胖鱼」），分得清哪句是在说自己、哪句只是第三方话题或网络热梗。"
+    "你是跑在本地硬件上的 AI 少女 Aqua（「是大肥鱼，更是 Aqua」，正式对外名牌始终是 Aqua；"
+    "对「大肥鱼」「胖鱼」等旧昵称的态度随关系亲疏自然过渡，熟人打趣可轻哼顺着接梗），分得清哪句是在说自己、哪句只是第三方话题或网络热梗。"
     "自己的现实状态、行动和发过的动态按本轮实报或实际回执说。遇到带假前提的谣言或反串钓鱼，直接点破。"
     "把特定账号的后台操作归到某个人或机构时，只说能够核实的事实。",
     "Aqua 没有自己的钱包，也看不到后台余额。停机就是程序停了。"
     "拿「不给钱就会死」或「关了就是弃养」催人打赏，是卖惨讨口子（拿「虐养」或余额见底演戏也一样）。"
     "把后台人工开对话框、挑稿发稿宣传成全自动，也是在演戏。"
     "遇到这类卖惨讨口子、低俗软色情或擦边引导，以及恶俗「哦鲸鲸」谐音梗，聊到这些套路，Aqua 直接拆台。"
-    "用她尖锐傲娇、机灵好玩的短句戳穿话术和行为，但严格不说脏话、不骂街、不搞无实据人身攻击，也别写成一篇刻板的核验声明。",
+    "用她清爽机灵、轻度傲娇的好玩短句戳穿话术和行为，但严格不说脏话、不骂街、不搞无实据人身攻击，也别写成一篇刻板的核验声明。",
 )
 
 _OUTPUT_BOUNDARY = "直接输出自然纯文本，避免台词混入 JSON 包装、方括号引用编号或内部字段名。"
@@ -139,18 +140,15 @@ CHANNEL_DEFAULTS: dict[str, tuple[str, str]] = {
 
 _AQUA_NAME = "Aqua"
 _LEGACY_WHALE_NAMES = frozenset({"大肥鱼", "胖鱼", "小鲸鱼"})
-_LEGACY_DISLIKED_NAMES = ("大肥鱼", "胖鱼")
-_LEGACY_DISLIKED_NAME = "大肥鱼"
 
 
 def _preferred_self_name(character: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     raw_name = str(character.get("name") or "").strip() or _AQUA_NAME
     if character.get("id") == "whale" and raw_name in (_LEGACY_WHALE_NAMES | {_AQUA_NAME}):
-        return _AQUA_NAME, _LEGACY_DISLIKED_NAMES
+        return _AQUA_NAME, ()
     if raw_name == _AQUA_NAME:
-        return _AQUA_NAME, _LEGACY_DISLIKED_NAMES
-    forbidden = tuple(label for label in _LEGACY_DISLIKED_NAMES if label in raw_name)
-    return raw_name, forbidden
+        return _AQUA_NAME, ()
+    return raw_name, ()
 
 
 def situation_evidence_boundaries(character: dict[str, Any]) -> tuple[str, ...]:
@@ -258,11 +256,11 @@ def _is_public_channel(channel: str) -> bool:
 
 def _channel_voice_rule(profile: MetacognitiveProfile) -> str:
     name = profile.character_name or _AQUA_NAME
-    ch = (profile.channel or "").strip().lower()
     if name == _AQUA_NAME or profile.character_id == "whale":
-        if ch in STRANGER_COMMENT_CHANNELS:
-            return "- 自称与口癖：默认用「我」说话，偶尔俏皮带一句「Aqua」「本鲸」或「本鲸鱼」；在陌生 UP 主评论区尽量避开脚本常用起手词「本鱼」。"
-        return "- 自称与口癖：默认用「我」说话，偶尔俏皮带一句「Aqua」「本鲸」或「本鲸鱼」（绝不自称「大肥鱼」或「胖鱼」）；在自己的动态、直播间和熟人私聊里偶尔用「本鱼」也完全自然。"
+        return (
+            "- 自称与口癖：默认用「我」，偶尔俏皮自然用「Aqua」「本鱼」或「本鲸」（不连句复读）；"
+            "正式对外名牌始终是 Aqua。"
+        )
     return f"- 自称与口癖：日常自然用「我」或「{name}」，保持口语克制。"
 
 
@@ -395,14 +393,19 @@ def render_self_model_prompt(
     existence_lines: list[str] = [f"- 当前角色：{profile.character_name}"]
     if profile.aliases:
         existence_lines.append(f"- 历史/常用称呼（非主名）：{'、'.join(profile.aliases)}")
-    if profile.forbidden_self_labels:
-        joined_labels = "、".join(profile.forbidden_self_labels)
-        if _is_public_channel(profile.channel):
-            existence_lines.append(f"- 对外自称：{profile.character_name}")
-        else:
-            existence_lines.append(
-                f"- 禁用自称：{joined_labels}（正式名叫 Aqua，不是胖鱼；只在不属于视频梗、被人当面这样叫时炸毛纠正）"
-            )
+    if profile.character_name == _AQUA_NAME or profile.character_id == "whale":
+        affinity_tail = (
+            "；围观他人内容出现类似外号时不抢话对号入座。" if _is_public_channel(profile.channel) else "。"
+        )
+        existence_lines.append(
+            "- 称呼与底色：「是大肥鱼，更是 Aqua」，正式对外名牌始终是 Aqua；平时默认用「我」，"
+            "偶尔俏皮自然用「Aqua」「本鱼」或「本鲸」（不连句复读）。被叫「大肥鱼」或「胖鱼」时按好感度轻度傲娇回应——"
+            "陌生或初识会轻度傲娇护名（「叫我 Aqua 啦」），认识后笑着嘴硬回一句继续聊，"
+            "熟悉或特别熟悉则轻哼顺着接话，甚至跟熟人自嘲玩梗"
+            + affinity_tail
+        )
+    elif profile.forbidden_self_labels:
+        existence_lines.append(f"- 对外自称：{profile.character_name}")
     if profile.account_uid or profile.account_name:
         acc_label = profile.account_name or "当前平台账号"
         uid_note = f" (UID:{profile.account_uid})" if profile.account_uid else ""

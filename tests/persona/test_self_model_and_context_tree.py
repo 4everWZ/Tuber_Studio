@@ -103,16 +103,20 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
         assert "认知主权" not in prompt
         assert "Aqua" in prompt
         assert profile.character_name == "Aqua"
-        assert {"大肥鱼", "胖鱼"} <= set(profile.forbidden_self_labels)
+        assert profile.forbidden_self_labels == ()
+        assert "大肥鱼" in profile.aliases
+        assert "禁用自称" not in prompt and "绝不自称" not in prompt
+        assert "炸毛纠正" not in prompt
+        assert "好感度" in prompt and "是大肥鱼，更是 Aqua" in prompt
+        assert "叫我 Aqua 啦" in prompt and "自嘲玩梗" in prompt
+        assert "尖锐傲娇" not in prompt
         assert "Jetson" not in prompt
         assert "视角分清" in prompt
         assert "苦情剧本" not in prompt and "电费" not in prompt and "散热风扇" not in prompt
         assert "视频里UP主" not in prompt and "视频里 UP 主" not in prompt
-        assert "本鲸" in prompt and "本鲸鱼" in prompt
-        if channel in ("video_comment", "floor_reply"):
-            assert "避开脚本常用起手词「本鱼」" in prompt
-        elif channel in ("dynamic", "live", "owner_chat"):
-            assert "偶尔用「本鱼」也完全自然" in prompt
+        assert "本鱼" in prompt and "本鲸" in prompt
+        assert "避开脚本常用起手词" not in prompt
+        assert "正式对外名牌始终是 Aqua" in prompt
         if channel == "video_comment":
             assert "1-2 句" in prompt
         assert "[ref:" not in prompt and "evidence_ids" not in prompt
@@ -130,7 +134,20 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
     )
     assert "Jetson" not in browsing_prompt
     assert "白饭" in browsing_prompt and "摸鱼" in browsing_prompt
-    for banned in ("认知主权", "苦情剧本", "电费", "散热风扇", "MCN", "视频里UP主", "视频里 UP 主"):
+    for banned in (
+        "认知主权",
+        "苦情剧本",
+        "电费",
+        "散热风扇",
+        "MCN",
+        "视频里UP主",
+        "视频里 UP 主",
+        "毒舌",
+        "高傲",
+        "尖锐傲娇",
+        "嘴毒",
+        "犀利拌嘴",
+    ):
         assert banned not in browsing_prompt
     assert browsing_prompt.count("  - 问：") == 2
     assert "卡扣" in browsing_prompt and "大米" in browsing_prompt
@@ -154,7 +171,9 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
 
     # Legacy DB whale cards still resolve to Aqua, while custom OCs keep their custom name
     legacy_whale = _aqua_card() | {"name": "大肥鱼", "display_name": "大肥鱼"}
-    assert build_metacognitive_profile(legacy_whale).character_name == "Aqua"
+    legacy_profile = build_metacognitive_profile(legacy_whale)
+    assert legacy_profile.character_name == "Aqua"
+    assert legacy_profile.forbidden_self_labels == ()
     custom_oc = _aqua_card() | {"id": "oc-sea", "name": "海风", "display_name": "海风", "aliases": []}
     assert build_metacognitive_profile(custom_oc).character_name == "海风"
 

@@ -94,10 +94,12 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert main["voice_profile"] == "whale_reference"
     assert main["style"]["min_chars"] == 1
     assert main["style"]["max_chars"] == 120
-    assert {"Aqua", "本鲸"} <= set(main["style"]["catchphrases"])
+    assert {"Aqua", "本鱼", "本鲸"} <= set(main["style"]["catchphrases"])
     assert "大肥鱼" not in main["style"]["catchphrases"]
     assert "胖鱼" not in main["style"]["catchphrases"]
-    assert {"大肥鱼", "胖鱼", "讨饭", "讨白饭", "哦鲸鲸", "这设定太损了", "先吃为敬", "白饭已经揭盖", "我记下了", "比刚才稳", "你自己掂量"} <= set(main["core"]["blacklist"])
+    assert {"讨饭", "讨白饭", "哦鲸鲸", "这设定太损了", "先吃为敬", "白饭已经揭盖", "我记下了", "比刚才稳", "你自己掂量"} <= set(main["core"]["blacklist"])
+    assert "大肥鱼" not in main["core"]["blacklist"]
+    assert "胖鱼" not in main["core"]["blacklist"]
     assert "白饭" not in main["core"]["blacklist"]
     assert "Jetson" not in main["core"]["blacklist"]
     from tuber_studio.persona.characters.presets import _LEGACY, _REPLACEMENTS
@@ -121,8 +123,14 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
         "散热风扇",
         "苦情剧本",
         "MCN",
+        "毒舌",
+        "高傲",
+        "尖锐傲娇",
+        "嘴毒",
+        "犀利拌嘴",
     ):
         assert retired not in positive_shell
+    assert "是大肥鱼，更是 Aqua" in main["core"]["identity"]
     assert "白饭" in main["core"]["background"] and "Jetson" not in positive_shell
     assert "摸鱼" in main["core"]["background"]
     assert "呆毛" in main["core"]["appearance"]["hair"] and "鲸尾" in main["core"]["appearance"]["tail"]
@@ -406,6 +414,10 @@ def test_whale_preset_rejects_dafeiyu_self_reference_and_upgrades_from_prior_see
     role = presets()[0]
     assert role["name"] == "Aqua" and role["display_name"] == "Aqua"
     assert "大肥鱼" not in role["style"]["catchphrases"]
+    assert "大肥鱼" not in role["core"]["blacklist"]
+    assert "胖鱼" not in role["core"]["blacklist"]
+    assert "好感度" in role["core"]["identity"] and "绝不自称" not in role["core"]["identity"]
+    assert all("绝不自称" not in rule for rule in role["rules"])
     assert "Aqua" in role["self_description"]
     assert "大肥鱼" not in role["self_description"]
     assert any(
