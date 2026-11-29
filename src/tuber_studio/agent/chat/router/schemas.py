@@ -139,7 +139,7 @@ def direct_tool_actions() -> tuple[str, ...]:
             workshop_lookup.LOOKUP_TOOL, recall_memory.NAME,
             "owner_profile", "owner_binding", "operating_account", "operation_status",
             "web_lookup", "workbench_capabilities", "pet_settings", "daily_settings",
-            "meme_gallery_status",
+            "meme_gallery_status", "configure_control",
         }
     ) - _OWNER_UI_ONLY
     return tuple(sorted(actions))
@@ -292,6 +292,17 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         ]
         direct_props = {
             "action": {"type": "string", "enum": change_actions},
+            "domains": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {"type": "string", "enum": ["live", "system"]},
+                "description": "当 action=configure_control 时选择目标控制域（如直播间/场次/点歌/玩法/形象选 live，系统健康/高危项选 system）。",
+            },
+            "scope_hint": {
+                "type": "string",
+                "enum": ["auto", "persistent", "session", "schedule"],
+                "description": "当 action=configure_control 时指定作用域：今晚/本场/临时选 session，预约时段选 schedule，永久默认选 persistent，否则选 auto。",
+            },
             "topic": {"type": "string", "maxLength": 200},
             "memory_content": {"type": "string", "maxLength": 1000},
             "memory_tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 40}},
@@ -317,7 +328,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         menu.append(
             tool(
                 "direct_action",
-                "单轮立即修改设置、长期记忆或执行控制（仅当明确要求开启自主运营 start_operations、设置/查询/取消定时或时间段自主运营 schedule_operations、改变设置、切换宠物表情、保存/更新/忘记记忆 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频或抽帧、暂停/恢复任务或停止 stop 时使用；纯查询或假设禁止选此项）。",
+                "单轮立即修改设置、长期记忆或执行控制（仅当明确要求配置或切换直播场次/预设/形象/点歌/互动玩法/节目单/预约直播 configure_control、开启自主运营 start_operations、设置/查询/取消定时或时间段自主运营 schedule_operations、改变日常设置、切换宠物表情、保存/更新/忘记记忆 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频或抽帧、暂停/恢复任务或停止 stop 时使用；纯查询或假设禁止选此项）。",
                 with_clarification(direct_props),
                 required=("action",),
             )

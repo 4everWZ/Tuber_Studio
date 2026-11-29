@@ -250,6 +250,8 @@ def _route_from_tool_call(call_name: str, args: dict) -> TurnRoute:
             arrangement=arrangement,
             operation_schedule=operation_schedule,
             clarification_id=args.get("clarification_id") or None,
+            control_domains=_as_str_list(args.get("domains")),
+            control_scope_hint=args.get("scope_hint") or None,
         )
     if call_name == "delegate_task":
         arrangement = _parse_arrangement(args.get("arrangement"))
@@ -585,6 +587,8 @@ async def route_to_chat_intent(context: ChatContext, route: TurnRoute, data, cha
         operation_schedule=route.operation_schedule,
         brief=route.brief,
         identities=route.identities,
+        control_domains=route.control_domains,
+        control_scope_hint=route.control_scope_hint,
     )
     if decision.action in {"start_operations", "schedule_operations"}:
         inferred_schedule = _infer_operation_schedule_from_text(

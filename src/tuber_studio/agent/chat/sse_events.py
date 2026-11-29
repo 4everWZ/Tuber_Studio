@@ -56,6 +56,7 @@ _TOOL_LABEL_MAP = {
     "operation_control": "管理自主运营权限",
     "live_status": "查看直播状态",
     "start_live": "准备直播会话",
+    "configure_control": "编排控制与会话设置",
     "stop": "停止进行中的操作",
     "daily_settings": "调整日常设置",
     "pet_settings": "切换桌面形象",

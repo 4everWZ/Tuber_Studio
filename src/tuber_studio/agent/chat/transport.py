@@ -91,6 +91,28 @@ class ChatTransport:
         for queue in list(self._subscribers):
             queue.put_nowait(event)
 
+    def notify_control_updated(
+        self,
+        *,
+        domains: list[str],
+        scope: str,
+        batch_id: str | None = None,
+        action: str = "applied",
+        active_overrides: dict | None = None,
+    ) -> None:
+        event = {
+            "event": "control_updated",
+            "payload": {
+                "domains": list(domains),
+                "scope": scope,
+                "batch_id": batch_id,
+                "action": action,
+                "active_overrides": active_overrides or {},
+            },
+        }
+        for queue in list(self._subscribers):
+            queue.put_nowait(event)
+
     def history(self, limit, before):
         ctx = self.ctx
         char = ctx.runtime.character
@@ -189,7 +211,7 @@ class ChatTransport:
         if result.get("task_origin") == request_id:
             result["owner_source"] = ctx.private_owner
         if result.get("clarification_request") or (result.get("card") or {}).get("type") in {
-            "video_browsing", "live_confirmation", "operation_control",
+            "video_browsing", "live_confirmation", "operation_control", "control_confirmation",
         }:
             result["execution_scope"] = ctx.runtime.tasks.scope()
         if intent.action == "chat" and result.get("private"):
@@ -704,6 +726,9 @@ class ChatTransport:
                     item = await asyncio.wait_for(queue.get(), 12)
                 except TimeoutError:
                     yield ": keepalive\n\n"
+                    continue
+                if item.get("event") == "control_updated":
+                    yield encode_event("control_updated", item["payload"])
                     continue
                 row = self.ctx.turn(item["request_id"])
                 if not row:

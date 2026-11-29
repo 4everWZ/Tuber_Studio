@@ -71,6 +71,7 @@ class OperatorChat:
             generation_slot=self._generation_slot,
             model_caller=self._model,
         )
+        self.dispatcher.on_control_updated = self.transport.notify_control_updated
 
     @property
     def runtime(self):
@@ -209,6 +210,23 @@ class OperatorChat:
 
     async def refresh_confirmation(self, request_id):
         return await self.dispatcher.refresh_confirmation(request_id)
+
+    async def confirm_control_batch(self, request_id, selected_op_ids, *, scope_override=None):
+        return await self.dispatcher.confirm_control_batch(
+            request_id, selected_op_ids, scope_override=scope_override,
+        )
+
+    async def undo_control_batch(self, batch_id):
+        return await self.dispatcher.undo_control_batch(batch_id)
+
+    def control_catalog(self):
+        return self.dispatcher.control_catalog()
+
+    def control_overrides(self, domain=None):
+        return self.dispatcher.control_overrides(domain=domain)
+
+    async def clear_control_overrides(self, domain):
+        return await self.dispatcher.clear_control_overrides(domain)
 
     async def update_video(self, request_id, *, resume):
         return await self.dispatcher.update_video(request_id, resume=resume)

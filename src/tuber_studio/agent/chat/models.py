@@ -72,7 +72,7 @@ _ROUTE_CHANGE_ACTIONS = (
     "save_memory", "update_memory", "delete_memory",
     "live_preference", "live_handoff", "game_handoff", "dynamic", "edit_dynamic",
     "browse", "full_video", "start_operations", "schedule_operations", "stop", "resume_video", "inspect_video_frame",
-    "pause_task", "resume_task", "watch_goal", "start_live",
+    "pause_task", "resume_task", "watch_goal", "start_live", "configure_control",
 )
 _ORDINAL_REFERENCE = re.compile(r"第\s*([一二三两123])\s*[件条个]")
 _ORDINALS = {"一": 1, "二": 2, "两": 2, "三": 3, "1": 1, "2": 2, "3": 3}
@@ -157,7 +157,7 @@ _POLICY_FIELDS = {
     "messages": {"enabled", "auto_send", "auto_poll", "allow_comment_handoff"},
     "dynamics": {"enabled", "auto_publish"},
 }
-_CONTROL_ACTIONS = {"operation_control", "start_operations", "schedule_operations", "start_live"}
+_CONTROL_ACTIONS = {"operation_control", "start_operations", "schedule_operations", "start_live", "configure_control"}
 _ACTIVE_VIDEO_STATES = {"waiting", "queued", "running"}
 
 _NONCANCELLABLE_ACTIONS = {
@@ -165,7 +165,7 @@ _NONCANCELLABLE_ACTIONS = {
     "browse", "full_video", "inspect_video_frame", "stop", "resume_video", "game_handoff",
     "dynamic", "edit_dynamic", "remember_event", "forget_memory",
     "save_memory", "update_memory", "delete_memory", "live_preference", "live_handoff",
-    "daily_settings", "pet_settings", "schedule_operations",
+    "daily_settings", "pet_settings", "schedule_operations", "configure_control",
 }
 
 
@@ -274,6 +274,7 @@ class ChatIntent(StrictModel):
         "pause_task", "resume_task", "watch_goal",
         "workbench_capabilities", "pet_settings", "daily_settings", "meme_gallery_status",
         "outgoing_queue", "prepare_publication", "workshop_lookup", "recall_memory",
+        "configure_control",
     ]
     publication_channel: Literal["dynamics", "comments", "messages"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
@@ -300,6 +301,12 @@ class ChatIntent(StrictModel):
     operation_schedule: OperationScheduleSpec | None = Field(default=None, exclude_if=lambda value: value is None)
     brief: DelegationBrief | None = Field(default=None, exclude_if=lambda value: value is None)
     identities: list[IdentityRead] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
+    control_domains: list[Literal["live", "operations", "persona", "system"]] = Field(
+        default_factory=list, max_length=4, exclude_if=lambda value: not value,
+    )
+    control_scope_hint: Literal["auto", "persistent", "session", "schedule"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class TemporaryMessage(StrictModel):
@@ -444,6 +451,10 @@ class TurnRoute(StrictModel):
     continue_research: bool = False
     watch_day: str | None = None
     route_reason: str = ""
+    control_domains: list[Literal["live", "operations", "persona", "system"]] = Field(
+        default_factory=list, max_length=4,
+    )
+    control_scope_hint: Literal["auto", "persistent", "session", "schedule"] | None = None
 
     @model_validator(mode="after")
     def _validate_route_action(self):
