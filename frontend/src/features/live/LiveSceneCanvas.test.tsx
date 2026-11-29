@@ -337,4 +337,68 @@ describe("LiveSceneCanvas", () => {
     expect(hasAnyUnsavedChanges()).toBe(false);
     expect(onFeedback).toHaveBeenCalledWith("布局已保存，OBS画面将同步更新。");
   });
+
+  it("prioritizes oc_avatar over fallback assets in LiveSceneCanvas and switches OC variant in LiveScenePage", async () => {
+    let activeVariant: "mature" | "q" = "mature";
+    const postCalls: Array<{ url: string; body: unknown }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view")) {
+          return Response.json(
+            baseView({
+              oc_avatar: {
+                status: "available",
+                variant: activeVariant,
+                variants: ["mature", "q"],
+                idle_url: `/media/oc/whale/${activeVariant}/idle.png`,
+                talking_url: `/media/oc/whale/${activeVariant}/talking.png`,
+                blink_url: `/media/oc/whale/${activeVariant}/blink.png`,
+              },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/system/status")) {
+          return Response.json({ character: { voice_profile: "whale_reference" } });
+        }
+        if (url.endsWith("/api/v1/live/scene/oc-variant") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as { variant: "mature" | "q" };
+          postCalls.push({ url, body: parsed });
+          activeVariant = parsed.variant;
+          return Response.json({
+            variant: activeVariant,
+            oc_avatar: {
+              status: "available",
+              variant: activeVariant,
+              variants: ["mature", "q"],
+              idle_url: `/media/oc/whale/${activeVariant}/idle.png`,
+              talking_url: `/media/oc/whale/${activeVariant}/talking.png`,
+              blink_url: `/media/oc/whale/${activeVariant}/blink.png`,
+            },
+          });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<LiveScenePage visible onFeedback={vi.fn()} />);
+    await waitFor(() => {
+      const ocImg = document.querySelector("[data-oc-avatar]") as HTMLImageElement | null;
+      expect(ocImg).not.toBeNull();
+      expect(ocImg?.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
+    });
+
+    const qBtn = document.querySelector('[data-oc-variant-btn="q"]') as HTMLButtonElement;
+    fireEvent.click(qBtn);
+
+    await waitFor(() => {
+      expect(postCalls).toHaveLength(1);
+      expect(postCalls[0].body).toEqual({ variant: "q" });
+      expect(document.querySelector("[data-oc-avatar]")?.getAttribute("src")).toBe(
+        "/media/oc/whale/q/idle.png"
+      );
+    });
+  });
 });

@@ -386,6 +386,18 @@
   filter: drop-shadow(0 10px 20px rgba(2, 6, 23, 0.38));
 }
 
+.ocPortraitImg {
+  object-fit: contain;
+  object-position: center bottom;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+}
+
+.ocPortraitImgPip {
+  mask-image: linear-gradient(to bottom, #000 0%, #000 80%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 80%, transparent 100%);
+}
+
 .avatarEmpty {
   padding: 16px 26px;
   border-radius: 18px;

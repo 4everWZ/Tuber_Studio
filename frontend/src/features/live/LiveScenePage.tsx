@@ -6,7 +6,15 @@ import type { ObsLayoutId, SceneProfilesResponse } from "./consoleTypes";
 import sceneStyles from "./LiveRulesScene.module.css";
 import { clampSceneItem, LiveSceneCanvas } from "./LiveSceneCanvas";
 import styles from "./LiveWorkbench.module.css";
-import type { LiveViewData, SceneBackground, SceneData, SceneItem, SceneItemKind } from "./types";
+import type {
+  LiveViewData,
+  OcAvatarManifest,
+  OcVariant,
+  SceneBackground,
+  SceneData,
+  SceneItem,
+  SceneItemKind,
+} from "./types";
 
 const ITEM_NAMES: Record<SceneItemKind, string> = {
   avatar: "角色形象",
@@ -219,6 +227,37 @@ export function LiveScenePage({
   const handleUndo = () => {
     if (!savedScene) return;
     applySavedScene(savedScene);
+  };
+
+  const handleOcVariantChange = async (variant: OcVariant) => {
+    if (busy || view?.oc_avatar?.variant === variant) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ variant?: OcVariant; oc_avatar?: OcAvatarManifest }>(
+        "/api/v1/live/scene/oc-variant",
+        {
+          method: "POST",
+          body: { variant },
+        }
+      );
+      setView((prev) =>
+        prev
+          ? {
+              ...prev,
+              oc_avatar:
+                res.oc_avatar ??
+                (prev.oc_avatar ? { ...prev.oc_avatar, variant: res.variant ?? variant } : undefined),
+            }
+          : prev
+      );
+      onFeedback?.(
+        variant === "q" ? "已切换为 Q 版 OC 形象，OBS 画面将同步更新。" : "已切换为常规立绘 OC 形象，OBS 画面将同步更新。"
+      );
+    } catch (error) {
+      onFeedback?.(errorMessage(error), true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleReset = async () => {
@@ -656,6 +695,33 @@ export function LiveScenePage({
               {voiceProfile ? `说话音色：${voiceProfile}` : "正在读取声音状态"}
             </p>
             <p id="singing-state" className="hint" />
+            <div style={{ marginTop: 10 }}>
+              <span className="hint" style={{ display: "block", marginBottom: 6 }}>
+                演播 OC 立绘版本
+              </span>
+              <div className={sceneStyles.profileTabs} role="group" aria-label="演播 OC 立绘版本">
+                <button
+                  type="button"
+                  className={sceneStyles.profileBtn}
+                  data-oc-variant-btn="mature"
+                  aria-pressed={(view?.oc_avatar?.variant ?? "mature") === "mature"}
+                  disabled={busy}
+                  onClick={() => void handleOcVariantChange("mature")}
+                >
+                  常规立绘 OC (mature)
+                </button>
+                <button
+                  type="button"
+                  className={sceneStyles.profileBtn}
+                  data-oc-variant-btn="q"
+                  aria-pressed={view?.oc_avatar?.variant === "q"}
+                  disabled={busy}
+                  onClick={() => void handleOcVariantChange("q")}
+                >
+                  Q 版 OC (q)
+                </button>
+              </div>
+            </div>
           </div>
         </aside>
       </div>

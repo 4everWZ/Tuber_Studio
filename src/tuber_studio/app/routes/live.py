@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Body, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -30,6 +31,7 @@ from ...live.media import (
     inspect_audio,
 )
 from ...live.music.online_songs import SongRequestSettings
+from ...live.oc_avatar import LiveOcAvatar
 from ...live.options import LiveOptions
 from ...live.session.schedules import LiveScheduleCreate, LiveScheduleUpdate
 from ...live.studio import room_feed
@@ -40,6 +42,10 @@ from .system import ERROR_RESPONSES
 class ConfirmSong(StrictModel):
     token: str = Field(min_length=20, max_length=50, pattern=r"^[a-zA-Z0-9_-]+$")
     number: int = Field(ge=1, le=20, strict=True)
+
+
+class OcVariantUpdate(StrictModel):
+    variant: Literal["mature", "q"]
 
 
 def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None) -> None:
@@ -53,6 +59,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     media, store = runtime.live.media, runtime.store
     avatar = LiveAvatar(settings)
+    oc_avatar = LiveOcAvatar(settings, store)
     admin_dep = [Depends(auth.require_admin)]
     view_dep = [Depends(auth.require_view)]
     prefix = "/api/v1/live"
@@ -111,6 +118,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             },
             "assets": settings.assets(character) if show["pets_enabled"] else [],
             "live2d": None,
+            "oc_avatar": oc_avatar.projection(character["id"]),
             "playback": runtime.live.playback,
             "state": runtime.live.state,
             "muted": runtime.live.muted,
@@ -168,6 +176,19 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             raise HTTPException(404, "Live2D 文件未安装") from None
         return FileResponse(path, headers={"Cache-Control": "private, max-age=60"})
 
+    @app.get(
+        "/media/oc/{character_id}/{variant}/{state}.png",
+        dependencies=view_dep,
+        responses=ERROR_RESPONSES,
+        tags=["live"],
+    )
+    async def oc_avatar_file(character_id: str, variant: str, state: str):
+        try:
+            path = oc_avatar.file(character_id, variant, state)
+        except (OSError, KeyError, TypeError, ValueError, FileNotFoundError):
+            raise HTTPException(404, "OC 形象文件未安装") from None
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
     @app.get("/media/music/{identity}", dependencies=view_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def music_file(identity: str):
         path = media.blob(identity)
@@ -209,6 +230,13 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         scene = media.scene()
         await runtime.live.send_overlay({"type": "scene", "scene": scene})
         return state | {"scene": scene}
+
+    @app.post(prefix + "/scene/oc-variant", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def set_scene_oc_variant(data: OcVariantUpdate):
+        result = oc_avatar.set_variant(data.variant)
+        projection = oc_avatar.projection(runtime.character["id"])
+        await runtime.live.send_overlay({"type": "scene"})
+        return result | {"oc_avatar": projection}
 
     @app.get(prefix + "/music", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def music():

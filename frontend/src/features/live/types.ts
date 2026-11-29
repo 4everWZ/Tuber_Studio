@@ -55,6 +55,17 @@ export interface Live2DManifest {
   license?: string;
 }
 
+export type OcVariant = "mature" | "q";
+
+export interface OcAvatarManifest {
+  status: "available" | "unavailable" | string;
+  variant: OcVariant | string;
+  variants?: string[];
+  idle_url?: string;
+  talking_url?: string;
+  blink_url?: string;
+}
+
 export interface SongQuality {
   format: string;
   bitrate?: number;
@@ -178,6 +189,7 @@ export interface LiveViewData {
   } | null;
   assets?: LiveAsset[];
   live2d?: Live2DManifest | null;
+  oc_avatar?: OcAvatarManifest | null;
   playback?: PlaybackSnapshot | null;
   state: string;
   muted?: boolean;

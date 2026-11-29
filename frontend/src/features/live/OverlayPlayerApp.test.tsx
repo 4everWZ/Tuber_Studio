@@ -1,8 +1,9 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Live2DAvatarCanvas, resetLive2DScriptCacheForTest } from "./Live2DAvatarCanvas";
+import { BroadcastStage } from "./BroadcastStage";
 import { OverlayPlayerApp } from "./OverlayPlayerApp";
-import type { Live2DManifest } from "./types";
+import type { Live2DManifest, LiveViewData } from "./types";
 
 class MockWebSocket {
   static OPEN = 1;
@@ -646,5 +647,60 @@ describe("Live2DAvatarCanvas", () => {
     fireEvent(canvas, new Event("webglcontextlost"));
     expect(destroyApp).toHaveBeenCalled();
     expect(onState).toHaveBeenCalledWith(false);
+  });
+
+  it("renders approved OC portrait with lip-sync (>0.08), periodic blink (4s/140ms), and reduced-motion guard", () => {
+    vi.useFakeTimers();
+    const view: LiveViewData = {
+      ...(buildViewPayload() as unknown as LiveViewData),
+      character: undefined,
+      oc_avatar: {
+        status: "available",
+        variant: "mature",
+        variants: ["mature", "q"],
+        idle_url: "/media/oc/whale/mature/idle.png",
+        talking_url: "/media/oc/whale/mature/talking.png",
+        blink_url: "/media/oc/whale/mature/blink.png",
+      },
+    };
+
+    const { container, rerender } = render(
+      <BroadcastStage scene={view.scene} view={view} readMouth={() => 0} />
+    );
+
+    const img = container.querySelector("[data-oc-avatar]") as HTMLImageElement;
+    expect(img).not.toBeNull();
+    expect(img.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
+    expect(img.getAttribute("data-oc-state")).toBe("idle");
+    expect(container.textContent).toContain("Aqua");
+
+    // Natural eye-blink triggers every 4000ms for 140ms
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(img.getAttribute("data-oc-state")).toBe("blink");
+    expect(img.getAttribute("src")).toBe("/media/oc/whale/mature/blink.png");
+
+    act(() => {
+      vi.advanceTimersByTime(140);
+    });
+    expect(img.getAttribute("data-oc-state")).toBe("idle");
+
+    // Lip-sync switches to talking_url when mouthSample > 0.08
+    rerender(<BroadcastStage scene={view.scene} view={view} readMouth={() => 0.25} />);
+    expect(img.getAttribute("data-oc-state")).toBe("talking");
+    expect(img.getAttribute("src")).toBe("/media/oc/whale/mature/talking.png");
+
+    // prefers-reduced-motion disables blinking
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+    rerender(<BroadcastStage scene={view.scene} view={view} readMouth={() => 0} />);
+    act(() => {
+      vi.advanceTimersByTime(4100);
+    });
+    expect(container.querySelector("[data-oc-avatar]")?.getAttribute("data-oc-state")).toBe("idle");
   });
 });

@@ -185,6 +185,13 @@
   filter: drop-shadow(0 14px 14px #002e4a55);
 }
 
+.ocPortraitImg {
+  object-fit: contain;
+  object-position: center bottom;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+}
+
 .avatarEmpty {
   font-size: 28px;
 }

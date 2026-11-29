@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import styles from "./BroadcastStage.module.css";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
+import { OcAvatarStage } from "./OcAvatarStage";
 import { ShowStageLayer } from "./ShowStageLayer";
 import type {
   ExtendedLiveShowsStatusData,
@@ -277,12 +278,30 @@ export function BroadcastStage({
         ? "Aqua · 游戏节目"
         : "Aqua 的浅海手账");
 
+  const ocAvatar =
+    view?.oc_avatar?.status === "available" &&
+    view.oc_avatar.idle_url &&
+    !failedAssets.has(studioPath(view.oc_avatar.idle_url))
+      ? view.oc_avatar
+      : null;
+
   const renderAvatarContent = () => {
     if (!avatarVisible) return null;
     const showLive2D = Boolean(live2dManifest && !live2dFailed);
     let fallback: React.ReactNode = null;
     if (!showLive2D || !live2dActive) {
-      if (activeAsset) {
+      if (ocAvatar) {
+        fallback = (
+          <OcAvatarStage
+            manifest={ocAvatar}
+            mouthSample={mouthSample}
+            characterName={view?.character?.name || "Aqua"}
+            reducedMotion={reducedMotion}
+            className={`${styles.avatarImg} ${styles.ocPortraitImg} ${isGame ? `${styles.avatarImgPip} ${styles.ocPortraitImgPip}` : ""}`}
+            onError={markAssetFailed}
+          />
+        );
+      } else if (activeAsset) {
         const rawUrl = activeAsset.url || (activeAsset.path ? `/${activeAsset.path}` : "");
         const url = studioPath(rawUrl);
         const still = activeAsset.still_url ? studioPath(activeAsset.still_url) : "";
@@ -558,7 +577,9 @@ export function BroadcastStage({
               className={`${styles.avatarBody} ${isGame ? styles.avatarBodyPip : ""}`}
               style={
                 !reducedMotion && isSpeaking
-                  ? { transform: `scale(${(1 + mouthSample * 0.025).toFixed(3)})` }
+                  ? {
+                      transform: `translateY(${(-mouthSample * 3).toFixed(1)}px) scale(${(1 + mouthSample * 0.025).toFixed(3)}) rotate(${(mouthSample * 0.7).toFixed(2)}deg)`,
+                    }
                   : undefined
               }
             >

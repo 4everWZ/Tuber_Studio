@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
+import { OcAvatarStage } from "./OcAvatarStage";
 import { formatSongQuality, sanitizeCoverUrl } from "./liveControls";
 import styles from "./SceneCanvas.module.css";
 import type { LiveViewData, SceneData, SceneItem, SceneItemKind } from "./types";
@@ -228,6 +229,15 @@ export function LiveSceneCanvas({
     [onWarning]
   );
 
+  const ocAvatar =
+    view?.oc_avatar?.status === "available" &&
+    view.oc_avatar.idle_url &&
+    !failedAssets.has(studioPath(view.oc_avatar.idle_url))
+      ? view.oc_avatar
+      : null;
+
+  const mouthSample = Math.max(0, Math.min(1, readMouth?.() ?? view?.playback?.mouth ?? 0));
+
   const renderAvatarBody = (item: SceneItem) => {
     if (item.id !== characterSlotId || !view?.performance?.pets_enabled) {
       return null;
@@ -237,7 +247,18 @@ export function LiveSceneCanvas({
 
     let fallbackContent: React.ReactNode = null;
     if (!showLive2D || !live2dActive) {
-      if (activeAsset) {
+      if (ocAvatar) {
+        fallbackContent = (
+          <OcAvatarStage
+            manifest={ocAvatar}
+            mouthSample={mouthSample}
+            characterName={view.character?.name || "Aqua"}
+            reducedMotion={reducedMotion}
+            className={styles.ocPortraitImg}
+            onError={markAssetFailed}
+          />
+        );
+      } else if (activeAsset) {
         const rawUrl = activeAsset.url || (activeAsset.path ? `/${activeAsset.path}` : "");
         const url = studioPath(rawUrl);
         const still = activeAsset.still_url ? studioPath(activeAsset.still_url) : "";
