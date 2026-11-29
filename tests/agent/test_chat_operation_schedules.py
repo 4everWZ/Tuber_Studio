@@ -73,19 +73,28 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
     with TestClient(app, base_url="http://127.0.0.1:8020", client=("127.0.0.1", 52000)) as client:
         path = "/api/v1/agent/chat"
 
-        # 1. Start a 1-hour timed browsing/operations run via natural chat
+        # 1. Start a 1-hour timed browsing/operations run via natural chat -> T1 confirmation -> confirm
+        req1 = str(uuid4())
         r1 = client.post(
             path,
-            json={"request_id": str(uuid4()), "message": "让Aqua刷一个小时视频，自主运营"},
+            json={"request_id": req1, "message": "让Aqua刷一个小时视频，自主运营"},
         )
         assert r1.status_code == 200
         d1 = r1.json()
-        assert d1["card"]["type"] == "operation_control"
-        assert d1["card"]["data"]["policy"]["enabled"] is True
-        active_sched = d1["card"]["data"]["active_schedule"]
+        assert d1["card"]["type"] == "control_confirmation"
+        assert d1["card"]["data"]["scope"] == "schedule"
+        assert d1["card"]["data"]["max_risk_tier"] == "T1"
+        c1 = client.post(
+            f"{path}/turns/{req1}/control-confirm",
+            json={"selected_op_ids": [d["op_id"] for d in d1["card"]["data"]["diffs"]]},
+        ).raise_for_status().json()
+        assert c1["card"]["type"] == "control_receipt"
+        auto1 = client.get("/api/v1/operations/automation").raise_for_status().json()
+        assert auto1["policy"]["enabled"] is True
+        active_sched = auto1["active_schedule"]
         assert active_sched is not None
         assert active_sched["duration_minutes"] == 60
-        assert "自动停止" in d1["reply_text"]
+        assert "自动停止" in c1["reply_text"]
 
         # 2. Check operation_status includes active schedule & remaining time
         r_status = client.post(path, json={"request_id": str(uuid4()), "message": "现在自主运营状态怎么样"})
@@ -93,14 +102,21 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
         assert "定时计划" in r_status.json()["reply_text"]
         assert "自动停止" in r_status.json()["reply_text"]
 
-        # 3. Configure daily schedule via natural chat
+        # 3. Configure daily schedule via natural chat -> T1 confirmation -> confirm
+        req2 = str(uuid4())
         r2 = client.post(
             path,
-            json={"request_id": str(uuid4()), "message": "每天 20:00 到 22:00 自动刷视频"},
+            json={"request_id": req2, "message": "每天 20:00 到 22:00 自动刷视频"},
         )
         assert r2.status_code == 200
         d2 = r2.json()
-        assert "20:00–22:00" in d2["reply_text"]
+        assert d2["card"]["type"] == "control_confirmation"
+        c2 = client.post(
+            f"{path}/turns/{req2}/control-confirm",
+            json={"selected_op_ids": [d["op_id"] for d in d2["card"]["data"]["diffs"]]},
+        ).raise_for_status().json()
+        assert c2["card"]["type"] == "control_receipt"
+        assert "20:00–22:00" in c2["reply_text"]
 
         # 4. List scheduled operations
         r3 = client.post(path, json={"request_id": str(uuid4()), "message": "看看现在有哪些定时运营计划"})
@@ -108,9 +124,10 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
         assert "60 分钟" in r3.json()["reply_text"]
         assert "20:00–22:00" in r3.json()["reply_text"]
 
-        # 5. Cancel all scheduled operations via chat
+        # 5. Cancel all scheduled operations via chat (T0 direct receipt)
         r4 = client.post(path, json={"request_id": str(uuid4()), "message": "取消所有定时运营计划"})
         assert r4.status_code == 200
+        assert r4.json()["card"]["type"] == "control_receipt"
         assert "已取消" in r4.json()["reply_text"]
         schedules = client.get("/api/v1/operations/automation/schedules")
         assert not any(item["status"] in {"active", "scheduled"} for item in schedules.raise_for_status().json()["items"])
@@ -130,10 +147,11 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
 
     with TestClient(app, base_url="http://127.0.0.1:8020", client=("127.0.0.1", 52000)) as client:
         path = "/api/v1/agent/chat"
+        req_id = str(uuid4())
         res = client.post(
             path,
             json={
-                "request_id": str(uuid4()),
+                "request_id": req_id,
                 "message": "今晚 23:00 到 00:30 开自主运营",
                 "intent": {
                     "action": "schedule_operations",
@@ -147,9 +165,15 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
             },
         )
         assert res.status_code == 200
-        body = res.json()
-        assert "2026-11-27 23:00" in body["reply_text"]
-        assert "2026-11-28 00:30" in body["reply_text"]
+        preview_body = res.json()
+        assert preview_body["card"]["type"] == "control_confirmation"
+        confirmed = client.post(
+            f"{path}/turns/{req_id}/control-confirm",
+            json={"selected_op_ids": [d["op_id"] for d in preview_body["card"]["data"]["diffs"]]},
+        ).raise_for_status().json()
+        assert confirmed["card"]["type"] == "control_receipt"
+        assert "2026-11-27 23:00" in confirmed["reply_text"]
+        assert "2026-11-28 00:30" in confirmed["reply_text"]
         items = client.get("/api/v1/operations/automation/schedules").raise_for_status().json()["items"]
         assert len(items) == 1
         assert items[0]["status"] == "scheduled"

@@ -32,9 +32,23 @@ def test_operations_card_refreshes_permissions_and_confirmation(settings, monkey
         current = client.get(path + "/turns/" + control_turn["request_id"]).json()["card"]["data"]
         assert current["permissions"] == updated["permissions"] and current["permissions"]["replies"] == "review"
         assert client.post(path + f"/turns/{control_turn['request_id']}/confirm/save", json={}).status_code == 200
+        assert (
+            client.post(
+                path + f"/turns/{control_turn['request_id']}/confirm/save",
+                json={"browsing": {"top_level_auto_publish": True}},
+            ).status_code
+            == 403
+        )
         assert client.post(path + f"/turns/{control_turn['request_id']}/refresh-confirmation").status_code == 200
-        started = client.post(path, json={"request_id": str(uuid4()), "message": "启动自主运营", "intent": {"action": "start_operations"}}).json()
-        assert started["card"]["type"] == "operation_control" and started["card"]["data"]["policy"]["enabled"] is True
+        start_req = str(uuid4())
+        started = client.post(path, json={"request_id": start_req, "message": "启动自主运营", "intent": {"action": "start_operations"}}).json()
+        assert started["card"]["type"] == "control_confirmation"
+        confirmed = client.post(
+            f"{path}/turns/{start_req}/control-confirm",
+            json={"selected_op_ids": [d["op_id"] for d in started["card"]["data"]["diffs"]]},
+        ).raise_for_status().json()
+        assert confirmed["card"]["type"] == "control_receipt"
+        assert client.get("/api/v1/operations/automation").raise_for_status().json()["policy"]["enabled"] is True
 
 
 def test_semantic_chat_binds_displayed_event_order_and_memory_version(settings, monkeypatch):

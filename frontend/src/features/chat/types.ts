@@ -294,7 +294,17 @@ export interface AutomationControlStatus extends OperationCapabilityStatus {
   account_id?: string | null;
   character?: { id?: string; version?: number | string } | null;
   settings?: Record<string, unknown> | null;
+  effective_settings?: Record<string, unknown> | null;
   base?: Record<string, Record<string, unknown>> | null;
+  effective?: Record<string, Record<string, unknown>> | null;
+  active_overrides?: {
+    active?: boolean;
+    scope?: string | null;
+    schedule_id?: string | null;
+    count?: number;
+    overrides?: Record<string, unknown>;
+    flat_overrides?: Record<string, unknown>;
+  } | null;
   active_schedule?: {
     id?: string;
     label?: string;

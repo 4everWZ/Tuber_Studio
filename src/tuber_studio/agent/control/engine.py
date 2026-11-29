@@ -193,7 +193,7 @@ class ControlPlaneEngine:
     def preview_batch(self, runtime: Any, batch: ControlBatch) -> ControlPlanPreview:
         """Deterministically expand macros, split T2 ops, validate values, and compute diffs & scope hash."""
         expanded = self._expand_batch_ops(batch.ops)
-        has_schedule_create = any(op.target == "schedule.create" for op in expanded)
+        has_schedule_create = any(op.target in {"schedule.create", "schedules.create"} for op in expanded)
 
         executable_ops: list[ControlOp] = []
         diffs: list[ControlDiffItem] = []
@@ -409,7 +409,7 @@ class ControlPlaneEngine:
 
         final_diffs: list[ControlDiffItem] = []
         after_entries: list[dict[str, Any]] = []
-        has_schedule_create = any(op.target == "schedule.create" for op in selected_ops)
+        has_schedule_create = any(op.target in {"schedule.create", "schedules.create"} for op in selected_ops)
         for op, diff in selected_pairs:
             prov = self.registry.provider(op.domain)
             actual_after = diff.after

@@ -25,6 +25,15 @@ from tuber_studio.live.facade import (
     TurtleSoupRule,
 )
 from tuber_studio.live.session.rundown import DrawAndGuessFineSettings, TurtleSoupFineSettings
+from tuber_studio.operations.facade import (
+    OPERATIONS_INTERNAL_ONLY_FIELDS,
+    BrowsingPolicy,
+    DynamicsPolicy,
+    IllustrationPolicy,
+    MessagePolicy,
+    OperationsControlProvider,
+    OperationsPolicy,
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,18 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
                 RundownPlan,
             ),
             internal_only_export=LIVE_INTERNAL_ONLY_FIELDS,
+        ),
+        DomainCoverageSpec(
+            domain="operations",
+            provider_factory=OperationsControlProvider,
+            models=(
+                BrowsingPolicy,
+                OperationsPolicy,
+                MessagePolicy,
+                DynamicsPolicy,
+                IllustrationPolicy,
+            ),
+            internal_only_export=OPERATIONS_INTERNAL_ONLY_FIELDS,
         ),
     )
 

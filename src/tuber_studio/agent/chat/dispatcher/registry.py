@@ -112,8 +112,8 @@ class CapabilityDispatcher:
     def live_history(self, char, topic):
         return read_handlers.live_history(self, char, topic)
 
-    async def stop(self, reference, tasks):
-        return await action_handlers.stop(self, reference, tasks)
+    async def stop(self, reference, tasks, *, request_id=""):
+        return await action_handlers.stop(self, reference, tasks, request_id=request_id)
 
     async def confirm_control(self, request_id, action, confirmation):
         return await action_handlers.confirm_control(self, request_id, action, confirmation)

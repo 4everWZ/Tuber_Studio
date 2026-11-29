@@ -278,10 +278,20 @@ async def test_chat_start_operations_syncs_starting_and_running_snapshot(setting
     monkeypatch.setattr(runtime.browsing, "preflight", slow_preflight)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
-        first_call = asyncio.create_task(
+        req1 = str(uuid4())
+        stream_resp = await client.post(
+            CHAT_STREAM,
+            json={"request_id": req1, "message": "启动自主运营", "intent": {"action": "start_operations"}},
+        )
+        events = _parse_sse(stream_resp.text)
+        done_turn = next(data for name, data in events if name == "done")
+        assert done_turn["card"]["type"] == "control_confirmation"
+        assert runtime.status()["automation"]["state"] == "off"
+
+        confirm_call = asyncio.create_task(
             client.post(
-                CHAT_STREAM,
-                json={"request_id": str(uuid4()), "message": "启动自主运营", "intent": {"action": "start_operations"}},
+                f"{CHAT}/turns/{req1}/control-confirm",
+                json={"selected_op_ids": [d["op_id"] for d in done_turn["card"]["data"]["diffs"]]},
             )
         )
         try:
@@ -292,35 +302,30 @@ async def test_chat_start_operations_syncs_starting_and_running_snapshot(setting
         finally:
             allow_preflight.set()
 
-        first_resp = await first_call
-        events = _parse_sse(first_resp.text)
-        done_turn = next(data for name, data in events if name == "done")
-        assert done_turn["card"]["type"] == "operation_control"
-        assert done_turn["card"]["data"]["state"] == "running"
-        assert done_turn["card"]["data"]["policy"]["enabled"] is True
-        assert any(
-            name == "tool_activity"
-            and data["tool"] == "start_operations"
-            and data["status"] == "completed"
-            and (data.get("data") or {}).get("automation_state") == "running"
-            for name, data in events
-        )
+        confirm_resp = (await confirm_call).raise_for_status().json()
+        assert confirm_resp["card"]["type"] == "control_receipt"
         assert runtime.status()["automation"]["state"] == "running"
         assert (await client.get("/api/v1/operations/automation")).raise_for_status().json()["state"] == "running"
 
-        # If Operations UI started preflight concurrently (`starting=True`), chat reports starting calmly.
+        # If Operations UI started preflight concurrently (`starting=True`), confirming start calmly reports starting.
         await runtime.browsing.stop()
+        req2 = str(uuid4())
+        preview2 = (
+            await client.post(
+                CHAT,
+                json={"request_id": req2, "message": "再开一次自主运营", "intent": {"action": "start_operations"}},
+            )
+        ).raise_for_status().json()
+        assert preview2["card"]["type"] == "control_confirmation"
         runtime.browsing.operations.starting = True
         try:
-            concurrent = (
-                await client.post(
-                    CHAT,
-                    json={"request_id": str(uuid4()), "message": "再开一次自主运营", "intent": {"action": "start_operations"}},
-                )
-            ).raise_for_status().json()
-            assert concurrent["card"]["type"] == "operation_control"
-            assert concurrent["card"]["data"]["state"] == "starting"
-            assert "暂未能开启" not in concurrent["reply_text"]
+            concurrent = await client.post(
+                f"{CHAT}/turns/{req2}/control-confirm",
+                json={"selected_op_ids": [d["op_id"] for d in preview2["card"]["data"]["diffs"]]},
+            )
+            assert concurrent.status_code == 400
+            assert "暂未能开启" not in concurrent.text
+            assert "自主运营正在" in concurrent.text
         finally:
             runtime.browsing.operations.starting = False
     app.state.store.close()

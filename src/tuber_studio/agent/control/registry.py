@@ -13,7 +13,7 @@ from ...core.control_plane import (
     compute_scope_hash,
 )
 from ...live.facade import LiveControlProvider, live_facade
-from ...operations.facade import history_scope
+from ...operations import facade as ops_facade
 from .system_specs import SystemControlProvider
 
 
@@ -22,7 +22,7 @@ def _runtime_identity_tuple(runtime: Any, scope: ControlScope) -> list[Any]:
     browsing = getattr(runtime, "browsing", None)
     if browsing is not None:
         try:
-            account_id = str(history_scope(browsing)[0] or "")
+            account_id = str(ops_facade.history_scope(browsing)[0] or "")
         except Exception:
             account_id = ""
     if not account_id:
@@ -56,6 +56,28 @@ def _resolve_live_provider(runtime: Any | None) -> DomainControlProvider:
     return LiveControlProvider()
 
 
+def _resolve_operations_provider(runtime: Any | None) -> DomainControlProvider | None:
+    if runtime is not None:
+        facade_factory = getattr(ops_facade, "operations_facade", None)
+        if callable(facade_factory):
+            try:
+                facade = facade_factory(runtime)
+                if callable(getattr(facade, "control_provider", None)):
+                    return facade.control_provider()
+            except Exception:
+                pass
+        helper = getattr(ops_facade, "operation_control_provider", None)
+        if callable(helper):
+            try:
+                return helper(runtime)
+            except Exception:
+                pass
+    provider_cls = getattr(ops_facade, "OperationsControlProvider", None)
+    if callable(provider_cls):
+        return provider_cls()
+    return None
+
+
 class ControlRegistry:
     """Registry of domain control providers supporting Stage-2 schema slicing and scope locking."""
 
@@ -71,6 +93,8 @@ class ControlRegistry:
                 self.register(provider)
         else:
             self.register(_resolve_live_provider(runtime))
+            if (ops_provider := _resolve_operations_provider(runtime)) is not None:
+                self.register(ops_provider)
             self.register(SystemControlProvider())
 
     @classmethod

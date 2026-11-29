@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, apiGet, apiPost } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { errorMessage } from "@/shared/lib/errors";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { StatusPill, type StatusPillTone } from "@/shared/ui/StatusPill";
 import {
   calmChatMessage,
@@ -94,8 +95,8 @@ function stateTone(state: string | null | undefined, enabled: boolean, emergency
 }
 
 function readGroup(status: AutomationControlStatus, group: PolicyFieldSpec["group"]): Record<string, unknown> {
-  if (group === "browsing") return status.settings || {};
-  return status.base?.[group] || {};
+  if (group === "browsing") return status.effective_settings || status.settings || {};
+  return status.effective?.[group] || status.base?.[group] || {};
 }
 
 function scopeOf(status: AutomationControlStatus | null | undefined): string {
@@ -104,9 +105,19 @@ function scopeOf(status: AutomationControlStatus | null | undefined): string {
 
 function currentMode(status: AutomationControlStatus, field: PolicyFieldSpec): string {
   const values = readGroup(status, field.group);
-  if (!values[field.enabled]) return "0";
-  if (field.automatic && values[field.automatic]) return "2";
-  return "1";
+  return values[field.enabled] ? "1" : "0";
+}
+
+function autoPublishBadge(
+  status: AutomationControlStatus,
+  field: PolicyFieldSpec
+): { label: string; tone: StatusPillTone } | null {
+  if (!field.automatic) return null;
+  const values = readGroup(status, field.group);
+  if (values[field.automatic]) {
+    return { label: "自动发布（设置页管理）", tone: "amber" };
+  }
+  return { label: "仅审核", tone: "neutral" };
 }
 
 export interface OperationControlCardProps {
@@ -194,9 +205,6 @@ export function OperationControlCard({
           for (const field of changedFields) {
             const val = draftModes[field.key];
             patch[field.enabled] = val !== "0";
-            if (field.automatic) {
-              patch[field.automatic] = val === "2";
-            }
           }
           body[group] = patch;
         }
@@ -242,6 +250,14 @@ export function OperationControlCard({
         },
         refresh: true,
       });
+      dispatchControlSync({
+        domain: "operations",
+        domains: ["operations"],
+        active_overrides: effective.active_overrides
+          ? { operations: effective.active_overrides }
+          : undefined,
+        refresh: true,
+      });
       void refreshStatus().catch(() => {});
     }
   }
@@ -267,11 +283,21 @@ export function OperationControlCard({
     }
   }
 
+  const overrideCount =
+    status.active_overrides?.count ??
+    Object.keys(status.active_overrides?.flat_overrides || status.active_overrides?.overrides || {}).length;
+  const hasActiveOverrides = Boolean(status.active_overrides?.active && overrideCount > 0);
+
   return (
     <>
       <div className="chat-card-header">
         <h2>自主运营</h2>
-        <StatusPill label={stateText} tone={pillTone} />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center" }}>
+          <StatusPill label={stateText} tone={pillTone} />
+          {hasActiveOverrides && (
+            <StatusPill label={`会话覆盖生效中 (${overrideCount} 项)`} tone="blue" />
+          )}
+        </div>
       </div>
       {status.active_schedule && (
         <p className="hint">
@@ -286,42 +312,53 @@ export function OperationControlCard({
           {POLICY_FIELDS.map((field) => {
             const baseMode = currentMode(status, field);
             const value = draftModes[field.key] ?? baseMode;
-            const modes = field.automatic
-              ? [
-                  ["0", "关闭"],
-                  ["1", "人工审核"],
-                  ["2", "自动执行"],
-                ]
-              : [
-                  ["0", "关闭"],
-                  ["1", "允许"],
-                ];
+            const badge = autoPublishBadge(status, field);
+            const modes = [
+              ["0", "关闭"],
+              ["1", field.automatic ? "开启（仅审核）" : "允许"],
+            ];
             return (
-              <label key={field.key}>
-                {field.title}
-                <select
-                  value={value}
-                  disabled={pending}
-                  onChange={(event) => {
-                    const nextVal = event.target.value;
-                    setDraftModes((prev) => {
-                      const next = { ...prev };
-                      if (nextVal === baseMode) delete next[field.key];
-                      else next[field.key] = nextVal;
-                      return next;
-                    });
-                  }}
-                >
-                  {modes.map(([optVal, optLabel]) => (
-                    <option key={optVal} value={optVal}>
-                      {optLabel}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div
+                key={field.key}
+                data-policy-field={field.key}
+                style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center", justifyContent: "space-between" }}
+              >
+                <label style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                  <span>{field.title}</span>
+                  <select
+                    aria-label={field.title}
+                    value={value}
+                    disabled={pending}
+                    onChange={(event) => {
+                      const nextVal = event.target.value;
+                      setDraftModes((prev) => {
+                        const next = { ...prev };
+                        if (nextVal === baseMode) delete next[field.key];
+                        else next[field.key] = nextVal;
+                        return next;
+                      });
+                    }}
+                  >
+                    {modes.map(([optVal, optLabel]) => (
+                      <option key={optVal} value={optVal}>
+                        {optLabel}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {badge && (
+                  <span data-auto-publish-badge={field.automatic}>
+                    <StatusPill label={badge.label} tone={badge.tone} />
+                  </span>
+                )}
+              </div>
             );
           })}
         </div>
+        <p className="hint" style={{ marginTop: "0.5rem" }}>
+          自动发布 / 自动发送权限属于高风险设置，对话卡片仅支持开关与审核状态查看。{" "}
+          <a href="#automation">前往自动化设置页修改自动发布权限</a>
+        </p>
       </details>
       <div className="actions">
         <button type="button" disabled={pending || !dirty} onClick={() => void apply("save")}>

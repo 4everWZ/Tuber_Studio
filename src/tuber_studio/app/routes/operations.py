@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Literal
 
@@ -10,11 +11,13 @@ from fastapi.responses import Response
 from pydantic import Field
 
 from ...core.models import StrictModel
+from ...operations import facade as ops_facade
 from ...operations.activity import acknowledge_issues, activity, clear_issues, history
 from ...operations.channels.mentions import bind_mentions
 from ...operations.facade import (
     OperationScheduleCreate,
     OperationScheduleUpdate,
+    OperationsFacade,
     illustration_for_row,
 )
 from .system import ERROR_RESPONSES
@@ -147,6 +150,44 @@ def _quota_status_snapshot(browsing) -> dict:
     }
 
 
+def _operations_facade_for(browsing, *, messages=None) -> OperationsFacade:
+    factory = getattr(ops_facade, "operations_facade", None)
+    if callable(factory) and getattr(browsing, "runtime", None) is not None:
+        return factory(browsing.runtime)
+    return OperationsFacade(browsing.store, browsing, messages=messages)
+
+
+def _overrides_payload(browsing, *, messages=None) -> dict:
+    facade = _operations_facade_for(browsing, messages=messages)
+    fn = getattr(facade, "active_overrides", None)
+    if callable(fn):
+        return fn()
+    return {
+        "active": False,
+        "scope": None,
+        "schedule_id": None,
+        "overrides": {},
+        "flat_overrides": {},
+        "count": 0,
+        "updated_at": None,
+    }
+
+
+def _enrich_automation_status(browsing, data: dict, *, messages=None) -> dict:
+    account_id = data.get("account_id")
+    data["visibility_risk"] = browsing.sends.visibility_risk_status(account_id)
+    data["active_overrides"] = _overrides_payload(browsing, messages=messages)
+    return data
+
+
+async def _call_with_optional_scope(fn, payload, *, scope: str | None = None):
+    if scope is not None and "scope" in inspect.signature(fn).parameters:
+        return await fn(payload, scope=scope)
+    if "scope" in inspect.signature(fn).parameters:
+        return await fn(payload, scope=scope)
+    return await fn(payload)
+
+
 def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> None:
     """Register `/api/v1/operations/*` autonomous control, Discovery, Inbox, quotas, claims, and activity routes."""
     deps = [Depends(require_admin)]
@@ -155,18 +196,24 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
 
     @app.get(prefix + "/automation", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_status():
-        data = browsing.status()
-        account_id = data.get("account_id")
-        data["visibility_risk"] = browsing.sends.visibility_risk_status(account_id)
-        return data
+        return _enrich_automation_status(browsing, browsing.status(), messages=message_service)
 
     @app.put(prefix + "/automation/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
-    async def automation_settings(data: dict = Body(...)):
-        if set(data) == {"discovery_source"}:
-            return await browsing.discovery.configure_source(data["discovery_source"])
-        if "mode" in data:
-            return await browsing.discovery.configure_source(data)
-        return await browsing.configure(data)
+    async def automation_settings(
+        data: dict = Body(...),
+        scope: Literal["persistent", "session"] | None = Query(default=None),
+    ):
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        if set(payload) == {"discovery_source"}:
+            res = await browsing.discovery.configure_source(payload["discovery_source"])
+            return _enrich_automation_status(browsing, res, messages=message_service)
+        if "mode" in payload:
+            res = await browsing.discovery.configure_source(payload)
+            return _enrich_automation_status(browsing, res, messages=message_service)
+        facade = _operations_facade_for(browsing, messages=message_service)
+        res = await _call_with_optional_scope(facade.configure_discovery, payload, scope=scope)
+        return _enrich_automation_status(browsing, res, messages=message_service)
 
     @app.post(prefix + "/automation/preflight", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_preflight(data: dict = Body(default={})):
@@ -198,14 +245,15 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
     async def automation_stop(data: dict = Body(default={})):
         if set(data) - {"emergency"} or type(data.get("emergency", False)) is not bool:
             raise ValueError("emergency须为布尔值")
-        return await browsing.stop(emergency=data.get("emergency", False))
+        res = await browsing.stop(emergency=data.get("emergency", False))
+        return _enrich_automation_status(browsing, res, messages=message_service)
 
     @app.post(prefix + "/automation/reset-stop", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_reset_stop():
         if browsing.operations.draining:
             raise ValueError("当前停运尚未收齐任务")
         browsing.operations.configure({"emergency": False})
-        return browsing.status()
+        return _enrich_automation_status(browsing, browsing.status(), messages=message_service)
 
     @app.get(prefix + "/automation/schedules", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_schedules():
@@ -219,7 +267,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         schedule = await browsing.schedules.create(body)
         return {
             "schedule": schedule,
-            "status": browsing.status(),
+            "status": _enrich_automation_status(browsing, browsing.status(), messages=message_service),
         }
 
     @app.patch(
@@ -232,7 +280,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         schedule = await browsing.schedules.update(schedule_id, body)
         return {
             "schedule": schedule,
-            "status": browsing.status(),
+            "status": _enrich_automation_status(browsing, browsing.status(), messages=message_service),
         }
 
     @app.post(
@@ -254,13 +302,13 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         deleted = await browsing.schedules.delete(schedule_id)
         return {
             "deleted": deleted["id"],
-            "status": browsing.status(),
+            "status": _enrich_automation_status(browsing, browsing.status(), messages=message_service),
         }
 
     @app.get(prefix + "/discovery", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_discovery():
         await browsing.discovery.restore_history_scope()
-        return browsing.discovery.status()
+        return browsing.discovery.status() | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.get(prefix + "/discovery/records", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_discovery_records(recent: bool = False):
@@ -288,21 +336,29 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         return await browsing.set_discovery_enabled(data["enabled"])
 
     @app.put(prefix + "/discovery/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
-    async def configure_discovery_settings(data: dict = Body(...)):
+    async def configure_discovery_settings(
+        data: dict = Body(...),
+        scope: Literal["persistent", "session"] | None = Query(default=None),
+    ):
         if not data:
             raise ValueError("请提供至少一项探索管道设置")
-        if set(data) == {"discovery_source"}:
-            return await browsing.discovery.configure_source(data["discovery_source"])
-        if "mode" in data:
-            return await browsing.discovery.configure_source(data)
-        if unknown := set(data) - DISCOVERY_SETTING_FIELDS:
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        if set(payload) == {"discovery_source"}:
+            res = await browsing.discovery.configure_source(payload["discovery_source"])
+            return res | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
+        if "mode" in payload:
+            res = await browsing.discovery.configure_source(payload)
+            return res | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
+        if unknown := set(payload) - DISCOVERY_SETTING_FIELDS:
             raise ValueError("未知探索管道设置字段: " + ", ".join(sorted(unknown)))
-        await browsing.configure(data)
-        return browsing.discovery.status()
+        facade = _operations_facade_for(browsing, messages=message_service)
+        await _call_with_optional_scope(facade.configure_discovery, payload, scope=scope)
+        return browsing.discovery.status() | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.get(prefix + "/inbox", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_inbox():
-        return browsing.inbox()
+        return browsing.inbox() | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.post(prefix + "/inbox/enable", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_inbox_enable(data: dict = Body(...)):
@@ -311,41 +367,60 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         return await browsing.set_inbox_enabled(data["enabled"])
 
     @app.put(prefix + "/inbox/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
-    async def configure_inbox_settings(data: dict = Body(...)):
+    async def configure_inbox_settings(
+        data: dict = Body(...),
+        scope: Literal["persistent", "session"] | None = Query(default=None),
+    ):
         if not data:
             raise ValueError("请提供至少一项私信与互动设置")
-        if unknown := set(data) - INBOX_SETTING_FIELDS - {"messages"}:
+        if unknown := set(data) - INBOX_SETTING_FIELDS - {"messages", "active_overrides"}:
             raise ValueError("未知私信与互动设置字段: " + ", ".join(sorted(unknown)))
         patch = dict(data)
+        patch.pop("active_overrides", None)
         dm_patch = patch.pop("messages", None)
+        facade = _operations_facade_for(browsing, messages=message_service)
         if patch:
-            await browsing.configure(patch)
+            await _call_with_optional_scope(facade.configure_inbox, patch, scope=scope)
         if dm_patch is not None:
             if message_service is None:
                 raise ValueError("当前未挂载私信通道")
             if not isinstance(dm_patch, dict):
                 raise ValueError("messages 设置必须为对象")
-            await message_service.configure(dm_patch)
-        return browsing.inbox_status() | ({"messages": message_service.policy()} if message_service else {})
+            if hasattr(facade, "configure_messages") and "scope" in inspect.signature(facade.configure_messages).parameters:
+                await facade.configure_messages(dm_patch, scope=scope)
+            else:
+                await message_service.configure(dm_patch)
+        return (
+            browsing.inbox_status()
+            | ({"messages": message_service.policy()} if message_service else {})
+            | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
+        )
 
     @app.get(prefix + "/control/quotas", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def get_control_quotas():
-        return _quota_status_snapshot(browsing)
+        return _quota_status_snapshot(browsing) | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.put(prefix + "/control/quotas", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
-    async def update_control_quotas(body: QuotaControlPatch):
+    async def update_control_quotas(
+        body: QuotaControlPatch,
+        scope: Literal["persistent", "session"] | None = Query(default=None),
+    ):
         patch = body.model_dump(exclude_none=True)
         if not patch:
             raise ValueError("请提供至少一项配额控制字段")
-        browsing.operations.configure(
-            patch,
-            account_id=browsing.account,
-            character=browsing.runtime.character,
-        )
-        browsing.changed.set()
-        browsing.interactions_changed.set()
-        browsing.sends.changed.set()
-        return _quota_status_snapshot(browsing)
+        facade = _operations_facade_for(browsing, messages=message_service)
+        if "scope" in inspect.signature(facade.configure_control).parameters:
+            await facade.configure_control(patch, scope=scope)
+        else:
+            browsing.operations.configure(
+                patch,
+                account_id=browsing.account,
+                character=browsing.runtime.character,
+            )
+            browsing.changed.set()
+            browsing.interactions_changed.set()
+            browsing.sends.changed.set()
+        return _quota_status_snapshot(browsing) | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.get(prefix + "/claims", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_claims():
