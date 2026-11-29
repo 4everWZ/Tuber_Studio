@@ -5864,6 +5864,10 @@ export interface components {
              * @default true
              */
             scope_inbox: boolean;
+            /** Session Override */
+            session_override?: {
+                [key: string]: unknown;
+            } | null;
             /** Start At */
             start_at?: number | null;
             /** Start Local */
@@ -5928,6 +5932,10 @@ export interface components {
             enabled?: boolean | null;
             /** Label */
             label?: string | null;
+            /** Session Override */
+            session_override?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** OrganizedMemoryChange */
         OrganizedMemoryChange: {
@@ -21429,7 +21437,9 @@ export interface operations {
     };
     automation_settings_api_v1_operations_automation_settings_put: {
         parameters: {
-            query?: never;
+            query?: {
+                scope?: ("persistent" | "session") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -23564,7 +23574,9 @@ export interface operations {
     };
     update_control_quotas_api_v1_operations_control_quotas_put: {
         parameters: {
-            query?: never;
+            query?: {
+                scope?: ("persistent" | "session") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -24040,7 +24052,9 @@ export interface operations {
     };
     configure_discovery_settings_api_v1_operations_discovery_settings_put: {
         parameters: {
-            query?: never;
+            query?: {
+                scope?: ("persistent" | "session") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -25965,7 +25979,9 @@ export interface operations {
     };
     configure_inbox_settings_api_v1_operations_inbox_settings_put: {
         parameters: {
-            query?: never;
+            query?: {
+                scope?: ("persistent" | "session") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
