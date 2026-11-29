@@ -6,16 +6,18 @@ import asyncio
 import json
 import re
 import time
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
+from ...core.control_plane import merge_effective_dict
 from ...core.models import StrictModel
 from ...core.store import dump
 from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime, parse_local_datetime
 from ...infra.inference.providers import public_error
+from .overrides import validate_session_override
 
 
 class LiveScheduleCreate(StrictModel):
@@ -36,6 +38,14 @@ class LiveScheduleCreate(StrictModel):
     max_overtime_minutes: int = Field(default=120, ge=0, le=720, strict=True)
     extension_step_minutes: int = Field(default=15, ge=1, le=120, strict=True)
     auto_pause_operations: bool = True
+    session_override: dict[str, Any] | None = None
+
+    @field_validator("session_override")
+    @classmethod
+    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_session_override(value)
 
     @model_validator(mode="after")
     def validate_schedule(self):
@@ -91,6 +101,14 @@ class LiveScheduleUpdate(StrictModel):
     auto_pause_operations: bool | None = Field(default=None, strict=True)
     max_overtime_minutes: int | None = Field(default=None, ge=0, le=720, strict=True)
     extension_step_minutes: int | None = Field(default=None, ge=1, le=120, strict=True)
+    session_override: dict[str, Any] | None = None
+
+    @field_validator("session_override")
+    @classmethod
+    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_session_override(value)
 
 
 class LiveSchedules:
@@ -129,6 +147,7 @@ class LiveSchedules:
                 paused_ops_snapshot TEXT NOT NULL DEFAULT '{}',
                 last_run_key TEXT NOT NULL DEFAULT '',
                 last_error TEXT,
+                session_override TEXT NOT NULL DEFAULT '{}',
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -136,6 +155,12 @@ class LiveSchedules:
                 ON live_schedules(enabled, status, start_at, end_at);
             """
         )
+        columns = {row[1] for row in self.store.db.execute("PRAGMA table_info(live_schedules)")}
+        if "session_override" not in columns:
+            with self.store.db:
+                self.store.db.execute(
+                    "ALTER TABLE live_schedules ADD COLUMN session_override TEXT NOT NULL DEFAULT '{}'"
+                )
 
     def live_enabled(self) -> bool:
         return bool(self.settings.data.get("features", {}).get("live_enabled", False))
@@ -290,9 +315,93 @@ class LiveSchedules:
             "paused_operations": bool(row.get("paused_operations", 0)),
             "remaining_seconds": remaining,
             "last_error": row.get("last_error"),
+            "session_override": self._parse_override(row.get("session_override")),
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
+
+    @staticmethod
+    def _parse_override(raw: Any) -> dict[str, Any]:
+        if isinstance(raw, dict):
+            return dict(raw)
+        if not raw or not isinstance(raw, str):
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    async def _apply_schedule_override(self, schedule_id: str, session_override: dict[str, Any]) -> None:
+        layer = getattr(self.live, "overrides", None)
+        if layer is None or not session_override:
+            return
+        rundown_ov = session_override.get("rundown")
+        preset_id = rundown_ov.get("preset") if isinstance(rundown_ov, dict) else None
+        layer.apply_session_patch(
+            session_override,
+            preset_id=preset_id if isinstance(preset_id, str) else None,
+            schedule_id=schedule_id,
+            replace=True,
+        )
+        if hasattr(self.live, "online_songs"):
+            self.live.online_songs.sync()
+        if hasattr(self.live, "send_overlay"):
+            await self.live.send_overlay({"type": "scene"})
+
+    async def _clear_overrides_for_ended(self, ended_rows: list[dict]) -> None:
+        layer = getattr(self.live, "overrides", None)
+        if layer is None:
+            return
+        active = layer.active()
+        ended_ids = {row["id"] for row in ended_rows if row.get("id")}
+        if active is None or active.get("schedule_id") not in ended_ids:
+            return
+        other = self.store.one(
+            "SELECT id, session_override FROM live_schedules "
+            "WHERE enabled=1 AND status='active' ORDER BY COALESCE(end_at, 9999999999) ASC, updated_at DESC LIMIT 1"
+        )
+        other_override = self._parse_override(other.get("session_override")) if other else {}
+        if other and other_override:
+            await self._apply_schedule_override(other["id"], other_override)
+        else:
+            layer.clear()
+            if hasattr(self.live, "online_songs"):
+                self.live.online_songs.sync()
+            if hasattr(self.live, "send_overlay"):
+                await self.live.send_overlay({"type": "scene"})
+
+    def update_session_override(
+        self, schedule_id: str, patch: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]:
+        """Update or merge validated session_override on an existing live schedule."""
+        row = self.store.one("SELECT * FROM live_schedules WHERE id=?", (schedule_id,))
+        if row is None:
+            raise ValueError("找不到指定的定时直播计划")
+        current = {} if replace else self._parse_override(row.get("session_override"))
+        candidate = merge_effective_dict(current, patch)
+        validated = validate_session_override(candidate)
+        now = time.time()
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE live_schedules SET session_override=?, updated_at=? WHERE id=?",
+                (dump(validated), now, schedule_id),
+            )
+        layer = getattr(self.live, "overrides", None)
+        if row["status"] == "active" and layer is not None:
+            rundown_ov = validated.get("rundown")
+            preset_id = rundown_ov.get("preset") if isinstance(rundown_ov, dict) else None
+            if validated:
+                layer.apply_session_patch(
+                    validated,
+                    preset_id=preset_id if isinstance(preset_id, str) else None,
+                    schedule_id=schedule_id,
+                    replace=True,
+                )
+            elif (layer.active() or {}).get("schedule_id") == schedule_id:
+                layer.clear()
+        updated = self.store.one("SELECT * FROM live_schedules WHERE id=?", (schedule_id,))
+        return self._serialize(updated, now=now)
 
     def list(self, *, now: float | None = None, include_finished: bool = True) -> list[dict]:
         """Return serialized live schedules ordered active -> scheduled -> recent finished."""
@@ -414,6 +523,8 @@ class LiveSchedules:
         extension_step_minutes: int,
         auto_pause_operations: bool,
         now: float,
+        schedule_id: str | None = None,
+        session_override: dict[str, Any] | None = None,
     ) -> tuple[bool, dict]:
         if not self.live_enabled():
             raise ValueError("直播功能未启用（features.live_enabled=false），无法自动开播")
@@ -421,6 +532,9 @@ class LiveSchedules:
         snapshot: dict = {}
         if auto_pause_operations:
             paused_ops, snapshot = await self._pause_operations_if_needed()
+
+        if schedule_id and session_override:
+            await self._apply_schedule_override(schedule_id, session_override)
 
         if self.live.state != "live":
             await self.live.control("start")
@@ -455,6 +569,8 @@ class LiveSchedules:
                 await self.live.control("stop")
             finally:
                 self._stopping_from_schedule = False
+        else:
+            await self._clear_overrides_for_ended(ended_rows)
         return await self._restore_operations_if_needed(ended_rows, now=now)
 
     async def create(self, payload: dict | LiveScheduleCreate, *, now: float | None = None) -> dict:
@@ -523,6 +639,7 @@ class LiveSchedules:
 
         paused_ops = False
         snapshot: dict = {}
+        validated_override = model.session_override or {}
         if activate_now and start_at is not None and end_at is not None:
             paused_ops, snapshot = await self._activate_live_window(
                 win_start=start_at,
@@ -532,6 +649,8 @@ class LiveSchedules:
                 extension_step_minutes=model.extension_step_minutes,
                 auto_pause_operations=model.auto_pause_operations,
                 now=now,
+                schedule_id=schedule_id,
+                session_override=validated_override,
             )
 
         status = "active" if activate_now else "scheduled"
@@ -543,8 +662,8 @@ class LiveSchedules:
                     start_time, end_time, weekdays, timezone, base_duration_minutes,
                     max_overtime_minutes, extension_step_minutes, auto_pause_operations,
                     paused_operations, paused_ops_snapshot, last_run_key, last_error,
-                    created_at, updated_at
-                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)
+                    session_override, created_at, updated_at
+                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)
                 """,
                 (
                     schedule_id,
@@ -565,6 +684,7 @@ class LiveSchedules:
                     int(paused_ops),
                     dump(snapshot),
                     last_run_key,
+                    dump(validated_override),
                     now,
                     now,
                 ),
@@ -613,6 +733,11 @@ class LiveSchedules:
             if model.extension_step_minutes is None
             else int(model.extension_step_minutes)
         )
+        next_override = (
+            self._parse_override(row.get("session_override"))
+            if model.session_override is None
+            else model.session_override
+        )
 
         if model.action == "cancel" or model.enabled is False:
             if row["kind"] == "daily_window" and model.action != "cancel":
@@ -639,7 +764,7 @@ class LiveSchedules:
             self.store.db.execute(
                 "UPDATE live_schedules SET label=?, enabled=?, status=?, start_at=?, end_at=?, "
                 "auto_pause_operations=?, max_overtime_minutes=?, extension_step_minutes=?, "
-                "last_error=?, updated_at=? WHERE id=?",
+                "session_override=?, last_error=?, updated_at=? WHERE id=?",
                 (
                     next_label,
                     int(next_enabled),
@@ -649,6 +774,7 @@ class LiveSchedules:
                     int(next_auto_pause),
                     next_max_ot,
                     next_step,
+                    dump(next_override),
                     next_error,
                     now,
                     schedule_id,
@@ -656,8 +782,14 @@ class LiveSchedules:
             )
         if was_active and next_status != "active":
             await self._deactivate_live_if_no_active([row], now=now)
+            await self._clear_overrides_for_ended([row])
             with self.store.db:
                 self.store.db.execute("UPDATE live_schedules SET paused_operations=0 WHERE id=?", (schedule_id,))
+        elif was_active and model.session_override is not None:
+            if next_override:
+                await self._apply_schedule_override(schedule_id, next_override)
+            else:
+                await self._clear_overrides_for_ended([row])
         if next_enabled and not was_active:
             await self.tick(now=now)
         self._wake.set()
@@ -676,6 +808,7 @@ class LiveSchedules:
             self.store.db.execute("DELETE FROM live_schedules WHERE id=?", (schedule_id,))
         if was_active:
             await self._deactivate_live_if_no_active([row], now=now)
+            await self._clear_overrides_for_ended([row])
         self._wake.set()
         return serialized
 
@@ -773,6 +906,7 @@ class LiveSchedules:
 
             if expired_ids:
                 restore_error = await self._deactivate_live_if_no_active(ended_rows, now=now)
+                await self._clear_overrides_for_ended(ended_rows)
                 with self.store.db:
                     for row in ended_rows:
                         self.store.db.execute(
@@ -800,6 +934,8 @@ class LiveSchedules:
                         extension_step_minutes=int(row.get("extension_step_minutes") or 15),
                         auto_pause_operations=bool(row.get("auto_pause_operations", 1)),
                         now=now,
+                        schedule_id=row["id"],
+                        session_override=self._parse_override(row.get("session_override")),
                     )
                 except Exception as error:
                     with self.store.db:

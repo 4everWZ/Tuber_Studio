@@ -674,9 +674,9 @@ class LiveOcAvatar:
                 _atomic_save_png(frame, target)
         return cache_dir, digest
 
-    def projection(self, character_id: str) -> dict[str, Any]:
+    def projection(self, character_id: str, *, variant_override: str | None = None) -> dict[str, Any]:
         safe_id = _validate_character_id(character_id)
-        active = self.get_variant()
+        active = _normalize_variant(variant_override) if variant_override is not None else self.get_variant()
         available_2d = [v for v in VALID_VARIANTS if self._has_source(safe_id, v)]
         available_3d = [v for v in VALID_VARIANTS if self._has_model_3d(safe_id, v)]
         available = [v for v in VALID_VARIANTS if v in available_2d or v in available_3d]

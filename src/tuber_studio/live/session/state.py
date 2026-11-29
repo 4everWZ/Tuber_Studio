@@ -1,11 +1,14 @@
 """Live session state container, control lifecycle and timezone/options access."""
 
 import asyncio
+import contextlib
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import Any
 from uuid import uuid4
 
+from ...core.control_plane import merge_effective_dict
 from ...core.store import character_card
 from ...persona.characters.performance import performance
 from ..activity_filter import LiveActivityFilter
@@ -16,8 +19,10 @@ from ..games.roast_radio import RoastRadioService
 from ..games.turtle_soup import TurtleSoupService
 from ..media import LiveMedia
 from ..music.online_songs import OnlineSongs
+from ..oc_avatar import VALID_VARIANTS, LiveOcAvatar
 from ..options import LiveLookup, LiveOptions
 from .cold_director import ColdRoomDirector
+from .overrides import LiveOverrideLayer
 from .overtime_theater import OvertimeTheater
 from .rundown import DrawAndGuessFineSettings, RundownManager, TurtleSoupFineSettings
 from .schedules import LiveSchedules
@@ -59,7 +64,11 @@ class LiveSessionState:
         self.runtime = runtime
         self._timezone_provider = timezone_provider
         self.settings, self.store = runtime.settings, runtime.store
-        self.interactive_rules = InteractiveRulesService(self.store)
+        self.overrides = LiveOverrideLayer(self.store)
+        self.oc_avatar = LiveOcAvatar(self.settings, self.store)
+        self.interactive_rules = InteractiveRulesService(
+            self.store, override_provider=self.overrides.effective_dict
+        )
         self.draw_and_guess = DrawAndGuessService(daily_memory=runtime.daily_memory)
         self.turtle_soup = TurtleSoupService(daily_memory=runtime.daily_memory)
         self.roast_radio = RoastRadioService()
@@ -88,7 +97,12 @@ class LiveSessionState:
         self.accept_times = {}
         self.submissions = {}
         self.last_gift = False
-        self.media = LiveMedia(self.settings, self.store, singing_provider=singing_provider)
+        self.media = LiveMedia(
+            self.settings,
+            self.store,
+            singing_provider=singing_provider,
+            override_provider=self.overrides.effective_dict,
+        )
         self.playback = None
         self.spoken_parts = []
         self.media_changed = asyncio.Event()
@@ -154,6 +168,11 @@ class LiveSessionState:
             self.state = "live"
             self.runtime.error = None
             self.cold_director.reset()
+            self.overrides.activate_staged()
+            if self.online_songs.config()["enabled"]:
+                with contextlib.suppress(ValueError):
+                    await self.online_songs.open()
+            await self.send_overlay({"type": "scene", "scene": self.media.scene()})
         elif action == "pause":
             if self.state != "stopped":
                 self.state = "paused"
@@ -179,6 +198,8 @@ class LiveSessionState:
                 self.rundown.stop()
             self.cold_director.reset()
             self.live_schedules.on_manual_stop()
+            self.overrides.clear()
+            await self.send_overlay({"type": "scene"})
             self.clear_queue()
             await self.cancel_current("停止会话")
         elif action == "mute":
@@ -217,15 +238,49 @@ class LiveSessionState:
         self.wake.set()
         return result
 
-    def options(self):
+    def base_options(self):
         return LiveOptions.model_validate(self.store.get("live_options", {}))
+
+    def options(self):
+        base = self.base_options()
+        opts_ov = self.overrides.effective_dict().get("options")
+        if not isinstance(opts_ov, dict) or not opts_ov:
+            return base
+        try:
+            return LiveOptions.model_validate(merge_effective_dict(base.model_dump(), opts_ov))
+        except Exception:
+            return base
 
     def set_options(self, options):
         if options.weather and self.settings.data.get("commercial_mode"):
             raise ValueError("当前免费天气来源用于非商业直播")
         self.store.set("live_options", options.model_dump())
         self.wake.set()
-        return options
+        return self.options()
+
+    def oc_variant(self) -> str:
+        scene_ov = self.overrides.effective_dict().get("scene")
+        if isinstance(scene_ov, dict) and scene_ov.get("oc_variant") in VALID_VARIANTS:
+            return str(scene_ov["oc_variant"])
+        return self.oc_avatar.get_variant()
+
+    def set_oc_variant(self, variant: str, *, persistent: bool = True) -> dict[str, str]:
+        if variant not in VALID_VARIANTS:
+            raise ValueError("仅支持 mature 或 q 版本 OC 形象")
+        if persistent:
+            return self.oc_avatar.set_variant(variant)
+        self.overrides.apply_session_patch({"scene.oc_variant": variant})
+        return {"variant": variant}
+
+    def oc_projection(self, character_id: str | None = None) -> dict[str, Any]:
+        cid = character_id or self.runtime.character["id"]
+        return self.oc_avatar.projection(cid, variant_override=self.oc_variant())
+
+    def layout_state(self) -> dict[str, Any]:
+        return self.media.layout_state()
+
+    def effective_scene(self, layout: str | None = None) -> dict[str, Any]:
+        return self.media.scene(layout=layout)
 
     def timezone(self):
         return (
@@ -263,13 +318,44 @@ class LiveSessionState:
             except Exception:
                 pass
 
-    def fine_settings(self) -> dict:
+    def base_fine_settings(self) -> dict:
         return {
             "cold_director": self.cold_director.config(),
             "overtime": self.overtime_theater.config(),
             "draw_and_guess": dict(self._draw_guess_fine),
             "turtle_soup": dict(self._turtle_soup_fine),
         }
+
+    def fine_settings(self) -> dict:
+        base = self.base_fine_settings()
+        fine_ov = self.overrides.effective_dict().get("fine_settings")
+        if not isinstance(fine_ov, dict) or not fine_ov:
+            return base
+        merged = merge_effective_dict(base, fine_ov)
+        try:
+            merged["draw_and_guess"] = DrawAndGuessFineSettings.model_validate(
+                merged["draw_and_guess"]
+            ).model_dump()
+            merged["turtle_soup"] = TurtleSoupFineSettings.model_validate(
+                merged["turtle_soup"]
+            ).model_dump()
+            return merged
+        except Exception:
+            return base
+
+    def validate_fine_settings_patch(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(patch, dict):
+            raise ValueError("fine-settings 载荷须为对象")
+        merged = merge_effective_dict(self.fine_settings(), patch)
+        if "cold_director" in patch and patch["cold_director"] is not None:
+            ColdRoomDirector().configure(merged["cold_director"])
+        if "overtime" in patch and patch["overtime"] is not None:
+            OvertimeTheater().configure(merged["overtime"])
+        if "draw_and_guess" in patch and patch["draw_and_guess"] is not None:
+            DrawAndGuessFineSettings.model_validate(merged["draw_and_guess"])
+        if "turtle_soup" in patch and patch["turtle_soup"] is not None:
+            TurtleSoupFineSettings.model_validate(merged["turtle_soup"])
+        return merged
 
     def save_fine_settings(self, patch: dict) -> dict:
         if not isinstance(patch, dict):
@@ -290,6 +376,6 @@ class LiveSessionState:
             self._turtle_soup_fine = TurtleSoupFineSettings.model_validate(
                 self._turtle_soup_fine | patch["turtle_soup"]
             ).model_dump()
-        result = self.fine_settings()
+        result = self.base_fine_settings()
         self.store.set("live_fine_settings", result)
-        return result
+        return self.fine_settings()

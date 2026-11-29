@@ -1,7 +1,9 @@
 """Public facade and safe value types exported by L3 live."""
 
+from ..core.control_plane import ControlScope, flatten_dotted_dict, merge_effective_dict
 from .activity_filter import LiveActivityFilter, LivePoll
 from .avatar import SDK, LiveAvatar, avatar_package, checked_file, load_object
+from .control_specs import LIVE_INTERNAL_ONLY_FIELDS, LiveControlProvider
 from .games.draw_and_guess import WORD_BANK, DrawAndGuessService, normalize_guess
 from .games.game_livestream import (
     GameActionRecord,
@@ -43,8 +45,18 @@ from .options import LiveLookup, LiveOptions, WeatherLocation
 from .scene import LiveScene
 from .session import HANDOFF_PLATFORM, IDLE_AFTER, LiveSession, clean_barrage
 from .session.cold_director import ColdRoomDirector
+from .session.overrides import LIVE_SESSION_PRESETS, LiveOverrideLayer, preset_patch
 from .session.overtime_theater import OvertimeTheater
-from .session.rundown import ChatEntryConfig, RundownManager, RundownPlan, RundownSegment
+from .session.rundown import (
+    ChatEntryConfig,
+    DrawAndGuessFineSettings,
+    RundownManager,
+    RundownPlan,
+    RundownSegment,
+    TurtleSoupFineSettings,
+    build_presets,
+    build_session_presets,
+)
 from .session.schedules import LiveScheduleCreate, LiveSchedules, LiveScheduleUpdate
 from .studio import room_feed
 
@@ -63,12 +75,16 @@ __all__ = [
     "IDLE_AFTER",
     "InteractiveRules",
     "InteractiveRulesService",
+    "LIVE_INTERNAL_ONLY_FIELDS",
+    "LIVE_SESSION_PRESETS",
     "LiveActivityFilter",
     "LiveAvatar",
+    "LiveControlProvider",
     "LiveFacade",
     "LiveLookup",
     "LiveMedia",
     "LiveOptions",
+    "LiveOverrideLayer",
     "LivePoll",
     "LiveScheduleCreate",
     "LiveScheduleUpdate",
@@ -193,22 +209,70 @@ class LiveFacade:
     async def detach_overlay(self, owner):
         return await self._session.detach_overlay(owner)
 
+    def _use_override(self, scope: ControlScope | None) -> bool:
+        if scope == "persistent":
+            return False
+        if scope == "session":
+            return True
+        return self._session.overrides.active() is not None
+
+    def control_provider(self) -> LiveControlProvider:
+        return LiveControlProvider()
+
     # Settings & Scene/Music Controls
     def live_options(self) -> dict:
         return self._session.options().model_dump()
 
-    def update_live_options(self, patch: dict) -> dict:
-        current = self._session.options().model_dump()
+    def update_live_options(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        use_ov = self._use_override(scope)
+        current = (
+            self._session.options().model_dump()
+            if use_ov
+            else self._session.base_options().model_dump()
+        )
         updated = LiveOptions.model_validate(current | patch)
+        if updated.weather and self._session.settings.data.get("commercial_mode"):
+            raise ValueError("当前免费天气来源用于非商业直播")
+        if use_ov:
+            dumped = updated.model_dump()
+            ov_patch = {
+                f"options.{key}": dumped[key] for key in patch if key in LiveOptions.model_fields
+            }
+            if ov_patch:
+                self._session.overrides.apply_session_patch(ov_patch)
+            return self.live_options()
         self._session.set_options(updated)
-        return updated.model_dump()
+        return self.live_options()
 
     def scene_config(self, layout: str | None = None) -> dict:
         return self._session.media.scene(layout=layout)
 
-    def save_scene_config(self, patch: dict, layout: str | None = None) -> dict:
-        current = self._session.media.scene(layout=layout)
-        return self._session.media.save_scene(current | patch, layout=layout)
+    def save_scene_config(
+        self,
+        patch: dict,
+        layout: str | None = None,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        use_ov = self._use_override(scope)
+        active_layout = self.layout_state()["active_layout"]
+        if use_ov and (layout is None or layout == active_layout):
+            current = self._session.media.scene(layout=layout)
+            candidate = Scene.model_validate(current | patch).model_dump()
+            scalar_keys = ("background", "title", "width", "height")
+            items_changed = "items" in patch and candidate["items"] != current["items"]
+            if not items_changed:
+                ov_patch = {
+                    f"scene.{key}": candidate[key]
+                    for key in scalar_keys
+                    if key in patch and candidate[key] != current.get(key)
+                }
+                if ov_patch:
+                    self._session.overrides.apply_session_patch(ov_patch)
+                return self.scene_config(layout=layout)
+        current = self._session.media.base_scene(layout=layout)
+        self._session.media.save_scene(current | patch, layout=layout)
+        return self.scene_config(layout=layout)
 
     def scene_profiles(self) -> dict:
         return self._session.media.scene_profiles()
@@ -216,16 +280,99 @@ class LiveFacade:
     def layout_state(self) -> dict:
         return self._session.media.layout_state()
 
-    def set_layout(self, layout: str | None = None, locked: bool | None = None) -> dict:
+    def set_layout(
+        self,
+        layout: str | None = None,
+        locked: bool | None = None,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        if self._use_override(scope):
+            patch: dict = {}
+            if layout is not None:
+                if layout not in {"chat", "karaoke", "game"}:
+                    raise ValueError("未知场景布局，仅支持 chat、karaoke 或 game")
+                patch["scene.obs_layout"] = layout
+            if locked is not None:
+                patch["scene.layout_locked"] = bool(locked)
+            if patch:
+                self._session.overrides.apply_session_patch(patch)
+            return self.layout_state()
         return self._session.media.set_layout(layout=layout, locked=locked)
+
+    def oc_variant(self) -> str:
+        return self._session.oc_variant()
+
+    def set_oc_variant(self, variant: str, *, scope: ControlScope | None = None) -> dict:
+        persistent = not self._use_override(scope)
+        res = self._session.set_oc_variant(variant, persistent=persistent)
+        return res | {"oc_avatar": self._session.oc_projection()}
 
     def music_config(self) -> dict:
         return self._session.media.config()
 
-    def save_music_settings(self, patch: dict, character: dict) -> dict:
-        current = self._session.media.config()
+    def save_music_settings(
+        self,
+        patch: dict,
+        character: dict,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        use_ov = self._use_override(scope)
+        current = self.music_config() if use_ov else self._session.media.base_config()
         model = MusicSettings.model_validate(current | patch)
-        return self._session.media.save_music_settings(model, character)
+        if use_ov:
+            if model.default_mode == "sing" and not self._session.media.singing.describe(character)["available"]:
+                raise ValueError("演唱模型尚未接入，当前点歌使用直接播放")
+            dumped = model.model_dump()
+            ov_patch = {
+                f"music.{key}": dumped[key] for key in patch if key in MusicSettings.model_fields
+            }
+            if ov_patch:
+                self._session.overrides.apply_session_patch(ov_patch)
+            return self.music_config()
+        self._session.media.save_music_settings(model, character)
+        return self.music_config()
+
+    def music_enabled(self) -> bool:
+        return bool(self._session.online_songs.config()["enabled"])
+
+    def online_music_config(self) -> dict:
+        return self._session.online_songs.config()
+
+    def online_music_status(self) -> dict:
+        return self._session.online_songs.status()
+
+    def set_music_enabled(self, enabled: bool, *, scope: ControlScope | None = None) -> dict:
+        flag = bool(enabled)
+        if self._use_override(scope):
+            self._session.overrides.apply_session_patch({"music.enabled": flag})
+        else:
+            cfg = self._session.online_songs.base_config()
+            self._session.store.set("song_requests", cfg | {"enabled": flag})
+        self._session.online_songs.sync()
+        return self.online_music_status()
+
+    async def save_online_music_config(
+        self,
+        data: dict | SongRequestSettings,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        validated = (
+            data.model_dump()
+            if isinstance(data, SongRequestSettings)
+            else SongRequestSettings.model_validate(data).model_dump()
+        )
+        if self._use_override(scope):
+            patch: dict = {"music.enabled": validated["enabled"]}
+            for key in SongRequestSettings.model_fields:
+                if key != "enabled":
+                    patch[f"music.online.{key}"] = validated[key]
+            self._session.overrides.apply_session_patch(patch)
+            self._session.online_songs.sync()
+            return self.online_music_status()
+        return await self._session.online_songs.configure(validated)
 
     def room_context(self) -> dict:
         return self._session.room_context()
@@ -345,11 +492,121 @@ class LiveFacade:
     def rundown_status(self) -> dict:
         return self._session.rundown.snapshot()
 
+    def save_rundown_plan(self, data: dict | RundownPlan, *, scope: ControlScope | None = None) -> dict:
+        if self._use_override(scope):
+            if isinstance(data, dict) and "preset_id" in data and len(data) == 1:
+                return self.apply_rundown_preset(str(data["preset_id"]), scope=scope)
+            model = data if isinstance(data, RundownPlan) else RundownPlan.model_validate(data)
+            self._session.overrides.apply_session_patch({"rundown.plan": model.model_dump()})
+            return self.rundown_status()
+        self._session.rundown.save_plan(data)
+        return self.rundown_status()
+
+    def apply_rundown_preset(self, preset_id: str, *, scope: ControlScope | None = None) -> dict:
+        all_ids = {item["id"] for item in build_presets() + build_session_presets()}
+        if preset_id not in all_ids:
+            raise ValueError("未知节目单预设")
+        if self._use_override(scope):
+            self._session.overrides.apply_session_patch({"rundown.preset": preset_id})
+        else:
+            self._session.rundown.save_plan({"preset_id": preset_id})
+        return self.rundown_status()
+
+    def extend_rundown_segment(self, minutes: int) -> dict:
+        return self._session.rundown.extend_current_segment(minutes)
+
+    async def skip_rundown_segment(self) -> dict:
+        return await self._session.rundown.skip_current_segment()
+
+    async def jump_rundown_segment(self, segment_id: str) -> dict:
+        return await self._session.rundown.jump_to_segment(segment_id)
+
+    def interactive_rules(self) -> dict:
+        return self._session.interactive_rules.get_rules().model_dump()
+
+    def update_interactive_rules(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        if not isinstance(patch, dict):
+            raise ValueError("interactive_rules 载荷须为字典")
+        use_ov = self._use_override(scope)
+        current = self.interactive_rules() if use_ov else self._session.interactive_rules.base_rules().model_dump()
+        merged = merge_effective_dict(current, patch)
+        InteractiveRules.model_validate(merged)
+        if use_ov:
+            self._session.overrides.apply_session_patch({"interactive_rules": patch})
+            return self.interactive_rules()
+        self._session.interactive_rules.save_rules(merged)
+        return self.interactive_rules()
+
     def fine_settings(self) -> dict:
         return self._session.fine_settings()
 
-    def update_fine_settings(self, patch: dict) -> dict:
+    def update_fine_settings(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
+        if not isinstance(patch, dict):
+            raise ValueError("fine-settings 载荷须为对象")
+        if self._use_override(scope):
+            merged = merge_effective_dict(self.fine_settings(), patch)
+            if "cold_director" in patch and patch["cold_director"] is not None:
+                probe = self._session.cold_director.__class__()
+                probe.configure(merged["cold_director"])
+            if "overtime" in patch and patch["overtime"] is not None:
+                probe = self._session.overtime_theater.__class__()
+                probe.configure(merged["overtime"])
+            if "draw_and_guess" in patch and patch["draw_and_guess"] is not None:
+                DrawAndGuessFineSettings.model_validate(merged["draw_and_guess"])
+            if "turtle_soup" in patch and patch["turtle_soup"] is not None:
+                TurtleSoupFineSettings.model_validate(merged["turtle_soup"])
+            self._session.overrides.apply_session_patch({"fine_settings": patch})
+            return self.fine_settings()
         return self._session.save_fine_settings(patch)
+
+    def active_overrides(self) -> dict:
+        return self._session.overrides.summary()
+
+    def clear_overrides(self) -> dict:
+        res = self._session.overrides.clear()
+        self._session.online_songs.sync()
+        return res
+
+    def apply_session_preset(
+        self,
+        preset_id: str,
+        *,
+        overrides: dict | None = None,
+        scope: ControlScope = "session",
+        schedule_id: str | None = None,
+    ) -> dict:
+        if scope == "persistent":
+            raise ValueError("apply_session_preset 仅支持 session 或 schedule 作用域")
+        patch = {} if preset_id == "custom" else preset_patch(preset_id)
+        if overrides:
+            patch.update(flatten_dotted_dict(overrides))
+        self._session.overrides.apply_session_patch(
+            patch,
+            preset_id=preset_id,
+            schedule_id=schedule_id,
+            replace=True,
+        )
+        self._session.online_songs.sync()
+        return self.active_overrides()
+
+    async def create_live_schedule(self, payload: dict | LiveScheduleCreate) -> dict:
+        return await self._session.live_schedules.create(payload)
+
+    def list_live_schedules(self) -> list[dict]:
+        return self._session.live_schedules.list()
+
+    async def cancel_live_schedule(self, schedule_id: str) -> dict:
+        return await self._session.live_schedules.update(schedule_id, {"action": "cancel"})
+
+    async def start_with_session_spec(
+        self,
+        preset_id: str | None = None,
+        *,
+        overrides: dict | None = None,
+    ) -> dict:
+        if preset_id is not None or overrides is not None:
+            self.apply_session_preset(preset_id or "custom", overrides=overrides, scope="session")
+        return await self._session.control("start")
 
     def overtime_status(self) -> dict:
         return self._session.overtime_theater.status()

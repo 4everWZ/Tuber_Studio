@@ -8,9 +8,11 @@ from uuid import uuid4
 
 from pydantic import Field, field_validator, model_validator
 
+from ...core.control_plane import merge_effective_dict
 from ...core.models import StrictModel
 from ..activity_filter import LivePoll
 from ..media import ObsLayoutId
+from .overrides import SESSION_RUNDOWN_PRESET_DEFS
 
 RundownSegmentKind = Literal[
     "chat",
@@ -146,7 +148,7 @@ class RundownPlan(StrictModel):
 
 
 def build_presets() -> list[dict[str, Any]]:
-    return [
+    base_presets = [
         {
             "id": "multi_game_chat",
             "name": "多游戏轮播→闲聊",
@@ -158,44 +160,10 @@ def build_presets() -> list[dict[str, Any]]:
                 auto_switch_layout=True,
                 chat_entry=ChatEntryConfig(opening_mode="chat_opening", opening_chat_minutes=15),
                 segments=[
-                    RundownSegment(
-                        id="seg-opening-chat",
-                        title="开播热聊",
-                        kind="chat",
-                        duration_minutes=15,
-                        obs_layout="chat",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-draw-guess",
-                        title="你画我猜 2.0",
-                        kind="draw_and_guess",
-                        duration_minutes=20,
-                        obs_layout="game",
-                        auto_start_show=True,
-                        graceful_finish=True,
-                        settings={"mode": "aqua_draws", "use_llm": True},
-                    ),
-                    RundownSegment(
-                        id="seg-turtle-soup",
-                        title="灵魂海龟汤",
-                        kind="turtle_soup",
-                        duration_minutes=20,
-                        obs_layout="game",
-                        auto_start_show=True,
-                        graceful_finish=True,
-                        settings={"genre": "mystery", "use_llm": True},
-                    ),
-                    RundownSegment(
-                        id="seg-closing-chat",
-                        title="下播前闲聊",
-                        kind="chat",
-                        duration_minutes=15,
-                        obs_layout="chat",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
+                    RundownSegment(id="seg-opening-chat", title="开播热聊", kind="chat", duration_minutes=15, obs_layout="chat", auto_start_show=False, graceful_finish=False),
+                    RundownSegment(id="seg-draw-guess", title="你画我猜 2.0", kind="draw_and_guess", duration_minutes=20, obs_layout="game", auto_start_show=True, graceful_finish=True, settings={"mode": "aqua_draws", "use_llm": True}),
+                    RundownSegment(id="seg-turtle-soup", title="灵魂海龟汤", kind="turtle_soup", duration_minutes=20, obs_layout="game", auto_start_show=True, graceful_finish=True, settings={"genre": "mystery", "use_llm": True}),
+                    RundownSegment(id="seg-closing-chat", title="下播前闲聊", kind="chat", duration_minutes=15, obs_layout="chat", auto_start_show=False, graceful_finish=False),
                 ],
             ).model_dump(),
         },
@@ -210,42 +178,10 @@ def build_presets() -> list[dict[str, Any]]:
                 auto_switch_layout=True,
                 chat_entry=ChatEntryConfig(opening_mode="chat_opening", opening_chat_minutes=15),
                 segments=[
-                    RundownSegment(
-                        id="seg-opening-chat",
-                        title="开播闲聊",
-                        kind="chat",
-                        duration_minutes=15,
-                        obs_layout="chat",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-stardew",
-                        title="星露谷种田",
-                        kind="stardew_valley",
-                        duration_minutes=30,
-                        obs_layout="game",
-                        auto_start_show=True,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-pvz",
-                        title="植物大战僵尸",
-                        kind="pvz",
-                        duration_minutes=25,
-                        obs_layout="game",
-                        auto_start_show=True,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-closing-chat",
-                        title="晚安闲聊",
-                        kind="chat",
-                        duration_minutes=15,
-                        obs_layout="chat",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
+                    RundownSegment(id="seg-opening-chat", title="开播闲聊", kind="chat", duration_minutes=15, obs_layout="chat", auto_start_show=False, graceful_finish=False),
+                    RundownSegment(id="seg-stardew", title="星露谷种田", kind="stardew_valley", duration_minutes=30, obs_layout="game", auto_start_show=True, graceful_finish=False),
+                    RundownSegment(id="seg-pvz", title="植物大战僵尸", kind="pvz", duration_minutes=25, obs_layout="game", auto_start_show=True, graceful_finish=False),
+                    RundownSegment(id="seg-closing-chat", title="晚安闲聊", kind="chat", duration_minutes=15, obs_layout="chat", auto_start_show=False, graceful_finish=False),
                 ],
             ).model_dump(),
         },
@@ -260,45 +196,26 @@ def build_presets() -> list[dict[str, Any]]:
                 auto_switch_layout=True,
                 chat_entry=ChatEntryConfig(opening_mode="chat_opening", opening_chat_minutes=15),
                 segments=[
-                    RundownSegment(
-                        id="seg-opening-chat",
-                        title="深夜闲聊开场",
-                        kind="chat",
-                        duration_minutes=15,
-                        obs_layout="chat",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-roast-radio",
-                        title="深夜锐评电台",
-                        kind="roast_radio",
-                        duration_minutes=20,
-                        obs_layout="chat",
-                        auto_start_show=True,
-                        graceful_finish=False,
-                    ),
-                    RundownSegment(
-                        id="seg-turtle-soup",
-                        title="海龟汤推理夜",
-                        kind="turtle_soup",
-                        duration_minutes=20,
-                        obs_layout="game",
-                        auto_start_show=True,
-                        graceful_finish=True,
-                    ),
-                    RundownSegment(
-                        id="seg-song-party",
-                        title="夜间点歌听歌会",
-                        kind="song_party",
-                        duration_minutes=20,
-                        obs_layout="karaoke",
-                        auto_start_show=False,
-                        graceful_finish=False,
-                    ),
+                    RundownSegment(id="seg-opening-chat", title="深夜闲聊开场", kind="chat", duration_minutes=15, obs_layout="chat", auto_start_show=False, graceful_finish=False),
+                    RundownSegment(id="seg-roast-radio", title="深夜锐评电台", kind="roast_radio", duration_minutes=20, obs_layout="chat", auto_start_show=True, graceful_finish=False),
+                    RundownSegment(id="seg-turtle-soup", title="海龟汤推理夜", kind="turtle_soup", duration_minutes=20, obs_layout="game", auto_start_show=True, graceful_finish=True),
+                    RundownSegment(id="seg-song-party", title="夜间点歌听歌会", kind="song_party", duration_minutes=20, obs_layout="karaoke", auto_start_show=False, graceful_finish=False),
                 ],
             ).model_dump(),
         },
+    ]
+    return base_presets
+
+
+def build_session_presets() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "description": item["description"],
+            "plan": RundownPlan.model_validate(item["plan"]).model_dump(),
+        }
+        for item in SESSION_RUNDOWN_PRESET_DEFS
     ]
 
 
@@ -328,7 +245,7 @@ class RundownManager:
         self._vote_trigger_voters: set[str] = set()
         self._last_chat_extend_at: float = 0.0
 
-    def plan(self) -> RundownPlan:
+    def base_plan(self) -> RundownPlan:
         raw = self.session.store.get("live_rundown_plan")
         if raw:
             try:
@@ -337,10 +254,36 @@ class RundownManager:
                 pass
         return default_rundown_plan()
 
+    @staticmethod
+    def all_preset_ids() -> list[str]:
+        return [item["id"] for item in build_presets() + build_session_presets()]
+
+    def plan(self) -> RundownPlan:
+        base = self.base_plan()
+        layer = getattr(self.session, "overrides", None)
+        overrides = layer.effective_dict() if layer is not None else {}
+        rundown_ov = overrides.get("rundown") if isinstance(overrides, dict) else None
+        if not isinstance(rundown_ov, dict):
+            return base
+        plan_dict = base.model_dump()
+        preset_id = rundown_ov.get("preset")
+        if isinstance(preset_id, str) and preset_id:
+            all_presets = build_presets() + build_session_presets()
+            preset = next((p for p in all_presets if p["id"] == preset_id), None)
+            if preset is not None:
+                plan_dict = dict(preset["plan"])
+        if isinstance(rundown_ov.get("plan"), dict) and rundown_ov["plan"]:
+            plan_dict = merge_effective_dict(plan_dict, rundown_ov["plan"])
+        try:
+            return RundownPlan.model_validate(plan_dict)
+        except Exception:
+            return base
+
     def save_plan(self, payload: dict[str, Any] | RundownPlan) -> RundownPlan:
         if isinstance(payload, dict) and "preset_id" in payload and len(payload) == 1:
             preset_id = payload["preset_id"]
-            preset = next((p for p in build_presets() if p["id"] == preset_id), None)
+            all_presets = build_presets() + build_session_presets()
+            preset = next((p for p in all_presets if p["id"] == preset_id), None)
             if preset is None:
                 raise ValueError("未知节目单预设")
             model = RundownPlan.model_validate(preset["plan"])
@@ -354,7 +297,11 @@ class RundownManager:
     def _apply_layout(self, layout: ObsLayoutId, plan: RundownPlan) -> bool:
         if not plan.auto_switch_layout:
             return False
-        ls = self.session.media.layout_state()
+        ls = (
+            self.session.layout_state()
+            if hasattr(self.session, "layout_state")
+            else self.session.media.layout_state()
+        )
         if ls["layout_locked"] or ls["active_layout"] == layout:
             return False
         self.session.media.set_layout(layout=layout)
@@ -693,6 +640,18 @@ class RundownManager:
             transition_line=transition_line or f"切换回闲聊，延长 {mins} 分钟",
         )
 
+    def extend_current_segment(self, minutes: int) -> dict[str, Any]:
+        mins = int(minutes)
+        if not (1 <= mins <= 360):
+            raise ValueError("延长时间须在 1 到 360 分钟之间")
+        return self.adjust_time(delta_minutes=mins)
+
+    async def skip_current_segment(self) -> dict[str, Any]:
+        return await self.next(force=True)
+
+    async def jump_to_segment(self, segment_id: str) -> dict[str, Any]:
+        return await self.jump(segment_id=segment_id)
+
     def adjust_time(
         self,
         *,
@@ -981,5 +940,6 @@ class RundownManager:
             "plan": self.plan().model_dump(),
             "state": self.state(now=now),
             "presets": build_presets(),
+            "session_presets": build_session_presets(),
             "game_catalog": list(GAME_CATALOG),
         }

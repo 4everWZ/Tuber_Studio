@@ -98,12 +98,33 @@ class OnlineSongs:
         self.choices = {}
         self.search_times = {}
 
-    def config(self):
+    def base_config(self):
         value = {
             **self.store.get("song_requests", {}),
             "cache_limit_mib": self.runtime.cache.policy()["music_limit_mib"],
         }
         return SongRequestSettings.model_validate(value).model_dump()
+
+    def config(self):
+        value = self.base_config()
+        live = getattr(self.runtime, "live", None)
+        layer = getattr(live, "overrides", None) if live is not None else None
+        overrides = layer.effective_dict() if layer is not None else {}
+        music_ov = overrides.get("music") if isinstance(overrides, dict) else None
+        if not isinstance(music_ov, dict):
+            return value
+        candidate = dict(value)
+        if "enabled" in music_ov and isinstance(music_ov["enabled"], bool):
+            candidate["enabled"] = music_ov["enabled"]
+        online_ov = music_ov.get("online")
+        if isinstance(online_ov, dict):
+            for key, val in online_ov.items():
+                if key in SongRequestSettings.model_fields:
+                    candidate[key] = val
+        try:
+            return SongRequestSettings.model_validate(candidate).model_dump()
+        except Exception:
+            return value
 
     def status(self):
         return {

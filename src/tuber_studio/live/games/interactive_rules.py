@@ -1,10 +1,12 @@
 """Interactive and gift trigger rules for song requests, mini-games, and game livestreaming."""
 
 import re
-from typing import Literal
+from collections.abc import Callable
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...core.control_plane import merge_effective_dict
 from ...core.models import Event
 
 
@@ -181,10 +183,11 @@ def default_rules() -> InteractiveRules:
 
 
 class InteractiveRulesService:
-    def __init__(self, store):
+    def __init__(self, store, *, override_provider: Callable[[], dict[str, Any]] | None = None):
         self.store = store
+        self._override_provider = override_provider
 
-    def get_rules(self) -> InteractiveRules:
+    def base_rules(self) -> InteractiveRules:
         raw = self.store.get("interactive_rules")
         if not raw:
             return default_rules()
@@ -192,6 +195,19 @@ class InteractiveRulesService:
             return InteractiveRules.model_validate(raw)
         except Exception:
             return default_rules()
+
+    def get_rules(self) -> InteractiveRules:
+        base = self.base_rules()
+        if self._override_provider is None:
+            return base
+        overrides = self._override_provider()
+        rules_ov = overrides.get("interactive_rules") if isinstance(overrides, dict) else None
+        if not isinstance(rules_ov, dict) or not rules_ov:
+            return base
+        try:
+            return InteractiveRules.model_validate(merge_effective_dict(base.model_dump(), rules_ov))
+        except Exception:
+            return base
 
     def save_rules(self, rules: InteractiveRules | dict) -> dict:
         if isinstance(rules, dict):

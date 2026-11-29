@@ -3,10 +3,13 @@
 import asyncio
 import hashlib
 import re
-from typing import Literal
+from collections.abc import Callable
+from copy import deepcopy
+from typing import Any, Literal
 
 from pydantic import Field
 
+from ..core.control_plane import merge_effective_dict
 from ..core.models import StrictModel
 from ..infra.inference.providers import Audio
 from .music.audio import MAX_UPLOAD as MAX_UPLOAD
@@ -156,8 +159,16 @@ def _validate_scene_dict(value) -> dict:
 
 
 class LiveMedia:
-    def __init__(self, settings, store, *, singing_provider=None):
+    def __init__(
+        self,
+        settings,
+        store,
+        *,
+        singing_provider=None,
+        override_provider: Callable[[], dict[str, Any]] | None = None,
+    ):
         self.settings, self.store = settings, store
+        self._override_provider = override_provider
         self.directory = settings.runtime / "music"
         if self.directory.is_symlink():
             raise ValueError("音乐目录不能使用链接")
@@ -165,6 +176,12 @@ class LiveMedia:
         from .music.singing import SingingService
 
         self.singing = SingingService(settings, self, singing_provider)
+
+    def _overrides(self) -> dict[str, Any]:
+        if self._override_provider is None:
+            return {}
+        data = self._override_provider()
+        return data if isinstance(data, dict) else {}
 
     def blob(self, identity):
         if not isinstance(identity, str) or not BLOB.fullmatch(identity):
@@ -180,16 +197,29 @@ class LiveMedia:
                     return path
         raise ValueError("音乐素材不存在")
 
-    def config(self):
+    def base_config(self):
         return MusicSettings.model_validate(self.store.get("music_settings", {})).model_dump()
+
+    def config(self):
+        base = self.base_config()
+        music_ov = self._overrides().get("music")
+        if not isinstance(music_ov, dict):
+            return base
+        music_fields = {k: v for k, v in music_ov.items() if k in MusicSettings.model_fields}
+        if not music_fields:
+            return base
+        try:
+            return MusicSettings.model_validate(merge_effective_dict(base, music_fields)).model_dump()
+        except Exception:
+            return base
 
     def save_music_settings(self, data, character):
         if data.default_mode == "sing" and not self.singing.describe(character)["available"]:
             raise ValueError("演唱模型尚未接入，当前点歌使用直接播放")
         self.store.set("music_settings", data.model_dump())
-        return self.config()
+        return self.base_config()
 
-    def layout_state(self) -> dict:
+    def base_layout_state(self) -> dict:
         raw = self.store.get("live_scene_layout", {})
         if not isinstance(raw, dict):
             raw = {}
@@ -199,14 +229,25 @@ class LiveMedia:
             "layout_locked": bool(raw.get("layout_locked", False)),
         }
 
+    def layout_state(self) -> dict:
+        state = self.base_layout_state()
+        scene_ov = self._overrides().get("scene")
+        if isinstance(scene_ov, dict):
+            obs_layout = scene_ov.get("obs_layout")
+            if obs_layout in VALID_LAYOUTS:
+                state["active_layout"] = obs_layout
+            if "layout_locked" in scene_ov and isinstance(scene_ov["layout_locked"], bool):
+                state["layout_locked"] = scene_ov["layout_locked"]
+        return state
+
     def set_layout(self, layout: str | None = None, locked: bool | None = None) -> dict:
-        state = self.layout_state()
+        state = self.base_layout_state()
         if layout is not None:
             state["active_layout"] = _normalize_layout(layout)
         if locked is not None:
             state["layout_locked"] = bool(locked)
         self.store.set("live_scene_layout", state)
-        return state
+        return self.layout_state()
 
     def _profiles(self) -> dict[str, dict]:
         raw = self.store.get("live_scene_profiles")
@@ -243,9 +284,23 @@ class LiveMedia:
             },
         }
 
+    def base_scene(self, layout: str | None = None):
+        target = _normalize_layout(layout) if layout is not None else self.base_layout_state()["active_layout"]
+        return deepcopy(self.scene_for(target))
+
     def scene(self, layout: str | None = None):
         target = _normalize_layout(layout) if layout is not None else self.layout_state()["active_layout"]
-        return self.scene_for(target)
+        base = deepcopy(self.scene_for(target))
+        scene_ov = self._overrides().get("scene")
+        if not isinstance(scene_ov, dict):
+            return base
+        patch = {k: v for k, v in scene_ov.items() if k in {"background", "title", "width", "height"}}
+        if not patch:
+            return base
+        try:
+            return Scene.model_validate(base | patch).model_dump()
+        except Exception:
+            return base
 
     def save_scene(self, value, layout: str | None = None):
         target = _normalize_layout(layout) if layout is not None else self.layout_state()["active_layout"]
