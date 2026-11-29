@@ -594,11 +594,12 @@ async def test_route_tools_schema_normalization_and_intent_guards(settings):
         {"action": "identity_read", "identity_subject": "owner"},
     )
     assert [item.subject for item in owner_route.identities] == ["bilibili_owner"]
-    setting_route = turn_router._route_from_tool_call(
-        "instant_read",
-        {"action": "daily_settings", "settings_group": "music", "setting_fields": '["cooldown_seconds"]'},
+    control_route = turn_router._route_from_tool_call(
+        "direct_action",
+        {"action": "configure_control", "domains": '["live", "persona"]', "mode": "read"},
     )
-    assert setting_route.setting_fields == ["cooldown_seconds"]
+    assert control_route.control_domains == ["live", "persona"]
+    assert control_route.control_mode == "read"
 
     ctx = ChatContext(rt, rt.store, app.state.browsing, app.state.dynamics)
     char = rt.character

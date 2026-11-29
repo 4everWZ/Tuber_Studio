@@ -4,7 +4,7 @@ import json
 
 from ...memory_organizer import recall as recall_memory
 from ...tasks.delegation import function
-from ..lookup import workbench_tools, workshop_lookup
+from ..lookup import workshop_lookup
 from ..lookup.operator_task_patch import TaskPatch
 from ..models import (
     _DIRECT_CHANGES,
@@ -21,8 +21,6 @@ _PRIMARY_READ_ACTIONS = (
     workshop_lookup.LOOKUP_TOOL,
     "watch_totals",
     recall_memory.NAME,
-    "daily_settings",
-    "pet_settings",
     "workbench_capabilities",
     "operation_status",
     "live_status",
@@ -138,7 +136,7 @@ def direct_tool_actions() -> tuple[str, ...]:
             "prepare_publication", "outgoing_queue", "identity_read",
             workshop_lookup.LOOKUP_TOOL, recall_memory.NAME,
             "owner_profile", "owner_binding", "operating_account", "operation_status",
-            "web_lookup", "workbench_capabilities", "pet_settings", "daily_settings",
+            "web_lookup", "workbench_capabilities",
             "meme_gallery_status", "configure_control",
         }
     ) - _OWNER_UI_ONLY
@@ -156,7 +154,6 @@ def _delegation_reads(runtime):
 def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False, allow_identity_read=True,
                 has_clarification=False):
     """Build the 7 compact flat Responses tools without object_ref-based pruning."""
-    groups = workbench_tools.settings_menu()
     object_enum = [item["ref"] for item in candidates] if candidates else []
     object_schema = (
         {"type": "string", "enum": object_enum} if object_enum else {"type": "string", "maxLength": 40}
@@ -246,7 +243,6 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         read_actions = [a for a in _PRIMARY_READ_ACTIONS if a in allowed_reads] + [
             a for a in allowed_reads if a not in _PRIMARY_READ_ACTIONS
         ]
-        group_hints = "、".join(f"{name}({label})" for name, label in groups.items())
         menu.append(
             tool(
                 "instant_read",
@@ -255,8 +251,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "workshop_lookup=查今天/昨天/具体日期（YYYY-MM-DD）或已知BV的已看视频、原视频链接、已发动态及编号（必填 collection=video|comment|dynamic，day仅填today/yesterday/YYYY-MM-DD，严禁填上周或模糊时段）；"
                 "recall_memory=按话题回查过往/上周/较早的原评、评论内容、经历、记忆或私聊（回查上周/历史原评必选此项，填 topic；追问 candidates 中的 recalled_source 时填 object_ref）；"
                 "operation_status=当场问自主运营状态；live_status=当场问直播间开播状态；"
-                f"daily_settings=查当前设置（可选 {group_hints}，必填 settings_group 与 settings_read_only=true，具体字段填 setting_fields）；"
-                "pet_settings=查当前宠物设置；workbench_capabilities=问能调哪些设置或工具；"
+                "workbench_capabilities=问能调哪些设置或工具；"
                 "owner_profile=去B站联网核验/去看绑定主人的最新B站主页资料；"
                 "owner_binding=查本地记录的绑定主人B站主页链接和UID（不联网，用于问主人/他的主页、链接、UID）；"
                 "operating_account=查当前登录的B站运营账号昵称和UID；"
@@ -274,9 +269,6 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                     "part": {"type": "integer", "minimum": 1},
                     "seconds": {"type": "number", "minimum": 0},
                     "watch_day": {"type": "string", "maxLength": 20},
-                    "settings_group": {"type": "string", "enum": list(groups)} if groups else {"type": "string", "maxLength": 40},
-                    "setting_fields": {"type": "array", "maxItems": 12, "items": {"type": "string", "maxLength": 60}},
-                    "settings_read_only": {"type": "boolean"},
                     "publication_channel": {"type": "string", "enum": ["dynamics", "comments", "messages"]},
                     "identity_subject": {"type": "string", "enum": ["bilibili_owner", "operating_account", "both"]},
                     "continue_research": {"type": "boolean"},
@@ -295,20 +287,29 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
             "domains": {
                 "type": "array",
                 "maxItems": 4,
-                "items": {"type": "string", "enum": ["live", "operations", "system"]},
-                "description": "当 action=configure_control 时选择目标控制域（直播间/场次/点歌/玩法/形象选 live，自主运营/刷视频/inbox私信/配额/发评方式/定时排班选 operations，系统与27B网关/配额健康度或高危权限选 system）。",
+                "items": {"type": "string", "enum": ["live", "operations", "persona", "system"]},
+                "description": (
+                    "当 action=configure_control 时选择目标控制域（可多选：直播间/场次/点歌/玩法/画布/OC变体选 live；"
+                    "自主运营/刷视频/inbox私信/配额/发评方式/定时排班选 operations；"
+                    "对话场景模式 daily/radio/gaming/casual、音色、桌面宠物、公开或私密记忆、表情包收割配置与订阅源同步选 persona；"
+                    "系统与27B网关/配额健康度或高危权限选 system）。"
+                ),
             },
             "scope_hint": {
                 "type": "string",
                 "enum": ["auto", "persistent", "session", "schedule"],
                 "description": "当 action=configure_control 时指定作用域：今晚/本场/临时选 session，预约时段选 schedule，永久默认选 persistent，否则选 auto。",
             },
+            "mode": {
+                "type": "string",
+                "enum": ["auto", "read", "write"],
+                "description": "当 action=configure_control 时：仅查询当前配置或健康状态选 read，修改或执行控制选 write 或 auto。",
+            },
             "topic": {"type": "string", "maxLength": 200},
             "memory_content": {"type": "string", "maxLength": 1000},
             "memory_tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 40}},
             "object_ref": object_schema,
             "reference": {"type": "string", "maxLength": 90},
-            "settings_group": {"type": "string", "enum": list(groups)} if groups else {"type": "string", "maxLength": 40},
             "game": {"type": "string", "enum": ["stardew_valley", "pvz"]},
             "game_action": {
                 "type": "string",
@@ -328,7 +329,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         menu.append(
             tool(
                 "direct_action",
-                "单轮立即修改设置、长期记忆或执行控制（仅当明确要求配置或切换直播场次/预设/形象/点歌/互动玩法/节目单/预约直播/自主运营管道与配额/查询系统网关与配额健康 configure_control、开启自主运营 start_operations、设置/查询/取消定时或时间段自主运营 schedule_operations、改变日常设置、切换宠物表情、保存/更新/忘记记忆 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频或抽帧、暂停/恢复任务或停止 stop 时使用；纯闲聊或假设禁止选此项）。",
+                "单轮立即查看/修改控制配置、长期记忆或执行控制（凡是调整或查询 live 直播场次/预设/OC变体/点歌/玩法/节目单/预约、operations 自主运营管道/配额/发评方式/定时排班、persona 场景模式/音色/桌面宠物/公开或私密记忆/图库收割配置、system 健康度与受保护权限引导，统一选 configure_control(domains, scope_hint, mode)；也可用于开启自主运营 start_operations、定时自主运营 schedule_operations、记忆快捷操作 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频/抽帧、游戏或直播交接、停止 stop；纯闲聊或假设禁止选此项）。",
                 with_clarification(direct_props),
                 required=("action",),
             )

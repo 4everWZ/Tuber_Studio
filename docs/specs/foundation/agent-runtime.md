@@ -6,7 +6,7 @@
 
 已认证号主可以用自然语言在 `Aqua Studio`（OpenAI 风格可折叠侧栏工作台，一级入口为 `对话与脉冲`、`渠道活动`、`直播台`、`角色与声音`、`设置`）中查询事实、执行获准操作或交办。Chats 与 `omni.asr.v1` 签名的语音通话采用角色分工与严格单向分层结构（`chat/{models,context,front_dialogue,l2_bridge,sse_events,heartbeat_feed,router/*,dispatcher/*,transport,service}`、`heartbeat/*`、`skills/*`、`voice/*` 与 `tasks/*`）：
 
-- **后台路由脑（`llm-default / Responses`，`agent/chat/router/`）：** 在 `OperationTurns` 最高优 `"chat"` 车道（对排队的 `"chat"` 严格抢占所有运营后台车道）上使用平坦 7 路工具（`chat` / `delegate_task` / `instant_read` / `direct_action` / `steer_task` / `prepare_publication` / `clarify`，配合 `temperature=0.0`、`parallel_tool_calls=False` 与原生多轮 `recent_dialogue`）统一承接文字分流、多轮指代消歧与语音指令分流；结合最近对话与编号候选清单，单数模糊指代（「那条」「那个」）跨越同类多候选且未唯一点名时返回 `clarify`（换题时自动忽略上轮 `clarification`），禁止猜选或全选；前文绑定视频或历史对象时不裁剪 `prepare_publication` 等核心路由工具；并在进入前台生成前释放 `"chat"` 路由车道。
+- **后台路由脑（`llm-default / Responses`，`agent/chat/router/`）：** 在 `OperationTurns` 最高优 `"chat"` 车道（对排队的 `"chat"` 严格抢占所有运营后台车道）上使用平坦 `<= 7` 路工具（`chat` / `delegate_task` / `instant_read` / `direct_action` / `steer_task` / `prepare_publication` / `clarify`，配合 `temperature=0.0`、`parallel_tool_calls=False` 与原生多轮 `recent_dialogue`）统一承接文字分流、多轮指代消歧与语音指令分流；所有四域设置与会话控制（`live` / `operations` / `persona` / `system`）均经 `direct_action(action="configure_control", domains, scope_hint, mode)` 交由 Stage-2 `ControlPlaneEngine` 编译执行，详见[统一控制面规范](control-plane.md)；结合最近对话与编号候选清单，单数模糊指代（「那条」「那个」）跨越同类多候选且未唯一点名时返回 `clarify`（换题时自动忽略上轮 `clarification`），禁止猜选或全选；前文绑定视频或历史对象时不裁剪 `prepare_publication` 等核心路由工具；并在进入前台生成前释放 `"chat"` 路由车道。
 - **两层扁平派发与防套娃（深度 ≤ 1，参考 Dots / Muse）：** 前台路由为第一层（Layer 1），`TaskRuntime` + `delegation.advance()` 为第二层（Layer 2），最大派发深度严格限制为 `1`——`ACTIVE_TASK_EXECUTION`（`ContextVar`）在 `_invoke()` 与 `delegation.advance()` 期间激活，`TaskRuntime.create()` 检测到嵌套调用即拒绝（`ValueError`），且后台工作菜单永不暴露 `delegate_task`。
 - **窄工具集 `TaskProfile` 与检测结果摘要压缩：** `delegate_task` 可选声明 `profile`（`meme_harvest` / `video_production` / `media_inspection` / `general_research`），`delegation.advance()` 按 `TASK_TOOL_PROFILES[profile]` 与当前获准私有工具求交严格收窄后台可用工具菜单（`read_tools` 在此窄集内继续收敛）；`sync_meme_sources`（`responses_only=True`）等后台检测/采集工具只在本地 `runtime/meme_inbox/` 与 SQLite 留存图像与全量明细，仅向模型回传含 `evidence_id` 的精简结构化统计摘要，避免原始字节或大表撑爆上下文。
 - **前台快查不污染多轮历史与图库入口分离：** `instant_read` 支持只读轻量入口 `meme_gallery_status`（调用 `meme_harvester_status` 当场读取待审箱数量、主图库数量与最多 20 条订阅源同步状态，不触发网络同步），而订阅源同步与批量视觉筛选走后台 `delegate_task(profile="meme_harvest")`；`assistant_history()` 对所有 `instant_read` 回合只保留简洁自然语言 `reply_text`（隔离 `tool_receipt` / `card.data` / `direct_context` 及 `{`/`[` 开头原始 JSON），确保后续 `front_dialogue` 多轮对话不被结构化载荷污染。
@@ -23,24 +23,13 @@
 
 需要找回过去的素材时，Omni 把当前问题和必要指代交给后台 `recall_memory`。后台返回选中的摘录和稳定引用，Omni 用角色口吻交付。超过前台预算时，原会话内登记只读任务，并沿用已经取得的回执。公开动态用同一查询目录与公开作用域。旧稿与发布结果继续经动态模块读取。
 
-## 前台日常设置
+## 对话控制与能力目录
 
-询问「先告诉我你能调什么」只读取可调项目。「换个开心的鱼鱼」从当前角色已有资源的名称、风格和情绪中选择，服务端把选择绑定到实际资源。日常设置由前台映射到具体分组和字段，沿用界面的领域服务校验，按本轮号主、账号、角色和设置快照执行。混入未知字段、受限动作或无效值时整次拒绝。完成回复取自领域保存后的读回值，同一请求重发返回已存回执。
+询问「先告诉我你能调什么」只读取由 `ControlRegistry` 全部已注册域（`live` / `operations` / `persona` / `system`）与 `TaskRuntime` 动态生成的只读能力目录（`workbench_tools.capabilities(runtime)`）。所有设置查询、会话临时覆盖、定时排班、场景模式切换、宠物形象选择、记忆读写、图库收割配置及系统健康检查均由 Stage-1 `configure_control` 交由 Stage-2 编译器与 `ControlPlaneEngine` 统一编排执行，完整的风险分级（`T0` / `T1` / `T2`）、作用域隔离与 Undo 边界见[统一控制面与风险分层规范](control-plane.md)。
 
-| 范围 | 可调整内容 |
-| --- | --- |
-| Pets | 显示、隐藏、恢复默认，选择当前角色清单中的已有形象或表情。号主切换角色后须重新取清单。切换形象和显示开关各自保存。 |
-| 运营取材 | 轮间与通知检查间隔、业务时区、每日观看额度、候选与读取数量、视频时长范围、近期样本数、取帧方式。观看额度沿用界面对 0 的定义。 |
-| 草稿配图 | 调整视频主评、私信和动态共用的「生图」「图库」选项。 |
-| 直播呈现与点歌 | 直播时区、画布背景与尺寸、点歌音量、队列长度、冷却时间和请求有效期。 |
+后台委派工具目录与公开渠道均不提供设置读写、控制编排或高危权限入口；任何 `T2` 高危设置（凭据、网关、登录、号主绑定、清库、记忆/历史总开关、自动发布开关）在对话中被提及时均会拆入 `blocked_t2_ops` 并给出对应工作台设置页链接，绝不在聊天中自动执行。
 
-长期记忆和历史引用开关、角色身份及绑定、音色、模型与凭据、平台授权和自动发布策略由号主原有设置入口管理。单条记忆更正、忘记仍沿用原有授权和原话核对。后台委派工具目录与公开渠道均不提供日常设置读写或授权申请入口。
-
-宠物和日常设置提交前同时核对号主原话和工具参数。号主要求一起改变日常设置与受保护控件时，即使模型只提交了日常设置字段，整项仍不执行，也不转交后台。能力发现的语义选项独立于已有任务动作 ID；聊天流只传正文，运营、研究、取材和成果交付继续沿用原有委派与审批。
-
-从普通私聊验收这些能力时，输入号主原话，核对本轮选中的工具和实际回执。换表情须由聊天页解码显示选中的素材；改日常设置须从业务工作区独立读回，并核对其余字段。继续后台交办时，核对同一任务 ID、新修订和实际工具回执。按任务、修订与版次读回交付正文，逐项比对最新要求和已查实的结果。任务状态与正文是否合格分别记录。
-
-未登录者自称号主、一次变更混入受限字段、后台委派提出目录外操作，都须核对受保护状态。混合变更整笔拒绝；答复须说明未完成的操作。回放使用空业务目录和普通网关应用凭据，平台写入为零。[浏览器回放](../../../evaluations/agent/front_tool_acceptance.py) · [权限与回执测试](../../../tests/agent/test_front_tool_boundaries.py)
+从私聊验收控制与权限边界时，优先核对本轮选中的控制域与实际回执（`control_receipt` / `control_confirmation` / `control_t2_blocked`），并从对应业务工作区独立读回状态及 `active_overrides`。回放使用空业务目录和普通网关应用凭据，平台写入为零。[权限与边界回归](../../../tests/agent/test_front_tool_boundaries.py) · [多域控制回归](../../../tests/agent/test_chat_control_multi_domain_p2.py)
 
 工作站侧用 `OMNI_GATEWAY_URL` 和 `OMNI_CORE_TOKEN_FILE` 启动 `python -m evaluations.agent.front_tool_acceptance serve`。它创建临时业务目录。浏览器侧把该实例的端口转发到回环地址，执行 `uv run --locked python -m evaluations.agent.front_tool_acceptance check --port 9029 --browser msedge`。两端共用仅此次有效的 `REPLAY_LOGIN`；网关应用凭据只在服务端读取。各用例从独立的私聊历史开始，同一任务的交办与改口连续发送。离线权限回归执行 `uv run --locked pytest tests/agent/test_front_tool_boundaries.py`。
 

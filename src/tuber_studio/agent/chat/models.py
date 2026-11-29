@@ -65,10 +65,10 @@ _ROUTE_READ_ACTIONS = (
     "operating_account", "operation_status", "web_lookup", "task_status",
     "workbench_capabilities", "outgoing_queue", "identity_read",
     LOOKUP_TOOL, "watch_totals", recall_memory.NAME, "memory_summary",
-    "daily_settings", "pet_settings", "meme_gallery_status",
+    "meme_gallery_status",
 )
 _ROUTE_CHANGE_ACTIONS = (
-    "daily_settings", "pet_settings", "remember_event", "forget_memory",
+    "remember_event", "forget_memory",
     "save_memory", "update_memory", "delete_memory",
     "live_preference", "live_handoff", "game_handoff", "dynamic", "edit_dynamic",
     "browse", "full_video", "start_operations", "schedule_operations", "stop", "resume_video", "inspect_video_frame",
@@ -107,7 +107,6 @@ _CURRENT_SCOPE_READS = {
     "clock", "game_status", "live_status", "operating_account", "operation_status", "workbench_capabilities",
     "outgoing_queue", "meme_gallery_status",
 }
-_SETTING_ACTIONS = {"daily_settings", "pet_settings"}
 _OWNER_RELATION = re.compile(
     r"主人|号主|饲主|谁家|谁.{0,6}(?:养|照顾)|哪.{0,6}(?:养|照顾)|(?:养|照顾)(?:着)?你|属于谁"
 )
@@ -172,7 +171,7 @@ _NONCANCELLABLE_ACTIONS = {
     "browse", "full_video", "inspect_video_frame", "stop", "resume_video", "game_handoff",
     "dynamic", "edit_dynamic", "remember_event", "forget_memory",
     "save_memory", "update_memory", "delete_memory", "live_preference", "live_handoff",
-    "daily_settings", "pet_settings", "schedule_operations", "configure_control",
+    "schedule_operations", "configure_control",
 }
 
 
@@ -279,7 +278,7 @@ class ChatIntent(StrictModel):
         "game_status", "game_handoff", "live_history", "owner_profile", "owner_binding", "operating_account",
         "operation_status", "web_lookup", "task_status", "agent_task", "steer_task", "cancel_task",
         "pause_task", "resume_task", "watch_goal",
-        "workbench_capabilities", "pet_settings", "daily_settings", "meme_gallery_status",
+        "workbench_capabilities", "meme_gallery_status",
         "outgoing_queue", "prepare_publication", "workshop_lookup", "recall_memory",
         "configure_control",
     ]
@@ -314,6 +313,9 @@ class ChatIntent(StrictModel):
     control_scope_hint: Literal["auto", "persistent", "session", "schedule"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    control_mode: Literal["auto", "read", "write"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class TemporaryMessage(StrictModel):
@@ -342,8 +344,6 @@ class ChatTurn(StrictModel):
 
     @model_validator(mode="after")
     def private_window(self):
-        if self.intent and self.intent.action in {"pet_settings", "daily_settings"}:
-            raise ValueError("请通过对话直接说明要修改的日常设置")
         if self.window and not self.temporary:
             raise ValueError("本轮窗口只用于临时对话")
         if self.call_context and not self.call_scope:
@@ -462,6 +462,7 @@ class TurnRoute(StrictModel):
         default_factory=list, max_length=4,
     )
     control_scope_hint: Literal["auto", "persistent", "session", "schedule"] | None = None
+    control_mode: Literal["auto", "read", "write"] | None = None
 
     @model_validator(mode="after")
     def _validate_route_action(self):

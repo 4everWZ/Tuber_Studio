@@ -11,6 +11,11 @@ from uuid import uuid4
 from ...core.control_plane import merge_effective_dict
 from ...core.store import character_card
 from ...persona.characters.performance import performance
+
+try:
+    from ...persona.control_specs import clear_persona_overrides as _clear_persona_overrides
+except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
+    _clear_persona_overrides = None
 from ..activity_filter import LiveActivityFilter
 from ..games.draw_and_guess import DrawAndGuessService
 from ..games.game_livestream import GameLivestreamService
@@ -199,6 +204,8 @@ class LiveSessionState:
             self.cold_director.reset()
             self.live_schedules.on_manual_stop()
             self.overrides.clear()
+            if callable(_clear_persona_overrides):
+                _clear_persona_overrides(self.store)
             await self.send_overlay({"type": "scene"})
             self.clear_queue()
             await self.cancel_current("停止会话")

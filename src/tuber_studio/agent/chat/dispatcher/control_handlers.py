@@ -15,6 +15,7 @@ from ....core.control_plane import (
     ControlOp,
     ControlPlanPreview,
     ControlScope,
+    flatten_dotted_dict,
 )
 from ....core.store import dump
 from ....operations.facade import (
@@ -43,7 +44,14 @@ _OPERATIONS_CUE = re.compile(
     re.I,
 )
 _LIVE_CUE = re.compile(
-    r"直播|开播|preset|chat|歌回|点歌|海龟汤|你画我猜|吐槽|Q\s*版|成熟版|形象|立绘|画布|节目单",
+    r"直播|开播|preset|chat|歌回|点歌|海龟汤|你画我猜|吐槽|Q\s*版|成熟版|直播形象|立绘|画布|节目单",
+    re.I,
+)
+_PERSONA_CUE = re.compile(
+    r"电台|深夜电台|开黑|闲聊模式|日常模式|场景模式|scene_mode|"
+    r"音色|声线|voice|宠物|桌面宠物|小鲸鱼|鱼鱼|换个.*表情|默认形象|pets?|"
+    r"公开记忆|私[有密]?记忆|记[进住下到].{0,8}记忆|记住|忘[记掉]|"
+    r"图库|表情包|待审箱|订阅源|评论.{0,4}收[图割]|同步间隔|harvester",
     re.I,
 )
 _SCOPE_LABELS = {
@@ -64,8 +72,9 @@ def _infer_domains(
     has_sys = bool(_SYSTEM_CUE.search(message))
     has_ops = bool(_OPERATIONS_CUE.search(message))
     has_live = bool(_LIVE_CUE.search(message))
+    has_persona = bool(_PERSONA_CUE.search(message))
     if _HEALTH_QUERY_CUE.search(message) and not re.search(
-        r"开启|打开|关闭|停|每小时|每天|预留|冷却|自动.{0,3}(?:发|赞|收藏)|只开|不开",
+        r"开启|打开|关闭|停|每小时|每天|预留|冷却|自动.{0,3}(?:发|赞|收藏)|只开|不开|切|换|记",
         message,
     ):
         return ["system"]
@@ -74,6 +83,8 @@ def _infer_domains(
         domains.append("operations")
     if has_live:
         domains.append("live")
+    if has_persona:
+        domains.append("persona")
     if has_sys:
         domains.append("system")
     return domains or list(default_domains or ["live"])
@@ -205,9 +216,9 @@ def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool
     sched_msgs = [m for m in sched_msgs if m]
     if sched_msgs:
         text = " ".join(sched_msgs)
-    elif any(diff.target == "automation.stop" for diff in receipt.diffs):
+    elif len(receipt.diffs) == 1 and receipt.diffs[0].target == "automation.stop":
         text = "自主运营当前已停止。" if already_off else "已请求自主运营收尾。"
-    elif any(diff.target == "schedules.cancel" for diff in receipt.diffs):
+    elif len(receipt.diffs) == 1 and receipt.diffs[0].target == "schedules.cancel":
         cancelled_n = sum(1 for diff in receipt.diffs if diff.target == "schedules.cancel")
         text = f"已取消 {cancelled_n} 项定时自主运营计划。"
     else:
@@ -313,6 +324,82 @@ async def _execute_or_preview_batch(
     }
 
 
+def _format_read_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "开启" if value else "关闭"
+    if value is None:
+        return "默认"
+    return str(value)
+
+
+def _read_control_domains(
+    dispatcher: Any,
+    char: dict[str, Any],
+    domains: list[str],
+    scope: ControlScope,
+    message: str,
+) -> dict[str, Any]:
+    ctx = dispatcher.ctx
+    registry = dispatcher.control_registry
+    readable_values: dict[str, Any] = {}
+    parts: list[str] = []
+    text = message.strip()
+    entries: list[tuple[str, str, Any, set[str]]] = []
+
+    for domain in domains:
+        if not registry.has_domain(domain):
+            continue
+        prov = registry.provider(domain)
+        raw_snap = prov.read_snapshot(ctx.runtime, scope=scope)
+        snap = flatten_dotted_dict(raw_snap) if isinstance(raw_snap, dict) else {}
+        for spec in prov.specs():
+            if spec.risk_tier == "T2" or spec.kind == "action":
+                continue
+            if spec.target in snap:
+                val = snap[spec.target]
+            else:
+                try:
+                    val = prov.read_value(ctx.runtime, spec.target, scope=scope)
+                except Exception:
+                    continue
+            readable_values[spec.target] = val
+            parts.append(f"{spec.title}为{_format_read_value(val)}")
+            terms = {spec.title[i : i + 2] for i in range(max(1, len(spec.title) - 1)) if len(spec.title[i : i + 2]) == 2}
+            entries.append((spec.target, spec.title, val, terms))
+
+    term_counts: dict[str, int] = {}
+    for _, _, _, terms in entries:
+        for term in terms:
+            term_counts[term] = term_counts.get(term, 0) + 1
+
+    exact_matches: dict[str, Any] = {}
+    exact_parts: list[str] = []
+    broad_matches: dict[str, Any] = {}
+    broad_parts: list[str] = []
+    for target, title, val, terms in entries:
+        unique_terms = {term for term in terms if term_counts.get(term, 0) == 1}
+        if target in text or title in text or any(term in text for term in unique_terms):
+            exact_matches[target] = val
+            exact_parts.append(f"{title}为{_format_read_value(val)}")
+        elif any(term in text for term in terms):
+            broad_matches[target] = val
+            broad_parts.append(f"{title}为{_format_read_value(val)}")
+
+    selected_values = exact_matches or broad_matches or readable_values
+    selected_parts = exact_parts or broad_parts or parts[:8]
+    summary = "，".join(selected_parts) if selected_parts else "已读取当前配置状态"
+    return {
+        "reply_text": f"当前控制配置：{summary}。",
+        "binding": ctx.control_binding(char),
+        "card": None,
+        "tool_receipt": {
+            "action": "read",
+            "group": ",".join(domains),
+            "values": selected_values,
+        },
+    }
+
+
 async def handle_configure_control(
     dispatcher: Any,
     intent: Any,
@@ -334,8 +421,22 @@ async def handle_configure_control(
         default_domains=default_domains,
     )
     scope_hint = getattr(intent, "control_scope_hint", None) or "auto"
+    control_mode = getattr(intent, "control_mode", None) or "auto"
+    if control_mode == "read" and domains != ["system"]:
+        from ...control import infer_control_scope
+
+        read_scope, _ = infer_control_scope(ctx.runtime, data.message, scope_hint)
+        return _read_control_domains(dispatcher, char, domains, read_scope, data.message)
+
     compile_ctx = dict(task_context or {})
     compile_ctx.setdefault("now_iso", operator_facts.now(ctx.browsing).isoformat())
+    if "persona" in domains and "recent_dialogue" not in compile_ctx:
+        try:
+            recent = ctx.assistant_history(char, ctx.account(), discussion=True)
+            if recent:
+                compile_ctx["recent_dialogue"] = recent[-6:]
+        except Exception:
+            pass
 
     try:
         batch = await compile_control_batch(
@@ -793,8 +894,17 @@ async def clear_control_overrides(dispatcher: Any, domain: str) -> dict[str, Any
     res = prov.clear_overrides(dispatcher.ctx.runtime)
     if inspect.isawaitable(res):
         res = await res
+    cleared_domains = [domain]
+    if domain == "live" and registry.has_domain("persona"):
+        persona_prov = registry.provider("persona")
+        persona_ov = persona_prov.active_overrides(dispatcher.ctx.runtime)
+        if isinstance(persona_ov, dict) and persona_ov.get("active"):
+            p_res = persona_prov.clear_overrides(dispatcher.ctx.runtime)
+            if inspect.isawaitable(p_res):
+                await p_res
+            cleared_domains.append("persona")
     dispatcher.notify_control_updated(
-        domains=[domain],
+        domains=cleared_domains,
         scope="persistent",
         batch_id=None,
         action="cleared",

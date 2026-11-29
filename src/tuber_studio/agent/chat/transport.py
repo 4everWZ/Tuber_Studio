@@ -29,7 +29,6 @@ from .models import (
     _EVENT_ACTIONS,
     _NONCANCELLABLE_ACTIONS,
     _PRESENTED_READS,
-    _SETTING_ACTIONS,
     _TASK_CONTROLS,
     _TASK_REFERENCE_ACTIONS,
     ChatIntent,
@@ -198,7 +197,7 @@ class ChatTransport:
                 "owner_source": ctx.private_owner,
                 "execution_scope": ctx.runtime.tasks.scope(),
             }
-        if intent.action in _SETTING_ACTIONS and (receipt := result.get("tool_receipt")):
+        if intent.action == "configure_control" and (receipt := result.get("tool_receipt")) and receipt.get("action") == "read":
             result["direct_context"] = {
                 "action": intent.action,
                 "group": receipt["group"],
@@ -559,11 +558,7 @@ class ChatTransport:
                 else:
                     events, tasks, focus = {}, {}, None
                 source = {"call_origin": call_origin} if call_origin else {}
-                present = (
-                    routing_active
-                    and intent.action in _PRESENTED_READS
-                    and (intent.action not in _SETTING_ACTIONS or intent._settings_read_only)
-                )
+                present = routing_active and intent.action in _PRESENTED_READS
                 permission = (object_scope(runtime), history_preference(runtime)) if present else None
                 runner = action_runner or self.dispatcher.execute
                 activity_id = f"act:{request_id}:{intent.action}"
@@ -627,7 +622,7 @@ class ChatTransport:
                     if permission != (object_scope(runtime), history_preference(runtime)):
                         raise HTTPException(409, "读取权限已变化，请重新查询")
                     if intent.action not in (
-                        _CURRENT_SCOPE_READS | _SETTING_ACTIONS | {"web_lookup", "owner_binding", "owner_profile"}
+                        _CURRENT_SCOPE_READS | {"web_lookup", "owner_binding", "owner_profile"}
                     ):
                         result = await front_dialogue.paraphrase_delivery(
                             ctx, char, account, request_id, data, result, packet, audit,

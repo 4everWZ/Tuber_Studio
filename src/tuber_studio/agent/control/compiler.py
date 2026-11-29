@@ -102,6 +102,8 @@ def infer_control_scope(
         return "persistent", "explicit"
     if _SESSION_CUE.search(text) or is_cancel_sched:
         return "session", "inferred"
+    if re.search(r"记[进住下到]|记住|公开记忆|私[有密]?记忆|音色|声线|图库|订阅源|收割|同步", text):
+        return "persistent", "inferred"
 
     try:
         facade = live_facade(runtime)
@@ -499,6 +501,145 @@ def _compile_operations_fallback(
     return ops, schedule_ref
 
 
+def _extract_memory_candidate_from_context(
+    message: str,
+    context: dict[str, Any] | None,
+) -> str:
+    quoted = re.findall(r"「([^」]+)」|“([^”]+)”", message)
+    if quoted:
+        left, right = quoted[0]
+        candidate = (left or right).strip()
+        if candidate:
+            return candidate
+
+    dialogue = (context or {}).get("recent_dialogue") or ()
+    if dialogue and re.search(r"刚才|那[条件句段]|上[一]?[条件句段]|刚刚", message):
+        topic_match = re.search(r"关于(.+?)(?:的(?:攻略|内容|事|消息|话|记录)|记[进住下到]|存[进入])", message)
+        keywords: list[str] = []
+        if topic_match:
+            raw_topic = topic_match.group(1).strip()
+            keywords = [tok for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{2,}", raw_topic) if tok]
+            if not keywords and raw_topic:
+                keywords = [raw_topic]
+        best_match = ""
+        for item in reversed(list(dialogue)):
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            if not keywords:
+                return content
+            if any(kw in content for kw in keywords):
+                return content
+            # Fallback to partial 2-char overlap if compound phrase wasn't matched whole
+            if not best_match and any(kw[i : i + 2] in content for kw in keywords for i in range(max(1, len(kw) - 1))):
+                best_match = content
+        if best_match:
+            return best_match
+
+    cleaned = re.sub(
+        r"^(?:请|麻烦|帮我)?(?:把|将)?(?:刚才那条|那条|这条|刚才的)?(?:关于)?",
+        "",
+        message.strip(),
+    )
+    cleaned = re.sub(
+        r"(?:记[进住下到]|保存[到进]?|写入|存[进入]?)(?:我的)?(?:公开|私有|私密|长期)?记忆(?:里|中)?[。！!]*$",
+        "",
+        cleaned,
+    ).strip()
+    return cleaned or message.strip()
+
+
+def _compile_persona_fallback(
+    runtime: Any,
+    registry: ControlRegistry,
+    *,
+    scope: ControlScope,
+    message: str,
+    context: dict[str, Any] | None,
+    has_other_domains: bool = False,
+) -> list[ControlOp]:
+    ops: list[ControlOp] = []
+    text = message.strip()
+
+    def has_spec(target: str) -> bool:
+        return registry.spec_for("persona", target) is not None
+
+    if not has_other_domains and re.search(r"恢复默认|清除.*覆盖|取消.*覆盖", text) and has_spec("overrides.clear") and scope == "session":
+        ops.append(ControlOp(domain="persona", target="overrides.clear", value=True))
+        return ops
+
+    if has_spec("scene_mode"):
+        if re.search(r"深夜电台|电台模式|radio", text, re.I):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="radio"))
+        elif re.search(r"开黑模式|开黑|gaming", text, re.I):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="gaming"))
+        elif re.search(r"闲聊模式|casual", text, re.I):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="casual"))
+        elif re.search(r"日常模式|切回日常|\bdaily\b", text, re.I):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="daily"))
+
+    if has_spec("pets.enabled"):
+        if re.search(r"(?:隐藏|关[闭掉]|收起|藏起).{0,4}宠物|不显示宠物", text):
+            ops.append(ControlOp(domain="persona", target="pets.enabled", value=False))
+        elif re.search(r"(?:显示|打开|开启|展示).{0,4}宠物", text):
+            ops.append(ControlOp(domain="persona", target="pets.enabled", value=True))
+
+    if has_spec("pets.selected_asset_id"):
+        if re.search(r"恢复默认(?:宠物)?形象|默认宠物形象", text):
+            ops.append(ControlOp(domain="persona", target="pets.selected_asset_id", value=None))
+
+    if has_spec("voice.profile"):
+        if m_voice := re.search(r"(?:切换|换成|改用|使用).{0,6}(?:音色|声线)[:：\s]*([A-Za-z0-9_-]+)", text, re.I):
+            ops.append(ControlOp(domain="persona", target="voice.profile", value=m_voice.group(1)))
+        elif re.search(r"音色|声线", text):
+            settings = getattr(runtime, "settings", None)
+            voices_fn = getattr(settings, "voices", None)
+            if callable(voices_fn):
+                try:
+                    for item in voices_fn():
+                        if isinstance(item, dict):
+                            vid = str(item.get("id") or "")
+                            vname = str(item.get("name") or "")
+                            if (vid and vid in text) or (vname and vname in text):
+                                ops.append(ControlOp(domain="persona", target="voice.profile", value=vid))
+                                break
+                except Exception:
+                    pass
+
+    if re.search(r"公开记忆", text):
+        content = _extract_memory_candidate_from_context(text, context)
+        if re.search(r"更新|修改|更正|改[成为]", text) and has_spec("memory.public.update"):
+            ops.append(ControlOp(domain="persona", target="memory.public.update", value=content))
+        elif has_spec("memory.public.save"):
+            ops.append(ControlOp(domain="persona", target="memory.public.save", value=content))
+    elif re.search(r"(?:记[进住下到]|记住|保存|写入|更新|修改|更正|忘记|忘掉|删除).{0,10}(?:私有|私密|号主)?记忆", text):
+        content = _extract_memory_candidate_from_context(text, context)
+        if re.search(r"忘记|忘掉|删除|删掉", text) and has_spec("memory.owner.delete"):
+            ops.append(ControlOp(domain="persona", target="memory.owner.delete", value=content))
+        elif re.search(r"更新|修改|更正", text) and has_spec("memory.owner.update"):
+            ops.append(ControlOp(domain="persona", target="memory.owner.update", value=content))
+        elif has_spec("memory.owner.save"):
+            ops.append(ControlOp(domain="persona", target="memory.owner.save", value=content))
+
+    if has_spec("memes.harvester.comment_harvest_enabled"):
+        if re.search(r"(?:关闭|停用|不开)评论.{0,4}(?:收图|收割|采集)", text):
+            ops.append(ControlOp(domain="persona", target="memes.harvester.comment_harvest_enabled", value=False))
+        elif re.search(r"(?:开启|打开|启用)评论.{0,4}(?:收图|收割|采集)", text):
+            ops.append(ControlOp(domain="persona", target="memes.harvester.comment_harvest_enabled", value=True))
+    if (m_sync_hr := re.search(r"(?:默认)?同步间隔.{0,4}(\d+)\s*小时", text)) and has_spec("memes.harvester.default_sync_interval_hours"):
+        ops.append(ControlOp(domain="persona", target="memes.harvester.default_sync_interval_hours", value=int(m_sync_hr.group(1))))
+    if (m_mib := re.search(r"待审箱.{0,6}(?:上限|容量).{0,4}(\d+)\s*(?:MiB|MB|M)", text, re.I)) and has_spec("memes.harvester.meme_inbox_limit_mib"):
+        ops.append(ControlOp(domain="persona", target="memes.harvester.meme_inbox_limit_mib", value=int(m_mib.group(1))))
+    if (m_cnt := re.search(r"待审箱.{0,6}最多.{0,4}(\d+)\s*张", text)) and has_spec("memes.harvester.meme_inbox_max_items"):
+        ops.append(ControlOp(domain="persona", target="memes.harvester.meme_inbox_max_items", value=int(m_cnt.group(1))))
+    if re.search(r"(?:同步|刷新).{0,6}(?:表情包|图库|订阅源)", text) and has_spec("memes.sync_sources"):
+        ops.append(ControlOp(domain="persona", target="memes.sync_sources", value=True))
+
+    return ops
+
+
 def _deterministic_fallback_compile(
     runtime: Any,
     registry: ControlRegistry,
@@ -578,17 +719,55 @@ def _deterministic_fallback_compile(
             if is_stopped and registry.spec_for("live", "session.start"):
                 ops.append(ControlOp(domain="live", target="session.start", value=True))
 
-    if not ops:
-        raise ControlClarificationNeeded("你想调整哪些具体设置或控制项？可以说一下预设、形象、开关、配额或时间安排。")
+    if "persona" in domains:
+        persona_ops = _compile_persona_fallback(
+            runtime,
+            registry,
+            scope=scope,
+            message=message,
+            context=context,
+            has_other_domains=bool({"live", "operations"} & set(domains)),
+        )
+        ops.extend(persona_ops)
 
-    scope_hash = registry.scope_hash(runtime, domains, scope=scope)
-    return ControlBatch(
+    if not ops:
+        raise ControlClarificationNeeded("你想调整哪些具体设置或控制项？可以说一下预设、形象、模式、记忆、开关、配额或时间安排。")
+
+    batch = ControlBatch(
         scope=scope,
         scope_source=scope_source,  # type: ignore[arg-type]
         schedule_ref=schedule_ref,
-        optimistic_scope_hash=scope_hash,
+        optimistic_scope_hash="",
         ops=ops,
     )
+    return _finalize_inferred_scope(runtime, registry, batch, domains)
+
+
+def _finalize_inferred_scope(
+    runtime: Any,
+    registry: ControlRegistry,
+    batch: ControlBatch,
+    domains: list[str],
+) -> ControlBatch:
+    effective_scope = batch.scope
+    if batch.scope_source == "inferred" and batch.scope == "session" and batch.ops:
+        non_t2_specs = []
+        for op in batch.ops:
+            spec = registry.spec_for(op.domain, op.target)
+            if spec is not None and spec.risk_tier != "T2":
+                non_t2_specs.append(spec)
+        if non_t2_specs and all(
+            "session" not in spec.allowed_scopes and "persistent" in spec.allowed_scopes
+            for spec in non_t2_specs
+        ):
+            effective_scope = "persistent"
+    used_domains = sorted({op.domain for op in batch.ops} or set(domains))
+    scope_hash = batch.optimistic_scope_hash
+    if effective_scope != batch.scope or not scope_hash:
+        scope_hash = registry.scope_hash(runtime, used_domains, scope=effective_scope)
+    if effective_scope != batch.scope or scope_hash != batch.optimistic_scope_hash:
+        return batch.model_copy(update={"scope": effective_scope, "optimistic_scope_hash": scope_hash})
+    return batch
 
 
 def _normalize_compiled_batch(
@@ -613,10 +792,8 @@ def _normalize_compiled_batch(
             op_dict.pop("op_id", None)
         normalized_ops.append(op_dict)
     data["ops"] = normalized_ops
-    if not data.get("optimistic_scope_hash"):
-        used_domains = sorted({op["domain"] for op in normalized_ops if "domain" in op} or set(domains))
-        data["optimistic_scope_hash"] = registry.scope_hash(runtime, used_domains, scope=data["scope"])
-    return ControlBatch.model_validate(data)
+    batch = ControlBatch.model_validate(data)
+    return _finalize_inferred_scope(runtime, registry, batch, domains)
 
 
 def _json_safe(value: Any) -> Any:
@@ -661,14 +838,19 @@ async def compile_control_batch(
         "1. 只能使用 schema 中已声明的 domain 和 target，严禁编造字段名。\n"
         "2. 涉及『今晚/这场/这次/临时/等会』或当前运行中的临时调整选 scope=session；"
         "涉及未来具体时刻/时间段/时长排班选 scope=schedule，并在 ops 末尾生成 schedule.create（live域）或 schedules.create（operations域）；"
-        "明确永久/默认配置选 scope=persistent。\n"
+        "仅涉及永久/默认配置或只支持 persistent 的条目（如音色、记忆、图库配置）选 scope=persistent。\n"
         "3. 如含 live 预设（preset=chat_only/karaoke/game），将 preset 放在 ops 前面，再放显式覆盖项。\n"
         "4. 如含 operations 排班（如『今晚 10 点到 12 点只开 inbox，不开主动刷视频，每小时最多 3 条』），"
         "先放 pipelines.inbox_enabled / pipelines.discovery_enabled / quotas.* / channels.* 等覆盖项，再放 schedules.create。\n"
-        "5. T2 高风险项（如 system.* 凭据/网关/登录/清库/总开关，或 operations *_auto_publish / auto_send）如果被用户明确提及，"
+        "5. 如含 persona 控制项：scene_mode（daily 日常 / radio 深夜电台 / gaming 开黑 / casual 闲聊）、"
+        "voice.profile（音色）、pets.enabled / pets.selected_asset_id（桌面宠物开关与形象）、"
+        "memory.owner.*（T0 私有记忆）或 memory.public.*（T1 公开记忆，可结合 context.recent_dialogue 提取原句）、"
+        "memes.harvester.* / memes.sync_sources（表情包收割配置与同步）。\n"
+        "6. 支持跨多域复合指令：一条指令同时跨越 live + persona + operations + system 时，在同一个 ops 数组中按顺序产出各域操作。\n"
+        "7. T2 高风险项（如 system.* 凭据/网关/登录/清库/总开关，或 operations *_auto_publish / auto_send）如果被用户明确提及，"
         "保留对应 target 交由引擎拦截并提示设置页链接。\n"
-        "6. 查询系统/网关/配额健康度时生成 system.health（value=null）。\n"
-        "7. 若用户意图不明确或找不到匹配 target，ops 返回空数组。"
+        "8. 查询系统/网关/配额健康度时生成 system.health（value=null）。\n"
+        "9. 若用户意图不明确或找不到匹配 target，ops 返回空数组。"
     )
     user_payload = _json_safe({
         "message": message,

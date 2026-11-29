@@ -16,6 +16,11 @@ from ...core.control_plane import (
 from ...live.facade import live_facade
 from ...operations import facade as ops_facade
 
+try:
+    from ...persona.control_specs import active_persona_overrides as _active_persona_overrides
+except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
+    _active_persona_overrides = None
+
 _URL_PATTERN = re.compile(r"https?://[^\s'\"<>]+", re.I)
 _IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
 _SECRET_PATTERN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[^\s]+)\b", re.I)
@@ -358,6 +363,14 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
             live_state = str(getattr(live_obj, "state", "stopped"))
 
     quotas, operations_health = _sanitized_operations_health(runtime)
+    persona_overrides: dict[str, Any] = {"active": False, "count": 0, "keys": []}
+    if callable(_active_persona_overrides):
+        try:
+            store = getattr(runtime, "store", None)
+            if store is not None:
+                persona_overrides = _sanitize_override_summary(_active_persona_overrides(store))
+        except Exception:
+            pass
     gateway = _gateway_health(runtime, provider_configured=provider_configured)
     video_opts = omni.get("video_options") if isinstance(omni.get("video_options"), dict) else {}
 
@@ -432,6 +445,7 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
         "overrides": {
             "live": live_overrides,
             "operations": operations_health["active_overrides"],
+            "persona": persona_overrides,
         },
         "schedules": {
             "live_active_count": live_schedules_count,

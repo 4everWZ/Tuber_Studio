@@ -34,6 +34,12 @@ from tuber_studio.operations.facade import (
     OperationsControlProvider,
     OperationsPolicy,
 )
+from tuber_studio.persona.assets.meme_harvester import HarvesterConfigUpdate
+from tuber_studio.persona.characters.performance import Performance
+from tuber_studio.persona.control_specs import (
+    PERSONA_INTERNAL_ONLY_FIELDS,
+    PersonaControlProvider,
+)
 
 
 @dataclass(frozen=True)
@@ -80,6 +86,15 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
                 IllustrationPolicy,
             ),
             internal_only_export=OPERATIONS_INTERNAL_ONLY_FIELDS,
+        ),
+        DomainCoverageSpec(
+            domain="persona",
+            provider_factory=PersonaControlProvider,
+            models=(
+                Performance,
+                HarvesterConfigUpdate,
+            ),
+            internal_only_export=PERSONA_INTERNAL_ONLY_FIELDS,
         ),
     )
 

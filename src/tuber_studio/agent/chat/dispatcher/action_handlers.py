@@ -246,6 +246,17 @@ async def stop(dispatcher, reference, tasks, *, request_id=""):
                 "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)}}
     if reference == "live" and reference in active:
         await ctx.runtime.control("stop")
+        if getattr(dispatcher, "control_registry", None):
+            domains_cleared = ["live"]
+            if dispatcher.control_registry.has_domain("persona"):
+                domains_cleared.append("persona")
+            dispatcher.notify_control_updated(
+                domains=domains_cleared,
+                scope="persistent",
+                batch_id=None,
+                action="cleared",
+                active_overrides=control_handlers._collect_all_overrides(dispatcher),
+            )
         return {"reply_text": "已请求停止直播会话。", "card": {"type": "live_studio_hud", "data": {}}}
     if reference in tasks:
         if reference not in active:
