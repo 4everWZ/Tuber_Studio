@@ -218,7 +218,7 @@ def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool
         text = " ".join(sched_msgs)
     elif len(receipt.diffs) == 1 and receipt.diffs[0].target == "automation.stop":
         text = "自主运营当前已停止。" if already_off else "已请求自主运营收尾。"
-    elif len(receipt.diffs) == 1 and receipt.diffs[0].target == "schedules.cancel":
+    elif receipt.diffs and all(diff.target == "schedules.cancel" for diff in receipt.diffs):
         cancelled_n = sum(1 for diff in receipt.diffs if diff.target == "schedules.cancel")
         text = f"已取消 {cancelled_n} 项定时自主运营计划。"
     else:
