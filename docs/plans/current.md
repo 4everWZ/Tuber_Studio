@@ -9,6 +9,14 @@
 | 通用任务与跨任务召回 | 从已有多步工具调用、独立读取委派和可溯源偏好出发，扩展自然语言任务的条件组合、跨任务主题归并与按来源召回。 | 用不同领域的普通交办核对选中的对象、条件未满足时的处理、改口后的交付和撤回后的引用。[任务控制](../specs/foundation/agent-runtime.md#精细化委派与控制) · [已有记忆实测](../../evaluations/results/owner-memory-20261119.md) |
 | 视频投稿、节目制作与游戏实机 | 视频取材、运营动态与直播素材交接已有入口。Wave 2 Remotion 自动制片插件已升级至 **V2.1 浅海手账版**（`remotion-studio/` 浅海手账杂谈桌、`AquaBadge` 15 态 2D 动图演出小窗、33 套 Aqua 动图/CC0 表情包去重联动、B 站花字高亮、轻量 BGM/转场混音、默认 `0.45s` 句间与 `0.75s` 切镜停顿，`agent/skills/remotion_{video,assets}.py`、`app/routes/video_production.py` 及前端 `#videos`）并完成实模（`llm-default` + `omni_speech`）1080p MP4 出片、ASR 回读及浏览器端验收；同时将 `MediaCache` 扩展为 6 类统一媒体/资产缓存与清理入口（`video`/`music`/`speech`/`browsing`/`temporary`/`assets` 收口至 `#cache-panel`）；星露谷从单地块推进到完整游戏日，植物大战僵尸实机等待可启动的授权安装与版本。 | 工作站复测授权单支 `biliup` 投稿 Stage 3 实测；游戏的动作读回、接管和恢复按各自实机阶段验收。[Wave 2 视频管线](../design/video-production-pipeline.md) · [直播规范](../specs/live/live-and-media.md) · [游戏实施计划](game-livestream.md) · [已有实机记录](../../evaluations/results/stardew-device-20261119.md) |
 
+## 统一控制面（Control Plane P0–P2）
+
+**统一控制面与两阶段路由重构（P0–P2）已完成后端内核、四域 Provider、`Aqua Studio` 交互卡片与文档收敛：**
+
+- **四域统一契约与防漂移守卫：** 在 `core/control_plane.py` 建立 `ControlFieldSpec` / `ControlBatch` / `DomainControlProvider` 与 `T0` / `T1` / `T2` 风险分级，覆盖 **`live`**（`LiveControlProvider`，含预设宏展开、画布/点歌/玩法/节目单/直播排班）、**`operations`**（`OperationsControlProvider`，含管道、配额 `0` 不限语义、通道、排班、`*_auto_publish`/`auto_send` 强制 T2）、**`persona`**（`PersonaControlProvider`，含 `scene_mode` `daily`/`radio`/`gaming`/`casual` 联结 `self_model`、`voice.profile`、`pets.*`、`memory.owner.*` T0、`memory.public.*` T1 脱敏预览、`memes.harvester.*` / `memes.sync_sources`）与 **`system`**（`SystemControlProvider`，含脱敏 `system.health` 与 7 项 T2 边界），并由 `tests/architecture/test_control_plane_coverage.py` 校验 100% Pydantic 字段覆盖率。[控制面规范](../specs/foundation/control-plane.md)
+- **Base + Override 生命周期与双端同步：** `live` / `operations` / `persona` 均隔离持久 Base 与 SQLite `*_session_overrides`（以及 `live`/`operations` 定时排班 `session_override`），直播停播或清除 `live` 覆盖时自动清理关联 `persona` 临时覆盖；`/api/v1/control/*`、`ControlBatchCard`、`SessionOverrideBanner` 与 SSE `control_updated` 实现聊天、工作台与排班的实时状态对齐及漂移安全的 Undo / 批内回滚。
+- **Stage-1 / Stage-2 路由收敛：** Stage-1 保持 `<= 7` 路工具集，退役 `workshop_settings.py`、`daily_settings`、`pet_settings` 与脆弱关键词正则守卫；由 `agent/control/compiler.py` 按域按需编译单域及跨多域复合 `ControlBatch`，`workbench_tools.capabilities(runtime)` 从 `ControlRegistry` 全部四域动态生成能力目录。
+
 ## 常驻 Agent 与跨端记忆
 
 **Personal Always-On Agent (`feat/personal-agent-v2`) 已完成后端内核、`Aqua Studio` 界面与主动脉冲／制片集成（工作站实机切换待操作者复验）：**

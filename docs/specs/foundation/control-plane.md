@@ -1,60 +1,79 @@
 # 统一控制面与风险分层规范（Control Plane）
 
-本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、两阶段路由编译（Stage-1 / Stage-2）以及防漂移架构守卫。
+本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构（**P0–P2 完整版**）：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、撤销回滚机制以及防漂移架构守卫。
 
 ## 一、四层架构职责
 
-控制面沿全仓单向分层 DAG（`L0 core -> L1 infra -> L2 persona -> L3 {live, operations, persona, agent} -> L4 app`）组织，严禁在路由层、Chat Router 或前端私自维护分散的字段白名单：
+控制面沿全仓单向分层 DAG（`L0 core -> L1 infra -> L2 persona -> L3 {live, operations, agent} -> L4 app`）组织，严禁在路由层、Chat Router 或前端私自维护分散的字段白名单或关键词正则拦截表：
 
 | 分层 | 模块定位 | 核心职责 |
 | --- | --- | --- |
-| **L0 原语层** | `src/tuber_studio/core/control_plane.py` | 定义零内部依赖的契约类型：`RiskTier`、`ControlScope`、`ControlDomain`、`ControlKind`、`ControlFieldSpec`、`ControlOp`、`ControlBatch`、`ControlDiffItem`、`BlockedT2Item`、`ControlPlanPreview`、`ControlExecutionReceipt`、`ControlUndoResult`、`DomainControlProvider` 协议，以及 `compute_scope_hash` / `merge_effective_dict`。 |
-| **L3 领域声明与覆盖层** | 各业务域 `control_specs.py`（经 `<domain>/facade.py` 暴露）与 `overrides.py` / `schedules.py` | 各业务域声明 `ControlFieldSpec`（含风险分级、允许作用域与 `model_binding`）及 `*_INTERNAL_ONLY_FIELDS` 说明；管理 `Base + Override` 叠加读取、预设宏展开与场次/排班自动清理。P0 率先覆盖 `live`（`LiveControlProvider`）与 `system`（`SystemControlProvider`）。 |
-| **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | `ControlRegistry` 聚合各域 Provider；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 按域按需编译。 |
-| **L4 HTTP 与前端同步层** | `app/routes/control.py`、`app/routes/live.py`、`frontend/src/` | 暴露 `/api/v1/control/*` 与 `/api/v1/agent/chat/turns/{request_id}/control-confirm`，返回融合后的生效状态与 `active_overrides`；前端渲染 `ControlBatchCard`、`SessionOverrideBanner`，并通过 SSE `control_updated` + `tuber:control-sync` 同步各工作台。 |
+| **L0 原语层** | `src/tuber_studio/core/control_plane.py` | 定义零内部依赖的契约类型：`RiskTier`、`ControlScope`、`ControlDomain`（`live` \| `operations` \| `persona` \| `system`）、`ControlKind`、`ControlFieldSpec`、`ControlOp`、`ControlBatch`、`ControlDiffItem`、`BlockedT2Item`、`ControlPlanPreview`、`ControlExecutionReceipt`、`ControlUndoResult`、`DomainControlProvider` 协议，以及 `compute_scope_hash` / `merge_effective_dict`。 |
+| **L2/L3 领域声明与覆盖层** | 各域 `control_specs.py`（`live` / `operations` 经 `facade.py` 暴露；`persona` 位于 L2 `persona/control_specs.py`）与 `overrides.py` / `schedules.py` | 声明 `ControlFieldSpec`（含 `risk_tier`、`allowed_scopes`、`model_binding` 与 `settings_href`）及 `*_INTERNAL_ONLY_FIELDS` 说明；管理 Base + Override 叠加读取、预设宏展开、T1 预览脱敏与场次/排班自动清理。 |
+| **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | `ControlRegistry` 聚合全部 4 个域；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 单域及跨多域复合编译。 |
+| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/control-confirm` 及各域读写路由（含 `/api/v1/persona/scene-mode`），返回融合后的生效状态与 `active_overrides`；前端渲染 `ControlBatchCard`、`SessionOverrideBanner`，并通过 SSE `control_updated` + `tuber:control-sync` 同步各工作台。 |
 
-> **依赖边界提示：** `agent/` 仅通过 `live.facade`（及后续 `operations.facade` / `persona.facade`）获取 `DomainControlProvider`，禁止直接导入其他 L3 域内部的 `control_specs.py`。
+> **依赖边界提示：** `agent/` 仅通过 `live.facade`、`operations.facade`、`persona.control_specs`（L2）获取 `DomainControlProvider`，禁止直接跨导入其他 L3 域内部实现；L2 `persona` 严禁反向导入 `live`、`operations` 或 `agent`。
 
-## 二、T0 / T1 / T2 风险分级
+## 二、四域注册清单与字段边界
 
-所有控制项必须在所属域的 `control_specs.py` 中显式声明 `risk_tier`（必要时可由 `resolve_risk_tier(target, value, params)` 按值动态升级）：
+`ControlRegistry.for_runtime(runtime)` 统一注册以下 4 个控制域，并作为 `workbench_tools.capabilities(runtime)` 动态能力目录的唯一真相源：
+
+| 控制域 | Provider 与覆盖存储 | 核心可调项与动作 | 领域内部保留项（`*_INTERNAL_ONLY_FIELDS`） |
+| --- | --- | --- | --- |
+| **`live`** | `LiveControlProvider`（`live/control_specs.py`，`live_session_overrides` + `live_schedules`） | `preset`（`chat_only`/`karaoke`/`game`/`custom` 宏展开）、`scene.*`、`options.*`、`music.*`、`music.online.*`、`interactive_rules.*`、`fine_settings.*`、`rundown.*`、`session.start`（T1）、`schedule.create`（T1）、`overrides.clear`。 | `LIVE_INTERNAL_ONLY_FIELDS`（运行态缓存与内部媒体参数） |
+| **`operations`** | `OperationsControlProvider`（`operations/control_specs.py`，`operation_session_overrides` + `operation_schedules`） | `automation.enabled` / `automation.start`（T1） / `automation.stop`（T0）、`pipelines.*`、`quotas.*`（用户填 `0` 表示不限）、`channels.*`、`browsing.*`、`messages.*`、`dynamics.*`、`illustrations.*`、`schedules.create`（T1）、`schedules.cancel`（T0）、`overrides.clear`；所有 `*_auto_publish` / `auto_send` 固定标 T2。 | `OPERATIONS_INTERNAL_ONLY_FIELDS`（急停联锁 `emergency`、单轮 token/时间预算、平台硬阈值） |
+| **`persona`** | `PersonaControlProvider`（`persona/control_specs.py`，`persona_session_overrides`） | `scene_mode`（`daily`/`radio`/`gaming`/`casual`，`persistent`/`session`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
+| **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`（T0 只读健康摘要：模型、网关连通与延迟、配额与可见性风险、活跃排班与多域覆盖，自动脱敏剔除凭据/私网地址/UID）及 7 项 T2 边界。 | 无 |
+
+## 三、T0 / T1 / T2 风险分级
+
+所有控制项必须在所属域 `control_specs.py` 显式声明 `risk_tier`（必要时可由 `resolve_risk_tier(target, value, params)` 按值动态升级，例如开启任意 `*.enabled` / `automation.enabled`）：
 
 | 等级 | 语义边界 | 执行方式 | 前端卡片与操作 |
 | --- | --- | --- | --- |
-| **T0（安全可逆）** | 场景布局、OC 变体、展示开关、点歌音量/限流、小游戏微调参数、场次预设等只影响局部表现或可无损撤销的配置。 | 预览校验后立即落库并记录 `control_audit`。 | `control_receipt`：展示作用域徽标（`仅本次有效` / `永久设置`）、Before → After 差异表、被拦截的 T2 跳转链接，以及带漂移校验（409 提示）的「撤销本次改动」按钮。 |
-| **T1（高影响 / 启停 / 排班）** | 启动直播会话（`session.start`）、创建定时排班（`schedule.create`）等触发真实会话状态切换或定时任务的动作。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`）、逐项勾选框、Before → After 差异列表、「确认执行所选项」与「刷新状态」按钮。 |
-| **T2（高危 / 凭据 / 自动发布 / 清库）** | 所有 `*_auto_publish` / `auto_send` 自动外发开关、Gateway/API 凭据、B 站登录、号主绑定、清库、全局记忆/历史主开关。 | **严禁经聊天自动或半自动执行**；混合批次中将 T2 操作拆入 `blocked_t2_ops`，附带跳转入口；纯 T2 请求直接拦截。 | 在 `control_receipt` / `control_confirmation` 中以未执行提示展示，或渲染独立 `control_t2_blocked` 卡片，引导前往 `#settings` / `#automation` / `#accounts`。 |
+| **T0（安全可逆 / 只读查询）** | 场景布局、OC 变体、场景模式（`scene_mode`）、音色、桌面宠物、展示开关、点歌音量/限流、小游戏微调、场次预设、配额（非自动发布）、图库收割配置与同步、私有记忆（`memory.owner.*`）、停止运营/取消排班、`system.health` 只读摘要。 | 预览校验后立即落库并记录 `control_audit`；无外部副作用的字段变更可经 Undo 还原。 | `control_receipt`：展示作用域徽标（`仅本次有效` / `永久设置`）、Before → After 差异表、被拦截的 T2 跳转链接，以及带漂移校验（HTTP 409）的「撤销本次改动」按钮。 |
+| **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动直播会话（`live.session.start`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、Before → After 差异列表、「确认执行所选项」与「刷新状态」按钮。 |
+| **T2（高危 / 凭据 / 自动发布 / 清库）** | 所有 `*_auto_publish` / `auto_send` 自动外发开关、Gateway/API 凭据（`system.provider_credentials`）、网关地址（`system.gateway_endpoint`）、B 站登录（`system.bilibili_login`）、号主绑定（`system.owner_binding`）、清库（`system.database_cleanup`）、长期记忆/历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）。 | **严禁经聊天自动或半自动执行**；混合批次中将 T2 操作拆入 `blocked_t2_ops` 并附上 `settings_href`，其余 T0/T1 正常编排预览/执行；纯 T2 请求直接拦截。 | 在 `control_receipt` / `control_confirmation` 中提示未执行项与跳转入口，或渲染独立 `control_t2_blocked` 卡片，直达 `#settings` / `#automation` / `#accounts`。 |
 
-## 三、Base + Override 生命周期
+## 四、Base + Override 生命周期
 
-为区分「今晚这场临时改一下」与「以后默认都这样」，控制面将持久配置（**Base**）与临时覆盖（**Override**）隔离：
+为严格区分「今晚这场临时改一下」与「以后默认都这样」，控制面将持久配置（**Base**）与临时覆盖（**Override**）隔离：
 
 1. **三类作用域（`ControlScope`）：**
    - `persistent`：直接写入领域持久配置（Base）。
-   - `session`：写入 SQLite `live_session_overrides`（或其他域对应的 overrides 表），重启后仍可从 SQLite 恢复；若当前尚未开播则暂存（staged），在 `control("start")` 开播时激活。
-   - `schedule`：随 `live_schedules.session_override` 保存（校验时拒绝未知键与 T2 键）；在排班窗口进入激活期时自动写入 Override 层。
+   - `session`：写入各域 SQLite 覆盖表（`live_session_overrides`、`operation_session_overrides`、`persona_session_overrides`），进程重启后仍可从 SQLite 恢复；`live` 尚未开播时暂存（staged），开播时激活。
+   - `schedule`：随 `live_schedules.session_override` / `operation_schedules.session_override` 保存（校验时拒绝未知键与 T2 键）；在排班窗口进入激活期时自动写入 Override 层。
 2. **生效读取与工作台编辑规则：**
-   - 读取状态接口（如 `/api/v1/live/status`、`/scene`、`/scene/layout`、`/rundown`、`/interactive-rules`、`/fine-settings`）统一返回 `merge_effective_dict(base, overrides)` 后的生效状态，并附带 `active_overrides`。
-   - 当 `active_overrides` 非空时，工作台页面发起的常规变更默认写入当前激活的 Override 层（不污染持久 Base），除非调用方显式指定 `scope="persistent"`。
-   - 工作台顶部挂载 `SessionOverrideBanner` 显示「当前处于临时覆盖模式（仅本次直播 / 排班有效，不影响默认配置）· 已覆盖 N 项 · [恢复默认]」，点击可调用 `DELETE /api/v1/control/overrides/{domain}` 立即恢复默认配置并广播 `control_updated`。
-3. **自动清理与撤销边界：**
-   - 直播结束（`control("stop")`）或排班窗口结束时，自动清空 `live_session_overrides`，刷新 Overlay 场景并同步 `online_songs` / `rundown`。
-   - Undo（`POST /api/v1/control/audit/{batch_id}/undo`）仅还原可逆的配置/覆盖变更，且逐项校验 `current_value == recorded_after`（发生漂移返回 HTTP 409 冲突，绝不强行覆盖）；开播、建排班等不可逆动作拒绝经 Undo 停播或删排班。
+   - 状态接口（如 `/api/v1/live/*`、`/api/v1/operations/automation`、`/api/v1/persona/scene-mode`）统一返回 `merge_effective_dict(base, overrides)` 后的生效状态，并附带 `active_overrides`。
+   - 当对应域 `active_overrides.active` 为真时，工作台页面发起的常规变更默认写入当前激活的 Override 层（不污染持久 Base），除非调用方显式指定 `scope="persistent"`。
+   - 工作台顶部挂载 `SessionOverrideBanner` 显示「当前处于临时覆盖模式 · 已覆盖 N 项 · [恢复默认]」，点击可调用 `DELETE /api/v1/control/overrides/{domain}` 立即恢复默认配置并广播 `control_updated`。
+3. **自动清理：**
+   - 直播结束（`live.control("stop")` 或聊天 `stop("live")`）及清理 `live` 覆盖（`DELETE /api/v1/control/overrides/live`）时，同步清空 `live_session_overrides` 与 `persona_session_overrides`（若激活），刷新 Overlay 场景、同步 `online_songs` / `rundown` 并广播 SSE `control_updated`。
+   - 运营排班窗口结束或手动停止时，同步清理对应 `operation_session_overrides`。
 
-## 四、Stage-1 / Stage-2 两阶段路由与编译
+## 五、Stage-1 / Stage-2 两阶段路由与多域编译
 
-1. **Stage-1 保持窄路由集（工具数 ≤ 7）：** 前台路由模型仅感知统一的控制入口（如 `configure_control`）以及领域概览，不把几十个细粒度配置项塞入 Stage-1 schema，避免工具膨胀和跨分支误路由。
-2. **Stage-2 按域编译（`agent/control/compiler.py`）：**
+1. **Stage-1 窄路由集（工具数 ≤ 7）：**
+   - `agent/chat/router/schemas.py` 暴露至多 7 个平坦工具：`chat`、`delegate_task`、`instant_read`、`direct_action`、`steer_task`、`prepare_publication`、`clarify`。
+   - 所有跨 4 域的配置查询与修改统一通过 `direct_action(action="configure_control", domains=[...], scope_hint=..., mode=...)` 进入控制面；已退役 `workshop_settings.py`、`daily_settings`、`pet_settings` 及 `requests_owner_control` 关键词/正则拦截表。
+   - 询问可用能力时经 `instant_read(action="workbench_capabilities")` 调用 `workbench_tools.capabilities(runtime)`，直接从 `ControlRegistry` 全部已注册域及 `runtime.tasks.tools` 动态生成能力目录，零重复字段表。
+2. **Stage-2 按域与多域复合编译（`agent/control/compiler.py`）：**
    - 仅提取目标 `domains` 的精简字段目录（`registry.domain_schema(domains)`）与当前生效快照（`registry.snapshot(runtime, domains, scope=...)`）。
-   - 当 `scope_hint == "auto"` 时，根据时效线索（如「今晚」「这场」「这次」「临时」「等会」）推断 `session` / `schedule`，否则回落到 `persistent`。
-   - 产出严格校验的 `ControlBatch`，交由 `ControlPlaneEngine.preview_batch()` 展开预设宏（例如 `chat_only` / `karaoke` / `game`，预设置前、同批显式字段覆盖预设）并完成分级拆包。
+   - 支持单条复合指令跨多域编译为单个 `ControlBatch`（例如同时修改 `live` 预设与变体、`persona.scene_mode`、`operations` 启停与配额，并把混入的 T2 项拆分进 `blocked_t2_ops`）。
+   - 当 `scope_hint == "auto"` 时，根据时间线索推断 `session` / `schedule` / `persistent`；若推断为 `session` 但全部可执行操作仅允许 `persistent`（如公开/私有记忆、音色、图库收割配置），自动收口为 `persistent` 并重算 `optimistic_scope_hash`。
 
-## 五、新增或修改配置项检查清单（防漂移守卫）
+## 六、Undo 撤销与批内回滚
+
+- **批内原子回滚：** `ControlPlaneEngine.commit_batch()` 按序执行已选 `executable_ops`，任一步骤抛出异常即逆序对已执行的可逆 `field` 写回 `before` 快照，并在 `control_audit` 标记 `status="rolled_back"`。
+- **漂移安全撤销：** `POST /api/v1/control/audit/{batch_id}/undo` 仅还原 `reversible=True` 的记录，逐项校验 `current_value == recorded_after`（发生漂移返回 HTTP 409 `CONTROL_UNDO_CONFLICT`）；开播、启停动作、建排班与记忆操作均标 `reversible=False`，拒绝经 Undo 逆转。
+
+## 七、新增或修改配置项检查清单（防漂移守卫）
 
 每次新增或修改业务开关、配额、预设、场次或排班配置时，必须按以下清单同步完成：
 
 1. **模型与绑定：** 在对应 Pydantic 模型定义字段约束（优先 `StrictModel` / `ConfigDict(extra="forbid")`）。
-2. **领域声明：** 在所属域的 `control_specs.py` 新增 `ControlFieldSpec`（明确 `risk_tier`、`allowed_scopes`、`model_binding="ClassName.field_name"` 与 `settings_href`）；若该字段确属内部运行态/系统元数据而不可控，必须在 `*_INTERNAL_ONLY_FIELDS` 写明非空理由。
+2. **领域声明：** 在所属域的 `control_specs.py` 新增 `ControlFieldSpec`（明确 `risk_tier`、`allowed_scopes`、`model_binding="ClassName.field_name"` 与 `settings_href`）；若字段确属内部运行态/门控元数据而不可控，必须在 `*_INTERNAL_ONLY_FIELDS` 写明非空理由。
 3. **强制 T2 守卫：** 任何涉及自动发布/自动发送（`*_auto_publish` / `auto_send`）、凭据、账号登录、绑定或清库的字段，必须声明为 `risk_tier="T2"`。
 4. **生命周期接入：** 若字段允许 `session` 或 `schedule` 作用域，需接入对应域的 `overrides` 叠加读取、`stop`/窗口结束清理及排班校验逻辑。
-5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py` 与 `tests/architecture/test_layer_boundaries.py`，确认全字段覆盖率为 100% 且无越层导入。
+5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py tests/architecture/test_layer_boundaries.py`，确认 4 域全字段覆盖率为 100% 且无越层导入。

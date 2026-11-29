@@ -33,14 +33,18 @@ async def pet_studio(settings, monkeypatch):
 
     async def pet_decision(messages, schema, **kwargs):
         if schema["title"] == "TurnRoute":
-            return {"route": "direct_action", "action": "pet_settings"}
-        assert schema["title"] == "PetChoice"
-        instruction = messages[-1]["content"]
+            return {"route": "direct_action", "action": "configure_control", "control_domains": ["persona"]}
+        assert schema["title"] == "ControlBatch"
+        instruction = json.loads(messages[-1]["content"])["message"]
         if instruction == "给宠物换个开心的表情":
-            facts = json.loads(messages[0]["content"].split("\n", 1)[1])
-            item = next(item for item in facts["可选择的已有形象与表情"] if "cheerful" in item["emotions"])
-            return {"action": "select", "choice": item["choice"]}
-        return {"action": {"藏起宠物": "hide", "显示宠物": "show", "恢复默认形象": "default"}[instruction]}
+            options = (await runtime.pets.options(runtime.character["id"]))["items"]
+            item = next(item for item in options if "cheerful" in item["emotions"])
+            op = {"domain": "persona", "target": "pets.selected_asset_id", "value": item["asset_id"]}
+        elif instruction == "恢复默认形象":
+            op = {"domain": "persona", "target": "pets.selected_asset_id", "value": None}
+        else:
+            op = {"domain": "persona", "target": "pets.enabled", "value": instruction == "显示宠物"}
+        return {"scope": "persistent", "scope_source": "explicit", "ops": [op]}
 
     monkeypatch.setattr(runtime.llm, "generate_assistant_json", pet_decision, raising=False)
     reply = {"private": True, "account_id": "", "reply_text": "好，先整理今天的开场和互动话题。"}

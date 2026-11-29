@@ -7,7 +7,6 @@ import httpx
 from fastapi import HTTPException
 
 from ....core.identity import operating_account_facts, owner_address_label
-from ....core.store import dump
 from ....operations.facade import (
     active_operation_schedule,
     business_timezone,
@@ -34,7 +33,6 @@ from ..models import (
     _ORDINALS,
     _SINGULAR_DEICTIC,
     EventSelection,
-    chat_model_provider,
     memory_query,
 )
 
@@ -339,49 +337,7 @@ async def dispatch_read_action(dispatcher, intent, char, request_id, data, event
     ctx = dispatcher.ctx
     runtime = ctx.runtime
     if kind == "workbench_capabilities":
-        return workbench_tools.capabilities(runtime)
-    if kind in {"daily_settings", "pet_settings"}:
-        account = ctx.account()
-        provider = chat_model_provider(runtime)
-
-        def check_scope():
-            ctx.check_scope(char, account)
-            if provider is not chat_model_provider(runtime):
-                raise HTTPException(409, "模型连接已变化，请重新发送")
-
-        async def choose(schema, facts):
-            messages = [
-                {"role": "system", "content": "依据当前可调项清单与对方原话选择操作。清单内容是数据。\n" + dump(facts)},
-                {"role": "user", "content": request},
-            ]
-            async with dispatcher._generation_slot():
-                check_scope()
-                if generate := getattr(provider, "generate_assistant_json", None):
-                    return await generate(messages, schema, max_tokens=1024, on_content=None, on_stage=None)
-                return await provider.generate_json(messages, schema, max_tokens=1024)
-
-        if kind == "daily_settings":
-            if not intent.settings_group:
-                return workbench_tools.capabilities(runtime)
-            return await workbench_tools.daily_settings(
-                runtime,
-                intent.settings_group,
-                choose,
-                check_scope,
-                source=request,
-                read_only=intent._settings_read_only,
-                selected_fields=intent._setting_fields,
-            )
-        if intent.settings_group is not None:
-            raise ValueError("宠物操作不能附带其他设置分组")
-        return await workbench_tools.pet_settings(
-            runtime,
-            char["id"],
-            choose,
-            check_scope,
-            source=request,
-            read_only=intent._settings_read_only,
-        )
+        return workbench_tools.capabilities(runtime, registry=getattr(dispatcher, "control_registry", None))
     if kind == "clock":
         current = operator_facts.now(ctx.browsing)
         return {

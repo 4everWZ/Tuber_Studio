@@ -58,8 +58,6 @@ _TOOL_LABEL_MAP = {
     "start_live": "准备直播会话",
     "configure_control": "编排控制与会话设置",
     "stop": "停止进行中的操作",
-    "daily_settings": "调整日常设置",
-    "pet_settings": "切换桌面形象",
     "workbench_capabilities": "查看可用能力",
     "meme_gallery_status": "查看图库待审箱与订阅源状态",
     "agent_task": "派发后台任务",

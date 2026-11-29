@@ -34,6 +34,7 @@ from ...agent.chat.lookup.operator_facts import recent_events
 from ...agent.chat.models import chat_model_provider
 from ...agent.tasks.history import history_preference
 from ...core.config import atomic_bytes
+from ...core.control_plane import ControlOp
 from ...core.meter import budgeted_call
 from ...core.models import DEFAULT_CHARACTER_MANIFEST, Character, StrictModel, content_hash
 from ...core.store import character_card, dump, editable_character
@@ -66,6 +67,21 @@ from ...persona.characters.references import resolve_reference
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
 from .system import ERROR_RESPONSES
+
+try:
+    from ...persona.control_specs import (
+        DEFAULT_SCENE_MODE,
+        PERSONA_SCENE_MODE_KEY,
+        PersonaControlProvider,
+        active_persona_overrides,
+        effective_scene_mode,
+    )
+except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
+    DEFAULT_SCENE_MODE = "daily"
+    PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
+    PersonaControlProvider = None  # type: ignore[assignment]
+    active_persona_overrides = None  # type: ignore[assignment]
+    effective_scene_mode = None  # type: ignore[assignment]
 
 
 class MemeUpload(MemeLabels):
@@ -155,8 +171,13 @@ class UnifiedMemoryPatch(StrictModel):
     tags: list[str] | None = Field(default=None, max_length=10)
 
 
+class SceneModeUpdate(StrictModel):
+    scene_mode: Literal["daily", "radio", "gaming", "casual"]
+    scope: Literal["persistent", "session"] | None = None
+
+
 def register_persona_routes(app, settings, runtime, store, comments, memes, require_admin) -> None:
-    """Register all 43 `/api/v1/persona/*` routes."""
+    """Register all `/api/v1/persona/*` routes."""
     deps = [Depends(require_admin)]
     prefix = "/api/v1/persona"
     character_writes = asyncio.Lock()
@@ -933,3 +954,39 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     @app.put(prefix + "/pets/{character_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def select_pet(character_id: str, body: PetSelection):
         return await runtime.pets.select(character_id, body.asset_id)
+
+    def _scene_mode_view() -> dict:
+        base_mode = str(store.get(PERSONA_SCENE_MODE_KEY, DEFAULT_SCENE_MODE) or DEFAULT_SCENE_MODE)
+        eff_mode = effective_scene_mode(store) if callable(effective_scene_mode) else base_mode
+        overrides = (
+            active_persona_overrides(store)
+            if callable(active_persona_overrides)
+            else {"active": False, "count": 0, "overrides": {}}
+        )
+        return {
+            "scene_mode": eff_mode,
+            "base_scene_mode": base_mode,
+            "active_overrides": overrides,
+        }
+
+    @app.get(prefix + "/scene-mode", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def get_scene_mode():
+        return _scene_mode_view()
+
+    @app.put(prefix + "/scene-mode", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def set_scene_mode(body: SceneModeUpdate):
+        overrides = (
+            active_persona_overrides(store)
+            if callable(active_persona_overrides)
+            else {"active": False, "count": 0, "overrides": {}}
+        )
+        target_scope = body.scope or ("session" if overrides.get("active") else "persistent")
+        if callable(PersonaControlProvider):
+            await PersonaControlProvider().apply_op(
+                runtime,
+                ControlOp(domain="persona", target="scene_mode", value=body.scene_mode),
+                scope=target_scope,
+            )
+        else:
+            store.set(PERSONA_SCENE_MODE_KEY, body.scene_mode)
+        return _scene_mode_view()

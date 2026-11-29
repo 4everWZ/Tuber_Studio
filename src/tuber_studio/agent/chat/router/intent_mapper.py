@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from ...memory_organizer import recall as recall_memory
 from ..assistant_output import calendar_fields
 from ..context import ChatContext
-from ..lookup import operator_facts, outgoing_queue, workbench_tools, workshop_lookup
+from ..lookup import operator_facts, outgoing_queue, workshop_lookup
 from ..lookup.operator_task_patch import TaskPatch, grounded_patch, patch_vocabulary, review_change
 from ..lookup.personal_agent import Arrangement
 from ..lookup.workshop_lookup import WorkshopLookup
@@ -21,7 +21,6 @@ from ..models import (
     _OWNER_PLATFORM,
     _OWNER_RELATION,
     _OWNER_UI_ONLY,
-    _SETTING_ACTIONS,
     _WORKSHOP_OBJECTS,
     ChatIntent,
     DelegationBrief,
@@ -234,6 +233,15 @@ def _route_from_tool_call(call_name: str, args: dict) -> TurnRoute:
             recall=recall,
             continue_research=bool(args.get("continue_research")),
         )
+    if call_name == "configure_control":
+        return TurnRoute(
+            route="direct_action",
+            action="configure_control",
+            clarification_id=args.get("clarification_id") or None,
+            control_domains=_as_str_list(args.get("domains")),
+            control_scope_hint=args.get("scope_hint") or None,
+            control_mode=args.get("mode") or None,
+        )
     if call_name == "direct_action":
         arrangement = _parse_arrangement(args.get("arrangement"))
         operation_schedule = _parse_operation_schedule(args.get("operation_schedule"))
@@ -257,6 +265,7 @@ def _route_from_tool_call(call_name: str, args: dict) -> TurnRoute:
             clarification_id=args.get("clarification_id") or None,
             control_domains=_as_str_list(args.get("domains")),
             control_scope_hint=args.get("scope_hint") or None,
+            control_mode=args.get("mode") or None,
         )
     if call_name == "delegate_task":
         arrangement = _parse_arrangement(args.get("arrangement"))
@@ -594,6 +603,7 @@ async def route_to_chat_intent(context: ChatContext, route: TurnRoute, data, cha
         identities=route.identities,
         control_domains=route.control_domains,
         control_scope_hint=route.control_scope_hint,
+        control_mode=route.control_mode,
     )
     if decision.action in {"start_operations", "schedule_operations"}:
         inferred_schedule = _infer_operation_schedule_from_text(
@@ -618,25 +628,4 @@ async def route_to_chat_intent(context: ChatContext, route: TurnRoute, data, cha
             decision.part = subject.part
     if subject and subject.kind == "outgoing" and subject.identity in outgoing_queue.CHANNELS and not decision.publication_channel:
         decision.publication_channel = subject.identity
-    if action in _SETTING_ACTIONS:
-        if subject and subject.kind == "setting" and action == "daily_settings" and decision.settings_group is None:
-            decision.settings_group = subject.identity
-        if decision.settings_group is None and action == "daily_settings" and (prev := task_context.get("latest_tool")):
-            decision.settings_group = prev.get("group")
-        if action == "pet_settings" and decision.settings_group is not None:
-            raise HTTPException(400, "宠物操作不能附带其他设置分组")
-        group = "pets" if action == "pet_settings" else decision.settings_group
-        read_only = bool(route.settings_read_only or route.route == "instant_read")
-        if group:
-            setting_hint = workbench_tools.requested_setting(data.message, char, task_context.get("latest_tool"))
-            if setting_hint and setting_hint[1] == group:
-                read_only = setting_hint[2]
-                decision._setting_fields = setting_hint[3]
-            elif read_only and action == "daily_settings":
-                named = workbench_tools.named_setting_fields(group, data.message)
-                decision._setting_fields = named or tuple(dict.fromkeys(route.setting_fields))
-            if not subject and not workbench_tools.setting_target(group, data.message, character=char, read_only=read_only):
-                if not setting_hint:
-                    return ChatIntent(action="chat")
-        decision._settings_read_only = read_only
     return decision

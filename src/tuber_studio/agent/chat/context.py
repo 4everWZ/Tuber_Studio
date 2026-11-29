@@ -29,7 +29,7 @@ from ..memory_organizer.owner_memory import citation
 from ..tasks.history import TaskHistory, history_preference
 from .assistant_output import workbench_fields
 from .delivery import delivery_turn_id, record_chat_delivery, waiting_delivery
-from .lookup import operator_facts, outgoing_queue, workbench_tools, workshop_lookup
+from .lookup import operator_facts, outgoing_queue, workshop_lookup
 from .lookup.dynamic_publication import PUBLICATION_TOOL, publication_progress
 from .lookup.operator_task_patch import editable_fields
 from .lookup.personal_agent import (
@@ -322,7 +322,6 @@ class ChatContext:
             (char["id"], char["version"], account),
         )
         if (last and (prior := json.loads(last["result"])).get("clarification_request")
-                and prior.get("reply_text") != workbench_tools.OWNER_CONTROL_REPLY
                 and prior.get("execution_scope") == self.runtime.tasks.scope()):
             context["clarification"] = {
                 "id": last["request_id"],
@@ -492,9 +491,14 @@ class ChatContext:
                     for group_item in result.get("sources", [])
                     for source in group_item["entries"][:1]
                 ]
-            if group in {"pets", *workbench_tools.settings_menu()}:
-                label = workbench_tools.settings_menu().get(group, "当前角色的宠物")
-                return [ConversationObject(kind="setting", identity=group, label=label, revision=content_hash(receipt))]
+            setting_labels = {
+                "live": "直播控制",
+                "operations": "自主运营控制",
+                "persona": "角色、宠物与记忆控制",
+                "system": "系统状态",
+            }
+            if group in setting_labels:
+                return [ConversationObject(kind="setting", identity=group, label=setting_labels[group], revision=content_hash(receipt))]
         if task_id := result.get("task_reference") or (body.get("id") if card_type == "agent_task" else None):
             if task := self.runtime.tasks.current(task_id):
                 artifact = result.get("task_artifact")
@@ -558,7 +562,7 @@ class ChatContext:
             return None
         message = data.message
         if (_DIRECT_RELATION.search(memory_query(message, char)) and not _OWNER_PLATFORM.search(message)
-                and not workbench_tools.is_non_read_request(message)):
+                and not re.search(r"如果|假如|要是|先别|不用|不要|修改|改[成为到]|绑定|解绑", message)):
             return self.identity_reply(char)
         if requests_background_work(message) and not context.get("recent_task_cards") and not re.search(
             r"预约|定时|每[天日周]|明天|后天", message
@@ -575,17 +579,14 @@ class ChatContext:
             and (_OWNER_PLATFORM.search(message) or re.search(r"他|她|其|那|这个", message))
         )
         if (not _CURRENT_ACCOUNT.search(message) and _OWNER_FIELDS.search(message)
-                and (owner_named or owner_referenced) and not workbench_tools.is_non_read_request(message)):
+                and (owner_named or owner_referenced)
+                and not re.search(r"如果|假如|要是|先别|不用|不要|修改|改[成为到]|绑定|解绑|设置|关闭|开启", message)):
             action = "owner_profile" if _LIVE_PROFILE.search(message) else "owner_binding"
             return ChatIntent(action=action)
         if requests_public_lookup(message):
             return ChatIntent(action="web_lookup")
-        if setting := workbench_tools.requested_setting(message, char, context.get("latest_tool")):
-            action, group, read_only, fields = setting
-            decision = ChatIntent(action=action, settings_group=group)
-            decision._settings_read_only = read_only
-            decision._setting_fields = fields
-            return decision
+        if re.search(r"(?:能|可以)(?:直接)?(?:调|做|用)什么|哪些(?:设置|工具|选项)(?:能|可|可以)", message):
+            return ChatIntent(action="workbench_capabilities")
         return None
 
     @staticmethod

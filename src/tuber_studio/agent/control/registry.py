@@ -16,6 +16,11 @@ from ...live.facade import LiveControlProvider, live_facade
 from ...operations import facade as ops_facade
 from .system_specs import SystemControlProvider
 
+try:
+    from ...persona.control_specs import PersonaControlProvider
+except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
+    PersonaControlProvider = None  # type: ignore[assignment]
+
 
 def _runtime_identity_tuple(runtime: Any, scope: ControlScope) -> list[Any]:
     account_id = ""
@@ -78,6 +83,13 @@ def _resolve_operations_provider(runtime: Any | None) -> DomainControlProvider |
     return None
 
 
+def _resolve_persona_provider(runtime: Any | None) -> DomainControlProvider | None:
+    del runtime
+    if callable(PersonaControlProvider):
+        return PersonaControlProvider()
+    return None
+
+
 class ControlRegistry:
     """Registry of domain control providers supporting Stage-2 schema slicing and scope locking."""
 
@@ -95,6 +107,8 @@ class ControlRegistry:
             self.register(_resolve_live_provider(runtime))
             if (ops_provider := _resolve_operations_provider(runtime)) is not None:
                 self.register(ops_provider)
+            if (persona_provider := _resolve_persona_provider(runtime)) is not None:
+                self.register(persona_provider)
             self.register(SystemControlProvider())
 
     @classmethod

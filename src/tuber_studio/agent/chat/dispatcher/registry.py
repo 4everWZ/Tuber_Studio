@@ -2,13 +2,10 @@
 
 from ...control import ControlAuditStore, ControlPlaneEngine, ControlRegistry
 from ..context import ChatContext
-from ..lookup import workbench_tools
 from . import action_handlers, control_handlers, publication_handlers, read_handlers, scope_guard
 
 _READ_KINDS = frozenset({
     "workbench_capabilities",
-    "daily_settings",
-    "pet_settings",
     "clock",
     "activity",
     "owner_binding",
@@ -162,8 +159,6 @@ class CapabilityDispatcher:
             self.ctx, intent, char, request_id, data, events, tasks, focus, task_context,
         )
         if kind == "clarify":
-            if topic == workbench_tools.OWNER_CONTROL_REPLY:
-                return {"reply_text": topic, "card": None}
             return {"reply_text": topic or "你指的是哪一件事？", "card": None, **clarification}
         if kind in {"outgoing_queue", "prepare_publication", "dynamic", "edit_dynamic"}:
             return await publication_handlers.dispatch_publication_action(

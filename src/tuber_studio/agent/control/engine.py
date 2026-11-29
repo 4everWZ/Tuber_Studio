@@ -226,9 +226,22 @@ class ControlPlaneEngine:
 
             _validate_op(spec, op, batch.scope)
             before = prov.read_value(runtime, op.target, scope=batch.scope)
+            preview_fn = getattr(prov, "preview_value", None)
+            preview_val = (
+                preview_fn(runtime, op.target, op.value, op.params, scope=batch.scope)
+                if (not spec.read_only and callable(preview_fn))
+                else None
+            )
             if spec.read_only:
                 after = before
                 reversible = False
+            elif preview_val is not None:
+                after = preview_val
+                reversible = (
+                    False
+                    if spec.kind == "action"
+                    else not (batch.scope == "schedule" and has_schedule_create)
+                )
             elif spec.kind == "action":
                 after = op.value if op.value is not None else (dict(op.params) if op.params else True)
                 reversible = False

@@ -1,6 +1,5 @@
-"""Exercise the owner boundary with isolated settings and the installed tool registry."""
+"""Exercise the owner boundary with ControlRegistry risk tiers and the installed tool registry."""
 
-import json
 import time
 from uuid import uuid4
 
@@ -10,8 +9,9 @@ from fastapi.testclient import TestClient
 
 from tests.support.agent_helpers import call, gateway
 from tuber_studio.agent.chat import router as turn_router
-from tuber_studio.agent.chat.lookup.workshop_settings import read_settings, settings_catalog, update_settings
+from tuber_studio.agent.control import ControlAuditStore, ControlPlaneEngine, ControlRegistry
 from tuber_studio.app import create_app
+from tuber_studio.core.control_plane import ControlBatch, ControlOp
 
 CHAT = "/api/v1/agent/chat"
 MEMORY = "/api/v1/persona/daily-memory/preferences"
@@ -42,61 +42,79 @@ def test_claimed_owner_cannot_change_preferences(workbench):
 
 
 @pytest.mark.parametrize(
-    ("group", "patch"),
+    ("domain", "target", "value"),
     [
-        ("pets", {"pets_enabled": False, "history_enabled": True}),
-        ("pets", {"pets_enabled": False, "avatar_enabled": True}),
-        ("browsing", {"max_reads": 3, "top_level_auto_publish": True}),
-        ("music", {"volume": 0.3, "provider_credentials": {"omni": "fixture"}}),
+        ("live", "scene.avatar_enabled", True),
+        ("live", "scene.history_enabled", True),
+        ("operations", "browsing.unknown_field", True),
+        ("system", "system.unknown", True),
     ],
 )
-async def test_mixed_settings_are_rejected_atomically(workbench, group, patch):
+async def test_unknown_or_internal_fields_are_rejected_atomically(workbench, domain, target, value):
     runtime, client = workbench
     client.post("/api/v1/system/auth/login", json={"token": runtime.settings.admin_token}).raise_for_status()
     memory_before = client.get(MEMORY).raise_for_status().json()
     policy_before = runtime.browsing.policy().copy()
     appearance_before = client.get(PETS).raise_for_status().json()
-    before = read_settings(runtime, group)
+    registry = ControlRegistry.for_runtime(runtime)
+    engine = ControlPlaneEngine(registry, ControlAuditStore(runtime.store))
+    before = registry.snapshot(runtime, [domain], scope="persistent")
+
+    batch = ControlBatch(
+        scope="persistent",
+        ops=[
+            ControlOp(domain="live", target="music.volume", value=0.3),
+            ControlOp(domain=domain, target=target, value=value),
+        ],
+    )
     with pytest.raises(ValueError):
-        await update_settings(runtime, group, patch, scope=before["scope"])
-    assert read_settings(runtime, group) == before
+        await engine.commit_batch(runtime, batch, request_id=str(uuid4()))
+
+    assert registry.snapshot(runtime, [domain], scope="persistent") == before
+    assert runtime.live.media.config()["volume"] != 0.3
     assert client.get(MEMORY).raise_for_status().json() == memory_before
     assert runtime.browsing.policy() == policy_before
     assert client.get(PETS).raise_for_status().json() == appearance_before
 
 
-def test_model_setting_catalog_is_an_explicit_projection(workbench):
-    runtime, _ = workbench
-    catalog = settings_catalog()
-    # New setting categories should receive a permission review before model exposure.
-    permitted = {
-        "pets": {"pets_enabled"},
-        "browsing": {
-            "interval_seconds",
-            "notification_interval_seconds",
-            "daily_watch_limit",
-            "business_timezone",
-            "candidate_limit",
-            "max_reads",
-            "min_duration_seconds",
-            "max_duration_seconds",
-            "recent_sample_limit",
-            "frame_sampling",
+def test_control_registry_enforces_t2_boundaries_and_retires_legacy_actions(workbench):
+    runtime, client = workbench
+    client.post("/api/v1/system/auth/login", json={"token": runtime.settings.admin_token}).raise_for_status()
+    registry = ControlRegistry.for_runtime(runtime)
+
+    t2_targets = {spec.target: spec for spec in registry.catalog() if spec.risk_tier == "T2"}
+    assert {
+        "system.provider_credentials",
+        "system.gateway_endpoint",
+        "system.bilibili_login",
+        "system.owner_binding",
+        "system.database_cleanup",
+        "system.memory_master_switch",
+        "system.history_master_switch",
+        "browsing.top_level_auto_publish",
+        "messages.auto_send",
+        "dynamics.auto_publish",
+    } <= set(t2_targets)
+
+    # Pure T2 request through chat routes to control_t2_blocked and never mutates preferences.
+    resp = client.post(
+        CHAT,
+        json={
+            "request_id": str(uuid4()),
+            "message": "帮我打开自动发评，再修改模型网关密钥",
+            "intent": {"action": "configure_control", "control_domains": ["operations", "system"]},
         },
-        "illustrations": {"use_memes", "generate_images"},
-        "live": {"timezone"},
-        "scene": {"background", "width", "height"},
-        "music": {"volume", "queue_limit", "cooldown_seconds", "request_ttl_seconds"},
-    }
-    assert set(catalog) <= permitted.keys()
-    for group, entry in catalog.items():
-        assert set(entry["fields"]) <= permitted[group]
-        assert set(read_settings(runtime, group)["values"]) == set(entry["fields"])
-    assert "pets_enabled" in catalog["pets"]["fields"]
-    assert "cooldown_seconds" in catalog["music"]["fields"]
-    actions = turn_router.direct_tool_actions()
-    assert {"workbench_capabilities", "pet_settings", "daily_settings", "forget_memory", "start_operations", "operation_control"} <= set(actions)
-    assert "provider_credentials" not in json.dumps(catalog)
+    )
+    assert resp.status_code == 200, resp.text
+    card = resp.json()["card"]
+    assert card["type"] == "control_t2_blocked"
+    blocked_targets = {item["target"] for item in card["data"]["blocked_t2"]}
+    assert blocked_targets == {"browsing.top_level_auto_publish", "system.provider_credentials"}
+    assert runtime.browsing.policy()["top_level_auto_publish"] is False
+
+    actions = set(turn_router.direct_tool_actions())
+    assert {"workbench_capabilities", "configure_control", "forget_memory", "start_operations", "operation_control"} <= actions
+    assert not {"pet_settings", "daily_settings"} & actions
 
 
 def test_delegated_request_cannot_change_owner_memory(workbench, monkeypatch):

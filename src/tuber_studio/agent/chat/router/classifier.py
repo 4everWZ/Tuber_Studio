@@ -1,6 +1,7 @@
 """Turn routing classifiers for text chat turns and signed voice utterances."""
 
 import asyncio
+import re
 import time
 from contextlib import nullcontext
 
@@ -11,7 +12,6 @@ from ....core.identity import without_model_identity
 from ....core.store import dump
 from ...tasks.delegation import function
 from ..context import ChatContext
-from ..lookup import workbench_tools
 from ..models import (
     _DIRECT_RELATION,
     _LIVE_TOOL_CONTEXT,
@@ -45,7 +45,8 @@ async def route_chat_turn(context: ChatContext, char, account, request_id, data,
     if data.intent is not None and not chat_with_cards:
         return data.intent
     if (not data.video_selection and _DIRECT_RELATION.search(memory_query(data.message, char))
-            and not _OWNER_PLATFORM.search(data.message) and not workbench_tools.is_non_read_request(data.message)):
+            and not _OWNER_PLATFORM.search(data.message)
+            and not re.search(r"如果|假如|要是|先别|不用|不要|修改|改[成为到]|绑定|解绑", data.message)):
         return ChatContext.identity_reply(char)
 
     client = routing_client(runtime)

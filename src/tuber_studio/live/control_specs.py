@@ -28,6 +28,11 @@ from .media import MusicSettings, Scene
 from .music.online_songs import SongRequestSettings
 from .options import LiveOptions
 
+try:
+    from ..persona.control_specs import clear_persona_overrides as _clear_persona_overrides
+except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
+    _clear_persona_overrides = None
+
 LIVE_INTERNAL_ONLY_FIELDS: dict[str, str] = {
     "Scene.items": "OBS 画布组件坐标、尺寸与可见性数组由场景拖拽编辑器维护，不通过对话单字段修改",
     "SongRequestSettings.license_note": "在线音源版权用途与许可说明须由号主在设置面板显式填写确认",
@@ -793,6 +798,8 @@ class LiveControlProvider:
     async def clear_overrides(self, runtime: Any) -> dict[str, Any]:
         session = _live_session(runtime)
         summary = session.overrides.clear()
+        if callable(_clear_persona_overrides):
+            _clear_persona_overrides(session.store)
         session.online_songs.sync()
         await session.send_overlay({"type": "scene"})
         return summary
