@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.agent.chat import router as turn_router
+from tuber_studio.agent.chat.lookup import operator_facts
 from tuber_studio.app import create_app
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.operations.facade import operations_facade
+from tuber_studio.operations.kernel import schedules as schedule_kernel
 
 CHAT = "/api/v1/agent/chat"
 
@@ -48,8 +52,13 @@ async def test_p1_chat_operations_schedule_stop_t2_split_and_system_health(setti
     direct_tool = next(t for t in tools if t["name"] == "direct_action")
     assert "operations" in direct_tool["parameters"]["properties"]["domains"]["items"]["enum"]
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    # Exercise a runner UTC date that still differs from the business date.
+    utc_now = datetime(2026, 11, 29, 16, 30, tzinfo=UTC)
+    local_now = utc_now.astimezone(ZoneInfo(facade.operation_timezone()))
+    monkeypatch.setattr(operator_facts, "now", lambda _browsing: local_now)
+    monkeypatch.setattr(schedule_kernel, "time", SimpleNamespace(time=utc_now.timestamp))
+    today = local_now.date().isoformat()
+    tomorrow = (local_now.date() + timedelta(days=1)).isoformat()
 
     async def fake_router(**kwargs):
         tool_names = [t["name"] for t in kwargs["tools"]]
