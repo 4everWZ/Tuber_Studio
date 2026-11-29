@@ -35,6 +35,7 @@ from tuber_studio.operations.facade import (
     operation_control_provider,
     operations_facade,
 )
+from tuber_studio.operations.kernel import schedules as schedule_kernel
 from tuber_studio.operations.service import BrowsingService
 
 
@@ -293,7 +294,7 @@ async def test_t2_auto_publish_strict_rejection_across_overrides_schedules_and_p
             browsing.overrides.apply_session_patch({bare_field: True})
 
 
-async def test_operations_control_provider_coverage_risk_tiers_and_scoped_configure(browsing):
+async def test_operations_control_provider_coverage_risk_tiers_and_scoped_configure(browsing, monkeypatch):
     await _prepare_ready(browsing)
     facade = operations_facade(SimpleNamespace(store=browsing.store, browsing=browsing))
     provider = facade.control_provider()
@@ -351,6 +352,7 @@ async def test_operations_control_provider_coverage_risk_tiers_and_scoped_config
     runtime = SimpleNamespace(store=browsing.store, browsing=browsing, character=browsing.runtime.character)
     start_ts = dt.datetime(2026, 11, 29, 23, 0, tzinfo=ZoneInfo("Asia/Taipei")).timestamp()
     end_ts = start_ts + 7200
+    monkeypatch.setattr(schedule_kernel, "time", SimpleNamespace(time=lambda: start_ts - 600))
     await provider.apply_op(runtime, ControlOp(domain="operations", target="pipelines.inbox_enabled", value=True), scope="schedule")
     await provider.apply_op(runtime, ControlOp(domain="operations", target="pipelines.discovery_enabled", value=False), scope="schedule")
     await provider.apply_op(runtime, ControlOp(domain="operations", target="quotas.max_per_hour", value=0), scope="schedule")
@@ -364,6 +366,7 @@ async def test_operations_control_provider_coverage_risk_tiers_and_scoped_config
         ),
         scope="schedule",
     )
+    assert sched["status"] == "scheduled"
     assert sched["scope_discovery"] is False
     assert sched["scope_inbox"] is True
     assert sched["session_override"]["quotas"]["max_per_hour"] == 0
