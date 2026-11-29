@@ -54,6 +54,8 @@ _REPLACEMENTS = {
         "65be1aafc30655f601b2afde0ba25e6aef85c73ef6ab25dacdca6f85eef0c3cb",
         "0285896fcc4c553d74b3afc8890b398e247a904db08625ab2a6efb9864d56806",
         "cd30803fa567069a3f8d2fdcc765927508b0cdfbf4f2b7df49c6149d72e29618",
+        "45387c72d03cf88c6f2e5f535078248e723f37663ca074f17b05fe68d84a4877",
+        "96efa29c205fcd1bd53cb4f12a085b83a0dd630ec678feda6e2c75945fc81221",
     },
 }
 # Fresh installations receive the full seed. Existing versions gain only the original upgrade fields.

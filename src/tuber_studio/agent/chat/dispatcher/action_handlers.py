@@ -412,7 +412,7 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                 return {"reply_text": str(error), "card": None, **clarification}
         brief = dispatcher.delegation(intent.brief, task_context)
         reads = await dispatcher.delegated_reads(brief, request_id, request)
-        text = "已交办。" if call_origin else "我接下了，有结果就在这里跟你说。"
+        text = "已交办。" if call_origin else "行，交给我去弄，有结果直接跟你说。"
         if due:
             text = f"已预约 {intent.arrangement.local_date} {intent.arrangement.local_time}。"
         result = {"reply_text": text, "card": {"type": "agent_task", "data": {"id": request_id}}}
