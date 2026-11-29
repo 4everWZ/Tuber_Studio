@@ -14,7 +14,7 @@ from tuber_studio.agent.control import ControlRegistry
 from tuber_studio.app import create_app
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.live.facade import live_facade
-from tuber_studio.operations.facade import operations_facade
+from tuber_studio.operations.facade import control_policy, operations_facade, set_browsing_enabled
 from tuber_studio.persona.control_specs import active_persona_overrides, effective_scene_mode
 
 CHAT = "/api/v1/agent/chat"
@@ -38,7 +38,9 @@ async def test_p2_multi_domain_compound_control_and_stop_clears_persona_override
     operator_chat = _operator_chat_from_app(app)
 
     # Start autonomous operations so automation.stop has an active pipeline to stop.
-    rt.browsing.configure({"enabled": True, "discovery_enabled": True, "inbox_enabled": True})
+    await rt.browsing.configure({"discovery_enabled": True, "inbox_enabled": True})
+    await set_browsing_enabled(rt.browsing, True)
+    assert control_policy(rt.browsing)["enabled"] is True
     assert ops_fac.browsing_policy()["top_level_auto_publish"] is False
     assert live.oc_variant() == "mature"
     assert effective_scene_mode(rt.store) == "daily"
@@ -131,7 +133,8 @@ async def test_p2_multi_domain_compound_control_and_stop_clears_persona_override
         assert live.layout_state()["active_layout"] == "chat"
         assert effective_scene_mode(rt.store) == "radio"
         assert active_persona_overrides(rt.store)["active"] is True
-        assert ops_fac.control_policy()["enabled"] is False
+        assert ops_fac.status()["policy"]["enabled"] is False
+        assert control_policy(rt.browsing)["enabled"] is False
         assert ops_fac.browsing_policy()["top_level_auto_publish"] is False
 
         scene_mode_res = (await client.get("/api/v1/persona/scene-mode")).raise_for_status().json()
@@ -305,5 +308,5 @@ def test_p2_capabilities_dynamically_includes_all_four_domains(settings):
     assert "自主运营与渠道" in reply
     assert "角色、宠物与记忆" in reply
     assert "系统状态与受限设置" in reply
-    for sample_title in ("直播预设", "对话场景模式", "公开记忆", "系统健康与运行摘要"):
+    for sample_title in ("直播场次预设", "对话场景模式", "公开记忆", "系统健康与运行摘要"):
         assert sample_title in reply
