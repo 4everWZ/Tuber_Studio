@@ -212,8 +212,8 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
           return jsonResponse({ state: "off", discovery_source: { mode: "popular" } });
         if (url === "/api/v1/operations/dynamics/policy")
           return jsonResponse({ enabled: false, auto_publish: true });
-        if (url === "/api/v1/operations/messages")
-          return jsonResponse({ policy: { enabled: false }, users: [], drafts: [] });
+        if (url === "/api/v1/operations/messages/policy")
+          return jsonResponse({ enabled: false });
         if (url === "/api/v1/operations/recovery-policy")
           return jsonResponse({ max_recoveries: 3 });
 
@@ -357,8 +357,8 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
         if (url === "/api/v1/operations/dynamics/policy") {
           return jsonResponse({ enabled: false, auto_publish: false });
         }
-        if (url === "/api/v1/operations/messages") {
-          return jsonResponse({ policy: { enabled: false }, users: [], drafts: [] });
+        if (url === "/api/v1/operations/messages/policy") {
+          return jsonResponse({ enabled: false });
         }
         if (url === "/api/v1/operations/recovery-policy") {
           return jsonResponse({ max_recoveries: 3 });
@@ -433,8 +433,8 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
           if (dynPolicyFails) return jsonResponse({ detail: "动态策略接口失败" }, 500);
           return jsonResponse({ enabled: false, auto_publish: false });
         }
-        if (url === "/api/v1/operations/messages") {
-          return jsonResponse({ policy: { enabled: false }, users: [], drafts: [] });
+        if (url === "/api/v1/operations/messages/policy") {
+          return jsonResponse({ enabled: false });
         }
         if (url === "/api/v1/operations/recovery-policy") {
           return jsonResponse({ max_recoveries: 3 });
@@ -460,5 +460,70 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
       expect(document.getElementById("dynamic-mode")?.textContent).toBe("未允许动态");
     });
     expect((document.getElementById("dynamic-auto-publish") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("loads /messages/policy independently so DynamicPolicyForm updates without waiting for message policy", async () => {
+    const dynGate = deferred<Response>();
+    const msgGate = deferred<Response>();
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url === "/api/v1/control/overrides") return jsonResponse({ overrides: {} });
+        if (url === "/api/v1/operations/automation") return jsonResponse(makeStatus());
+        if (url === "/api/v1/operations/control/quotas") {
+          return jsonResponse({
+            max_per_hour: 5,
+            max_per_day: 25,
+            direct_quota_reserve: 2,
+            recipient_cooldown_seconds: 180,
+            used_per_hour: 0,
+            used_per_day: 0,
+            remaining_per_hour: 5,
+            remaining_per_day: 25,
+            discovery_deferred: false,
+          });
+        }
+        if (url === "/api/v1/operations/account/bilibili") {
+          return jsonResponse({ state: "logged_in", configured: { sessdata: true, csrf: true } });
+        }
+        if (url === "/api/v1/operations/discovery") {
+          return jsonResponse({ state: "off", discovery_source: { mode: "popular" } });
+        }
+        if (url === "/api/v1/operations/dynamics/policy") return dynGate.promise;
+        if (url === "/api/v1/operations/messages/policy") return msgGate.promise;
+        if (url === "/api/v1/operations/recovery-policy") return jsonResponse({ max_recoveries: 3 });
+        return jsonResponse({});
+      })
+    );
+
+    const { container } = render(<AutomationSettingsPage />);
+
+    await waitFor(() => {
+      expect(requestedUrls).toContain("/api/v1/operations/dynamics/policy");
+      expect(requestedUrls).toContain("/api/v1/operations/messages/policy");
+    });
+    expect(requestedUrls).not.toContain("/api/v1/operations/messages");
+    expect(document.getElementById("dynamic-mode")?.textContent).toBe("正在读取");
+
+    // Resolve dynamics policy while message policy is still pending
+    dynGate.resolve(jsonResponse({ enabled: true, auto_publish: false }));
+    await waitFor(() => {
+      expect(document.getElementById("dynamic-mode")?.textContent).toBe("已允许动态 · 人工审核");
+      expect((document.getElementById("dynamic-enabled") as HTMLInputElement).checked).toBe(true);
+    });
+    const msgEnabledInput = container.querySelector(
+      '#message-policy-settings input[name="enabled"]'
+    ) as HTMLInputElement;
+    expect(msgEnabledInput.checked).toBe(false);
+
+    // Resolve message policy afterwards
+    msgGate.resolve(jsonResponse({ enabled: true, auto_poll: true, auto_send: false }));
+    await waitFor(() => {
+      expect(msgEnabledInput.checked).toBe(true);
+    });
   });
 });

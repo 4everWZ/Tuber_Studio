@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
@@ -109,6 +109,7 @@ describe("MessagesPage", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     clearDirtyRegistry();
   });
@@ -354,5 +355,79 @@ describe("MessagesPage", () => {
       expect(syncCount).toBe(1);
       expect(container.querySelector('[data-status]')?.textContent).toContain("新增 2 条私信");
     });
+  });
+
+  it("does not abort an in-flight initial messages fetch when background polling fires", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const initialListGate = deferred<Response>();
+    const listSignals: Array<AbortSignal | undefined> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/v1/operations/automation") {
+          return jsonResponse({ state: "off", character: { id: "feiyu", name: "大肥鱼" } });
+        }
+        if (url === "/api/v1/operations/messages") {
+          listSignals.push(init?.signal ?? undefined);
+          if (listSignals.length === 1) return initialListGate.promise;
+          return jsonResponse({
+            account_id: "acc-1",
+            character_id: "feiyu",
+            policy: { enabled: false, credentials_configured: true },
+            users: [],
+            drafts: [],
+          });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    const { container } = render(<MessagesPage route={parseHashRoute("#messages")} />);
+
+    await waitFor(() => expect(listSignals).toHaveLength(1));
+    expect(container.querySelector("[data-status]")?.textContent).toBe("正在读取私信工作台…");
+    expect(listSignals[0]?.aborted).toBe(false);
+
+    // Trigger 5s background poll multiple times (past 10s window) while initial fetch is still pending
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(11_000);
+    });
+    expect(listSignals).toHaveLength(1);
+    expect(listSignals[0]?.aborted).toBe(false);
+    expect(container.querySelector("[data-status]")?.textContent).toBe("正在读取私信工作台…");
+
+    // Resolve initial slow fetch and confirm statusLine settles cleanly
+    await act(async () => {
+      initialListGate.resolve(
+        jsonResponse({
+          account_id: "acc-1",
+          character_id: "feiyu",
+          policy: { enabled: false, credentials_configured: true },
+          users: [],
+          drafts: [],
+        })
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const status = container.querySelector("[data-status]")?.textContent || "";
+      expect(status).toContain("当前账号 acc-1");
+      expect(status).not.toContain("正在读取私信工作台");
+    });
+
+    // Cooldown starts from completion in finally: 5s tick does not immediately re-poll
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_500);
+    });
+    expect(listSignals).toHaveLength(1);
+
+    // After 10s from completion, background polling resumes (next 5s interval tick >= 21s is at 25s)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await waitFor(() => expect(listSignals).toHaveLength(2));
   });
 });

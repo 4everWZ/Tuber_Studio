@@ -15,7 +15,7 @@ import { deriveAutomaticSendingWarning, PermissionMatrix } from "./PermissionMat
 import { DynamicPolicyForm, MessagePolicyForm } from "./PolicyForms";
 import { closeoutHasWork, isCloseoutRunning } from "./ScheduleCloseout";
 import styles from "./operations.module.css";
-import type { DynamicPolicy, MessagesListResponse, MessagePolicyState } from "./types";
+import type { DynamicPolicy, MessagePolicyState } from "./types";
 
 interface RoundFieldSpec {
   key: keyof typeof ROUND_DEFAULTS;
@@ -65,26 +65,33 @@ export function AutomationSettingsPage() {
 
   useUnsavedGuard("automation-round-settings", roundDirty);
 
-  const loadExtraPolicies = useCallback(async () => {
-    const [dynRes, msgRes] = await Promise.allSettled([
-      apiGet<"/api/v1/operations/dynamics/policy", DynamicPolicy>(
+  const loadDynamicPolicy = useCallback(async () => {
+    try {
+      const next = await apiGet<"/api/v1/operations/dynamics/policy", DynamicPolicy>(
         "/api/v1/operations/dynamics/policy"
-      ),
-      apiGet<"/api/v1/operations/messages", MessagesListResponse>("/api/v1/operations/messages"),
-    ]);
-    if (dynRes.status === "fulfilled") {
-      setDynamicPolicy(dynRes.value);
+      );
+      setDynamicPolicy(next);
       setDynamicPolicyError(null);
-    } else {
-      setDynamicPolicyError(errorMessage(dynRes.reason, "动态策略读取失败。"));
-    }
-    if (msgRes.status === "fulfilled") {
-      setMessagePolicy(msgRes.value.policy);
-      setMessagePolicyError(null);
-    } else {
-      setMessagePolicyError(errorMessage(msgRes.reason, "私信策略读取失败。"));
+    } catch (err) {
+      setDynamicPolicyError(errorMessage(err, "动态策略读取失败。"));
     }
   }, []);
+
+  const loadMessagePolicy = useCallback(async () => {
+    try {
+      const next = await apiGet<"/api/v1/operations/messages/policy", MessagePolicyState>(
+        "/api/v1/operations/messages/policy"
+      );
+      setMessagePolicy(next);
+      setMessagePolicyError(null);
+    } catch (err) {
+      setMessagePolicyError(errorMessage(err, "私信策略读取失败。"));
+    }
+  }, []);
+
+  const loadExtraPolicies = useCallback(async () => {
+    await Promise.allSettled([loadDynamicPolicy(), loadMessagePolicy()]);
+  }, [loadDynamicPolicy, loadMessagePolicy]);
 
   const refreshAll = useCallback(async () => {
     await Promise.allSettled([
@@ -547,7 +554,7 @@ export function AutomationSettingsPage() {
         policy={dynamicPolicy}
         character={status?.character}
         loadError={dynamicPolicyError}
-        onRetry={() => void loadExtraPolicies()}
+        onRetry={() => void loadDynamicPolicy()}
         onSaved={(next) => {
           setDynamicPolicy(next);
           setDynamicPolicyError(null);
@@ -563,7 +570,7 @@ export function AutomationSettingsPage() {
               type="button"
               className="win-btn"
               style={{ marginLeft: 10 }}
-              onClick={() => void loadExtraPolicies()}
+              onClick={() => void loadMessagePolicy()}
             >
               重试
             </button>

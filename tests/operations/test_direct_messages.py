@@ -479,15 +479,21 @@ async def test_generation_can_run_during_pending_live_work(messages):
 def test_message_routes_are_admin_only_and_do_not_offer_arbitrary_send(settings):
     with TestClient(create_app(settings, message_adapter=Delivery())) as client:
         assert client.get("/api/v1/operations/messages").status_code == 401
+        assert client.get("/api/v1/operations/messages/policy").status_code == 401
         client.post("/api/v1/system/auth/overlay", json={"token": settings.overlay_token})
         assert client.get("/api/v1/operations/messages").status_code == 401
+        assert client.get("/api/v1/operations/messages/policy").status_code == 401
         client.post("/api/v1/system/auth/login", json={"token": settings.admin_token})
         policy = client.get("/api/v1/operations/messages").json()["policy"]
+        lightweight_policy = client.get("/api/v1/operations/messages/policy")
+        assert lightweight_policy.status_code == 200
+        assert lightweight_policy.json() == policy
         assert not policy["enabled"] and policy["channel_max_tokens"] == 2048
         assert (
             client.put("/api/v1/operations/messages/policy", json={"channel_max_tokens": 4096}).json()["channel_max_tokens"]
             == 4096
         )
+        assert client.get("/api/v1/operations/messages/policy").json()["channel_max_tokens"] == 4096
         assert client.put("/api/v1/operations/messages/policy", json={"channel_max_tokens": 65537}).status_code == 422
         assert client.post("/api/v1/operations/messages/inbox/999/reply").status_code == 400
         assert client.post(

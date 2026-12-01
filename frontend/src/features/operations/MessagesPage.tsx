@@ -328,7 +328,10 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     async ({ background = false }: { background?: boolean } = {}) => {
       if (
         background &&
-        (busy || backgroundPendingRef.current || Date.now() - refreshedAtRef.current < 8000)
+        (listAbortRef.current !== null ||
+          backgroundPendingRef.current ||
+          busy ||
+          Date.now() - refreshedAtRef.current < 10000)
       ) {
         return;
       }
@@ -429,6 +432,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
       } finally {
         if (listAbortRef.current === controller) {
           listAbortRef.current = null;
+          refreshedAtRef.current = Date.now();
         }
         if (background) backgroundPendingRef.current = false;
       }

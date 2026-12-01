@@ -473,10 +473,14 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
         edit = await dynamics.apply_dynamic_edit(str(request_id))
         return {key: edit[key] for key in ("request_id", "platform_id", "status", "error")}
 
-    # --- Direct Messages (9) ---
+    # --- Direct Messages (10) ---
     @app.get(prefix + "/messages", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def list_messages():
         return messages.list()
+
+    @app.get(prefix + "/messages/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    async def get_message_policy():
+        return messages.policy()
 
     @app.put(prefix + "/messages/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def message_policy(value: MessagePolicy):
