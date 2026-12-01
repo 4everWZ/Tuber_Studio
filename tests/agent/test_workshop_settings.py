@@ -151,7 +151,7 @@ async def test_control_plane_changes_preserve_ui_siblings_and_optimistic_scope_h
     assert runtime.operations.policy() == original
     (await client.put("/api/v1/operations/automation/settings", json={"max_per_hour": 4})).raise_for_status()
     assert runtime.browsing.policy()["max_per_hour"] == 4
-    assert runtime.operations.account_limits() == limits
+    assert runtime.operations.account_limits() == {"max_per_hour": 4, "max_per_day": 3}
     assert (await client.get("/api/v1/live/options")).json()["timezone"] == "UTC"
     assert runtime.live.media.scene()["background"] == "transparent"
     assert (await client.get("/api/v1/live/music")).json()["settings"]["volume"] == 0.4

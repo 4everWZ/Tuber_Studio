@@ -34,6 +34,10 @@ def _make_dual_router(route_fn):
 
 def test_chat_conversational_duration_window_daily_list_and_cancel(settings, monkeypatch):
     app = create_app(settings, adapter=ControlledPlatform())
+    # Freeze clock before 20:00 so the 20:00-22:00 daily window stays scheduled rather than immediately active.
+    now = operator_facts.datetime(2026, 11, 27, 15, 0, tzinfo=operator_facts.ZoneInfo("Asia/Taipei"))
+    monkeypatch.setattr(operator_facts, "now", lambda _browsing: now)
+    monkeypatch.setattr(schedule_kernel, "time", SimpleNamespace(time=now.timestamp))
 
     def route_for(message: str):
         if "看看" in message or "有哪些" in message:
