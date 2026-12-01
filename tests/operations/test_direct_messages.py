@@ -597,3 +597,130 @@ async def test_dm_failure_classification_separates_send_limit_terminal_and_trans
     assert getattr(exc_info.value, "write_token", None) is None
     assert messages.store.one("SELECT status FROM dm_drafts WHERE id=?", (draft_id,))["status"] == "failed"
     assert messages.store.one("SELECT status FROM dm_attempts WHERE draft_id=? ORDER BY id DESC LIMIT 1", (draft_id,))["status"] == "failed"
+
+
+def test_get_messages_endpoint_compacts_heavy_internal_traces_without_mutating_source(settings, monkeypatch):
+    app = create_app(settings, message_adapter=Delivery())
+    messages, store, runtime = app.state.messages, app.state.store, app.state.runtime
+    character = runtime.character
+    account = "900"
+    monkeypatch.setattr(messages, "display_account_id", lambda: account)
+
+    source_id = incoming(messages, account_id=account, key="m-compact", text="私聊问个问题")
+    now = time.time()
+    answer_check = {"reply_incoming_ids": [source_id], "trace": "x" * 2048}
+    video_evidence = {"segments": [{"text": "字幕片段"}], "raw_frames": ["y" * 2048]}
+    trigger_source = {"kind": "message", "message_id": "m-compact"}
+    outreach_check = {"previous_draft_id": 1, "assessment": {"reason": "ok", "invitation_quote": "私聊"}}
+
+    priv = runtime.continuations.begin(
+        "generation.browsing",
+        "bv-private-1",
+        {"account_id": account, "character": {"id": character["id"]}, "schema": "ChannelDecision"},
+        {"kind": "model_error", "message": "生成中断"},
+        original_output={"action": "handoff_private", "text": "私下回复内容"},
+    )
+    runtime.continuations.bind_source_view(priv["id"], "browsing", "bv-private-1", "测试视频标题")
+
+    with store.db:
+        cur = store.db.execute(
+            "INSERT INTO dm_drafts(platform,platform_user_id,display_name,source_kind,source_id,character_id,character_version,"
+            "status,text,reason,answer_check,created_at,updated_at,account_id,video_evidence,trigger_source,outreach_check,generation_continuation_id) "
+            "VALUES('bilibili','123','鱼宝','message',?,?,?,'pending_review','草稿正文','回复原因',?,?,?,?,?,?,?,?)",
+            (
+                source_id,
+                character["id"],
+                character["version"],
+                json.dumps(answer_check, ensure_ascii=False),
+                now,
+                now,
+                account,
+                json.dumps(video_evidence, ensure_ascii=False),
+                json.dumps(trigger_source, ensure_ascii=False),
+                json.dumps(outreach_check, ensure_ascii=False),
+                priv["id"],
+            ),
+        )
+        draft_id = cur.lastrowid
+
+    runtime.continuations.begin(
+        "messages",
+        draft_id,
+        {"account_id": account, "character": {"id": character["id"], "version": character["version"]}, "source_id": source_id},
+        {"kind": "style_diagnostic", "message": "请保持口吻自然"},
+        original_output={"spoken_text": "原始草稿正文"},
+    )
+
+    raw_before = messages.list()
+    raw_draft = next(item for item in raw_before["drafts"] if item["id"] == draft_id)
+    assert "answer_check" in raw_draft and "video_evidence" in raw_draft
+    assert any("context" in rev for rev in raw_draft["continuation"]["revisions"])
+    assert any(
+        "context" in rev
+        for item in raw_before["private_continuations"]
+        for rev in item["revisions"]
+    )
+
+    with TestClient(app) as client:
+        client.post("/api/v1/system/auth/login", json={"token": settings.admin_token})
+        resp = client.get("/api/v1/operations/messages")
+        assert resp.status_code == 200
+        body = resp.json()
+        # Underlying service/cache dicts and DB remain unmutated.
+        raw_after = messages.list()
+
+    assert body["policy"] == raw_before["policy"]
+    assert body["users"] == raw_before["users"]
+    draft = next(item for item in body["drafts"] if item["id"] == draft_id)
+    assert "answer_check" not in draft
+    assert "video_evidence" not in draft
+    assert draft["text"] == "草稿正文"
+    assert draft["reply_source_ids"] == [source_id]
+    assert draft["trigger_source"] == trigger_source
+    assert draft["outreach_check"] == outreach_check
+    assert draft["generation_continuation_id"] == priv["id"]
+    for key in ("illustration", "delivery_steps"):
+        assert key in draft
+
+    cont_revs = draft["continuation"]["revisions"]
+    assert cont_revs
+    assert all("context" not in rev for rev in cont_revs)
+    feedback_rev = next(rev for rev in cont_revs if rev["phase"] == "feedback")
+    assert feedback_rev["output"] == {"spoken_text": "原始草稿正文"}
+    assert feedback_rev["feedback"] == {"kind": "style_diagnostic", "message": "请保持口吻自然"}
+    assert all(
+        {"id", "continuation_id", "episode", "recovery", "phase", "status", "action", "output", "feedback", "created_at"}
+        == set(rev)
+        for rev in cont_revs
+    )
+
+    priv_items = body["private_continuations"]
+    assert priv_items
+    priv_revs = priv_items[0]["revisions"]
+    assert priv_revs
+    assert all("context" not in rev for rev in priv_revs)
+    priv_feedback = next(rev for rev in priv_revs if rev["phase"] == "feedback")
+    assert priv_feedback["output"] == {"action": "handoff_private", "text": "私下回复内容"}
+    assert priv_feedback["feedback"] == {"kind": "model_error", "message": "生成中断"}
+
+    raw_after_draft = next(item for item in raw_after["drafts"] if item["id"] == draft_id)
+    assert "answer_check" in raw_after_draft and "video_evidence" in raw_after_draft
+    assert any("context" in rev for rev in raw_after_draft["continuation"]["revisions"])
+    assert any(
+        "context" in rev
+        for item in raw_after["private_continuations"]
+        for rev in item["revisions"]
+    )
+
+    from tuber_studio.app.routes.operations_channels import _compact_messages_payload
+
+    compacted_copy = _compact_messages_payload(raw_before)
+    assert compacted_copy is not raw_before
+    assert "answer_check" in raw_draft and "video_evidence" in raw_draft
+    assert any("context" in rev for rev in raw_draft["continuation"]["revisions"])
+    assert any(
+        "context" in rev
+        for item in raw_before["private_continuations"]
+        for rev in item["revisions"]
+    )
+

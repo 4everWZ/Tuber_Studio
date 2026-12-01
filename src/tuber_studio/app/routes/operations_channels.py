@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
@@ -36,6 +36,51 @@ class ReviewMessage(StrictModel):
     image_ref: dict | None = None
     updated_at: float | None = None
     expected_image: dict | None = None
+
+
+_HEAVY_DRAFT_FIELDS = frozenset({"answer_check", "video_evidence"})
+
+
+def _compact_continuation(continuation: Any) -> Any:
+    """Return a shallow copy of a continuation dict with `revisions[*].context` removed."""
+    if not isinstance(continuation, dict):
+        return continuation
+    revisions = continuation.get("revisions")
+    if not isinstance(revisions, list):
+        return dict(continuation)
+    return {
+        **continuation,
+        "revisions": [
+            {k: v for k, v in rev.items() if k != "context"} if isinstance(rev, dict) else rev
+            for rev in revisions
+        ],
+    }
+
+
+def _compact_messages_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip heavy internal trace fields from `/messages` responses without mutating source dicts."""
+    compacted = dict(payload)
+    drafts = payload.get("drafts")
+    if isinstance(drafts, list):
+        compacted["drafts"] = [
+            {
+                **{k: v for k, v in draft.items() if k not in _HEAVY_DRAFT_FIELDS},
+                **(
+                    {"continuation": _compact_continuation(draft["continuation"])}
+                    if "continuation" in draft
+                    else {}
+                ),
+            }
+            if isinstance(draft, dict)
+            else draft
+            for draft in drafts
+        ]
+    private_continuations = payload.get("private_continuations")
+    if isinstance(private_continuations, list):
+        compacted["private_continuations"] = [
+            _compact_continuation(item) for item in private_continuations
+        ]
+    return compacted
 
 
 def register_operations_channel_routes(app, store, account, comments, browsing, dynamics, messages, require_admin) -> None:
@@ -476,7 +521,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     # --- Direct Messages (10) ---
     @app.get(prefix + "/messages", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def list_messages():
-        return messages.list()
+        return _compact_messages_payload(messages.list())
 
     @app.get(prefix + "/messages/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def get_message_policy():
