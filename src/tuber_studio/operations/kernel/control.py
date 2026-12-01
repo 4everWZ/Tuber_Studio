@@ -183,9 +183,14 @@ class OperationsControl:
         return base | {k: validated[k] for k in safe_patch}
 
     def effective_browsing_policy(self) -> dict:
-        """Return Base BrowsingPolicy merged with active browsing & pipeline overrides."""
+        """Return Base BrowsingPolicy merged with OperationsControl limits and active overrides."""
         saved = self.store.get("browsing_policy") or {}
         base = BrowsingPolicy().model_dump() | saved if saved else BrowsingPolicy().model_dump()
+        base_limits = self.base_account_limits()
+        if isinstance(base_limits, dict):
+            for k in ("max_per_hour", "max_per_day"):
+                if k in base_limits:
+                    base[k] = base_limits[k]
         ov = self.overrides.effective_dict()
         patch: dict = {}
         browsing_ov = ov.get("browsing")
@@ -198,6 +203,11 @@ class OperationsControl:
             for k in ("discovery_enabled", "inbox_enabled"):
                 if k in pipelines_ov:
                     patch[k] = bool(pipelines_ov[k])
+        quotas_ov = ov.get("quotas")
+        if isinstance(quotas_ov, dict):
+            for k in ("max_per_hour", "max_per_day"):
+                if k in quotas_ov:
+                    patch[k] = quotas_ov[k]
         merged = base | patch
         try:
             return BrowsingPolicy.model_validate(merged).model_dump()
@@ -241,6 +251,12 @@ class OperationsControl:
             if limits := {key: value[key] for key in ("max_per_hour", "max_per_day") if key in patch}:
                 self.store.db.execute("INSERT OR REPLACE INTO kv VALUES('operation_explicit_account_limits',?)",
                                       (json.dumps(self.base_account_limits() | limits),))
+                existing_browsing = self.store.get("browsing_policy")
+                if isinstance(existing_browsing, dict):
+                    synced_browsing = BrowsingPolicy.model_validate(existing_browsing | limits).model_dump()
+                    self.store.db.execute(
+                        "INSERT OR REPLACE INTO kv VALUES('browsing_policy',?)", (json.dumps(synced_browsing),)
+                    )
         return self.policy()
 
     def base_account_limits(self):

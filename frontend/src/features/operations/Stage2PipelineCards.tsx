@@ -271,6 +271,19 @@ export function Stage2PipelineCards({
     ? "emergency"
     : effectiveDiscovery?.state || (discoveryEnabled ? "waiting" : "off");
 
+  const dmAutoPoll =
+    status?.permissions?.private_poll ??
+    (status?.effective?.messages
+      ? Boolean(status.effective.messages.enabled && status.effective.messages.auto_poll)
+      : undefined);
+  const dmChannelLabel = !inboxState?.dm_enabled
+    ? "未开启"
+    : dmAutoPoll === false
+      ? "已开启（未开自动收取）"
+      : !inboxEnabled
+        ? "已启用（Inbox 未运行）"
+        : "已开启";
+
   return (
     <section aria-label="双管道独立控制台">
       {(showVisibilityRisk || commentCooldownActive) && (
@@ -383,7 +396,7 @@ export function Stage2PipelineCards({
 
           <p className="hint">
             待处理事件 {inboxState?.pending_events ?? 0} 条 · 私信通道{" "}
-            {inboxState?.dm_enabled ? "已开启" : "未开启"} ·{" "}
+            {dmChannelLabel} ·{" "}
             <a href="#messages">进入私信工作台</a> · <a href="#comments">审核评论草稿</a>
           </p>
 

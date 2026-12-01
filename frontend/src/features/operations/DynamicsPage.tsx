@@ -165,12 +165,15 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
     route.routeKind === "edits" && route.routeId ? route.routeId : "";
 
   const [policy, setPolicy] = useState<DynamicPolicy | null>(null);
+  const [policyLoadError, setPolicyLoadError] = useState<string | null>(null);
   const [policyDirty, setPolicyDirty] = useState(false);
 
   const [posts, setPosts] = useState<DynamicPost[]>([]);
   const [decisions, setDecisions] = useState<DynamicDecision[]>([]);
   const [memories, setMemories] = useState<DynamicMemory[]>([]);
   const [materials, setMaterials] = useState<DynamicMaterials | null>(null);
+  const [materialsLoadError, setMaterialsLoadError] = useState<string | null>(null);
+  const [pageLoadError, setPageLoadError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   const [postView, setPostView] = useState<"pending" | "history">("pending");
@@ -267,7 +270,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
       const seq = ++refreshSeqRef.current;
 
       try {
-        const [nextPolicy, nextPosts, nextDecisions, nextMaterials] = await Promise.all([
+        const [policyRes, postsRes, decisionsRes, materialsRes] = await Promise.allSettled([
           apiGet<"/api/v1/operations/dynamics/policy", DynamicPolicy>(
             "/api/v1/operations/dynamics/policy"
           ),
@@ -283,34 +286,80 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
         ]);
         if (seq !== refreshSeqRef.current) return;
 
-        const postsArr = Array.isArray(nextPosts) ? nextPosts : [];
-        const decisionsArr = Array.isArray(nextDecisions) ? nextDecisions : [];
+        if (policyRes.status === "fulfilled") {
+          setPolicy(policyRes.value);
+          setPolicyLoadError(null);
+        } else if (!isBg) {
+          setPolicyLoadError(errorMessage(policyRes.reason, "动态策略读取失败。"));
+        }
+
+        if (materialsRes.status === "fulfilled") {
+          setMaterials(materialsRes.value);
+          setMaterialsLoadError(null);
+        } else if (!isBg) {
+          setMaterialsLoadError(errorMessage(materialsRes.reason, "可取材材料读取失败。"));
+        }
+
+        const postsArr =
+          postsRes.status === "fulfilled" && Array.isArray(postsRes.value)
+            ? postsRes.value
+            : posts;
+        const decisionsArr =
+          decisionsRes.status === "fulfilled" && Array.isArray(decisionsRes.value)
+            ? decisionsRes.value
+            : [];
+
         const fingerprint = `${postsArr.map((p) => `${p.id}:${p.status}:${p.content || ""}`).join("|")}#${decisionsArr.map((d) => `${d.id}:${d.status}`).join("|")}`;
         const changed = fingerprint !== prevFingerprintRef.current;
         prevFingerprintRef.current = fingerprint;
 
         let nextMemories: DynamicMemory[] | null = null;
+        let memoriesFailed: unknown = null;
         if (!isBg || !memoriesLoadedRef.current || changed) {
-          const mems = await apiGet<"/api/v1/operations/dynamics/memories", DynamicMemory[]>(
-            "/api/v1/operations/dynamics/memories",
-            { query: { limit: 100 } }
-          );
-          if (seq !== refreshSeqRef.current) return;
-          nextMemories = Array.isArray(mems) ? mems : [];
-          memoriesLoadedRef.current = true;
+          try {
+            const mems = await apiGet<"/api/v1/operations/dynamics/memories", DynamicMemory[]>(
+              "/api/v1/operations/dynamics/memories",
+              { query: { limit: 100 } }
+            );
+            if (seq !== refreshSeqRef.current) return;
+            nextMemories = Array.isArray(mems) ? mems : [];
+            memoriesLoadedRef.current = true;
+          } catch (err) {
+            memoriesFailed = err;
+          }
         }
 
-        setPolicy(nextPolicy);
-        setPosts(postsArr);
-        setDecisions(decisionsArr);
-        setMaterials(nextMaterials);
+        if (postsRes.status === "fulfilled") setPosts(postsArr);
+        if (decisionsRes.status === "fulfilled") setDecisions(decisionsArr);
         if (nextMemories !== null) {
           setMemories(nextMemories);
         }
-        setLoaded(true);
+
+        const generalFailure =
+          postsRes.status === "rejected"
+            ? postsRes.reason
+            : decisionsRes.status === "rejected"
+              ? decisionsRes.reason
+              : memoriesFailed;
+        if (generalFailure) {
+          if (!isBg) {
+            const msg = errorMessage(generalFailure, "动态工坊加载失败。");
+            setPageLoadError(msg);
+            setActionError(msg);
+          }
+        } else {
+          setPageLoadError(null);
+        }
+        if (
+          postsRes.status === "fulfilled" &&
+          decisionsRes.status === "fulfilled" &&
+          materialsRes.status === "fulfilled"
+        ) {
+          setLoaded(true);
+        }
 
         // Background reconciliation when selected pending post leaves the active list
-        if (selectedPostId != null && postView === "pending") {
+        if (postsRes.status === "fulfilled" && selectedPostId != null && postView === "pending") {
           const updated = postsArr.find((p) => p.id === selectedPostId);
           const removedFromPending = !updated || TERMINAL_POST_STATUSES.has(updated.status);
           if (removedFromPending) {
@@ -721,6 +770,19 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
 
   return (
     <section data-section="dynamics" className="win-page-view">
+      {pageLoadError && (
+        <div className="feature-note" role="alert" style={{ marginBottom: 12 }}>
+          <span>动态数据读取失败：{pageLoadError}</span>
+          <button
+            type="button"
+            className="win-btn"
+            style={{ marginLeft: 10 }}
+            onClick={() => void refreshDynamics({ force: true })}
+          >
+            重试
+          </button>
+        </div>
+      )}
       {/* 1. Dynamic Policy & Manual Evaluation */}
       <div className={styles.splitWorkspace} style={{ marginBottom: 16 }}>
         <section className="panel" data-dynamic-policy-panel="">
@@ -728,8 +790,11 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
           <DynamicPolicyForm
             policy={policy}
             character={sysStatus?.character}
+            loadError={policyLoadError}
+            onRetry={() => void refreshDynamics({ force: true })}
             onSaved={(next) => {
               setPolicy(next);
+              setPolicyLoadError(null);
               void refreshDynamics({ force: true });
             }}
             onDirtyChange={setPolicyDirty}
@@ -1375,7 +1440,21 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
       {/* 4. Latest Materials */}
       <section className="panel" data-dynamic-materials="" style={{ marginBottom: 16 }}>
         <h2>近期可取材材料</h2>
-        <SourceItemsList sources={materials?.sources || []} />
+        {materialsLoadError ? (
+          <div className="feature-note" role="alert">
+            <span>近期可取材材料读取失败：{materialsLoadError}</span>
+            <button
+              type="button"
+              className="win-btn"
+              style={{ marginLeft: 10 }}
+              onClick={() => void refreshDynamics({ force: true })}
+            >
+              重试
+            </button>
+          </div>
+        ) : (
+          <SourceItemsList sources={materials?.sources || []} />
+        )}
       </section>
 
       {/* 5. Decisions History */}

@@ -188,6 +188,16 @@ async def _call_with_optional_scope(fn, payload, *, scope: str | None = None):
     return await fn(payload)
 
 
+async def _sync_quota_limits(facade, payload: dict, *, scope: str | None = None) -> None:
+    quota_patch = {k: payload[k] for k in ("max_per_hour", "max_per_day") if k in payload}
+    if not quota_patch:
+        return
+    if "scope" in inspect.signature(facade.configure_control).parameters:
+        await facade.configure_control(quota_patch, scope=scope)
+    else:
+        await facade.configure_control(quota_patch)
+
+
 def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> None:
     """Register `/api/v1/operations/*` autonomous control, Discovery, Inbox, quotas, claims, and activity routes."""
     deps = [Depends(require_admin)]
@@ -213,6 +223,9 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
             return _enrich_automation_status(browsing, res, messages=message_service)
         facade = _operations_facade_for(browsing, messages=message_service)
         res = await _call_with_optional_scope(facade.configure_discovery, payload, scope=scope)
+        await _sync_quota_limits(facade, payload, scope=scope)
+        if {"max_per_hour", "max_per_day"} & payload.keys():
+            res = browsing.status()
         return _enrich_automation_status(browsing, res, messages=message_service)
 
     @app.post(prefix + "/automation/preflight", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
@@ -354,6 +367,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
             raise ValueError("未知探索管道设置字段: " + ", ".join(sorted(unknown)))
         facade = _operations_facade_for(browsing, messages=message_service)
         await _call_with_optional_scope(facade.configure_discovery, payload, scope=scope)
+        await _sync_quota_limits(facade, payload, scope=scope)
         return browsing.discovery.status() | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
     @app.get(prefix + "/inbox", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
@@ -381,6 +395,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
         facade = _operations_facade_for(browsing, messages=message_service)
         if patch:
             await _call_with_optional_scope(facade.configure_inbox, patch, scope=scope)
+            await _sync_quota_limits(facade, patch, scope=scope)
         if dm_patch is not None:
             if message_service is None:
                 raise ValueError("当前未挂载私信通道")

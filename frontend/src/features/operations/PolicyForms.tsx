@@ -24,6 +24,8 @@ function formatLocalDateTime(value: number | string | null | undefined): string 
 export interface DynamicPolicyFormProps {
   policy: DynamicPolicy | null;
   character?: CharacterLike | null;
+  loadError?: string | null;
+  onRetry?: () => void;
   onSaved: (next: DynamicPolicy) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
@@ -31,11 +33,13 @@ export interface DynamicPolicyFormProps {
 export function DynamicPolicyForm({
   policy,
   character,
+  loadError,
+  onRetry,
   onSaved,
   onDirtyChange,
 }: DynamicPolicyFormProps) {
   const [enabled, setEnabled] = useState(false);
-  const [autoPublish, setAutoPublish] = useState(true);
+  const [autoPublish, setAutoPublish] = useState(false);
   const [evaluateInterval, setEvaluateInterval] = useState("1800");
   const [minPostInterval, setMinPostInterval] = useState("21600");
   const [maxPosts, setMaxPosts] = useState("2");
@@ -62,7 +66,9 @@ export function DynamicPolicyForm({
 
   const saved = policy?.base || policy;
   const modeLabel = !policy
-    ? "正在读取"
+    ? loadError
+      ? "读取失败"
+      : "正在读取"
     : !saved?.enabled
       ? "未允许动态"
       : saved.auto_publish
@@ -111,10 +117,29 @@ export function DynamicPolicyForm({
         <div className="win-group-title" style={{ margin: 0 }}>
           动态生成策略与发布频次
         </div>
-        <span id="dynamic-mode" className={`badge ${saved?.enabled ? "good" : ""}`.trim()}>
+        <span
+          id="dynamic-mode"
+          className={`badge ${!policy && loadError ? "bad" : saved?.enabled ? "good" : ""}`.trim()}
+        >
           {modeLabel}
         </span>
       </div>
+
+      {!policy && loadError && (
+        <div className="feature-note" role="alert" style={{ marginBottom: 12 }}>
+          <span>动态策略读取失败：{loadError}</span>
+          {onRetry && (
+            <button
+              type="button"
+              className="win-btn"
+              style={{ marginLeft: 10 }}
+              onClick={onRetry}
+            >
+              重试
+            </button>
+          )}
+        </div>
+      )}
 
       <form id="dynamic-policy-form" onSubmit={handleSubmit}>
         <fieldset id="dynamic-policy-fields" disabled={!policy || saving}>

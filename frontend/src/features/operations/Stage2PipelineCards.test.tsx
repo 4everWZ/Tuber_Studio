@@ -504,4 +504,27 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
     expect(container.querySelector('[data-visibility-risk-alert="active"]')).toBeNull();
     expect(screen.queryByText("发评风控暂停")).not.toBeInTheDocument();
   });
+
+  it("aligns DM channel status text with private_poll capability light", () => {
+    render(
+      <Stage2PipelineCards
+        status={makeStatus({
+          inbox: { enabled: false, state: "off", pending_events: 0, dm_enabled: true },
+          permissions: { private_poll: false, private_messages: "review" },
+        })}
+        account={null}
+        discovery={null}
+        quotas={makeQuotas()}
+        inboxRecords={{ items: [] }}
+        claims={[]}
+        controlPending={false}
+        onToggleInbox={vi.fn()}
+        onToggleDiscovery={vi.fn()}
+        onSaveInboxSettings={vi.fn()}
+        onSaveDiscoverySettings={vi.fn()}
+        onSaveQuotas={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/私信通道 已开启（未开自动收取）/)).toBeInTheDocument();
+  });
 });

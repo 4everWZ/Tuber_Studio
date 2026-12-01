@@ -377,4 +377,52 @@ describe("DynamicsPage", () => {
       expect(container.querySelector('[data-post-id="22"]')).toHaveAttribute("aria-current", "true");
     });
   });
+
+  it("keeps autoPublish unchecked while loading and surfaces retryable errors when policy or materials fail", async () => {
+    const user = userEvent.setup();
+    let policyFails = true;
+    let materialsFails = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/operations/dynamics/policy") {
+          if (policyFails) return jsonResponse({ detail: "策略服务暂不可用" }, 503);
+          return jsonResponse({ enabled: true, auto_publish: false });
+        }
+        if (url === "/api/v1/operations/dynamics/materials") {
+          if (materialsFails) return jsonResponse({ detail: "材料接口超时" }, 504);
+          return jsonResponse({ sources: [] });
+        }
+        if (url === "/api/v1/operations/dynamics/posts") return jsonResponse([]);
+        if (url === "/api/v1/operations/dynamics/decisions") return jsonResponse([]);
+        if (url.startsWith("/api/v1/operations/dynamics/memories")) return jsonResponse([]);
+        return jsonResponse({});
+      })
+    );
+
+    render(<DynamicsPage route={parseHashRoute("#dynamics")} />);
+
+    const autoPublishCheckbox = document.getElementById("dynamic-auto-publish") as HTMLInputElement;
+    expect(autoPublishCheckbox.checked).toBe(false);
+
+    await waitFor(() => {
+      expect(document.getElementById("dynamic-mode")?.textContent).toBe("读取失败");
+    });
+    expect(screen.getByText(/动态策略读取失败/)).toBeInTheDocument();
+    expect(screen.getByText(/近期可取材材料读取失败/)).toBeInTheDocument();
+
+    policyFails = false;
+    materialsFails = false;
+    const retryButtons = screen.getAllByRole("button", { name: "重试" });
+    await user.click(retryButtons[0]);
+
+    await waitFor(() => {
+      expect(document.getElementById("dynamic-mode")?.textContent).toBe("已允许动态 · 人工审核");
+    });
+    expect(screen.queryByText(/动态策略读取失败/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/近期可取材材料读取失败/)).not.toBeInTheDocument();
+    expect(autoPublishCheckbox.checked).toBe(false);
+  });
 });

@@ -816,3 +816,68 @@ async def test_cc_visual_followup_cancel_or_deadline_collects_children(evidence_
     assert not service.pending and visual.frames == []
     assert visual.cancelled == ["followup"]
     assert not any(part.get("visual") for part in service.load(original)["parts"])
+
+
+async def test_adapter_swap_in_current_account_keeps_visual_client_open(settings, tmp_path):
+    from tuber_studio.app.runtime import Runtime
+    from tuber_studio.core.store import Store
+    from tuber_studio.infra.inference.video_vision import ApiVideoEvidenceProvider
+    from tuber_studio.infra.platforms.bilibili.account import BilibiliAccount
+    from tuber_studio.operations.channels.comments import Comments
+    from tuber_studio.operations.channels.direct_messages import DirectMessages
+    from tuber_studio.operations.channels.dynamics import Dynamics
+    from tuber_studio.operations.service import BrowsingService
+
+    seeds = json.loads((settings.root / "config/characters.json").read_text(encoding="utf-8"))
+    store = Store(tmp_path / "studio.sqlite3", seeds)
+    runtime = Runtime(settings, store)
+    first_adapter = PublicAdapter()
+    first_adapter.account = "100"
+    first_adapter.self_uid = lambda: asyncio.sleep(0, result="100")
+    account = BilibiliAccount(settings, store, first_adapter)
+    comments = Comments(settings, store, runtime, account)
+    dynamics = Dynamics(settings, store, runtime, comments, account=account)
+    messages = DirectMessages(settings, store, runtime, comments, account=account)
+    visual = ApiVideoEvidenceProvider(
+        runtime,
+        {"model": "visual-model", "base_url": "http://127.0.0.1:18080/v1"},
+        background=True,
+    )
+    visual._probe = {"images": True, "properties": {"context_tokens": 32768}, "context_tokens": 32768}
+    browsing = BrowsingService(
+        settings,
+        store,
+        runtime,
+        comments,
+        messages,
+        dynamics,
+        visual=visual,
+        bilibili_account=account,
+    )
+    try:
+        assert visual.capabilities()["images"] is True
+        assert visual.capabilities()["available"] is True
+        assert visual.capabilities()["reason"] == ""
+
+        second_adapter = PublicAdapter()
+        second_adapter.account = "100"
+        second_adapter.self_uid = lambda: asyncio.sleep(0, result="100")
+        account.adapter = second_adapter
+
+        verified = await browsing._current_account()
+        assert verified == "100"
+        assert not visual.api.client.is_closed
+        assert browsing.evidence.has_visual_provider() is True
+        caps = browsing.status()["vision"]
+        assert caps["images"] is True
+        assert caps["available"] is True
+        assert caps["reason"] == ""
+    finally:
+        await browsing.close()
+        assert visual.api.client.is_closed
+        assert visual.capabilities()["images"] is False
+        assert visual.capabilities()["reason"] == "视觉客户端已关闭"
+        await comments.close()
+        await account.close()
+        await runtime.close()
+        store.close()

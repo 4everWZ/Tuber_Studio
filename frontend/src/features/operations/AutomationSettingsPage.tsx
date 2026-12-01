@@ -59,7 +59,9 @@ export function AutomationSettingsPage() {
   const [previewPending, setPreviewPending] = useState(false);
 
   const [dynamicPolicy, setDynamicPolicy] = useState<DynamicPolicy | null>(null);
+  const [dynamicPolicyError, setDynamicPolicyError] = useState<string | null>(null);
   const [messagePolicy, setMessagePolicy] = useState<MessagePolicyState | null>(null);
+  const [messagePolicyError, setMessagePolicyError] = useState<string | null>(null);
 
   useUnsavedGuard("automation-round-settings", roundDirty);
 
@@ -70,8 +72,18 @@ export function AutomationSettingsPage() {
       ),
       apiGet<"/api/v1/operations/messages", MessagesListResponse>("/api/v1/operations/messages"),
     ]);
-    if (dynRes.status === "fulfilled") setDynamicPolicy(dynRes.value);
-    if (msgRes.status === "fulfilled") setMessagePolicy(msgRes.value.policy);
+    if (dynRes.status === "fulfilled") {
+      setDynamicPolicy(dynRes.value);
+      setDynamicPolicyError(null);
+    } else {
+      setDynamicPolicyError(errorMessage(dynRes.reason, "动态策略读取失败。"));
+    }
+    if (msgRes.status === "fulfilled") {
+      setMessagePolicy(msgRes.value.policy);
+      setMessagePolicyError(null);
+    } else {
+      setMessagePolicyError(errorMessage(msgRes.reason, "私信策略读取失败。"));
+    }
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -116,15 +128,39 @@ export function AutomationSettingsPage() {
   useEffect(() => {
     if (roundDirty || !control.status?.settings) return;
     const settings = control.status.settings;
+    const quotaMaxPerHour =
+      typeof control.quotas?.max_per_hour === "number"
+        ? control.quotas.max_per_hour
+        : typeof control.status?.policy?.max_per_hour === "number"
+          ? control.status.policy.max_per_hour
+          : settings.max_per_hour;
+    const quotaMaxPerDay =
+      typeof control.quotas?.max_per_day === "number"
+        ? control.quotas.max_per_day
+        : typeof control.status?.policy?.max_per_day === "number"
+          ? control.status.policy.max_per_day
+          : settings.max_per_day;
     const next: Record<string, string> = {};
     for (const { key } of ROUND_FIELD_SPECS) {
-      const val = settings[key];
+      const val =
+        key === "max_per_hour"
+          ? quotaMaxPerHour
+          : key === "max_per_day"
+            ? quotaMaxPerDay
+            : settings[key];
       next[key] = String(val ?? ROUND_DEFAULTS[key]);
     }
     setRoundValues(next);
     setBusinessTimezone(settings.business_timezone || "Asia/Taipei");
     setFrameSampling(settings.frame_sampling || "baseline");
-  }, [control.status?.settings, roundDirty]);
+  }, [
+    control.status?.settings,
+    control.status?.policy?.max_per_hour,
+    control.status?.policy?.max_per_day,
+    control.quotas?.max_per_hour,
+    control.quotas?.max_per_day,
+    roundDirty,
+  ]);
 
   const status = control.status;
   const refreshStatus = control.refreshStatus;
@@ -181,6 +217,7 @@ export function AutomationSettingsPage() {
     setRoundNote("正在保存轮次参数…");
     try {
       await control.saveAutomationSettings(payload);
+      await control.refreshQuotas();
       setRoundDirty(false);
       setRoundNote("轮次参数已保存。");
     } catch (err) {
@@ -509,11 +546,29 @@ export function AutomationSettingsPage() {
       <DynamicPolicyForm
         policy={dynamicPolicy}
         character={status?.character}
-        onSaved={(next) => setDynamicPolicy(next)}
+        loadError={dynamicPolicyError}
+        onRetry={() => void loadExtraPolicies()}
+        onSaved={(next) => {
+          setDynamicPolicy(next);
+          setDynamicPolicyError(null);
+        }}
       />
 
       {/* Message Policy */}
       <section id="message-policy-settings" data-workspace-anchor="">
+        {!messagePolicy && messagePolicyError && (
+          <div className="feature-note" role="alert" style={{ marginBottom: 12 }}>
+            <span>私信策略读取失败：{messagePolicyError}</span>
+            <button
+              type="button"
+              className="win-btn"
+              style={{ marginLeft: 10 }}
+              onClick={() => void loadExtraPolicies()}
+            >
+              重试
+            </button>
+          </div>
+        )}
         <MessagePolicyForm
           policy={messagePolicy}
           defaultOpen

@@ -579,7 +579,15 @@ class OperationsControlProvider:
             return svc.set_comment_transport(str(val), scope="persistent")
         if target.startswith("browsing."):
             field = target.split(".", 1)[1]
-            return await svc.configure({field: val}, scope="persistent")
+            res = await svc.configure({field: val}, scope="persistent")
+            if field in {"max_per_hour", "max_per_day"}:
+                svc.operations.configure(
+                    {field: val},
+                    account_id=svc.account,
+                    character=svc.runtime.character,
+                )
+                _wake_operations(svc)
+            return res
         if target.startswith("messages."):
             field = target.split(".", 1)[1]
             return await svc.messages.configure(svc.messages.base_policy() | {field: val})

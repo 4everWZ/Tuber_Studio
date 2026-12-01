@@ -498,7 +498,7 @@ async def current_account(svc, expected=None):
     """Refresh active adapter reference if swapped and return verified account id."""
     if svc.adapter is not svc.bilibili_account.adapter:
         visual = svc.visual_provider
-        await svc.evidence.close()
+        await svc.evidence.close(close_visual=False)
         svc.adapter = svc.bilibili_account.adapter
         svc._initial_adapter_comment_transport = getattr(svc.adapter, "_comment_transport", None)
         sync_comment_transport(svc)

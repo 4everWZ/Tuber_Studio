@@ -388,4 +388,77 @@ describe("AutomationSettingsPage zero-quota & OperationRecoveryPolicyForm", () =
       expect((document.getElementById("op-max-per-hour") as HTMLInputElement).value).toBe("3");
     });
   });
+
+  it("prefers control.quotas over stale settings and surfaces retryable DynamicPolicyForm errors", async () => {
+    const user = userEvent.setup();
+    let dynPolicyFails = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/control/overrides") return jsonResponse({ overrides: {} });
+        if (url === "/api/v1/operations/automation") {
+          return jsonResponse(
+            makeStatus({
+              policy: { enabled: false, emergency: false, max_per_hour: 5, max_per_day: 25 },
+              settings: {
+                ...makeStatus().settings,
+                max_per_hour: 60,
+                max_per_day: 240,
+              },
+            })
+          );
+        }
+        if (url === "/api/v1/operations/control/quotas") {
+          return jsonResponse({
+            max_per_hour: 5,
+            max_per_day: 25,
+            direct_quota_reserve: 2,
+            recipient_cooldown_seconds: 180,
+            used_per_hour: 0,
+            used_per_day: 0,
+            remaining_per_hour: 5,
+            remaining_per_day: 25,
+            discovery_deferred: false,
+          });
+        }
+        if (url === "/api/v1/operations/account/bilibili") {
+          return jsonResponse({ state: "logged_in", configured: { sessdata: true, csrf: true } });
+        }
+        if (url === "/api/v1/operations/discovery") {
+          return jsonResponse({ state: "off", discovery_source: { mode: "popular" } });
+        }
+        if (url === "/api/v1/operations/dynamics/policy") {
+          if (dynPolicyFails) return jsonResponse({ detail: "动态策略接口失败" }, 500);
+          return jsonResponse({ enabled: false, auto_publish: false });
+        }
+        if (url === "/api/v1/operations/messages") {
+          return jsonResponse({ policy: { enabled: false }, users: [], drafts: [] });
+        }
+        if (url === "/api/v1/operations/recovery-policy") {
+          return jsonResponse({ max_recoveries: 3 });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    render(<AutomationSettingsPage />);
+
+    expect((document.getElementById("dynamic-auto-publish") as HTMLInputElement).checked).toBe(false);
+
+    await waitFor(() => {
+      expect((document.getElementById("op-max-per-hour") as HTMLInputElement).value).toBe("5");
+      expect((document.getElementById("matrix-max-per-day") as HTMLInputElement).value).toBe("25");
+      expect(document.getElementById("dynamic-mode")?.textContent).toBe("读取失败");
+    });
+
+    dynPolicyFails = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+
+    await waitFor(() => {
+      expect(document.getElementById("dynamic-mode")?.textContent).toBe("未允许动态");
+    });
+    expect((document.getElementById("dynamic-auto-publish") as HTMLInputElement).checked).toBe(false);
+  });
 });

@@ -986,9 +986,10 @@ class BrowsingEvidence:
         await asyncio.gather(*children, return_exceptions=True)
         self.pending = {key: future for key, future in self.pending.items() if future not in children}
 
-    async def close(self):
+    async def close(self, *, close_visual: bool = True):
         self.closed = True
         await self.cancel_pending()
-        await self.visual.close()
+        if close_visual:
+            await self.visual.close()
         if getattr(self, "_owns_asr", False) and self.asr is not None and hasattr(self.asr, "close"):
             await self.asr.close()

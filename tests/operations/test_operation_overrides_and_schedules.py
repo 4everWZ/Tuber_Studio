@@ -389,3 +389,59 @@ async def test_operations_control_provider_coverage_risk_tiers_and_scoped_config
     assert facade.active_overrides()["active"] is False
     assert browsing.policy()["keywords"] == ["永久新词"]
     assert browsing.operations.policy()["max_per_hour"] == 5
+
+
+def test_quota_single_source_of_truth_across_settings_and_control_quotas(settings, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tuber_studio.app import create_app
+
+    monkeypatch.setenv("TUBER_ADMIN_TOKEN", settings.admin_token)
+    with TestClient(create_app(settings)) as client:
+        client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).raise_for_status()
+        store = client.app.state.store
+        browsing = client.app.state.browsing
+
+        # Simulate stale browsing_policy (60 / 240) alongside explicit OperationsControl limits (5 / 25).
+        store.set("browsing_policy", {"max_per_hour": 60, "max_per_day": 240})
+        browsing.operations.configure({"max_per_hour": 5, "max_per_day": 25, "min_comment_interval_seconds": 180})
+
+        quotas_before = client.get("/api/v1/operations/control/quotas").raise_for_status().json()
+        status_before = client.get("/api/v1/operations/automation").raise_for_status().json()
+        assert quotas_before["max_per_hour"] == 5
+        assert quotas_before["max_per_day"] == 25
+        assert status_before["policy"]["max_per_hour"] == 5
+        assert status_before["policy"]["max_per_day"] == 25
+        assert status_before["settings"]["max_per_hour"] == 5
+        assert status_before["settings"]["max_per_day"] == 25
+
+        # Updating via /automation/settings syncs /control/quotas & OperationsControl.
+        updated = client.put(
+            "/api/v1/operations/automation/settings",
+            json={"max_per_hour": 9, "max_per_day": 36},
+        ).raise_for_status().json()
+        quotas_after = client.get("/api/v1/operations/control/quotas").raise_for_status().json()
+        assert updated["policy"]["max_per_hour"] == 9
+        assert updated["policy"]["max_per_day"] == 36
+        assert updated["settings"]["max_per_hour"] == 9
+        assert updated["settings"]["max_per_day"] == 36
+        assert quotas_after["max_per_hour"] == 9
+        assert quotas_after["max_per_day"] == 36
+
+        # Updating via /control/quotas with scope=session reflects in both status.settings and quotas.
+        ov_quotas = client.put(
+            "/api/v1/operations/control/quotas?scope=session",
+            json={"max_per_hour": 3},
+        ).raise_for_status().json()
+        ov_status = client.get("/api/v1/operations/automation").raise_for_status().json()
+        assert ov_quotas["max_per_hour"] == 3
+        assert ov_status["policy"]["max_per_hour"] == 3
+        assert ov_status["settings"]["max_per_hour"] == 3
+        assert ov_status["active_overrides"]["active"] is True
+
+        # Clearing session override restores both to persistent 9 / 36.
+        client.delete("/api/v1/control/overrides/operations").raise_for_status()
+        restored_status = client.get("/api/v1/operations/automation").raise_for_status().json()
+        restored_quotas = client.get("/api/v1/operations/control/quotas").raise_for_status().json()
+        assert restored_status["settings"]["max_per_hour"] == 9
+        assert restored_quotas["max_per_hour"] == 9

@@ -7,6 +7,7 @@ import io
 from types import SimpleNamespace
 
 import pytest
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
@@ -237,3 +238,17 @@ def test_oc_avatar_3d_glb_projection_serving_and_symlink_guards(settings, tmp_pa
             oc.model_file("whale", "mature")
     finally:
         store.close()
+
+
+def test_overlay_ws_allows_authenticated_admin_without_overlay_cookie(settings, monkeypatch):
+    monkeypatch.setenv("TUBER_ADMIN_TOKEN", settings.admin_token)
+    with TestClient(create_app(settings)) as client:
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws/overlay"):
+            pass
+
+        client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).raise_for_status()
+        assert "tuber_overlay" not in client.cookies
+
+        with client.websocket_connect("/ws/overlay") as ws:
+            hello = ws.receive_json()
+            assert hello["type"] == "hello"

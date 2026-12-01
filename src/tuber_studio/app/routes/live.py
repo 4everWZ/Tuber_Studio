@@ -735,7 +735,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.websocket("/ws/overlay")
     async def overlay_ws(websocket: WebSocket):
-        if not auth.same_origin(websocket) or not auth.overlay_ok(websocket):
+        if not auth.same_origin(websocket) or not (auth.admin_ok(websocket) or auth.overlay_ok(websocket)):
             await websocket.close(code=1008)
             return
         await websocket.accept()
