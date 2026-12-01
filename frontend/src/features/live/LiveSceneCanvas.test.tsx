@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry, hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
-import { LiveSceneCanvas } from "./LiveSceneCanvas";
+import { LiveSceneCanvas, normalizeDefaultChatOverlap } from "./LiveSceneCanvas";
 import { LiveScenePage } from "./LiveScenePage";
 import { sanitizeCoverUrl } from "./liveControls";
 import type { LiveViewData, SceneData } from "./types";
@@ -440,6 +440,50 @@ describe("LiveSceneCanvas", () => {
       expect(document.querySelector("[data-oc-avatar]")?.getAttribute("src")).toBe(
         "/media/oc/whale/mature/idle.png"
       );
+      expect(document.querySelectorAll("h1")).toHaveLength(1);
     });
+  });
+
+  it("separates overlapping default chat widgets (now, queue, chat, gifts, lyrics) without bounding-box collision", () => {
+    const legacyChat: SceneData = {
+      width: 1920,
+      height: 1080,
+      title: "Aqua 的浅海手账",
+      background: "aqua_journal",
+      items: [
+        { id: "title", kind: "title", x: 40, y: 16, width: 1840, height: 60, z: 1, visible: true, locked: false, text: "" },
+        { id: "avatar", kind: "avatar", x: 120, y: 108, width: 1040, height: 780, z: 1, visible: true, locked: false, text: "" },
+        { id: "now", kind: "now", x: 1276, y: 92, width: 604, height: 180, z: 1, visible: true, locked: false, text: "" },
+        { id: "queue", kind: "queue", x: 1276, y: 288, width: 604, height: 608, z: 1, visible: true, locked: false, text: "" },
+        { id: "lyrics", kind: "lyrics", x: 160, y: 904, width: 1080, height: 88, z: 1, visible: true, locked: false, text: "" },
+        { id: "chat", kind: "chat", x: 1276, y: 92, width: 604, height: 804, z: 1, visible: true, locked: false, text: "" },
+        { id: "gifts", kind: "gifts", x: 40, y: 904, width: 420, height: 64, z: 1, visible: true, locked: false, text: "" },
+      ],
+    };
+
+    const normalized = normalizeDefaultChatOverlap(legacyChat);
+    const items = normalized.items;
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        const overlaps =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlaps).toBe(false);
+      }
+      expect(items[i].x + items[i].width).toBeLessThanOrEqual(normalized.width);
+      expect(items[i].y + items[i].height).toBeLessThanOrEqual(normalized.height);
+    }
+
+    const { container } = render(<LiveSceneCanvas scene={legacyChat} view={baseView()} />);
+    const chatEl = container.querySelector('[data-id="chat"]') as HTMLElement;
+    const nowEl = container.querySelector('[data-id="now"]') as HTMLElement;
+    const giftsEl = container.querySelector('[data-id="gifts"]') as HTMLElement;
+    expect(Number.parseInt(nowEl.style.top, 10)).toBe(92);
+    expect(Number.parseInt(chatEl.style.top, 10)).toBeGreaterThanOrEqual(600);
+    expect(Number.parseInt(giftsEl.style.left, 10)).toBeGreaterThanOrEqual(1276);
   });
 });

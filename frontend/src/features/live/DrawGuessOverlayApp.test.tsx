@@ -14,18 +14,16 @@ describe("DrawGuessOverlayApp", () => {
   });
 
   it("stays transparent and hidden by default when idle (no ?preview=1)", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        Response.json({
-          draw_and_guess: { active: false, state: "idle" },
-          turtle_soup: { active: false, state: "idle" },
-          roast_radio: { active: false },
-          poll: null,
-          rundown: { active: false, paused: false, status: "idle", current_index: 0, remaining_seconds: 0 },
-        })
-      )
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
+      Response.json({
+        draw_and_guess: { active: false, state: "idle" },
+        turtle_soup: { active: false, state: "idle" },
+        roast_radio: { active: false },
+        poll: null,
+        rundown: { active: false, paused: false, status: "idle", current_index: 0, remaining_seconds: 0 },
+      })
     );
+    vi.stubGlobal("fetch", fetchMock);
 
     render(<DrawGuessOverlayApp />);
 
@@ -36,7 +34,11 @@ describe("DrawGuessOverlayApp", () => {
       expect(container.hidden).toBe(true);
       expect(document.getElementById("show-standby-placeholder")).toBeNull();
       expect(document.getElementById("live-poll-card")).toBeNull();
+      expect(document.querySelectorAll("img")).toHaveLength(0);
     });
+    const requestedUrls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(requestedUrls.some((u) => u.includes("idle.gif") || u.includes("/assets/"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/draw-and-guess/overlay"))).toBe(false);
   });
 
   it("renders checkerboard preview and #show-standby-placeholder when ?preview=1 and idle", async () => {

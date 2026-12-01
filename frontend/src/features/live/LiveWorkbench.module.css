@@ -427,7 +427,7 @@
 
 .editorLayout {
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr) 232px;
+  grid-template-columns: 204px minmax(0, 1fr) 244px;
   gap: 18px;
 }
 
@@ -492,6 +492,18 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0 10px;
+}
+
+.layersPanel .fieldsGrid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.layersPanel .fieldsGrid input,
+.inspectorPanel .fieldsGrid input {
+  padding: 6px 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .stageArea {
@@ -772,7 +784,7 @@
 
 @media (max-width: 1200px) {
   .editorLayout {
-    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-columns: 184px minmax(0, 1fr);
   }
 
   .inspectorPanel {
@@ -1057,6 +1069,8 @@
   min-height: 30px;
   padding: 4px 10px;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .obsMenuWrap {
@@ -1096,11 +1110,11 @@
 
 .cockpitGrid {
   display: grid;
-  grid-template-columns: minmax(340px, 1.15fr) minmax(320px, 1.05fr) minmax(280px, 0.9fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 0.9fr);
   align-items: stretch;
   gap: 10px;
-  height: calc(100vh - 235px);
-  min-height: 480px;
+  height: calc(100dvh - 260px);
+  min-height: 440px;
   max-height: 760px;
 }
 
@@ -1108,6 +1122,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   padding: 10px 12px;
@@ -1294,6 +1309,11 @@
   font-size: 12px;
 }
 
+.segmentRow > div {
+  min-width: 0;
+  flex: 1;
+}
+
 .segmentRowActive {
   border-color: #0e7490;
   background: #eef7f9;
@@ -1334,7 +1354,7 @@
   font-size: 12px;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1024px) {
   .cockpitGrid {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
     height: auto;

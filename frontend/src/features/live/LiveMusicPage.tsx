@@ -253,7 +253,7 @@ export function LiveMusicPage({
 
       <section className={`panel ${styles.musicSection}`}>
         <div className="panel-heading">
-          <h1>曲库与点歌</h1>
+          {showWorkbenchHeading ? <h2>曲库与点歌</h2> : <h1>曲库与点歌</h1>}
           <button type="button" id="import-song" onClick={openDialog}>
             ＋ 导入歌曲
           </button>

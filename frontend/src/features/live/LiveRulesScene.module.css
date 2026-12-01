@@ -124,7 +124,7 @@
 
 .gamePoolGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
   gap: 10px;
   margin-top: 10px;
 }
@@ -157,9 +157,14 @@
 
 .gamePoolTitleRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px 8px;
+}
+
+.gamePoolTitleRow strong {
+  white-space: nowrap;
 }
 
 .layoutTag {

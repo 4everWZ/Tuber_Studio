@@ -48,6 +48,77 @@ export function clampSceneItem(
   return next;
 }
 
+function boxesOverlap(a: SceneItem, b: SceneItem): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+/**
+ * Separate legacy default `chat` layout coordinates where `now`/`queue` and `chat`
+ * occupy the exact same right column and `gifts` overlaps `lyrics`.
+ */
+export function normalizeDefaultChatOverlap(scene: SceneData): SceneData {
+  if (scene.background === "transparent" || scene.width < 1900 || scene.height < 1060) {
+    return scene;
+  }
+
+  const byId = new Map(scene.items.map((item) => [item.id, item]));
+  const now = byId.get("now");
+  const queue = byId.get("queue");
+  const chat = byId.get("chat");
+  const lyrics = byId.get("lyrics");
+  const gifts = byId.get("gifts");
+
+  const hasRightColOverlap = Boolean(
+    chat?.visible &&
+      now?.visible &&
+      queue?.visible &&
+      chat.x === now.x &&
+      chat.y === now.y &&
+      chat.width === now.width &&
+      chat.height >= 700 &&
+      boxesOverlap(chat, now) &&
+      boxesOverlap(chat, queue)
+  );
+
+  const hasBottomOverlap = Boolean(
+    gifts?.visible &&
+      lyrics?.visible &&
+      gifts.y >= 880 &&
+      lyrics.y >= 880 &&
+      boxesOverlap(gifts, lyrics) &&
+      (!chat || gifts.x < chat.x)
+  );
+
+  if (!hasRightColOverlap && !hasBottomOverlap) {
+    return scene;
+  }
+
+  const nextItems = scene.items.map((item) => {
+    if (hasRightColOverlap) {
+      if (item.id === "now") {
+        return { ...item, x: 1276, y: 92, width: 604, height: 196 };
+      }
+      if (item.id === "queue") {
+        return { ...item, x: 1276, y: 304, width: 604, height: 280 };
+      }
+      if (item.id === "chat") {
+        return { ...item, x: 1276, y: 600, width: 604, height: 296 };
+      }
+    }
+    if (hasBottomOverlap && item.id === "gifts") {
+      return { ...item, x: 1276, y: 910, width: 604, height: 72 };
+    }
+    return item;
+  });
+
+  return { ...scene, items: nextItems };
+}
+
 export function LiveSceneCanvas({
   id,
   scene,
@@ -96,9 +167,14 @@ export function LiveSceneCanvas({
     setLive2dFailed(false);
   }, [live2dModelKey]);
 
+  const normalizedScene = useMemo(
+    () => (scene ? normalizeDefaultChatOverlap(scene) : scene),
+    [scene]
+  );
+
   const fit = useCallback(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !scene) return;
+    if (!viewport || !normalizedScene) return;
     const vw = viewport.clientWidth;
     const vh = viewport.clientHeight;
     if (!vw || !vh) {
@@ -106,14 +182,14 @@ export function LiveSceneCanvas({
       setScaleState({ scale: 1, left: 0, top: 0 });
       return;
     }
-    const nextScale = Math.min(vw / scene.width, vh / scene.height);
+    const nextScale = Math.min(vw / normalizedScene.width, vh / normalizedScene.height);
     scaleRef.current = nextScale > 0 ? nextScale : 1;
     setScaleState({
       scale: nextScale,
-      left: (vw - scene.width * nextScale) / 2,
-      top: (vh - scene.height * nextScale) / 2,
+      left: (vw - normalizedScene.width * nextScale) / 2,
+      top: (vh - normalizedScene.height * nextScale) / 2,
     });
-  }, [scene]);
+  }, [normalizedScene]);
 
   useEffect(() => {
     fit();
@@ -126,17 +202,19 @@ export function LiveSceneCanvas({
 
   const applyItemEdit = useCallback(
     (itemId: string, changes: Partial<SceneItem>) => {
-      if (!scene || !onChange) return;
-      const items = scene.items.map((item) =>
-        item.id === itemId ? clampSceneItem(item, changes, scene.width, scene.height) : item
+      if (!normalizedScene || !onChange) return;
+      const items = normalizedScene.items.map((item) =>
+        item.id === itemId
+          ? clampSceneItem(item, changes, normalizedScene.width, normalizedScene.height)
+          : item
       );
-      onChange({ ...scene, items });
+      onChange({ ...normalizedScene, items });
     },
-    [scene, onChange]
+    [normalizedScene, onChange]
   );
 
   const handleCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!editable || event.button !== 0 || !scene) return;
+    if (!editable || event.button !== 0 || !normalizedScene) return;
     const target = event.target as HTMLElement;
     const element = target.closest<HTMLElement>("[data-id]");
     if (!element) {
@@ -144,7 +222,7 @@ export function LiveSceneCanvas({
       return;
     }
     const itemId = element.dataset.id;
-    const item = scene.items.find((entry) => entry.id === itemId);
+    const item = normalizedScene.items.find((entry) => entry.id === itemId);
     if (!item) return;
     onSelect?.(item.id);
     if (item.locked) return;
@@ -186,9 +264,9 @@ export function LiveSceneCanvas({
   };
 
   const handleCanvasKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!editable || !scene) return;
+    if (!editable || !normalizedScene) return;
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-    const item = scene.items.find((entry) => entry.id === selectedId);
+    const item = normalizedScene.items.find((entry) => entry.id === selectedId);
     if (!item || item.locked) return;
 
     event.preventDefault();
@@ -199,8 +277,8 @@ export function LiveSceneCanvas({
   };
 
   const characterSlotId = useMemo(
-    () => scene?.items.find((item) => item.kind === "avatar" && item.visible)?.id ?? null,
-    [scene]
+    () => normalizedScene?.items.find((item) => item.kind === "avatar" && item.visible)?.id ?? null,
+    [normalizedScene]
   );
 
   const usableAssets = useMemo(() => {
@@ -319,11 +397,12 @@ export function LiveSceneCanvas({
           <Oc3DAvatarCanvas
             modelUrl={oc3dUrl}
             variant={ocManifest.variant}
-            layoutMode={scene?.background === "transparent" ? "pip" : "stage"}
+            layoutMode={normalizedScene?.background === "transparent" ? "pip" : "stage"}
             playback={view.playback}
             readMouth={readMouth}
             characterName={view.character?.name || "Aqua"}
             reducedMotion={reducedMotion}
+            className={styles.oc3dCanvas}
             onActive={setOc3dActive}
             onError={(failedUrl) => {
               setOc3dActive(false);
@@ -350,7 +429,7 @@ export function LiveSceneCanvas({
           .join(" · ");
         return (
           <>
-            <strong>{scene?.title ?? ""}</strong>
+            <strong>{normalizedScene?.title ?? ""}</strong>
             {sub ? <small>{sub}</small> : null}
           </>
         );
@@ -450,25 +529,25 @@ export function LiveSceneCanvas({
       id={id}
       ref={viewportRef}
       className={[styles.viewport, "scene-viewport", className].filter(Boolean).join(" ")}
-      style={scene ? { aspectRatio: `${scene.width}/${scene.height}` } : undefined}
+      style={normalizedScene ? { aspectRatio: `${normalizedScene.width}/${normalizedScene.height}` } : undefined}
     >
-      {scene && (
+      {normalizedScene && (
         <div
           className={[
             styles.canvas,
             "scene-canvas",
-            scene.background === "aqua_journal"
+            normalizedScene.background === "aqua_journal"
               ? `${styles.aquaJournal} aqua_journal`
-              : scene.background === "ocean"
+              : normalizedScene.background === "ocean"
                 ? `${styles.ocean} ocean`
-                : scene.background,
+                : normalizedScene.background,
             editable ? `${styles.editing} editing` : "",
           ]
             .filter(Boolean)
             .join(" ")}
           style={{
-            width: `${scene.width}px`,
-            height: `${scene.height}px`,
+            width: `${normalizedScene.width}px`,
+            height: `${normalizedScene.height}px`,
             transform: `scale(${scaleState.scale})`,
             left: `${scaleState.left}px`,
             top: `${scaleState.top}px`,
@@ -477,7 +556,7 @@ export function LiveSceneCanvas({
           onKeyDown={handleCanvasKeyDown}
         >
           <div className={`${styles.bubbles} scene-bubbles`} />
-          {scene.items.map((item) => {
+          {normalizedScene.items.map((item) => {
             const isSelected = selectedId === item.id;
             const kindClass = KIND_STYLE_CLASS[item.kind] || "";
             return (

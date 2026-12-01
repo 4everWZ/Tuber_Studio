@@ -460,7 +460,14 @@ export function Oc3DAvatarCanvas({
       data-oc-3d-avatar=""
       data-oc-variant={variant}
       data-oc-layout={layoutMode}
-      style={{ width: "100%", height: "100%", display: "block", background: "transparent" }}
+      style={{
+        position: "absolute",
+        inset: 0,
+        width: "100%",
+        height: "100%",
+        display: "block",
+        background: "transparent",
+      }}
     />
   );
 }

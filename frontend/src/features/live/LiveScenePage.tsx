@@ -4,7 +4,7 @@ import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { errorMessage } from "@/shared/lib/errors";
 import type { ObsLayoutId, SceneProfilesResponse } from "./consoleTypes";
 import sceneStyles from "./LiveRulesScene.module.css";
-import { clampSceneItem, LiveSceneCanvas } from "./LiveSceneCanvas";
+import { clampSceneItem, LiveSceneCanvas, normalizeDefaultChatOverlap } from "./LiveSceneCanvas";
 import styles from "./LiveWorkbench.module.css";
 import type {
   LiveViewData,
@@ -74,16 +74,24 @@ export function LiveScenePage({
   dirtyRef.current = dirty;
   const selectedLayoutRef = useRef<ObsLayoutId>(selectedLayout);
   selectedLayoutRef.current = selectedLayout;
+  const profilesSupportedRef = useRef(profilesSupported);
+  profilesSupportedRef.current = profilesSupported;
+  const onFeedbackRef = useRef(onFeedback);
+  onFeedbackRef.current = onFeedback;
+  const selectionSeqRef = useRef(0);
   const loadedSignatureRef = useRef("");
   const pollingRef = useRef(false);
 
   useUnsavedGuard("live-scene", dirty);
 
-  const applySavedScene = useCallback((sceneValue: SceneData) => {
-    const cloned = structuredClone(sceneValue);
-    loadedSignatureRef.current = JSON.stringify(sceneValue);
-    setSavedScene(cloned);
-    setDraftScene(structuredClone(sceneValue));
+  const applySavedScene = useCallback((sceneValue: SceneData, rawSignature?: string) => {
+    const normalized = normalizeDefaultChatOverlap(structuredClone(sceneValue));
+    if (rawSignature !== undefined) {
+      loadedSignatureRef.current = rawSignature;
+    }
+    setSavedScene(structuredClone(normalized));
+    setDraftScene(normalized);
+    dirtyRef.current = false;
     setDirty(false);
   }, []);
 
@@ -91,6 +99,8 @@ export function LiveScenePage({
     if (pollingRef.current || !visible) return;
     if (typeof document !== "undefined" && document.hidden) return;
     pollingRef.current = true;
+    const seqBefore = selectionSeqRef.current;
+    const layoutBefore = selectedLayoutRef.current;
     try {
       const [nextView, sysStatus, profilesRes] = await Promise.all([
         apiGet<"/api/v1/live/view", LiveViewData>("/api/v1/live/view"),
@@ -102,11 +112,15 @@ export function LiveScenePage({
       setView(nextView);
       setVoiceProfile(sysStatus?.character?.voice_profile || "");
 
+      const selectionStillCurrent =
+        seqBefore === selectionSeqRef.current && layoutBefore === selectedLayoutRef.current;
+
       if (
         profilesRes &&
         profilesRes.profiles &&
         (profilesRes.profiles.chat || profilesRes.profiles.karaoke || profilesRes.profiles.game)
       ) {
+        profilesSupportedRef.current = true;
         setProfilesSupported(true);
         setProfilesMap(profilesRes.profiles);
         if (
@@ -118,26 +132,31 @@ export function LiveScenePage({
         }
         setLayoutLocked(Boolean(profilesRes.layout_locked));
 
+        if (!selectionStillCurrent) return;
         const targetProfile = profilesRes.profiles[selectedLayoutRef.current];
         if (targetProfile) {
           const nextSig = JSON.stringify(targetProfile);
           if (!dirtyRef.current && nextSig !== loadedSignatureRef.current) {
-            applySavedScene(targetProfile);
+            applySavedScene(targetProfile, nextSig);
           }
           return;
         }
       }
 
+      if (!selectionStillCurrent || profilesSupportedRef.current) {
+        return;
+      }
+
       const nextSig = JSON.stringify(nextView.scene);
       if (!dirtyRef.current && nextSig !== loadedSignatureRef.current) {
-        applySavedScene(nextView.scene);
+        applySavedScene(nextView.scene, nextSig);
       }
     } catch (error) {
-      onFeedback?.(errorMessage(error), true);
+      onFeedbackRef.current?.(errorMessage(error), true);
     } finally {
       pollingRef.current = false;
     }
-  }, [visible, applySavedScene, onFeedback]);
+  }, [visible, applySavedScene]);
 
   useEffect(() => {
     if (!visible) return undefined;
@@ -150,24 +169,28 @@ export function LiveScenePage({
 
   const markChanged = useCallback((updated: SceneData) => {
     setDraftScene(updated);
+    dirtyRef.current = true;
     setDirty(true);
   }, []);
 
   const handleSelectProfile = async (nextLayout: ObsLayoutId) => {
-    if (nextLayout === selectedLayout || busy) return;
+    if (nextLayout === selectedLayoutRef.current || busy) return;
     if (dirtyRef.current && typeof window !== "undefined") {
       if (!window.confirm("当前布局有未保存的修改，切换布局将放弃这些修改。确定切换？")) {
         return;
       }
     }
+    const seq = ++selectionSeqRef.current;
     selectedLayoutRef.current = nextLayout;
     setSelectedLayout(nextLayout);
     setSelectedId(null);
 
     const cached = profilesMap[nextLayout];
     if (cached) {
-      applySavedScene(cached);
+      applySavedScene(cached, JSON.stringify(cached));
     } else {
+      loadedSignatureRef.current = "";
+      dirtyRef.current = false;
       setDirty(false);
     }
 
@@ -175,9 +198,13 @@ export function LiveScenePage({
       const profilesRes = await apiRequest<Partial<SceneProfilesResponse>>("/api/v1/live/scene/profiles", {
         method: "GET",
       });
+      if (seq !== selectionSeqRef.current || selectedLayoutRef.current !== nextLayout) {
+        return;
+      }
       if (profilesRes?.profiles) {
+        profilesSupportedRef.current = true;
         setProfilesSupported(true);
-        setProfilesMap(profilesRes.profiles);
+        setProfilesMap((prev) => ({ ...prev, ...profilesRes.profiles }));
         if (
           profilesRes.active_layout === "chat" ||
           profilesRes.active_layout === "karaoke" ||
@@ -187,8 +214,11 @@ export function LiveScenePage({
         }
         setLayoutLocked(Boolean(profilesRes.layout_locked));
         const loaded = profilesRes.profiles[nextLayout];
-        if (loaded) {
-          applySavedScene(loaded);
+        if (loaded && !dirtyRef.current) {
+          const loadedSig = JSON.stringify(loaded);
+          if (loadedSig !== loadedSignatureRef.current) {
+            applySavedScene(loaded, loadedSig);
+          }
         }
       }
     } catch {
@@ -201,24 +231,28 @@ export function LiveScenePage({
 
   const handleSave = async () => {
     if (!draftScene || busy) return;
+    const layoutToSave = selectedLayoutRef.current;
+    const seq = ++selectionSeqRef.current;
     setBusy(true);
     try {
-      const saved = profilesSupported
+      const saved = profilesSupportedRef.current
         ? await apiRequest<SceneData, SceneData>("/api/v1/live/scene", {
             method: "PUT",
-            query: { layout: selectedLayout },
+            query: { layout: layoutToSave },
             body: draftScene,
           })
         : await apiPut<"/api/v1/live/scene", SceneData, SceneData>("/api/v1/live/scene", {
             body: draftScene,
           });
-      applySavedScene(saved);
-      if (profilesSupported) {
-        setProfilesMap((prev) => ({ ...prev, [selectedLayout]: saved }));
+      if (seq === selectionSeqRef.current && selectedLayoutRef.current === layoutToSave) {
+        applySavedScene(saved, JSON.stringify(saved));
       }
-      onFeedback?.("布局已保存，OBS画面将同步更新。");
+      if (profilesSupportedRef.current) {
+        setProfilesMap((prev) => ({ ...prev, [layoutToSave]: saved }));
+      }
+      onFeedbackRef.current?.("布局已保存，OBS画面将同步更新。");
     } catch (error) {
-      onFeedback?.(errorMessage(error), true);
+      onFeedbackRef.current?.(errorMessage(error), true);
     } finally {
       setBusy(false);
     }
@@ -267,15 +301,15 @@ export function LiveScenePage({
     }
     setBusy(true);
     try {
-      const defScene = profilesSupported
+      const defScene = profilesSupportedRef.current
         ? await apiRequest<SceneData>("/api/v1/live/scene/default", {
             method: "GET",
-            query: { layout: selectedLayout },
+            query: { layout: selectedLayoutRef.current },
           })
         : await apiGet<"/api/v1/live/scene/default", SceneData>("/api/v1/live/scene/default");
-      markChanged(defScene);
+      markChanged(normalizeDefaultChatOverlap(defScene));
     } catch (error) {
-      onFeedback?.(errorMessage(error), true);
+      onFeedbackRef.current?.(errorMessage(error), true);
     } finally {
       setBusy(false);
     }
@@ -364,7 +398,7 @@ export function LiveScenePage({
 
       <div className={styles.studioHeading}>
         <div>
-          <h1>场景编排</h1>
+          {showWorkbenchHeading ? <h2>场景编排</h2> : <h1>场景编排</h1>}
         </div>
         <div className="actions">
           <span id="save-state" className={styles.saveState}>

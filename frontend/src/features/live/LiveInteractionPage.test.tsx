@@ -783,4 +783,85 @@ describe("LiveInteractionPage & Dual-Layout LiveScenePage", () => {
     expect((saveReq?.body as SceneData).title).toBe("我的游戏布局");
     expect((saveReq?.body as SceneData).background).toBe("transparent");
   });
+
+  it("keeps deterministic game selection even when an earlier karaoke profile fetch resolves out of order", async () => {
+    const profiles: Record<"chat" | "karaoke" | "game", SceneData> = {
+      chat: makeScene("chat", "闲聊舞台"),
+      karaoke: makeScene("karaoke", "歌回点歌舞台"),
+      game: makeScene("game", "游戏 PiP 透明舞台"),
+    };
+
+    const delayed = { resolve: null as ((res: Response) => void) | null };
+    let profileFetchCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view")) {
+          return Promise.resolve(
+            Response.json({
+              scene: profiles.chat,
+              queue: [],
+              events: [],
+              character: { id: "aqua", version: 1, name: "Aqua" },
+              state: "live",
+            } satisfies LiveViewData)
+          );
+        }
+        if (url.endsWith("/api/v1/system/status")) {
+          return Promise.resolve(Response.json({ character: { voice_profile: "aqua_v1" } }));
+        }
+        if (url.endsWith("/api/v1/live/scene/profiles")) {
+          profileFetchCount += 1;
+          if (profileFetchCount === 2) {
+            return new Promise<Response>((resolve) => {
+              delayed.resolve = resolve;
+            });
+          }
+          return Promise.resolve(
+            Response.json({
+              active_layout: "chat",
+              layout_locked: false,
+              profiles,
+              defaults: profiles,
+            })
+          );
+        }
+        return Promise.resolve(Response.json({}));
+      })
+    );
+
+    render(<LiveScenePage visible onFeedback={vi.fn()} />);
+
+    await waitFor(() => {
+      expect((document.getElementById("scene-title") as HTMLInputElement).value).toBe("闲聊舞台");
+    });
+
+    // Click karaoke (its /profiles refresh stays pending), then immediately click game
+    fireEvent.click(document.querySelector('[data-scene-profile="karaoke"]') as HTMLButtonElement);
+    fireEvent.click(document.querySelector('[data-scene-profile="game"]') as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect((document.getElementById("scene-title") as HTMLInputElement).value).toBe("游戏 PiP 透明舞台");
+      expect(document.querySelector('[data-selected-layout="game"]')).not.toBeNull();
+      expect(document.body.textContent).toContain("场景编排（游戏 PiP）");
+    });
+
+    // Now the stale karaoke fetch finally resolves — must NOT overwrite game selection or scene!
+    delayed.resolve?.(
+      Response.json({
+        active_layout: "chat",
+        layout_locked: false,
+        profiles,
+        defaults: profiles,
+      })
+    );
+
+    await waitFor(() => {
+      expect((document.getElementById("scene-title") as HTMLInputElement).value).toBe("游戏 PiP 透明舞台");
+      expect(document.querySelector('[data-selected-layout="game"]')).not.toBeNull();
+      expect(document.body.textContent).toContain("场景编排（游戏 PiP）");
+    });
+  });
 });

@@ -36,6 +36,8 @@ export function DrawGuessOverlayApp() {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollingRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const unmountedRef = useRef(false);
 
   const previewMode = isPreviewModeEnabled();
@@ -60,10 +62,14 @@ export function DrawGuessOverlayApp() {
   }, []);
 
   const poll = useCallback(async () => {
+    if (pollingRef.current || unmountedRef.current) return;
+    pollingRef.current = true;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    abortRef.current = controller;
     try {
       const shows = await apiRequest<ExtendedLiveShowsStatusData | DrawGuessStatusData>(
         "/api/v1/live/shows/status",
-        { method: "GET", cache: "no-store" }
+        { method: "GET", cache: "no-store", signal: controller?.signal }
       );
       if (unmountedRef.current) return;
 
@@ -97,19 +103,34 @@ export function DrawGuessOverlayApp() {
         applyDrawGuess(shows as DrawGuessStatusData);
         return;
       }
+      if (shows && typeof shows === "object") {
+        return;
+      }
     } catch {
-      // Fallback to legacy draw-and-guess overlay endpoint
+      if (unmountedRef.current || controller?.signal.aborted) return;
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      pollingRef.current = false;
     }
 
+    if (unmountedRef.current || controller?.signal.aborted) return;
+    const fallbackController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    abortRef.current = fallbackController;
     try {
       const data = await apiGet<"/api/v1/live/draw-and-guess/overlay", DrawGuessStatusData>(
         "/api/v1/live/draw-and-guess/overlay",
-        { cache: "no-store" }
+        { cache: "no-store", signal: fallbackController?.signal }
       );
       if (unmountedRef.current) return;
       applyDrawGuess(data);
     } catch {
       // Transient network error ignored in OBS overlay
+    } finally {
+      if (abortRef.current === fallbackController) {
+        abortRef.current = null;
+      }
     }
   }, [applyDrawGuess]);
 
@@ -121,6 +142,8 @@ export function DrawGuessOverlayApp() {
     }, 800);
     return () => {
       unmountedRef.current = true;
+      abortRef.current?.abort();
+      abortRef.current = null;
       clearInterval(interval);
       if (hideTimerRef.current) {
         clearTimeout(hideTimerRef.current);

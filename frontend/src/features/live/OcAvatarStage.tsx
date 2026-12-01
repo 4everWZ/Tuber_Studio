@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import type { OcAvatarManifest } from "./types";
 
@@ -20,6 +20,7 @@ export function OcAvatarStage({
   onError,
 }: OcAvatarStageProps) {
   const [blinking, setBlinking] = useState(false);
+  const preloadCacheRef = useRef<HTMLImageElement[]>([]);
 
   const idleSrc = manifest.idle_url ? studioPath(manifest.idle_url) : "";
   const talkingSrc = manifest.talking_url ? studioPath(manifest.talking_url) : "";
@@ -27,13 +28,18 @@ export function OcAvatarStage({
 
   useEffect(() => {
     if (typeof Image === "undefined") return undefined;
+    const preloads: HTMLImageElement[] = [];
     for (const url of [idleSrc, talkingSrc, blinkSrc]) {
       if (url) {
         const preload = new Image();
         preload.src = url;
+        preloads.push(preload);
       }
     }
-    return undefined;
+    preloadCacheRef.current = preloads;
+    return () => {
+      preloadCacheRef.current = [];
+    };
   }, [idleSrc, talkingSrc, blinkSrc]);
 
   useEffect(() => {
@@ -71,7 +77,15 @@ export function OcAvatarStage({
       data-oc-avatar=""
       data-oc-variant={manifest.variant}
       data-oc-state={ocState}
-      onError={() => onError?.(src)}
+      onError={() => {
+        if (ocState === "idle" || src === idleSrc) {
+          onError?.(src);
+          return;
+        }
+        if (ocState === "blink") {
+          setBlinking(false);
+        }
+      }}
     />
   );
 }

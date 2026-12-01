@@ -419,7 +419,7 @@ export function LiveDesk({
   const clearDisabled = !canAct || liveActionDisabled("clear", liveStatusInput, { enabled });
 
   return (
-    <main id="live-desk" data-live-page="desk" className={styles.consoleRoot}>
+    <div id="live-desk" data-live-page="desk" className={styles.consoleRoot}>
       <BroadcastTopBar
         view={view}
         shows={shows}
@@ -559,6 +559,6 @@ export function LiveDesk({
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

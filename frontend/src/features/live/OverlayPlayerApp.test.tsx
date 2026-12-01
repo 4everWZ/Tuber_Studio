@@ -732,4 +732,37 @@ describe("Live2DAvatarCanvas", () => {
     expect(container.querySelector("[data-oc-3d-avatar]")).toBeNull();
     expect(onWarning).toHaveBeenCalled();
   });
+
+  it("keeps OcAvatarStage on idle without firing onWarning when transient blink frame errors", () => {
+    vi.useFakeTimers();
+    const onWarning = vi.fn();
+    const view: LiveViewData = {
+      ...(buildViewPayload() as unknown as LiveViewData),
+      oc_avatar: {
+        status: "available",
+        variant: "mature",
+        variants: ["mature", "q"],
+        idle_url: "/media/oc/whale/mature/idle.png",
+        talking_url: "/media/oc/whale/mature/talking.png",
+        blink_url: "/media/oc/whale/mature/blink.png",
+      },
+    };
+
+    const { container } = render(
+      <BroadcastStage scene={view.scene} view={view} readMouth={() => 0} onWarning={onWarning} />
+    );
+
+    const img = container.querySelector("[data-oc-avatar]") as HTMLImageElement;
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(img.getAttribute("data-oc-state")).toBe("blink");
+
+    fireEvent.error(img);
+    expect(onWarning).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-oc-avatar]")?.getAttribute("data-oc-state")).toBe("idle");
+    expect(container.querySelector("[data-oc-avatar]")?.getAttribute("src")).toBe(
+      "/media/oc/whale/mature/idle.png"
+    );
+  });
 });

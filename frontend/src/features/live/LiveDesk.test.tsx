@@ -903,6 +903,7 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("候选曲")).toBeInTheDocument();
+      expect(document.querySelectorAll("h1")).toHaveLength(1);
     });
 
     // Confirm candidate
@@ -984,7 +985,9 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
     fireEvent.submit(document.getElementById("login-form") as HTMLFormElement);
 
     await waitFor(() => {
-      expect(document.getElementById("live-desk")).not.toBeNull();
+      const deskEl = document.getElementById("live-desk");
+      expect(deskEl).not.toBeNull();
+      expect(deskEl?.tagName).toBe("DIV");
       expect(document.querySelector("[data-desk-session]")?.textContent).toBe("未开播");
       expect(screen.getByText("Aqua 直播工坊")).toBeInTheDocument();
       const tabs = [...document.querySelectorAll("[data-live-tab]")].map((el) =>
