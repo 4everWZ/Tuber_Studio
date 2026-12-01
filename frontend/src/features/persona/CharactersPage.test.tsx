@@ -435,11 +435,69 @@ describe("CharactersPage", () => {
     });
 
     const deletedSummary = document.querySelector("#deleted-characters > summary") as HTMLElement;
+    expect(deletedSummary.textContent).toBe("已删除角色（展开恢复）");
     await user.click(deletedSummary);
     const restoreBtn = await screen.findByRole("button", { name: "恢复 oc-clone" });
     await user.click(restoreBtn);
     await waitFor(() => {
       expect(screen.getByText("暂无已删除角色。")).toBeInTheDocument();
+    });
+  });
+
+  it("auto-selects active character card even when status arrives after characters load", async () => {
+    const secondCard: CharacterCard = {
+      id: "oc-9c2e4f8a1b3d",
+      name: "九尾",
+      display_name: "oc-9c2e4f8a1b3d-long-name",
+      core: { background: "深海珊瑚礁" },
+      style: {},
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/persona/characters")) {
+          return Response.json([WHALE_FIXTURE, secondCard]);
+        }
+        if (url.endsWith("/api/v1/persona/characters/whale")) {
+          return Response.json(WHALE_FIXTURE);
+        }
+        if (url.endsWith(`/api/v1/persona/characters/${secondCard.id}`)) {
+          return Response.json(secondCard);
+        }
+        if (url.endsWith("/api/v1/persona/voices")) return Response.json([]);
+        if (url.endsWith("/api/v1/persona/daily-memory/recent-events")) {
+          return Response.json({ scope: "s1", items: [] });
+        }
+        return Response.json({});
+      })
+    );
+
+    const { rerender } = render(
+      <AppSessionProvider value={makeSession({ status: null })}>
+        <CharactersPage />
+      </AppSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(document.getElementById("editor-title")?.textContent).toBe("编辑角色卡 · 大肥鱼");
+    });
+
+    rerender(
+      <AppSessionProvider
+        value={makeSession({
+          status: { state: "stopped", character: { id: secondCard.id, display_name: secondCard.display_name } },
+        })}
+      >
+        <CharactersPage />
+      </AppSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(document.getElementById("editor-title")?.textContent).toBe(
+        `编辑角色卡 · ${secondCard.display_name}`
+      );
+      expect((screen.getByLabelText(/背景与生活细节/) as HTMLTextAreaElement).value).toBe("深海珊瑚礁");
     });
   });
 });

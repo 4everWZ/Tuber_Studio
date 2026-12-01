@@ -97,6 +97,24 @@ function formatSyncTime(ts?: number | null): string {
   return Number.isNaN(d.getTime()) ? String(ts) : d.toLocaleString("zh-CN", { hour12: false });
 }
 
+const SOURCE_TARGET_KIND_LABELS: Record<string, string> = {
+  manifest: "标准清单",
+  github_dir: "GitHub 目录",
+  space_dynamic: "UP 主空间动态",
+  article: "专栏文章",
+  readlist: "文集",
+};
+
+const SOURCE_SYNC_STATUS_LABELS: Record<string, string> = {
+  idle: "待同步",
+  ok: "已同步",
+  synced: "已同步",
+  syncing: "同步中",
+  running: "同步中",
+  error: "同步失败",
+  failed: "同步失败",
+};
+
 function sourceStatusTone(status?: string): StatusPillTone {
   if (status === "ok" || status === "synced") return "good";
   if (status === "error" || status === "failed") return "bad";
@@ -422,9 +440,11 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
 
   // Formal gallery state
   const [items, setItems] = useState<MemeAsset[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [pending, setPending] = useState(false);
-  const [stateText, setStateText] = useState("");
+  const [stateText, setStateText] = useState("正在读取图库…");
   const [feedback, setFeedback] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const [failures, setFailures] = useState<UploadFailure[]>([]);
   const [filterText, setFilterText] = useState("");
@@ -474,6 +494,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   const refresh = useCallback(async () => {
     const seq = ++sequenceRef.current;
     setLoading(true);
+    setLoadError("");
     setStateText("正在读取图库…");
     try {
       const result = await apiGet<"/api/v1/persona/memes", MemeListResponse>("/api/v1/persona/memes");
@@ -487,11 +508,13 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       if (seq !== sequenceRef.current) return;
       const msg = errorMessage(error);
       emitWorkspaceIssue(msg, "#assets");
+      setLoadError(msg);
       setStateText(`图库读取失败：${msg}`);
       setItems([]);
     } finally {
       if (seq === sequenceRef.current) {
         setLoading(false);
+        setLoaded(true);
       }
     }
   }, []);
@@ -1117,17 +1140,18 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           </div>
 
           <p data-meme-state="" className="hint" role="status">
-            {stateText}
+            {!loaded ? "正在读取图库…" : stateText}
           </p>
 
-          <div data-meme-grid="" className="meme-grid">
-            {visibleItems.length === 0 ? (
-              <p className="hint">
-                {normalizedQuery || activeTagFilter || usageScopeFilter !== "all"
-                  ? "没有匹配的图片。"
-                  : "图库还没有图片。"}
-              </p>
-            ) : (
+          {loaded && !loadError && (
+            <div data-meme-grid="" className="meme-grid">
+              {visibleItems.length === 0 ? (
+                <p className="hint">
+                  {normalizedQuery || activeTagFilter || usageScopeFilter !== "all"
+                    ? "没有匹配的图片。"
+                    : "图库还没有图片。"}
+                </p>
+              ) : (
               visibleItems.map((asset) => (
                 <MemeCard
                   key={asset.asset_id}
@@ -1191,8 +1215,9 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                   }}
                 />
               ))
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1541,13 +1566,20 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                             tone="blue"
                             label={SOURCE_KIND_LABELS[src.kind] || src.kind}
                           />
-                          <StatusPill tone="neutral" label={src.target_kind} />
+                          <StatusPill
+                            tone="neutral"
+                            label={SOURCE_TARGET_KIND_LABELS[src.target_kind] || src.target_kind}
+                          />
                           {src.kind === "remote_feed" && src.auto_approve && (
                             <StatusPill tone="good" label="自动入库" />
                           )}
                           <StatusPill
                             tone={sourceStatusTone(src.last_status)}
-                            label={src.last_status || "idle"}
+                            label={
+                              SOURCE_SYNC_STATUS_LABELS[src.last_status || "idle"] ||
+                              src.last_status ||
+                              "待同步"
+                            }
                           />
                         </div>
                         <div className="actions">

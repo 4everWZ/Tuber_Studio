@@ -1,5 +1,5 @@
 .layout {
-  grid-template-columns: clamp(245px, 30%, 400px) minmax(0, 1fr);
+  grid-template-columns: clamp(300px, 32%, 420px) minmax(0, 1fr);
   margin-block-end: 16px;
 }
 
@@ -8,13 +8,18 @@
   flex-direction: column;
   gap: 6px;
   margin-top: 10px;
+  min-width: 0;
 }
 
 .objectList button {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   text-align: left;
   justify-content: flex-start;
   display: block;
   white-space: normal;
+  overflow-wrap: anywhere;
   padding: 8px 10px;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
@@ -31,6 +36,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .listHeading img {
@@ -38,11 +44,42 @@
   height: 28px;
   border-radius: 50%;
   object-fit: contain;
+  flex-shrink: 0;
+}
+
+.listName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.activeBadge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
 }
 
 .listOwner {
   display: block;
   margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.ownerInput {
+  font-size: 0.92rem;
+  padding-inline: 10px;
+}
+
+.editorTitle {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 200px;
   overflow-wrap: anywhere;
 }
 
@@ -184,6 +221,35 @@
   font-size: 0.97rem;
   color: var(--win-ink-secondary);
   font-weight: 650;
+}
+
+.deletedDetails {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px dashed var(--win-border);
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.deletedDetails > summary {
+  cursor: pointer;
+  font-size: 0.94rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.deletedRow {
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--win-border-light);
+}
+
+.deletedName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 950px) {

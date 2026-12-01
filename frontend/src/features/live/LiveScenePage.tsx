@@ -38,6 +38,14 @@ const ITEM_ICONS: Record<SceneItemKind, string> = {
   decoration: "✧",
 };
 
+const VOICE_PROFILE_LABELS: Record<string, string> = {
+  whale_reference: "大肥鱼 · 原声参考",
+  whale_sample_v1: "大肥鱼 · 固定试听",
+  neutral_reference: "中性 · 合成参考",
+  yaoyao_reference: "瑶瑶 · 参考录音",
+  external_api: "外部语音 API",
+};
+
 interface SystemStatusCharacter {
   character?: {
     voice_profile?: string | null;
@@ -433,7 +441,7 @@ export function LiveScenePage({
             aria-pressed={selectedLayout === "chat"}
             onClick={() => void handleSelectProfile("chat")}
           >
-            <span>💬 闲聊 OBS 布局 (chat)</span>
+            <span>💬 闲聊直播布局</span>
             {activeLayout === "chat" && (
               <span className={sceneStyles.activeBadge}>当前直播生效</span>
             )}
@@ -445,7 +453,7 @@ export function LiveScenePage({
             aria-pressed={selectedLayout === "karaoke"}
             onClick={() => void handleSelectProfile("karaoke")}
           >
-            <span>🎤 歌回 OBS 布局 (karaoke)</span>
+            <span>🎤 歌回点歌布局</span>
             {activeLayout === "karaoke" && (
               <span className={sceneStyles.activeBadge}>当前直播生效</span>
             )}
@@ -457,7 +465,7 @@ export function LiveScenePage({
             aria-pressed={selectedLayout === "game"}
             onClick={() => void handleSelectProfile("game")}
           >
-            <span>🎮 游戏 OBS 布局 (game)</span>
+            <span>🎮 游戏画中画布局</span>
             {activeLayout === "game" && (
               <span className={sceneStyles.activeBadge}>当前直播生效</span>
             )}
@@ -467,10 +475,10 @@ export function LiveScenePage({
           <span id="scene-active-layout-label">
             直播间当前输出：
             {activeLayout === "game"
-              ? "🎮 游戏布局 (game)"
+              ? "🎮 游戏画中画布局"
               : activeLayout === "karaoke"
-                ? "🎤 歌回布局 (karaoke)"
-                : "💬 闲聊布局 (chat)"}
+                ? "🎤 歌回点歌布局"
+                : "💬 闲聊直播布局"}
           </span>
           {layoutLocked ? (
             <span id="scene-layout-locked-badge" className={sceneStyles.lockedBadge}>
@@ -726,7 +734,9 @@ export function LiveScenePage({
             <h3>当前角色</h3>
             <strong id="character-name">{view?.character?.name || "Aqua"}</strong>
             <p id="voice-state" className="hint">
-              {voiceProfile ? `说话音色：${voiceProfile}` : "正在读取声音状态"}
+              {voiceProfile
+                ? `说话音色：${VOICE_PROFILE_LABELS[voiceProfile] || voiceProfile}`
+                : "正在读取声音状态"}
             </p>
             <p id="singing-state" className="hint" />
             <div style={{ marginTop: 10 }}>
@@ -742,7 +752,7 @@ export function LiveScenePage({
                   disabled={busy}
                   onClick={() => void handleOcVariantChange("mature")}
                 >
-                  常规{view?.oc_avatar?.variants_3d?.includes("mature") ? " 3D" : "立绘"} OC (mature)
+                  常规{view?.oc_avatar?.variants_3d?.includes("mature") ? " 3D" : "立绘"} OC
                 </button>
                 <button
                   type="button"
@@ -752,7 +762,7 @@ export function LiveScenePage({
                   disabled={busy}
                   onClick={() => void handleOcVariantChange("q")}
                 >
-                  Q 版{view?.oc_avatar?.variants_3d?.includes("q") ? " 3D" : ""} OC (q)
+                  Q 版{view?.oc_avatar?.variants_3d?.includes("q") ? " 3D" : ""} OC
                 </button>
               </div>
             </div>

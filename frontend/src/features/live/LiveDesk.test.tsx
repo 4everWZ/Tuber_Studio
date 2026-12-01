@@ -744,9 +744,10 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
       expect(document.querySelector('a[href="#cache-panel"]')?.textContent).toContain("前往统一缓存设置");
     });
 
-    const avatarCheckbox = screen.getByLabelText("直播 Avatar（TBD／暂不可用）") as HTMLInputElement;
+    const avatarCheckbox = screen.getByLabelText("直播 3D/Live2D 形象同步（暂未开放）") as HTMLInputElement;
     expect(avatarCheckbox.disabled).toBe(true);
     expect(avatarCheckbox.checked).toBe(false);
+    expect(screen.getByText(/控制对话、语音通话与直播台是否展示当前角色形象/)).toBeInTheDocument();
   });
 
   it("renders all five LiveFeature workbench tabs cleanly", async () => {
@@ -903,6 +904,9 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("候选曲")).toBeInTheDocument();
+      expect(screen.getByText("在线点歌（可选组件）")).toBeInTheDocument();
+      expect(screen.getByText(/咪咕点歌凭证需在服务端配置/)).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("MIGU_COOKIE");
       expect(document.querySelectorAll("h1")).toHaveLength(1);
     });
 

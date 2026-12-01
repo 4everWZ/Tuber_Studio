@@ -778,8 +778,32 @@
   position: absolute;
   width: 1px;
   height: 1px;
+  padding: 0;
+  margin: 0;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fileFieldBlock {
+  margin-top: 10px;
+}
+
+.fileFieldBlock > label {
+  margin-top: 0;
+}
+
+.filePickerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.filePickerBtn {
+  white-space: nowrap;
 }
 
 @media (max-width: 1200px) {

@@ -57,6 +57,34 @@ const MONOTONY_RISK_META: Record<string, { label: string; tone: StatusPillTone }
   unknown: { label: "单调风险：未知", tone: "neutral" },
 };
 
+const PLANNER_SOURCE_LIST_LABELS: Record<string, string> = {
+  llm: "模型策划",
+  fallback: "兜底模板",
+  operations_recap: "运营复盘模板",
+  explicit_plan: "自定义脚本",
+};
+
+const PLANNER_SOURCE_BADGE_LABELS: Record<string, string> = {
+  llm: "LLM 策划",
+  fallback: "兜底模板",
+  operations_recap: "运营复盘模板",
+  explicit_plan: "自定义脚本",
+};
+
+const BROWSER_KIND_LABELS: Record<string, string> = {
+  env: "自定义环境",
+  chrome: "本机 Chrome",
+  edge: "本机 Edge",
+  "playwright-chromium": "内置浏览器",
+};
+
+const VIDEO_SOURCE_KIND_LABELS: Record<string, string> = {
+  watched_video: "已看视频",
+  web_research: "公开网页",
+  workspace_docs: "工坊公开文档",
+  manual_brief: "手填大纲",
+};
+
 type MemePickerTarget =
   | { mode: "composer" }
   | { mode: "scene"; job: VideoJobRecord; sceneId: string; currentAssetId?: string | null };
@@ -114,6 +142,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   const [editSummary, setEditSummary] = useState("");
   const [editTags, setEditTags] = useState("");
   const prevSelectedIdRef = useRef<string | null>(null);
+  const composerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const jobFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -782,9 +812,11 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
     { key: "ffmpeg", label: "FFmpeg / FFprobe", ready: Boolean(environment?.ffmpeg?.ready && environment?.ffprobe?.ready) },
     {
       key: "browser",
-      label: "Chromium",
+      label: "Chromium 渲染",
       ready: Boolean(environment?.browser?.ready),
-      detail: environment?.browser?.kind || undefined,
+      detail: environment?.browser?.kind
+        ? BROWSER_KIND_LABELS[environment.browser.kind] || environment.browser.kind
+        : undefined,
     },
     { key: "llm", label: "Omni LLM", ready: Boolean(environment?.omni_llm?.ready) },
     { key: "tts", label: "Omni TTS", ready: Boolean(environment?.omni_tts?.ready) },
@@ -831,7 +863,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-heading">
           <div>
-            <h2>Code-as-Video 视频创作</h2>
+            <h1>Code-as-Video 视频创作</h1>
             <p className="hint" style={{ margin: "4px 0 0" }}>
               基于公开选题与 Remotion 模板生成分镜、参考音色配音、1080p/720p 成片与 FFprobe 质检，默认进入人工预览审阅队列。
             </p>
@@ -859,9 +891,9 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
           onApplyVideoIdea={handleApplyVideoIdea}
         />
 
-        <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
+          <div className={styles.videoComposerGrid}>
+            <label className={styles.videoGridField}>
               <span className="hint">公开视频选题 / 观察话题</span>
               <input
                 type="text"
@@ -872,7 +904,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 onChange={(e) => setTopic(e.target.value)}
               />
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label className={styles.videoGridField}>
               <span className="hint">视频类型</span>
               <select
                 aria-label="视频类型"
@@ -881,12 +913,12 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               >
                 {VIDEO_MODE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label} ({opt.value})
+                    {opt.label}
                   </option>
                 ))}
               </select>
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label className={styles.videoGridField}>
               <span className="hint">时长档位</span>
               <select
                 aria-label="时长档位"
@@ -895,12 +927,12 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               >
                 {DURATION_PRESET_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {DURATION_PRESET_LABELS[opt.value] || opt.label}
                   </option>
                 ))}
               </select>
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label className={styles.videoGridField}>
               <span className="hint">风格 / 节奏提示（可选）</span>
               <input
                 type="text"
@@ -917,8 +949,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
             当前类型说明（{activeModeOption.label}）：{activeModeOption.hint}
           </p>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <div className={styles.videoBriefGrid}>
+            <label className={styles.videoGridField}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span className="hint">参考资料 / 原始大纲（可选）</span>
                 <span className="hint">
@@ -934,7 +966,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 onChange={(e) => setBriefText(e.target.value)}
               />
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label className={styles.videoGridField}>
               <span className="hint">
                 公开参考链接（可选，每行一个，最多 {MAX_REFERENCE_URLS} 条，支持 GitHub 仓库深度抓取）
               </span>
@@ -979,13 +1011,15 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               >
                 {`置顶图库表情（0–3 张）${pinnedMemes.length > 0 ? ` (${pinnedMemes.length}/3)` : ""}`}
               </button>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, marginTop: 0 }}>
+              <div className={styles.filePickerWrap}>
                 <span className="hint">本次专属公开配图/截图或短视频（0–12 份，≤30MB）</span>
                 <input
+                  ref={composerFileInputRef}
                   type="file"
                   multiple
                   accept={UPLOAD_ACCEPT_ATTR}
                   aria-label="本次专属公开配图/截图"
+                  className={styles.srOnlyInput}
                   disabled={busyAction !== null || composerUploads.length >= MAX_UPLOAD_FILES}
                   onChange={(e) => {
                     const files = e.target.files;
@@ -993,10 +1027,23 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     e.target.value = "";
                   }}
                 />
+                <button
+                  type="button"
+                  className={styles.filePickerBtn}
+                  disabled={busyAction !== null || composerUploads.length >= MAX_UPLOAD_FILES}
+                  onClick={() => composerFileInputRef.current?.click()}
+                >
+                  选择本地视频/参考文件
+                </button>
+                <span className={`hint ${styles.fileNamesText}`}>
+                  {composerUploads.length > 0
+                    ? `已选：${composerUploads.map((item) => item.filename).join("、")}`
+                    : "未选择文件"}
+                </span>
                 <span className="hint">
                   {composerUploads.length} / {MAX_UPLOAD_FILES}
                 </span>
-              </label>
+              </div>
             </div>
 
             {pinnedMemes.length > 0 && (
@@ -1060,8 +1107,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
             )}
           </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <div className={styles.videoOptionsRow}>
+            <label className={styles.inlineSelectField}>
               <span className="hint">分辨率</span>
               <select
                 aria-label="视频分辨率"
@@ -1072,7 +1119,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 <option value="1280x720">1280×720</option>
               </select>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineSelectField}>
               <span className="hint">帧率</span>
               <select
                 aria-label="视频帧率"
@@ -1083,7 +1130,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 <option value={60}>60 fps</option>
               </select>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineSelectField}>
               <span className="hint">分镜数</span>
               <select
                 aria-label="分镜数量"
@@ -1097,7 +1144,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 ))}
               </select>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineSelectField}>
               <span className="hint">配音</span>
               <select
                 aria-label="配音模式"
@@ -1105,10 +1152,10 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 onChange={(e) => setTtsMode(e.target.value as "omni_speech" | "dry_run")}
               >
                 <option value="omni_speech">Omni 参考音色</option>
-                <option value="dry_run">离线测试音轨 (dry_run)</option>
+                <option value="dry_run">离线测试音轨</option>
               </select>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineCheckField}>
               <input
                 type="checkbox"
                 checked={includeWorkspaceDocs}
@@ -1116,7 +1163,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               />
               <span className="hint">纳入本仓库公开文档与架构</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineCheckField}>
               <input
                 type="checkbox"
                 checked={includeAvatar}
@@ -1124,7 +1171,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               />
               <span className="hint">Aqua 右下角演出小窗</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className={styles.inlineCheckField}>
               <input
                 type="checkbox"
                 checked={bgmEnabled}
@@ -1155,7 +1202,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
 
         <details style={{ marginTop: 12 }}>
           <summary className="hint" style={{ cursor: "pointer" }}>
-            环境就绪度与制片策略（Remotion / FFmpeg / Chromium / 发布闸门）
+            环境就绪度与制片策略（Remotion / FFmpeg / 渲染浏览器 / 发布闸门）
           </summary>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
             {envChecks.map((item) => (
@@ -1167,8 +1214,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
             ))}
           </div>
           {policyDraft && (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginTop: 12 }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <div className={styles.videoPolicyRow} style={{ marginTop: 12 }}>
+              <label className={styles.inlineSelectField}>
                 <span className="hint">发布模式</span>
                 <select
                   aria-label="发布策略模式"
@@ -1180,11 +1227,11 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     })
                   }
                 >
-                  <option value="preview_review">人工预览审阅 (preview_review)</option>
-                  <option value="auto_publish">受控自动投稿 (auto_publish)</option>
+                  <option value="preview_review">人工预览审阅</option>
+                  <option value="auto_publish">受控自动投稿</option>
                 </select>
               </label>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <label className={styles.inlineCheckField}>
                 <input
                   type="checkbox"
                   checked={policyDraft.auto_publish_enabled}
@@ -1194,7 +1241,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 />
                 <span className="hint">允许自动投稿开关</span>
               </label>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <label className={styles.inlineSelectField}>
                 <span className="hint">渲染并发</span>
                 <input
                   type="number"
@@ -1297,7 +1344,9 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                       {job.manifest?.total_duration_seconds
                         ? ` · ${job.manifest.total_duration_seconds.toFixed(1)}s`
                         : ""}
-                      {job.planner_source ? ` · ${job.planner_source === "llm" ? "模型策划" : job.planner_source}` : ""}
+                      {job.planner_source
+                        ? ` · ${PLANNER_SOURCE_LIST_LABELS[job.planner_source] || job.planner_source}`
+                        : ""}
                     </div>
                   </div>
                 );
@@ -1338,11 +1387,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     <StatusPill
                       tone={selectedJob.planner_source === "llm" ? "good" : "neutral"}
                       label={
-                        selectedJob.planner_source === "llm"
-                          ? "LLM 策划"
-                          : selectedJob.planner_source === "fallback"
-                            ? "兜底模板"
-                            : selectedJob.planner_source
+                        PLANNER_SOURCE_BADGE_LABELS[selectedJob.planner_source] ||
+                        selectedJob.planner_source
                       }
                     />
                   )}
@@ -1671,13 +1717,15 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                         </button>
                       </div>
                       <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        <div className={styles.filePickerWrap}>
                           <span className="hint">上传 PNG / JPEG / WebP 或 MP4 / WebM（≤30MB）</span>
                           <input
+                            ref={jobFileInputRef}
                             type="file"
                             multiple
                             accept={UPLOAD_ACCEPT_ATTR}
                             aria-label="上传公开参考图片"
+                            className={styles.srOnlyInput}
                             disabled={
                               busyAction !== null ||
                               selectedJob.status === "rendering" ||
@@ -1689,10 +1737,27 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                               e.target.value = "";
                             }}
                           />
+                          <button
+                            type="button"
+                            className={styles.filePickerBtn}
+                            disabled={
+                              busyAction !== null ||
+                              selectedJob.status === "rendering" ||
+                              (selectedJob.uploads?.length || 0) >= MAX_UPLOAD_FILES
+                            }
+                            onClick={() => jobFileInputRef.current?.click()}
+                          >
+                            选择本地视频/参考文件
+                          </button>
+                          <span className={`hint ${styles.fileNamesText}`}>
+                            {selectedJob.uploads && selectedJob.uploads.length > 0
+                              ? `已上传：${selectedJob.uploads.map((item) => item.filename).join("、")}`
+                              : "未选择文件"}
+                          </span>
                           <span className="hint">
                             {selectedJob.uploads?.length || 0} / {MAX_UPLOAD_FILES}
                           </span>
-                        </label>
+                        </div>
                         {selectedJob.uploads && selectedJob.uploads.length > 0 && (
                           <div style={{ display: "grid", gap: 8 }}>
                             {selectedJob.uploads.map((item) => {
@@ -1764,7 +1829,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                           return (
                             <li key={`${src.source_id}-${idx}`} style={{ marginBottom: 4 }}>
                               <span>
-                                [{src.kind}] {src.title || src.source_id}
+                                [{VIDEO_SOURCE_KIND_LABELS[src.kind] || src.kind}] {src.title || src.source_id}
                               </span>
                               {statusInfo && (
                                 <>

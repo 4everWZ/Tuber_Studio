@@ -1,10 +1,48 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { StatusPill, type StatusPillTone } from "@/shared";
 import { apiGet, apiPost, studioPath } from "@/shared/api/client";
-import { useAppSession } from "@/shared/hooks/useAppSession";
+import { useAppSession, type SystemSettings, type SystemStatus } from "@/shared/hooks/useAppSession";
 import { list } from "@/shared/lib/display";
 import { emitNotice, errorMessage, safeMessage } from "@/shared/lib/errors";
 import styles from "./VoicesPage.module.css";
 import type { VoiceOption, VoicePreviewResponse } from "./types";
+
+const LICENSE_STATUS_LABELS: Record<string, string> = {
+  synthetic_reference: "合成参考音色（非商用示例）",
+  noncommercial_source_terms_pending: "非商用参考（来源条款待核对）",
+  upstream_attribution_with_third_party_references: "上游署名授权（含第三方参考）",
+  owned: "自有原创素材",
+  unknown: "许可待确认",
+};
+
+export function licenseStatusLabel(raw?: string | null): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return "许可待确认";
+  return LICENSE_STATUS_LABELS[trimmed] || trimmed;
+}
+
+function omniTtsStatusInfo(
+  status: SystemStatus | null | undefined,
+  settings: SystemSettings | null | undefined,
+  voices: VoiceOption[]
+): { tone: StatusPillTone; label: string } {
+  const context = status?.context;
+  const ttsProvider = status?.providers?.tts;
+  const hasOmniVoice = voices.some((v) => v.provider === "omni_reference" && Boolean(v.reference_asset));
+  if (context?.profile_error) {
+    return { tone: "bad", label: "Omni TTS · 连接异常" };
+  }
+  if (context?.verified === true) {
+    return { tone: "good", label: "Omni TTS · 已就绪" };
+  }
+  if (settings?.omni || ttsProvider === "omni_reference" || hasOmniVoice) {
+    return { tone: "blue", label: "Omni TTS · 已配置" };
+  }
+  if (!status) {
+    return { tone: "neutral", label: "Omni TTS · 读取中" };
+  }
+  return { tone: "amber", label: "Omni TTS · 未配置" };
+}
 
 export function voiceAvailability(voice: VoiceOption | undefined): string {
   if (!voice) return "请选择可用的音色。";
@@ -65,6 +103,7 @@ export function VoicesPage() {
   const isFixed = currentVoice?.provider === "prerecorded";
   const helpText =
     unavailableReason || (isFixed ? `固定录音：${currentVoice?.sample_text || currentVoice?.name || ""}` : "");
+  const ttsStatus = omniTtsStatusInfo(status, settings, voices);
 
   function handleVoiceChange(nextId: string) {
     previewSeqRef.current += 1;
@@ -127,9 +166,12 @@ export function VoicesPage() {
     <section data-section="voices" className="win-page-view">
       <div className="page-heading win-heading">
         <h1>角色音色试听</h1>
-        <a className="button quiet" href="#overview">
-          查看语音缓存
-        </a>
+        <div className="actions">
+          <StatusPill id="omni-tts-status" role="status" tone={ttsStatus.tone} label={ttsStatus.label} />
+          <a className="button quiet" href="#overview">
+            查看语音缓存
+          </a>
+        </div>
       </div>
 
       <article className="win-group-box">
@@ -214,7 +256,7 @@ export function VoicesPage() {
                 voices.map((voice) => (
                   <tr key={voice.id}>
                     <td>{voice.name || voice.id}</td>
-                    <td>{voice.license_status || "待确认"}</td>
+                    <td>{licenseStatusLabel(voice.license_status)}</td>
                   </tr>
                 ))
               )}

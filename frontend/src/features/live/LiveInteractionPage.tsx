@@ -54,6 +54,12 @@ const WEEKDAY_CHOICES: ReadonlyArray<[number, string]> = [
   [6, "日"],
 ];
 
+const SCHEDULE_KIND_LABELS: Record<string, string> = {
+  duration: "单次定时长",
+  once_window: "单次时段",
+  daily_window: "每日时段",
+};
+
 function formatLocalDateTime(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -1150,11 +1156,13 @@ export function LiveInteractionPage({
                   <li key={item.id} className={styles.scheduleRow} data-schedule-id={item.id}>
                     <div className={styles.scheduleMeta}>
                       <strong>
-                        {item.label || item.kind} · {isEnabled ? "已启用" : "已暂停"}
+                        {item.label || SCHEDULE_KIND_LABELS[item.kind] || item.kind} ·{" "}
+                        {isEnabled ? "已启用" : "已暂停"}
                         {isActive ? " (开播中)" : ""}
                       </strong>
                       <small>
-                        {item.kind} · {windowText} · 加班上限 {item.max_overtime_minutes ?? 120}m
+                        {SCHEDULE_KIND_LABELS[item.kind] || item.kind} · {windowText} · 加班上限{" "}
+                        {item.max_overtime_minutes ?? 120}m
                         {item.auto_pause_operations !== false ? " · 自动暂停运维" : ""}
                       </small>
                     </div>
@@ -1201,7 +1209,7 @@ export function LiveInteractionPage({
                   <legend>一、冷场导演阶梯延迟与冷却（秒）</legend>
                   <div className={styles.compactFormGrid}>
                     <label>
-                      Tier 1 暖场延迟
+                      第 1 档暖场延迟
                       <input
                         id="fine-cd-t1-delay"
                         type="number"
@@ -1215,7 +1223,7 @@ export function LiveInteractionPage({
                       />
                     </label>
                     <label>
-                      Tier 1 冷却间隔
+                      第 1 档冷却间隔
                       <input
                         id="fine-cd-t1-cooldown"
                         type="number"
@@ -1229,7 +1237,7 @@ export function LiveInteractionPage({
                       />
                     </label>
                     <label>
-                      Tier 2 自发节目延迟
+                      第 2 档自发节目延迟
                       <input
                         id="fine-cd-t2-delay"
                         type="number"
@@ -1243,7 +1251,7 @@ export function LiveInteractionPage({
                       />
                     </label>
                     <label>
-                      Tier 2 冷却间隔
+                      第 2 档冷却间隔
                       <input
                         id="fine-cd-t2-cooldown"
                         type="number"
@@ -1257,7 +1265,7 @@ export function LiveInteractionPage({
                       />
                     </label>
                     <label>
-                      Tier 3 陪伴电台延迟
+                      第 3 档陪伴电台延迟
                       <input
                         id="fine-cd-t3-delay"
                         type="number"
@@ -1271,7 +1279,7 @@ export function LiveInteractionPage({
                       />
                     </label>
                     <label>
-                      Tier 3 电台发言间隔
+                      第 3 档电台发言间隔
                       <input
                         id="fine-cd-t3-cadence"
                         type="number"

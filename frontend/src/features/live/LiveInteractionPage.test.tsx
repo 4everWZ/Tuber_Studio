@@ -203,6 +203,10 @@ describe("LiveInteractionPage & Dual-Layout LiveScenePage", () => {
     await waitFor(() => {
       expect(document.querySelectorAll("[data-game-pool-toggle]").length).toBe(6);
     });
+    expect(document.getElementById("rundown-chat-entry-card")?.textContent).toContain("开播入口与投票触发设置");
+    expect(document.getElementById("rundown-chat-entry-card")?.textContent).not.toContain("Chat 入口");
+    expect(document.getElementById("rundown-segments-card")?.textContent).toContain("直播画面布局模式");
+    expect(document.getElementById("rundown-segments-card")?.textContent).not.toContain("(karaoke)");
 
     // Apply preset "纯LLM轻综艺夜场"
     fireEvent.change(document.getElementById("rundown-preset-select") as HTMLSelectElement, {

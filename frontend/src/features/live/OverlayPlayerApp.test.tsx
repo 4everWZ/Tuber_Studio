@@ -351,6 +351,7 @@ describe("OverlayPlayerApp", () => {
             },
             cold_director: {
               tier: 2,
+              tier_label: "cozy_companion_radio",
               elapsed_seconds: 360,
             },
           });
@@ -371,7 +372,9 @@ describe("OverlayPlayerApp", () => {
 
       const badge = document.getElementById("cold-director-badge");
       expect(badge?.getAttribute("data-cold-tier")).toBe("2");
-      expect(badge?.textContent).toContain("Tier 2");
+      expect(badge?.textContent).toContain("第 2 档");
+      expect(badge?.textContent).toContain("深夜陪伴电台");
+      expect(badge?.textContent).not.toContain("cozy_companion_radio");
     });
   });
 

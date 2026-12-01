@@ -510,4 +510,52 @@ describe("MemeGallery & AssetsPage", () => {
       ).toBe(true);
     });
   });
+
+  it("shows only loading state while gallery fetch is pending and localizes asset license_status", async () => {
+    let resolveMemes!: (res: Response) => void;
+    let resolveAssets!: (res: Response) => void;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/persona/memes") {
+          return new Promise<Response>((resolve) => {
+            resolveMemes = resolve;
+          });
+        }
+        if (url === "/api/v1/persona/assets") {
+          return new Promise<Response>((resolve) => {
+            resolveAssets = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ items: [] }));
+      })
+    );
+
+    const { container } = render(<AssetsPage />);
+    expect(container.querySelector("[data-meme-state]")?.textContent).toBe("正在读取图库…");
+    expect(screen.queryByText("图库还没有图片。")).not.toBeInTheDocument();
+    expect(screen.getByText("正在读取素材清单…")).toBeInTheDocument();
+    expect(screen.queryByText("暂无已配置素材。")).not.toBeInTheDocument();
+
+    resolveMemes(jsonResponse({ items: [] }));
+    resolveAssets(
+      jsonResponse([
+        {
+          id: "whale_idle",
+          kind: "image",
+          url: "/assets/whale/idle.png",
+          character_id: "whale",
+          license_status: "upstream_attribution_with_third_party_references",
+        },
+      ])
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("图库还没有图片。")).toBeInTheDocument();
+      expect(screen.getByText(/上游署名授权（含第三方参考）/)).toBeInTheDocument();
+    });
+    expect(container.textContent).not.toContain("upstream_attribution_with_third_party_references");
+  });
 });

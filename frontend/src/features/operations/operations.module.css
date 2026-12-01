@@ -1179,7 +1179,111 @@
   }
 }
 
+/* Video Studio Form & File Picker */
+.videoComposerGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  align-items: end;
+}
+
+.videoBriefGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px 16px;
+  align-items: start;
+}
+
+.videoGridField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 0;
+  min-width: 0;
+}
+
+.videoGridField input,
+.videoGridField select,
+.videoGridField textarea {
+  margin-top: 0;
+}
+
+.videoOptionsRow,
+.videoPolicyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.inlineSelectField {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.inlineSelectField > span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.inlineSelectField > select,
+.inlineSelectField > input[type="number"] {
+  width: auto;
+  min-width: 0;
+  margin-top: 0;
+}
+
+.inlineCheckField {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.inlineCheckField > input {
+  margin-top: 0;
+}
+
+.filePickerWrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.srOnlyInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.filePickerBtn {
+  white-space: nowrap;
+}
+
+.fileNamesText {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 760px) {
+  .videoComposerGrid,
+  .videoBriefGrid,
   .activityRow {
     grid-template-columns: minmax(0, 1fr);
   }

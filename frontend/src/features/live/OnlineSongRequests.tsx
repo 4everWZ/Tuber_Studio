@@ -273,7 +273,7 @@ export function OnlineSongRequests({ visible = true, onFeedback }: OnlineSongReq
     >
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">ONLINE MUSIC · 可选组件</p>
+          <p className="eyebrow">在线点歌（可选组件）</p>
           <h2 id="online-heading">在线点歌</h2>
         </div>
         <label className="check-field">
@@ -408,8 +408,7 @@ export function OnlineSongRequests({ visible = true, onFeedback }: OnlineSongReq
             允许低于回退码率
           </label>
           <p className="hint">
-            按音源顺序寻找可用音质；播放信息以实际文件为准。咪咕凭证通过辅助进程的 MIGU_COOKIE
-            环境变量配置。仅预备当前及下一首，缓存保留原始文件。
+            按音源顺序寻找可用音质；播放信息以实际文件为准。咪咕点歌凭证需在服务端配置。仅预备当前及下一首，缓存保留原始文件。
           </p>
           <label>
             音源与用途许可说明

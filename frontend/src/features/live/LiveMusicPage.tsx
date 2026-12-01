@@ -43,6 +43,9 @@ export function LiveMusicPage({
   const [songLicense, setSongLicense] = useState("");
   const [songLiveAllowed, setSongLiveAllowed] = useState(false);
   const [songCommercial, setSongCommercial] = useState(false);
+  const [audioFileName, setAudioFileName] = useState("");
+  const [vocalFileName, setVocalFileName] = useState("");
+  const [accompanimentFileName, setAccompanimentFileName] = useState("");
   const [importState, setImportState] = useState("");
   const [importing, setImporting] = useState(false);
 
@@ -165,6 +168,10 @@ export function LiveMusicPage({
   const handleImportSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (importing) return;
+    if (!audioInputRef.current?.files?.[0]) {
+      setImportState("请选择歌曲音频文件。");
+      return;
+    }
     setImporting(true);
     try {
       const lyrics = parseLrcLyrics(songLyrics);
@@ -217,6 +224,9 @@ export function LiveMusicPage({
       setSongLicense("");
       setSongLiveAllowed(false);
       setSongCommercial(false);
+      setAudioFileName("");
+      setVocalFileName("");
+      setAccompanimentFileName("");
       setImportState("");
       await loadMusic();
       onFeedback?.("歌曲已保存，可以选择模式点歌。");
@@ -425,32 +435,74 @@ export function LiveMusicPage({
               />
             </label>
           </div>
-          <label>
-            歌曲音频 <span className="hint">WAV／FLAC／MP3 · 最长10分钟 · 96MiB以内</span>
-            <input
-              ref={audioInputRef}
-              id="song-file"
-              type="file"
-              accept=".wav,.flac,.mp3,audio/wav,audio/flac,audio/mpeg"
-              required
-            />
-          </label>
+          <div className={styles.fileFieldBlock}>
+            <label htmlFor="song-file">
+              歌曲音频 <span className="hint">WAV／FLAC／MP3 · 最长10分钟 · 96MiB以内</span>
+            </label>
+            <div className={styles.filePickerRow}>
+              <input
+                ref={audioInputRef}
+                id="song-file"
+                type="file"
+                accept=".wav,.flac,.mp3,audio/wav,audio/flac,audio/mpeg"
+                className={styles.srOnly}
+                onChange={(e) => setAudioFileName(e.target.files?.[0]?.name || "")}
+              />
+              <button
+                type="button"
+                className={styles.filePickerBtn}
+                onClick={() => audioInputRef.current?.click()}
+              >
+                选择音频文件
+              </button>
+              <span className="hint">{audioFileName || "未选择文件"}</span>
+            </div>
+          </div>
           <details>
             <summary>人声、伴奏与歌词</summary>
             <p className="hint">独立人声用于跟唱口型；伴奏作为后续演唱模型接口的素材预留。</p>
-            <label>
-              独立人声 WAV
-              <input ref={vocalInputRef} id="vocal-file" type="file" accept=".wav,audio/wav" />
-            </label>
-            <label>
-              伴奏 WAV
-              <input
-                ref={accompanimentInputRef}
-                id="accompaniment-file"
-                type="file"
-                accept=".wav,audio/wav"
-              />
-            </label>
+            <div className={styles.fileFieldBlock}>
+              <label htmlFor="vocal-file">独立人声 WAV</label>
+              <div className={styles.filePickerRow}>
+                <input
+                  ref={vocalInputRef}
+                  id="vocal-file"
+                  type="file"
+                  accept=".wav,audio/wav"
+                  className={styles.srOnly}
+                  onChange={(e) => setVocalFileName(e.target.files?.[0]?.name || "")}
+                />
+                <button
+                  type="button"
+                  className={styles.filePickerBtn}
+                  onClick={() => vocalInputRef.current?.click()}
+                >
+                  选择音频文件
+                </button>
+                <span className="hint">{vocalFileName || "未选择文件"}</span>
+              </div>
+            </div>
+            <div className={styles.fileFieldBlock}>
+              <label htmlFor="accompaniment-file">伴奏 WAV</label>
+              <div className={styles.filePickerRow}>
+                <input
+                  ref={accompanimentInputRef}
+                  id="accompaniment-file"
+                  type="file"
+                  accept=".wav,audio/wav"
+                  className={styles.srOnly}
+                  onChange={(e) => setAccompanimentFileName(e.target.files?.[0]?.name || "")}
+                />
+                <button
+                  type="button"
+                  className={styles.filePickerBtn}
+                  onClick={() => accompanimentInputRef.current?.click()}
+                >
+                  选择音频文件
+                </button>
+                <span className="hint">{accompanimentFileName || "未选择文件"}</span>
+              </div>
+            </div>
             <label>
               同步歌词（LRC）
               <textarea

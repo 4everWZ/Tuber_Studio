@@ -261,6 +261,8 @@ describe("DynamicsPage", () => {
     expect(await screen.findByText(/评论引用图第 1 页加载失败/)).toBeInTheDocument();
 
     // Inline dynamic edit apply from route #dynamics/edits/req-42
+    expect(screen.getByLabelText("发布请求编号")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("request_id");
     const applyBtn = container.querySelector("[data-apply-dynamic-edit]") as HTMLButtonElement;
     expect((container.querySelector("[data-dynamic-edit-request-id]") as HTMLInputElement).value).toBe(
       "req-42"

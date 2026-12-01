@@ -802,4 +802,39 @@ describe("VideoStudioPage", () => {
       ).toBe(true);
     });
   }, 20_000);
+
+  it("renders h1 heading, localized internal tokens, and Chinese file-picker buttons", async () => {
+    const recapOverview = {
+      ...SAMPLE_OVERVIEW,
+      jobs: [
+        {
+          ...SAMPLE_OVERVIEW.jobs[0],
+          id: "rem_recap_01",
+          title: "每日运营复盘视频",
+          planner_source: "operations_recap",
+        },
+      ],
+      environment: {
+        ...SAMPLE_OVERVIEW.environment,
+        browser: { ready: true, kind: "env" },
+      },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResponse(recapOverview));
+
+    render(<VideoStudioPage route={parseHashRoute("#videos")} />);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Code-as-Video 视频创作" })
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "每日运营复盘视频" })).toBeInTheDocument();
+    expect(screen.getAllByText("运营复盘模板").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Chromium 渲染 \(自定义环境\)/)).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "人工预览审阅" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "离线测试音轨" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "选择本地视频/参考文件" }).length).toBeGreaterThanOrEqual(2);
+    expect(document.body.textContent).not.toContain("preview_review");
+    expect(document.body.textContent).not.toContain("operations_recap");
+    expect(document.body.textContent).not.toContain("dry_run");
+    expect(document.body.textContent).not.toContain("Chromium (env)");
+  });
 });

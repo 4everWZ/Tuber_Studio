@@ -374,10 +374,10 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
                   });
                 }}
               />{" "}
-              直播 Avatar（TBD／暂不可用）
+              直播 3D/Live2D 形象同步（暂未开放）
             </label>
             <p className="hint">
-              宠物开关控制对话、电话和直播中的一只宠物。关闭后仍可通话和播放直播音频。
+              控制对话、语音通话与直播台是否展示当前角色形象。关闭后仍可正常通话与播放直播音频。
             </p>
           </fieldset>
         </details>

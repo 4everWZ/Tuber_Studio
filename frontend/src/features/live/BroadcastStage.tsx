@@ -26,6 +26,13 @@ const COLD_TIER_LABELS: Record<number, string> = {
   3: "深夜伴播",
 };
 
+const COLD_TIER_TEXT_LABELS: Record<string, string> = {
+  active_conversation: "活跃互动",
+  warmup_banter: "暖场闲聊",
+  interactive_rotation: "自娱整活",
+  cozy_companion_radio: "深夜陪伴电台",
+};
+
 const RUNDOWN_KIND_LABELS: Record<string, string> = {
   chat: "闲聊",
   draw_and_guess: "你画我猜",
@@ -581,8 +588,14 @@ export function BroadcastStage({
                 data-cold-tier={activeColdDirector.tier}
                 className={styles.coldBadge}
               >
-                <span>Tier {activeColdDirector.tier}</span>
-                <span>{COLD_TIER_LABELS[activeColdDirector.tier ?? 0] || "待命中"}</span>
+                <span>第 {activeColdDirector.tier ?? 0} 档</span>
+                <span>
+                  {(activeColdDirector.tier_label &&
+                    (COLD_TIER_TEXT_LABELS[activeColdDirector.tier_label] ||
+                      activeColdDirector.tier_label)) ||
+                    COLD_TIER_LABELS[activeColdDirector.tier ?? 0] ||
+                    "待命中"}
+                </span>
               </div>
             )}
           </div>

@@ -5,6 +5,7 @@ import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import { StatusPill } from "@/shared/ui/StatusPill";
 import { MemeGallery } from "./MemeGallery";
 import styles from "./MemeGallery.module.css";
+import { licenseStatusLabel } from "./VoicesPage";
 import type { PersonaAssetItem } from "./types";
 
 function AssetPreview({ asset }: { asset: PersonaAssetItem }) {
@@ -39,6 +40,7 @@ function AssetPreview({ asset }: { asset: PersonaAssetItem }) {
 
 export function AssetsPage() {
   const [assets, setAssets] = useState<PersonaAssetItem[]>([]);
+  const [assetsLoaded, setAssetsLoaded] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -48,6 +50,9 @@ export function AssetsPage() {
       })
       .catch((error) => {
         if (mounted) emitNotice(errorMessage(error), true);
+      })
+      .finally(() => {
+        if (mounted) setAssetsLoaded(true);
       });
     return () => {
       mounted = false;
@@ -76,7 +81,9 @@ export function AssetsPage() {
       <div className={`win-group-box ${styles.assetSection}`}>
         <div className="win-group-title">角色多媒体素材清单</div>
         <div id="asset-grid" className={`asset-grid ${styles.assetGrid}`}>
-          {assets.length === 0 ? (
+          {!assetsLoaded ? (
+            <p className="muted">正在读取素材清单…</p>
+          ) : assets.length === 0 ? (
             <p className="muted">暂无已配置素材。</p>
           ) : (
             assets.map((asset) => {
@@ -88,7 +95,7 @@ export function AssetsPage() {
                     <h3>{asset.id}</h3>
                     <StatusPill label={asset.tag || asset.event_tag || asset.kind || "素材"} />
                     <p className="muted">
-                      {`${asset.character_id || "通用"} · ${asset.license_status || "许可待确认"}`}
+                      {`${asset.character_id || "通用"} · ${licenseStatusLabel(asset.license_status)}`}
                     </p>
                     {source && (
                       <p>

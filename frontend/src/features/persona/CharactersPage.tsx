@@ -280,6 +280,8 @@ export function CharactersPage() {
   const [recentItems, setRecentItems] = useState<RecentEventItem[]>([]);
 
   const selectionSeqRef = useRef(0);
+  const selectionInFlightIdRef = useRef<string | null>(null);
+  const userSelectedRef = useRef(false);
   const ownerSeqRef = useRef(0);
   const recentSeqRef = useRef(0);
   const characterRef = useRef<CharacterCard | null>(null);
@@ -317,30 +319,54 @@ export function CharactersPage() {
   const selectCharacter = useCallback(
     async (id: string) => {
       const requestSeq = ++selectionSeqRef.current;
-      const loaded = await apiGet<"/api/v1/persona/characters/{character_id}", CharacterCard>(
-        "/api/v1/persona/characters/{character_id}",
-        { pathParams: { character_id: id } }
-      );
-      if (requestSeq !== selectionSeqRef.current) return;
-      if (!loaded) throw new Error("角色配置不可用");
-      characterIdRef.current = id;
-      setCharacterId(id);
-      applyCharacterEditor(loaded);
+      selectionInFlightIdRef.current = id;
+      try {
+        const loaded = await apiGet<"/api/v1/persona/characters/{character_id}", CharacterCard>(
+          "/api/v1/persona/characters/{character_id}",
+          { pathParams: { character_id: id } }
+        );
+        if (requestSeq !== selectionSeqRef.current) return;
+        if (!loaded) throw new Error("角色配置不可用");
+        characterIdRef.current = id;
+        setCharacterId(id);
+        applyCharacterEditor(loaded);
+      } finally {
+        if (requestSeq === selectionSeqRef.current) {
+          selectionInFlightIdRef.current = null;
+        }
+      }
     },
     [applyCharacterEditor]
   );
 
   const loadCharacters = useCallback(async () => {
-    const items = list<CharacterCard>(
-      await apiGet<"/api/v1/persona/characters", CharacterCard[]>("/api/v1/persona/characters")
-    );
+    const raw = await apiGet<
+      "/api/v1/persona/characters",
+      CharacterCard[] | { items?: CharacterCard[]; active_character_id?: string | null }
+    >("/api/v1/persona/characters");
+    const items = list<CharacterCard>(raw);
+    const responseActiveId =
+      !Array.isArray(raw) && raw && typeof raw === "object" && typeof raw.active_character_id === "string"
+        ? raw.active_character_id
+        : null;
     setCharacters(items);
+    const preferredId = responseActiveId || activeStatusIdRef.current;
     const currentId = characterIdRef.current;
     if (!items.some((card) => card.id === currentId) && items.length > 0) {
-      const active = items.find((card) => card.id === activeStatusIdRef.current);
-      await selectCharacter((active || items[0]).id);
+      const active = items.find((card) => card.id === preferredId);
+      const target = active || items[0];
+      try {
+        await selectCharacter(target.id);
+      } catch (error) {
+        if (!characterRef.current) {
+          characterIdRef.current = target.id;
+          setCharacterId(target.id);
+          applyCharacterEditor(target);
+        }
+        throw error;
+      }
     }
-  }, [selectCharacter]);
+  }, [applyCharacterEditor, selectCharacter]);
 
   const loadDeletedCharacters = useCallback(async () => {
     const items = list<CharacterCard>(
@@ -391,6 +417,25 @@ export function CharactersPage() {
       loadRecentEvents(),
     ]);
   }, [loadCharacters, loadVoices, loadRecentEvents]);
+
+  useEffect(() => {
+    if (characters.length === 0) return;
+    if (!characterIdRef.current && !selectionInFlightIdRef.current) {
+      const active = characters.find((card) => card.id === activeCharacterId);
+      void selectCharacter((active || characters[0]).id).catch(() => {});
+      return;
+    }
+    if (
+      !userSelectedRef.current &&
+      !characterDirty &&
+      activeCharacterId &&
+      characterId !== activeCharacterId &&
+      selectionInFlightIdRef.current !== activeCharacterId &&
+      characters.some((card) => card.id === activeCharacterId)
+    ) {
+      void selectCharacter(activeCharacterId).catch(() => {});
+    }
+  }, [characters, activeCharacterId, characterId, characterDirty, selectCharacter]);
 
   useEffect(() => {
     const dialog = deleteDialogRef.current;
@@ -628,6 +673,7 @@ export function CharactersPage() {
     if (characterDirty && !window.confirm("角色配置有未保存修改。放弃修改并切换所选角色？")) {
       return;
     }
+    userSelectedRef.current = true;
     setBusyKey(`select-${id}`);
     try {
       await selectCharacter(id);
@@ -644,6 +690,7 @@ export function CharactersPage() {
       if (characterDirty && !window.confirm("放弃当前角色的未保存修改并新建角色？")) return;
       const trimmed = newName.trim();
       if (!trimmed) throw new Error("请填写角色名称");
+      userSelectedRef.current = true;
       const created = await apiPost<"/api/v1/persona/characters", CharacterCard, { name: string }>(
         "/api/v1/persona/characters",
         { body: { name: trimmed } }
@@ -664,6 +711,7 @@ export function CharactersPage() {
       if (characterDirty && !window.confirm("放弃当前角色的未保存修改并克隆角色？")) return;
       const trimmed = cloneName.trim();
       if (!trimmed) throw new Error("请填写克隆角色名称");
+      userSelectedRef.current = true;
       const cloned = await apiPost<
         "/api/v1/persona/characters/{character_id}/clone",
         CharacterCard,
@@ -856,8 +904,10 @@ export function CharactersPage() {
                   >
                     <span className={`character-list-heading ${styles.listHeading}`}>
                       {item.avatar_url && <img src={studioPath(item.avatar_url)} alt="" />}
-                      <span>{characterDisplayName(item)}</span>
-                      {item.id === activeCharacterId && <small>当前角色</small>}
+                      <span className={styles.listName}>{characterDisplayName(item)}</span>
+                      {item.id === activeCharacterId && (
+                        <small className={styles.activeBadge}>当前角色</small>
+                      )}
                     </span>
                     {owner?.name && (
                       <small className={`hint character-list-owner ${styles.listOwner}`}>
@@ -876,6 +926,7 @@ export function CharactersPage() {
             </label>
             <input
               id="oc-bilibili-owner"
+              className={styles.ownerInput}
               maxLength={2048}
               placeholder="UID 或 B 站个人空间链接"
               aria-describedby="oc-owner-help oc-owner-status"
@@ -991,7 +1042,7 @@ export function CharactersPage() {
 
           <details
             id="deleted-characters"
-            style={{ marginTop: 16 }}
+            className={styles.deletedDetails}
             onToggle={(event) => {
               const isOpen = event.currentTarget.open;
               setDeletedOpen(isOpen);
@@ -1000,14 +1051,14 @@ export function CharactersPage() {
               }
             }}
           >
-            <summary>已删除</summary>
+            <summary>已删除角色（展开恢复）</summary>
             <div id="deleted-character-list" className={`object-list ${styles.objectList}`}>
               {deletedCharacters.length === 0 ? (
                 <p className="hint">暂无已删除角色。</p>
               ) : (
                 deletedCharacters.map((card) => (
-                  <div key={card.id} className="panel-heading">
-                    <span>{characterDisplayName(card)}</span>
+                  <div key={card.id} className={`panel-heading ${styles.deletedRow}`}>
+                    <span className={styles.deletedName}>{characterDisplayName(card)}</span>
                     <button
                       type="button"
                       className="win-btn"
@@ -1026,7 +1077,7 @@ export function CharactersPage() {
 
         <article className="win-group-box">
           <div className="panel-heading">
-            <div className="win-group-title" id="editor-title" style={{ margin: 0 }}>
+            <div className={`win-group-title ${styles.editorTitle}`} id="editor-title">
               {character ? `编辑角色卡 · ${characterDisplayName(character)}` : "选择角色"}
             </div>
             <button

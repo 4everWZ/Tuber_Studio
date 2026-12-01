@@ -54,7 +54,7 @@ const SEGMENT_KIND_OPTIONS: Array<{
   label: string;
   defaultLayout: ObsLayoutId;
 }> = [
-  { kind: "chat", label: "💬 自由闲聊 (chat)", defaultLayout: "chat" },
+  { kind: "chat", label: "💬 自由闲聊", defaultLayout: "chat" },
   { kind: "draw_and_guess", label: "🎨 你画我猜 2.0", defaultLayout: "game" },
   { kind: "turtle_soup", label: "🐢 灵魂海龟汤", defaultLayout: "game" },
   { kind: "roast_radio", label: "🎙️ 锐评辩论", defaultLayout: "chat" },
@@ -465,9 +465,9 @@ export function RundownBuilderPanel({
       <article className="win-group-box" id="rundown-chat-entry-card">
         <div className="panel-heading">
           <div className="win-group-title" style={{ margin: 0 }}>
-            💬 Chat 入口与投票触发设置
+            💬 开播入口与投票触发设置
           </div>
-          <span className="hint">控制开播初始阶段、投票阈值、热聊自适应及 OBS 自动切换</span>
+          <span className="hint">控制开播初始阶段、投票阈值、热聊自适应及画面布局自动切换</span>
         </div>
 
         <div className={styles.compactFormGrid}>
@@ -482,7 +482,7 @@ export function RundownBuilderPanel({
                 })
               }
             >
-              <option value="chat_opening">默认 Chat 开局</option>
+              <option value="chat_opening">默认闲聊开局</option>
               <option value="direct_rundown">按节目单直开</option>
               <option value="manual">手动控制</option>
             </select>
@@ -692,7 +692,11 @@ export function RundownBuilderPanel({
                       seg.obs_layout === "game" ? styles.layoutTagGame : styles.layoutTagChat
                     }`}
                   >
-                    {seg.obs_layout === "game" ? "🎮 game" : "💬 chat"}
+                    {seg.obs_layout === "game"
+                      ? "🎮 游戏布局"
+                      : seg.obs_layout === "karaoke"
+                        ? "🎤 歌回布局"
+                        : "💬 闲聊布局"}
                   </span>
                 </div>
                 <div className={styles.rowActions}>
@@ -772,7 +776,7 @@ export function RundownBuilderPanel({
                   />
                 </label>
                 <label>
-                  OBS 布局模式
+                  直播画面布局模式
                   <select
                     data-segment-layout={seg.id}
                     value={seg.obs_layout}
@@ -780,9 +784,9 @@ export function RundownBuilderPanel({
                       updateSegment(idx, { obs_layout: e.target.value as ObsLayoutId })
                     }
                   >
-                    <option value="chat">💬 闲聊全屏布局 (chat)</option>
-                    <option value="karaoke">🎤 歌回点歌布局 (karaoke)</option>
-                    <option value="game">🎮 游戏画中画布局 (game)</option>
+                    <option value="chat">💬 闲聊全屏布局</option>
+                    <option value="karaoke">🎤 歌回点歌布局</option>
+                    <option value="game">🎮 游戏画中画布局</option>
                   </select>
                 </label>
               </div>

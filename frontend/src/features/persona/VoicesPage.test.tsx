@@ -166,4 +166,53 @@ describe("VoicesPage", () => {
     expect((container.querySelector<HTMLButtonElement>("#preview-submit"))?.disabled).toBe(true);
     expect(screen.getByText(/该角色保留外部 API 音色选择/)).toBeTruthy();
   });
+
+  it("maps internal license_status keys to Chinese labels and renders Omni TTS status indicator", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/persona/voices") {
+          return jsonResponse([
+            {
+              id: "neutral_reference",
+              name: "中性 · 合成参考",
+              provider: "omni_reference",
+              reference_asset: "assets/default/voice.wav",
+              license_status: "synthetic_reference",
+            },
+            {
+              id: "yaoyao_reference",
+              name: "瑶瑶 · 参考录音",
+              provider: "omni_reference",
+              reference_asset: "ref/yaoyao.wav",
+              license_status: "noncommercial_source_terms_pending",
+            },
+          ]);
+        }
+        return jsonResponse({});
+      })
+    );
+
+    const session = makeSession("neutral_reference");
+    session.status = {
+      ...session.status!,
+      context: { verified: true },
+      providers: { tts: "omni_reference" },
+    };
+
+    const { container } = render(
+      <AppSessionProvider value={session}>
+        <VoicesPage />
+      </AppSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector("#voices")?.textContent).toContain("合成参考音色（非商用示例）");
+      expect(container.querySelector("#voices")?.textContent).toContain("非商用参考（来源条款待核对）");
+    });
+    expect(container.querySelector("#voices")?.textContent).not.toContain("synthetic_reference");
+    expect(container.querySelector("#voices")?.textContent).not.toContain("noncommercial_source_terms_pending");
+    expect(document.getElementById("omni-tts-status")?.textContent).toBe("Omni TTS · 已就绪");
+  });
 });

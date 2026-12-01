@@ -847,13 +847,13 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
         <h2>已发动态原地编辑核对</h2>
         <div className="row-actions" style={{ alignItems: "flex-end" }}>
           <label style={{ flex: "1 1 240px" }}>
-            编辑请求编号（request_id）
+            发布请求编号
             <input
               type="text"
               data-dynamic-edit-request-id=""
               value={editRequestIdInput}
               disabled={editApplyBusy}
-              placeholder="输入或从聊天卡片跳转的 request_id"
+              placeholder="输入或从聊天卡片跳转的发布请求编号"
               onChange={(e) => {
                 setEditRequestIdInput(e.target.value);
                 setEditApplyError("");
