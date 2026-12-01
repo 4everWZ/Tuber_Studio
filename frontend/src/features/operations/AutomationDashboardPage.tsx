@@ -82,11 +82,13 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
   }, [isTransitioning]);
 
   const emergency = Boolean(control.status?.policy?.emergency ?? sysAutomationEmergency);
-  const acctState = control.account?.state || "not_configured";
-  const acctMeta = ACCOUNT_STATE_LABELS[acctState] || {
-    label: acctState,
-    tone: "neutral" as const,
-  };
+  const acctMeta =
+    control.account === null
+      ? { label: "正在读取账号状态…", tone: "neutral" as const }
+      : ACCOUNT_STATE_LABELS[control.account.state || "not_configured"] || {
+          label: control.account.state || "not_configured",
+          tone: "neutral" as const,
+        };
   const charDisplay =
     webCharacterName(control.status?.character) ||
     webCharacterName(sysStatus?.character) ||
@@ -144,8 +146,12 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
           <span>·</span>
           <span>
             B站账号：
-            {control.account?.profile?.name ||
-              (control.status?.account_id ? `UID ${control.status.account_id}` : "未绑定账号")}
+            {control.account === null
+              ? control.status?.account_id
+                ? `UID ${control.status.account_id}`
+                : "正在读取…"
+              : control.account.profile?.name ||
+                (control.status?.account_id ? `UID ${control.status.account_id}` : "未绑定账号")}
           </span>
           <StatusPill label={acctMeta.label} tone={acctMeta.tone} />
           <a href="#accounts" className="win-link-btn">

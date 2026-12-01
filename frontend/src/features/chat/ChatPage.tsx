@@ -99,6 +99,12 @@ export function ChatPage() {
   const shortcutsPanelRef = useRef<HTMLDivElement | null>(null);
   const rangeRowIdRef = useRef(0);
   const lastRangeFocusIdRef = useRef<number | null>(null);
+  const pendingDraftRef = useRef<{
+    value: string;
+    action: ShortcutInputAction | null;
+    videoId: string;
+    videoRanges: VideoRangeDraft[];
+  } | null>(null);
 
   const [controlsPending, setControlsPending] = useState(false);
   const [openMenu, setOpenMenu] = useState<"shortcuts" | "more" | null>(null);
@@ -169,6 +175,19 @@ export function ChatPage() {
   useEffect(() => {
     resizeInput();
   }, [inputValue, selectedAction, resizeInput]);
+
+  useEffect(() => {
+    if (chat.pending || !pendingDraftRef.current) return;
+    const draft = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (!chat.statusMessage.isError) return;
+    setInputValue((cur) => (cur ? cur : draft.value));
+    setVideoId((cur) => (cur ? cur : draft.videoId));
+    setVideoRanges((cur) => (cur.length ? cur : draft.videoRanges));
+    if (draft.action) {
+      setSelectedAction((cur) => cur ?? draft.action);
+    }
+  }, [chat.pending, chat.statusMessage.isError]);
 
   // Focus newly added video range row end input
   useEffect(() => {
@@ -297,22 +316,27 @@ export function ChatPage() {
       return;
     }
 
-    const submittedValue = inputValue;
-    const submittedAction = selectedAction;
+    const submittedDraft = {
+      value: inputValue,
+      action: selectedAction,
+      videoId,
+      videoRanges,
+    };
+    pendingDraftRef.current = submittedDraft;
+    setInputValue("");
+    setVideoId("");
+    setVideoRanges([]);
+    selectAction(null);
+    focusComposer(null);
+
     void chat.submit(payload, {
       fromComposer: true,
       onAccepted: () => {
-        if (payload.video_selection) {
-          if (submittedAction === "agent_task") {
-            setInputValue((cur) => (cur === submittedValue ? "" : cur));
-          }
-          setVideoId("");
-          setVideoRanges([]);
-          selectAction(null);
-        } else {
-          setInputValue((cur) => (cur === submittedValue ? "" : cur));
-          selectAction(null);
-        }
+        pendingDraftRef.current = null;
+        setInputValue((cur) => (cur === submittedDraft.value ? "" : cur));
+        setVideoId((cur) => (cur === submittedDraft.videoId ? "" : cur));
+        setVideoRanges((cur) => (cur.length === submittedDraft.videoRanges.length ? [] : cur));
+        selectAction(null);
         focusComposer(null);
       },
     });
@@ -414,6 +438,7 @@ export function ChatPage() {
   const handleClearChat = async () => {
     const cleared = await chat.clearChat();
     if (cleared) {
+      pendingDraftRef.current = null;
       setDrawerOpen(false);
       setInputValue("");
       setVideoId("");
@@ -490,6 +515,8 @@ export function ChatPage() {
             className="chat-activity-toggle"
             type="button"
             aria-expanded={drawerOpen}
+            aria-pressed={drawerOpen}
+            data-active={drawerOpen ? "true" : "false"}
             aria-controls="chat-activity"
             aria-label={chat.attentionCount ? `面板，${chat.attentionCount} 项更新` : "面板"}
             onClick={() => {
@@ -535,13 +562,17 @@ export function ChatPage() {
         </details>
       </header>
 
-      <div id="operator-chat-timeline" ref={timelineRef} className="operator-chat-timeline">
-        <ChatPetFloat
-          character={chat.petCharacter}
-          callDialogOpen={callSession.dialogOpen}
-          petSlotEl={petSlotEl}
-        />
-        <div className="operator-chat-older">
+      <div
+        className={`${styles.chatWorkspace} ${drawerOpen ? styles.chatWorkspaceDrawerOpen : ""}`.trim()}
+      >
+        <div className={styles.chatColumn}>
+          <ChatPetFloat
+            character={chat.petCharacter}
+            callDialogOpen={callSession.dialogOpen}
+            petSlotEl={petSlotEl}
+          />
+          <div id="operator-chat-timeline" ref={timelineRef} className="operator-chat-timeline">
+            <div className="operator-chat-older">
           <button
             id="operator-chat-older"
             type="button"
@@ -655,25 +686,6 @@ export function ChatPage() {
           )}
         </div>
       </div>
-
-      <TaskActivityDrawer
-        open={drawerOpen}
-        section={drawerSection}
-        selectedTaskId={selectedTaskId}
-        onSelectView={(taskId, sec) => {
-          setSelectedTaskId(taskId);
-          if (sec) setDrawerSection(sec);
-        }}
-        onClose={(restoreFocus) => {
-          setDrawerOpen(false);
-          if (restoreFocus) {
-            activityToggleRef.current?.focus({ preventScroll: true });
-          }
-        }}
-        onArtifactOpened={chat.rememberOpenedArtifact}
-        onAttentionChanged={() => void chat.refreshAttention()}
-        onChatChanged={() => void chat.refresh()}
-      />
 
       <form
         ref={formRef}
@@ -932,6 +944,27 @@ export function ChatPage() {
           </button>
         </div>
       </form>
+        </div>
+
+        <TaskActivityDrawer
+          open={drawerOpen}
+          section={drawerSection}
+          selectedTaskId={selectedTaskId}
+          onSelectView={(taskId, sec) => {
+            setSelectedTaskId(taskId);
+            if (sec) setDrawerSection(sec);
+          }}
+          onClose={(restoreFocus) => {
+            setDrawerOpen(false);
+            if (restoreFocus) {
+              activityToggleRef.current?.focus({ preventScroll: true });
+            }
+          }}
+          onArtifactOpened={chat.rememberOpenedArtifact}
+          onAttentionChanged={() => void chat.refreshAttention()}
+          onChatChanged={() => void chat.refresh()}
+        />
+      </div>
 
       <TemporaryChatDialog open={tempChatOpen} onClose={() => setTempChatOpen(false)} />
 

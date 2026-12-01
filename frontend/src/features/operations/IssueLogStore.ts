@@ -1,7 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { apiGet, apiPost } from "@/shared/api/client";
+import { apiGet, apiPost, isAbortError } from "@/shared/api/client";
 import { errorMessage, safeMessage, subscribeWorkspaceIssues } from "@/shared/lib/errors";
 import type { DiscoveryRecordsResponse, IssueRecordItem } from "./types";
+
+const ABORT_MESSAGE_RE =
+  /^(?:signal is aborted(?: without reason)?|the user aborted a request\.?|the operation was aborted\.?|bodystreambuffer was aborted|fetch is aborted|aborterror(?:\s*:.*)?)$/i;
+
+export function isAbortMessage(message: unknown): boolean {
+  if (typeof message !== "string") return false;
+  return ABORT_MESSAGE_RE.test(message.trim());
+}
 
 export interface UnifiedIssueEntry {
   key: string;
@@ -33,6 +41,7 @@ class IssueLogStoreImpl {
   private loading = false;
   private error: string | null = null;
   private requestSeq = 0;
+  private refreshAbortController: AbortController | null = null;
   private listeners = new Set<() => void>();
   private snapshot: IssueStoreSnapshot = {
     entries: [],
@@ -89,7 +98,7 @@ class IssueLogStoreImpl {
 
   recordLocal(message: string, href = "#automation"): void {
     const text = safeMessage(message);
-    if (!text) return;
+    if (!text || isAbortMessage(text)) return;
     const key = JSON.stringify([text, href]);
     if (this.localEntries.has(key)) return;
     this.localEntries.set(key, {
@@ -143,25 +152,48 @@ class IssueLogStoreImpl {
     this.notify();
   }
 
-  async refresh(): Promise<DiscoveryRecordsResponse | null> {
+  async refresh(options?: { signal?: AbortSignal }): Promise<DiscoveryRecordsResponse | null> {
+    this.refreshAbortController?.abort();
+    const controller = new AbortController();
+    this.refreshAbortController = controller;
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
     const current = ++this.requestSeq;
     this.loading = true;
     this.notify();
     try {
       const data = await apiGet<"/api/v1/operations/discovery/records", DiscoveryRecordsResponse>(
-        "/api/v1/operations/discovery/records"
+        "/api/v1/operations/discovery/records",
+        { signal: controller.signal }
       );
-      if (current !== this.requestSeq) return null;
+      if (current !== this.requestSeq || controller.signal.aborted) return null;
       this.loading = false;
       this.applyRecords(data);
       return data;
     } catch (err) {
       if (current !== this.requestSeq) return null;
       this.loading = false;
+      if (controller.signal.aborted || isAbortError(err)) {
+        this.notify();
+        return null;
+      }
       this.error = errorMessage(err);
       this.recordLocal(this.error, "#issues");
       this.notify();
       return null;
+    } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      if (this.refreshAbortController === controller) {
+        this.refreshAbortController = null;
+      }
     }
   }
 
@@ -194,6 +226,8 @@ class IssueLogStoreImpl {
   }
 
   reset(): void {
+    this.refreshAbortController?.abort();
+    this.refreshAbortController = null;
     this.localEntries.clear();
     this.remoteEntries = [];
     this.records = null;

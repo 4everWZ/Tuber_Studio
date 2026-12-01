@@ -105,6 +105,23 @@ export class ApiError extends Error {
   }
 }
 
+/** Return true when `error` represents an aborted/cancelled fetch request. */
+export function isAbortError(error: unknown): boolean {
+  if (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") {
+    return true;
+  }
+  if (error instanceof Error && error.name === "AbortError") {
+    return true;
+  }
+  if (typeof error === "object" && error !== null) {
+    const rec = error as { name?: unknown; code?: unknown };
+    if (rec.name === "AbortError" || rec.code === "ABORT_ERR") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -256,7 +273,15 @@ export async function apiRequest<TResponse = unknown, TBody = unknown>(
 ): Promise<TResponse> {
   const fullPath = buildApiPath(path, options.pathParams, options.query);
   const config = prepareRequestInit(options);
-  const response = await fetch(studioPath(fullPath), config);
+  let response: Response;
+  try {
+    response = await fetch(studioPath(fullPath), config);
+  } catch (error) {
+    if (options.signal?.aborted && !isAbortError(error)) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    throw error;
+  }
 
   if (!response.ok) {
     if (response.status === 401) {
@@ -266,17 +291,24 @@ export async function apiRequest<TResponse = unknown, TBody = unknown>(
   }
 
   const mode = options.responseType ?? "json";
-  if (mode === "response") return response as unknown as TResponse;
-  if (mode === "blob") return (await response.blob()) as unknown as TResponse;
-  if (mode === "arrayBuffer") return (await response.arrayBuffer()) as unknown as TResponse;
-  if (mode === "text") return (await response.text()) as unknown as TResponse;
-
-  const text = await response.text();
-  if (!text) return {} as TResponse;
   try {
-    return JSON.parse(text) as TResponse;
-  } catch {
-    return { detail: text } as unknown as TResponse;
+    if (mode === "response") return response as unknown as TResponse;
+    if (mode === "blob") return (await response.blob()) as unknown as TResponse;
+    if (mode === "arrayBuffer") return (await response.arrayBuffer()) as unknown as TResponse;
+    if (mode === "text") return (await response.text()) as unknown as TResponse;
+
+    const text = await response.text();
+    if (!text) return {} as TResponse;
+    try {
+      return JSON.parse(text) as TResponse;
+    } catch {
+      return { detail: text } as unknown as TResponse;
+    }
+  } catch (error) {
+    if (options.signal?.aborted && !isAbortError(error)) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    throw error;
   }
 }
 

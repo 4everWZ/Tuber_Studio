@@ -163,6 +163,16 @@ def detect_pending_delta(
     return has_new, [], {"ids": [], "count": clean_count, "latest_ts": clean_latest}
 
 
+def is_account_healthy(snapshot: dict[str, Any]) -> bool:
+    """Return True when the snapshot explicitly reports a healthy logged-in account."""
+    if snapshot.get("account_error"):
+        return False
+    if snapshot.get("logged_in") is True or snapshot.get("account_state") == "logged_in":
+        return True
+    acct = snapshot.get("account")
+    return isinstance(acct, dict) and acct.get("state") == "logged_in"
+
+
 def collect_urgent_faults(snapshot: dict[str, Any], now: float) -> dict[str, HeartbeatEvent]:
     """Extract all currently active urgent faults keyed by stable fault key."""
     faults: dict[str, HeartbeatEvent] = {}
@@ -184,7 +194,7 @@ def collect_urgent_faults(snapshot: dict[str, Any], now: float) -> dict[str, Hea
         )
 
     auth_error = snapshot.get("account_error")
-    if not auth_error:
+    if not auth_error and not is_account_healthy(snapshot):
         for candidate_err in (disc.get("error"), inbox.get("dm_error"), dyn.get("error")):
             if is_auth_error(candidate_err):
                 auth_error = candidate_err
@@ -405,6 +415,42 @@ class HeartbeatStateStore:
             )
         return normalized
 
+    def resolve_account_auth_notices(self, character_id: str) -> int:
+        """Hide stale persisted auth-fault chat pulses for `character_id` once the account is healthy."""
+        db = getattr(self.store, "db", None)
+        if db is None:
+            return 0
+        has_pulses = self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_heartbeat_pulses'")
+        has_turns = self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_chat_turns'")
+        if not has_pulses or not has_turns:
+            return 0
+        rows = self.store.all(
+            "SELECT t.request_id, t.result "
+            "FROM operator_chat_turns t "
+            "JOIN agent_heartbeat_pulses p ON p.id = t.request_id "
+            "WHERE p.character_id=? AND p.dedup_key='health:account:auth' "
+            "AND COALESCE(json_extract(t.result, '$.hidden'), 0) != 1",
+            (str(character_id or ""),),
+        )
+        if not rows:
+            return 0
+        updated = 0
+        with db:
+            for row in rows:
+                try:
+                    parsed = json.loads(row["result"])
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                parsed["hidden"] = True
+                db.execute(
+                    "UPDATE operator_chat_turns SET result=? WHERE request_id=?",
+                    (dump(parsed), row["request_id"]),
+                )
+                updated += 1
+        return updated
+
 
 def evaluate_snapshot(
     state_store: HeartbeatStateStore,
@@ -436,8 +482,15 @@ def evaluate_snapshot(
     recovered_faults = [k for k in prev_faults if k not in current_faults]
     for rkey in recovered_faults:
         old_dedup = prev_faults[rkey]
-        if callable(clear_bus_cooldown) and isinstance(old_dedup, str) and old_dedup:
-            clear_bus_cooldown(old_dedup)
+        if isinstance(old_dedup, str) and old_dedup:
+            if callable(clear_bus_cooldown):
+                clear_bus_cooldown(old_dedup)
+            state_store.clear_dedup(character_id, account_id, old_dedup)
+    if "fault:account:auth" in recovered_faults or is_account_healthy(snapshot):
+        if callable(clear_bus_cooldown):
+            clear_bus_cooldown("health:account:auth")
+        state_store.clear_dedup(dedup_key="health:account:auth")
+        state_store.resolve_account_auth_notices(character_id)
 
     disc = snapshot.get("discovery") or {}
     inbox = snapshot.get("inbox") or {}

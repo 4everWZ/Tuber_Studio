@@ -444,3 +444,68 @@ def test_heartbeat_v2_zero_unlimited_and_http_policy_routes(settings):
                 assert res["rate_limited"] is None
 
     asyncio.run(scenario())
+
+
+def test_heartbeat_v2_account_auth_fault_resolves_when_logged_in(settings):
+    async def scenario():
+        from tuber_studio.agent.chat.heartbeat_feed import record_heartbeat_pulse
+        from tuber_studio.agent.heartbeat.state import collect_urgent_faults
+
+        clock_now = [_ts_taipei(2026, 11, 25, 16, 0)]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+        char = store.character()
+
+        with store.db:
+            store.db.execute(
+                "CREATE TABLE IF NOT EXISTS operator_chat_turns ("
+                "request_id TEXT PRIMARY KEY, character_id TEXT NOT NULL, character_version INTEGER NOT NULL, "
+                "message TEXT NOT NULL, result TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+
+        hb = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        hb.configure({
+            "pulse_cooldown_seconds": 0.0,
+            "max_pulses_per_day": 0,
+            "max_unreplied_pulses": 0,
+            "quiet_hours_start": "",
+            "quiet_hours_end": "",
+        })
+
+        class _Ctx:
+            def __init__(self) -> None:
+                self.runtime = runtime
+
+            @staticmethod
+            def account() -> str:
+                return ""
+
+        # Tick 1: account auth fails -> urgent fault persisted to heartbeat state + chat feed
+        r_bad = await hb.tick(snapshot=_make_snapshot(account_error="401 登录过期"))
+        assert r_bad["pulse"] is not None
+        assert r_bad["pulse"]["dedup_key"] == "health:account:auth"
+        pulse_id = r_bad["pulse"]["id"]
+        record_heartbeat_pulse(store, _Ctx(), r_bad["pulse"])
+
+        state_bad = hb.state_store.load_state(char["id"], "")
+        assert "fault:account:auth" in state_bad["active_faults"]
+
+        # Healthy snapshot with logged_in=True and account_error=None suppresses stale sub-channel 401s
+        healthy_snap = _make_snapshot(account_id="123456", account_error=None, disc_error="401 登录过期") | {
+            "logged_in": True,
+        }
+        assert "fault:account:auth" not in collect_urgent_faults(healthy_snap, clock_now[0] + 60.0)
+
+        # Tick 2: healthy account resolves active_faults AND hides the stale auth pulse in operator_chat_turns
+        clock_now[0] += 60.0
+        r_ok = await hb.tick(snapshot=healthy_snap)
+        assert r_ok["pulse"] is None
+        state_ok = hb.state_store.load_state(char["id"], "123456")
+        assert "fault:account:auth" not in state_ok["active_faults"]
+
+        row = store.one("SELECT result FROM operator_chat_turns WHERE request_id=?", (pulse_id,))
+        assert row is not None
+        assert '"hidden": true' in row["result"].lower()
+
+    asyncio.run(scenario())

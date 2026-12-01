@@ -2,7 +2,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
+import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { parseHashRoute } from "@/shell/navigation";
+import { AutomationDashboardPage } from "./AutomationDashboardPage";
 import { AutomationRecordsPage } from "./AutomationRecordsPage";
 import { issueLogStore } from "./IssueLogStore";
 import { IssuesPage } from "./IssuesPage";
@@ -358,5 +360,66 @@ describe("IssuesPage", () => {
       expect(calls).toContain("POST /api/v1/operations/issues/clear");
       expect(screen.getByText("暂无匹配的告警或错误。")).toBeInTheDocument();
     });
+  });
+
+  it("ignores aborted fetches and abort messages so cancelled requests never enter #issues", async () => {
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        controller.abort();
+        throw new DOMException("signal is aborted without reason", "AbortError");
+      })
+    );
+
+    const res = await issueLogStore.refresh({ signal: controller.signal });
+    expect(res).toBeNull();
+    issueLogStore.recordLocal("signal is aborted without reason", "#comments");
+    issueLogStore.recordLocal("The user aborted a request.", "#messages");
+
+    expect(issueLogStore.getSnapshot().entries).toHaveLength(0);
+    expect(issueLogStore.getSnapshot().error).toBeNull();
+  });
+
+  it("shows 正在读取账号状态… on AutomationDashboardPage while /account/bilibili is pending", async () => {
+    operationsStore.reset();
+    let resolveAccount!: (res: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/operations/account/bilibili")) {
+          return new Promise<Response>((resolve) => {
+            resolveAccount = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ items: [] }));
+      })
+    );
+
+    const session: AppSessionValue = {
+      authenticated: true,
+      localAccess: true,
+      wsConnected: true,
+      status: { character: { id: "aqua", name: "Aqua", version: 1 } },
+      settings: { local_access: true },
+      refreshStatus: vi.fn(async () => null),
+      refreshSettings: vi.fn(async () => null),
+      navigate: vi.fn(),
+      logout: vi.fn(async () => {}),
+      onUnauthorized: vi.fn(),
+    };
+
+    render(
+      <AppSessionProvider value={session}>
+        <AutomationDashboardPage route={parseHashRoute("#automation")} />
+      </AppSessionProvider>
+    );
+
+    expect(screen.getByText("正在读取账号状态…")).toBeInTheDocument();
+    expect(screen.queryByText("未配置")).toBeNull();
+
+    resolveAccount(jsonResponse({ state: "logged_in", profile: { name: "大肥鱼本鱼" } }));
+    expect(await screen.findByText("已登录")).toBeInTheDocument();
   });
 });

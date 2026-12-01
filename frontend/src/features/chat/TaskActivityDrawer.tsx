@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, studioPath } from "@/shared/api/client";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut, isAbortError, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import { illustrationUrl } from "@/shared/lib/operationImage";
 import { CapabilityStrip, type OperationCapabilityStatus } from "@/shared/ui/CapabilityStrip";
@@ -377,28 +377,31 @@ export function TaskActivityDrawer({
   const attachRequestRef = useRef<{ key: string; id: string } | null>(null);
   const nextTaskIdRef = useRef<string>(createRequestId());
   const versionRef = useRef(0);
-  const readingRef = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const editing = subView.kind !== "main" || nestedEditing;
 
   const loadData = useCallback(async () => {
-    if (!open || editing || readingRef.current) return;
+    if (!open || editing) return;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const currentVersion = ++versionRef.current;
-    readingRef.current = true;
     try {
       if (section === "permissions") {
         const auto = await apiGet<"/api/v1/operations/automation", OperationCapabilityStatus>(
-          "/api/v1/operations/automation"
+          "/api/v1/operations/automation",
+          { signal: controller.signal }
         );
-        if (currentVersion !== versionRef.current) return;
+        if (currentVersion !== versionRef.current || controller.signal.aborted) return;
         setAutomationStatus(auto);
         setStatusText("");
       } else if (selectedTaskId) {
         const task = await apiGet<"/api/v1/agent/tasks/{identity}", AgentTask>(
           "/api/v1/agent/tasks/{identity}",
-          { pathParams: { identity: selectedTaskId } }
+          { pathParams: { identity: selectedTaskId }, signal: controller.signal }
         );
-        if (currentVersion !== versionRef.current) return;
+        if (currentVersion !== versionRef.current || controller.signal.aborted) return;
         setTaskDetail(task);
         setActivityData(null);
         setStatusText("");
@@ -424,22 +427,31 @@ export function TaskActivityDrawer({
         }
       } else {
         const list = await apiGet<"/api/v1/agent/tasks", AgentTaskActivityResponse>(
-          "/api/v1/agent/tasks"
+          "/api/v1/agent/tasks",
+          { signal: controller.signal }
         );
-        if (currentVersion !== versionRef.current) return;
+        if (currentVersion !== versionRef.current || controller.signal.aborted) return;
         setActivityData(list);
         setTaskDetail(null);
         setStatusText("");
       }
     } catch (error) {
-      if (currentVersion !== versionRef.current) return;
+      if (
+        currentVersion !== versionRef.current ||
+        controller.signal.aborted ||
+        isAbortError(error)
+      ) {
+        return;
+      }
       if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
         setActivityData(null);
         setTaskDetail(null);
       }
       setStatusText(errorMessage(error));
     } finally {
-      readingRef.current = false;
+      if (loadAbortRef.current === controller) {
+        loadAbortRef.current = null;
+      }
     }
   }, [open, editing, section, selectedTaskId, onArtifactOpened, onAttentionChanged]);
 
@@ -449,23 +461,36 @@ export function TaskActivityDrawer({
     setNestedEditing(false);
     setHistoryEditions(null);
     setHistoryError("");
-    if (open) {
-      const tabNames: Record<ActivitySection, string> = {
-        activity: "活动",
-        results: "成果",
-        permissions: "权限",
-      };
-      setStatusText(`正在读取${tabNames[section]}…`);
-      closeBtnRef.current?.focus();
-      void apiGet<"/api/v1/operations/account/bilibili", BilibiliAccountInfo>(
-        "/api/v1/operations/account/bilibili"
-      )
-        .then(setAccountInfo)
-        .catch(() => {});
-    } else {
+    if (!open) {
+      loadAbortRef.current?.abort();
       setStatusText("");
+      return;
     }
+    const tabNames: Record<ActivitySection, string> = {
+      activity: "活动",
+      results: "成果",
+      permissions: "权限",
+    };
+    setStatusText(`正在读取${tabNames[section]}…`);
+    closeBtnRef.current?.focus();
+    const accountController = new AbortController();
+    void apiGet<"/api/v1/operations/account/bilibili", BilibiliAccountInfo>(
+      "/api/v1/operations/account/bilibili",
+      { signal: accountController.signal }
+    )
+      .then(setAccountInfo)
+      .catch(() => {});
+    return () => {
+      accountController.abort();
+      loadAbortRef.current?.abort();
+    };
   }, [open, section, selectedTaskId]);
+
+  useEffect(() => {
+    if (subView.kind !== "main") {
+      loadAbortRef.current?.abort();
+    }
+  }, [subView.kind]);
 
   useEffect(() => {
     if (!open || editing) return;
@@ -1234,7 +1259,10 @@ export function TaskActivityDrawer({
         <TaskBrowserPanel
           task={task}
           isOpen={false}
-          onOpen={() => setSubView({ kind: "browser_panel" })}
+          onOpen={() => {
+            setStatusText("");
+            setSubView({ kind: "browser_panel" });
+          }}
           onClose={() => setSubView({ kind: "main" })}
         />
 
@@ -1415,7 +1443,12 @@ export function TaskActivityDrawer({
           管理角色权限
         </a>
       </section>
-      <p id="chat-activity-status" className="hint" role="status" hidden={!statusText}>
+      <p
+        id="chat-activity-status"
+        className="hint"
+        role="status"
+        hidden={!statusText || subView.kind === "browser_panel"}
+      >
         {statusText}
       </p>
       <div id="chat-activity-content">{renderContent()}</div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet } from "@/shared/api/client";
+import { apiGet, isAbortError } from "@/shared/api/client";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
 import { humanizeStatus } from "@/shared/lib/formatters";
 import { contactLabel, contactReason, contactStatus } from "./messageLabels";
@@ -149,13 +149,23 @@ export function OperationsActivityFeed({
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ActivityResponse | null>(null);
   const [feedback, setFeedback] = useState("正在读取活动记录…");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [recheckingIds, setRecheckingIds] = useState<Set<string>>(() => new Set());
 
   const requestSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const displayedQueryRef = useRef("");
   const prevRoundRef = useRef<string | null>(roundId);
+  const syncedDayRef = useRef<string | null>(null);
+  const prevEffectDepsRef = useRef<{
+    page: number;
+    kind: ActivityKindFilter;
+    sourceFilter: ActivitySourceFilter;
+    commentFilter: CommentActivityFilter;
+    roundId: string | null;
+    refreshTick: number;
+  } | null>(null);
 
   useEffect(() => {
     setKind(initialKind);
@@ -193,6 +203,9 @@ export function OperationsActivityFeed({
       if (targetKind === "comments") query.comment_filter = targetCommentFilter;
 
       const queryKey = JSON.stringify(query);
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
       const seq = ++requestSeqRef.current;
 
       if (displayedQueryRef.current !== queryKey) {
@@ -203,9 +216,9 @@ export function OperationsActivityFeed({
       try {
         const result = await apiGet<"/api/v1/operations/activity", ActivityResponse>(
           "/api/v1/operations/activity",
-          { query }
+          { query, signal: controller.signal }
         );
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return;
 
         if (
           targetKind === "comments" &&
@@ -223,15 +236,20 @@ export function OperationsActivityFeed({
         setPage(result.page || targetPage);
         if (!targetRoundId && result.day && targetDay !== result.day && targetDay === "") {
           // Keep date input showing backend day cleanly without retriggering load
+          syncedDayRef.current = result.day;
+          displayedQueryRef.current = JSON.stringify({ ...query, day: result.day });
           setDay(result.day);
         }
         setFeedback("");
       } catch (err) {
-        if (seq === requestSeqRef.current) {
+        if (seq === requestSeqRef.current && !controller.signal.aborted && !isAbortError(err)) {
           setFeedback(`记录读取失败：${errorMessage(err)}`);
         }
       } finally {
-        if (seq === requestSeqRef.current) {
+        if (loadAbortRef.current === controller) {
+          loadAbortRef.current = null;
+        }
+        if (seq === requestSeqRef.current && !controller.signal.aborted) {
           setLoading(false);
         }
       }
@@ -240,7 +258,27 @@ export function OperationsActivityFeed({
   );
 
   useEffect(() => {
+    const prev = prevEffectDepsRef.current;
+    prevEffectDepsRef.current = { page, kind, sourceFilter, commentFilter, roundId, refreshTick };
+    if (
+      prev &&
+      prev.page === page &&
+      prev.kind === kind &&
+      prev.sourceFilter === sourceFilter &&
+      prev.commentFilter === commentFilter &&
+      prev.roundId === roundId &&
+      prev.refreshTick === refreshTick &&
+      syncedDayRef.current !== null &&
+      day === syncedDayRef.current
+    ) {
+      syncedDayRef.current = null;
+      return;
+    }
+    syncedDayRef.current = null;
     void loadActivity(page, kind, sourceFilter, commentFilter, day, roundId);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [page, kind, sourceFilter, commentFilter, day, roundId, refreshTick, loadActivity]);
 
   const handleRecheckVisibility = useCallback(
@@ -416,7 +454,7 @@ export function OperationsActivityFeed({
 
       <div id="discovery-activity-list">
         {items.length === 0 ? (
-          <p className="hint">{loading ? "正在读取活动记录…" : "这一天还没有匹配的运营活动。"}</p>
+          !loading ? <p className="hint">这一天还没有匹配的运营活动。</p> : null
         ) : (
           items.map((item) => {
             const itemKind = item.kind || "video";

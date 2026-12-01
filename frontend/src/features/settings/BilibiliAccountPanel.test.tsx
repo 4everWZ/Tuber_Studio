@@ -252,9 +252,49 @@ describe("BilibiliAccountPanel", () => {
     expect(container.querySelector("[data-uid]")?.textContent).toBe("UID —");
     expect(container.querySelector("[data-coins]")?.textContent).toBe("硬币 —");
     expect(container.querySelector("[data-fans]")?.textContent).toBe("粉丝 —");
-    expect(avatar.hidden).toBe(true);
+    expect(container.querySelector("[data-avatar]")).toBeNull();
+    expect(container.querySelector("[data-qr-image]")).toBeNull();
     expect(container.querySelector<HTMLElement>("[data-profile-note]")?.hidden).toBe(true);
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ state: "not_configured" }));
+  });
+
+  it("shows loading label instead of not_configured while fetching and omits empty-src img tags", async () => {
+    let resolveAccount!: (value: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveAccount = resolve;
+          })
+      )
+    );
+
+    const { container } = render(
+      <AppSessionProvider value={makeSession()}>
+        <BilibiliAccountPanel />
+      </AppSessionProvider>
+    );
+
+    expect(container.querySelector("[data-status]")?.textContent).toBe("正在读取账号状态…");
+    expect(container.querySelector("[data-avatar]")).toBeNull();
+    expect(container.querySelector("[data-qr-image]")).toBeNull();
+    const emptySrcImgs = Array.from(container.querySelectorAll("img")).filter(
+      (img) => !img.getAttribute("src")
+    );
+    expect(emptySrcImgs).toHaveLength(0);
+
+    resolveAccount(
+      jsonResponse({
+        state: "not_configured",
+        configured: { sessdata: false, csrf: false },
+        renewal: { state: "idle" },
+        profile: null,
+      })
+    );
+    await waitFor(() => {
+      expect(container.querySelector("[data-status]")?.textContent).toBe("未配置");
+    });
   });
 
   it("handles QR scan login lifecycle and cleans up pending poll timer on unmount", async () => {

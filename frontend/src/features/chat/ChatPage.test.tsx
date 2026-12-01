@@ -1001,4 +1001,157 @@ describe("ChatPage", () => {
     expect(screen.queryByRole("option", { name: /自动执行|自动发布|自动发送/ })).toBeNull();
     expect(screen.getByText("自动发布（设置页管理）")).toBeInTheDocument();
   });
+
+  it("clears composer immediately on submit, restores only on genuine error, docks pet outside log, syncs drawer toggle, and hides sibling loading status in TaskBrowserPanel", async () => {
+    let finishFirstStream!: () => void;
+    let failNextStream = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/agent/chat?limit=")) {
+          return new Response(
+            JSON.stringify({
+              character: "Aqua",
+              character_id: "whale",
+              avatar: "/assets/whale/idle.gif",
+              turns: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/api/v1/agent/attention") {
+          return new Response(JSON.stringify({ count: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/v1/agent/private-call") {
+          return new Response(JSON.stringify({ configured: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/v1/agent/chat/events") {
+          return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
+        }
+        if (url === "/api/v1/agent/chat/stream") {
+          if (failNextStream) {
+            return new Response(JSON.stringify({ message: "网关超时" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('event: stage\ndata: "generating"\n\n'));
+              finishFirstStream = () => {
+                controller.enqueue(
+                  encoder.encode('event: done\ndata: {"request_id":"req-clear","reply_text":"收到啦"}\n\n')
+                );
+                controller.close();
+              };
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        if (url === "/api/v1/agent/tasks") {
+          return new Response(
+            JSON.stringify({
+              tasks: [
+                {
+                  id: "task-browser-1",
+                  goal: "阅读网页文档",
+                  status: "running",
+                  revision: 1,
+                  steps: [{ id: "s1", tool: "owner_browser_grant" }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/api/v1/agent/tasks/task-browser-1") {
+          return new Response(
+            JSON.stringify({
+              id: "task-browser-1",
+              goal: "阅读网页文档",
+              status: "running",
+              revision: 1,
+              steps: [{ id: "s1", tool: "owner_browser_grant" }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/api/v1/agent/tasks/task-browser-1/browser") {
+          return new Promise<Response>(() => {});
+        }
+        if (url === "/api/v1/operations/account/bilibili") {
+          return new Response(JSON.stringify({ state: "logged_in", profile: { name: "测试" } }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      })
+    );
+
+    const { container } = render(
+      <AppSessionProvider value={makeSession()}>
+        <ChatPage />
+      </AppSessionProvider>
+    );
+
+    const timeline = container.querySelector("#operator-chat-timeline")!;
+    const petFloat = container.querySelector(".chat-pet-float")!;
+    expect(timeline.contains(petFloat)).toBe(false);
+
+    // 1. Composer clears immediately during 思考中…
+    const input = container.querySelector<HTMLTextAreaElement>("#operator-chat-input")!;
+    const form = container.querySelector<HTMLFormElement>("#operator-chat-form")!;
+    fireEvent.change(input, { target: { value: "马上清空输入框" } });
+    fireEvent.submit(form);
+
+    expect(input.value).toBe("");
+    await waitFor(() => {
+      expect(finishFirstStream).toBeTypeOf("function");
+    });
+    expect(input.value).toBe("");
+    act(() => {
+      finishFirstStream();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("收到啦")).toBeInTheDocument();
+    });
+    expect(input.value).toBe("");
+
+    // 2. Genuine failure restores composer input
+    failNextStream = true;
+    fireEvent.change(input, { target: { value: "失败后恢复这段话" } });
+    fireEvent.submit(form);
+    expect(input.value).toBe("");
+    await waitFor(() => {
+      expect(input.value).toBe("失败后恢复这段话");
+    });
+
+    // 3. Drawer toggle syncs active attributes + hides sibling 正在读取活动… in TaskBrowserPanel
+    const toggle = container.querySelector<HTMLButtonElement>("#chat-activity-toggle")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-active")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("data-active")).toBe("true");
+
+    fireEvent.click(await screen.findByText("阅读网页文档"));
+    const openBrowserBtn = await screen.findByRole("button", { name: "查看阅读浏览器" });
+    fireEvent.click(openBrowserBtn);
+
+    const siblingStatus = container.querySelector<HTMLElement>("#chat-activity-status")!;
+    expect(siblingStatus.hidden).toBe(true);
+  });
 });

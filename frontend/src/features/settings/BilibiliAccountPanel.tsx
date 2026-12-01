@@ -401,6 +401,7 @@ export function BilibiliAccountPanel({ showSettings = true, onChange }: Bilibili
         body: { clear: true },
       });
       if (!mountedRef.current) return;
+      setLoadedAvatarKey(null);
       acceptAccount(next, true);
       closeScanLogin(false);
       setSessdataInput("");
@@ -456,9 +457,9 @@ export function BilibiliAccountPanel({ showSettings = true, onChange }: Bilibili
 
   const stateLabel = requestError
     ? "状态读取失败"
-    : loading && !value
-      ? "读取中"
-      : (value?.state && STATE_LABELS[value.state]) || "待读取";
+    : !value
+      ? "正在读取账号状态…"
+      : (value.state && STATE_LABELS[value.state]) || "正在读取账号状态…";
 
   const stateAttr = requestError ? "error" : value?.state || "unknown";
   const displayName =
@@ -509,17 +510,19 @@ export function BilibiliAccountPanel({ showSettings = true, onChange }: Bilibili
             <span data-avatar-placeholder="" aria-hidden="true" hidden={avatarLoaded}>
               {profile?.name ? Array.from(profile.name)[0] : "B站"}
             </span>
-            <img
-              data-avatar=""
-              alt=""
-              referrerPolicy="no-referrer"
-              src={avatarSrc}
-              hidden={!avatarKey || !avatarLoaded}
-              onLoad={() => {
-                if (avatarKey) setLoadedAvatarKey(avatarKey);
-              }}
-              onError={() => setLoadedAvatarKey(null)}
-            />
+            {avatarSrc && (
+              <img
+                data-avatar=""
+                alt=""
+                referrerPolicy="no-referrer"
+                src={avatarSrc}
+                hidden={!avatarKey || !avatarLoaded}
+                onLoad={() => {
+                  if (avatarKey) setLoadedAvatarKey(avatarKey);
+                }}
+                onError={() => setLoadedAvatarKey(null)}
+              />
+            )}
           </span>
 
           <div className={styles.identity}>
@@ -620,13 +623,15 @@ export function BilibiliAccountPanel({ showSettings = true, onChange }: Bilibili
             </div>
 
             <div className={styles.qrBox} data-login-qr="" hidden={!qrVisible}>
-              <img
-                data-qr-image=""
-                alt="B站登录二维码"
-                width={184}
-                height={184}
-                src={qrImageSrc ?? undefined}
-              />
+              {qrVisible && qrImageSrc && (
+                <img
+                  data-qr-image=""
+                  alt="B站登录二维码"
+                  width={184}
+                  height={184}
+                  src={qrImageSrc}
+                />
+              )}
               <p data-qr-status="" role="status">
                 {qrStatus}
               </p>

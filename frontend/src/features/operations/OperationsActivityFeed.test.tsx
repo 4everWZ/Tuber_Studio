@@ -400,4 +400,32 @@ describe("OperationsActivityFeed", () => {
       expect(screen.getByText(/可见异常 1/)).toBeInTheDocument();
     });
   });
+
+  it("renders loading placeholder once without duplicate 正在读取活动记录… text", async () => {
+    let resolveFetch!: (res: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          })
+      )
+    );
+
+    render(<OperationsActivityFeed />);
+    expect(screen.getAllByText("正在读取活动记录…")).toHaveLength(1);
+
+    resolveFetch(
+      jsonResponse({
+        day: "2026-11-22",
+        page: 1,
+        pages: 1,
+        total: 0,
+        counts: { total: 0, sent: 0, pending: 0 },
+        items: [],
+      } satisfies ActivityResponse)
+    );
+    expect(await screen.findByText("这一天还没有匹配的运营活动。")).toBeInTheDocument();
+  });
 });

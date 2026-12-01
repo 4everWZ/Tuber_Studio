@@ -5,7 +5,7 @@ import {
   useUnsavedGuard,
   type MemeAsset,
 } from "@/shared";
-import { apiGet, apiPost, apiPut } from "@/shared/api/client";
+import { apiGet, apiPost, apiPut, isAbortError } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice, errorMessage, webCharacterName } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
@@ -153,6 +153,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
   const [conversation, setConversation] = useState<MessageConversationResponse | null>(null);
   const [conversationStateText, setConversationStateText] = useState("");
   const [errorText, setErrorText] = useState("");
+  const [loadingList, setLoadingList] = useState(true);
+  const [syncNote, setSyncNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   // Scoped edits map keyed by `${accountId}/${draftId}`
@@ -183,6 +185,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
 
   const refreshSeqRef = useRef(0);
   const conversationSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const convAbortRef = useRef<AbortController | null>(null);
   const refreshedAtRef = useRef(0);
   const backgroundPendingRef = useRef(false);
   const prevScopeRef = useRef<{ account: string; character: string } | null>(null);
@@ -218,6 +222,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
       targetUser: string,
       targetInboxId: string | null
     ) => {
+      convAbortRef.current?.abort();
       const seq = ++conversationSeqRef.current;
       if (!currentValue || (!targetUser && !targetInboxId)) {
         setConversation(null);
@@ -225,6 +230,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
         return;
       }
 
+      const controller = new AbortController();
+      convAbortRef.current = controller;
       const acct = currentValue.account_id;
       const charId = currentValue.character_id;
       const [platform, userId] = targetUser ? targetUser.split("|") : ["", ""];
@@ -236,15 +243,17 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
               MessageConversationResponse
             >("/api/v1/operations/messages/inbox/{identity}/conversation", {
               pathParams: { identity: Number(targetInboxId) },
+              signal: controller.signal,
             })
           : await apiGet<
               "/api/v1/operations/messages/conversation",
               MessageConversationResponse
             >("/api/v1/operations/messages/conversation", {
               query: { platform, user_id: userId },
+              signal: controller.signal,
             });
 
-        if (seq !== conversationSeqRef.current) return;
+        if (seq !== conversationSeqRef.current || controller.signal.aborted) return;
         if (
           ("account_id" in res && res.account_id !== acct) ||
           ("character_id" in res && res.character_id !== charId)
@@ -294,7 +303,9 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           }, 0);
         }
       } catch (err) {
-        if (seq !== conversationSeqRef.current) return;
+        if (seq !== conversationSeqRef.current || controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
         if (targetInboxId) {
           setSelectedUser("");
           setSelectedDraftId(null);
@@ -304,6 +315,10 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           setConversationStateText("会话读取失败，可点击刷新重试。");
         }
         setErrorText(errorMessage(err));
+      } finally {
+        if (convAbortRef.current === controller) {
+          convAbortRef.current = null;
+        }
       }
     },
     []
@@ -318,17 +333,23 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
         return;
       }
       if (background) backgroundPendingRef.current = true;
+      else setLoadingList(true);
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
       refreshedAtRef.current = Date.now();
       const seq = ++refreshSeqRef.current;
 
       try {
         const nextVal = await apiGet<"/api/v1/operations/messages", MessagesListResponse>(
-          "/api/v1/operations/messages"
+          "/api/v1/operations/messages",
+          { signal: controller.signal }
         );
-        if (seq !== refreshSeqRef.current) return;
+        if (seq !== refreshSeqRef.current || controller.signal.aborted) return;
 
         let activeUser = selectedUser;
         let activeDraftId = selectedDraftId;
+        let scopeNotice = "";
 
         const prevScope = prevScopeRef.current;
         if (
@@ -374,7 +395,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           }
           setSelectedUser(activeUser);
           setSelectedDraftId(activeDraftId);
-          setErrorText("账号或角色已变化，已隐藏旧会话。未保存编辑仍留在原账号和角色。");
+          scopeNotice = "账号或角色已变化，已隐藏旧会话。未保存编辑仍留在原账号和角色。";
         }
 
         prevScopeRef.current = {
@@ -396,13 +417,19 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           setMemePickerMode(null);
         }
 
+        setLoadingList(false);
         setValue(nextVal);
+        setErrorText(scopeNotice);
         await loadConversation(nextVal, activeUser, inboxId);
       } catch (err) {
-        if (seq === refreshSeqRef.current) {
+        if (seq === refreshSeqRef.current && !controller.signal.aborted && !isAbortError(err)) {
+          setLoadingList(false);
           setErrorText(errorMessage(err));
         }
       } finally {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null;
+        }
         if (background) backgroundPendingRef.current = false;
       }
     },
@@ -421,22 +448,41 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeInboxId]);
 
+  const refreshMessagesRef = useRef(refreshMessages);
+  refreshMessagesRef.current = refreshMessages;
+
   useEffect(() => {
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void refreshMessages({ background: true });
+      void refreshMessagesRef.current({ background: true });
     }, 5000);
-    return () => clearInterval(timer);
-  }, [refreshMessages]);
+    return () => {
+      clearInterval(timer);
+      listAbortRef.current?.abort();
+      convAbortRef.current?.abort();
+    };
+  }, []);
 
-  const drafts = useMemo(() => {
+  const scopedDrafts = useMemo(() => {
     if (!value) return [];
     return value.drafts.filter(
-      (row) =>
-        (!selectedUser || `${row.platform}|${row.platform_user_id}` === selectedUser) &&
-        messageDraftState(row).history === (draftView === "history")
+      (row) => !selectedUser || `${row.platform}|${row.platform_user_id}` === selectedUser
     );
-  }, [value, selectedUser, draftView]);
+  }, [value, selectedUser]);
+
+  const pendingDraftCount = useMemo(
+    () => scopedDrafts.filter((row) => !messageDraftState(row).history).length,
+    [scopedDrafts]
+  );
+  const historyDraftCount = useMemo(
+    () => scopedDrafts.filter((row) => messageDraftState(row).history).length,
+    [scopedDrafts]
+  );
+
+  const drafts = useMemo(
+    () => scopedDrafts.filter((row) => messageDraftState(row).history === (draftView === "history")),
+    [scopedDrafts, draftView]
+  );
 
   // Prune reply checks when scope or draft timestamps change
   const replyScopeKey = JSON.stringify([
@@ -535,9 +581,23 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     null;
 
   const relationship = conversation?.relationship;
+  const inboxUserCount = value?.users.length ?? 0;
+  const totalPendingDrafts = value
+    ? value.drafts.filter((row) => !messageDraftState(row).history).length
+    : 0;
   const statusLine = value
-    ? `${value.account_id ? `当前账号 ${value.account_id}` : "当前账号尚未核验"} · ${policy?.enabled ? "私信已启用" : "私信已关闭"} · ${messagePolicyStatus(policy)}${!policy?.credentials_configured ? " · 尚未配置账号凭证" : ""}${policyDirty ? " · 基础策略有未保存修改" : ""}`
-    : "正在读取私信工作台…";
+    ? `${value.account_id ? `当前账号 ${value.account_id}` : "当前账号尚未核验"} · ${policy?.enabled ? "私信已启用" : "私信已关闭"} · ${messagePolicyStatus(policy)} · 来信会话 ${inboxUserCount} · 待处理回复草稿 ${totalPendingDrafts}${!policy?.credentials_configured ? " · 尚未配置账号凭证" : ""}${policyDirty ? " · 基础策略有未保存修改" : ""}${syncNote ? ` · ${syncNote}` : ""}`
+    : loadingList
+      ? "正在读取私信工作台…"
+      : "私信工作台读取失败，可点击刷新重试。";
+  const alertText = (errorText || policy?.last_error || "").trim();
+  const inboxHelperText =
+    conversationStateText ||
+    (!selectedUser && !inboxId && value
+      ? inboxUserCount > 0
+        ? `共 ${inboxUserCount} 个来信会话，选择会话查看对方来信并生成回复草稿。`
+        : "暂无来信会话。"
+      : "");
 
   return (
     <section data-section="messages" className="win-page-view">
@@ -553,14 +613,15 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
               disabled={!policy?.enabled || busy}
               onClick={() =>
                 void runAction(async () => {
+                  setSyncNote("正在读取最新私信…");
                   const result = await apiPost<
                     "/api/v1/operations/messages/sync",
                     { imported?: number; errors?: unknown[] },
                     never
                   >("/api/v1/operations/messages/sync");
-                  emitNotice(
-                    `读取完成，新增 ${result.imported ?? 0} 条私信${result.errors?.length ? "，部分会话读取失败" : ""}`
-                  );
+                  const msg = `读取完成，新增 ${result.imported ?? 0} 条私信${result.errors?.length ? "，部分会话读取失败" : ""}`;
+                  setSyncNote(msg);
+                  emitNotice(msg);
                   await refreshMessages();
                 })
               }
@@ -607,9 +668,11 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
         <p data-status="" role="status">
           {statusLine}
         </p>
-        <p data-error="" className="error-text" role="alert">
-          {errorText || policy?.last_error || ""}
-        </p>
+        {alertText && (
+          <p data-error="" className="error-text" role="alert">
+            {alertText}
+          </p>
+        )}
 
         <div className={styles.messageLayout}>
           {/* Left: Incoming Conversations */}
@@ -682,7 +745,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
             )}
 
             <p data-conversation-state="" className="hint" role="status">
-              {conversationStateText}
+              {inboxHelperText}
             </p>
 
             <div data-inbox="">
@@ -745,8 +808,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
               <legend>私信记录</legend>
               {(
                 [
-                  ["pending", "待处理"],
-                  ["history", "历史"],
+                  ["pending", `待处理（${pendingDraftCount}）`],
+                  ["history", `历史（${historyDraftCount}）`],
                 ] as const
               ).map(([val, label]) => (
                 <label key={val}>
@@ -771,8 +834,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
               {drafts.length === 0 ? (
                 <p className="hint">
                   {draftView === "history"
-                    ? "暂无历史私信记录。"
-                    : "暂无待处理私信。新来信按当前自动读取与发送设置处理。"}
+                    ? "暂无历史回复记录。"
+                    : "暂无待处理回复草稿。新来信需在左侧会话查看并生成回复，或按当前自动读取与发送设置处理。"}
                 </p>
               ) : (
                 drafts.map((row) => {

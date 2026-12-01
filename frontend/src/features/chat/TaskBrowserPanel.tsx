@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { apiGet, apiPatch, apiPost, apiPut } from "@/shared/api/client";
+import { apiGet, apiPatch, apiPost, apiPut, isAbortError } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import styles from "./ChatPage.module.css";
 import { createRequestId, type AgentTask, type BrowserSessionState } from "./types";
@@ -106,17 +106,21 @@ export function TaskBrowserPanel({ task, isOpen, onOpen, onClose }: TaskBrowserP
 
   const busyRef = useRef(false);
   const stateRef = useRef<BrowserSessionState | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   stateRef.current = state;
 
   const refreshBrowser = useCallback(async () => {
     if (busyRef.current) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const before = stateRef.current;
     try {
       const next = await apiGet<"/api/v1/agent/tasks/{identity}/browser", BrowserSessionState>(
         "/api/v1/agent/tasks/{identity}/browser",
-        { pathParams: { identity: task.id } }
+        { pathParams: { identity: task.id }, signal: controller.signal }
       );
-      if (busyRef.current || before !== stateRef.current) return;
+      if (controller.signal.aborted || busyRef.current || before !== stateRef.current) return;
       if (
         !stateRef.current ||
         stateRef.current.version !== next.version ||
@@ -128,13 +132,19 @@ export function TaskBrowserPanel({ task, isOpen, onOpen, onClose }: TaskBrowserP
       }
       setNotice("");
     } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) return;
       setState(null);
       setNotice(errorMessage(error));
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   }, [task.id]);
 
   useEffect(() => {
     if (!isOpen) {
+      abortRef.current?.abort();
       setState(null);
       setNotice("");
       return;
@@ -143,7 +153,10 @@ export function TaskBrowserPanel({ task, isOpen, onOpen, onClose }: TaskBrowserP
     const timer = setInterval(() => {
       void refreshBrowser();
     }, 1300);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      abortRef.current?.abort();
+    };
   }, [isOpen, refreshBrowser]);
 
   if (!canMount) {
@@ -183,6 +196,11 @@ export function TaskBrowserPanel({ task, isOpen, onOpen, onClose }: TaskBrowserP
     <section className="chat-task-steer">
       <h3>阅读浏览器</h3>
       <div>
+        {!state && !notice && (
+          <p className="hint" role="status">
+            正在读取阅读浏览器…
+          </p>
+        )}
         {state && (
           <>
             {state.mode === "ended" && <p>浏览会话已结束。</p>}

@@ -293,4 +293,66 @@ describe("MessagesPage", () => {
     );
     expect(screen.queryByText("过期会话消息")).toBeNull();
   });
+
+  it("omits empty [role='alert'], clears loading banner on 200 OK even if conversation fails, and clarifies inbox vs draft counts", async () => {
+    const user = userEvent.setup();
+    let syncCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || "GET").toUpperCase();
+        if (url === "/api/v1/operations/automation") {
+          return jsonResponse({ state: "off", character: { id: "feiyu", name: "大肥鱼" } });
+        }
+        if (url === "/api/v1/operations/messages") {
+          return jsonResponse({
+            account_id: "acc-1",
+            character_id: "feiyu",
+            policy: { enabled: true, auto_poll: true, auto_send: false, credentials_configured: true },
+            users: [{ platform: "bilibili", platform_user_id: "u1", display_name: "粉丝A" }],
+            drafts: [makeDraft(21), makeDraft(22, { status: "published" })],
+          });
+        }
+        if (url.startsWith("/api/v1/operations/messages/conversation")) {
+          return jsonResponse({ detail: "会话服务暂时不可用" }, 502);
+        }
+        if (url === "/api/v1/operations/messages/sync" && method === "POST") {
+          syncCount += 1;
+          return jsonResponse({ imported: 2, errors: [] });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    const { container } = render(<MessagesPage route={parseHashRoute("#messages")} />);
+
+    await waitFor(() => {
+      const status = container.querySelector('[data-status]')?.textContent || "";
+      expect(status).toContain("当前账号 acc-1");
+      expect(status).toContain("来信会话 1");
+      expect(status).toContain("待处理回复草稿 1");
+      expect(status).not.toContain("正在读取私信工作台");
+    });
+
+    // Empty [role="alert"] is NOT rendered when there is no error
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.getByText("待处理（1）")).toBeInTheDocument();
+    expect(screen.getByText("历史（1）")).toBeInTheDocument();
+
+    // Selecting a user whose conversation request fails surfaces alert without reverting statusLine
+    await user.selectOptions(container.querySelector('select[data-users]')!, "bilibili|u1");
+    await waitFor(() => {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("会话服务暂时不可用");
+    });
+    expect(container.querySelector('[data-status]')?.textContent).toContain("当前账号 acc-1");
+
+    // Sync updates status promptly
+    await user.click(container.querySelector('[data-sync]')!);
+    await waitFor(() => {
+      expect(syncCount).toBe(1);
+      expect(container.querySelector('[data-status]')?.textContent).toContain("新增 2 条私信");
+    });
+  });
 });

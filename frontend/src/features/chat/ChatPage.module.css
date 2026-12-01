@@ -18,7 +18,7 @@
   position: relative;
   container-type: inline-size;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -26,8 +26,23 @@
   background: var(--panel);
 }
 
-.chatRoot :global(.operator-chat-timeline) {
+.chatWorkspace {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.chatColumn {
   --pet-size: clamp(96px, 14dvh, 124px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chatRoot :global(.operator-chat-timeline) {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -65,6 +80,15 @@
   border-color: var(--win-border);
 }
 
+.chatRoot :global(.chat-activity-toggle[aria-expanded="true"]),
+.chatRoot :global(.chat-activity-toggle[aria-pressed="true"]),
+.chatRoot :global(.chat-activity-toggle[data-active="true"]) {
+  background: var(--soft);
+  border-color: #c5e3eb;
+  color: var(--win-accent-active);
+  font-weight: 600;
+}
+
 .chatRoot :global(.chat-ops-quick) {
   display: inline-flex;
   align-items: center;
@@ -94,7 +118,6 @@
 .chatRoot :global(.chat-activity) {
   position: absolute;
   z-index: 4;
-  grid-area: 2 / 1;
   inset: 0.5rem 1rem 0.5rem auto;
   width: min(calc(100% - 2rem), 28rem);
   overflow: auto;
@@ -104,6 +127,25 @@
   padding: 1rem 1.1rem;
   box-shadow: var(--aqua-shadow-md);
   overflow-wrap: anywhere;
+}
+
+@media (min-width: 1024px) {
+  .chatWorkspaceDrawerOpen {
+    grid-template-columns: minmax(0, 1fr) clamp(20rem, 30vw, 26rem);
+  }
+
+  .chatWorkspaceDrawerOpen :global(.chat-activity) {
+    position: static;
+    inset: auto;
+    width: auto;
+    height: 100%;
+    min-width: 0;
+    border-radius: 0;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    box-shadow: none;
+  }
 }
 
 .chatRoot :global(.chat-activity[hidden]) {
@@ -213,27 +255,22 @@
 }
 
 .chatRoot :global(.chat-pet-float) {
-  position: sticky;
-  top: 0.35rem;
-  height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
   flex: none;
-  pointer-events: none;
-  z-index: 1;
+  padding: 0.35rem 0 0.15rem;
+  background: var(--panel);
 }
 
-.chatRoot :global(.chat-pet-float:has(> button:not([hidden]))::before) {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--pet-size);
-  background: linear-gradient(var(--panel), transparent 1.6rem),
-    radial-gradient(ellipse 10rem 100% at 50% 0, var(--panel) 35%, transparent);
+.chatRoot :global(.chat-pet-float[hidden]),
+.chatRoot :global(.chat-pet-float:not(:has(> button:not([hidden])))) {
+  display: none;
 }
 
 .chatRoot :global(.chat-pet-float > button) {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  position: static;
+  transform: none;
   pointer-events: auto;
   user-select: none;
 }
@@ -380,11 +417,6 @@
   display: grid;
   justify-items: center;
   margin-block-start: auto;
-}
-
-/* The oldest turn can scroll fully clear of the Pet at the start of history. */
-.chatRoot :global(.chat-pet-float:has(> button:not([hidden])) + .operator-chat-older:has(button[hidden])) {
-  padding-top: var(--pet-size);
 }
 
 .chatRoot :global(.operator-chat-older button) {
@@ -1262,7 +1294,7 @@
     grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
   }
 
-  .chatRoot :global(.operator-chat-timeline) {
+  .chatColumn {
     --pet-size: clamp(76px, 12dvh, 104px);
   }
 }

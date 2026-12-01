@@ -643,4 +643,81 @@ describe("CommentsSourcesSection, CommentsImportForm & CommentsPage", () => {
     expect(badge).toHaveTextContent("糊弄");
     expect(badge).toHaveTextContent("52");
   });
+
+  it("aborts stale view fetch on tab switch and renders flat timestamps plus badge spacing", async () => {
+    const user = userEvent.setup();
+    let resolveSlowReview!: (res: Response) => void;
+    let reviewSignal: AbortSignal | undefined;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/operations/comments/workbench?view=review")) {
+          reviewSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveSlowReview = resolve;
+          });
+        }
+        if (url.startsWith("/api/v1/operations/comments/workbench?view=history")) {
+          return jsonResponse({
+            items: [
+              makeQueueRow("99", {
+                status: "published",
+                source: "discovery",
+                excerpt: "历史记录99",
+                updated_at: 1700000900,
+                illustration: { status: "bound" },
+              }),
+            ],
+            total: 1,
+          });
+        }
+        if (url === "/api/v1/operations/comments/workbench/comments/99") {
+          return jsonResponse(makeQueueDetail("99", { status: "published" }));
+        }
+        return jsonResponse([]);
+      })
+    );
+
+    const { container } = render(
+      <CommentQueueSection
+        initialView="review"
+        initialRouteKey={null}
+        inferRouteView={false}
+        generation={null}
+        sourcesContent={null}
+      />
+    );
+
+    await waitFor(() => {
+      expect(reviewSignal).toBeDefined();
+    });
+
+    // Switch to history before slow review completes
+    await user.click(container.querySelector('input[name="queue-status"][value="history"]')!);
+    expect(reviewSignal?.aborted).toBe(true);
+
+    expect(await screen.findByText("历史记录99")).toBeInTheDocument();
+
+    // Late review resolution must NOT overwrite history rows
+    resolveSlowReview(
+      jsonResponse({
+        items: [makeQueueRow("1", { excerpt: "过期待审草稿" })],
+        total: 1,
+      })
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("过期待审草稿")).toBeNull();
+      expect(screen.getByText("历史记录99")).toBeInTheDocument();
+    });
+
+    // Flat view shows timestamp and separated image/status badges
+    await user.click(screen.getByRole("button", { name: "平铺列表" }));
+    const rowLink = container.querySelector('#queue-list [data-queue-key="comments/99"]')!;
+    expect(rowLink.textContent).not.toContain("配图已绑定自主浏览");
+    expect(rowLink.textContent).toContain("配图已绑定");
+    expect(rowLink.textContent).toContain("自主浏览 · 平台已受理");
+    expect(rowLink.textContent).toContain("2023/");
+  });
 });

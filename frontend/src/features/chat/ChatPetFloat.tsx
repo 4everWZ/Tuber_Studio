@@ -182,9 +182,11 @@ export function ChatPetFloat({
     </button>
   );
 
+  const hideFloat = petHidden || Boolean(callDialogOpen && petSlotEl);
+
   return (
     <>
-      <div className="chat-pet-float">
+      <div className="chat-pet-float" hidden={hideFloat}>
         {!(callDialogOpen && petSlotEl) && petButton}
       </div>
       {callDialogOpen && petSlotEl ? createPortal(petButton, petSlotEl) : null}

@@ -6,7 +6,7 @@ import {
   useUnsavedGuard,
   type MentionSaveItem,
 } from "@/shared";
-import { apiGet, apiPost } from "@/shared/api/client";
+import { apiGet, apiPost, isAbortError } from "@/shared/api/client";
 import { streamBatchPublish } from "@/shared/api/sse";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
@@ -285,6 +285,9 @@ export function CommentQueueSection({
 
   const delegateRef = useRef(createReplyHandoff());
   const versionRef = useRef(0);
+  const viewEpochRef = useRef(0);
+  const queueAbortRef = useRef<AbortController | null>(null);
+  const selectAbortRef = useRef<AbortController | null>(null);
   const selectionSeqRef = useRef(0);
   const sourceDetailSeqRef = useRef(0);
   const batchScopeRef = useRef<string | null>(null);
@@ -345,7 +348,7 @@ export function CommentQueueSection({
     }
   }, [scopeKey]);
 
-  const fetchDetail = useCallback(async (key: string): Promise<QueueDetail> => {
+  const fetchDetail = useCallback(async (key: string, signal?: AbortSignal): Promise<QueueDetail> => {
     const [rawChannel, identity] = key.split("/");
     const channel = rawChannel as "comments" | "browsing" | "jobs";
     const detail = await apiGet<
@@ -353,33 +356,39 @@ export function CommentQueueSection({
       QueueDetail
     >("/api/v1/operations/comments/workbench/{channel}/{identity}", {
       pathParams: { channel, identity },
+      signal,
     });
-    setDetailsByKey((prev) => ({ ...prev, [key]: detail }));
+    if (!signal?.aborted) {
+      setDetailsByKey((prev) => ({ ...prev, [key]: detail }));
+    }
     return detail;
   }, []);
 
-  const refreshTreeContext = useCallback(async () => {
+  const refreshTreeContext = useCallback(async (signal?: AbortSignal) => {
     try {
       const results = await Promise.allSettled([
         apiGet<"/api/v1/operations/tasks", BrowsingTask[] | { items?: BrowsingTask[] }>(
-          "/api/v1/operations/tasks"
+          "/api/v1/operations/tasks",
+          { signal }
         ),
         apiGet<"/api/v1/operations/intents", BrowsingIntent[] | { items?: BrowsingIntent[] }>(
-          "/api/v1/operations/intents"
+          "/api/v1/operations/intents",
+          { signal }
         ),
         apiGet<"/api/v1/operations/activity", { items?: ActivityItem[] }>(
           "/api/v1/operations/activity",
-          { query: { kind: "videos", page: 1, page_size: 50 } }
+          { query: { kind: "videos", page: 1, page_size: 50 }, signal }
         ),
         ...(sourceComments
           ? []
           : [
               apiGet<"/api/v1/operations/comments", CommentRecord[] | { items?: CommentRecord[] }>(
                 "/api/v1/operations/comments",
-                { query: { limit: 200 } }
+                { query: { limit: 200 }, signal }
               ),
             ]),
       ]);
+      if (signal?.aborted) return;
       if (results[0].status === "fulfilled") setContextTasks(toArray(results[0].value));
       if (results[1].status === "fulfilled") setContextIntents(toArray(results[1].value));
       if (results[2].status === "fulfilled") {
@@ -412,17 +421,24 @@ export function CommentQueueSection({
   const refreshQueue = useCallback(
     async (_forceDetail = false) => {
       if (view === "sources") {
+        queueAbortRef.current?.abort();
         return;
       }
+      queueAbortRef.current?.abort();
+      const controller = new AbortController();
+      queueAbortRef.current = controller;
       const seq = ++versionRef.current;
+      const epoch = viewEpochRef.current;
       if (!loaded) setFeedback("正在读取评论记录…");
 
       try {
         let activeView: QueueViewName = view;
         let routedDetail: QueueDetail | null = null;
         if (routeKey && inferRouteView) {
-          routedDetail = await fetchDetail(routeKey);
-          if (seq !== versionRef.current) return;
+          routedDetail = await fetchDetail(routeKey, controller.signal);
+          if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
+            return;
+          }
           activeView = queueViewForStatus(routedDetail.send_queue?.status || routedDetail.status);
           setView(activeView);
           setInferRouteView(false);
@@ -439,9 +455,11 @@ export function CommentQueueSection({
 
         const data = await apiGet<"/api/v1/operations/comments/workbench", QueueListResponse>(
           "/api/v1/operations/comments/workbench",
-          { query }
+          { query, signal: controller.signal }
         );
-        if (seq !== versionRef.current) return;
+        if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
+          return;
+        }
 
         // Existing drafts fallback when task completed
         let effectiveData = data;
@@ -477,7 +495,7 @@ export function CommentQueueSection({
         setTotal(effectiveData.total);
         setRows(effectiveData.items);
         if (effectiveData.items.length > 0) {
-          void refreshTreeContext();
+          void refreshTreeContext(controller.signal);
         }
 
         const prevKey = selectedKeyRef.current;
@@ -491,8 +509,10 @@ export function CommentQueueSection({
           activeView !== "history" &&
           (!routeKey || routeKey === prevKey)
         ) {
-          departedDetail = await fetchDetail(prevKey);
-          if (seq !== versionRef.current) return;
+          departedDetail = await fetchDetail(prevKey, controller.signal);
+          if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
+            return;
+          }
           if (commentFinished(departedDetail)) {
             onDraftUpdated?.(departedDetail as unknown as Record<string, unknown>, prevKey);
             keepLocalEdit = draftEditsRef.current.has(prevKey);
@@ -548,13 +568,22 @@ export function CommentQueueSection({
           const detail =
             routedDetail ||
             (nextSelected === prevKey ? departedDetail : null) ||
-            (await fetchDetail(nextSelected));
-          if (seq !== versionRef.current) return;
+            (await fetchDetail(nextSelected, controller.signal));
+          if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
+            return;
+          }
           setDetailRow(detail);
           setActionMessage(detail.send_queue?.error || detail.error || "");
         }
       } catch (err) {
-        if (seq !== versionRef.current) return;
+        if (
+          seq !== versionRef.current ||
+          epoch !== viewEpochRef.current ||
+          controller.signal.aborted ||
+          isAbortError(err)
+        ) {
+          return;
+        }
         setFeedback(`读取失败 · ${errorMessage(err)}${loaded ? "（保留上次结果）" : ""}`);
       }
     },
@@ -578,6 +607,13 @@ export function CommentQueueSection({
     void refreshQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, offset, routeKey, generation?.id, refreshTick]);
+
+  useEffect(() => {
+    return () => {
+      queueAbortRef.current?.abort();
+      selectAbortRef.current?.abort();
+    };
+  }, []);
 
   // Handle source comment click preview when view === "sources"
   useEffect(() => {
@@ -612,12 +648,21 @@ export function CommentQueueSection({
   }, [view, sourceCommentPreview, fetchDetail]);
 
   function handleViewSwitch(nextView: QueueViewName) {
+    queueAbortRef.current?.abort();
+    selectAbortRef.current?.abort();
+    versionRef.current += 1;
+    viewEpochRef.current += 1;
     setGeneration(null);
     setOffset(0);
     setRouteKey(null);
     setInferRouteView(false);
     setSelectedKey(null);
     setDetailRow(null);
+    setRows([]);
+    setTotal(0);
+    setLoaded(false);
+    setActionMessage("");
+    setFeedback("正在读取评论记录…");
     setSelectionCleared(false);
     setDetailPlaceholder("选择一条记录查看来源和下一步操作。");
     onSelectionCleared?.();
@@ -630,14 +675,22 @@ export function CommentQueueSection({
 
   async function handleSelectRow(row: QueueRow) {
     const id = keyOf(row);
+    const epoch = viewEpochRef.current;
+    selectAbortRef.current?.abort();
+    const controller = new AbortController();
+    selectAbortRef.current = controller;
     setSelectionCleared(false);
     setRouteKey(id);
     setSelectedKey(id);
     try {
-      const detail = await fetchDetail(id);
+      const detail = await fetchDetail(id, controller.signal);
+      if (epoch !== viewEpochRef.current || controller.signal.aborted) return;
       setDetailRow(detail);
       setActionMessage(detail.send_queue?.error || detail.error || "");
     } catch (err) {
+      if (epoch !== viewEpochRef.current || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       setFeedback(errorMessage(err));
     }
   }
@@ -1402,19 +1455,39 @@ export function CommentQueueSection({
                           void handleSelectRow(row);
                         }}
                       >
-                        {row.illustration &&
-                          (illUrl ? (
-                            <img src={illUrl} alt="回复配图" width={52} height={52} />
-                          ) : (
-                            <small>{illustrationStatus(row.illustration)}</small>
-                          ))}
-                        <span className="hint">
-                          {row.source ? SOURCE_LABELS[row.source] || row.source : "来源"} ·{" "}
-                          {QUEUE_STATUS_LABELS[row.status] || row.status}
+                        {row.illustration && illUrl && (
+                          <img src={illUrl} alt="回复配图" width={52} height={52} />
+                        )}
+                        <span
+                          className="hint"
+                          style={{
+                            display: "inline-flex",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            gap: "0.4rem",
+                          }}
+                        >
+                          {row.illustration && !illUrl && (
+                            <>
+                              <small>{illustrationStatus(row.illustration)}</small>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span>
+                            {row.source ? SOURCE_LABELS[row.source] || row.source : "来源"} ·{" "}
+                            {QUEUE_STATUS_LABELS[row.status] || row.status}
+                          </span>
                         </span>
                         <strong>{excerpt}</strong>
                         <span className="hint">
-                          {row.video_id || (row.channel === "jobs" ? "生成任务" : "")}
+                          {[
+                            row.video_id || (row.channel === "jobs" ? "生成任务" : ""),
+                            row.updated_at
+                              ? new Date(row.updated_at * 1000).toLocaleString("zh-CN")
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </span>
                         {row.send_error && (
                           <small className="hint">{safeMessage(row.send_error)}</small>

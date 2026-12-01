@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   apiRequest,
+  isAbortError,
   setUnauthorizedHandler,
   studioPath,
   studioWsUrl,
@@ -279,5 +280,29 @@ describe("shared api client", () => {
       })
     );
     await expect(streamAgentChat({ body: { message: "hi" } })).rejects.toThrow("回复连接已中断");
+  });
+
+  it("identifies AbortError and normalizes aborted fetch rejections", async () => {
+    expect(isAbortError(new DOMException("aborted", "AbortError"))).toBe(true);
+    expect(isAbortError(Object.assign(new Error("aborted"), { name: "AbortError" }))).toBe(true);
+    expect(isAbortError(new Error("network down"))).toBe(false);
+
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.signal).toBe(controller.signal);
+        controller.abort("tab switched");
+        throw "tab switched";
+      })
+    );
+
+    let caught: unknown;
+    try {
+      await apiRequest("/api/v1/operations/discovery/records", { signal: controller.signal });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isAbortError(caught)).toBe(true);
   });
 });
