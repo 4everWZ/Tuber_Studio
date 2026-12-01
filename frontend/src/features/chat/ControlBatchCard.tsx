@@ -71,17 +71,168 @@ function settingsLinkText(href: string): string {
   return HREF_LABELS[href] || "前往设置";
 }
 
+const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+const FIELD_LABELS: Record<string, string> = {
+  kind: "类型",
+  label: "名称",
+  start_local: "开始时间",
+  end_local: "结束时间",
+  start_time: "开始时间",
+  end_time: "结束时间",
+  duration_minutes: "时长(分钟)",
+  weekdays: "星期",
+  timezone: "时区",
+  scope_discovery: "主动探索",
+  scope_inbox: "消息响应",
+  session_override: "时段覆盖",
+  pipelines: "管道",
+  discovery_enabled: "主动探索",
+  inbox_enabled: "消息响应",
+  quotas: "配额",
+  max_per_hour: "每小时上限",
+  max_per_day: "每日上限",
+  direct_quota_reserve: "直接互动预留",
+  scene: "场景",
+  oc_variant: "形象版本",
+  obs_layout: "画布布局",
+  music: "点歌",
+  enabled: "开关",
+};
+
+function formatWeekdays(obj: Record<string, unknown>): string {
+  if (Array.isArray(obj.weekday_labels) && obj.weekday_labels.length > 0) {
+    return obj.weekday_labels.map(String).join("、");
+  }
+  if (Array.isArray(obj.weekdays) && obj.weekdays.length > 0) {
+    const names = obj.weekdays
+      .map((d) => (typeof d === "number" && d >= 0 && d < 7 ? WEEKDAY_NAMES[d] : String(d)))
+      .filter(Boolean);
+    if (names.length > 0) return names.join("、");
+  }
+  return "每天";
+}
+
+function formatPlainObject(obj: Record<string, unknown>): string {
+  const entries = Object.entries(obj).filter(([, v]) => v !== undefined && v !== null);
+  if (entries.length === 0) return "（空）";
+  return entries
+    .map(([key, val]) => `${FIELD_LABELS[key] || key}: ${formatDiffValue(val)}`)
+    .join("；");
+}
+
+function formatScheduleSummary(obj: Record<string, unknown>): string {
+  const label = typeof obj.label === "string" ? obj.label.trim() : "";
+  const kind = typeof obj.kind === "string" ? obj.kind : "";
+  const startLocal =
+    typeof obj.start_local_display === "string"
+      ? obj.start_local_display
+      : typeof obj.start_local === "string"
+        ? obj.start_local
+        : "";
+  const endLocal =
+    typeof obj.end_local_display === "string"
+      ? obj.end_local_display
+      : typeof obj.end_local === "string"
+        ? obj.end_local
+        : "";
+  let timeSummary = "";
+  if (kind === "daily_window" || (typeof obj.start_time === "string" && typeof obj.end_time === "string")) {
+    timeSummary = `${formatWeekdays(obj)} ${String(obj.start_time)}–${String(obj.end_time)}`;
+  } else if (startLocal && endLocal) {
+    timeSummary = `${startLocal} 至 ${endLocal}`;
+  } else if (typeof obj.duration_minutes === "number") {
+    timeSummary = `持续 ${obj.duration_minutes} 分钟`;
+  }
+
+  let scopeSummary = "";
+  if (typeof obj.scope_inbox === "boolean" || typeof obj.scope_discovery === "boolean") {
+    const inb = Boolean(obj.scope_inbox);
+    const disc = Boolean(obj.scope_discovery);
+    if (inb && !disc) scopeSummary = "仅私信";
+    else if (!inb && disc) scopeSummary = "仅主动探索";
+    else if (inb && disc) scopeSummary = "主动探索 + 私信";
+    else scopeSummary = "无活跃管道";
+  }
+
+  const overrideObj =
+    obj.session_override && typeof obj.session_override === "object" && !Array.isArray(obj.session_override)
+      ? (obj.session_override as Record<string, unknown>)
+      : null;
+  const overrideSummary =
+    overrideObj && Object.keys(overrideObj).length > 0 ? `覆盖：${formatPlainObject(overrideObj)}` : "";
+
+  const tzSummary = typeof obj.timezone === "string" && obj.timezone ? obj.timezone : "";
+  const parts = [label, timeSummary, scopeSummary, overrideSummary, tzSummary].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : "定时排班计划";
+}
+
+function formatHealthSummary(obj: Record<string, unknown>): string {
+  const model = (obj.model && typeof obj.model === "object" ? obj.model : {}) as Record<string, unknown>;
+  const gateway = (obj.gateway && typeof obj.gateway === "object" ? obj.gateway : {}) as Record<string, unknown>;
+  const ops = (obj.operations && typeof obj.operations === "object" ? obj.operations : {}) as Record<string, unknown>;
+  const quotas = (
+    ops.quotas && typeof ops.quotas === "object"
+      ? ops.quotas
+      : obj.quotas && typeof obj.quotas === "object"
+        ? obj.quotas
+        : {}
+  ) as Record<string, unknown>;
+  const parts: string[] = [];
+  const chatM = model.chat_model || model.active_model;
+  const bgM = model.background_model || model.responses_model;
+  if (chatM || bgM) {
+    parts.push(`模型 ${String(chatM || "未配置")}/${String(bgM || "未配置")}`);
+  }
+  const gwText = gateway.connected ? "网关正常" : "网关未连接";
+  parts.push(
+    typeof gateway.latency_ms === "number" ? `${gwText} (${gateway.latency_ms} ms)` : gwText
+  );
+  if (quotas.max_per_hour !== undefined || quotas.max_per_day !== undefined) {
+    const hrLim = quotas.max_per_hour === 0 ? "不限" : String(quotas.max_per_hour ?? "-");
+    const dayLim = quotas.max_per_day === 0 ? "不限" : String(quotas.max_per_day ?? "-");
+    parts.push(`配额 ${String(quotas.used_per_hour ?? 0)}/${hrLim} 小时 · ${String(quotas.used_per_day ?? 0)}/${dayLim} 日`);
+  }
+  return parts.join(" · ") || "系统健康摘要";
+}
+
 function formatDiffValue(value: unknown): string {
   if (value === true) return "开启";
   if (value === false) return "关闭";
   if (value === null || value === undefined) return "未设置";
   if (typeof value === "string") return value || "（空）";
   if (typeof value === "number") return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "（空）" : value.map((item) => formatDiffValue(item)).join("、");
   }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (
+      "kind" in obj ||
+      "start_local" in obj ||
+      "start_local_display" in obj ||
+      "start_time" in obj ||
+      "duration_minutes" in obj
+    ) {
+      return formatScheduleSummary(obj);
+    }
+    if ("gateway" in obj && "model" in obj) {
+      return formatHealthSummary(obj);
+    }
+    if ("started" in obj && "state" in obj) {
+      return obj.started ? "已开启直播" : String(obj.state || "已更新");
+    }
+    if ("enabled" in obj && "state" in obj) {
+      return obj.enabled ? "已开启" : "已停止";
+    }
+    if ("status" in obj && ("label" in obj || "id" in obj)) {
+      const labelText = typeof obj.label === "string" && obj.label ? `：${obj.label}` : "";
+      if (obj.status === "cancelled") return `已取消${labelText}`;
+      return `${String(obj.status)}${labelText}`;
+    }
+    return formatPlainObject(obj);
+  }
+  return String(value);
 }
 
 function readBlockedItems(data: Record<string, unknown>): BlockedT2Item[] {
@@ -334,6 +485,48 @@ export function ControlBatchCard({
     }
   }
 
+  async function handleCancel() {
+    if (busy) return;
+    setBusy(true);
+    setNote("");
+    setIsError(false);
+    try {
+      const res = await apiRequest<Record<string, unknown>>(
+        `/api/v1/agent/chat/turns/${encodeURIComponent(requestId)}/control-cancel`,
+        { method: "POST" }
+      );
+      const nextCard =
+        res?.card && typeof res.card === "object"
+          ? (res.card as { type?: string; data?: Record<string, unknown> })
+          : null;
+      const nextData =
+        nextCard?.data && typeof nextCard.data === "object"
+          ? nextCard.data
+          : {
+              ...data,
+              status: "cancelled",
+              cancelled: true,
+              message: "已取消本次控制调整。",
+            };
+      const nextType =
+        nextCard?.type === "control_receipt" || nextCard?.type === "control_t2_blocked"
+          ? nextCard.type
+          : "control_confirmation";
+      setOverrideCard({ type: nextType, data: nextData });
+      setNote(
+        typeof nextData.message === "string" && nextData.message
+          ? calmChatMessage(nextData.message)
+          : "已取消本次控制调整。"
+      );
+      onUpdated?.();
+    } catch (err) {
+      setIsError(true);
+      setNote(calmChatMessage(errorMessage(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRefreshConfirmation() {
     if (busy) return;
     setBusy(true);
@@ -377,15 +570,60 @@ export function ControlBatchCard({
     }
   }
 
+  const isCancelled = data.status === "cancelled" || Boolean(data.cancelled);
+
+  if (isCancelled) {
+    const cancelMessage =
+      note ||
+      (typeof data.message === "string" && data.message
+        ? calmChatMessage(data.message)
+        : "已取消本次控制调整。");
+    return (
+      <div data-control-card={activeCard.type} style={{ display: "grid", gap: "0.65rem" }}>
+        <div className="chat-card-header">
+          <h2>控制调整已取消</h2>
+          <StatusPill label="已取消" tone="neutral" />
+        </div>
+        {diffs.length > 0 && (
+          <ul
+            style={{
+              listStyle: "none",
+              paddingInlineStart: 0,
+              margin: 0,
+              display: "grid",
+              gap: "0.35rem",
+              opacity: 0.75,
+            }}
+          >
+            {diffs.map((item, idx) => {
+              const beforeText = formatDiffValue(item.before);
+              const afterText = formatDiffValue(item.after);
+              return (
+                <li key={`${item.op_id || item.target}-${idx}`}>
+                  <strong>{item.title || item.target}</strong>
+                  {" · "}
+                  <span>{beforeText === afterText ? `保持 ${afterText}` : `${beforeText} → ${afterText}`}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="hint" role={isError ? "alert" : "status"} style={{ margin: 0 }}>
+          {cancelMessage}
+        </p>
+      </div>
+    );
+  }
+
   if (activeCard.type === "control_t2_blocked") {
     const reason = typeof data.reason === "string" ? calmChatMessage(data.reason) : "";
     return (
-      <div data-control-card="control_t2_blocked">
+      <div data-control-card="control_t2_blocked" style={{ display: "grid", gap: "0.65rem" }}>
         <div className="chat-card-header">
           <h2>受保护设置未执行</h2>
           <StatusPill label="T2 · 仅限手动操作" tone="amber" />
         </div>
-        {reason && <p>{reason}</p>}
+        {reason && <p style={{ margin: 0 }}>{reason}</p>}
         <BlockedT2Section items={blocked} />
       </div>
     );
@@ -397,7 +635,7 @@ export function ControlBatchCard({
     const undoable = data.undoable !== false && Boolean(batchId);
 
     return (
-      <div data-control-card="control_receipt">
+      <div data-control-card="control_receipt" style={{ display: "grid", gap: "0.65rem" }}>
         <div className="chat-card-header">
           <h2>{isUndone ? "控制改动已撤销" : "控制执行回执"}</h2>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
@@ -422,13 +660,17 @@ export function ControlBatchCard({
               </tr>
             </thead>
             <tbody>
-              {diffs.map((item, idx) => (
-                <tr key={`${item.op_id || item.target}-${idx}`}>
-                  <td>{item.title || item.target}</td>
-                  <td>{formatDiffValue(item.before)}</td>
-                  <td>{formatDiffValue(item.after)}</td>
-                </tr>
-              ))}
+              {diffs.map((item, idx) => {
+                const beforeText = formatDiffValue(item.before);
+                const afterText = formatDiffValue(item.after);
+                return (
+                  <tr key={`${item.op_id || item.target}-${idx}`}>
+                    <td>{item.title || item.target}</td>
+                    <td>{beforeText}</td>
+                    <td>{beforeText === afterText ? "保持不变" : afterText}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -436,7 +678,7 @@ export function ControlBatchCard({
         <BlockedT2Section items={blocked} />
 
         {undoable && (
-          <div className="actions">
+          <div className="actions" style={{ marginTop: "0.35rem" }}>
             {isUndone ? (
               <StatusPill label="已撤销" tone="neutral" />
             ) : (
@@ -452,7 +694,7 @@ export function ControlBatchCard({
         )}
 
         {note && (
-          <p className="hint" role={isError ? "alert" : "status"}>
+          <p className="hint" role={isError ? "alert" : "status"} style={{ margin: 0 }}>
             {note}
           </p>
         )}
@@ -466,7 +708,7 @@ export function ControlBatchCard({
     : [];
 
   return (
-    <div data-control-card="control_confirmation">
+    <div data-control-card="control_confirmation" style={{ display: "grid", gap: "0.65rem" }}>
       <div className="chat-card-header">
         <h2>待确认控制改动</h2>
         <StatusPill
@@ -505,6 +747,8 @@ export function ControlBatchCard({
         <ul style={{ listStyle: "none", paddingInlineStart: 0, margin: 0, display: "grid", gap: "0.4rem" }}>
           {diffs.map((item) => {
             const checked = selectedOpIds.includes(item.op_id);
+            const beforeText = formatDiffValue(item.before);
+            const afterText = formatDiffValue(item.after);
             return (
               <li key={item.op_id}>
                 <label style={{ display: "flex", gap: "0.45rem", alignItems: "flex-start" }}>
@@ -518,7 +762,7 @@ export function ControlBatchCard({
                     <strong>{item.title || item.target}</strong>
                     {" · "}
                     <span>
-                      {formatDiffValue(item.before)} → {formatDiffValue(item.after)}
+                      {beforeText === afterText ? `保持 ${afterText}` : `${beforeText} → ${afterText}`}
                     </span>
                     {item.risk_tier ? ` (${item.risk_tier})` : ""}
                   </span>
@@ -539,7 +783,7 @@ export function ControlBatchCard({
 
       <BlockedT2Section items={blocked} />
 
-      <div className="actions">
+      <div className="actions" style={{ marginTop: "0.35rem" }}>
         <button
           type="button"
           className="primary"
@@ -551,6 +795,13 @@ export function ControlBatchCard({
         <button
           type="button"
           disabled={busy}
+          onClick={() => void handleCancel()}
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={busy}
           onClick={() => void handleRefreshConfirmation()}
         >
           刷新状态
@@ -558,7 +809,7 @@ export function ControlBatchCard({
       </div>
 
       {note && (
-        <p className="hint" role={isError ? "alert" : "status"}>
+        <p className="hint" role={isError ? "alert" : "status"} style={{ margin: 0 }}>
           {note}
         </p>
       )}

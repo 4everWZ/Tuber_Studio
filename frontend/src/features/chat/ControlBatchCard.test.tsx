@@ -257,4 +257,173 @@ describe("ControlBatchCard", () => {
     expect(screen.getByText("T2 · 仅限手动操作")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "打开设置" })).toHaveAttribute("href", "#settings");
   });
+
+  it("cancels control_confirmation via control-cancel and renders cancelled card state", async () => {
+    const cancelCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        if (url === "/api/v1/agent/chat/turns/req-cancel/control-cancel" && method === "POST") {
+          cancelCalls.push(url);
+          return Response.json({
+            request_id: "req-cancel",
+            card: {
+              type: "control_confirmation",
+              data: {
+                request_id: "req-cancel",
+                status: "cancelled",
+                cancelled: true,
+                message: "已取消本次控制调整。",
+                diffs: [
+                  {
+                    op_id: "op-1",
+                    domain: "operations",
+                    target: "pipelines.inbox_enabled",
+                    title: "消息响应管道开关",
+                    before: "未运行（总开关关闭）",
+                    after: true,
+                  },
+                ],
+              },
+            },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    const { container } = render(
+      <ControlBatchCard
+        requestId="req-cancel"
+        type="control_confirmation"
+        initial={{
+          request_id: "req-cancel",
+          scope: "schedule",
+          diffs: [
+            {
+              op_id: "op-1",
+              domain: "operations",
+              target: "pipelines.inbox_enabled",
+              title: "消息响应管道开关",
+              before: "未运行（总开关关闭）",
+              after: true,
+            },
+          ],
+        }}
+      />
+    );
+
+    const actions = container.querySelector(".actions") as HTMLElement;
+    expect(actions).not.toBeNull();
+    expect(actions.style.marginTop).not.toBe("");
+    const cancelBtn = screen.getByRole("button", { name: "取消" });
+    expect(cancelBtn).toBeInTheDocument();
+
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText("已取消")).toBeInTheDocument();
+    });
+    expect(cancelCalls).toEqual(["/api/v1/agent/chat/turns/req-cancel/control-cancel"]);
+    expect(screen.getByText("已取消本次控制调整。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认执行所选项" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "刷新状态" })).not.toBeInTheDocument();
+  });
+
+  it("formats schedule objects, plain dicts, health summaries, and unchanged diffs without raw JSON", () => {
+    const { container } = render(
+      <ControlBatchCard
+        requestId="req-fmt"
+        type="control_confirmation"
+        initial={{
+          request_id: "req-fmt",
+          scope: "schedule",
+          diffs: [
+            {
+              op_id: "op-noop",
+              domain: "operations",
+              target: "pipelines.inbox_enabled",
+              title: "消息响应管道开关",
+              before: true,
+              after: true,
+            },
+            {
+              op_id: "op-sched-once",
+              domain: "operations",
+              target: "schedules.create",
+              title: "创建定时自主运营",
+              before: null,
+              after: {
+                kind: "once_window",
+                label: "今晚私信时段",
+                start_local: "2026-12-01 22:00",
+                end_local: "2026-12-01 23:00",
+                timezone: "Asia/Taipei",
+                scope_inbox: true,
+                scope_discovery: false,
+                session_override: { pipelines: { inbox_enabled: true } },
+              },
+            },
+            {
+              op_id: "op-sched-daily",
+              domain: "operations",
+              target: "schedules.create",
+              title: "每日运营排班",
+              before: null,
+              after: {
+                kind: "daily_window",
+                label: "晚间运营",
+                start_time: "20:00",
+                end_time: "22:00",
+                weekdays: [0, 4],
+              },
+            },
+            {
+              op_id: "op-sched-dur",
+              domain: "operations",
+              target: "schedules.create",
+              title: "限时运营",
+              before: null,
+              after: {
+                kind: "duration",
+                duration_minutes: 45,
+                timezone: "Asia/Taipei",
+              },
+            },
+            {
+              op_id: "op-health",
+              domain: "system",
+              target: "system.health",
+              title: "系统健康与运行摘要",
+              before: {
+                model: { chat_model: "qwen3-omni", background_model: "qwen3-27b" },
+                gateway: { connected: true, latency_ms: 15 },
+                operations: { quotas: { used_per_hour: 1, max_per_hour: 5, used_per_day: 2, max_per_day: 20 } },
+              },
+              after: {
+                model: { chat_model: "qwen3-omni", background_model: "qwen3-27b" },
+                gateway: { connected: true, latency_ms: 15 },
+                operations: { quotas: { used_per_hour: 1, max_per_hour: 5, used_per_day: 2, max_per_day: 20 } },
+              },
+            },
+          ],
+        }}
+      />
+    );
+
+    const text = container.textContent || "";
+    expect(text).not.toContain("{");
+    expect(text).not.toContain("}");
+    expect(text).not.toContain("开启 → 开启");
+    expect(text).toContain("保持 开启");
+    expect(text).toContain("今晚私信时段");
+    expect(text).toContain("2026-12-01 22:00 至 2026-12-01 23:00");
+    expect(text).toContain("仅私信");
+    expect(text).toContain("周一、周五 20:00–22:00");
+    expect(text).toContain("持续 45 分钟");
+    expect(text).toContain("网关正常 (15 ms)");
+  });
 });

@@ -19,6 +19,7 @@ from ...agent.api.owner_memory import (
     build_memory_proposal,
 )
 from ...agent.chat import OperatorChat
+from ...agent.chat.dispatcher.control_handlers import cancel_control_batch as _cancel_control_batch
 from ...agent.chat.lookup.reply_operations import ReplySelection, attach_reply_operations
 from ...agent.chat.models import ChatTurn, ControlConfirmation
 from ...agent.memory_organizer import MemorySuggestion
@@ -162,6 +163,15 @@ def register_agent_routes(
     )
     async def refresh_confirmation(request_id: UUID):
         return await operator_chat.refresh_confirmation(str(request_id))
+
+    @app.post(
+        prefix + "/chat/turns/{request_id}/control-cancel",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["agent"],
+    )
+    async def cancel_control_batch(request_id: UUID):
+        return await _cancel_control_batch(operator_chat.dispatcher, str(request_id))
 
     # --- Private Call Voice, Avatars, Memory Guards, and Work Routing (10) ---
     call_prefix = prefix + "/private-call"

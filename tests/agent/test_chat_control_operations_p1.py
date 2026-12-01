@@ -346,3 +346,104 @@ async def test_p1_chat_operations_schedule_stop_t2_split_and_system_health(setti
         assert auto_after["active_overrides"]["active"] is False
 
     await event_stream.aclose()
+
+
+async def test_p0_control_cancel_idempotency_inactive_master_pipeline_and_health_read_mode(
+    settings, monkeypatch
+):
+    app = create_app(settings, adapter=ControlledPlatform())
+    rt = app.state.runtime
+    rt.settings.provider_keys = {"omni": "secret-read-mode-key"}
+    rt.settings.data["omni"]["base_url"] = "http://192.168.50.99:8000/v1"
+    rt.settings.data["omni"]["model"] = "qwen3-omni-30b"
+    rt.settings.data["omni"]["responses_model"] = "qwen3-27b-bg"
+    rt.gateway_diagnostics = {"connected": True, "latency_ms": 12.0}
+
+    facade = operations_facade(rt)
+    operator_chat = _operator_chat_from_app(app)
+    audit = operator_chat.dispatcher.control_audit
+
+    # Configure inbox_enabled=True while master switch automation.enabled remains False.
+    await rt.browsing.configure({"inbox_enabled": True, "discovery_enabled": False}, scope="persistent")
+    assert facade.status()["policy"]["enabled"] is False
+
+    utc_now = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    local_now = utc_now.astimezone(ZoneInfo(facade.operation_timezone()))
+    monkeypatch.setattr(operator_facts, "now", lambda _browsing: local_now)
+    monkeypatch.setattr(schedule_kernel, "time", SimpleNamespace(time=utc_now.timestamp))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
+        # 1. Inactive master switch clarifies pipeline diff instead of misleading True -> True.
+        req_cancel = str(uuid4())
+        r_sched = await client.post(
+            CHAT,
+            json={
+                "request_id": req_cancel,
+                "message": "今晚10点到11点只开私信，不要开主动刷视频",
+                "intent": {"action": "configure_control", "control_domains": ["operations"]},
+            },
+        )
+        assert r_sched.status_code == 200, r_sched.text
+        card = r_sched.json()["card"]
+        assert card["type"] == "control_confirmation"
+        inbox_diff = next(d for d in card["data"]["diffs"] if d["target"] == "pipelines.inbox_enabled")
+        assert inbox_diff["before"] != True  # noqa: E712 — must not render misleading 开启 -> 开启
+        assert "总开关" in str(inbox_diff["before"])
+        assert any("自主运营总开关处于关闭状态" in w for w in card["data"]["warnings"])
+        assert audit.get_pending_preview(req_cancel) is not None
+
+        # 2. Cancel pending confirmation: clears pending preview, creates no schedules/overrides, is idempotent.
+        cancel_res = (await client.post(f"{CHAT}/turns/{req_cancel}/control-cancel")).raise_for_status().json()
+        assert cancel_res["card"]["type"] == "control_confirmation"
+        assert cancel_res["card"]["data"]["status"] == "cancelled"
+        assert cancel_res["card"]["data"]["message"] == "已取消本次控制调整。"
+        assert audit.get_pending_preview(req_cancel) is None
+        assert facade.list_schedules() == []
+        assert facade.active_overrides()["active"] is False
+
+        # Repeat cancel is idempotent.
+        cancel_again = (await client.post(f"{CHAT}/turns/{req_cancel}/control-cancel")).raise_for_status().json()
+        assert cancel_again["card"]["data"]["status"] == "cancelled"
+
+        # Confirming or refreshing a cancelled turn is rejected with 409.
+        confirm_after_cancel = await client.post(
+            f"{CHAT}/turns/{req_cancel}/control-confirm",
+            json={"selected_op_ids": [d["op_id"] for d in card["data"]["diffs"]]},
+        )
+        assert confirm_after_cancel.status_code == 409
+        refresh_after_cancel = await client.post(f"{CHAT}/turns/{req_cancel}/refresh-confirmation")
+        assert refresh_after_cancel.status_code == 409
+
+        # Persisted turn reflects cancelled state.
+        persisted = (await client.get(f"{CHAT}/turns/{req_cancel}")).raise_for_status().json()
+        assert persisted["card"]["data"]["status"] == "cancelled"
+
+        # 3. Read mode with ["system", "operations"] must format health summary + control_receipt, never str(dict).
+        req_health = str(uuid4())
+        r_health = await client.post(
+            CHAT,
+            json={
+                "request_id": req_health,
+                "message": "查一下当前系统状态、网关连通和运营配额健康度",
+                "intent": {
+                    "action": "configure_control",
+                    "control_domains": ["system", "operations"],
+                    "control_mode": "read",
+                },
+            },
+        )
+        assert r_health.status_code == 200, r_health.text
+        health_body = r_health.json()
+        assert "{'status'" not in health_body["reply_text"]
+        assert "当前系统与配额健康摘要" in health_body["reply_text"]
+        assert "网关：正常" in health_body["reply_text"]
+        assert health_body["card"]["type"] == "control_receipt"
+        assert health_body["card"]["data"]["undoable"] is False
+        assert health_body["card"]["data"]["diffs"][0]["target"] == "system.health"
+        wire = json.dumps(health_body, ensure_ascii=False)
+        assert "secret-read-mode-key" not in wire
+        assert "192.168.50.99" not in wire
+
+        # Cancelling an already-executed control_receipt fails cleanly with 409.
+        cancel_receipt = await client.post(f"{CHAT}/turns/{req_health}/control-cancel")
+        assert cancel_receipt.status_code == 409

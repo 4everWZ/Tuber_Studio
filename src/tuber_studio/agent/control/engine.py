@@ -274,6 +274,13 @@ def _sanitize_action_after(target: str, result: Any, fallback: Any) -> Any:
     return result
 
 
+def _operations_master_enabled(prov: Any, runtime: Any) -> bool | None:
+    try:
+        return bool(prov.read_value(runtime, "automation.enabled", scope="session"))
+    except Exception:
+        return None
+
+
 class ControlPlaneEngine:
     """Executes control batches with macro expansion, T0/T1/T2 gating, rollback, and drift-safe undo."""
 
@@ -325,12 +332,19 @@ class ControlPlaneEngine:
         """Deterministically expand macros, split T2 ops, validate values, and compute diffs & scope hash."""
         expanded = self._expand_batch_ops(batch.ops)
         has_schedule_create = any(op.target in {"schedule.create", "schedules.create"} for op in expanded)
+        has_ops_start = any(
+            op.domain == "operations"
+            and op.target in {"automation.start", "automation.enabled"}
+            and op.value is True
+            for op in expanded
+        )
 
         executable_ops: list[ControlOp] = []
         diffs: list[ControlDiffItem] = []
         blocked_t2_ops: list[BlockedT2Item] = []
         warnings: list[str] = []
         touched_domains: list[str] = []
+        ops_master_inactive_warning = False
 
         for op in expanded:
             if op.domain not in touched_domains:
@@ -381,6 +395,21 @@ class ControlPlaneEngine:
                 # Schedule creation consumes field ops into a future schedule; Undo must never cancel schedules.
                 reversible = not (batch.scope == "schedule" and has_schedule_create)
 
+            # Clarify dormant pipeline configuration when autonomous operations master switch is off
+            # so schedule/pipeline diffs never read like a misleading active-to-active no-op.
+            if (
+                op.domain == "operations"
+                and op.target in {"pipelines.inbox_enabled", "pipelines.discovery_enabled"}
+            ):
+                master_enabled = _operations_master_enabled(prov, runtime)
+                if master_enabled is False:
+                    if batch.scope == "schedule" and has_schedule_create:
+                        if before is True:
+                            before = "未运行（总开关关闭）"
+                        ops_master_inactive_warning = True
+                    elif not has_ops_start:
+                        ops_master_inactive_warning = True
+
             executable_ops.append(op)
             diffs.append(
                 ControlDiffItem(
@@ -408,6 +437,11 @@ class ControlPlaneEngine:
         )
         if blocked_t2_ops and diffs:
             warnings.append("已跳过需在设置页手动操作的高风险项。")
+        if ops_master_inactive_warning:
+            if has_schedule_create:
+                warnings.append("当前自主运营总开关处于关闭状态，以下管道设置将在排班时段内自动生效。")
+            else:
+                warnings.append("当前自主运营总开关处于关闭状态，调整管道开关后需开启自主运营才会生效。")
 
         return ControlPlanPreview(
             scope=batch.scope,
