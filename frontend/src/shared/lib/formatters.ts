@@ -1,3 +1,5 @@
+import { getEffectiveTimeZone } from "./displayTimezone";
+
 export interface HumanizedKind {
   label: string;
   icon: string;
@@ -27,16 +29,101 @@ export interface RoundReport {
   raw: Record<string, unknown>;
 }
 
-export function parseEpoch(val: string | number | null | undefined): number {
+export function parseEpoch(val: string | number | Date | null | undefined): number {
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? 0 : val.getTime();
+  }
   if (!val) return 0;
   if (typeof val === "number") {
+    if (!Number.isFinite(val) || val <= 0) return 0;
     return val > 1e11 ? val : val * 1000;
   }
-  const d = new Date(val);
+  const trimmed = val.trim();
+  if (!trimmed) return 0;
+  const d = new Date(trimmed);
   return Number.isNaN(d.getTime()) ? 0 : d.getTime();
 }
 
-export function formatRelativeTime(val: string | number | null | undefined): string {
+interface FormattedDateParts {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+  second: string;
+}
+
+function extractDateParts(ms: number, timeZone?: string): FormattedDateParts | null {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return null;
+  const effectiveTz = getEffectiveTimeZone(timeZone);
+  const options: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    ...(effectiveTz ? { timeZone: effectiveTz } : {}),
+  };
+  const parts = new Intl.DateTimeFormat("en-US", options).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      map[part.type] = part.value;
+    }
+  }
+  const hour = map.hour === "24" ? "00" : (map.hour || "00").padStart(2, "0");
+  return {
+    year: map.year || "0000",
+    month: (map.month || "01").padStart(2, "0"),
+    day: (map.day || "01").padStart(2, "0"),
+    hour,
+    minute: (map.minute || "00").padStart(2, "0"),
+    second: (map.second || "00").padStart(2, "0"),
+  };
+}
+
+export interface TimestampFormatOptions {
+  includeSeconds?: boolean;
+  timeZone?: string;
+  fallback?: string;
+}
+
+/** Format a timestamp as 24-hour `YYYY-MM-DD HH:mm` (or `YYYY-MM-DD HH:mm:ss`) in the active display timezone. */
+export function formatTimestamp(
+  val: string | number | Date | null | undefined,
+  options: TimestampFormatOptions = {}
+): string {
+  const { includeSeconds = false, timeZone, fallback = "—" } = options;
+  const ms = parseEpoch(val);
+  if (!ms) return fallback;
+  const parts = extractDateParts(ms, timeZone);
+  if (!parts) return fallback;
+  const hm = `${parts.hour}:${parts.minute}`;
+  return `${parts.year}-${parts.month}-${parts.day} ${includeSeconds ? `${hm}:${parts.second}` : hm}`;
+}
+
+/** Format a timestamp as 24-hour `HH:mm:ss` (or `HH:mm`) in the active display timezone. */
+export function formatClockTime(
+  val: string | number | Date | null | undefined = Date.now(),
+  options: TimestampFormatOptions = {}
+): string {
+  const { includeSeconds = true, timeZone, fallback = "—" } = options;
+  const ms = parseEpoch(val);
+  if (!ms) return fallback;
+  const parts = extractDateParts(ms, timeZone);
+  if (!parts) return fallback;
+  return includeSeconds
+    ? `${parts.hour}:${parts.minute}:${parts.second}`
+    : `${parts.hour}:${parts.minute}`;
+}
+
+export function formatRelativeTime(
+  val: string | number | null | undefined,
+  options: { timeZone?: string } = {}
+): string {
   const time = parseEpoch(val);
   if (!time) return "未知时间";
   const now = Date.now();
@@ -47,18 +134,19 @@ export function formatRelativeTime(val: string | number | null | undefined): str
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
 
-  const d = new Date(time);
-  const today = new Date();
-  const isYesterday =
-    d.getDate() === today.getDate() - 1 &&
-    d.getMonth() === today.getMonth() &&
-    d.getFullYear() === today.getFullYear();
+  const targetParts = extractDateParts(time, options.timeZone);
+  const yesterdayParts = extractDateParts(now - 86400_000, options.timeZone);
+  if (!targetParts) return "未知时间";
 
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const timeStr = `${targetParts.hour}:${targetParts.minute}`;
+  const isYesterday =
+    yesterdayParts !== null &&
+    targetParts.year === yesterdayParts.year &&
+    targetParts.month === yesterdayParts.month &&
+    targetParts.day === yesterdayParts.day;
 
   if (isYesterday) return `昨天 ${timeStr}`;
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${timeStr}`;
+  return `${targetParts.month}-${targetParts.day} ${timeStr}`;
 }
 
 export function humanizeKind(kind: string | null | undefined): HumanizedKind {

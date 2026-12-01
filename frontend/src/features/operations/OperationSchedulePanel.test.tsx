@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DISPLAY_TIMEZONE_STORAGE_KEY, setDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { operationsStore } from "@/shared/operations/operationsStore";
 import type { OperationScheduleCloseoutRun, OperationScheduleItem } from "@/shared/operations/types";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
@@ -38,6 +39,10 @@ function actions() {
 }
 
 describe("OperationSchedulePanel", () => {
+  afterEach(() => {
+    localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
+    setDisplayTimezone("");
+  });
   it("triggers 1-hour timed duration run and supports window creation and cancellation", async () => {
     const user = userEvent.setup();
     const onCreateSchedule = vi.fn().mockResolvedValue(null);
@@ -234,5 +239,43 @@ describe("OperationSchedulePanel", () => {
     expect(screen.getByRole("link", { name: "打开视频任务" })).toHaveAttribute("href", "#videos/video-42");
     await user.click(recover);
     expect(handlers.onPrepareVideo).toHaveBeenCalledExactlyOnceWith("schedule-expired", "closeout-1");
+  });
+
+  it("formats schedule epoch timestamps in 24h using the selected UI display timezone", () => {
+    setDisplayTimezone("UTC");
+    const epochSchedule: OperationScheduleItem = {
+      id: "sch-epoch",
+      kind: "once_window",
+      label: "跨日窗口",
+      status: "active",
+      enabled: true,
+      scope_discovery: true,
+      scope_inbox: true,
+      start_at: 1796140800, // 2026-12-01T16:00:00Z
+      end_at: 1796144400, // 2026-12-01T17:00:00Z
+      start_local_display: "2026-12-02 00:00",
+      end_local_display: "2026-12-02 01:00",
+      weekdays: [],
+      weekday_labels: [],
+      timezone: "Asia/Taipei",
+      created_at: 100,
+      updated_at: 100,
+    };
+
+    render(
+      <OperationSchedulePanel
+        status={makeStatus({
+          state: "running",
+          policy: { enabled: true, emergency: false },
+          active_schedule: epochSchedule,
+          schedules: [epochSchedule],
+        })}
+        {...actions()}
+      />
+    );
+
+    expect(screen.getByText(/预计 2026-12-01 17:00 自动停止/)).toBeInTheDocument();
+    expect(screen.getByText(/2026-12-01 16:00 ~ 2026-12-01 17:00/)).toBeInTheDocument();
+    expect(screen.getByText(/界面显示：UTC/)).toBeInTheDocument();
   });
 });

@@ -78,7 +78,9 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [automation, setAutomation] = useState<AutomationSummary | null>(null);
   const [account, setAccount] = useState<BilibiliAccountSummary | null>(null);
-  const [unreadIssuesCount, setUnreadIssuesCount] = useState(0);
+  const [remoteUnreadIssuesCount, setRemoteUnreadIssuesCount] = useState(0);
+  const [localUnreadIssuesCount, setLocalUnreadIssuesCount] = useState(0);
+  const unreadIssuesCount = remoteUnreadIssuesCount + localUnreadIssuesCount;
   const [route, setRoute] = useState<ParsedRoute>(() =>
     typeof window !== "undefined" ? parseHashRoute(window.location.hash) : parseHashRoute("#chat")
   );
@@ -96,6 +98,8 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
     setAuthenticated(false);
     setWsConnected(false);
     setBooting(false);
+    setRemoteUnreadIssuesCount(0);
+    setLocalUnreadIssuesCount(0);
   }, []);
 
   useEffect(() => {
@@ -140,7 +144,9 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
     if (results[1].status === "fulfilled") setAccount(results[1].value);
     if (results[2].status === "fulfilled") {
       const issues = results[2].value.issue_history || [];
-      setUnreadIssuesCount(issues.filter((item) => (item.unread_occurrences ?? item.occurrences ?? 1) > 0).length);
+      setRemoteUnreadIssuesCount(
+        issues.filter((item) => (item.unread_occurrences ?? item.occurrences ?? 1) > 0).length
+      );
     }
   }, []);
 
@@ -311,11 +317,32 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  // Track error issue badge count when workspace issues fire locally
+  // Track issue badge count across both IssueLogStore sync events and local workspace errors
   useEffect(() => {
-    return subscribeWorkspaceIssues(() => {
-      setUnreadIssuesCount((count) => count + 1);
+    let storeSynced = false;
+    const onStoreSync = (event: Event) => {
+      storeSynced = true;
+      const detail = (
+        event as CustomEvent<{ localUnreadCount?: number; remoteUnreadCount?: number | null }>
+      ).detail;
+      if (!detail) return;
+      if (typeof detail.localUnreadCount === "number") {
+        setLocalUnreadIssuesCount(detail.localUnreadCount);
+      }
+      if (typeof detail.remoteUnreadCount === "number") {
+        setRemoteUnreadIssuesCount(detail.remoteUnreadCount);
+      }
+    };
+    window.addEventListener("aqua:issue-unread-sync", onStoreSync);
+    const unsub = subscribeWorkspaceIssues(() => {
+      if (!storeSynced) {
+        setLocalUnreadIssuesCount((count) => count + 1);
+      }
     });
+    return () => {
+      window.removeEventListener("aqua:issue-unread-sync", onStoreSync);
+      unsub();
+    };
   }, []);
 
   const navigate = useCallback((hash: string) => {

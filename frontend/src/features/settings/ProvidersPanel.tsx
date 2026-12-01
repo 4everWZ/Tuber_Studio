@@ -202,6 +202,7 @@ export function ProvidersPanel() {
   }
 
   const maxFramesCap = omni?.video_options?.frame_strategy === "joint" ? 8 : 24;
+  const isContainerGateway = /^https?:\/\/omni-gateway(?::\d+)?(?:\/|$)/i.test(form.baseUrl.trim());
 
   return (
     <section
@@ -366,15 +367,21 @@ export function ProvidersPanel() {
           <details className={`provider-section ${styles.providerSection}`}>
             <summary>共用连接与凭据</summary>
             <label>
-              网关 API 地址
+              网关 API 地址（支持自托管地址）
               <input
                 id="omni-base-url"
                 type="url"
                 required
+                aria-describedby="omni-base-url-hint"
                 value={form.baseUrl}
                 onChange={(event) => updateField("baseUrl", event.target.value)}
               />
             </label>
+            <p id="omni-base-url-hint" className="hint">
+              {isContainerGateway
+                ? "当前为容器／服务内部网关默认地址（omni-gateway）；若接入独立部署或本机推理网关，可直接修改为实际的 OpenAI 兼容 /v1 地址。"
+                : "填写 Omni 网关的 OpenAI 兼容 /v1 接口地址；容器编排环境默认使用服务内网网关（如 http://omni-gateway:8000/v1）。"}
+            </p>
             <label>
               应用凭据
               <input

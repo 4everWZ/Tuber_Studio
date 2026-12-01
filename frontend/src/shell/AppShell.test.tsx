@@ -223,4 +223,55 @@ describe("AppShell", () => {
       vi.useRealTimers();
     }
   });
+
+  it("updates topbar unread issues badge immediately when aqua:issue-unread-sync fires", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/system/settings")) {
+          return Response.json({ local_access: false, omni: { model: "demo" } });
+        }
+        if (url.endsWith("/api/v1/system/status")) {
+          return Response.json({ state: "stopped", character: { id: "whale", display_name: "Aqua" } });
+        }
+        if (url.endsWith("/api/v1/system/settings/performance")) {
+          return Response.json({ pets_enabled: true, avatar_enabled: false });
+        }
+        if (url.endsWith("/api/v1/operations/automation")) {
+          return Response.json({ state: "off", policy: { enabled: false } });
+        }
+        if (url.endsWith("/api/v1/operations/account/bilibili")) {
+          return Response.json({ state: "logged_in", profile: { name: "测试号" } });
+        }
+        if (url.endsWith("/api/v1/operations/discovery/records")) {
+          return Response.json({ issue_history: [{ id: "r1", unread_occurrences: 1 }] });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<AppShell renderRoute={(route) => <div data-testid="route-slot">{route.page}</div>} />);
+    await waitFor(() => {
+      expect(document.getElementById("workspace-issues")?.textContent).toBe("告警与错误 · 1");
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("aqua:issue-unread-sync", {
+          detail: { localUnreadCount: 1, remoteUnreadCount: 1 },
+        })
+      );
+    });
+    expect(document.getElementById("workspace-issues")?.textContent).toBe("告警与错误 · 2");
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("aqua:issue-unread-sync", {
+          detail: { localUnreadCount: 0, remoteUnreadCount: 0 },
+        })
+      );
+    });
+    expect(document.getElementById("workspace-issues")?.textContent).toBe("告警与错误");
+  });
 });

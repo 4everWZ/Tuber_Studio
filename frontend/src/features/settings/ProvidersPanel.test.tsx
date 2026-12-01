@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { characterDisplayStore } from "@/shared/hooks/useCharacterDisplay";
 import { clearDirtyRegistry, hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
+import { DISPLAY_TIMEZONE_STORAGE_KEY, setDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { SettingsPage } from "./SettingsPage";
 import { buildOmniSettingsPayload } from "./types";
@@ -60,6 +61,8 @@ describe("ProvidersPanel & SettingsPage", () => {
   afterEach(() => {
     characterDisplayStore.reset();
     clearDirtyRegistry();
+    localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
+    setDisplayTimezone("");
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -427,5 +430,58 @@ describe("ProvidersPanel & SettingsPage", () => {
       expect(container.querySelector("#artwork-reference-result")?.textContent).toBe("已恢复默认设置。");
     });
     expect(qFieldset.querySelector("p")?.textContent).toBe("默认图");
+
+    // Verify natural Chinese copy & zero empty headings
+    expect(container.textContent).not.toContain("一只宠物");
+    const headings = Array.from(container.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+    expect(headings.every((el) => el.textContent?.trim().length)).toBe(true);
+  });
+
+  it("renders UI display timezone selector on SettingsPage and container gateway hint on ProvidersPanel", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({})));
+
+    const settingsWithContainerGateway = makeSettingsPayload({
+      omni: {
+        base_url: "http://omni-gateway:8000/v1",
+        model: "omni-default",
+        responses_model: "llm-default",
+        operations_max_tokens: 2048,
+        enable_thinking: true,
+        video_options: { max_frames: 5, frame_strategy: "per_frame" },
+        responses_options: { parallel_reads: 2, max_output_tokens: 4096 },
+      },
+    });
+
+    const { container } = render(
+      <AppSessionProvider value={makeSession({ settings: settingsWithContainerGateway })}>
+        <SettingsPage />
+      </AppSessionProvider>
+    );
+
+    const tzSelect = container.querySelector<HTMLSelectElement>("#display-timezone-select")!;
+    expect(tzSelect).not.toBeNull();
+    expect(container.querySelector("#display-timezone-note")?.textContent).toContain(
+      "不会修改 B站浏览器指纹"
+    );
+
+    fireEvent.change(tzSelect, { target: { value: "Asia/Shanghai" } });
+    expect(localStorage.getItem(DISPLAY_TIMEZONE_STORAGE_KEY)).toBe("Asia/Shanghai");
+
+    fireEvent.change(tzSelect, { target: { value: "__custom__" } });
+    const customInput = container.querySelector<HTMLInputElement>("#display-timezone-custom")!;
+    fireEvent.change(customInput, { target: { value: "Bad/Zone" } });
+    fireEvent.click(container.querySelector("#display-timezone-apply")!);
+    expect(container.querySelector("#display-timezone-state")?.textContent).toContain("无效的 IANA 时区");
+
+    fireEvent.change(customInput, { target: { value: "Asia/Tokyo" } });
+    fireEvent.click(container.querySelector("#display-timezone-apply")!);
+    expect(localStorage.getItem(DISPLAY_TIMEZONE_STORAGE_KEY)).toBe("Asia/Tokyo");
+
+    // Container gateway hint + editable input
+    const baseUrlInput = container.querySelector<HTMLInputElement>("#omni-base-url")!;
+    expect(baseUrlInput.value).toBe("http://omni-gateway:8000/v1");
+    expect(container.querySelector("#omni-base-url-hint")?.textContent).toContain(
+      "容器／服务内部网关默认地址"
+    );
   });
 });

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
-import { dateTime, display } from "@/shared/lib/display";
+import { display } from "@/shared/lib/display";
+import { getDisplayTimezoneLabel, useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
+import { formatTimestamp } from "@/shared/lib/formatters";
 import styles from "./OverviewPage.module.css";
 import {
   buildRetentionRequest,
@@ -19,7 +21,66 @@ const PREVIEW_COUNT_LABELS: Record<string, string> = {
   events: "直播事件",
   sessions: "直播会话",
   dynamic_memory_summaries: "运营记忆摘要",
+  operator_chat_turns: "控制台对话记录",
+  context_history_audit: "上下文历史审计",
+  session_summaries: "会话摘要字段",
 };
+
+const PRESERVED_CATEGORY_LABELS: Record<string, string> = {
+  comments: "公开评论",
+  drafts: "审核草稿",
+  publish_attempts: "发送回执",
+  characters: "角色设定",
+  users: "观众资料",
+  relations: "关系记录",
+  dynamic_posts: "公开动态",
+  dynamic_decisions: "动态决策",
+  dm_inbox: "私信收件箱",
+  dm_drafts: "私信草稿",
+  dm_attempts: "私信回执",
+  relation_events: "关系事件",
+  account_relations: "账号关系",
+  account_relation_events: "账号关系事件",
+  account_writes: "账号写入记录",
+  operation_write_bindings: "来源绑定",
+  operation_write_retries: "发送重试记录",
+  operation_revision_tickets: "修订工单",
+  operation_write_resolutions: "回执核对记录",
+  operation_claims: "任务租约",
+  browsing_intents: "运营意图",
+  browsing_events: "运营事件",
+  browsing_cursors: "评论游标",
+};
+
+interface RetentionLastResultData {
+  cutoff?: string | null;
+  counts?: Record<string, number> | null;
+  cleared_fields?: Record<string, number> | null;
+  preserved?: string[] | null;
+  completed_at?: number | string | null;
+  manual?: boolean | null;
+}
+
+function asRetentionLastResult(raw: unknown): RetentionLastResultData | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  return raw as RetentionLastResultData;
+}
+
+function formatRetentionCountsSummary(counts?: Record<string, number> | null): string {
+  if (!counts || typeof counts !== "object") return "无到期记录";
+  const entries = Object.entries(counts).filter(([, count]) => typeof count === "number");
+  if (entries.length === 0) return "无到期记录";
+  const total = entries.reduce((sum, [, count]) => sum + count, 0);
+  const details = entries
+    .map(([key, count]) => `${PREVIEW_COUNT_LABELS[key] || key} ${count} 条`)
+    .join("、");
+  return `共 ${total} 条（${details}）`;
+}
+
+function formatPreservedCategories(preserved?: string[] | null): string {
+  if (!Array.isArray(preserved) || preserved.length === 0) return "原始评论、私信与审核草稿";
+  return preserved.map((key) => PRESERVED_CATEGORY_LABELS[key] || key).join("、");
+}
 
 interface ActivePreviewState {
   signature: string;
@@ -28,8 +89,10 @@ interface ActivePreviewState {
 }
 
 export function RetentionPanel({ className }: { className?: string }) {
+  const displayTimezone = useDisplayTimezone();
+  const tzLabel = getDisplayTimezoneLabel(displayTimezone);
   const [policy, setPolicy] = useState<RetentionPolicyResponse | null>(null);
-  const [daysInput, setDaysInput] = useState("30");
+  const [daysInput, setDaysInput] = useState("");
   const [neverClean, setNeverClean] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [pendingKind, setPendingKind] = useState<"save" | "preview" | "cleanup" | null>(null);
@@ -65,8 +128,9 @@ export function RetentionPanel({ className }: { className?: string }) {
       policyRef.current = next;
       setPolicy(next);
       if (!dirtyRef.current) {
-        setNeverClean(next.days == null);
-        setDaysInput(String(next.days ?? 30));
+        const isNever = next.days == null;
+        setNeverClean(isNever);
+        setDaysInput(isNever ? "" : String(next.days));
       }
       setPolicyState({
         text: dirtyRef.current ? "有未保存修改，请保存后预览。" : "显示服务已保存策略。",
@@ -167,13 +231,14 @@ export function RetentionPanel({ className }: { className?: string }) {
       >("/api/v1/system/retention/cleanup", {
         body: { before: preview.cutoff, confirm: true },
       });
-      invalidatePreview(`清理已完成，实际结果：${JSON.stringify(result.counts || result)}`, false);
+      invalidatePreview(`清理已完成：${formatRetentionCountsSummary(result.counts)}`, false);
       await loadRetention();
     });
   }
 
   const loaded = Boolean(policy);
   const busy = pendingKind !== null;
+  const lastResult = asRetentionLastResult(policy?.last_result);
   const lastCompleteUtcDay = (() => {
     const d = new Date();
     d.setUTCDate(d.getUTCDate() - 1);
@@ -203,6 +268,7 @@ export function RetentionPanel({ className }: { className?: string }) {
               min={1}
               max={36500}
               step={1}
+              placeholder={neverClean ? "未启用" : "30"}
               required={!neverClean}
               disabled={!loaded || busy || neverClean}
               value={daysInput}
@@ -220,9 +286,13 @@ export function RetentionPanel({ className }: { className?: string }) {
               disabled={!loaded || busy}
               checked={neverClean}
               onChange={(event) => {
+                const checked = event.target.checked;
                 dirtyRef.current = true;
                 setDirty(true);
-                setNeverClean(event.target.checked);
+                setNeverClean(checked);
+                if (!checked && !daysInput.trim()) {
+                  setDaysInput("30");
+                }
               }}
             />
             {" 永不自动清理历史数据"}
@@ -253,17 +323,33 @@ export function RetentionPanel({ className }: { className?: string }) {
             <dd>{policy.days == null ? "永不自动清理" : `保留 ${policy.days} 天`}</dd>
             <dt>自动清理</dt>
             <dd>{policy.enabled ? "已启用" : "已关闭"}</dd>
-            <dt>最近执行（UTC）</dt>
-            <dd>{dateTime(policy.last_run)}</dd>
-            <dt>下次执行（UTC）</dt>
-            <dd>{dateTime(policy.next_run)}</dd>
+            <dt>最近执行（{tzLabel}）</dt>
+            <dd>{formatTimestamp(policy.last_run, { includeSeconds: true, timeZone: displayTimezone })}</dd>
+            <dt>下次执行（{tzLabel}）</dt>
+            <dd>{formatTimestamp(policy.next_run, { includeSeconds: true, timeZone: displayTimezone })}</dd>
           </>
         )}
       </dl>
 
-      <pre id="retention-last-result" className="code-small" hidden={policy?.last_result == null}>
-        {policy?.last_result == null ? "" : JSON.stringify(policy.last_result, null, 2)}
-      </pre>
+      {lastResult && (
+        <div className="win-subgroup-box" style={{ marginTop: 12 }}>
+          <div className="win-subgroup-title">最近一次清理结果</div>
+          <dl id="retention-last-result" className="description-list" style={{ marginTop: 6 }}>
+            <dt>截止时间（{tzLabel}）</dt>
+            <dd>{formatTimestamp(lastResult.cutoff, { includeSeconds: true, timeZone: displayTimezone })}</dd>
+            {lastResult.completed_at != null && (
+              <>
+                <dt>完成时间（{tzLabel}）</dt>
+                <dd>{formatTimestamp(lastResult.completed_at, { includeSeconds: true, timeZone: displayTimezone })}</dd>
+              </>
+            )}
+            <dt>清理条目分类计数</dt>
+            <dd>{formatRetentionCountsSummary(lastResult.counts)}</dd>
+            <dt>保留类别</dt>
+            <dd>{formatPreservedCategories(lastResult.preserved)}</dd>
+          </dl>
+        </div>
+      )}
 
       <div className="win-subgroup-box" style={{ marginTop: 16 }}>
         <div className="win-subgroup-title">手动预览与安全清理</div>
@@ -302,7 +388,9 @@ export function RetentionPanel({ className }: { className?: string }) {
 
         <div id="retention-preview-panel" className={styles.retentionPreview} hidden={!preview}>
           <p id="retention-preview-cutoff" className="hint">
-            {preview ? `删除时间早于 ${preview.cutoff} 的适用记录（UTC，边界不包含）。` : ""}
+            {preview
+              ? `删除时间早于 ${formatTimestamp(preview.cutoff, { includeSeconds: true, timeZone: displayTimezone })}（UTC ${preview.cutoff}，边界不包含）的适用记录。`
+              : ""}
           </p>
           <dl id="retention-preview-counts" className="description-list">
             {preview &&

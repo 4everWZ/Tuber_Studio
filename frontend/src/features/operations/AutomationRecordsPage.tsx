@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet } from "@/shared/api/client";
-import { humanizeStatus } from "@/shared/lib/formatters";
+import { useDisplayTimezone } from "@/shared/lib/displayTimezone";
+import { formatTimestamp, humanizeStatus } from "@/shared/lib/formatters";
 import type { ParsedRoute } from "@/shell/navigation";
 import { OperationsWorkbench, type WorkbenchTab } from "./OperationsWorkbench";
 import styles from "./operations.module.css";
@@ -41,6 +42,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 };
 
 export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
+  const displayTimezone = useDisplayTimezone();
   const routeRoundId =
     route.routeKind === "round" && /^[\w-]+$/.test(route.routeId || "")
       ? route.routeId || null
@@ -404,7 +406,7 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
               >
                 <summary>
                   {item.kind === "top_level" ? "主评" : "跟帖"} · {item.bvid} ·{" "}
-                  {new Date(item.updated_at * 1000).toLocaleString("zh-CN")}
+                  {formatTimestamp(item.updated_at, { includeSeconds: true, timeZone: displayTimezone })}
                 </summary>
                 {item.text && <blockquote className="quoted-text">{item.text}</blockquote>}
                 {item.receipt_id && <p className="hint">平台回执 {item.receipt_id}</p>}

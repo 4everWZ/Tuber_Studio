@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { clearDirtyRegistry, hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
+import { DISPLAY_TIMEZONE_STORAGE_KEY, setDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { CachePanel } from "./CachePanel";
 import { OverviewPage } from "./OverviewPage";
 import { RetentionPanel } from "./RetentionPanel";
@@ -120,6 +121,8 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     clearDirtyRegistry();
+    localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
+    setDisplayTimezone("");
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -243,6 +246,50 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
       before: "2025-01-16T00:00:00.000Z",
       confirm: true,
     });
+    expect(container.querySelector("#retention-cleanup-state")?.textContent).not.toContain("{");
+  });
+
+  it("syncs null policy without conflicting 30-day input and formats last_result in structured <dl> using display timezone", async () => {
+    setDisplayTimezone("Asia/Shanghai");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          days: null,
+          enabled: false,
+          last_run: "2026-12-01T16:05:09Z",
+          next_run: null,
+          last_result: {
+            cutoff: "2026-11-01T16:00:00Z",
+            completed_at: "2026-12-01T16:05:09Z",
+            counts: { context_windows: 3, events: 5 },
+            preserved: ["comments", "drafts"],
+          },
+        })
+      )
+    );
+
+    const { container } = render(
+      <AppSessionProvider value={makeSession()}>
+        <RetentionPanel />
+      </AppSessionProvider>
+    );
+
+    const neverCheckbox = container.querySelector<HTMLInputElement>("#retention-never")!;
+    const daysInput = container.querySelector<HTMLInputElement>("#retention-days")!;
+    await waitFor(() => {
+      expect(neverCheckbox.checked).toBe(true);
+    });
+    expect(daysInput.value).toBe("");
+    expect(container.querySelector("#retention-status")?.textContent).toContain("Asia/Shanghai");
+    expect(container.querySelector("#retention-status")?.textContent).toContain("2026-12-02 00:05:09");
+
+    const lastResultEl = container.querySelector("#retention-last-result")!;
+    expect(lastResultEl.tagName).toBe("DL");
+    expect(lastResultEl.textContent).toContain("2026-11-02 00:00:00");
+    expect(lastResultEl.textContent).toContain("上下文窗口 3 条");
+    expect(lastResultEl.textContent).toContain("公开评论、审核草稿");
+    expect(lastResultEl.textContent).not.toContain("{");
   });
 
   it("CachePanel preserves dirty input edits across background refresh and clears/saves limits", async () => {

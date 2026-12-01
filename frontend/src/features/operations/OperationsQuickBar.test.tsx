@@ -1,12 +1,13 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
+import { DISPLAY_TIMEZONE_STORAGE_KEY, setDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { parseHashRoute } from "@/shell/navigation";
 import { AutomationDashboardPage } from "./AutomationDashboardPage";
 import { AutomationRecordsPage } from "./AutomationRecordsPage";
-import { issueLogStore } from "./IssueLogStore";
+import { formatIssueDiagnostic, issueLogStore } from "./IssueLogStore";
 import { IssuesPage } from "./IssuesPage";
 import { OperationsQuickBar } from "./OperationsQuickBar";
 import { operationsStore } from "@/shared/operations/operationsStore";
@@ -62,6 +63,8 @@ describe("OperationsQuickBar & operationsStore", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
+    setDisplayTimezone("");
     operationsStore.reset();
     issueLogStore.reset();
     clearDirtyRegistry();
@@ -421,5 +424,64 @@ describe("IssuesPage", () => {
 
     resolveAccount(jsonResponse({ state: "logged_in", profile: { name: "大肥鱼本鱼" } }));
     expect(await screen.findByText("已登录")).toBeInTheDocument();
+  });
+
+  it("sanitizes raw Pydantic/finish_reason traces and allows individual ack on client-side transient issues", async () => {
+    const user = userEvent.setup();
+    setDisplayTimezone("UTC");
+
+    const pydanticTrace =
+      "1 validation error for ResponseDecision\nreason\n  String should have at most 40 characters [type=string_too_long]\n    For further information visit https://errors.pydantic.dev/2.10/v/string_too_long";
+    const lengthTrace = "API回复未完整结束（finish_reason=length），本次输出额度为 2048 tokens。";
+
+    expect(formatIssueDiagnostic(pydanticTrace).summary).toContain("模型输出结构校验未通过");
+    expect(formatIssueDiagnostic(pydanticTrace).summary).not.toContain("errors.pydantic.dev");
+    expect(formatIssueDiagnostic(lengthTrace).summary).toContain("单次输出上限");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/operations/discovery/records")) {
+          return jsonResponse({
+            issues: [
+              { id: "iss-pyd", bvid: "BV1pyd", error: pydanticTrace, unread_occurrences: 1, updated_at: 1700000000 },
+              { id: "iss-len", bvid: "BV1len", error: lengthTrace, unread_occurrences: 1, updated_at: 1700000000 },
+            ],
+            issue_history: [],
+          });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    issueLogStore.recordLocal("保存设置失败：网络超时", "#settings");
+    expect(issueLogStore.unreadCount()).toBe(1);
+
+    const { unmount } = render(<IssuesPage />);
+    expect(await screen.findByText(/模型输出结构校验未通过/)).toBeInTheDocument();
+    expect(screen.getByText(/达到单次输出上限/)).toBeInTheDocument();
+    const localTextEl = screen.getByText("保存设置失败：网络超时");
+    expect(localTextEl).toBeInTheDocument();
+    expect(screen.getAllByText(/2023-11-14 22:13:20/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("技术详情")).toHaveLength(2);
+
+    // Individual ack button exists on the client-side transient issue (3 unread items -> 3 buttons)
+    const ackButtons = screen.getAllByRole("button", { name: "标为已读" });
+    expect(ackButtons).toHaveLength(3);
+    expect(issueLogStore.unreadCount()).toBe(3);
+
+    // Click the transient local issue's ack button
+    const localArticle = localTextEl.closest("article")!;
+    await user.click(within(localArticle).getByRole("button", { name: "标为已读" }));
+    expect(issueLogStore.unreadCount()).toBe(2);
+    expect(within(localArticle).getByText(/已读 · /)).toBeInTheDocument();
+
+    // Persistence check across unmount/remount
+    unmount();
+    render(<IssuesPage />);
+    expect(await screen.findByText("保存设置失败：网络超时")).toBeInTheDocument();
+    expect(issueLogStore.unreadCount()).toBe(2);
+    expect(screen.getAllByRole("button", { name: "标为已读" })).toHaveLength(2);
   });
 });

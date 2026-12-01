@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
-import { useIssueLog } from "./IssueLogStore";
+import { formatTimestamp } from "@/shared/lib/formatters";
+import { useIssueLog, type UnifiedIssueEntry } from "./IssueLogStore";
 import styles from "./operations.module.css";
 
 export interface IssuesPanelProps {
@@ -8,7 +10,8 @@ export interface IssuesPanelProps {
 }
 
 export function IssuesPanel({ embedded = false }: IssuesPanelProps) {
-  const { entries, clearAll, acknowledgeOne, refresh } = useIssueLog();
+  const displayTimezone = useDisplayTimezone();
+  const { entries, clearAll, acknowledgeOne, acknowledgeLocal, refresh } = useIssueLog();
   const [severity, setSeverity] = useState<"all" | "warning" | "error">("all");
   const [feedback, setFeedback] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -34,14 +37,16 @@ export function IssuesPanel({ embedded = false }: IssuesPanelProps) {
     }
   }
 
-  async function handleAckOne(
-    key: string,
-    observation: { id: string; updated_at: number; occurrences: number }
-  ) {
+  async function handleAckOne(item: UnifiedIssueEntry) {
     if (busyKey) return;
-    setBusyKey(key);
+    if (!item.observation) {
+      acknowledgeLocal(item.key);
+      setFeedback("已标为已读。");
+      return;
+    }
+    setBusyKey(item.key);
     try {
-      await acknowledgeOne(observation);
+      await acknowledgeOne(item.observation);
       setFeedback("已标为已读。");
     } catch (err) {
       setFeedback(safeMessage(errorMessage(err)));
@@ -107,18 +112,24 @@ export function IssuesPanel({ embedded = false }: IssuesPanelProps) {
           filtered.map((item) => (
             <article key={item.key} className={`issue-row ${styles.issueRow}`}>
               <p>{item.text}</p>
+              {item.detail && (
+                <details className="issue-detail">
+                  <summary>技术详情</summary>
+                  <pre className="code-small">{item.detail}</pre>
+                </details>
+              )}
               <span className="hint">
                 {item.unread > 0 ? `未读 ${item.unread} 次` : "已读"} ·{" "}
-                {new Date(item.time * 1000).toLocaleString("zh-CN")}
+                {formatTimestamp(item.time, { includeSeconds: true, timeZone: displayTimezone })}
               </span>
               {item.href && item.href !== "#issues" && (
                 <a href={item.href}>打开相关位置</a>
               )}
-              {item.observation && item.unread > 0 && (
+              {item.unread > 0 && (
                 <button
                   type="button"
                   disabled={busyKey === item.key || clearingAll}
-                  onClick={() => void handleAckOne(item.key, item.observation!)}
+                  onClick={() => void handleAckOne(item)}
                 >
                   标为已读
                 </button>

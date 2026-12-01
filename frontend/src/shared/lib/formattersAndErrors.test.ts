@@ -1,11 +1,26 @@
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  DISPLAY_TIMEZONE_STORAGE_KEY,
+  getDisplayTimezone,
+  getDisplayTimezoneLabel,
+  setDisplayTimezone,
+} from "./displayTimezone";
 import { safeMessage, webCharacterName } from "./errors";
-import { humanizeRoundReport, humanizeStatus, humanizeTaskReason } from "./formatters";
+import {
+  formatClockTime,
+  formatRelativeTime,
+  formatTimestamp,
+  humanizeRoundReport,
+  humanizeStatus,
+  humanizeTaskReason,
+} from "./formatters";
 import { illustrationStatus, illustrationUrl } from "./operationImage";
 
 describe("shared lib helpers", () => {
   afterEach(() => {
     document.head.innerHTML = "";
+    localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
+    setDisplayTimezone("");
   });
 
   it("masks credentials in safeMessage and formats character names", () => {
@@ -45,5 +60,25 @@ describe("shared lib helpers", () => {
       "/studio/api/v1/operations/illustrations/dynamics/d2/art_9"
     );
     expect(illustrationStatus({ status: "failed", error: "生成超时" })).toBe("生成超时");
+  });
+
+  it("manages UI-only display timezone in localStorage and formats 24h timestamps", () => {
+    expect(getDisplayTimezone()).toBe("");
+    setDisplayTimezone("Asia/Shanghai");
+    expect(localStorage.getItem(DISPLAY_TIMEZONE_STORAGE_KEY)).toBe("Asia/Shanghai");
+    expect(getDisplayTimezone()).toBe("Asia/Shanghai");
+    expect(getDisplayTimezoneLabel()).toBe("Asia/Shanghai");
+
+    const isoMidnightUtcPlus8 = "2026-12-01T16:05:09Z";
+    expect(formatTimestamp(isoMidnightUtcPlus8, { includeSeconds: true })).toBe("2026-12-02 00:05:09");
+    expect(formatTimestamp(isoMidnightUtcPlus8)).toBe("2026-12-02 00:05");
+    expect(formatClockTime(isoMidnightUtcPlus8)).toBe("00:05:09");
+
+    setDisplayTimezone("UTC");
+    expect(formatTimestamp(isoMidnightUtcPlus8, { includeSeconds: true })).toBe("2026-12-01 16:05:09");
+    expect(formatClockTime(isoMidnightUtcPlus8)).toBe("16:05:09");
+    expect(formatRelativeTime("2026-01-02T03:04:05Z")).toBe("01-02 03:04");
+
+    expect(() => setDisplayTimezone("Invalid/Zone_XYZ")).toThrow(/无效/);
   });
 });

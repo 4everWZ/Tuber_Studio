@@ -1,5 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { StatusPill, type StatusPillTone } from "@/shared";
+import { getDisplayTimezoneLabel, useDisplayTimezone } from "@/shared/lib/displayTimezone";
+import { formatTimestamp } from "@/shared/lib/formatters";
 import type {
   OperationScheduleCloseout,
   OperationScheduleCreateInput,
@@ -86,6 +88,8 @@ export function OperationSchedulePanel({
   const [closeoutEdit, setCloseoutEdit] = useState<{ id: string; value: OperationScheduleCloseout } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
+  const displayTimezone = useDisplayTimezone();
+  const displayTzLabel = getDisplayTimezoneLabel(displayTimezone);
   const emergency = Boolean(status?.policy?.emergency);
   const timezone = status?.settings?.business_timezone || "Asia/Taipei";
   const activeSchedule = status?.active_schedule ?? null;
@@ -195,7 +199,7 @@ export function OperationSchedulePanel({
             定时与时间段运营
           </h2>
           <p className="hint" style={{ margin: "2px 0 0" }}>
-            支持直接对话或在此预约固定时长（如刷 1 小时视频）与每日／单次运营时间段（时区：{timezone}）。
+            支持直接对话或在此预约固定时长（如刷 1 小时视频）与每日／单次运营时间段（排班时区：{timezone} · 界面显示：{displayTzLabel}）。
           </p>
         </div>
         {activeSchedule && (
@@ -211,7 +215,11 @@ export function OperationSchedulePanel({
           <div>
             <strong>{activeSchedule.label}</strong>
             <span className="hint" style={{ marginLeft: 8 }}>
-              预计 {activeSchedule.end_local_display || "到期"} 自动停止
+              预计{" "}
+              {activeSchedule.end_at != null
+                ? formatTimestamp(activeSchedule.end_at, { timeZone: displayTimezone })
+                : activeSchedule.end_local_display || "到期"}{" "}
+              自动停止
             </span>
           </div>
           <button
@@ -354,6 +362,9 @@ export function OperationSchedulePanel({
               />
             </label>
           </div>
+          <p className="hint" style={{ margin: 0 }}>
+            请按 24 小时制填写时间并提交至排班时区（{timezone}）；下方列表统一按界面显示时区（{displayTzLabel}）展示。
+          </p>
 
           {mode === "daily_window" && (
             <div className={styles.weekdayRow} aria-label="重复星期">
@@ -413,12 +424,24 @@ export function OperationSchedulePanel({
               label: item.status,
               tone: "neutral" as StatusPillTone,
             };
+            const nextStartText =
+              item.next_start_at != null
+                ? formatTimestamp(item.next_start_at, { timeZone: displayTimezone })
+                : item.next_start_local_display;
+            const startText =
+              item.start_at != null
+                ? formatTimestamp(item.start_at, { timeZone: displayTimezone })
+                : item.start_local_display || "—";
+            const endText =
+              item.end_at != null
+                ? formatTimestamp(item.end_at, { timeZone: displayTimezone })
+                : item.end_local_display || "—";
             const timeSummary =
               item.kind === "daily_window"
                 ? `${item.weekday_labels.length ? item.weekday_labels.join("、") : "每天"} ${item.start_time}–${item.end_time}${
-                    item.next_start_local_display ? ` · 下次 ${item.next_start_local_display}` : ""
+                    nextStartText ? ` · 下次 ${nextStartText}` : ""
                   }`
-                : `${item.start_local_display || "—"} ~ ${item.end_local_display || "—"}`;
+                : `${startText} ~ ${endText}`;
             const scopeText = [
               item.scope_discovery ? "探索刷视频" : "",
               item.scope_inbox ? "消息响应" : "",

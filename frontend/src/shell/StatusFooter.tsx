@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
 import type { SystemSettings, SystemStatus } from "@/shared/hooks/useAppSession";
 import { label } from "@/shared/lib/display";
+import { getDisplayTimezoneLabel, useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { webCharacterName } from "@/shared/lib/errors";
+import { formatClockTime } from "@/shared/lib/formatters";
 import styles from "@/shared/styles/workbench.module.css";
 import { InferenceStatusBadge } from "./InferenceStatusBadge";
-
-function formatClock(): string {
-  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
-}
 
 export function StatusFooter({
   status,
@@ -16,15 +14,18 @@ export function StatusFooter({
   status: SystemStatus | null;
   settings: SystemSettings | null;
 }) {
-  const [clockText, setClockText] = useState(formatClock);
+  const displayTimezone = useDisplayTimezone();
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setClockText(formatClock());
+      setNowMs(Date.now());
     }, 1000);
     return () => clearInterval(timer);
   }, []);
 
+  const clockText = formatClockTime(nowMs, { includeSeconds: true, timeZone: displayTimezone });
+  const timezoneLabel = getDisplayTimezoneLabel(displayTimezone);
   const character = webCharacterName(status?.character);
 
   return (
@@ -45,7 +46,7 @@ export function StatusFooter({
         <span className="sb-label">Omni</span>{" "}
         <InferenceStatusBadge status={status} settings={settings} />
       </div>
-      <div className={`statusbar-panel panel-time ${styles.statusbarPanel}`}>
+      <div className={`statusbar-panel panel-time ${styles.statusbarPanel}`} title={`当前界面显示时区：${timezoneLabel}`}>
         <span id="sb-status-time" className={`sb-val ${styles.sbVal}`}>
           {clockText}
         </span>

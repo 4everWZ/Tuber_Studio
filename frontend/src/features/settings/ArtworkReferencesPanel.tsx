@@ -65,7 +65,7 @@ export function CharacterDisplayPanel() {
         <input type="checkbox" disabled checked={false} readOnly />
         {" 直播 Avatar（TBD／暂不可用）"}
       </label>
-      <p className="hint">宠物开关控制对话、电话和直播中的一只宠物。关闭后仍可通话和播放直播音频。</p>
+      <p className="hint">控制对话、语音通话与直播台是否展示当前角色宠物形象。关闭后仍可正常通话与播放直播音频。</p>
       {characterId && petsEnabled && (
         <div className={`actions ${styles.displayActions}`}>
           <button

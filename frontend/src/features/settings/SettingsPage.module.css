@@ -46,3 +46,17 @@
 .displayActions {
   margin-top: 8px;
 }
+
+.timezoneControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.customTimezoneForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
