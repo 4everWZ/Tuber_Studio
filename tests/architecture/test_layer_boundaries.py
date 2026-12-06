@@ -1,6 +1,6 @@
 """Zero-external-dependency AST architecture and layering guardrails.
 
-Enforces the target backend layered DAG (docs/design/layered-architecture-refactor.md §3.1 & §7.3):
+Enforces the target backend layered DAG (docs/specs/foundation/architecture.md §一 & §五):
 - L0 ``core`` -> stdlib + third-party only
 - L1 ``infra`` -> ``core`` + ``infra`` (plus internal subdomain hygiene)
 - L2 ``persona`` -> ``core`` + ``infra`` + ``persona``

@@ -1,4 +1,8 @@
-# Wave 2：Remotion + Code-as-Video 自动制片与投稿管线设计
+# 自动制片与视频投稿契约
+
+## 验收现状
+
+已实现 6 阶段 Remotion + Code-as-Video 制片管线、`Audio-First` 节拍包络、工作台 `#videos` 上传／选题／Contact Sheet 预览及投稿幂等账本，并完成实模 1080p MP4 出片、ASR 回读与浏览器端验收。B 站正式授权单支 `biliup` 投稿 Stage 3 实测仍待按[当前计划](../../plans/current.md)验证。
 
 ## 1. 目标与系统边界
 
@@ -8,8 +12,6 @@
 - **推理与配音（外部 Omni 网关）：** `/llm/v1/responses`（`llm-default`）支持 Two-Stage Director（Stage A 章节大纲 -> Stage B 逐章分镜）输出结构化 Remotion JSON；`POST /v1/audio/speech` 负责生成高质量口播 WAV。
 - **独立渲染工作器（Remotion）：** 通过受控本地子进程或专用构建镜像运行 `remotion render`，由 `remotion-studio/` 多主题动效引擎按帧驱动渲染。
 - **投稿执行（Web API / `biliup` CLI）：** 作为 `infra/platforms/bilibili` 下的独立受控适配器调用，按单次凭据生命周期复用工作站本地已登录 B 站凭据，仅在状态机完成终态核验后写入平台回执。
-
----
 
 ## 2. 六阶段流水线与电影级分镜架构
 
@@ -67,8 +69,6 @@
 
 数据图显示传入原值。零值没有柱形，负值从零基线向左延伸，不同单位仅列原值。普通策划降级时可用文字呈现来源已有的观察点。渲染节点使用安装在本地的 Remotion CLI，生成工程带有模板组件、锁文件和素材目录，可在仓库依赖版本下编辑与重渲。干跑可用于工程预检，取得实际成片后才能投稿。[Remotion 命令文档](https://www.remotion.dev/docs/cli/render) · [Mux 的数据视频实例](https://www.mux.com/blog/visualize-mux-data-with-remotion)
 
----
-
 ## 3. 凭据复用与发布控制开关
 
 ### 3.1 凭据隔离（不落仓库、不进提示词）
@@ -81,8 +81,6 @@
 - Web 上传分片完成后，写入账本和 `publishing` 状态在同一事务内预约一次 `add/v3` 提交。`canonical_intent("bilibili", "video_publish", content_hash, character_id)` 按账号和成片去重。明确拒绝可经人工确认重投。提交结果不确定时置为 `publish_uncertain`，回查原提交，保留禁止重复投稿的状态。
 - 正确的 BV 或 AV 回执将本地任务置为 `published`，`platform_state=submitted` 表示创作中心已受理。`POST /api/v1/operations/videos/{job_id}/publish/recheck` 只读核对原编号与作者，确认匿名可见后才记录 `public_visible` 和公开地址。
 
----
-
 ## 4. 模块布局与验收入口
 
 - **L0 频道分流契约：** `src/tuber_studio/core/editorial.py`
@@ -94,4 +92,4 @@
   - `src/tuber_studio/agent/skills/remotion_video.py`（状态机编排与 `TaskRuntime` 工具注册）
   - `src/tuber_studio/agent/skills/remotion_publication.py`（投稿授权、幂等事务与回执核对）
 - **L4 HTTP 路由：** `src/tuber_studio/app/routes/video_production.py`（`/api/v1/operations/videos/*`）
-- **回归测试：** `tests/agent/test_remotion_cinematic_pipeline.py`、`tests/agent/test_heartbeat_and_remotion.py`、`tests/agent/test_video_rich_inputs.py`、`tests/agent/test_remotion_dynamic_memes.py`、`tests/app/test_video_production_routes.py`、`tests/architecture/test_layer_boundaries.py`。
+- **回归测试：** `tests/agent/test_remotion_cinematic_pipeline.py`、`tests/agent/test_heartbeat_and_remotion.py`、`tests/agent/test_video_rich_inputs.py`、`tests/agent/test_remotion_dynamic_memes.py`、`tests/app/test_video_production_routes.py`、`tests/architecture/test_layer_boundaries.py`

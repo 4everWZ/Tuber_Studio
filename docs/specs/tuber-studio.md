@@ -12,16 +12,18 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 
 ## 验收现状
 
-工作台已经接通 Chats、来源回查、记忆摘要管理、运营调度、直播和两款模拟游戏。常驻任务按独立计划和工具回执交付。已有验证覆盖中文多步任务、日常 Chats 和持续双工的选定场景。长期语义召回、全量业务迁移接管及实机游戏沿当前计划验证。 [当前计划](../plans/current.md#常驻-agent-与跨端记忆) · [历史验收记录](../../evaluations/results/omni-deployment-20261116.md)
+后端五层单向 DAG、React 19 `Aqua Studio` 壳层（`对话与脉冲`、`渠道活动`、`直播台`、`角色与声音`、`设置`）、双管线自主运营、P0–P2 统一控制面与 Remotion 自动制片管线均已合入主线并部署至工作站（`a1b61a9e`），完成控制面覆盖守卫、全量单测与工作站真实浏览器端到端检查（含 `/ws/overlay` 鉴权、配额单一事实源、独立界面显示时区及 `#messages` 轻量响应；保持默认运营关闭与零外部平台写入）。
 
-30 个真实视频的审核回放取得字幕与画面，平台写入为零。后续实跑已有评论与动态的本地成功回执，同时发现公开回复正文残片、工作台状态与记录可读性问题。浏览器已验证角色编辑、单条评论审核、私信记录、动态草稿和共享图库。OBS 本体已验证可选 Live2D 的对白口型、静音与 GIF 回退。真实通知和私信、修订后的平台提交、直播首音和持续混合负载见[当前计划](../plans/current.md)。
+以下真实平台与持续运行项仍待授权及专门实测条件推进，详情维护在[当前计划](../plans/current.md)：授权单支 `biliup` 视频投稿（Stage 3）、真实B站/抖音开播与断线恢复、直播首音 p50/p95 与两小时混合负载、普通网关视觉读帧缺项复测及两款游戏实机闭环。[分层与双管线验收](../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md) · [工作站上线记录](../../evaluations/results/20261123-stage4-workstation-cutover.md) · [连续对话实测](../../evaluations/results/operator-chat-continuity-20261120.md)
 
 ## 规范归属
 
 | 规范 | 维护内容 |
 | --- | --- |
+| [仓库分层架构与工程契约](foundation/architecture.md) | 后端五层单向 DAG、`/api/v1/*` 与 OpenAPI 同步、前端边界、`tests/`/`evaluations/` 组织及 AST 守卫。 |
 | [跨主机运行与数据归属](foundation/distributed-runtime.md) | 业务与推理职责、唯一业务写入权、迁移与恢复。 |
 | [常驻 Agent](foundation/agent-runtime.md) | 跨端入口、通用工具、后台计划、任务与检查点、审批／接管、活动与交付。 |
+| [统一控制面与风险分层](foundation/control-plane.md) | 四域 `ControlFieldSpec` 注册表、`T0`/`T1`/`T2` 分级、Base + Override、两阶段路由与防漂移守卫。 |
 | [角色与运行时数据](foundation/runtime-and-characters.md) | CHAR、OC、共享数据及留存。 |
 | [记忆、关系与来源](foundation/memory.md) | MEM 的身份、关系、跨端记忆及更正权限。 |
 | [上下文与压缩](foundation/context-and-compaction.md) | 会话窗口、实际容量核验、压缩与恢复。 |
@@ -35,6 +37,8 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 | [动态运营](operations/dynamic-operations.md) | 公开记忆、自主发文决定、防滥发与动态回执。 |
 | [运营任务继续](operations/operation-continuations.md) | 平台反馈、修订、检查点和回执核对。 |
 | [共享表情包](operations/memes.md) | 图库、素材来源、选图及私信／动态图传输。 |
+| [运营草稿配图](operations/generated-images.md) | 后台生图、参考图绑定、三渠道隔离与回收策略。 |
+| [自动制片与视频投稿](operations/video-production.md) | Remotion 多镜制片、`Audio-First` 包络、选题/截屏/上传接口与幂等投稿回执。 |
 
 本文件维护各工作台共用的界面与非功能要求。
 
@@ -92,7 +96,7 @@ Chats 以 Dots 的布局和交互为直接参考，可重做页面实现。打�
 
 直播 Avatar 须分别用批准的 Q、mature 形象，在实际收端录像中看见完整半身。核对原画身份与比例，并观察说话、停顿时可信且连贯的头肩、躯干和脸部动作。只有嘴动、只截取脸部、形象不符或缺少实录，均不通过。未通过时标为 TBD，按 Pets 开关保留单 Pet 或隐藏角色。
 
-从 Chats 发起电话后可以继续打字，已授权的摄像头或屏幕可共享。会话显示麦克风、听说、静音、连接与实际渲染状态。号主能在她说话时插话，字幕与已播语音对齐。移动端可折叠画面。挂断后已提交的工作继续。[双工和 Avatar](foundation/omni-deployment.md#avatar-与音画交付)
+从 Chats 发起电话后可以继续打字，已授权的摄像头或屏幕可共享。会话显示麦克风、听说、静音、连接与实际渲染状态。号主能在她说话时插话，字幕与已播语音对齐。移动端可折叠画面。挂断后已提交的工作继续。[双工和 Avatar](foundation/omni-deployment.md#私有电话与直播回执)
 
 角色在运营私信、视频一级评论或动态中按本次内容选择文字、已有图片或用工作站生图。设置页可查看当前角色 Q 版和 mature 版的生图参考，分别上传替代图片或恢复默认。大肥鱼的默认参考采用号主提供的两张生物结构原稿。生成任务绑定当时选用的参考版本，工作站保存成图及来源。视频观看和生成配图均走后台任务，取实际队列状态和回执。审核和提交绑定该渠道的确切对象、正文和图片。配图使用权独立于 Pets 和 Avatar 的演出设置。
 

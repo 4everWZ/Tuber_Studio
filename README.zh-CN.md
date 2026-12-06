@@ -13,7 +13,7 @@
 ## 主要功能
 
 - **私有创作任务**可以读取指定分 P 的视频和公开出处。完成后从聊天卡查看提纲、播放已保存的取材短片，或回到旧版本核对。关页后可从另一端接续。[使用指南](docs/guides/operations.md)
-- **合作偏好**保留号主原话和修订。文字、私有通话和后台编辑按用途读取；号主可到设置查看、更正或忘记一条偏好。[记忆设计](docs/specs/foundation/runtime-and-characters.md)
+- **合作偏好**保留号主原话和修订。文字、私有通话和后台编辑按用途读取；号主可到设置查看、更正或忘记一条偏好。[记忆设计](docs/specs/foundation/memory.md)
 - **评论工作台**读取或导入 B 站评论，按楼查看对话、生成角色回复、编辑和审核草稿。授权提交后可查看平台回执。
 - **社区运营**统一启动视频、评论、私信和动态。观看读取可用字幕和真实抽样画面，私信邀请由程序按原评论与 UID 确认。各渠道分别设置审核和发送权限。
 - **角色卡**供运营、私聊与直播共用。可以新建、编辑和激活角色，保存覆盖当前卡片。私信与动态共用表情图库。
@@ -42,23 +42,24 @@ Core 运行工作台与常驻 Agent，持有平台凭据、业务数据、任务
 
 | 方向 | 当前状态 |
 | --- | --- |
-| 社区运营 | 已在工作站核对评论、私信与动态的配图草稿流程。真实平台送达、来信与号主代回仍待分别验收。 |
-| 直播 | 默认使用图片／GIF。OBS 已实测可选 Live2D 的对白口型、静音与 GIF 回退，真实平台、首音和混合负载仍待验收。 |
-| 游戏 | 星露谷和植物大战僵尸已有离线模拟。实机接入在直播之后推进。 |
+| 架构与工作台 | 后端五层单向 DAG、React 19 `Aqua Studio`、P0–P2 统一控制面与 Remotion 自动制片已合入主线并通过工作站实机浏览器验收。 |
+| 社区运营 | 探索／收件箱双管线及三渠道配图草稿流程已就绪；授权单支视频投稿、真实来信与多轮平台送达按[当前计划](docs/plans/current.md)验收。 |
+| 直播与游戏 | 默认使用图片／GIF（OBS 已测可选 Live2D 口型与回退）；星露谷与植物大战僵尸具备离线模拟，真实平台开播、混合负载与实机闭环按当前计划推进。 |
 
 实测证据和后续验收见[文档索引](docs/README.md)。
 
 ## 开发与贡献
 
-`src/tuber_studio/` 包含 FastAPI 后端和浏览器工作台。在线点歌是 `components/song_requests/` 下的可选组件。使用项目锁定环境进行开发和测试。
+`src/tuber_studio/` 包含 FastAPI 后端，`frontend/` 为独立 React 19 工作台工程。在线点歌是 `components/song_requests/` 下的可选组件。使用项目锁定环境进行开发和测试。
 
 ```sh
 uv sync --locked --group dev --python 3.12
 uv run --locked python tools/ci/check_style.py
-uv run --locked pytest tests/test_comments.py
+uv run --locked pytest tests/operations/test_comments.py
+pnpm --dir frontend test
 ```
 
-按改动范围运行对应流程的测试。使用指南、技术规范、实施计划和历史归档见[文档索引](docs/README.md)。
+按改动范围运行对应流程的测试。使用指南、技术规范、架构决策与当前计划见[文档索引](docs/README.md)。
 
 ## 致谢
 

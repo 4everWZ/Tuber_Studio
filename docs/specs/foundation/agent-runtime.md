@@ -1,6 +1,6 @@
 # 常驻 Agent 底座契约
 
-本规范维护创作工坊的常驻 Agent、主动心跳与技能执行、任务授权和成果交付。Agent 可以独立配置、启动和验收。默认个人 AI 搭档 **Aqua**（稳定角色卡 `id="whale"`、`persona/self_model.py` 四支柱元认知人设；「大肥鱼」仅保留为旧外号与历史别名）通过配置、事件和工具接口接入。已部署能力见[当前计划](../../plans/current.md#常驻-agent-与跨端记忆)，双层记忆语义见[记忆规范](memory.md#用户身份与长期记忆)。
+本规范维护创作工坊的常驻 Agent、主动心跳与技能执行、任务授权和成果交付。Agent 可以独立配置、启动和验收。默认个人 AI 搭档 **Aqua**（稳定角色卡 `id="whale"`、`persona/self_model.py` 四支柱元认知人设；「大肥鱼」仅保留为旧外号与历史别名）通过配置、事件和工具接口接入。已部署能力与未闭环项见[当前计划](../../plans/current.md#待闭环工作与验收项)，双层记忆语义见[记忆规范](memory.md#用户身份与长期记忆)。
 
 ## Chats 的事实、工具与对象
 
@@ -117,11 +117,11 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 
 ### Remotion 自动制片技能（`agent/skills/remotion_video.py`）
 
-`register_remotion_tools` 在 `TaskRuntime` 注册 4 个受 Schema 约束的 `responses_only` 工具（`plan_video_script` → `generate_remotion_project` → `render_remotion_video` → `stage_or_publish_bilibili_video`），对应[Wave 2 视频管线](../../design/video-production-pipeline.md)：
+`register_remotion_tools` 在 `TaskRuntime` 注册 4 个受 Schema 约束的 `responses_only` 工具（`plan_video_script` → `generate_remotion_project` → `render_remotion_video` → `stage_or_publish_bilibili_video`），对应[自动制片与视频投稿契约](../operations/video-production.md)：
 
 - **严格公开来源隔离：** `assert_public_video_sources` 仅允许 `watched_video`、`public_incident`、`operator_topic`、`web_research`、`public_memory`、`public_comment`，显式拒绝 `owner:`、`private:`、`dm:`、`chat:` 等私域前缀与凭据片段。
 - **固定 TSX 模板与受控渲染：** 仅把校验通过的 JSON props 注入预置 React/Remotion 模板（不执行模型生成的任意代码），经并发信号量（默认 `max_render_concurrency=2`）与 `ffprobe` 校验音画同步（漂移 `<= 0.5s`）。
-- **审阅闸门与幂等投稿：** 制片模型工具把成片放入待审核队列。服务端按号主确认或有效定时授权提交，通过 `operations/facade.py` 使用 `canonical_intent("bilibili", "video_publish", content_hash, character_id)` 绑定一次投稿。创作中心返回有效回执后记录受理，匿名读回原稿件及账号后记录公开可见。 [视频投稿细节](../../design/video-production-pipeline.md#32-发布模式与幂等回执)
+- **审阅闸门与幂等投稿：** 制片模型工具把成片放入待审核队列。服务端按号主确认或有效定时授权提交，通过 `operations/facade.py` 使用 `canonical_intent("bilibili", "video_publish", content_hash, character_id)` 绑定一次投稿。创作中心返回有效回执后记录受理，匿名读回原稿件及账号后记录公开可见。 [视频投稿细节](../operations/video-production.md#32-发布模式与幂等回执)
 
 ## 工具、身份与交付边界
 
@@ -159,7 +159,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 
 | 场景 | 用户可以怎样交代 | 应看到的结果 |
 | --- | --- | --- |
-| 沟通和人员 | 「只回复今天新的私信，最多三条，跳过我已经回的」「先找这位作者的公开资料，按主页链接核实，再给我草稿」。 | 用业务时区和可确认的新来信口径选择具体消息，展示名单及覆盖。发送复用原会话、审核与回执。同会话合并仅适用本任务选中的来信，既有会话可用作理解上下文。既有平台规则约束主动联系。查人能解 UID 或标准主页、核验回传 UID，昵称查候选。结果区分找到了谁、计划联系谁和实际送达。 [私信契约](../operations/private-messages.md) · [公开主页查询](../../../src/tuber_studio/bilibili_account.py) |
+| 沟通和人员 | 「只回复今天新的私信，最多三条，跳过我已经回的」「先找这位作者的公开资料，按主页链接核实，再给我草稿」。 | 用业务时区和可确认的新来信口径选择具体消息，展示名单及覆盖。发送复用原会话、审核与回执。同会话合并仅适用本任务选中的来信，既有会话可用作理解上下文。既有平台规则约束主动联系。查人能解 UID 或标准主页、核验回传 UID，昵称查候选。结果区分找到了谁、计划联系谁和实际送达。 [私信契约](../operations/private-messages.md) · [公开主页查询](../../../src/tuber_studio/infra/platforms/bilibili/account.py) |
 | 评论、动态及视频 | 「只看这个合集最近两条的某分 P，找三个证据时码」「回复这条评论的作者，同楼的其他人先跳过」「先写动态，配图等我选」。 | 查询与处理受 BV、分 P、时码、原评论和受众约束，返回覆盖与不足。把筛选、草稿、发布、合并及远端确认分别落实在原领域服务。 [运营调度](../operations/autonomous-browsing.md) · [动态运营](../operations/dynamic-operations.md) |
 | 研究、文件及工作区 | 「比较三份来源，分头核对，输出一份 Markdown」「在已连接电脑只看这个目录，遇到登录让我接管」。 | 每项事实有已读来源，文件有可下载产物及作用域，子任务继承更窄的访问权和预算。获准的交互式浏览器、附件、代码与本地设备可独立启用，登录、接管及返回控制的状态清楚可见。 [Dots 的电脑和应用](https://learn.chatgpt.com/docs/dots/computers-and-apps) |
 | 例行工作、事件及主动调研 | 「工作日早上查三类更新，只有命中才通知我」「等有对方回信再继续，到周五就停」。 | 按业务时区与游标去重，记录哪条事件触发、错过如何补跑和下次何时执行。用户可暂停计划或单次任务。没有交办的主动调研读取获准来源并保留私有发现，后续对外操作沿另有授权的任务执行。 [Dots 主动调研与行动规则](https://openai.com/index/introducing-dots/) |

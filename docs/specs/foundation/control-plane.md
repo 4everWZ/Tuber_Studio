@@ -1,6 +1,10 @@
 # 统一控制面与风险分层规范（Control Plane）
 
-本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构（**P0–P2 完整版**）：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、撤销回滚机制以及防漂移架构守卫。
+本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、确认／取消／撤销回滚机制以及防漂移架构守卫。
+
+## 验收现状
+
+四域 `ControlFieldSpec` 注册表、`Base + Override` 覆盖层、确认／取消／防漂移 Undo 及前端 `ControlBatchCard` / `SessionOverrideBanner` 已全量合入并经 `tests/architecture/test_control_plane_coverage.py`（100% 核心 Pydantic 模型字段覆盖）与工作站真实浏览器验证通过。
 
 ## 一、四层架构职责
 
@@ -11,7 +15,7 @@
 | **L0 原语层** | `src/tuber_studio/core/control_plane.py` | 定义零内部依赖的契约类型：`RiskTier`、`ControlScope`、`ControlDomain`（`live` \| `operations` \| `persona` \| `system`）、`ControlKind`、`ControlFieldSpec`、`ControlOp`、`ControlBatch`、`ControlDiffItem`、`BlockedT2Item`、`ControlPlanPreview`、`ControlExecutionReceipt`、`ControlUndoResult`、`DomainControlProvider` 协议，以及 `compute_scope_hash` / `merge_effective_dict`。 |
 | **L2/L3 领域声明与覆盖层** | 各域 `control_specs.py`（`live` / `operations` 经 `facade.py` 暴露；`persona` 位于 L2 `persona/control_specs.py`）与 `overrides.py` / `schedules.py` | 声明 `ControlFieldSpec`（含 `risk_tier`、`allowed_scopes`、`model_binding` 与 `settings_href`）及 `*_INTERNAL_ONLY_FIELDS` 说明；管理 Base + Override 叠加读取、预设宏展开、T1 预览脱敏与场次/排班自动清理。 |
 | **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | `ControlRegistry` 聚合全部 4 个域；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 单域及跨多域复合编译。 |
-| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/control-confirm` 及各域读写路由（含 `/api/v1/persona/scene-mode`），返回融合后的生效状态与 `active_overrides`；前端渲染 `ControlBatchCard`、`SessionOverrideBanner`，并通过 SSE `control_updated` + `tuber:control-sync` 同步各工作台。 |
+| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona,agent}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/{control-confirm,control-cancel,refresh-confirmation}`、`/api/v1/persona/scene-mode` 及 `/api/v1/operations/messages/policy`（轻量私信策略读写）等路由；融合生效状态、`OperationsControl` ↔ `BrowsingPolicy` 配额单源同步与 `active_overrides`；前端渲染 `ControlBatchCard`、`SessionOverrideBanner`，通过 SSE `control_updated` + `tuber:control-sync` 同步各工作台，并保留仅本地展示的「界面显示时区」（独立于 B 站浏览器指纹）。 |
 
 > **依赖边界提示：** `agent/` 仅通过 `live.facade`、`operations.facade`、`persona.control_specs`（L2）获取 `DomainControlProvider`，禁止直接跨导入其他 L3 域内部实现；L2 `persona` 严禁反向导入 `live`、`operations` 或 `agent`。
 
@@ -32,8 +36,8 @@
 
 | 等级 | 语义边界 | 执行方式 | 前端卡片与操作 |
 | --- | --- | --- | --- |
-| **T0（安全可逆 / 只读查询）** | 场景布局、OC 变体、场景模式（`scene_mode`）、音色、桌面宠物、展示开关、点歌音量/限流、小游戏微调、场次预设、配额（非自动发布）、图库收割配置与同步、私有记忆（`memory.owner.*`）、停止运营/取消排班、`system.health` 只读摘要。 | 预览校验后立即落库并记录 `control_audit`；无外部副作用的字段变更可经 Undo 还原。 | `control_receipt`：展示作用域徽标（`仅本次有效` / `永久设置`）、Before → After 差异表、被拦截的 T2 跳转链接，以及带漂移校验（HTTP 409）的「撤销本次改动」按钮。 |
-| **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动直播会话（`live.session.start`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、Before → After 差异列表、「确认执行所选项」与「刷新状态」按钮。 |
+| **T0（安全可逆 / 只读查询）** | 场景布局、OC 变体、场景模式（`scene_mode`）、音色、桌面宠物、展示开关、点歌音量/限流、小游戏微调、场次预设、配额（非自动发布）、图库收割配置与同步、私有记忆（`memory.owner.*`）、停止运营/取消排班、`system.health` 只读摘要。 | 预览校验后立即落库并记录 `control_audit`；只读查询 `system.health`（含 `mode="read"`）输出结构化中文健康摘要（非原始字典）并附非撤销 `control_receipt` 卡；无外部副作用的字段变更可经 Undo 还原。 | `control_receipt`：展示作用域徽标（`仅本次有效` / `永久设置`）、可读中文 Diff（无原始 JSON 裸露）、被拦截的 T2 跳转链接，以及带漂移校验（HTTP 409）的「撤销本次改动」按钮。 |
+| **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动直播会话（`live.session.start`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`；取消通过 `control-cancel` 幂等作废待确认预览且零副作用。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、可读中文 Before → After 差异列表（区分总开关关闭基线）、「确认执行所选项」「刷新状态」与「取消」按钮；取消后转入`已取消`终态。 |
 | **T2（高危 / 凭据 / 自动发布 / 清库）** | 所有 `*_auto_publish` / `auto_send` 自动外发开关、Gateway/API 凭据（`system.provider_credentials`）、网关地址（`system.gateway_endpoint`）、B 站登录（`system.bilibili_login`）、号主绑定（`system.owner_binding`）、清库（`system.database_cleanup`）、长期记忆/历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）。 | **严禁经聊天自动或半自动执行**；混合批次中将 T2 操作拆入 `blocked_t2_ops` 并附上 `settings_href`，其余 T0/T1 正常编排预览/执行；纯 T2 请求直接拦截。 | 在 `control_receipt` / `control_confirmation` 中提示未执行项与跳转入口，或渲染独立 `control_t2_blocked` 卡片，直达 `#settings` / `#automation` / `#accounts`。 |
 
 ## 四、Base + Override 生命周期

@@ -13,7 +13,7 @@ This is a typical Studio assignment. Da-Fei-Yu can research in the background wh
 ## What you can do
 
 - **Prepare a private brief.** Research a particular video part and its public sources. Open the result from chat, play saved excerpts, review older editions or continue from another device. [Operator guide](docs/guides/operations.md)
-- **Set a working preference.** See which owner statement supports it, change it or withdraw it. Text chat, private calls and background editing use preferences relevant to their work. [Memory design](docs/specs/foundation/runtime-and-characters.md)
+- **Set a working preference.** See which owner statement supports it, change it or withdraw it. Text chat, private calls and background editing use preferences relevant to their work. [Memory design](docs/specs/foundation/memory.md)
 - **Work through Bilibili comments.** Read or import comments, organize them by thread and generate replies in character. Review and edit drafts before authorizing a submission, then check the platform receipt.
 - **Run community operations.** Start video browsing, comments, direct messages and posts from one workspace. Watching uses available captions and sampled frames. The app checks comment invitations against platform user IDs before preparing a direct message. Review and send permissions are configured per channel.
 - **Edit the active character.** Operations, operator chat and live production use the selected character card. Create, edit or activate cards in the character workspace. Saving updates the selected card in place. Direct messages and posts share the sticker library.
@@ -42,25 +42,24 @@ Core runs the workbench and Agent and holds platform credentials, business data,
 
 | Area | Status |
 | --- | --- |
-| Community operations | The workstation review covered all three image-enabled drafting channels. Delivery, real incoming private messages and owner replies require separate platform checks. |
-| Live production | Images and GIFs are the default. OBS tests covered optional Live2D lip sync, mute and GIF fallback. Live platform integration, first-audio latency and sustained mixed load remain open. |
-| Games | Stardew Valley and Plants vs. Zombies have offline simulations. Real-game integration follows the live production phase. |
+| Workbench & Control Plane | Layered L0–L4 backend, React 19 `Aqua Studio` frontend, unified P0–P2 Control Plane, and Remotion video production are integrated on `main` and verified on the workstation. |
+| Community operations | Dual-pipeline (`discovery` / `inbox`) and all three image-enabled drafting channels are implemented; authorized platform delivery, real incoming DMs, and Stage 3 video upload remain tracked in `docs/plans/current.md`. |
+| Live production & Games | Images and GIFs are the default (optional Live2D tested in OBS); Stardew Valley and Plants vs. Zombies run in offline simulation, while real platform broadcasts and device loops follow the active plan. |
 
 The [documentation index](docs/README.md) links to the test results and remaining acceptance work.
 
 ## Development
 
-The FastAPI backend and browser workspace live under `src/tuber_studio/`. Optional online song requests are in `components/song_requests/`. Use the locked project environment for tests.
+The FastAPI backend lives under `src/tuber_studio/` and the React 19 workbench lives under `frontend/`. Optional online song requests are in `components/song_requests/`. Use the locked project environment for tests.
 
 ```sh
 uv sync --locked --group dev --python 3.12
 uv run --locked python tools/ci/check_style.py
-uv run --locked pytest tests/test_comments.py
+uv run --locked pytest tests/operations/test_comments.py
+pnpm --dir frontend test
 ```
 
-Run the tests for the affected flow. The [documentation index](docs/README.md) covers the guides, specifications, implementation plans and project archives.
-
-`uv run --locked pytest tests/test_account_ui.py` runs the workbench browser-module tests in Node when available. Use the project test directory to keep test backups and packaged releases out of discovery.
+Run the tests for the affected flow. The [documentation index](docs/README.md) covers the guides, specifications, architecture decisions, and current plans. Use the project test directory to keep test backups and packaged releases out of discovery.
 
 ## Acknowledgements
 

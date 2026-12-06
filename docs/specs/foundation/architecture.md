@@ -1,0 +1,93 @@
+# 仓库分层架构与工程契约
+
+本文档维护 Tuber Studio 全仓库（后端 `src/tuber_studio/`、前端 `frontend/`、测试 `tests/`、评测 `evaluations/`）的分层边界、API/OpenAPI 契约与自动化架构守卫规范。核心架构选择的背景与权衡见[分层架构决策记录](../../design/2026-11-22-layered-architecture-design.md)。
+
+## 验收现状
+
+后端五层单向 DAG、`/api/v1/*` 契约与 `{code, message, details}` 错误信封、独立 React 19 `frontend/` 构建及 CI/AST 架构守卫均已落地并通过全量验收，参见[分层与双管线验收记录](../../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md)。
+
+## 一、后端五层单向 DAG
+
+```mermaid
+flowchart TD
+    L4["L4 app/\n装配 · 中间件 · 错误信封 · /api/v1 路由 · WebMount"]
+    L3_A["L3 agent/\n对话双脑 · 常驻任务 · 控制引擎 · 语音通话 · 记忆整理"]
+    L3_O["L3 operations/\nkernel 共享内核 · channels · discovery · inbox · facade"]
+    L3_L["L3 live/\nsession · scene · music · games · facade"]
+    L2["L2 persona/\ncharacters · memory · context · assets · control_specs"]
+    L1["L1 infra/\ninference · platforms/bilibili · web_client · media"]
+    L0["L0 core/\nmodels · config · store · auth · control_plane · sse"]
+
+    L4 --> L3_A
+    L4 --> L3_O
+    L4 --> L3_L
+    L4 --> L2
+    L4 --> L1
+    L4 --> L0
+
+    L3_A -. "仅经 facade 窄协议" .-> L3_O
+    L3_A -. "仅经 facade 窄协议" .-> L3_L
+    L3_A --> L2
+    L3_A --> L1
+    L3_A --> L0
+
+    L3_O --> L2
+    L3_O --> L1
+    L3_O --> L0
+
+    L3_L --> L2
+    L3_L --> L1
+    L3_L --> L0
+
+    L2 --> L1
+    L2 --> L0
+    L1 --> L0
+```
+
+| 源层 / 模块 | 允许直接导入 | 严禁导入 |
+| --- | --- | --- |
+| `L0 core/` | Python 标准库、纯第三方基础库（Pydantic、httpx 等） | `infra`、`persona`、`operations`、`live`、`agent`、`app` |
+| `L1 infra/` | `core` | `persona`、`operations`、`live`、`agent`、`app` |
+| `L2 persona/` | `core`、`infra` | `operations`、`live`、`agent`、`app` |
+| `L3 operations/` | `core`、`infra`、`persona`、`operations` 内部允许路径 | `live`、`agent`、`app` |
+| `L3 live/` | `core`、`infra`、`persona`、`live` 内部允许路径 | `operations`、`agent`、`app` |
+| `L3 agent/` | `core`、`infra`、`persona`、`operations.facade`、`live.facade` | `operations` 非门面子包、`live` 非门面子包、`app` |
+| `L4 app/` | `L0`–`L3` 公开入口与路由注册 | 被任何下层 `L0`–`L3` 模块反向导入 |
+| `operations/discovery/` | `operations/kernel`、`operations/channels`、`core`、`infra`、`persona` | `operations/inbox` |
+| `operations/inbox/` | `operations/kernel`、`operations/channels`、`core`、`infra`、`persona` | `operations/discovery` |
+| `src/tuber_studio/` 根目录 | 仅允许 `__init__.py`、`__main__.py`（及 gitignored `web_dist/`） | 禁止新增或保留任何其他 `.py` 业务文件 |
+
+**关键跨界约束：**
+
+- **跨域协调：** `operations` 与 `live` 严禁直接互导；需状态互知时，由 `L0 core` 定义轻量协议／接口，或由 `L4 app/lifespan.py` 在装配期注入只读探针与回调。`agent` 访问 `operations` 或 `live` 仅限经 `operations/facade.py` 与 `live/facade.py` 暴露的窄门面。
+- **凭据下沉：** B 站账号与凭据仅由 `infra/platforms/bilibili/account.py` 持有；业务层禁止直接访问凭据文件或绕过 `account.py`。
+- **单文件上限：** `L3` 与 `L4` 下的每个 `.py` 文件必须严格保持在 **1,000 行以内**。
+
+## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
+
+1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。
+2. **统一错误信封：** 非 `2xx` API 响应经 `app/errors.py` 收敛为 `{code, message, details}`（`ErrorEnvelope`）。
+3. **契约同步：** 修改任何 Pydantic 请求/响应模型或 FastAPI 路由后，须同步更新 OpenAPI 导出并运行 `uv run --locked python tools/ci/export_openapi.py --check` 与 `pnpm --dir frontend run check:openapi`，生成产物位于 `frontend/src/shared/api/schema.d.ts`。
+4. **应用兼容入口：** `tuber_studio.app:create_app` 作为稳定入口保留，供 `python -m tuber_studio` 与 `uvicorn` 调用；所有 WebUI 与 API 经 `WebMount` 支持子路径（如 `/dafeiyu`）与 `<base href>` 挂载。
+
+## 三、前端分层（`frontend/`）
+
+- 顶层 `frontend/` 使用 `pnpm + Vite + React 19 + TypeScript + CSS Modules + TanStack Query + Vitest/RTL`，构建产物输出至 gitignored 的 `src/tuber_studio/web_dist/`（容器构建由 [Dockerfile](../../../deploy/omni/Dockerfile) 的 `web-build` 阶段完成）。
+- 由 `frontend/eslint.config.js` 强约束边界：
+  - `src/shared` 严禁导入 `src/shell`、`src/features` 或 `entries`；
+  - 严禁跨 `src/features/<domain>` 互导内部文件；
+  - 严禁绕过 `shared/api/client.ts` 与 OpenAPI 类型契约进行裸 `fetch` 调用。
+
+## 四、测试与评测组织
+
+- **`tests/` 分层镜像：** 按 `conftest.py`、`architecture/`、`support/`、`core/`、`infra/`、`persona/`、`operations/`、`live/`、`agent/`、`app/`、`e2e/`、`fixtures/` 组织；共享测试桩统一放在 `tests/support/`，严禁 `test_*.py` 之间交叉导入。
+- **`evaluations/` 约定：** 评测脚本按域放在 `evaluations/{agent,operations,live,infra,memory}/`；**`evaluations/results/` 与 `evaluations/cases/` 路径永久保持稳定**，以保证既有验收报告与文档索引链接长期有效。
+
+## 五、自动化架构守卫
+
+| 检查项 | 门禁命令 / 位置 | 校验内容 |
+| --- | --- | --- |
+| Python AST 与文件行数守卫 | `tests/architecture/test_layer_boundaries.py` | 根目录洁净度、DAG 分层、域/双管线隔离、凭据边界、无环依赖、测试零互导、`L3/L4 < 1000` 行 |
+| 控制面覆盖守卫 | `tests/architecture/test_control_plane_coverage.py` | 四域核心 Pydantic 配置 100% 注册至 `control_specs.py` 或声明豁免、`*_auto_publish`/`auto_send` 固定 `T2` |
+| OpenAPI 契约漂移 | `tools/ci/export_openapi.py --check` / `pnpm --dir frontend run check:openapi` | `/api/v1/*` 域名白名单、`ErrorEnvelope`、前端 `schema.d.ts` 一致性 |
+| 代码与脱敏规范 | `tools/ci/check_style.py` / `tools/check_release_privacy.py` | Ruff lint/format 与零私网 IP/主机名/个人路径/UID 泄漏 |
