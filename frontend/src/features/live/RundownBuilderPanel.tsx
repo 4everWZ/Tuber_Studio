@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   ChatEntryConfig,
+  LivePluginEntry,
   ObsLayoutId,
   RundownGameCatalogItem,
   RundownPlan,
@@ -15,7 +16,7 @@ const FALLBACK_GAME_CATALOG: RundownGameCatalogItem[] = [
     kind: "draw_and_guess",
     label: "你画我猜 2.0",
     default_layout: "game",
-    description: "Aqua 作画并渐进提示，弹幕抢答积分。",
+    description: "主播作画并渐进提示，弹幕抢答积分。",
   },
   {
     kind: "turtle_soup",
@@ -211,7 +212,7 @@ const FALLBACK_PRESETS: RundownPresetItem[] = [
           obs_layout: "chat",
           auto_start_show: true,
           graceful_finish: true,
-          settings: { mode: "debate", topic: "熬夜写代码配白饭还是热茶" },
+          settings: { mode: "debate", topic: "熬夜写代码配咖啡还是热茶" },
         },
       ],
     },
@@ -238,6 +239,7 @@ export interface RundownBuilderPanelProps {
   plan: RundownPlan;
   presets?: RundownPresetItem[];
   gameCatalog?: RundownGameCatalogItem[];
+  plugins?: LivePluginEntry[];
   dirty: boolean;
   saving: boolean;
   statusMessage?: string;
@@ -251,6 +253,7 @@ export function RundownBuilderPanel({
   plan,
   presets,
   gameCatalog,
+  plugins,
   dirty,
   saving,
   statusMessage,
@@ -260,7 +263,51 @@ export function RundownBuilderPanel({
   onResetDraft,
 }: RundownBuilderPanelProps) {
   const effectivePresets = presets && presets.length > 0 ? presets : FALLBACK_PRESETS;
-  const effectiveCatalog = gameCatalog && gameCatalog.length > 0 ? gameCatalog : FALLBACK_GAME_CATALOG;
+  const effectiveCatalog = useMemo(() => {
+    const base: RundownGameCatalogItem[] =
+      gameCatalog && gameCatalog.length > 0 ? [...gameCatalog] : [];
+    const seen = new Set(base.map((item) => item.kind));
+    if (plugins && plugins.length > 0) {
+      for (const entry of plugins) {
+        const { manifest } = entry;
+        if (!["game", "show", "music"].includes(manifest.category)) continue;
+        if (seen.has(manifest.id)) continue;
+        seen.add(manifest.id);
+        const layout: ObsLayoutId =
+          manifest.default_layout === "game" ||
+          manifest.default_layout === "karaoke" ||
+          manifest.default_layout === "chat"
+            ? manifest.default_layout
+            : manifest.category === "music"
+              ? "karaoke"
+              : manifest.category === "game"
+                ? "game"
+                : "chat";
+        base.push({
+          kind: manifest.id,
+          label: manifest.name,
+          default_layout: layout,
+          description: manifest.description || "",
+        });
+      }
+    }
+    return base.length > 0 ? base : FALLBACK_GAME_CATALOG;
+  }, [gameCatalog, plugins]);
+
+  const segmentKindOptions = useMemo(() => {
+    const options = [...SEGMENT_KIND_OPTIONS];
+    const seen = new Set<string>(options.map((opt) => opt.kind));
+    for (const item of effectiveCatalog) {
+      if (seen.has(item.kind)) continue;
+      seen.add(item.kind);
+      options.push({
+        kind: item.kind,
+        label: `🧩 ${item.label}`,
+        defaultLayout: item.default_layout,
+      });
+    }
+    return options;
+  }, [effectiveCatalog]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>(effectivePresets[0]?.id ?? "multi_game_chat");
 
   const applyPreset = (presetId: string) => {
@@ -746,14 +793,14 @@ export function RundownBuilderPanel({
                     value={seg.kind}
                     onChange={(e) => {
                       const nextKind = e.target.value as RundownSegmentKind;
-                      const match = SEGMENT_KIND_OPTIONS.find((opt) => opt.kind === nextKind);
+                      const match = segmentKindOptions.find((opt) => opt.kind === nextKind);
                       updateSegment(idx, {
                         kind: nextKind,
                         obs_layout: match?.defaultLayout ?? seg.obs_layout,
                       });
                     }}
                   >
-                    {SEGMENT_KIND_OPTIONS.map((opt) => (
+                    {segmentKindOptions.map((opt) => (
                       <option key={opt.kind} value={opt.kind}>
                         {opt.label}
                       </option>
@@ -921,7 +968,7 @@ export function RundownBuilderPanel({
                       预设话题（可选）
                       <input
                         type="text"
-                        placeholder="例如：熬夜写代码配白饭还是咖啡"
+                        placeholder="例如：熬夜写代码配热茶还是咖啡"
                         value={String(seg.settings?.topic ?? "")}
                         onChange={(e) => updateSegmentSettings(idx, { topic: e.target.value })}
                       />

@@ -45,6 +45,7 @@ export function LiveStandaloneApp() {
   const [loginError, setLoginError] = useState("");
   const [submittingLogin, setSubmittingLogin] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
+  const [characterName, setCharacterName] = useState("");
 
   const handleFeedback = useCallback((text: string, error = false) => {
     setFeedback(text ? { text, error } : null);
@@ -175,9 +176,9 @@ export function LiveStandaloneApp() {
                 navigateView("desk");
               }}
             >
-              <span className={styles.brandIcon}>🐋</span>
+              <span className={styles.brandIcon}>🎬</span>
               <span>
-                Aqua 直播工坊 <small>直播工作台</small>
+                {characterName ? `${characterName} 直播工坊` : "直播工坊"} <small>直播工作台</small>
               </span>
             </a>
             <a href={studioPath("/#live")}>回到主工作台 ↗</a>
@@ -239,6 +240,7 @@ export function LiveStandaloneApp() {
           mode="standalone"
           visible
           onNavigateStandaloneView={(target) => navigateView(target)}
+          onCharacterName={(name) => setCharacterName(name)}
         />
       )}
       {view === "interaction" && (

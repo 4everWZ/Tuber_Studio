@@ -382,7 +382,7 @@ export function CommentsImportForm({
                 id="import-comments"
                 rows={4}
                 required
-                placeholder='[{"comment_id":"1","display_name":"观众","content":"今天吃白饭了吗？"}]'
+                placeholder='[{"comment_id":"1","display_name":"观众","content":"今天播什么呀？"}]'
                 value={importComments}
                 onChange={(e) => {
                   setImportComments(e.target.value);

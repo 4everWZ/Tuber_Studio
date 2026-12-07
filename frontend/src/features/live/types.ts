@@ -195,6 +195,9 @@ export interface LiveViewData {
   oc_avatar?: OcAvatarManifest | null;
   playback?: PlaybackSnapshot | null;
   state: string;
+  winding_down?: WindingDownState | null;
+  plugins?: LivePluginEntry[];
+  plugin_config?: LivePluginSessionConfig | null;
   muted?: boolean;
   server_time?: number;
   overlay_connected?: boolean;
@@ -294,6 +297,7 @@ export interface LiveOptionsData {
   weather: WeatherLocation | null;
   idle: boolean;
   idle_text: string;
+  wind_down_timeout_minutes?: number;
 }
 
 export interface CacheCategoryStats {
@@ -464,12 +468,156 @@ export interface OvertimeStatusData {
 }
 
 export interface LiveShowsStatusData {
+  state?: string;
+  winding_down?: WindingDownState | null;
+  plugins?: LivePluginEntry[];
+  plugin_config?: LivePluginSessionConfig | null;
   character?: { id?: string; version?: number | string; name?: string } | string | null;
   draw_and_guess?: DrawGuessStatusData | null;
   turtle_soup?: TurtleSoupStatusData | null;
   roast_radio?: RoastRadioStatusData | null;
   cold_director?: ColdDirectorStatusData | null;
   overtime?: OvertimeStatusData | null;
+}
+
+export type PluginCategory = "game" | "show" | "music" | "capability" | string;
+export type PluginSlot = "stage_activity" | "canvas_overlay" | "audio_stage" | "none" | string;
+export type GracefulBoundary = "immediate" | "round_end" | "song_end" | "step_end" | string;
+export type RotationTrigger = "manual" | "round_end" | "duration" | "vote" | string;
+export type GiftEffectKind =
+  | "sentiment"
+  | "overtime_extend"
+  | "overtime_energy"
+  | "plugin_action"
+  | "custom"
+  | string;
+
+export interface PluginActionSpec {
+  action?: string;
+  name?: string;
+  label: string;
+  description?: string;
+  params_schema?: Record<string, unknown>;
+  supports_chat?: boolean;
+  supports_live?: boolean;
+  requires_confirmation?: boolean;
+  allowed_in_chat?: boolean;
+  allowed_in_gift?: boolean;
+}
+
+export interface GiftSemanticRule {
+  id: string;
+  label?: string;
+  gift_names: string[];
+  gift_ids?: string[];
+  min_coin: number;
+  max_coin?: number | null;
+  meaning: string;
+  effect_kind: GiftEffectKind;
+  target_plugin_id?: string | null;
+  action?: string | null;
+  action_params?: Record<string, unknown>;
+  energy_bonus?: number;
+  extend_minutes?: number;
+  require_plugin_enabled?: boolean;
+  target_plugin?: string | null;
+  effect_action?: string | null;
+  effect_params?: Record<string, unknown>;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface GiftCatalogData {
+  rules: GiftSemanticRule[];
+  unmatched_default_meaning: string;
+  plugin_defaults?: GiftSemanticRule[];
+  active_overrides?: Record<string, unknown> | null;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  description?: string;
+  category: PluginCategory;
+  default_layout?: string;
+  exclusive_slots?: PluginSlot[];
+  conflicts_with?: string[];
+  config_mutex_groups?: string[];
+  requires?: string[];
+  can_rotate?: boolean;
+  graceful_boundary?: GracefulBoundary;
+  actions?: PluginActionSpec[];
+  default_gift_effects?: GiftSemanticRule[];
+  supports_live_tool?: boolean;
+  live_tool_schema?: Record<string, unknown> | null;
+}
+
+export interface LivePluginEntry {
+  manifest: PluginManifest;
+  active: boolean;
+  enabled: boolean;
+  selected_in_slot?: boolean;
+  blocking?: boolean;
+  has_active_task?: boolean;
+  active_task_summary?: string | null;
+  status?: Record<string, unknown>;
+  status_summary?: Record<string, unknown>;
+}
+
+export interface LivePluginSessionConfig {
+  enabled_plugins: string[];
+  active_slot_plugins: Record<string, string>;
+  rotation_enabled: boolean;
+  rotation_pool: string[];
+  rotation_trigger: RotationTrigger;
+  rotation_interval_minutes: number;
+  plugin_settings: Record<string, unknown>;
+}
+
+export interface MutexConflictItem {
+  layer?: string;
+  kind: string;
+  plugin_id?: string;
+  other_plugin_id?: string | null;
+  slot?: string | null;
+  mutex_group?: string | null;
+  reason?: string;
+  plugins?: string[];
+  slot_or_group?: string | null;
+  message?: string;
+}
+
+export interface MutexValidationResult {
+  valid?: boolean;
+  ok?: boolean;
+  conflicts: MutexConflictItem[];
+  warnings: string[];
+  normalized_config?: LivePluginSessionConfig | null;
+}
+
+export interface LivePluginsResponse {
+  plugins: LivePluginEntry[];
+  config: LivePluginSessionConfig;
+  validation: MutexValidationResult;
+  active_overrides?: Record<string, unknown> | null;
+}
+
+export type WindingDownBlockingTask =
+  | string
+  | {
+      kind?: string;
+      id?: string;
+      name?: string;
+      boundary?: string;
+    };
+
+export interface WindingDownState {
+  active: boolean;
+  reason?: string | null;
+  source?: string | null;
+  blocking_tasks?: WindingDownBlockingTask[];
+  started_at?: number | null;
+  timeout_minutes?: number | null;
 }
 
 export interface LiveScheduleItem {

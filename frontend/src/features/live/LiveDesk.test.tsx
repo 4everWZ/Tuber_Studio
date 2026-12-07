@@ -7,6 +7,7 @@ import { LiveFeature } from "./LiveFeature";
 import { LiveMusicPage } from "./LiveMusicPage";
 import { LiveSettingsPage } from "./LiveSettingsPage";
 import { LiveStandaloneApp } from "./LiveStandaloneApp";
+import { OvertimeHud } from "./OvertimeHud";
 import { liveActionDisabled, moveSongInQueue } from "./liveControls";
 import type { LiveQueueItem, LiveStudioData } from "./types";
 
@@ -60,12 +61,29 @@ function makeStudioView(overrides: Partial<LiveStudioData> = {}): LiveStudioData
 }
 
 describe("liveControls parity", () => {
-  it("matches session and feature gating rules for main and standalone live controls", () => {
+  it("matches session and feature gating rules for main and standalone live controls including winding_down", () => {
     expect(liveActionDisabled("start", { state: "stopped" }, { enabled: false })).toBe(true);
     expect(liveActionDisabled("stop", { state: "live" }, { enabled: false })).toBe(false);
+    expect(liveActionDisabled("wind_down", { state: "live" }, { enabled: false })).toBe(false);
     expect(liveActionDisabled("start", { state: "stopped" }, { enabled: true })).toBe(false);
     expect(liveActionDisabled("pause", { state: "stopped" }, { enabled: true })).toBe(true);
     expect(liveActionDisabled("resume", { state: "paused" }, { enabled: true })).toBe(false);
+    expect(liveActionDisabled("wind_down", { state: "live" }, { enabled: true })).toBe(false);
+    expect(liveActionDisabled("wind_down", { state: "stopped" }, { enabled: true })).toBe(true);
+
+    // During winding_down: prevent duplicate start/wind_down/pause, allow stop/mute/skip
+    const wdStatus = {
+      state: "winding_down",
+      muted: false,
+      current_job: { id: "job-1" },
+      queue_length: 1,
+    };
+    expect(liveActionDisabled("start", wdStatus, { enabled: true })).toBe(true);
+    expect(liveActionDisabled("wind_down", wdStatus, { enabled: true })).toBe(true);
+    expect(liveActionDisabled("pause", wdStatus, { enabled: true })).toBe(true);
+    expect(liveActionDisabled("stop", wdStatus, { enabled: true })).toBe(false);
+    expect(liveActionDisabled("mute", wdStatus, { enabled: true })).toBe(false);
+    expect(liveActionDisabled("skip", wdStatus, { enabled: true })).toBe(false);
   });
 
   it("reorders songs cleanly without shifting non-song items", () => {
@@ -476,8 +494,8 @@ describe("LiveDesk", () => {
       );
       expect(giftReq?.body).toMatchObject({
         type: "gift",
-        text: "白饭应援",
-        metadata: { gift_name: "白饭应援", count: 1, price: 100 },
+        text: "应援礼物",
+        metadata: { gift_name: "应援礼物", count: 1, price: 100 },
       });
     });
 
@@ -553,6 +571,172 @@ describe("LiveDesk", () => {
         )
       ).toBe(true);
     });
+  });
+
+  it("handles winding_down controls, blocking_tasks badge, dynamic character labels, and dynamic plugins in ShowDock", async () => {
+    let currentView = makeStudioView({
+      state: "live",
+      character: { id: "star", version: 1, name: "星璃" },
+      current: { id: "job-9", type: "chat", status: "playing" },
+    });
+    const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        requests.push({ url, method, body });
+
+        if (url.endsWith("/api/v1/live/studio")) return Response.json(currentView);
+        if (url.endsWith("/api/v1/live/shows/status")) {
+          return Response.json({
+            state: currentView.state,
+            winding_down: currentView.winding_down,
+            character: { id: "star", name: "星璃" },
+            overtime: { active: true, energy: 20, threshold: 100, overtime_minutes: 0, remaining_seconds: 600 },
+          });
+        }
+        if (url.endsWith("/api/v1/live/plugins")) {
+          return Response.json({
+            plugins: [
+              {
+                manifest: {
+                  id: "chinese_chess",
+                  name: "中国象棋",
+                  category: "game",
+                  default_layout: "game",
+                  actions: [
+                    { name: "move_piece", label: "♟️ 走棋一步" },
+                    { name: "offer_draw", label: "🤝 提议和棋" },
+                  ],
+                },
+                active: true,
+                enabled: true,
+                has_active_task: true,
+                active_task_summary: "象棋残局对弈中",
+                status_summary: {},
+              },
+            ],
+            config: {
+              enabled_plugins: ["chinese_chess"],
+              active_slot_plugins: { stage_activity: "chinese_chess" },
+              rotation_enabled: false,
+              rotation_pool: [],
+              rotation_trigger: "manual",
+              rotation_interval_minutes: 20,
+              plugin_settings: {},
+            },
+            validation: { ok: true, conflicts: [], warnings: [] },
+          });
+        }
+        if (url.endsWith("/api/v1/live/games/status")) {
+          return Response.json({
+            active_game_id: "chinese_chess",
+            owner: "studio",
+            active_status: { display_name: "中国象棋", summary: "第 5 回合" },
+          });
+        }
+        if (url.endsWith("/api/v1/live/wind_down") && method === "POST") {
+          currentView = {
+            ...currentView,
+            state: "winding_down",
+            winding_down: {
+              active: true,
+              reason: "主播手动收尾",
+              source: "manual",
+              blocking_tasks: [
+                {
+                  kind: "plugin",
+                  id: "chinese_chess",
+                  name: "中国象棋 (第 5 回合)",
+                  boundary: "round_end",
+                },
+              ],
+            },
+          };
+          return Response.json({ state: "winding_down" });
+        }
+        if (url.endsWith("/api/v1/live/plugins/chinese_chess/action") && method === "POST") {
+          return Response.json({ spoken_text: "将帅对峙，小心应对！" });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(
+      <LiveDesk
+        settings={{ overlay_url: "http://127.0.0.1:8020/overlay", features: { live_enabled: true } }}
+        visible
+      />
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-desk-action="wind_down"]')).not.toBeNull();
+    });
+
+    // Dynamic character name in Draw & Guess mode option and no hardcoded 白饭 in OvertimeHud
+    fireEvent.click(document.querySelector('[data-dock-tab="draw_guess"]') as HTMLButtonElement);
+    expect(document.body.textContent).toContain("星璃 作画观众猜");
+    expect(document.body.textContent).not.toContain("白饭加班能量条");
+
+    // Dynamic game plugin actions in ShowDock games tab
+    fireEvent.click(document.querySelector('[data-dock-tab="games"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.querySelector('[data-dock-game-action="move_piece"]')).not.toBeNull();
+    });
+    fireEvent.click(document.querySelector('[data-dock-game-action="move_piece"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (r) =>
+            r.url.endsWith("/api/v1/live/plugins/chinese_chess/action") &&
+            (r.body as { action?: string })?.action === "move_piece"
+        )
+      ).toBe(true);
+    });
+
+    // Trigger wind_down
+    fireEvent.click(document.querySelector('[data-desk-action="wind_down"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.querySelector("[data-desk-session]")?.textContent).toBe("正在收尾下播");
+      const wdBadge = document.querySelector("[data-desk-winding-down]");
+      expect(wdBadge).not.toBeNull();
+      expect(wdBadge?.textContent).toContain("中国象棋 (第 5 回合)");
+      expect(wdBadge?.textContent).not.toContain("[object Object]");
+    });
+
+    const hudRender = render(
+      <OvertimeHud
+        shows={{
+          state: "winding_down",
+          winding_down: {
+            active: true,
+            blocking_tasks: [
+              { kind: "plugin", id: "draw_and_guess", name: "你画我猜 2.0", boundary: "round_end" },
+            ],
+          },
+        }}
+      />
+    );
+    expect(hudRender.container.querySelector("#winding-down-stage-pill")?.textContent).toContain(
+      "你画我猜 2.0"
+    );
+    expect(hudRender.container.querySelector("#winding-down-stage-pill")?.textContent).not.toContain(
+      "[object Object]"
+    );
+    hudRender.unmount();
+
+    const startBtn = document.querySelector('[data-desk-action="start"]') as HTMLButtonElement;
+    const stopBtn = document.querySelector('[data-desk-action="stop"]') as HTMLButtonElement;
+    const muteBtn = document.querySelector('[data-desk-action="mute"]') as HTMLButtonElement;
+    const skipBtn = document.querySelector('[data-desk-action="skip"]') as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(true);
+    expect(stopBtn.disabled).toBe(false);
+    expect(stopBtn.textContent).toBe("立即停止");
+    expect(muteBtn.disabled).toBe(false);
+    expect(skipBtn.disabled).toBe(false);
   });
 });
 
@@ -748,6 +932,9 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
     expect(avatarCheckbox.disabled).toBe(true);
     expect(avatarCheckbox.checked).toBe(false);
     expect(screen.getByText(/控制对话、语音通话与直播台是否展示当前角色形象/)).toBeInTheDocument();
+
+    const windDownInput = document.getElementById("live-wind-down-timeout") as HTMLInputElement;
+    expect(windDownInput.value).toBe("0");
   });
 
   it("renders all five LiveFeature workbench tabs cleanly", async () => {

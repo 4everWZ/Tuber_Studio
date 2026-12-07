@@ -39,8 +39,8 @@ const ITEM_ICONS: Record<SceneItemKind, string> = {
 };
 
 const VOICE_PROFILE_LABELS: Record<string, string> = {
-  whale_reference: "大肥鱼 · 原声参考",
-  whale_sample_v1: "大肥鱼 · 固定试听",
+  whale_reference: "预设角色 · 原声参考",
+  whale_sample_v1: "预设角色 · 固定试听",
   neutral_reference: "中性 · 合成参考",
   yaoyao_reference: "瑶瑶 · 参考录音",
   external_api: "外部语音 API",
@@ -732,7 +732,7 @@ export function LiveScenePage({
           </fieldset>
           <div className={styles.voiceSummary}>
             <h3>当前角色</h3>
-            <strong id="character-name">{view?.character?.name || "Aqua"}</strong>
+            <strong id="character-name">{view?.character?.name || "当前主播"}</strong>
             <p id="voice-state" className="hint">
               {voiceProfile
                 ? `说话音色：${VOICE_PROFILE_LABELS[voiceProfile] || voiceProfile}`

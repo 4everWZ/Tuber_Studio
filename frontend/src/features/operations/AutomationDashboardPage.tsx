@@ -92,7 +92,7 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
   const charDisplay =
     webCharacterName(control.status?.character) ||
     webCharacterName(sysStatus?.character) ||
-    "Aqua";
+    "当前角色";
 
   const syncedStatus = control.status
     ? sysStatus?.automation?.state &&

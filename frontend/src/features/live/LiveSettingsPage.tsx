@@ -24,6 +24,7 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
   const [weatherName, setWeatherName] = useState("");
   const [weatherLat, setWeatherLat] = useState("");
   const [weatherLon, setWeatherLon] = useState("");
+  const [windDownTimeoutMinutes, setWindDownTimeoutMinutes] = useState("0");
   const [optionsDirty, setOptionsDirty] = useState(false);
   const [savingOptions, setSavingOptions] = useState(false);
 
@@ -46,6 +47,7 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
     setWeatherName(options.weather?.name || "");
     setWeatherLat(options.weather?.latitude != null ? String(options.weather.latitude) : "");
     setWeatherLon(options.weather?.longitude != null ? String(options.weather.longitude) : "");
+    setWindDownTimeoutMinutes(String(options.wind_down_timeout_minutes ?? 0));
     setOptionsDirty(false);
   }, []);
 
@@ -103,6 +105,7 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
             longitude: Number(weatherLon),
           }
         : null;
+      const parsedWindDownTimeout = Number.parseInt(windDownTimeoutMinutes || "0", 10);
       const saved = await apiPut<"/api/v1/live/options", LiveOptionsData>("/api/v1/live/options", {
         body: {
           timezone: timezone.trim() || null,
@@ -110,6 +113,9 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
           idle_text: idleText.trim(),
           web_fetch: webFetch,
           weather,
+          wind_down_timeout_minutes: Number.isNaN(parsedWindDownTimeout)
+            ? 0
+            : Math.max(0, Math.min(240, parsedWindDownTimeout)),
         },
       });
       applyOptions(saved);
@@ -282,6 +288,17 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
                 ，用于非商业直播。
               </p>
             </fieldset>
+            <label>
+              下播收尾等待上限（分钟，0 = 等当前任务结束再下播）
+              <input
+                id="live-wind-down-timeout"
+                type="number"
+                min={0}
+                max={240}
+                value={windDownTimeoutMinutes}
+                onChange={(e) => setWindDownTimeoutMinutes(e.target.value)}
+              />
+            </label>
             <button type="submit" disabled={savingOptions}>
               保存直播设置
             </button>

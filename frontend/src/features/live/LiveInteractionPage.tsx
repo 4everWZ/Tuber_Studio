@@ -13,21 +13,46 @@ import styles from "./LiveRulesScene.module.css";
 import { createDefaultRundownPlan, RundownBuilderPanel } from "./RundownBuilderPanel";
 import type {
   GameStatusData,
+  GiftCatalogData,
   InteractiveRulesData,
+  LiveOptionsData,
+  LivePluginEntry,
+  LivePluginSessionConfig,
+  LivePluginsResponse,
   LiveScheduleItem,
+  MutexValidationResult,
   StardewActionReceipt,
   StardewDeviceState,
   StardewDeviceStatus,
 } from "./types";
+import { GiftCatalogEditor } from "./GiftCatalogEditor";
+import { LivePluginsPanel } from "./LivePluginsPanel";
 
-export type InteractionSubTab = "rundown" | "schedules" | "rules" | "games";
+export type InteractionSubTab = "rundown" | "plugins" | "schedules" | "rules" | "games";
 
 const SUB_TABS: ReadonlyArray<{ id: InteractionSubTab; label: string }> = [
   { id: "rundown", label: "节目单与投票" },
+  { id: "plugins", label: "插件组合与互斥" },
   { id: "schedules", label: "排班与加班参数" },
-  { id: "rules", label: "礼物与弹幕规则" },
+  { id: "rules", label: "礼物与语义规则" },
   { id: "games", label: "实机游戏与设备" },
 ];
+
+const DEFAULT_PLUGIN_CONFIG: LivePluginSessionConfig = {
+  enabled_plugins: [],
+  active_slot_plugins: {},
+  rotation_enabled: false,
+  rotation_pool: [],
+  rotation_trigger: "manual",
+  rotation_interval_minutes: 20,
+  plugin_settings: {},
+};
+
+const DEFAULT_GIFT_CATALOG: GiftCatalogData = {
+  rules: [],
+  unmatched_default_meaning: "",
+  plugin_defaults: [],
+};
 
 const STARDEW_ACTIONS = [
   { action: "water_crops", label: "💧 浇水" },
@@ -190,6 +215,36 @@ export function LiveInteractionPage({
   const [dgGifts, setDgGifts] = useState("画笔, 小心心, 辣条");
   const [dgDuration, setDgDuration] = useState("60");
 
+  // ── Plugins Combination & Mutex State ──
+  const [pluginsList, setPluginsList] = useState<LivePluginEntry[]>([]);
+  const [savedPluginConfig, setSavedPluginConfig] = useState<LivePluginSessionConfig>(DEFAULT_PLUGIN_CONFIG);
+  const [draftPluginConfig, setDraftPluginConfig] = useState<LivePluginSessionConfig>(DEFAULT_PLUGIN_CONFIG);
+  const [pluginValidation, setPluginValidation] = useState<MutexValidationResult | null>(null);
+  const [pluginsLoaded, setPluginsLoaded] = useState(false);
+  const [pluginsLoadError, setPluginsLoadError] = useState("");
+  const [pluginsDirty, setPluginsDirty] = useState(false);
+  const [savingPlugins, setSavingPlugins] = useState(false);
+  const [activatingPluginId, setActivatingPluginId] = useState<string | null>(null);
+  const [pluginsStateText, setPluginsStateText] = useState("");
+  const [pluginsStateError, setPluginsStateError] = useState(false);
+
+  // ── Gift Semantics Catalog State ──
+  const [giftCatalog, setGiftCatalog] = useState<GiftCatalogData>(DEFAULT_GIFT_CATALOG);
+  const [giftCatalogLoaded, setGiftCatalogLoaded] = useState(false);
+  const [giftCatalogLoadError, setGiftCatalogLoadError] = useState("");
+  const [giftCatalogDirty, setGiftCatalogDirty] = useState(false);
+  const [savingGiftCatalog, setSavingGiftCatalog] = useState(false);
+  const [giftCatalogStateText, setGiftCatalogStateText] = useState("");
+  const [giftCatalogStateError, setGiftCatalogStateError] = useState(false);
+
+  // ── Wind-down Live Options State ──
+  const [liveOptionsRaw, setLiveOptionsRaw] = useState<LiveOptionsData | null>(null);
+  const [windDownTimeoutMinutes, setWindDownTimeoutMinutes] = useState("0");
+  const [windDownDirty, setWindDownDirty] = useState(false);
+  const [savingWindDown, setSavingWindDown] = useState(false);
+  const [windDownStateText, setWindDownStateText] = useState("");
+  const [windDownStateError, setWindDownStateError] = useState(false);
+
   // ── Games & Device State ──
   const [gameStatus, setGameStatus] = useState<GameStatusData | null>(null);
   const [gameSummaryError, setGameSummaryError] = useState("");
@@ -205,6 +260,23 @@ export function LiveInteractionPage({
   const savingRundownRef = useRef(savingRundown);
   savingRundownRef.current = savingRundown;
   const rundownRequestRef = useRef(0);
+
+  const pluginsDirtyRef = useRef(pluginsDirty);
+  pluginsDirtyRef.current = pluginsDirty;
+  const savingPluginsRef = useRef(savingPlugins);
+  savingPluginsRef.current = savingPlugins;
+  const pluginsRequestRef = useRef(0);
+  const pluginsValidateRef = useRef(0);
+
+  const giftCatalogDirtyRef = useRef(giftCatalogDirty);
+  giftCatalogDirtyRef.current = giftCatalogDirty;
+  const savingGiftCatalogRef = useRef(savingGiftCatalog);
+  savingGiftCatalogRef.current = savingGiftCatalog;
+  const giftCatalogRequestRef = useRef(0);
+
+  const windDownDirtyRef = useRef(windDownDirty);
+  windDownDirtyRef.current = windDownDirty;
+  const optionsRequestRef = useRef(0);
 
   const fineDirtyRef = useRef(fineDirty);
   fineDirtyRef.current = fineDirty;
@@ -225,6 +297,9 @@ export function LiveInteractionPage({
   const mountedRef = useRef(true);
 
   useUnsavedGuard("live-interaction-rundown", rundownDirty);
+  useUnsavedGuard("live-interaction-plugins", pluginsDirty);
+  useUnsavedGuard("live-interaction-gift-catalog", giftCatalogDirty);
+  useUnsavedGuard("live-interaction-wind-down", windDownDirty);
   useUnsavedGuard("live-interaction-fine", fineDirty);
   useUnsavedGuard("live-interaction-rules", rulesDirty);
 
@@ -371,6 +446,87 @@ export function LiveInteractionPage({
     }
   }, [populateRulesForm]);
 
+  const fetchPlugins = useCallback(async () => {
+    const seq = ++pluginsRequestRef.current;
+    try {
+      const data = await apiRequest<Partial<LivePluginsResponse>>("/api/v1/live/plugins", {
+        method: "GET",
+      });
+      if (!mountedRef.current || seq !== pluginsRequestRef.current) return;
+      if (Array.isArray(data?.plugins)) {
+        setPluginsList(data.plugins);
+        setPluginsLoaded(true);
+        setPluginsLoadError("");
+      }
+      if (data?.config && typeof data.config === "object") {
+        setSavedPluginConfig(structuredClone(data.config));
+        if (!pluginsDirtyRef.current && !savingPluginsRef.current) {
+          setDraftPluginConfig(structuredClone(data.config));
+        }
+      }
+      if (data?.validation && typeof data.validation === "object") {
+        setPluginValidation(data.validation);
+      } else if (data?.config && typeof data.config === "object") {
+        void apiRequest<MutexValidationResult>("/api/v1/live/plugins/validate", {
+          method: "POST",
+          body: data.config,
+        })
+          .then((res) => {
+            if (!mountedRef.current || seq !== pluginsRequestRef.current) return;
+            if (res && typeof res === "object" && ("valid" in res || "ok" in res)) {
+              setPluginValidation(res);
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (error) {
+      if (!mountedRef.current || seq !== pluginsRequestRef.current) return;
+      setPluginsLoadError(errorMessage(error));
+    }
+  }, []);
+
+  const fetchGiftCatalog = useCallback(async () => {
+    const seq = ++giftCatalogRequestRef.current;
+    try {
+      const data = await apiRequest<Partial<GiftCatalogData>>("/api/v1/live/gifts/catalog", {
+        method: "GET",
+      });
+      if (!mountedRef.current || seq !== giftCatalogRequestRef.current) return;
+      if (data && typeof data === "object" && Array.isArray(data.rules)) {
+        const normalized: GiftCatalogData = {
+          rules: data.rules,
+          unmatched_default_meaning: data.unmatched_default_meaning ?? "",
+          plugin_defaults: Array.isArray(data.plugin_defaults) ? data.plugin_defaults : [],
+          active_overrides: data.active_overrides ?? null,
+        };
+        setGiftCatalogLoaded(true);
+        setGiftCatalogLoadError("");
+        if (!giftCatalogDirtyRef.current && !savingGiftCatalogRef.current) {
+          setGiftCatalog(structuredClone(normalized));
+        }
+      }
+    } catch (error) {
+      if (!mountedRef.current || seq !== giftCatalogRequestRef.current) return;
+      setGiftCatalogLoadError(errorMessage(error));
+    }
+  }, []);
+
+  const fetchLiveOptions = useCallback(async () => {
+    const seq = ++optionsRequestRef.current;
+    try {
+      const opts = await apiGet<"/api/v1/live/options", LiveOptionsData>("/api/v1/live/options");
+      if (!mountedRef.current || seq !== optionsRequestRef.current) return;
+      if (opts && typeof opts === "object") {
+        setLiveOptionsRaw(opts);
+        if (!windDownDirtyRef.current) {
+          setWindDownTimeoutMinutes(String(opts.wind_down_timeout_minutes ?? 0));
+        }
+      }
+    } catch {
+      // Optional in standalone rule-only tests
+    }
+  }, []);
+
   const fetchGameStatus = useCallback(async () => {
     try {
       const data = await apiGet<"/api/v1/live/games/status", GameStatusData>(
@@ -435,6 +591,9 @@ export function LiveInteractionPage({
     }
     void Promise.all([
       fetchRundown(),
+      fetchPlugins(),
+      fetchGiftCatalog(),
+      fetchLiveOptions(),
       fetchSchedules(),
       fetchFineSettings(),
       fetchRules(),
@@ -447,7 +606,18 @@ export function LiveInteractionPage({
         deviceTimerRef.current = null;
       }
     };
-  }, [visible, fetchRundown, fetchSchedules, fetchFineSettings, fetchRules, fetchGameStatus, fetchDevice]);
+  }, [
+    visible,
+    fetchRundown,
+    fetchPlugins,
+    fetchGiftCatalog,
+    fetchLiveOptions,
+    fetchSchedules,
+    fetchFineSettings,
+    fetchRules,
+    fetchGameStatus,
+    fetchDevice,
+  ]);
 
   // ── Rundown Handlers ──
   const handleChangeRundownPlan = (nextPlan: RundownPlan) => {
@@ -720,17 +890,257 @@ export function LiveInteractionPage({
     }
   };
 
+  // ── Plugins Handlers ──
+  const handleChangePluginConfig = (nextConfig: LivePluginSessionConfig) => {
+    setDraftPluginConfig(nextConfig);
+    setPluginsDirty(true);
+    pluginsDirtyRef.current = true;
+    setPluginsStateText("");
+    setPluginsStateError(false);
+
+    const validateSeq = ++pluginsValidateRef.current;
+    void apiRequest<MutexValidationResult>("/api/v1/live/plugins/validate", {
+      method: "POST",
+      body: nextConfig,
+    })
+      .then((res) => {
+        if (!mountedRef.current || validateSeq !== pluginsValidateRef.current) return;
+        if (res && typeof res === "object" && ("valid" in res || "ok" in res)) {
+          setPluginValidation(res);
+        }
+      })
+      .catch(() => {
+        // Ignore validation transport errors during draft editing
+      });
+  };
+
+  const handleSavePlugins = async (scope: "session" | "persistent" = "persistent") => {
+    if (savingPlugins) return;
+    setSavingPlugins(true);
+    savingPluginsRef.current = true;
+    ++pluginsRequestRef.current;
+    setPluginsStateText("正在校验并保存…");
+    setPluginsStateError(false);
+
+    try {
+      const validateRes = await apiRequest<MutexValidationResult>("/api/v1/live/plugins/validate", {
+        method: "POST",
+        body: draftPluginConfig,
+      });
+      if (validateRes && typeof validateRes === "object" && ("valid" in validateRes || "ok" in validateRes)) {
+        setPluginValidation(validateRes);
+        const isOk = validateRes.valid ?? validateRes.ok ?? true;
+        if (!isOk) {
+          const firstConflict = validateRes.conflicts?.[0];
+          const msg =
+            firstConflict?.reason ||
+            firstConflict?.message ||
+            "插件组合存在互斥冲突，请先调整配置。";
+          setPluginsStateText(msg);
+          setPluginsStateError(true);
+          onFeedback?.(msg, true);
+          return;
+        }
+      }
+
+      const body =
+        scope === "session" ? { ...draftPluginConfig, scope: "session" } : draftPluginConfig;
+      const saved = await apiRequest<Partial<LivePluginsResponse>>("/api/v1/live/plugins/config", {
+        method: "PUT",
+        body,
+      });
+      if (Array.isArray(saved?.plugins)) setPluginsList(saved.plugins);
+      if (saved?.config) {
+        setSavedPluginConfig(structuredClone(saved.config));
+        setDraftPluginConfig(structuredClone(saved.config));
+      } else {
+        setSavedPluginConfig(structuredClone(draftPluginConfig));
+      }
+      if (saved?.validation) setPluginValidation(saved.validation);
+      setPluginsDirty(false);
+      pluginsDirtyRef.current = false;
+      const doneMsg = scope === "session" ? "插件组合已仅对本场生效。" : "插件组合配置已保存。";
+      setPluginsStateText(doneMsg);
+      setPluginsStateError(false);
+      onFeedback?.(doneMsg);
+    } catch (error) {
+      const msg = errorMessage(error);
+      setPluginsStateText(`保存失败：${msg}`);
+      setPluginsStateError(true);
+      onFeedback?.(msg, true);
+    } finally {
+      setSavingPlugins(false);
+      savingPluginsRef.current = false;
+    }
+  };
+
+  const handleResetPluginDraft = () => {
+    setDraftPluginConfig(structuredClone(savedPluginConfig));
+    setPluginsDirty(false);
+    pluginsDirtyRef.current = false;
+    setPluginsStateText("");
+    setPluginsStateError(false);
+    const validateSeq = ++pluginsValidateRef.current;
+    void apiRequest<MutexValidationResult>("/api/v1/live/plugins/validate", {
+      method: "POST",
+      body: savedPluginConfig,
+    })
+      .then((res) => {
+        if (!mountedRef.current || validateSeq !== pluginsValidateRef.current) return;
+        if (res && typeof res === "object" && ("valid" in res || "ok" in res)) {
+          setPluginValidation(res);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const handleActivatePlugin = async (pluginId: string, force = false) => {
+    if (activatingPluginId) return;
+    setActivatingPluginId(pluginId);
+    setPluginsStateText("");
+    setPluginsStateError(false);
+    try {
+      await apiRequest(`/api/v1/live/plugins/${encodeURIComponent(pluginId)}/activate`, {
+        method: "POST",
+        body: { force },
+      });
+      await Promise.all([fetchPlugins(), fetchGameStatus()]);
+      const msg = `已激活插件：${pluginId}`;
+      setPluginsStateText(msg);
+      onFeedback?.(msg);
+    } catch (error) {
+      const msg = errorMessage(error);
+      setPluginsStateText(`激活失败：${msg}`);
+      setPluginsStateError(true);
+      onFeedback?.(msg, true);
+    } finally {
+      setActivatingPluginId(null);
+    }
+  };
+
+  // ── Gift Catalog Handlers ──
+  const handleSaveGiftCatalog = async () => {
+    if (savingGiftCatalog) return;
+    setSavingGiftCatalog(true);
+    savingGiftCatalogRef.current = true;
+    ++giftCatalogRequestRef.current;
+    setGiftCatalogStateText("正在保存礼物语义目录…");
+    setGiftCatalogStateError(false);
+
+    try {
+      const serializedRules = giftCatalog.rules.map((r) => ({
+        id: (r.id || "").trim(),
+        gift_names: r.gift_names,
+        min_coin: Math.max(0, Number(r.min_coin) || 0),
+        max_coin: r.max_coin ?? null,
+        meaning: (r.meaning || "").trim() || "感谢观众礼物支持",
+        effect_kind: r.effect_kind,
+        target_plugin_id: r.target_plugin_id ?? r.target_plugin ?? null,
+        action: r.action ?? r.effect_action ?? null,
+        action_params: r.action_params ?? r.effect_params ?? {},
+        energy_bonus: Math.max(0, Number(r.energy_bonus) || 0),
+        extend_minutes: Math.max(0, Number(r.extend_minutes) || 0),
+        require_plugin_enabled: r.require_plugin_enabled ?? true,
+        priority: Math.max(0, Number(r.priority) || 0),
+        enabled: Boolean(r.enabled),
+      }));
+      const saved = await apiRequest<Partial<GiftCatalogData>>("/api/v1/live/gifts/catalog", {
+        method: "PUT",
+        body: {
+          rules: serializedRules,
+          unmatched_default_meaning:
+            giftCatalog.unmatched_default_meaning.trim() || "感谢支持，收到了观众的礼物心意",
+        },
+      });
+      if (saved && typeof saved === "object" && Array.isArray(saved.rules)) {
+        setGiftCatalog({
+          rules: saved.rules,
+          unmatched_default_meaning: saved.unmatched_default_meaning ?? "",
+          plugin_defaults: Array.isArray(saved.plugin_defaults)
+            ? saved.plugin_defaults
+            : giftCatalog.plugin_defaults,
+          active_overrides: saved.active_overrides ?? null,
+        });
+      }
+      setGiftCatalogDirty(false);
+      giftCatalogDirtyRef.current = false;
+      setGiftCatalogStateText("礼物语义目录已保存。");
+      setGiftCatalogStateError(false);
+      onFeedback?.("礼物语义目录保存成功！");
+    } catch (error) {
+      const msg = errorMessage(error);
+      setGiftCatalogStateText(`保存失败：${msg}`);
+      setGiftCatalogStateError(true);
+      onFeedback?.(msg, true);
+    } finally {
+      setSavingGiftCatalog(false);
+      savingGiftCatalogRef.current = false;
+    }
+  };
+
+  // ── Wind-down Timeout Save Handler ──
+  const handleSaveWindDownTimeout = async (event: FormEvent) => {
+    event.preventDefault();
+    if (savingWindDown) return;
+    setSavingWindDown(true);
+    setWindDownStateText("正在保存…");
+    setWindDownStateError(false);
+    const parsed = Math.max(0, Math.min(240, parseIntOr(windDownTimeoutMinutes, 0)));
+    try {
+      const baseOptions: LiveOptionsData = liveOptionsRaw ?? {
+        timezone: null,
+        web_fetch: false,
+        weather: null,
+        idle: false,
+        idle_text: "",
+      };
+      const body = {
+        timezone: baseOptions.timezone ?? null,
+        web_fetch: baseOptions.web_fetch,
+        weather: baseOptions.weather ?? null,
+        idle: baseOptions.idle,
+        idle_text: baseOptions.idle_text,
+        wind_down_timeout_minutes: parsed,
+      };
+      const saved = await apiPut<"/api/v1/live/options", LiveOptionsData>("/api/v1/live/options", {
+        body,
+      });
+      setLiveOptionsRaw(saved);
+      setWindDownTimeoutMinutes(String(saved?.wind_down_timeout_minutes ?? parsed));
+      setWindDownDirty(false);
+      windDownDirtyRef.current = false;
+      setWindDownStateText("下播收尾超时设置已保存。");
+      onFeedback?.("下播收尾超时设置已保存。");
+    } catch (error) {
+      const msg = errorMessage(error);
+      setWindDownStateText(`保存失败：${msg}`);
+      setWindDownStateError(true);
+      onFeedback?.(msg, true);
+    } finally {
+      setSavingWindDown(false);
+    }
+  };
+
   // ── Game & Device Handlers ──
-  const handleSwitchGame = async (gameId: string) => {
+  const handleSwitchGame = async (gameId: string, usePluginApi = false) => {
     if (gameBusy) return;
     setGameBusy(true);
     try {
-      const data = await apiPost<"/api/v1/live/games/switch", { spoken_text?: string }>(
-        "/api/v1/live/games/switch",
-        { body: { game_id: gameId } }
-      );
-      onFeedback?.(data.spoken_text || `已切换游戏: ${gameId}`);
-      await fetchGameStatus();
+      if (usePluginApi) {
+        await apiRequest(`/api/v1/live/plugins/${encodeURIComponent(gameId)}/activate`, {
+          method: "POST",
+          body: { force: true },
+        });
+        onFeedback?.(`已切换并激活插件: ${gameId}`);
+        await Promise.all([fetchPlugins(), fetchGameStatus()]);
+      } else {
+        const data = await apiPost<"/api/v1/live/games/switch", { spoken_text?: string }>(
+          "/api/v1/live/games/switch",
+          { body: { game_id: gameId } }
+        );
+        onFeedback?.(data.spoken_text || `已切换游戏: ${gameId}`);
+        await fetchGameStatus();
+      }
     } catch (error) {
       onFeedback?.(errorMessage(error), true);
     } finally {
@@ -738,16 +1148,28 @@ export function LiveInteractionPage({
     }
   };
 
-  const handleGameAction = async (action: string) => {
+  const handleGameAction = async (action: string, pluginId?: string) => {
     if (gameBusy) return;
     setGameBusy(true);
     try {
-      const data = await apiPost<"/api/v1/live/games/action", { message?: string }>(
-        "/api/v1/live/games/action",
-        { body: { action } }
-      );
-      onFeedback?.(`游戏指令【${action}】: ${data.message ?? ""}`);
-      await fetchGameStatus();
+      if (pluginId) {
+        const data = await apiRequest<{ message?: string; spoken_text?: string }>(
+          `/api/v1/live/plugins/${encodeURIComponent(pluginId)}/action`,
+          {
+            method: "POST",
+            body: { action, params: {} },
+          }
+        );
+        onFeedback?.(`插件动作【${action}】: ${data?.message ?? data?.spoken_text ?? "已执行"}`);
+        await Promise.all([fetchPlugins(), fetchGameStatus()]);
+      } else {
+        const data = await apiPost<"/api/v1/live/games/action", { message?: string }>(
+          "/api/v1/live/games/action",
+          { body: { action } }
+        );
+        onFeedback?.(`游戏指令【${action}】: ${data.message ?? ""}`);
+        await fetchGameStatus();
+      }
     } catch (error) {
       onFeedback?.(errorMessage(error), true);
     } finally {
@@ -849,7 +1271,28 @@ export function LiveInteractionPage({
   };
 
   const activeGame = gameStatus?.active_status;
-  const gameActions = gameStatus?.active_game_id === "pvz" ? PVZ_ACTIONS : STARDEW_ACTIONS;
+  const gameCategoryPlugins = pluginsList.filter((p) => p.manifest.category === "game");
+  const activeGamePlugin =
+    pluginsList.find((p) => p.manifest.id === gameStatus?.active_game_id) ??
+    gameCategoryPlugins.find((p) => p.active) ??
+    null;
+  const dynamicPluginActions = activeGamePlugin?.manifest.actions ?? [];
+  const hasDynamicActions = dynamicPluginActions.length > 0;
+  const fallbackGameActions = gameStatus?.active_game_id === "pvz" ? PVZ_ACTIONS : STARDEW_ACTIONS;
+  const resolvedGameActions = hasDynamicActions
+    ? dynamicPluginActions.map((act) => {
+        const actionName = act.action || act.name || "";
+        return {
+          action: actionName,
+          label: act.label || actionName,
+          pluginId: activeGamePlugin!.manifest.id,
+        };
+      })
+    : fallbackGameActions.map((act) => ({
+        action: act.action,
+        label: act.label,
+        pluginId: undefined as string | undefined,
+      }));
   const deviceActionDisabled = (action: string) => {
     if (action === "refresh") return false;
     if (action === "takeover") return !device;
@@ -904,6 +1347,7 @@ export function LiveInteractionPage({
           plan={draftRundownPlan}
           presets={rundownPresets}
           gameCatalog={rundownCatalog}
+          plugins={pluginsList}
           dirty={rundownDirty}
           saving={savingRundown}
           statusMessage={rundownStateText}
@@ -911,6 +1355,31 @@ export function LiveInteractionPage({
           onChangePlan={handleChangeRundownPlan}
           onSave={() => void handleSaveRundown()}
           onResetDraft={handleResetRundownDraft}
+        />
+      </section>
+
+      {/* Sub-tab 1.5: 插件组合与互斥 */}
+      <section
+        id="interaction-panel-plugins"
+        role="tabpanel"
+        aria-labelledby="interaction-tab-plugins"
+        hidden={activeTab !== "plugins"}
+      >
+        <LivePluginsPanel
+          plugins={pluginsList}
+          config={draftPluginConfig}
+          validation={pluginValidation}
+          loaded={pluginsLoaded}
+          loadError={pluginsLoadError}
+          dirty={pluginsDirty}
+          saving={savingPlugins}
+          activatingId={activatingPluginId}
+          statusText={pluginsStateText}
+          statusError={pluginsStateError}
+          onChangeConfig={handleChangePluginConfig}
+          onSave={(scope) => void handleSavePlugins(scope)}
+          onReset={handleResetPluginDraft}
+          onActivatePlugin={(pluginId, force) => void handleActivatePlugin(pluginId, force)}
         />
       </section>
 
@@ -1192,6 +1661,52 @@ export function LiveInteractionPage({
             <p className="hint" hidden={schedules.length > 0}>
               暂无定时开播排班。
             </p>
+
+            <form
+              id="wind-down-options-form"
+              style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}
+              onSubmit={(e) => void handleSaveWindDownTimeout(e)}
+            >
+              <div className={styles.compactFormGrid}>
+                <label>
+                  下播收尾等待上限（分钟，0 = 等当前任务结束再下播）
+                  <input
+                    id="schedule-wind-down-timeout"
+                    name="wind_down_timeout_minutes"
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={windDownTimeoutMinutes}
+                    disabled={savingWindDown}
+                    onChange={(e) => {
+                      setWindDownTimeoutMinutes(e.target.value);
+                      setWindDownDirty(true);
+                      windDownDirtyRef.current = true;
+                      setWindDownStateText("");
+                    }}
+                  />
+                </label>
+                <div className="actions" style={{ alignSelf: "end" }}>
+                  <button
+                    type="submit"
+                    id="wind-down-timeout-save-btn"
+                    className="win-btn"
+                    disabled={savingWindDown}
+                  >
+                    保存下播收尾设置
+                  </button>
+                </div>
+              </div>
+              {windDownStateText && (
+                <p
+                  id="wind-down-timeout-state"
+                  className={windDownStateError ? "hint error-text" : "hint"}
+                  role="status"
+                >
+                  {windDownStateText}
+                </p>
+              )}
+            </form>
           </article>
 
           <article className="win-group-box" id="fine-settings-card">
@@ -1296,7 +1811,7 @@ export function LiveInteractionPage({
                 </fieldset>
 
                 <fieldset className={styles.matrixGroup} style={{ marginTop: 12 }}>
-                  <legend>二、白饭加班能量条参数</legend>
+                  <legend>二、加班能量条参数</legend>
                   <div className={styles.compactFormGrid}>
                     <label>
                       满条阈值
@@ -1658,6 +2173,25 @@ export function LiveInteractionPage({
             </p>
           </form>
         </article>
+
+        <GiftCatalogEditor
+          catalog={giftCatalog}
+          plugins={pluginsList}
+          loaded={giftCatalogLoaded}
+          loadError={giftCatalogLoadError}
+          dirty={giftCatalogDirty}
+          saving={savingGiftCatalog}
+          statusText={giftCatalogStateText}
+          statusError={giftCatalogStateError}
+          onChangeCatalog={(next) => {
+            setGiftCatalog(next);
+            setGiftCatalogDirty(true);
+            giftCatalogDirtyRef.current = true;
+            setGiftCatalogStateText("");
+            setGiftCatalogStateError(false);
+          }}
+          onSave={() => void handleSaveGiftCatalog()}
+        />
       </section>
 
       {/* Sub-tab 4: 实机游戏与设备 */}
@@ -1685,24 +2219,41 @@ export function LiveInteractionPage({
               {gameStatus ? `当前行动: ${activeGame?.current_activity || "待命"}` : ""}
             </p>
             <div className="actions" style={{ marginTop: "10px" }}>
-              <button
-                type="button"
-                className="win-btn primary"
-                data-game-switch="stardew_valley"
-                disabled={gameBusy}
-                onClick={() => void handleSwitchGame("stardew_valley")}
-              >
-                切到《星露谷》
-              </button>
-              <button
-                type="button"
-                className="win-btn"
-                data-game-switch="pvz"
-                disabled={gameBusy}
-                onClick={() => void handleSwitchGame("pvz")}
-              >
-                切到《植物大战僵尸》
-              </button>
+              {gameCategoryPlugins.length > 0 ? (
+                gameCategoryPlugins.map((p) => (
+                  <button
+                    key={p.manifest.id}
+                    type="button"
+                    className={`win-btn ${p.active || gameStatus?.active_game_id === p.manifest.id ? "primary" : ""}`}
+                    data-game-switch={p.manifest.id}
+                    disabled={gameBusy}
+                    onClick={() => void handleSwitchGame(p.manifest.id, true)}
+                  >
+                    切到《{p.manifest.name}》
+                  </button>
+                ))
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="win-btn primary"
+                    data-game-switch="stardew_valley"
+                    disabled={gameBusy}
+                    onClick={() => void handleSwitchGame("stardew_valley")}
+                  >
+                    切到《星露谷》
+                  </button>
+                  <button
+                    type="button"
+                    className="win-btn"
+                    data-game-switch="pvz"
+                    disabled={gameBusy}
+                    onClick={() => void handleSwitchGame("pvz")}
+                  >
+                    切到《植物大战僵尸》
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="win-btn"
@@ -1725,15 +2276,15 @@ export function LiveInteractionPage({
             <div className="win-subgroup-box" style={{ marginTop: "14px" }}>
               <div className="win-subgroup-title">快捷游戏事件注入</div>
               <div id="live-game-actions" className="actions">
-                {gameStatus &&
-                  gameActions.map((item) => (
+                {(gameStatus || hasDynamicActions) &&
+                  resolvedGameActions.map((item) => (
                     <button
                       key={item.action}
                       type="button"
                       className="button quiet small"
                       data-game-action={item.action}
                       disabled={gameBusy}
-                      onClick={() => void handleGameAction(item.action)}
+                      onClick={() => void handleGameAction(item.action, item.pluginId)}
                     >
                       {item.label}
                     </button>

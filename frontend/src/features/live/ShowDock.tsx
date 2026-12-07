@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   ExtendedLiveShowsStatusData,
+  LivePluginEntry,
   LivePollState,
   RundownStatusResponse,
 } from "./consoleTypes";
@@ -54,6 +55,8 @@ export interface ShowDockProps {
   poll: LivePollState | null;
   rundownStatus: RundownStatusResponse | null;
   gameStatus: GameStatusData | null;
+  plugins?: LivePluginEntry[];
+  characterName?: string | null;
   busy: boolean;
   canAct: boolean;
   onPostAction: (path: string, body?: Record<string, unknown>, successMsg?: string) => Promise<void>;
@@ -66,6 +69,8 @@ export function ShowDock({
   poll,
   rundownStatus,
   gameStatus,
+  plugins = [],
+  characterName,
   busy,
   canAct,
   onPostAction,
@@ -130,7 +135,27 @@ export function ShowDock({
   ];
 
   const actionDisabled = busy || !canAct;
-  const gameActions = gameStatus?.active_game_id === "pvz" ? PVZ_ACTIONS : STARDEW_ACTIONS;
+  const gamePlugins = plugins.filter((p) => p.manifest.category === "game");
+  const activeGamePlugin =
+    plugins.find((p) => p.manifest.id === gameStatus?.active_game_id) ??
+    gamePlugins.find((p) => p.active) ??
+    null;
+  const dynamicGameActions = activeGamePlugin?.manifest.actions ?? [];
+  const gameActions =
+    dynamicGameActions.length > 0
+      ? dynamicGameActions.map((act) => {
+          const actionName = act.action || act.name || "";
+          return {
+            action: actionName,
+            label: act.label || actionName,
+            pluginId: activeGamePlugin!.manifest.id,
+          };
+        })
+      : (gameStatus?.active_game_id === "pvz" ? PVZ_ACTIONS : STARDEW_ACTIONS).map((act) => ({
+          action: act.action,
+          label: act.label,
+          pluginId: undefined as string | undefined,
+        }));
   const votesA = Math.max(0, roastRadio?.votes_a ?? 0);
   const votesB = Math.max(0, roastRadio?.votes_b ?? 0);
   const totalVotes = votesA + votesB;
@@ -383,9 +408,10 @@ export function ShowDock({
               <span className={styles.deskHint}>已启用游戏池：</span>
               {rundownPlan.enabled_games.map((kind) => {
                 const catalogItem = rundownStatus?.game_catalog?.find((g) => g.kind === kind);
+                const pluginItem = plugins.find((p) => p.manifest.id === kind);
                 return (
                   <span key={kind} className={styles.deskChip}>
-                    {catalogItem?.label || SEGMENT_KIND_LABELS[kind] || kind}
+                    {catalogItem?.label || pluginItem?.manifest.name || SEGMENT_KIND_LABELS[kind] || kind}
                   </span>
                 );
               })}
@@ -449,7 +475,7 @@ export function ShowDock({
             <label>
               模式
               <select value={dgMode} onChange={(e) => setDgMode(e.target.value)}>
-                <option value="aqua_draws">Aqua 作画观众猜</option>
+                <option value="aqua_draws">{`${characterName || "当前主播"} 作画观众猜`}</option>
                 <option value="viewer_draws">指定主题出题</option>
               </select>
             </label>
@@ -629,7 +655,7 @@ export function ShowDock({
               辩论 / 锐评话题
               <input
                 type="text"
-                placeholder="今晚宵夜吃白饭还是泡面"
+                placeholder="今晚宵夜吃面条还是米饭"
                 value={rrTopic}
                 onChange={(e) => setRrTopic(e.target.value)}
               />
@@ -653,7 +679,7 @@ export function ShowDock({
                 void onPostAction(
                   "/api/v1/live/shows/roast-radio/start-debate",
                   {
-                    topic: rrTopic.trim() || "今晚宵夜吃白饭还是泡面",
+                    topic: rrTopic.trim() || "今晚宵夜吃面条还是米饭",
                     side_a: rrSideA.trim() || "正方",
                     side_b: rrSideB.trim() || "反方",
                   },
@@ -761,36 +787,59 @@ export function ShowDock({
             </p>
           </div>
           <div className="actions">
-            <button
-              type="button"
-              className={styles.compactBtn}
-              data-dock-game-switch="stardew_valley"
-              disabled={actionDisabled}
-              onClick={() =>
-                void onPostAction(
-                  "/api/v1/live/games/switch",
-                  { game_id: "stardew_valley" },
-                  "已切换到星露谷物语。"
-                )
-              }
-            >
-              星露谷物语
-            </button>
-            <button
-              type="button"
-              className={styles.compactBtn}
-              data-dock-game-switch="pvz"
-              disabled={actionDisabled}
-              onClick={() =>
-                void onPostAction(
-                  "/api/v1/live/games/switch",
-                  { game_id: "pvz" },
-                  "已切换到植物大战僵尸。"
-                )
-              }
-            >
-              植物大战僵尸
-            </button>
+            {gamePlugins.length > 0 ? (
+              gamePlugins.map((p) => (
+                <button
+                  key={p.manifest.id}
+                  type="button"
+                  className={styles.compactBtn}
+                  data-dock-game-switch={p.manifest.id}
+                  disabled={actionDisabled}
+                  onClick={() =>
+                    void onPostAction(
+                      `/api/v1/live/plugins/${encodeURIComponent(p.manifest.id)}/activate`,
+                      { force: true },
+                      `已切换到${p.manifest.name}。`
+                    )
+                  }
+                >
+                  {p.manifest.name}
+                </button>
+              ))
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={styles.compactBtn}
+                  data-dock-game-switch="stardew_valley"
+                  disabled={actionDisabled}
+                  onClick={() =>
+                    void onPostAction(
+                      "/api/v1/live/games/switch",
+                      { game_id: "stardew_valley" },
+                      "已切换到星露谷物语。"
+                    )
+                  }
+                >
+                  星露谷物语
+                </button>
+                <button
+                  type="button"
+                  className={styles.compactBtn}
+                  data-dock-game-switch="pvz"
+                  disabled={actionDisabled}
+                  onClick={() =>
+                    void onPostAction(
+                      "/api/v1/live/games/switch",
+                      { game_id: "pvz" },
+                      "已切换到植物大战僵尸。"
+                    )
+                  }
+                >
+                  植物大战僵尸
+                </button>
+              </>
+            )}
             <button
               type="button"
               className={styles.compactBtn}
@@ -825,7 +874,12 @@ export function ShowDock({
                 data-dock-game-action={item.action}
                 disabled={actionDisabled}
                 onClick={() =>
-                  void onPostAction("/api/v1/live/games/action", { action: item.action })
+                  void (item.pluginId
+                    ? onPostAction(
+                        `/api/v1/live/plugins/${encodeURIComponent(item.pluginId)}/action`,
+                        { action: item.action, params: {} }
+                      )
+                    : onPostAction("/api/v1/live/games/action", { action: item.action }))
                 }
               >
                 {item.label}

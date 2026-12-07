@@ -198,7 +198,7 @@ export function Oc3DAvatarCanvas({
   layoutMode = "stage",
   playback,
   readMouth,
-  characterName = "Aqua",
+  characterName = "当前主播",
   reducedMotion = false,
   className,
   onActive,

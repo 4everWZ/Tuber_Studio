@@ -279,13 +279,14 @@ export function BroadcastStage({
   const themeClass = isGame || activeScene?.background === "ocean" ? styles.themeDarkGlass : styles.themeLight;
 
   const avatarVisible = view?.performance?.pets_enabled ?? true;
+  const charName = view?.character?.name || "当前主播";
   const channelTitle =
     activeScene?.title ||
     (resolvedLayout === "karaoke"
-      ? "Aqua · 浅海听歌会"
+      ? `${charName} · 听歌会`
       : resolvedLayout === "game"
-        ? "Aqua · 游戏节目"
-        : "Aqua 的浅海手账");
+        ? `${charName} · 游戏节目`
+        : `${charName} 的直播间`);
 
   const ocManifest = view?.oc_avatar?.status === "available" ? view.oc_avatar : null;
   const oc3dUrl =
@@ -312,7 +313,7 @@ export function BroadcastStage({
           <OcAvatarStage
             manifest={ocAvatar}
             mouthSample={mouthSample}
-            characterName={view?.character?.name || "Aqua"}
+            characterName={charName}
             reducedMotion={reducedMotion}
             className={`${styles.avatarImg} ${styles.ocPortraitImg} ${isGame ? `${styles.avatarImgPip} ${styles.ocPortraitImgPip}` : ""}`}
             onError={markAssetFailed}
@@ -327,7 +328,7 @@ export function BroadcastStage({
         if (reducedMotion && !stillUsable && url.toLowerCase().endsWith(".gif")) {
           fallback = (
             <span className={`${styles.avatarEmpty} avatar-empty`}>
-              {view?.character?.name || "Aqua"}
+              {charName}
             </span>
           );
         } else {
@@ -336,7 +337,7 @@ export function BroadcastStage({
             <img
               className={`${styles.avatarImg} ${isGame ? styles.avatarImgPip : ""}`}
               src={source}
-              alt={view?.character?.name || "Aqua"}
+              alt={charName}
               draggable={false}
               onError={() => markAssetFailed(source)}
             />
@@ -373,7 +374,7 @@ export function BroadcastStage({
             layoutMode={isGame ? "pip" : "stage"}
             playback={view?.playback}
             readMouth={readMouth}
-            characterName={view?.character?.name || "Aqua"}
+            characterName={charName}
             reducedMotion={reducedMotion}
             className={`${styles.oc3dCanvas} ${isGame ? styles.oc3dCanvasPip : ""}`}
             onActive={setOc3dActive}
@@ -516,8 +517,13 @@ export function BroadcastStage({
           <div className={`${styles.ribbonCluster} ${isGame ? styles.ribbonCapsule : ""}`}>
             <span className={styles.liveDot} aria-hidden="true" />
             <span className={styles.channelTitle}>{channelTitle}</span>
-            <span className={styles.characterChip}>{view?.character?.name || "Aqua"}</span>
+            <span className={styles.characterChip}>{charName}</span>
             {view?.muted && <span className={styles.mutedChip}>已静音</span>}
+            {(view?.state === "winding_down" || shows?.state === "winding_down" || view?.winding_down?.active || shows?.winding_down?.active) && (
+              <span className={styles.mutedChip} data-stage-winding-down>
+                正在收尾下播
+              </span>
+            )}
           </div>
 
           <div className={styles.ribbonCluster}>
