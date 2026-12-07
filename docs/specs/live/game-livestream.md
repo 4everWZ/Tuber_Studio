@@ -4,9 +4,13 @@
 
 ## 范围与复用边界
 
-目标是大肥鱼围绕真实游戏局面制定目标、执行、复盘，并与观众自然互动。首轮覆盖星露谷基础农活和植物大战僵尸选定关卡，两款分别验收。游戏与OBS位于电脑；业务端与网关职责由[跨主机运行与数据归属](../foundation/distributed-runtime.md)维护。
+目标是当前角色围绕真实游戏局面制定目标、执行、复盘，并与观众自然互动。首轮覆盖星露谷基础农活和植物大战僵尸选定关卡，两款分别验收。游戏与OBS位于电脑；业务端与网关职责由[跨主机运行与数据归属](../foundation/distributed-runtime.md)维护。
 
-既有[直播与媒体](live-and-media.md)继续拥有TTS播放、字幕、嘴型、场景及点歌语义；[角色与运行时数据](../foundation/runtime-and-characters.md)拥有角色版本，[记忆规范](../foundation/memory.md)维护用户身份、关系与记忆；[模型与资源](../foundation/models-and-audio.md)拥有Provider、声音身份和资源准入。游戏只增加相应事件与适配能力，不另建一套角色、平台账号或音乐系统。
+既有[直播与媒体](live-and-media.md)继续拥有TTS播放、字幕、嘴型、场景、插件调度（`LivePluginRegistry`）、礼物语义与点歌语义；[角色与运行时数据](../foundation/runtime-and-characters.md)拥有角色版本，[记忆规范](../foundation/memory.md)维护用户身份、关系与记忆；[模型与资源](../foundation/models-and-audio.md)拥有Provider、声音身份和资源准入。游戏只通过可插拔插件增加相应事件与适配能力，不另建一套角色、平台账号或音乐系统。
+
+**动态插件接入与双通道零硬编码：** 游戏既可继承 `BaseGameAdapter` 并由 `GameAdapterPlugin` 自动包装为 `LivePlugin`，也可直接实现 `LivePlugin` 协议注册到 `LivePluginRegistry`（声明 `PluginManifest` 内的 `exclusive_slots=["stage_activity"]`、`graceful_boundary`、`actions` 与 `default_gift_effects`）。注册后同时动态进入两条链路而无需修改核心路由或控制面枚举：
+- **直播链路：** 经 `LivePluginRegistry` 参与两层互斥校验、多游戏轮换池与 `winding_down` 任务边界收尾；通过 `GiftSemanticsService` 接收礼物动作映射，并经 `LiveLookup` 按需 `status` 短工具按需读取当前游戏状态。
+- **号主对话链路：** `agent/chat`（`route_tools`、`TurnRoute`、`action_handlers`）与任务工具（`GameAction`、`live_game_tools`）直接向 `live_facade(runtime)` 查询 `available_chat_games()` 与 `available_plugin_actions()`，并经 `execute_plugin_action(...)` 统一调度任意已注册游戏插件，不依赖固定游戏枚举白名单。
 
 [常驻 Agent](../foundation/agent-runtime.md)负责目标、观察与动作工具的调用及任务恢复。各游戏适配器维护会话状态、动作回执、实时执行、存档和控制权。两款模拟与实机共用这组能力接口，标明适配器类型和实际可用能力。
 
@@ -50,9 +54,9 @@ Agent决定目标、策略、停止／等待、调整、补观察或求助；执
 
 ## 弹幕表达与记忆
 
-支持弹幕建议、目标投票及主播批准的挑战；投票转为可观察目标／约束，显示起止或结束条件。大肥鱼按事件表达期待、得意、懊恼、吐槽和复盘，避免逐条播报低层按键；名称、自然称呼与人物层次沿用角色卡，人工评审理解、个性、互动和连续性。
+支持弹幕建议、目标投票及主播批准的挑战；投票转为可观察目标／约束，显示起止或结束条件。当前角色按事件表达期待、得意、懊恼、吐槽和复盘，避免逐条播报低层按键；名称、自然称呼与人物层次沿用角色卡，人工评审理解、个性、互动和连续性。
 
-程序记录换场、猜中结果和礼物触发的动作。换场与开局即时播报通用短句，猜中与礼物回应由当前角色按已确认状态生成，排队动作显示等待执行。直播选项可填写一条冷场台词，留空使用通用文案。
+程序记录换场、猜中结果和礼物触发的动作。换场、开局与礼物触发后的回应交由当前角色按已确认状态和角色人设自然生成（不再用固定短句模板跳过 LLM），排队动作显示等待执行；仅在模型不可用或显式关闭台词生成时回退中性文案。直播选项可填写一条冷场台词，留空使用通用文案。
 
 观众命名、采纳建议及结果可形成经历记忆。稳定平台用户身份及关系复用现有规则，昵称不合并身份，私信可见性不因共享好感度改变。游戏存档、当前事实与角色记忆分别保存；读档或回滚后重核事实，再续接目标。
 

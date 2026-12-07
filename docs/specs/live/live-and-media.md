@@ -27,9 +27,25 @@
 
 UC-01：选角色连接 → 规范事件 → 去重／筛选／合并 → 调度 → 必要上下文 → 角色台词 → Omni 参考朗读 → 语音／表情／字幕 → 仅写回实际完成互动。
 
-UC-02：礼物按唯一ID、档位和冷却选预录或语音／特效并记录，不无限抢占普通弹幕。UC-05：冷场按可关闭的频率上限触发话题／口头禅／音乐衔接。UC-06：断线或Provider故障显示错误并有限恢复，不重谢旧礼物、不读过时消息。
+UC-02：礼物经统一礼物语义目录（`GiftSemanticsService`）按规则与插件默认效果解析，执行对应确定性副作用并携带结构化上下文交给当前角色自由按人设回应，不无限抢占普通弹幕。UC-05：冷场按可关闭的频率上限触发话题／口头禅／音乐衔接。UC-06：断线或Provider故障显示错误并有限恢复，不重谢旧礼物、不读过时消息。
 
 冷场开关启用后，在直播队列为空、播放器在线且最近 90 秒没有互动时，可播放一条预制话题。自定义台词优先，留空就在短话题间轮换。两次尝试至少间隔 180 秒，每 10 分钟最多两次。冷场台词沿用正常合成和播完回执，开口前给新互动让位。
+
+### 插件化直播、礼物语义与角色无关表达
+
+1. **可插拔 `LivePlugin` 架构与两层互斥模型**：
+   - L0 原语层 `src/tuber_studio/core/live_plugins.py` 定义 `PluginManifest`、`LivePluginSessionConfig`、`PluginActionSpec`、`GiftSemanticRule`、`GiftCatalogConfig`、`GiftResolution`、`MutexConflictItem`、`MutexValidationResult`、`PluginEventOutcome`、`LiveSessionHost` 与 `LivePlugin` 协议；L3 `src/tuber_studio/live/plugins/`（`LivePluginRegistry`、`GameAdapterPlugin` 及内建游戏／互动节目／共存能力插件）负责注册、校验、调度与生命周期管理。
+   - **配置期互斥（Config-time）**：依据 `PluginManifest` 声明的 `conflicts_with`、配置互斥组 `config_mutex_groups`、前置依赖 `requires`，以及 `can_rotate=False` 的同槽位冲突，经 `LivePluginRegistry.validate_configuration()`（及 `POST /api/v1/live/plugins/validate`）校验并输出 `MutexValidationResult`。
+   - **运行期槽位互斥（Runtime）**：依据 `exclusive_slots`（`stage_activity` \| `canvas_overlay` \| `audio_stage` \| `none`）保证同一互斥槽位最多激活一个插件（`active_slot_plugins`）；支持自由组合纯聊天（`ambient_chat` 等共存能力）、单游戏／单互动节目、多游戏轮换池（`rotation_enabled`、`rotation_pool`、`rotation_trigger` 支持 `manual`/`round_end`/`duration`/`vote`、`rotation_interval_minutes`）及非互斥共存能力（点歌派对、加班能量、冷场导演等）。
+2. **统一礼物语义目录（`GiftSemanticsService`）**：
+   - 维护于 SQLite `kv`（`live_gift_catalog`）与覆盖层，合并号主自定义 `GiftCatalogConfig.rules`（及兜底语义 `unmatched_default_meaning`）与已启用插件声明的 `default_gift_effects`。
+   - 将礼物解析为语义解释（`meaning`）与确定性副作用（`effect_kind`：`sentiment` \| `overtime_extend` \| `overtime_energy` \| `plugin_action` \| `custom`），副作用执行受已启用插件与 `winding_down` 状态门控；解析结果 `gift_context` 与插件执行结果 `live_outcome` 作为结构化上下文交由 `runtime.generate_reply` 生成台词。
+   - 停止对 `overtime_extended`、`game_switch`、`draw_guess_start`、`turtle_soup_start`、`roast_radio_debate` 等事件使用固定台词模板跳过 LLM；仅在 `needs_llm_reply=False` 或模型调用失败时回退中性 `fallback_text`。
+3. **精简默认上下文与按需 `status` 短工具**：
+   - 默认直播上下文仅注入近期弹幕、活动与精简 `recent_gifts`（`LiveBarrageContextTool`），不再每轮预先全量挂载时钟、天气或全游戏状态工具。
+   - `LiveLookup.generate` 始终暴露零轮询短工具 `{"status": true | "all" | "time" | "plugins" | "schedule" | "music" | "gifts"}`（对应 `build_live_room_status`，`<1ms` 零 I/O 读取内存快照），与可选外部工具（`web_fetch`/`weather`/插件工具）共同受最多 1 次工具调用后输出最终 `Reply` 的约束。
+4. **角色无关（Character-agnostic）直播身份边界**：
+   - 直播引擎与交互插件禁止硬编码任何单一角色名称、口癖或别名纠偏脚本；统一根据当前启用角色卡（`name`、`display_name`、`aliases`、性格与规则）结合直播间上下文由模型自然判断是否在回应自己并按人设接话。
 
 ### 不变式
 
@@ -49,7 +65,7 @@ P1可调建议为普通弹幕60%／礼物25%／主动话题15%，以实际音频
 
 PlatformConnector.events() → AsyncIterator[NormalizedEvent]。事件至少包含 event_id／platform／room_id／session_id／type／platform_user_id／display_name／timestamp／text／metadata，时间含时区。平台无稳定ID时生成注明来源的组合去重键，不假设绝对唯一；昵称不决定身份。Scheduler.submit(event) → JobID 不承诺每条消息获得Speech Slot。
 
-会话目标：stopped → connecting → ready → live ↔ paused → stopping → stopped，故障可为degraded／error。paused可收录但不启动后续生成／播放；stopping停新任务、取消可取消生成；degraded可见回退音效／静音／人工接管。
+会话目标：stopped → connecting → ready → live ↔ paused → winding_down → stopped，故障可为degraded／error。paused可收录但不启动后续生成／播放；排班到期、加班耗尽或执行 `control("wind_down")` / `request_wind_down()` 进入 `winding_down`：立即阻止新开局、新点歌与插件轮换，按 `wind_down_timeout_minutes`（默认 `0` 表示等待当前活跃插件任务到达 `graceful_boundary`：`immediate` \| `round_end` \| `song_end` \| `step_end`）完成收尾后触发自然告别（内部 `Event.type="farewell"`，与 `"idle"` 同级内部守卫），再迁至 `stopped` 并执行 `schedules.on_wind_down_completed()`、清理临时覆盖（`live_session_overrides` 与激活的 `persona_session_overrides`）及恢复运营状态。人工 `stop`、`mute`（及 `stopping` 路径）保持立即停音／取消，不等待插件任务边界。
 
 任务语义：received → normalized → filtered/queued → selected → generating → synthesizing → ready_to_play → playing → completed，另有expired／skipped／failed／cancelled，记录状态与时间。仅completed算回应。静音、跳过、停止、切角色／版本取消当前并通知停音，清队列不把任务记播完。
 
@@ -80,13 +96,13 @@ Omni 参考朗读将动态直播台词按标点拆成最多四段。首段合成
 
 素材记录ID、角色、事件标签、路径、版本及许可；music_queue记录请求事件、曲目、来源、授权、模式、演唱声音／模型版本（适用时）及状态。未授权歌曲不公开播放。礼物可按档位映射专属音效／动画，不靠无限竞价抢占。
 
-默认大肥鱼的六种 GIF 采用同一版本的完整 Q 版角色图集，统一全身比例、蓝紫长发、单条鲸尾和鲸鱼围裙；素材版本与逐项来源保存在清单中，署名与修改说明随镜像分发。更换角色通过其 avatar_manifest 独立引用，不把默认 GIF 写死到播放器。
+仓库内置的默认示例图集（`third_party/whale-avatar`）采用统一比例与独立清单保存素材版本与逐项来源，署名与修改说明随镜像分发。运行时通过当前角色卡及其 `avatar_manifest` 独立引用立绘与表情，不把任何默认角色的 GIF 写死到播放器。
 
 ## 点歌的两种模式
 
 | 模式 | 行为与输入边界 |
 | --- | --- |
-| 直接播放 | 播放有相应用途许可的现成歌曲文件／已获准媒体源；无需调用LLM或TTS重新生成歌曲，标明实际演唱者／音源，不冒称大肥鱼合成演唱。 |
+| 直接播放 | 播放有相应用途许可的现成歌曲文件／已获准媒体源；无需调用LLM或TTS重新生成歌曲，标明实际演唱者／音源，不冒称当前角色合成演唱。 |
 | 角色音色演唱（预留接口） | 当前不挂载演唱音频模型，不要求说话TTS唱歌；请求须明确返回模型未接入。后续通过独立Provider挂载能唱歌的模型，沿用当前角色声音身份与播放契约。具体能力由[声音规范](../foundation/models-and-audio.md#说话与演唱能力)约束；真实模型仍须另做音质与资源验收。 |
 
 Operator在WebUI维护曲库、音乐音量、队列限额／同歌去重／同用户冷却，默认直接播放；未挂载演唱模型时该模式禁用，也不能保存为默认。后续挂载后可在默认设置与单次点歌选择演唱模式。默认模式只作用于新确认项，已入队项保留原模式和声音身份，改变时须显式操作，不在播放中偷换。未来模型配置和资源切换须沿用资源规范，不借接口预留擅自换声或切云端。
@@ -109,7 +125,7 @@ Operator在WebUI维护曲库、音乐音量、队列限额／同歌去重／同�
 
 直播工作台以节目播控、点歌队列、弹幕与对白为主要区域。场景编排、曲库和互动设置在直播内分区。独立窗口与主工作台使用同一直播台。进入页面、编辑布局与打开预览保持当前直播启停状态。场内列表带真实来源，按场次切换并限制显示条数。只有管理会话可读任务与接收状态，OBS 播放凭证继续用于节目所需的画面、音频和播放确认。
 
-参考用户提供的海底直播间截图拆分视觉元素，默认角色居中偏左、歌曲与队列在侧边、歌词靠近角色下方、弹幕及礼物信息在底部或空余区；这是可调整的初始构图，不把整张截图当不可拆背景。整体可爱、圆润、蓝色海底／鲸鱼主题，使用现有Q版大肥鱼，避免装饰遮住歌曲、歌词和互动文字。
+参考默认深海直播间排版拆分视觉元素，默认角色居中偏左、歌曲与队列在侧边、歌词靠近角色下方、弹幕及礼物信息在底部或空余区；这是可调整的初始构图，不把整张截图当不可拆背景。默认深海主题配合当前角色立绘/Q版素材呈现，避免装饰遮住歌曲、歌词和互动文字。
 
 | 场景组件 | 内容与交互边界 |
 | --- | --- |

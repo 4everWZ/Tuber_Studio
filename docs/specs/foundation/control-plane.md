@@ -25,7 +25,7 @@
 
 | 控制域 | Provider 与覆盖存储 | 核心可调项与动作 | 领域内部保留项（`*_INTERNAL_ONLY_FIELDS`） |
 | --- | --- | --- | --- |
-| **`live`** | `LiveControlProvider`（`live/control_specs.py`，`live_session_overrides` + `live_schedules`） | `preset`（`chat_only`/`karaoke`/`game`/`custom` 宏展开）、`scene.*`、`options.*`、`music.*`、`music.online.*`、`interactive_rules.*`、`fine_settings.*`、`rundown.*`、`session.start`（T1）、`schedule.create`（T1）、`overrides.clear`。 | `LIVE_INTERNAL_ONLY_FIELDS`（运行态缓存与内部媒体参数） |
+| **`live`** | `LiveControlProvider`（`live/control_specs.py`，`live_session_overrides` + `live_schedules`） | `preset`（`chat_only`/`karaoke`/`game`/`custom` 宏展开）、`scene.*`、`options.*`（含 `options.wind_down_timeout_minutes`）、`music.*`、`music.online.*`、`interactive_rules.*`、`fine_settings.*`、`rundown.*`、`plugins.*`（`enabled_plugins`、`active_slot_plugins`、`rotation_enabled`、`rotation_pool`、`rotation_trigger`、`rotation_interval_minutes`、`plugin_settings`、`switch_active`，绑定 `LivePluginSessionConfig`）、`gifts.*`（`rules`、`unmatched_default_meaning`，绑定 `GiftCatalogConfig`）、`session.start`（T1）、`session.wind_down`（T1，优雅收尾下播）、`schedule.create`（T1）、`overrides.clear`。 | `LIVE_INTERNAL_ONLY_FIELDS`（运行态缓存与内部媒体参数） |
 | **`operations`** | `OperationsControlProvider`（`operations/control_specs.py`，`operation_session_overrides` + `operation_schedules`） | `automation.enabled` / `automation.start`（T1） / `automation.stop`（T0）、`pipelines.*`、`quotas.*`（用户填 `0` 表示不限）、`channels.*`、`browsing.*`、`messages.*`、`dynamics.*`、`illustrations.*`、`schedules.create`（T1）、`schedules.cancel`（T0）、`overrides.clear`；所有 `*_auto_publish` / `auto_send` 固定标 T2。 | `OPERATIONS_INTERNAL_ONLY_FIELDS`（急停联锁 `emergency`、单轮 token/时间预算、平台硬阈值） |
 | **`persona`** | `PersonaControlProvider`（`persona/control_specs.py`，`persona_session_overrides`） | `scene_mode`（`daily`/`radio`/`gaming`/`casual`，`persistent`/`session`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
 | **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`（T0 只读健康摘要：模型、网关连通与延迟、配额与可见性风险、活跃排班与多域覆盖，自动脱敏剔除凭据/私网地址/UID）及 7 项 T2 边界。 | 无 |
@@ -37,7 +37,7 @@
 | 等级 | 语义边界 | 执行方式 | 前端卡片与操作 |
 | --- | --- | --- | --- |
 | **T0（安全可逆 / 只读查询）** | 场景布局、OC 变体、场景模式（`scene_mode`）、音色、桌面宠物、展示开关、点歌音量/限流、小游戏微调、场次预设、配额（非自动发布）、图库收割配置与同步、私有记忆（`memory.owner.*`）、停止运营/取消排班、`system.health` 只读摘要。 | 预览校验后立即落库并记录 `control_audit`；只读查询 `system.health`（含 `mode="read"`）输出结构化中文健康摘要（非原始字典）并附非撤销 `control_receipt` 卡；无外部副作用的字段变更可经 Undo 还原。 | `control_receipt`：展示作用域徽标（`仅本次有效` / `永久设置`）、可读中文 Diff（无原始 JSON 裸露）、被拦截的 T2 跳转链接，以及带漂移校验（HTTP 409）的「撤销本次改动」按钮。 |
-| **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动直播会话（`live.session.start`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`；取消通过 `control-cancel` 幂等作废待确认预览且零副作用。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、可读中文 Before → After 差异列表（区分总开关关闭基线）、「确认执行所选项」「刷新状态」与「取消」按钮；取消后转入`已取消`终态。 |
+| **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动或优雅收尾直播会话（`live.session.start` / `live.session.wind_down`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`；取消通过 `control-cancel` 幂等作废待确认预览且零副作用。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、可读中文 Before → After 差异列表（区分总开关关闭基线）、「确认执行所选项」「刷新状态」与「取消」按钮；取消后转入`已取消`终态。 |
 | **T2（高危 / 凭据 / 自动发布 / 清库）** | 所有 `*_auto_publish` / `auto_send` 自动外发开关、Gateway/API 凭据（`system.provider_credentials`）、网关地址（`system.gateway_endpoint`）、B 站登录（`system.bilibili_login`）、号主绑定（`system.owner_binding`）、清库（`system.database_cleanup`）、长期记忆/历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）。 | **严禁经聊天自动或半自动执行**；混合批次中将 T2 操作拆入 `blocked_t2_ops` 并附上 `settings_href`，其余 T0/T1 正常编排预览/执行；纯 T2 请求直接拦截。 | 在 `control_receipt` / `control_confirmation` 中提示未执行项与跳转入口，或渲染独立 `control_t2_blocked` 卡片，直达 `#settings` / `#automation` / `#accounts`。 |
 
 ## 四、Base + Override 生命周期
@@ -53,14 +53,14 @@
    - 当对应域 `active_overrides.active` 为真时，工作台页面发起的常规变更默认写入当前激活的 Override 层（不污染持久 Base），除非调用方显式指定 `scope="persistent"`。
    - 工作台顶部挂载 `SessionOverrideBanner` 显示「当前处于临时覆盖模式 · 已覆盖 N 项 · [恢复默认]」，点击可调用 `DELETE /api/v1/control/overrides/{domain}` 立即恢复默认配置并广播 `control_updated`。
 3. **自动清理：**
-   - 直播结束（`live.control("stop")` 或聊天 `stop("live")`）及清理 `live` 覆盖（`DELETE /api/v1/control/overrides/live`）时，同步清空 `live_session_overrides` 与 `persona_session_overrides`（若激活），刷新 Overlay 场景、同步 `online_songs` / `rundown` 并广播 SSE `control_updated`。
+   - 直播结束（`live.control("stop")`、优雅下播 `winding_down` 完成或聊天 `stop("live")`）及清理 `live` 覆盖（`DELETE /api/v1/control/overrides/live`）时，同步清空 `live_session_overrides` 与 `persona_session_overrides`（若激活），执行 `schedules.on_wind_down_completed()`，刷新 Overlay 场景、同步 `online_songs` / `rundown` 并广播 SSE `control_updated`。
    - 运营排班窗口结束或手动停止时，同步清理对应 `operation_session_overrides`。
 
 ## 五、Stage-1 / Stage-2 两阶段路由与多域编译
 
 1. **Stage-1 窄路由集（工具数 ≤ 7）：**
-   - `agent/chat/router/schemas.py` 暴露至多 7 个平坦工具：`chat`、`delegate_task`、`instant_read`、`direct_action`、`steer_task`、`prepare_publication`、`clarify`。
-   - 所有跨 4 域的配置查询与修改统一通过 `direct_action(action="configure_control", domains=[...], scope_hint=..., mode=...)` 进入控制面；已退役 `workshop_settings.py`、`daily_settings`、`pet_settings` 及 `requests_owner_control` 关键词/正则拦截表。
+   - `agent/chat/router/schemas.py` 暴露至多 7 个平坦工具：`chat`、`delegate_task`、`instant_read`、`direct_action`、`steer_task`、`prepare_publication`、`clarify`；并通过 `live_facade(runtime).available_chat_games()` 与 `available_plugin_actions()` 动态发现已注册的游戏／互动插件及可执行动作（配合开放字符串路由字段 `TurnRoute.game` / `TurnRoute.game_action` 与 `GameAction.game`），无需修改路由硬编码枚举。
+   - 所有跨 4 域的配置查询与修改统一通过 `direct_action(action="configure_control", domains=[...], scope_hint=..., mode=...)` 进入控制面；`control_handlers` 动态识别已注册插件名称与 ID（含插件组合互斥、礼物语义目录与优雅下播）；已退役 `workshop_settings.py`、`daily_settings`、`pet_settings` 及 `requests_owner_control` 关键词/正则拦截表。
    - 询问可用能力时经 `instant_read(action="workbench_capabilities")` 调用 `workbench_tools.capabilities(runtime)`，直接从 `ControlRegistry` 全部已注册域及 `runtime.tasks.tools` 动态生成能力目录，零重复字段表。
 2. **Stage-2 按域与多域复合编译（`agent/control/compiler.py`）：**
    - 仅提取目标 `domains` 的精简字段目录（`registry.domain_schema(domains)`）与当前生效快照（`registry.snapshot(runtime, domains, scope=...)`）。
@@ -80,4 +80,4 @@
 2. **领域声明：** 在所属域的 `control_specs.py` 新增 `ControlFieldSpec`（明确 `risk_tier`、`allowed_scopes`、`model_binding="ClassName.field_name"` 与 `settings_href`）；若字段确属内部运行态/门控元数据而不可控，必须在 `*_INTERNAL_ONLY_FIELDS` 写明非空理由。
 3. **强制 T2 守卫：** 任何涉及自动发布/自动发送（`*_auto_publish` / `auto_send`）、凭据、账号登录、绑定或清库的字段，必须声明为 `risk_tier="T2"`。
 4. **生命周期接入：** 若字段允许 `session` 或 `schedule` 作用域，需接入对应域的 `overrides` 叠加读取、`stop`/窗口结束清理及排班校验逻辑。
-5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py tests/architecture/test_layer_boundaries.py`，确认 4 域全字段覆盖率为 100% 且无越层导入。
+5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py tests/architecture/test_layer_boundaries.py`，确认 4 域全字段覆盖率为 100%（含 `LivePluginSessionConfig` 与 `GiftCatalogConfig` 等注册模型）且无越层导入。
