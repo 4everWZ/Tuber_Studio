@@ -182,6 +182,12 @@ async def test_status_tool_submillisecond_and_live_lookup_single_tool_call(runti
     assert any("status" in branch.get("properties", {}) for branch in calls[0][1]["oneOf"])
     assert "本轮取材结果：" in calls[1][0][-1]["content"]
     assert "plugins" in calls[1][0][-1]["content"]
+    assert "自然中文口语表达" in calls[1][0][-1]["content"]
+
+    all_snap = facade.room_status_snapshot("all")
+    assert all_snap["time"]["local_clock_spoken"]
+    assert ":" not in all_snap["time"]["local_clock_spoken"]
+    assert all_snap["plugins"]["enabled_plugin_names"]
 
     # Minimal generate_live stub still works without generate_json
     class _MinimalLiveStub:

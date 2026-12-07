@@ -674,6 +674,15 @@ class LiveControlProvider:
             },
             "options": opts,
             "plugins": plugins_cfg,
+            "available_plugins": [
+                {
+                    "id": item["manifest"]["id"],
+                    "name": item["manifest"]["name"],
+                    "category": item["manifest"]["category"],
+                    "exclusive_slots": item["manifest"]["exclusive_slots"],
+                }
+                for item in session.plugin_registry.list_plugins()
+            ],
             "gifts": gifts_cfg,
             "music": {
                 **music_cfg,

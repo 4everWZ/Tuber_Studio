@@ -295,7 +295,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "watch_totals=仅问今天看了几条数量（问具体看了哪些或想聊哪条视频用 workshop_lookup, collection=video）；"
                 "workshop_lookup=查今天/昨天/具体日期（YYYY-MM-DD）或已知BV的已看视频、原视频链接、已发动态及编号（必填 collection=video|comment|dynamic，day仅填today/yesterday/YYYY-MM-DD，严禁填上周或模糊时段）；"
                 "recall_memory=按话题回查过往/上周/较早的原评、评论内容、经历、记忆或私聊（回查上周/历史原评必选此项，填 topic；追问 candidates 中的 recalled_source 时填 object_ref）；"
-                "operation_status=当场问自主运营状态；live_status=当场问直播间开播状态；"
+                "operation_status=当场问自主运营状态；live_status=当场问直播间开播状态、已开启插件组合、加班倒计时或收尾状态；"
                 "workbench_capabilities=问能调哪些设置或工具；"
                 "owner_profile=去B站联网核验/去看绑定主人的最新B站主页资料；"
                 "owner_binding=查本地记录的绑定主人B站主页链接和UID（不联网，用于问主人/他的主页、链接、UID）；"

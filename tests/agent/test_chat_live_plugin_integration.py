@@ -19,7 +19,7 @@ from tuber_studio.agent.tasks.tools import schemas as task_tool_schemas
 from tuber_studio.agent.tasks.tools.schemas import GameAction, resolve_game_actions
 from tuber_studio.app import create_app
 from tuber_studio.core.live_plugins import PluginActionSpec, PluginManifest
-from tuber_studio.live.facade import live_facade
+from tuber_studio.live.facade import LiveControlProvider, live_facade
 
 
 class _PluginFacadeStub:
@@ -350,6 +350,26 @@ async def test_real_live_facade_plugin_roundtrip_via_chat_and_tools(settings):
         )
         assert replay.status_code == 200
         assert plugin.moves == 1
+
+        # live_status summarizes enabled plugins and winding_down state
+        await client.post("/api/v1/live/start")
+        await client.post("/api/v1/live/draw-and-guess/start", json={"use_llm": False})
+        await client.post("/api/v1/live/wind_down", json={"reason": "测试下播"})
+        live_st = await client.post(
+            "/api/v1/agent/chat",
+            json={
+                "request_id": str(uuid4()),
+                "message": "看看现在直播间和插件状态",
+                "intent": {"action": "live_status"},
+            },
+        )
+        assert live_st.status_code == 200, live_st.text
+        body = live_st.json()
+        assert "正在收尾下播" in body["reply_text"]
+        assert "已启用插件" in body["reply_text"]
+        snap = LiveControlProvider().read_snapshot(rt, scope="session")
+        assert any(item["id"] == "ambient_chat" for item in snap["available_plugins"])
+        await client.post("/api/v1/live/stop")
 
 
 def test_control_handlers_infer_domains_for_plugins_gifts_wind_down_and_no_oc_hardcoding():

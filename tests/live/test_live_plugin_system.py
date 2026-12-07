@@ -414,3 +414,40 @@ def test_live_plugin_rest_routes(settings):
             json={"action": "start_round", "params": {"use_llm": False}, "request_id": "req-1"},
         ).raise_for_status().json()
         assert action_res["status"] == "started"
+
+        # Sibling direct show start route MUST reject disabled plugin AND respect Layer 2 stage_activity mutex & winding_down
+        blocked_disabled = client.post(
+            "/api/v1/live/shows/turtle-soup/start",
+            json={"use_llm": False},
+        )
+        assert 400 <= blocked_disabled.status_code < 500
+        assert "未启用" in blocked_disabled.json()["message"]
+
+        client.post("/api/v1/live/draw-and-guess/stop").raise_for_status()
+        client.put(
+            "/api/v1/live/plugins/config",
+            json={
+                "enabled_plugins": ["ambient_chat", "draw_and_guess", "turtle_soup"],
+                "active_slot_plugins": {"stage_activity": "draw_and_guess"},
+                "rotation_enabled": True,
+                "rotation_pool": ["draw_and_guess", "turtle_soup"],
+            },
+        ).raise_for_status()
+        client.post(
+            "/api/v1/live/draw-and-guess/start",
+            json={"use_llm": False},
+        ).raise_for_status()
+        blocked_slot = client.post(
+            "/api/v1/live/shows/turtle-soup/start",
+            json={"use_llm": False},
+        )
+        assert 400 <= blocked_slot.status_code < 500
+        assert "占用槽位" in blocked_slot.json()["message"]
+
+        client.post("/api/v1/live/wind_down", json={"reason": "测试下播"}).raise_for_status()
+        blocked_wd = client.post(
+            "/api/v1/live/shows/turtle-soup/start",
+            json={"use_llm": False},
+        )
+        assert 400 <= blocked_wd.status_code < 500
+        client.post("/api/v1/live/stop").raise_for_status()

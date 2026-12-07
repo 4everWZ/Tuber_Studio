@@ -659,9 +659,20 @@ class LivePluginRegistry:
         if plugin_id not in cfg.enabled_plugins:
             raise ValueError(f"插件 {plugin.manifest.name} 未启用")
 
-        stopping_actions = {"stop", "stop_round", "reveal", "cancel"}
+        stopping_actions = {"stop", "stop_round", "reveal", "cancel", "give_hint", "hint"}
         if host.state == "winding_down" and action not in stopping_actions:
             raise ValueError("直播正在收尾下播，不再启动新的插件动作")
+        if action not in stopping_actions:
+            for slot in plugin.manifest.exclusive_slots:
+                if slot == "none":
+                    continue
+                for other_pid, other in self._plugins.items():
+                    if other_pid == plugin_id or slot not in other.manifest.exclusive_slots:
+                        continue
+                    if other.has_blocking_task(host):
+                        raise ValueError(
+                            f"当前活跃插件 {other.manifest.name} 正在占用槽位 {slot}，请先结束当前回合或切换插件"
+                        )
 
         result = await _maybe_await(plugin.execute_action(host, action, dict(params or {})))
         payload = dict(result or {})

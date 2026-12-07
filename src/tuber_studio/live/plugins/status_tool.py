@@ -14,6 +14,43 @@ VALID_STATUS_SECTIONS: frozenset[str] = frozenset(
 )
 
 
+_CN_DIGITS = ("零", "一", "二", "三", "四", "五", "六", "七", "八", "九")
+
+
+def _cn_int(value: int) -> str:
+    """Convert 0..59 to natural spoken Chinese numerals for TTS compatibility."""
+    if value < 10:
+        return _CN_DIGITS[value]
+    tens, ones = divmod(value, 10)
+    if tens == 1:
+        return "十" if ones == 0 else f"十{_CN_DIGITS[ones]}"
+    return f"{_CN_DIGITS[tens]}十" + ("" if ones == 0 else _CN_DIGITS[ones])
+
+
+def _spoken_clock(now_dt: datetime) -> str:
+    """Format local wall clock in pure spoken Chinese without digits or colons."""
+    h = now_dt.hour
+    m = now_dt.minute
+    if h < 5:
+        period, h12 = "凌晨", h
+    elif h < 12:
+        period, h12 = "上午", h
+    elif h == 12:
+        period, h12 = "中午", 12
+    elif h < 18:
+        period, h12 = "下午", h - 12
+    else:
+        period, h12 = "晚上", h - 12
+    h_word = "零" if h12 == 0 else ("两点" if h12 == 2 else f"{_cn_int(h12)}点")
+    if not h_word.endswith("点"):
+        h_word += "点"
+    if m == 0:
+        return f"{period}{h_word}整"
+    if m < 10:
+        return f"{period}{h_word}零{_CN_DIGITS[m]}分"
+    return f"{period}{h_word}{_cn_int(m)}分"
+
+
 def _time_section(host: Any) -> dict[str, Any]:
     tz_name = str(host.timezone() or "Asia/Taipei")
     now_dt = datetime.now(ZoneInfo(tz_name))
@@ -21,6 +58,7 @@ def _time_section(host: Any) -> dict[str, Any]:
     return {
         "timezone": tz_name,
         "local_datetime": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "local_clock_spoken": _spoken_clock(now_dt),
         "weekday": f"星期{weekdays[now_dt.weekday()]}",
         "state": getattr(host, "state", "stopped"),
         "muted": bool(getattr(host, "muted", False)),
@@ -31,13 +69,20 @@ def _time_section(host: Any) -> dict[str, Any]:
 
 def _plugins_section(host: Any, registry: Any) -> dict[str, Any]:
     if registry is None:
-        return {"enabled_plugins": [], "active_slot_plugins": {}, "active_statuses": {}}
+        return {
+            "enabled_plugins": [],
+            "enabled_plugin_names": [],
+            "active_slot_plugins": {},
+            "active_statuses": {},
+        }
     cfg = registry.config()
     active_statuses: dict[str, Any] = {}
+    enabled_names: list[str] = []
     for pid in cfg.enabled_plugins:
         plugin = registry.get(pid)
         if plugin is None:
             continue
+        enabled_names.append(str(plugin.manifest.name or pid))
         try:
             is_active = bool(plugin.is_active(host))
         except Exception:
@@ -49,6 +94,7 @@ def _plugins_section(host: Any, registry: Any) -> dict[str, Any]:
                 active_statuses[pid] = {"active": is_active}
     return {
         "enabled_plugins": list(cfg.enabled_plugins),
+        "enabled_plugin_names": enabled_names,
         "active_slot_plugins": dict(cfg.active_slot_plugins),
         "rotation_enabled": bool(cfg.rotation_enabled),
         "rotation_pool": list(cfg.rotation_pool),

@@ -427,10 +427,14 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/overtime/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_overtime_window(data: dict = Body(default_factory=dict)):
-        return runtime.live.overtime_theater.start_window(
-            base_duration_minutes=int(data.get("base_duration_minutes", 60)),
-            max_overtime_minutes=int(data.get("max_overtime_minutes", 120)),
-            extension_step_minutes=int(data.get("extension_step_minutes", 15)),
+        return await facade.execute_plugin_action(
+            "overtime",
+            "start_window",
+            params={
+                "base_duration_minutes": int(data.get("base_duration_minutes", 60)),
+                "max_overtime_minutes": int(data.get("max_overtime_minutes", 120)),
+                "extension_step_minutes": int(data.get("extension_step_minutes", 15)),
+            },
         )
 
     @app.post(prefix + "/overtime/stop", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
@@ -552,15 +556,8 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/shows/turtle-soup/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_turtle_soup(data: dict = Body(default_factory=dict)):
-        ts_fine = runtime.live.fine_settings()["turtle_soup"]
-        trigger_user = str(data.get("trigger_user") or "主播")
-        genre = data.get("genre") if "genre" in data else (ts_fine.get("default_genre") or None)
-        use_llm = bool(data["use_llm"]) if "use_llm" in data else bool(ts_fine.get("use_llm", True))
-        if use_llm:
-            return await runtime.live.turtle_soup.start_round_llm(
-                runtime.llm, trigger_user=trigger_user, genre=genre
-            )
-        return runtime.live.turtle_soup.start_round(trigger_user=trigger_user, genre=genre)
+        params = {key: data[key] for key in ("trigger_user", "genre", "use_llm") if key in data}
+        return await facade.execute_plugin_action("turtle_soup", "start_round", params=params)
 
     @app.post(prefix + "/shows/turtle-soup/hint", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def hint_turtle_soup():
@@ -572,19 +569,13 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/shows/roast-radio/start-debate", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_roast_radio_debate(data: dict = Body(default_factory=dict)):
-        topic = str(data.get("topic") or "今晚宵夜吃面条还是烤串")
-        return runtime.live.roast_radio.start_debate(
-            topic=topic,
-            side_a=str(data.get("side_a") or "正方"),
-            side_b=str(data.get("side_b") or "反方"),
-            trigger_user=str(data.get("trigger_user") or "主播"),
-        )
+        params = {key: data[key] for key in ("topic", "side_a", "side_b", "trigger_user") if key in data}
+        return await facade.execute_plugin_action("roast_radio", "start_debate", params=params)
 
     @app.post(prefix + "/shows/roast-radio/roast", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def trigger_roast_radio(data: dict = Body(default_factory=dict)):
-        return await runtime.live.roast_radio.generate_roast_segment(
-            runtime.llm, store, topic=data.get("topic")
-        )
+        params = {key: data[key] for key in ("topic",) if key in data}
+        return await facade.execute_plugin_action("roast_radio", "generate_roast", params=params)
 
     @app.post(prefix + "/shows/roast-radio/stop", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def stop_roast_radio():
@@ -751,26 +742,14 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/draw-and-guess/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_draw_and_guess(data: dict = Body(default_factory=dict)):
-        dg_fine = runtime.live.fine_settings()["draw_and_guess"]
-        user = str(data.get("trigger_user") or "主播")
-        duration = int(data.get("duration_sec", dg_fine["duration_sec"]))
-        theme = data.get("theme") if "theme" in data else (dg_fine.get("default_theme") or None)
-        mode = str(data.get("mode") or dg_fine["mode"])
-        use_llm = bool(data.get("use_llm", False))
-        if use_llm:
-            return await runtime.live.draw_and_guess.start_round_llm(
-                runtime.llm,
-                trigger_user=user,
-                duration_sec=duration,
-                theme=theme,
-                mode=mode,
-            )
-        return runtime.live.draw_and_guess.start_round(
-            trigger_user=user,
-            duration_sec=duration,
-            theme=theme,
-            mode=mode,
-        )
+        params = {
+            key: data[key]
+            for key in ("trigger_user", "duration_sec", "theme", "mode", "use_llm", "gift_name")
+            if key in data
+        }
+        if "use_llm" not in params:
+            params["use_llm"] = False
+        return await facade.execute_plugin_action("draw_and_guess", "start_round", params=params)
 
     @app.post(prefix + "/draw-and-guess/stop", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def stop_draw_and_guess():

@@ -149,7 +149,9 @@ class LiveLookup:
                 [*messages, {
                     "role": "user",
                     "content": "本轮取材结果："
-                    + json.dumps(result, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e"),
+                    + json.dumps(result, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+                    + "（回复台词用于语音朗读：时间、数字与插件名称请使用自然中文口语表达，"
+                    + "避免直接输出如 23:30 冒号时刻、百分比符号或英文插件 ID。）",
                 }],
                 schema,
                 max_tokens=maximum,
