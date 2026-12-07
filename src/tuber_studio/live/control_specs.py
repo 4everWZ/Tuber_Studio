@@ -571,6 +571,33 @@ def _validate_target_value(target: str, value: Any) -> Any:
     return value
 
 
+def _updated_plugin_config_patch(
+    current_cfg: dict[str, Any], field: str, val: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build candidate plugin config & session override patch while pruning stale disabled refs."""
+    patch: dict[str, Any] = {f"plugins.{field}": val}
+    candidate = dict(current_cfg)
+    candidate[field] = val
+    if field == "enabled_plugins":
+        enabled_set = set(val or ())
+        pool = [pid for pid in (candidate.get("rotation_pool") or ()) if pid in enabled_set]
+        if pool != list(candidate.get("rotation_pool") or ()):
+            candidate["rotation_pool"] = pool
+            patch["plugins.rotation_pool"] = pool
+        slots = {
+            slot: pid
+            for slot, pid in (candidate.get("active_slot_plugins") or {}).items()
+            if pid in enabled_set
+        }
+        if slots != dict(candidate.get("active_slot_plugins") or {}):
+            candidate["active_slot_plugins"] = slots
+            patch["plugins.active_slot_plugins"] = slots
+        if candidate.get("rotation_enabled") and len(pool) < 2:
+            candidate["rotation_enabled"] = False
+            patch["plugins.rotation_enabled"] = False
+    return candidate, patch
+
+
 class LiveControlProvider:
     """DomainControlProvider implementation for the L3 live domain."""
 
@@ -766,8 +793,9 @@ class LiveControlProvider:
             return session.rundown.save_plan(plan).model_dump()
         if target.startswith("plugins."):
             field = target.split(".", 1)[1]
-            cfg = session.plugin_registry.base_config().model_dump()
-            cfg[field] = val
+            cfg, _ = _updated_plugin_config_patch(
+                session.plugin_registry.base_config().model_dump(), field, val
+            )
             return session.plugin_registry.save_config(cfg, host=session).model_dump()
         if target.startswith("gifts."):
             field = target.split(".", 1)[1]
@@ -887,15 +915,20 @@ class LiveControlProvider:
                 session.rundown.plan().model_validate(session.rundown.plan().model_dump() | {field: val})
             elif op.target.startswith("plugins."):
                 field = op.target.split(".", 1)[1]
-                candidate = session.plugin_registry.config().model_dump() | {field: val}
+                candidate, plugin_patch = _updated_plugin_config_patch(
+                    session.plugin_registry.config().model_dump(), field, val
+                )
                 validation = session.plugin_registry.validate_configuration(candidate, host=session)
                 if not validation.valid:
                     reasons = "；".join(item.reason for item in validation.conflicts)
                     raise ValueError(f"插件配置互斥校验失败: {reasons}")
+                res = session.overrides.apply_session_patch(plugin_patch)
             elif op.target.startswith("gifts."):
                 field = op.target.split(".", 1)[1]
                 GiftCatalogConfig.model_validate(session.gift_catalog.catalog().model_dump() | {field: val})
-            res = session.overrides.apply_session_patch({op.target: val})
+                res = session.overrides.apply_session_patch({op.target: val})
+            else:
+                res = session.overrides.apply_session_patch({op.target: val})
 
         if op.target == "preset" or op.target.startswith("scene."):
             await session.send_overlay({"type": "scene"})

@@ -18,6 +18,7 @@ from tuber_studio.agent.tasks.tools import live_game_tools
 from tuber_studio.agent.tasks.tools import schemas as task_tool_schemas
 from tuber_studio.agent.tasks.tools.schemas import GameAction, resolve_game_actions
 from tuber_studio.app import create_app
+from tuber_studio.core.control_plane import ControlOp
 from tuber_studio.core.live_plugins import PluginActionSpec, PluginManifest
 from tuber_studio.live.facade import LiveControlProvider, live_facade
 
@@ -370,6 +371,28 @@ async def test_real_live_facade_plugin_roundtrip_via_chat_and_tools(settings):
         snap = LiveControlProvider().read_snapshot(rt, scope="session")
         assert any(item["id"] == "ambient_chat" for item in snap["available_plugins"])
         await client.post("/api/v1/live/stop")
+
+
+async def test_live_control_provider_prunes_stale_plugin_refs_on_narrowing(runtime):
+    facade = live_facade(runtime)
+    facade.save_plugin_config(
+        {
+            "enabled_plugins": ["ambient_chat", "draw_and_guess", "turtle_soup"],
+            "active_slot_plugins": {"stage_activity": "draw_and_guess"},
+            "rotation_enabled": True,
+            "rotation_pool": ["draw_and_guess", "turtle_soup"],
+        },
+        scope="persistent",
+    )
+    await LiveControlProvider().apply_op(
+        runtime,
+        ControlOp(domain="live", target="plugins.enabled_plugins", value=["ambient_chat"]),
+        scope="session",
+    )
+    assert facade.plugin_config()["enabled_plugins"] == ["ambient_chat"]
+    assert facade.plugin_config()["rotation_enabled"] is False
+    assert facade.plugin_config()["rotation_pool"] == []
+    assert facade.plugin_config()["active_slot_plugins"] == {}
 
 
 def test_control_handlers_infer_domains_for_plugins_gifts_wind_down_and_no_oc_hardcoding():
