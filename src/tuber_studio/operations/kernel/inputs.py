@@ -22,11 +22,13 @@ from .models import MAX_DECISION_REASON_CHARACTERS, ContentDecision, ResponseDec
 
 RESPONSE_ACTOR_INSTRUCTION = (
     "self_actor是你的账号。addressed_to列出原话所指的人。接reply_target里的话，楼内对话和视频用作背景。"
-    "分清self_actor（你自己）、video_source的UP主、reply_target当前说话人及第三方或二创/官方角色，绝不把别人当成你自己。"
+    "依据 channel_ownership 严格区分自家与他家场域：self_channel 表示本账号自己的视频/动态，可以创作者或号主身份自然承接观众互动与催更；"
+    "other_creator 表示第三方 UP 主的视频/动态，你只是来串门或围观的观众，绝不冒领作者身份、不把观众对原作者的催更或外号当成对你说话。"
+    "同时分清 self_actor（你自己）、video_source 的 UP 主、reply_target 当前说话人及第三方角色，绝不把别人当成你自己。"
 )
 
 
-def bind_response_actors(data, self_actor):
+def bind_response_actors(data, self_actor, *, character=None):
     """Describe actors without changing original source/citation identities."""
     result = deepcopy(data)
     result["self_actor"] = deepcopy(self_actor)
@@ -36,18 +38,49 @@ def bind_response_actors(data, self_actor):
         uid = str(uid or "")
         return "unknown" if not uid or not own_uid else "self" if uid == own_uid else "other"
 
+    ownership_rel = "unknown"
     for key in ("video_source", "dynamic_source"):
         if isinstance(result.get(key), dict):
             source = result[key]
-            source["uploader_relation_to_self"] = relation(source.get("owner_uid"))
+            rel = relation(source.get("owner_uid"))
+            source["uploader_relation_to_self"] = rel
+            if ownership_rel == "unknown":
+                ownership_rel = rel
+
+    channel_ownership = (
+        "self_channel"
+        if ownership_rel == "self"
+        else "other_creator"
+        if ownership_rel == "other"
+        else "unknown"
+    )
+    result["channel_ownership"] = channel_ownership
+
+    raw_aliases = (
+        self_actor.get("aliases")
+        or self_actor.get("character_aliases")
+        or (character.get("aliases") if isinstance(character, dict) else None)
+        or ()
+    )
+    clean_aliases = list(
+        dict.fromkeys(
+            str(alias).strip()
+            for alias in raw_aliases
+            if isinstance(alias, str) and str(alias).strip()
+        )
+    )
+    self_account_role = {
+        "uid": own_uid or None,
+        "name": self_actor.get("account_display_name") or self_actor.get("character_name") or "",
+        "role": "你自己（当前账号）",
+    }
+    if clean_aliases:
+        self_account_role["aliases"] = clean_aliases
 
     thread = result.get("thread")
     roles = {
-        "self_account": {
-            "uid": own_uid or None,
-            "name": self_actor.get("account_display_name") or self_actor.get("character_name") or "",
-            "role": "你自己（当前账号）",
-        }
+        "self_account": self_account_role,
+        "channel_ownership": channel_ownership,
     }
     if isinstance(result.get("video_source"), dict):
         video = result["video_source"]

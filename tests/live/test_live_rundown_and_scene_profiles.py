@@ -275,7 +275,7 @@ def test_live_rundown_scene_profiles_and_fine_settings_routes(settings):
         assert profiles["profiles"]["game"]["background"] == "transparent"
 
         karaoke_scene = client.get("/api/v1/live/scene/default?layout=karaoke").raise_for_status().json()
-        assert karaoke_scene["title"] == "Aqua · 浅海听歌会"
+        assert karaoke_scene["title"] == "浅海听歌会"
 
         game_scene = client.get("/api/v1/live/scene/default?layout=game").raise_for_status().json()
         game_scene["title"] = "定制游戏HUD"

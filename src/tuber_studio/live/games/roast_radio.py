@@ -14,7 +14,7 @@ _FALLBACK_TOPICS: list[dict[str, str]] = [
         "detail": "标题写着改变世界，结果拆开里面是十块钱塑料壳，偏偏评论区还都在玩梗。",
     },
     {
-        "topic": "半夜煮白饭配老干妈算不算顶级夜宵",
+        "topic": "半夜煮泡面加蛋算不算顶级夜宵",
         "detail": "明明知道睡前碳水会困，但电饭煲跳闸那一下香味飘出来根本顶不住。",
     },
     {
@@ -179,7 +179,7 @@ class RoastRadioService:
         trigger_user: str = "主播",
     ) -> dict[str, Any]:
         """Start a viewer debate topic with two votable sides."""
-        cleaned_topic = (topic or "").strip() or "今天夜宵吃白饭还是面条"
+        cleaned_topic = (topic or "").strip() or "今天夜宵吃面条还是烤串"
         self.state = "debate"
         self.mode = "debate"
         self.topic = cleaned_topic
@@ -256,7 +256,7 @@ class RoastRadioService:
         *,
         topic: str | None = None,
     ) -> dict[str, Any]:
-        """Produce a sharp civil tsundere Aqua roast/commentary segment from public topics."""
+        """Produce a sharp civil host roast/commentary segment from public topics."""
         explicit_topic = (topic or "").strip()
         picked = None
         if explicit_topic:
@@ -291,7 +291,7 @@ class RoastRadioService:
                 {
                     "role": "system",
                     "content": (
-                        "你是虚拟主播Aqua（毒舌但有礼貌、爱护观众的傲娇小鲸鱼）。"
+                        "你是正在主持电台的虚拟主播（机智有梗、有礼貌、爱护观众）。"
                         "请针对给定公开话题写一段2-3句的锐评/吐槽电台口播（spoken_text），"
                         "机智有梗、不脏话、不人身攻击、不捏造隐私。"
                     ),

@@ -785,7 +785,13 @@ class ApiVideoEvidenceProvider:
         self._record_observation(confirmed, count)
         return captions
 
-    async def classify_meme_image(self, frames: list[dict], *, context_hint: str = "") -> dict:
+    async def classify_meme_image(
+        self,
+        frames: list[dict],
+        *,
+        context_hint: str = "",
+        character: dict | None = None,
+    ) -> dict:
         if not isinstance(frames, list) or not 0 < len(frames) <= self.config.max_frames:
             raise ValueError("表情审核视觉帧数超出配置")
         total = 0
@@ -837,12 +843,33 @@ class ApiVideoEvidenceProvider:
                 "description": {"type": "string", "maxLength": 400},
             },
         }
+        char_card = character if isinstance(character, dict) else getattr(self.runtime, "character", None)
+        char_desc_parts: list[str] = []
+        if isinstance(char_card, dict):
+            c_name = str(char_card.get("display_name") or char_card.get("name") or "").strip()
+            c_aliases = [str(a).strip() for a in (char_card.get("aliases") or ()) if str(a).strip()]
+            c_ident = str(
+                char_card.get("self_description")
+                or (char_card.get("core") or {}).get("identity")
+                or ""
+            ).strip()[:120]
+            if c_name:
+                char_desc_parts.append(c_name)
+            if c_aliases:
+                char_desc_parts.append(f"别名：{'/'.join(c_aliases[:4])}")
+            if c_ident:
+                char_desc_parts.append(c_ident)
+        target_clause = (
+            f"当前目标角色（{'；'.join(char_desc_parts)}）及其 Q 版/二创形象"
+            if char_desc_parts
+            else "当前目标虚拟主播/OC 角色及其 Q 版/二创形象"
+        )
         messages = [
             {
                 "role": "system",
                 "content": (
                     "审核候选表情图片并返回 JSON。"
-                    "is_whale_aqua 判断画面主体是否为虚拟主播大肥鱼（Aqua / 白发鲸鱼少女 / 她的Q版或小鲸鱼形象）表情包；"
+                    f"is_whale_aqua 判断画面主体是否为{target_clause}表情包；"
                     "clean_ok 判断画面是否干净合规（无色情暴力、无广告二维码、无无关截图或严重遮挡水印）；"
                     "confidence 为 0 到 1 的判断置信度；"
                     "title 为 1 到 120 字的简短中文表情名；"
@@ -882,10 +909,10 @@ class ApiVideoEvidenceProvider:
     def _validate_meme_classification(raw) -> dict:
         if not isinstance(raw, dict):
             raise ValueError("表情分类结果须为 JSON 对象")
-        is_whale_aqua = raw.get("is_whale_aqua")
+        match_val = raw.get("matches_character") if "matches_character" in raw else raw.get("is_whale_aqua")
         clean_ok = raw.get("clean_ok")
         confidence = raw.get("confidence")
-        if type(is_whale_aqua) is not bool or type(clean_ok) is not bool:
+        if type(match_val) is not bool or type(clean_ok) is not bool:
             raise ValueError("表情分类缺少布尔判定字段")
         if type(confidence) not in (int, float) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError("表情分类置信度须在 0 到 1 之间")
@@ -929,7 +956,8 @@ class ApiVideoEvidenceProvider:
         ):
             raise ValueError("表情分类描述须不超过 400 字且不含控制字符")
         return {
-            "is_whale_aqua": is_whale_aqua,
+            "is_whale_aqua": match_val,
+            "matches_character": match_val,
             "clean_ok": clean_ok,
             "confidence": float(confidence),
             "title": title.strip(),

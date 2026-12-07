@@ -154,7 +154,13 @@ def test_weekly_editorial_plan_builds_rich_90_to_300s_show_and_keeps_attribution
     assert "没有选入的作品" not in str(plan)
     assert {source["url"] for source in plan["sources"]} == {example.watched_url + "?p=1&t=8", example.reply_url, None}
     assert plan["summary"] == brief["editorial"]["description"]
-    assert {"大肥鱼", "deepseek"}.issubset(plan["tags"])
+    assert {"运营复盘", "视频盘点"}.issubset(plan["tags"])
+    assert "大肥鱼" not in plan["tags"]
+    custom_recap = recap_plan_fields(
+        OperationsRecapBrief.model_validate(brief),
+        character={"id": "xingli", "name": "星璃", "display_name": "星璃", "aliases": ["小星"]},
+    )
+    assert {"星璃", "小星", "运营复盘", "视频盘点"}.issubset(custom_recap["tags"])
     assert "".join(line["text"] for line in closing["lines"]) == brief["editorial"]["closing"]
     assert skill.plan_operations_recap(brief | {"watched_videos": 30}, job_key="weekly-editorial")["plan"] == plan
 

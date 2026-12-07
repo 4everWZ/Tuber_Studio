@@ -134,7 +134,7 @@ def default_rules() -> InteractiveRules:
                             action="go_fishing",
                             label="钓鱼",
                             min_coin=50,
-                            gift_names=["鱼饵", "大肥鱼"],
+                            gift_names=["鱼饵", "海鲜礼盒"],
                             keywords=["钓鱼", "抓鱼", "去钓鱼"],
                         ),
                         GiftActionRule(
@@ -409,7 +409,7 @@ class InteractiveRulesService:
             return False, None
 
         rest = text[len(cmd) :].strip() if matched_cmd else text
-        topic = rest or "今晚宵夜吃白饭还是泡面"
+        topic = rest or "今晚宵夜吃面条还是烤串"
         side_a, side_b = "正方", "反方"
         vs_match = re.match(r"^(.+?)\s+(?:vs|VS|对)\s+(.+)$", rest)
         if vs_match:

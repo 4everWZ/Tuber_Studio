@@ -1,6 +1,7 @@
 """Public facade and safe value types exported by L3 live."""
 
 from ..core.control_plane import ControlScope, flatten_dotted_dict, merge_effective_dict
+from ..core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig, RoomStatusSection
 from .activity_filter import LiveActivityFilter, LivePoll
 from .avatar import SDK, LiveAvatar, avatar_package, checked_file, load_object
 from .control_specs import LIVE_INTERNAL_ONLY_FIELDS, LiveControlProvider
@@ -182,6 +183,8 @@ class LiveFacade:
             "playback": getattr(session, "playback", None),
             "timings": dict(getattr(session, "timings", {})),
             "recent_activities": list(getattr(session, "recent_activities", ())),
+            "winding_down": session.wind_down_status(),
+            "blocking_tasks": session.blocking_tasks(),
         }
 
     async def control(self, action: str):
@@ -487,7 +490,92 @@ class LiveFacade:
             "poll": session.activity_filter.public_poll(),
             "rundown": session.rundown.state(),
             "scene_layout": session.media.layout_state(),
+            "winding_down": session.wind_down_status(),
+            "blocking_tasks": session.blocking_tasks(),
+            "plugins": session.plugin_registry.list_plugins(session),
         }
+
+    # Pluggable Live Platform, Gift Semantics, On-Demand Status & Graceful Wind-Down
+    def list_plugins(self) -> list[dict]:
+        return self._session.plugin_registry.list_plugins(self._session)
+
+    def plugin_config(self) -> dict:
+        return self._session.plugin_registry.config().model_dump()
+
+    def validate_plugin_config(self, cfg: dict | LivePluginSessionConfig) -> dict:
+        return self._session.plugin_registry.validate_configuration(cfg, host=self._session).model_dump()
+
+    def save_plugin_config(
+        self,
+        cfg: dict | LivePluginSessionConfig,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        use_ov = self._use_override(scope)
+        model = (
+            cfg
+            if isinstance(cfg, LivePluginSessionConfig)
+            else LivePluginSessionConfig.model_validate(cfg)
+        )
+        validation = self._session.plugin_registry.validate_configuration(model, host=self._session)
+        if not validation.valid or validation.normalized_config is None:
+            reasons = "；".join(item.reason for item in validation.conflicts)
+            raise ValueError(f"插件配置互斥校验失败: {reasons}")
+        dumped = validation.normalized_config.model_dump()
+        if use_ov:
+            ov_patch = {
+                f"plugins.{key}": dumped[key] for key in LivePluginSessionConfig.model_fields
+            }
+            self._session.overrides.apply_session_patch(ov_patch)
+            return self.plugin_config()
+        return self._session.plugin_registry.save_config(dumped, host=self._session).model_dump()
+
+    async def switch_active_plugin(self, plugin_id: str, *, force: bool = False) -> dict:
+        return await self._session.plugin_registry.activate_plugin(
+            self._session, plugin_id, force=force
+        )
+
+    async def execute_plugin_action(
+        self,
+        plugin_id: str,
+        action: str,
+        params: dict | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> dict:
+        return await self._session.plugin_registry.execute_plugin_action(
+            self._session, plugin_id, action, params, request_id=request_id
+        )
+
+    def available_chat_games(self) -> list[dict]:
+        return self._session.plugin_registry.available_chat_games(self._session)
+
+    def available_plugin_actions(self) -> list[dict]:
+        return self._session.plugin_registry.available_plugin_actions(self._session)
+
+    def gift_catalog(self) -> dict:
+        return self._session.gift_catalog.catalog().model_dump()
+
+    def save_gift_catalog(
+        self,
+        cfg: dict | GiftCatalogConfig,
+        *,
+        scope: ControlScope | None = None,
+    ) -> dict:
+        use_ov = self._use_override(scope)
+        model = cfg if isinstance(cfg, GiftCatalogConfig) else GiftCatalogConfig.model_validate(cfg)
+        dumped = model.model_dump()
+        if use_ov:
+            ov_patch = {f"gifts.{key}": dumped[key] for key in GiftCatalogConfig.model_fields}
+            self._session.overrides.apply_session_patch(ov_patch)
+            return self.gift_catalog()
+        return self._session.gift_catalog.save_catalog(model).model_dump()
+
+    def room_status_snapshot(self, section: RoomStatusSection = "all") -> dict:
+        return self._session.room_status_snapshot(section)
+
+    async def request_wind_down(self, reason: str = "", *, source: str = "manual") -> dict:
+        return await self._session.request_wind_down(reason=reason, source=source)
 
     def rundown_status(self) -> dict:
         return self._session.rundown.snapshot()

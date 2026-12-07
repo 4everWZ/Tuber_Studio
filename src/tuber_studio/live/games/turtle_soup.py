@@ -241,7 +241,7 @@ class TurtleSoupService:
             {
                 "role": "system",
                 "content": (
-                    "你是虚拟主播Aqua的海龟汤出题机。请出一道干净、巧妙、无血腥暴力低俗内容的中文海龟汤（情景推理）题。"
+                    "你是直播间的海龟汤出题机。请出一道干净、巧妙、无血腥暴力低俗内容的中文海龟汤（情景推理）题。"
                     "返回严格JSON：title, genre, surface(汤面, 1-3句), answer(汤底, 1-2句), "
                     "key_clues(2-4条), hints(3条渐进提示), yes_keywords, no_keywords, solve_keywords。"
                 ),
@@ -395,7 +395,7 @@ class TurtleSoupService:
                 {
                     "role": "system",
                     "content": (
-                        "你是正在主持海龟汤的虚拟主播Aqua（毒舌但礼貌的傲娇小鲸鱼）。"
+                        "你是正在主持海龟汤的虚拟主播（机智、礼貌、有互动感）。"
                         "判断观众弹幕是：unrelated（普通闲聊，与海龟汤无关）、question（是/否提问）、还是 guess（直接猜汤底）。"
                         "如果是 question/guess，给出 verdict: yes / no / irrelevant / close / solved，"
                         "并生成简短口语化中文回复 spoken_text（不要泄露未猜出的汤底）。"

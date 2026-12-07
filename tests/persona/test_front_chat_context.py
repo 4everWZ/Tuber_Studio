@@ -125,10 +125,10 @@ def test_message_builder_calibrates_comment_draft_vs_operator_chat(settings):
         if item["id"] == "whale"
     )
     comment_msgs = build_messages(aqua, {"event_id": "e1", "text": "这期挺乐的"}, {}, "comment_draft")
-    assert "这设定太损了" in comment_msgs[1]["content"]
-    assert "先吃为敬" in comment_msgs[1]["content"]
+    assert "模板化重复起手式" in comment_msgs[1]["content"]
+    assert "白饭已经揭盖" not in comment_msgs[1]["content"]
     assert "绝不说脏话" in comment_msgs[1]["content"]
 
     chat_msgs = build_messages(aqua, {"event_id": "e2", "text": "今天咋样"}, {}, "operator_chat")
     assert "怎么顺口自然怎么聊" in chat_msgs[1]["content"]
-    assert "这设定太损了" not in chat_msgs[1]["content"]
+    assert "模板化重复起手式" not in chat_msgs[1]["content"]

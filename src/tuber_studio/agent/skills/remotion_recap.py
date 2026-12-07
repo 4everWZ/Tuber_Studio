@@ -47,7 +47,25 @@ _EDITORIAL_STATUS = {
     "pending_comment": ("pending_review",),
     "pending_dynamic": ("pending_review",),
 }
-_RECAP_TAGS = ["Aqua", "大肥鱼", "deepseek", "运营复盘", "视频盘点"]
+_BASE_RECAP_TAGS = ("运营复盘", "视频盘点")
+
+
+def recap_tags_for_character(character: dict[str, Any] | None = None) -> list[str]:
+    """Derive recap video tags dynamically from a character card, defaulting to neutral tags."""
+    tags: list[str] = []
+    if isinstance(character, dict):
+        for raw in (
+            character.get("display_name"),
+            character.get("name"),
+            *(character.get("aliases") or ())[:2],
+        ):
+            val = str(raw or "").strip()
+            if val and val not in tags:
+                tags.append(val)
+    for tag in _BASE_RECAP_TAGS:
+        if tag not in tags:
+            tags.append(tag)
+    return tags[:10]
 _PUBLIC_LINK = re.compile(r"https?://[^\s<>\"'“”‘’，。！？、；]+", re.IGNORECASE)
 _QUOTED_PHRASE_RE = re.compile(r"[「『《“\"]([^」』》”\"\n]{2,16})[」』》”\"]")
 
@@ -348,7 +366,7 @@ def _group_chapters(
     return groups
 
 
-def _editorial_plan_fields(brief: OperationsRecapBrief) -> dict:
+def _editorial_plan_fields(brief: OperationsRecapBrief, *, character: dict[str, Any] | None = None) -> dict:
     editorial = brief.editorial
     assert editorial is not None
     items = {item.source_id: item for item in brief.editorial_items}
@@ -535,10 +553,11 @@ def _editorial_plan_fields(brief: OperationsRecapBrief) -> dict:
         "lines": [line.model_dump(mode="json") for line in closing_lines],
     })
 
+    recap_tags = recap_tags_for_character(character)
     raw_plan = {
         "title": editorial.title,
         "summary": description,
-        "tags": list(_RECAP_TAGS),
+        "tags": list(recap_tags),
         "video_mode": "watched_roundup",
         "duration_preset": "standard",
         "scenes": scenes,
@@ -572,7 +591,7 @@ def _editorial_plan_fields(brief: OperationsRecapBrief) -> dict:
     return {
         "title": editorial.title,
         "summary": description,
-        "tags": list(_RECAP_TAGS),
+        "tags": list(recap_tags),
         "video_mode": "watched_roundup",
         "duration_preset": preset,
         "scenes": validated_scenes,
@@ -580,13 +599,13 @@ def _editorial_plan_fields(brief: OperationsRecapBrief) -> dict:
     }
 
 
-def recap_plan_fields(brief: OperationsRecapBrief) -> dict:
+def recap_plan_fields(brief: OperationsRecapBrief, *, character: dict[str, Any] | None = None) -> dict:
     """Map verified counts and attributed excerpts to the existing scene schema."""
     sources = {source.source_id: source for source in brief.sources}
     if len(sources) != len(brief.sources):
         raise ValueError("运营复盘素材编号须唯一")
     if brief.editorial is not None:
-        return _editorial_plan_fields(brief)
+        return _editorial_plan_fields(brief, character=character)
     metrics = [("观看记录", brief.watched_videos, "个视频", "实际观看了 {count} 个视频。")]
     if brief.accepted_comments is not None:
         metrics.append(("评论提交回执", brief.accepted_comments, "条评论", "评论拿到了 {count} 条提交回执。"))
@@ -689,7 +708,7 @@ def recap_plan_fields(brief: OperationsRecapBrief) -> dict:
     return {
         "title": brief.title,
         "summary": summary,
-        "tags": list(_RECAP_TAGS),
+        "tags": recap_tags_for_character(character),
         "video_mode": "watched_roundup",
         "duration_preset": "standard",
         "scenes": scenes,

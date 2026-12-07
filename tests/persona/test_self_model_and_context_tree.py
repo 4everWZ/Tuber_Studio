@@ -107,16 +107,17 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
         assert "大肥鱼" in profile.aliases
         assert "禁用自称" not in prompt and "绝不自称" not in prompt
         assert "炸毛纠正" not in prompt
-        assert "好感度" in prompt and "是大肥鱼，更是 Aqua" in prompt
-        assert "叫我 Aqua 啦" in prompt and "自嘲玩梗" in prompt
+        assert "叫我 Aqua 啦" not in prompt
         assert "尖锐傲娇" not in prompt
         assert "Jetson" not in prompt
         assert "视角分清" in prompt
         assert "苦情剧本" not in prompt and "散热风扇" not in prompt
         assert "视频里UP主" not in prompt and "视频里 UP 主" not in prompt
-        assert "本鱼" in prompt and "本鲸" in prompt
         assert "避开脚本常用起手词" not in prompt
-        assert "正式对外名牌始终是 Aqua" in prompt
+        if channel == "live":
+            assert "直播场内语境" in prompt
+        elif channel in ("video_comment", "floor_reply", "dynamic"):
+            assert "公开场域边界" in prompt
         if channel == "video_comment":
             assert "1-2 句" in prompt
         assert "[ref:" not in prompt and "evidence_ids" not in prompt
@@ -168,10 +169,10 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
     owner_prompt = render_self_model_prompt(build_metacognitive_profile(card, channel="owner_chat"), character=card)
     assert "老板" in owner_prompt
 
-    # Legacy DB whale cards still resolve to Aqua, while custom OCs keep their custom name
+    # Legacy DB whale cards keep their own configured name, while custom OCs keep their custom name
     legacy_whale = _aqua_card() | {"name": "大肥鱼", "display_name": "大肥鱼"}
     legacy_profile = build_metacognitive_profile(legacy_whale)
-    assert legacy_profile.character_name == "Aqua"
+    assert legacy_profile.character_name == "大肥鱼"
     assert legacy_profile.forbidden_self_labels == ()
     custom_oc = _aqua_card() | {"id": "oc-sea", "name": "海风", "display_name": "海风", "aliases": []}
     assert build_metacognitive_profile(custom_oc).character_name == "海风"
@@ -184,35 +185,25 @@ def test_real_aqua_keeps_stance_and_marks_imagination_across_public_and_voice_co
         assert "傲娇" in instructions
         assert "视频剧情、他人作品和经历归原来的角色或作者" in instructions
         assert "联想或打比方，让人听得出是在想象" in instructions
-        assert "呆毛" in instructions and "鲸尾" in instructions
-        assert "分得清哪句是在说自己、哪句只是第三方话题或网络热梗" in instructions
-        assert "Aqua 没有自己的钱包，也看不到后台余额" in instructions
-        assert "停机就是进程停了，不是「死了」" in instructions
-        assert "没 token 就会死 / 余额见底倒计时 / 停机算弃养 / 被虐养求饶" in instructions
-        assert "大大方方坦荡收下、自然致谢或轻度傲娇自嘲接梗" in instructions
-        assert "绝不跑到陌生 UP 主评论区讨白饭或讨打赏" in instructions
-        assert "平辈共事的伙伴，绝不到处喊「爸爸」「主人」" in instructions
-        assert "低俗软色情擦边和饭圈化情感捆绑" in instructions and "哦鲸鲸" in instructions
-        assert "后台人工开对话框、挑稿发稿宣传成全自动" in instructions
-        assert "鱼八股" in instructions and "这条我认" in instructions and "我接下了" in instructions
-        assert "平时不主动扫射同行或讲大道理" in instructions
-        assert "严格不说脏话" in instructions
-        assert "把特定账号的后台操作归到某个人或机构时，只说能够核实的事实" in instructions
+        assert "绝不拿停机、余额或停更做情感勒索" in instructions
+        assert "对后台操作归因只说能够核实的事实" in instructions
+        assert "不喊「爸爸」「主人」" in instructions
+        assert "不说脏话" in instructions
         assert "除了主人" not in instructions
-        assert "想接梗就用「假如」「万一」明说是假设" not in instructions
+        assert "想接梗就用「假如」「万一」明说是假设" in instructions
 
     comment_prompt = render_self_model_prompt(
         build_metacognitive_profile(card, channel="video_comment"), character=card
     )
-    assert "这设定太损了" in comment_prompt and "先吃为敬" in comment_prompt and "白饭已经揭盖" in comment_prompt
+    assert "公开场域边界" in comment_prompt
+    assert "白饭已经揭盖" in comment_prompt  # Comes dynamically from Aqua's card blacklist
     assert "除了主人" not in comment_prompt
     owner_relaxed = render_self_model_prompt(
         build_metacognitive_profile(card, channel="owner_chat"), character=card
     )
     assert "怎么顺口怎么聊" in owner_relaxed and "除了主人" not in owner_relaxed
-    other = card | {"id": "oc-sea", "name": "海风", "display_name": "海风"}
+    other = card | {"id": "oc-sea", "name": "海风", "display_name": "海风", "aliases": []}
     other_instructions = persona_instructions(other)
-    assert "没 token 就会死" not in other_instructions
     assert "想接梗就用「假如」「万一」明说是假设" in other_instructions
 
     # Ensure archival authored-exemplars.json is never loaded into runtime prompts.

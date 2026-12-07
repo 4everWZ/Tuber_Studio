@@ -16,6 +16,7 @@ from fastapi import Body, Depends, HTTPException, Query, Request, WebSocket, Web
 from fastapi.responses import FileResponse
 from pydantic import Field
 
+from ...core.live_plugins import LivePluginSessionConfig, RoomStatusSection
 from ...core.models import Event, StrictModel
 from ...live.activity_filter import LivePoll
 from ...live.avatar import LiveAvatar
@@ -191,6 +192,9 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
                 "live_enabled": settings.data.get("features", {}).get("live_enabled", False),
                 "inference_transitioning": False,
                 "active_overrides": _overrides_payload(),
+                "winding_down": runtime.live.wind_down_status(),
+                "blocking_tasks": runtime.live.blocking_tasks(),
+                "plugins": facade.list_plugins(),
             }
         )
 
@@ -455,6 +459,9 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             "poll": runtime.live.activity_filter.public_poll(),
             "rundown": runtime.live.rundown.state(),
             "scene_layout": facade.layout_state(),
+            "winding_down": runtime.live.wind_down_status(),
+            "blocking_tasks": runtime.live.blocking_tasks(),
+            "plugins": facade.list_plugins(),
         }
 
     @app.get(prefix + "/rundown", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
@@ -565,7 +572,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
 
     @app.post(prefix + "/shows/roast-radio/start-debate", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def start_roast_radio_debate(data: dict = Body(default_factory=dict)):
-        topic = str(data.get("topic") or "今晚宵夜吃白饭还是泡面")
+        topic = str(data.get("topic") or "今晚宵夜吃面条还是烤串")
         return runtime.live.roast_radio.start_debate(
             topic=topic,
             side_a=str(data.get("side_a") or "正方"),
@@ -619,8 +626,73 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             "status": cold_director_snapshot(),
         }
 
+    @app.get(prefix + "/plugins", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def list_live_plugins():
+        return {
+            "plugins": facade.list_plugins(),
+            "config": facade.plugin_config(),
+            "available_games": facade.available_chat_games(),
+            "available_actions": facade.available_plugin_actions(),
+            "active_overrides": _overrides_payload(),
+        }
+
+    @app.post(prefix + "/plugins/validate", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def validate_live_plugins(data: LivePluginSessionConfig):
+        return facade.validate_plugin_config(data)
+
+    @app.put(prefix + "/plugins/config", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def save_live_plugins_config(data: dict = Body(...)):
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        scope = payload.pop("scope", None)
+        saved = facade.save_plugin_config(payload, scope=scope)
+        return {
+            "config": saved,
+            "plugins": facade.list_plugins(),
+            "active_overrides": _overrides_payload(),
+        }
+
+    @app.post(prefix + "/plugins/{plugin_id}/activate", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def activate_live_plugin(plugin_id: str, data: dict = Body(default_factory=dict)):
+        res = await facade.switch_active_plugin(plugin_id, force=bool(data.get("force", False)))
+        return res | {"config": facade.plugin_config(), "plugins": facade.list_plugins()}
+
+    @app.post(prefix + "/plugins/{plugin_id}/action", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def execute_live_plugin_action(plugin_id: str, data: dict = Body(...)):
+        action = str(data.get("action") or "").strip()
+        if not action:
+            raise ValueError("缺少 action")
+        return await facade.execute_plugin_action(
+            plugin_id,
+            action,
+            params=data.get("params"),
+            request_id=data.get("request_id"),
+        )
+
+    @app.get(prefix + "/gifts/catalog", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def get_gift_catalog():
+        return facade.gift_catalog() | {"active_overrides": _overrides_payload()}
+
+    @app.put(prefix + "/gifts/catalog", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def put_gift_catalog(data: dict = Body(...)):
+        payload = dict(data)
+        payload.pop("active_overrides", None)
+        scope = payload.pop("scope", None)
+        saved = facade.save_gift_catalog(payload, scope=scope)
+        return saved | {"active_overrides": _overrides_payload()}
+
+    @app.get(prefix + "/room-status", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def get_room_status(section: RoomStatusSection = Query("all")):
+        return facade.room_status_snapshot(section)
+
     @app.post(prefix + "/{action}", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
-    async def control(action: str):
+    async def control(action: str, data: dict | None = Body(default=None)):
+        if action == "wind_down":
+            payload = data or {}
+            reason = str(payload.get("reason") or "人工触发收尾下播")
+            source = str(payload.get("source") or "manual")
+            await facade.request_wind_down(reason=reason, source=source)
+            return runtime.status()
         return await runtime.control(action)
 
     @app.get(prefix + "/events", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])

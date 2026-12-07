@@ -179,7 +179,8 @@ async def test_chat_delegates_across_existing_services_and_cancels_video(setting
         assert response.json()["card"]["type"] == "agent_task", response.text
         await until(lambda: tasks.current(request_id)["status"] == "waiting")
         assert seen[0]["state"] == "off" and seen[1]["state"] == "stopped"
-        assert set(seen[1]) == {"state", "muted", "session_id"}
+        assert {"state", "muted", "session_id", "winding_down", "blocking_tasks"} <= set(seen[1])
+        assert "native_program" not in seen[1]
         assert seen[2]["simulated"] is True
         activity_url = f"/api/v1/agent/tasks/{request_id}"
         # A second client reads the same task after chat has already returned.

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from tuber_studio.core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig
 from tuber_studio.live.facade import (
     LIVE_INTERNAL_ONLY_FIELDS,
     DrawAndGuessRule,
@@ -72,6 +73,8 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
                 DrawAndGuessFineSettings,
                 TurtleSoupFineSettings,
                 RundownPlan,
+                LivePluginSessionConfig,
+                GiftCatalogConfig,
             ),
             internal_only_export=LIVE_INTERNAL_ONLY_FIELDS,
         ),

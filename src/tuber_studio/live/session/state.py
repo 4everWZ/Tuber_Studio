@@ -26,6 +26,19 @@ from ..media import LiveMedia
 from ..music.online_songs import OnlineSongs
 from ..oc_avatar import VALID_VARIANTS, LiveOcAvatar
 from ..options import LiveLookup, LiveOptions
+from ..plugins import (
+    AmbientChatPlugin,
+    ColdDirectorPlugin,
+    DrawAndGuessPlugin,
+    GiftSemanticsService,
+    LivePluginRegistry,
+    OvertimePlugin,
+    RoastRadioPlugin,
+    SongPartyPlugin,
+    TurtleSoupPlugin,
+    build_game_plugins,
+    build_live_room_status,
+)
 from .cold_director import ColdRoomDirector
 from .overrides import LiveOverrideLayer
 from .overtime_theater import OvertimeTheater
@@ -82,6 +95,13 @@ class LiveSessionState:
         self.overtime_theater = OvertimeTheater()
         self.live_schedules = LiveSchedules(self)
         self.rundown = RundownManager(self)
+        self.plugin_registry = LivePluginRegistry(
+            self.store, override_provider=self.overrides.effective_dict
+        )
+        self.gift_catalog = GiftSemanticsService(
+            self.store, override_provider=self.overrides.effective_dict
+        )
+        self._register_builtin_plugins()
         self._draw_guess_fine = DrawAndGuessFineSettings().model_dump()
         self._turtle_soup_fine = TurtleSoupFineSettings().model_dump()
         self._load_fine_settings()
@@ -116,10 +136,26 @@ class LiveSessionState:
         self.poll_timer = None
         self.recent_barrage = deque(maxlen=20)
         self.recent_activities = deque(maxlen=8)
+        self.recent_gifts = deque(maxlen=12)
         self.lookup = LiveLookup()
         self.last_activity = time.monotonic()
         self.idle_attempts = deque(maxlen=2)
         self.idle_prompt_index = 0
+        self._wind_down: dict[str, Any] | None = None
+        self._last_farewell_text: str | None = None
+
+    def _register_builtin_plugins(self) -> None:
+        for plugin in (
+            *build_game_plugins(self.game_livestream),
+            DrawAndGuessPlugin(),
+            TurtleSoupPlugin(),
+            RoastRadioPlugin(),
+            AmbientChatPlugin(),
+            SongPartyPlugin(),
+            OvertimePlugin(),
+            ColdDirectorPlugin(),
+        ):
+            self.plugin_registry.register(plugin)
 
     @property
     def busy(self):
@@ -137,11 +173,15 @@ class LiveSessionState:
         self.reset_poll()
         self.recent_barrage.clear()
         self.recent_activities.clear()
+        self.recent_gifts.clear()
         self.accept_times.clear()
         self.last_played = None
         self.timings = dict.fromkeys(self.timings)
         self.idle_attempts.clear()
         self.idle_prompt_index = 0
+        self._wind_down = None
+        self._last_farewell_text = None
+        self.plugin_registry.clear_runtime_slots()
         self.cold_director.reset()
         self.runtime.relationships.clear_live()
         self.last_activity = time.monotonic()
@@ -151,6 +191,85 @@ class LiveSessionState:
             "INSERT INTO sessions VALUES(?,?,?,?,?)",
             (self.session_id, character["id"], character["version"], time.time(), ""),
         )
+
+    def blocking_tasks(self) -> list[dict[str, Any]]:
+        """Return currently running/queued non-idle tasks and active plugin boundaries."""
+        items: list[dict[str, Any]] = []
+        active_ids = ([self.current_id] if self.current_id else []) + list(self.queue)
+        for job_id in active_ids:
+            job = self.store.job(job_id)
+            if not job:
+                continue
+            ev = self.store.event(job["event_id"])
+            ev_type = (ev or {}).get("payload", {}).get("type", "chat")
+            if ev_type == "idle":
+                continue
+            items.append(
+                {
+                    "kind": "job",
+                    "id": job_id,
+                    "name": f"直播任务({ev_type})",
+                    "boundary": "song_end" if ev_type == "song" else "immediate",
+                }
+            )
+        items.extend(self.plugin_registry.has_blocking_tasks(self))
+        return items
+
+    def wind_down_status(self) -> dict[str, Any]:
+        wd = dict(self._wind_down or {})
+        deadline = wd.get("deadline_at")
+        remaining = (
+            max(0.0, round(float(deadline) - time.time(), 1))
+            if deadline is not None and self.state == "winding_down"
+            else None
+        )
+        return {
+            "active": self.state == "winding_down",
+            "state": self.state,
+            "reason": wd.get("reason", ""),
+            "source": wd.get("source", ""),
+            "started_at": wd.get("started_at"),
+            "deadline_at": deadline,
+            "remaining_timeout_seconds": remaining,
+            "blocking_tasks": self.blocking_tasks() if self.state != "stopped" else [],
+            "farewell_queued": bool(wd.get("farewell_queued")),
+            "farewell_done": bool(wd.get("farewell_done")),
+            "last_farewell_text": self._last_farewell_text,
+        }
+
+    def room_status_snapshot(self, section: str = "all") -> dict[str, Any]:
+        return build_live_room_status(
+            self,
+            section,  # type: ignore[arg-type]
+            registry=self.plugin_registry,
+            gift_catalog=self.gift_catalog,
+        )
+
+    async def request_wind_down(self, reason: str = "", *, source: str = "manual") -> dict[str, Any]:
+        """Enter graceful winding_down state, blocking new starts while active tasks finish."""
+        if self.state == "stopped":
+            return self.wind_down_status()
+        if self.state != "winding_down":
+            timeout_min = int(self.options().wind_down_timeout_minutes or 0)
+            now_ts = time.time()
+            deadline = (now_ts + timeout_min * 60.0) if timeout_min > 0 else None
+            self.state = "winding_down"
+            if self.rundown.active and not self.rundown.paused:
+                self.rundown.pause()
+            if self.idle_unplayed():
+                await self.cancel_current("开始收尾下播")
+            self._wind_down = {
+                "active": True,
+                "reason": reason or "直播收尾下播",
+                "source": source,
+                "started_at": now_ts,
+                "deadline_at": deadline,
+                "farewell_queued": False,
+                "farewell_done": False,
+            }
+            self.wake.set()
+            self.online_songs.sync()
+        return self.wind_down_status()
 
     async def control(self, action):
         if action in {"media-pause", "media-resume"}:
@@ -167,9 +286,14 @@ class LiveSessionState:
             raise ValueError("直播功能已后置；当前使用非直播工作台")
         if action == "resume" and self.state == "stopped":
             raise ValueError("请先启动Mock会话")
-        if action == "start":
+        if action == "resume" and self.state == "winding_down":
+            raise ValueError("直播正在收尾下播，无法恢复")
+        if action == "wind_down":
+            await self.request_wind_down(reason="人工触发收尾下播", source="manual")
+        elif action == "start":
             if self.state == "stopped":
                 self.new_session()
+            self._wind_down = None
             self.state = "live"
             self.runtime.error = None
             self.cold_director.reset()
@@ -179,7 +303,7 @@ class LiveSessionState:
                     await self.online_songs.open()
             await self.send_overlay({"type": "scene", "scene": self.media.scene()})
         elif action == "pause":
-            if self.state != "stopped":
+            if self.state not in {"stopped", "winding_down"}:
                 self.state = "paused"
                 if self.rundown.active and not self.rundown.paused:
                     self.rundown.pause()
@@ -192,15 +316,26 @@ class LiveSessionState:
                 self.rundown.resume()
         elif action == "stop":
             self.state = "stopped"
+            self._wind_down = None
             self.online_songs.choices.clear()
             self.reset_poll()
             self.recent_barrage.clear()
             self.recent_activities.clear()
+            self.recent_gifts.clear()
             self.runtime.relationships.clear_live()
             if self.overtime_theater.active:
                 self.overtime_theater.stop()
             if self.rundown.active:
                 self.rundown.stop()
+            if self.draw_and_guess.is_active():
+                self.draw_and_guess.stop_round(reason="停止会话")
+            self.draw_and_guess.state = "idle"
+            if self.turtle_soup.is_active():
+                self.turtle_soup.reveal_and_stop()
+            self.turtle_soup.state = "idle"
+            if self.roast_radio.is_active():
+                self.roast_radio.stop()
+            self.plugin_registry.clear_runtime_slots()
             self.cold_director.reset()
             self.live_schedules.on_manual_stop()
             self.overrides.clear()

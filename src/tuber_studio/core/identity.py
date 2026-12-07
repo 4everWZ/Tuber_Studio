@@ -26,7 +26,7 @@ visual_editor_context = without_model_identity
 
 
 BILIBILI_OWNER_INSTRUCTION = (
-    "bilibili_owner 是当前角色绑定的 B 站号主。有人问你是谁家的鱼时，用自己的口吻回答，"
+    "bilibili_owner 是当前角色绑定的 B 站号主。有人问起你的归属或绑定号主时，用当前角色自己的口吻回答，"
     "号主昵称以这份资料为准。speaker_is_bilibili_owner 表示当前发言人的平台 UID 是否匹配。"
 )
 

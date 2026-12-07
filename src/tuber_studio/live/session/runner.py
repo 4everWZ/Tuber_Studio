@@ -1,6 +1,7 @@
 """Background live session worker loop, job picking and playback dispatching."""
 
 import asyncio
+import inspect
 import json
 import time
 from datetime import datetime
@@ -9,7 +10,15 @@ from ...core.models import Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
 from ...persona.memory.daily import MemoryChanged
-from .state import HANDOFF_PLATFORM, IDLE_AFTER, IDLE_COOLDOWN, IDLE_WINDOW, TERMINAL
+from .state import (
+    HANDOFF_PLATFORM,
+    IDLE_AFTER,
+    IDLE_COOLDOWN,
+    IDLE_WINDOW,
+    LIVE_OUTCOMES,
+    TERMINAL,
+    _clear_persona_overrides,
+)
 
 
 def _bounded_spoken(text: str, limit: int = 120) -> str:
@@ -113,20 +122,31 @@ class LiveSessionRunnerMixin:
         while True:
             deadline = self.idle_deadline()
             delay = max(0.001, deadline - time.monotonic()) if deadline is not None else None
-            if self.rundown.active and not self.rundown.paused:
+            if self.rundown.active and not self.rundown.paused and self.state == "live":
                 rundown_delay = self.rundown.next_wake_delay()
                 if rundown_delay is not None:
                     delay = rundown_delay if delay is None else min(delay, rundown_delay)
-            if not self.queue or self.state != "live" or self.muted:
+            if self.state == "winding_down":
+                delay = 0.05 if delay is None else min(delay, 0.05)
+            if not self.queue or self.state not in {"live", "winding_down"} or self.muted:
                 try:
                     await asyncio.wait_for(self.wake.wait(), timeout=delay)
                 except TimeoutError:
                     pass
             self.wake.clear()
-            if self.rundown.active and not self.rundown.paused:
-                transition = await self.rundown.tick()
-                if transition and transition.get("scene_changed"):
-                    await self.send_overlay({"type": "scene", "scene": self.media.scene()})
+            if self.state == "live":
+                if self.overtime_theater.active:
+                    ot_cue = self.overtime_theater.tick()
+                    if ot_cue and ot_cue.get("kind") == "window_ended":
+                        await self.request_wind_down(
+                            reason="加班小剧场已到结束时间", source="overtime"
+                        )
+                if self.state == "live" and self.rundown.active and not self.rundown.paused:
+                    transition = await self.rundown.tick()
+                    if transition and transition.get("scene_changed"):
+                        await self.send_overlay({"type": "scene", "scene": self.media.scene()})
+                if self.state == "live":
+                    await self.plugin_registry.tick_plugins(self)
             idle_at = self.idle_deadline()
             if not self.queue and idle_at is not None and time.monotonic() >= idle_at:
                 if self.runtime.generation_lock.locked():
@@ -159,7 +179,7 @@ class LiveSessionRunnerMixin:
                         )
                         line = (segment or {}).get("spoken_text") or "想聊的话，随时在弹幕里说。"
                     await self._submit(Event(type="idle", text=_bounded_spoken(line)), internal=True)
-            while self.queue and self.state == "live" and not self.muted:
+            while self.queue and self.state in {"live", "winding_down"} and not self.muted:
                 self.current_id = self.pick()
                 self.online_songs.sync()
                 self.task = asyncio.create_task(self._process(self.current_id))
@@ -173,6 +193,112 @@ class LiveSessionRunnerMixin:
                     self.current_id, self.task = None, None
                     self.playback = None
                     self.online_songs.sync()
+            if self.state == "winding_down":
+                await self._advance_wind_down()
+
+    async def _generate_headless_farewell(self) -> str:
+        fallback = "今天的直播就到这里啦，感谢大家的陪伴，我们下次见！"
+        event = Event(
+            type="farewell",
+            display_name="系统收尾",
+            text="本场直播即将结束，请自然地向观众道别并感谢陪伴。",
+            metadata={"farewell_reason": (self._wind_down or {}).get("reason", "")},
+        ).model_dump(mode="json")
+        event["live_outcome"] = {
+            "kind": "farewell",
+            "reason": event["metadata"].get("farewell_reason", ""),
+            "summary": "自然地向观众道别并感谢今天的陪伴",
+        }
+        character = self.store.persona_defaults(self.runtime.character)
+        try:
+            async with self.runtime.generation_lock:
+                reply, _ = await self.runtime.generate_reply(
+                    "live:" + (self.session_id or "wind_down"),
+                    character,
+                    event,
+                    {},
+                )
+            return _bounded_spoken(reply.spoken_text)
+        except Exception:
+            return fallback
+
+    async def _complete_wind_down_immediately(self) -> None:
+        if self.state != "winding_down" or not self._wind_down:
+            return
+        if not self._wind_down.get("farewell_done"):
+            self._wind_down["farewell_queued"] = True
+            self._last_farewell_text = await self._generate_headless_farewell()
+            self._wind_down["farewell_done"] = True
+        await self._finalize_wind_down()
+
+    async def _advance_wind_down(self) -> None:
+        if self.state != "winding_down" or not self._wind_down:
+            return
+        deadline = self._wind_down.get("deadline_at")
+        if deadline is not None and time.time() >= float(deadline):
+            for plugin in self.plugin_registry._plugins.values():
+                if plugin.has_blocking_task(self):
+                    res = plugin.on_deactivate(self, graceful=False)
+                    if inspect.isawaitable(res):
+                        await res
+            for job_id in list(self.queue):
+                job = self.store.job(job_id)
+                ev = self.store.event(job["event_id"]) if job else None
+                if (ev or {}).get("payload", {}).get("type") != "farewell":
+                    self.queue.remove(job_id)
+                    self.store.update_job(job_id, status="cancelled", error="收尾等待超时")
+                    if job:
+                        self.store.execute(
+                            "UPDATE events SET status='cancelled',reason=? WHERE id=?",
+                            ("收尾等待超时", job["event_id"]),
+                        )
+
+        if self.blocking_tasks() or self.busy:
+            return
+
+        if not self._wind_down.get("farewell_queued"):
+            self._wind_down["farewell_queued"] = True
+            if self.overlay is not None and not self.muted:
+                farewell_ev = Event(
+                    type="farewell",
+                    display_name="系统收尾",
+                    text="本场直播即将结束，请自然地向观众道别并感谢陪伴。",
+                    metadata={"farewell_reason": self._wind_down.get("reason", "")},
+                )
+                await self._submit(farewell_ev, internal=True)
+                return
+            self._last_farewell_text = await self._generate_headless_farewell()
+            self._wind_down["farewell_done"] = True
+        elif not self.busy:
+            self._wind_down["farewell_done"] = True
+
+        if self._wind_down.get("farewell_done"):
+            await self._finalize_wind_down()
+
+    async def _finalize_wind_down(self) -> None:
+        self.state = "stopped"
+        self._wind_down = None
+        self.online_songs.choices.clear()
+        self.reset_poll()
+        if self.overtime_theater.active:
+            self.overtime_theater.stop()
+        if self.rundown.active:
+            self.rundown.stop()
+        self.cold_director.reset()
+        for plugin in self.plugin_registry._plugins.values():
+            if plugin.is_active(self):
+                res = plugin.on_deactivate(self, graceful=True)
+                if inspect.isawaitable(res):
+                    await res
+        self.plugin_registry.clear_runtime_slots()
+        await self.live_schedules.on_wind_down_completed()
+        self.overrides.clear()
+        if callable(_clear_persona_overrides):
+            _clear_persona_overrides(self.store)
+        self.clear_queue("收尾下播清理")
+        await self.send_overlay({"type": "scene"})
+        self.online_songs.sync()
+        self.wake.set()
 
     async def _process(self, job_id):
         try:
@@ -221,50 +347,93 @@ class LiveSessionRunnerMixin:
                         reply = Reply(spoken_text=_bounded_spoken(event["text"]), emotion="cheerful", animation_id="talk")
                         answer_check = None
                         self.timings["llm_ms"] = 0
-                    elif announcement := (
-                        meta.get("draw_guess_start")
-                        or meta.get("turtle_soup_start")
-                        or meta.get("turtle_soup_solved")
-                        or meta.get("turtle_soup_qa")
-                        or meta.get("roast_radio_debate")
-                        or meta.get("roast_radio_roast")
-                        or meta.get("game_switch")
-                        or meta.get("draw_guess_near_miss")
-                        or meta.get("rundown_vote_opened")
-                        or meta.get("rundown_vote_progress")
-                        or meta.get("rundown_chat_extended")
-                        or (meta.get("overtime_extended") if not any(k in meta for k in ("draw_guess_won", "game_action")) else None)
-                    ):
-                        spoken = announcement.get("spoken_text") or announcement.get("roast") or event["text"]
-                        reply = Reply(
-                            spoken_text=_bounded_spoken(spoken),
-                            emotion="cheerful",
-                            animation_id="talk",
-                            reply_to=[event["event_id"]],
-                        )
-                        answer_check = None
-                        self.timings["llm_ms"] = 0
                     else:
-                        for kind in (
-                            "draw_guess_won",
-                            "game_action",
-                            "roast_radio_vote",
-                            "overtime_extended",
-                            "cold_wakeup",
+                        if "gift_context" in meta:
+                            event["gift_context"] = meta["gift_context"]
+                        plugin_outcomes = list(meta.get("plugin_outcomes") or ())
+                        if event["type"] == "farewell":
+                            event["live_outcome"] = {
+                                "kind": "farewell",
+                                "reason": meta.get("farewell_reason", ""),
+                                "summary": "自然地向观众道别并感谢今天的陪伴",
+                            }
+                        elif plugin_outcomes:
+                            primary = plugin_outcomes[0]
+                            event["live_outcome"] = {
+                                "kind": primary.get("kind"),
+                                "plugin_id": primary.get("plugin_id"),
+                                "summary": primary.get("summary", ""),
+                                **dict(primary.get("data") or {}),
+                            }
+                            if len(plugin_outcomes) > 1:
+                                event["live_outcome"]["outcomes"] = plugin_outcomes
+                        else:
+                            for kind in LIVE_OUTCOMES:
+                                if kind in meta:
+                                    event["live_outcome"] = {"kind": kind, **dict(meta[kind] or {})}
+                                    break
+
+                        needs_llm = True
+                        if plugin_outcomes and all(
+                            item.get("needs_llm_reply") is False for item in plugin_outcomes
                         ):
-                            if kind in meta:
-                                event["live_outcome"] = {"kind": kind, **meta[kind]}
-                        started = time.perf_counter()
-                        reply, answer_check = await self.runtime.generate_reply(
-                            "live:" + self.session_id,
-                            character,
-                            event,
-                            {} if event["platform"] == HANDOFF_PLATFORM else self.runtime.relationships.live_view(
-                                self.session_id, character["id"], event["platform"],
-                                event["platform_user_id"], account_id=account_id or "",
-                            ),
-                        )
-                        self.timings["llm_ms"] = round((time.perf_counter() - started) * 1000)
+                            needs_llm = False
+
+                        fallback_text = None
+                        for outcome in plugin_outcomes:
+                            candidate = outcome.get("fallback_text") or (outcome.get("data") or {}).get("spoken_text") or (outcome.get("data") or {}).get("roast")
+                            if candidate:
+                                fallback_text = str(candidate)
+                                break
+                        if fallback_text is None:
+                            for kind in LIVE_OUTCOMES:
+                                if kind in meta and isinstance(meta[kind], dict):
+                                    candidate = meta[kind].get("spoken_text") or meta[kind].get("roast")
+                                    if candidate:
+                                        fallback_text = str(candidate)
+                                        break
+                        if fallback_text is None and isinstance(meta.get("gift_context"), dict):
+                            if meta["gift_context"].get("executed") and meta["gift_context"].get("meaning"):
+                                fallback_text = str(meta["gift_context"]["meaning"])
+                        if fallback_text is None and event["type"] == "farewell":
+                            fallback_text = "今天的直播就到这里啦，感谢大家的陪伴，我们下次见！"
+
+                        if not needs_llm:
+                            reply = Reply(
+                                spoken_text=_bounded_spoken(fallback_text or event["text"]),
+                                emotion="cheerful",
+                                animation_id="talk",
+                                reply_to=[event["event_id"]],
+                            )
+                            answer_check = None
+                            self.timings["llm_ms"] = 0
+                        else:
+                            started = time.perf_counter()
+                            try:
+                                reply, answer_check = await self.runtime.generate_reply(
+                                    "live:" + self.session_id,
+                                    character,
+                                    event,
+                                    {} if event["platform"] == HANDOFF_PLATFORM else self.runtime.relationships.live_view(
+                                        self.session_id, character["id"], event["platform"],
+                                        event["platform_user_id"], account_id=account_id or "",
+                                    ),
+                                )
+                            except (asyncio.CancelledError, MemoryChanged):
+                                raise
+                            except Exception:
+                                if not fallback_text:
+                                    raise
+                                reply = Reply(
+                                    spoken_text=_bounded_spoken(fallback_text),
+                                    emotion="cheerful",
+                                    animation_id="talk",
+                                    reply_to=[event["event_id"]],
+                                )
+                                answer_check = None
+                            self.timings["llm_ms"] = round((time.perf_counter() - started) * 1000)
+                        if event["type"] == "farewell":
+                            self._last_farewell_text = reply.spoken_text
                     self.store.update_job(
                         job_id,
                         status="synthesizing",

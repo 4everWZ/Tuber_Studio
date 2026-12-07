@@ -478,7 +478,7 @@ class DrawAndGuessService:
             {
                 "role": "system",
                 "content": (
-                    "你是直播间的蓝发小鲸鱼主播 Aqua（傲娇毒舌但不说脏话，严禁自称“大肥鱼”）。"
+                    "你是直播间正在主持“你画我猜”的虚拟主播（保持自身角色语气，礼貌风趣，不说脏话）。"
                     "现在为“你画我猜”生成一题，并给出可在 400x300 SVG 画布渲染的矢量笔画。\n"
                     "规则：\n"
                     "1. word 为简洁明确的中文或常见英文谜底；aliases 给 2~6 个同义词/简称。\n"
@@ -679,7 +679,7 @@ class DrawAndGuessService:
         character_id: str | None = "whale",
         character_version: int = 1,
     ) -> dict[str, Any] | None:
-        """Fast-path check_guess first; otherwise ask LLM for semantic match or near-miss Aqua roast."""
+        """Fast-path check_guess first; otherwise ask LLM for semantic match or near-miss host roast."""
         if not self.is_active() or not self.current_word:
             return None
 
@@ -705,11 +705,11 @@ class DrawAndGuessService:
             {
                 "role": "system",
                 "content": (
-                    "你是蓝发小鲸鱼主播 Aqua，正在主持“你画我猜”。"
-                    "语气保持机敏、傲娇、幽默但不说脏话。\n"
+                    "你是正在主持“你画我猜”的虚拟主播。"
+                    "语气保持机敏、幽默且有角色感，但不说脏话。\n"
                     "判定观众猜测：\n"
                     "1. 如果语义上基本等价（例如同义表达、只差无伤大雅的修饰或常见错别字），won=true。\n"
-                    "2. 如果没猜中但方向很接近或特别离谱搞笑（near_miss=true），用 Aqua 口吻给一句尖锐不失礼貌的吐槽提示（roast），"
+                    "2. 如果没猜中但方向很接近或特别离谱搞笑（near_miss=true），用自然口吻给一句机智不失礼貌的吐槽提示（roast），"
                     "严禁在 roast 里直接剧透或说出谜底原文！\n"
                     "3. 普通无关闲聊则 won=false, near_miss=false, roast=''。"
                 ),

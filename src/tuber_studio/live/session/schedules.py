@@ -4,111 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import time
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-from pydantic import Field, field_validator, model_validator
 
 from ...core.control_plane import merge_effective_dict
-from ...core.models import StrictModel
 from ...core.store import dump
 from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime, parse_local_datetime
 from ...infra.inference.providers import public_error
 from .overrides import validate_session_override
-
-
-class LiveScheduleCreate(StrictModel):
-    """Validated payload for creating a timed or recurring live stream schedule."""
-
-    kind: Literal["duration", "once_window", "daily_window"]
-    label: str = Field(default="", max_length=120)
-    duration_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
-    start_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    end_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    start_local: str | None = Field(default=None, max_length=32)
-    end_local: str | None = Field(default=None, max_length=32)
-    start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    weekdays: list[int] = Field(default_factory=list, max_length=7)
-    timezone: str | None = Field(default=None, min_length=1, max_length=80)
-    base_duration_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
-    max_overtime_minutes: int = Field(default=120, ge=0, le=720, strict=True)
-    extension_step_minutes: int = Field(default=15, ge=1, le=120, strict=True)
-    auto_pause_operations: bool = True
-    session_override: dict[str, Any] | None = None
-
-    @field_validator("session_override")
-    @classmethod
-    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        return validate_session_override(value)
-
-    @model_validator(mode="after")
-    def validate_schedule(self):
-        self.label = " ".join(self.label.split())
-        if self.timezone is not None:
-            self.timezone = self.timezone.strip()
-            try:
-                ZoneInfo(self.timezone)
-            except (ValueError, ZoneInfoNotFoundError) as error:
-                raise ValueError("请选择有效的 IANA 时区") from error
-        cleaned_days: list[int] = []
-        for day in self.weekdays:
-            if type(day) is not int or not 0 <= day <= 6:
-                raise ValueError("星期范围须在 0（周一）到 6（周日）之间")
-            if day not in cleaned_days:
-                cleaned_days.append(day)
-        self.weekdays = sorted(cleaned_days)
-
-        if self.kind == "duration":
-            if self.duration_minutes is None:
-                raise ValueError("按时长开播须填写持续分钟数（1–1440 分钟）")
-        elif self.kind == "once_window":
-            if self.start_at is None and not self.start_local:
-                raise ValueError("单次直播时间段须填写开始时间")
-            if self.end_at is None and not self.end_local and self.duration_minutes is None:
-                raise ValueError("单次直播时间段须填写结束时间或持续分钟数")
-        elif self.kind == "daily_window":
-            for src_attr, dst_attr in (("start_local", "start_time"), ("end_local", "end_time")):
-                if not getattr(self, dst_attr) and getattr(self, src_attr):
-                    raw_val = str(getattr(self, src_attr)).strip()
-                    if len(raw_val) == 5 and ":" in raw_val:
-                        setattr(self, dst_attr, raw_val)
-                    elif " " in raw_val or "T" in raw_val:
-                        tail = raw_val.replace("T", " ").split()[-1][:5]
-                        setattr(self, dst_attr, tail)
-            if not self.start_time or not self.end_time:
-                raise ValueError("每日定时开播须填写开始与结束时刻（HH:MM）")
-            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", self.start_time) or not re.fullmatch(
-                r"(?:[01]\d|2[0-3]):[0-5]\d", self.end_time
-            ):
-                raise ValueError("每日定时开播时刻须为 HH:MM 格式")
-            if self.start_time == self.end_time:
-                raise ValueError("每日定时开播的开始与结束时刻不能相同")
-        return self
-
-
-class LiveScheduleUpdate(StrictModel):
-    """Validated payload for updating, pausing/enabling, or cancelling a live schedule."""
-
-    enabled: bool | None = Field(default=None, strict=True)
-    action: Literal["cancel"] | None = None
-    label: str | None = Field(default=None, max_length=120)
-    auto_pause_operations: bool | None = Field(default=None, strict=True)
-    max_overtime_minutes: int | None = Field(default=None, ge=0, le=720, strict=True)
-    extension_step_minutes: int | None = Field(default=None, ge=1, le=120, strict=True)
-    session_override: dict[str, Any] | None = None
-
-    @field_validator("session_override")
-    @classmethod
-    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        return validate_session_override(value)
+from .schedule_models import LiveScheduleCreate as LiveScheduleCreate
+from .schedule_models import LiveScheduleUpdate as LiveScheduleUpdate
 
 
 class LiveSchedules:
@@ -123,6 +29,7 @@ class LiveSchedules:
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._stopping_from_schedule = False
+        self._wind_down_ended_rows: list[dict] = []
         self._closed = False
         self.store.db.executescript(
             """
@@ -554,7 +461,39 @@ class LiveSchedules:
             self.live.overtime_theater.tick(now=now)
         return paused_ops, snapshot
 
-    async def _deactivate_live_if_no_active(self, ended_rows: list[dict], *, now: float) -> str | None:
+    async def on_wind_down_completed(self, *, now: float | None = None) -> str | None:
+        """Clear schedule overrides and restore operations once graceful wind-down finishes."""
+        ended_rows, self._wind_down_ended_rows = list(self._wind_down_ended_rows), []
+        now_ts = time.time() if now is None else float(now)
+        restore_error: str | None = None
+        if ended_rows:
+            await self._clear_overrides_for_ended(ended_rows)
+            restore_error = await self._restore_operations_if_needed(ended_rows, now=now_ts)
+            with self.store.db:
+                for row in ended_rows:
+                    self.store.db.execute(
+                        "UPDATE live_schedules SET paused_operations=0, last_error=? WHERE id=?",
+                        (restore_error, row["id"]),
+                    )
+        else:
+            layer = getattr(self.live, "overrides", None)
+            if layer is not None:
+                active = layer.active()
+                if active is not None and active.get("scope") == "schedule":
+                    remaining = self.store.one(
+                        "SELECT 1 FROM live_schedules WHERE enabled=1 AND status='active' LIMIT 1"
+                    )
+                    if remaining is None:
+                        layer.clear()
+        return restore_error
+
+    async def _deactivate_live_if_no_active(
+        self,
+        ended_rows: list[dict],
+        *,
+        now: float,
+        immediate: bool = False,
+    ) -> str | None:
         remaining = self.store.one(
             "SELECT 1 FROM live_schedules WHERE enabled=1 AND status='active' LIMIT 1"
         )
@@ -564,11 +503,26 @@ class LiveSchedules:
         if self.live.overtime_theater.active:
             self.live.overtime_theater.stop()
         if self.live.state != "stopped":
-            self._stopping_from_schedule = True
-            try:
-                await self.live.control("stop")
-            finally:
-                self._stopping_from_schedule = False
+            if immediate:
+                self._stopping_from_schedule = True
+                try:
+                    await self.live.control("stop")
+                finally:
+                    self._stopping_from_schedule = False
+            else:
+                self._wind_down_ended_rows.extend(ended_rows)
+                if self.live.state != "winding_down":
+                    await self.live.request_wind_down(
+                        reason="定时直播已到结束时间", source="schedule"
+                    )
+                if (
+                    not self.live.blocking_tasks()
+                    and not getattr(self.live, "overlay", None)
+                    and not getattr(self.live, "busy", False)
+                ):
+                    await self.live._complete_wind_down_immediately()
+                    return None
+                return None
         else:
             await self._clear_overrides_for_ended(ended_rows)
         return await self._restore_operations_if_needed(ended_rows, now=now)
@@ -781,7 +735,7 @@ class LiveSchedules:
                 ),
             )
         if was_active and next_status != "active":
-            await self._deactivate_live_if_no_active([row], now=now)
+            await self._deactivate_live_if_no_active([row], now=now, immediate=True)
             await self._clear_overrides_for_ended([row])
             with self.store.db:
                 self.store.db.execute("UPDATE live_schedules SET paused_operations=0 WHERE id=?", (schedule_id,))
@@ -807,7 +761,7 @@ class LiveSchedules:
         with self.store.db:
             self.store.db.execute("DELETE FROM live_schedules WHERE id=?", (schedule_id,))
         if was_active:
-            await self._deactivate_live_if_no_active([row], now=now)
+            await self._deactivate_live_if_no_active([row], now=now, immediate=True)
             await self._clear_overrides_for_ended([row])
         self._wake.set()
         return serialized
@@ -905,14 +859,15 @@ class LiveSchedules:
                             due_rows.append((row, active_key, act_s, act_e))
 
             if expired_ids:
-                restore_error = await self._deactivate_live_if_no_active(ended_rows, now=now)
-                await self._clear_overrides_for_ended(ended_rows)
-                with self.store.db:
-                    for row in ended_rows:
-                        self.store.db.execute(
-                            "UPDATE live_schedules SET paused_operations=0, last_error=? WHERE id=?",
-                            (restore_error, row["id"]),
-                        )
+                restore_error = await self._deactivate_live_if_no_active(ended_rows, now=now, immediate=False)
+                if self.live.state == "stopped":
+                    await self._clear_overrides_for_ended(ended_rows)
+                    with self.store.db:
+                        for row in ended_rows:
+                            self.store.db.execute(
+                                "UPDATE live_schedules SET paused_operations=0, last_error=? WHERE id=?",
+                                (restore_error, row["id"]),
+                            )
 
             for row, run_key, win_start, win_end in due_rows:
                 need_start = row["status"] != "active" or self.live.state != "live"

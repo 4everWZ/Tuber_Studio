@@ -171,7 +171,7 @@ async def test_live_mock_event_game_switch_and_action(settings):
     # Switch game via gift
     gift_switch = Event(
         type="gift",
-        text="大肥鱼换玩植物大战僵尸！",
+        text="换玩植物大战僵尸！",
         display_name="热心观众",
         metadata={"gift_name": "向日葵", "price": 50},
     )

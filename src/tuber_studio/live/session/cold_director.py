@@ -22,34 +22,34 @@ _TIER_LABELS = {
 }
 
 _TIER1_LINES: tuple[str, ...] = (
-    "都安静啃白饭呢？说说今天最让你想倒回去重看一遍的摸鱼瞬间吧。",
-    "弹幕这么乖反而让我有点不习惯……今天遇到什么离谱小事，快讲出来让我乐一下。",
+    "都在忙自己的事吗？说说今天最让你想倒回去重看一遍的摸鱼瞬间吧。",
+    "弹幕这么安静反而让我有点不习惯……今天遇到什么有趣小事，快讲出来让我乐一下。",
     "趁着这会儿人不挤，点个小话题或者顺手丢个问题过来也行啊，我可还清醒着呢。",
 )
 
 _TIER3_DOODLE_LINES: tuple[str, ...] = (
-    "你们忙自己的就行，我在这边边随手涂几笔小鲸鱼发呆，BGM开着当背景音也挺舒服。",
-    "挂机小涂鸦时间到——本小姐趁没人吵的时候偷偷练两笔简笔画，你们回头别嫌丑。",
+    "你们忙自己的就行，我在这边随手涂两笔简笔画发呆，BGM开着当背景音也挺舒服。",
+    "挂机小涂鸦时间到——趁这会儿没人催，我偷偷练两笔简笔画，你们回头别嫌丑。",
 )
 
 _TIER3_MUSINGS: tuple[str, ...] = (
-    "夜深了或者在忙工作的话就把直播间放着当白噪音吧，顺便想想要不要去盛一碗热白饭。",
+    "夜深了或者在忙工作的话就把直播间放着当白噪音吧，顺便记得去倒杯温水活动一下。",
     "其实偶尔这样安安静静聊几句公开趣闻也挺好，不急着赶节奏，水杯见底记得去续一杯温水。",
 )
 
 _TIER3_MUSIC_MOODS: tuple[str, ...] = (
     "这会儿的节奏正适合放点轻快的夜间电台感旋律，当个不打扰人的桌面小挂件也不错。",
-    "今天这份轻松电台氛围我打八十分，剩下的二十分留给一会儿突然冒出来抢沙发的家伙。",
+    "今天这份轻松电台氛围我打八十分，剩下的二十分留给一会儿突然冒出来抢沙发的观众。",
 )
 
 _WAKEUP_TIER2_LINES: tuple[str, ...] = (
-    "哦？终于有人说话了啊，我还以为弹幕全去集体啃白饭了呢。",
-    "哟，总算冒头啦？刚才本小姐自己玩得正起劲呢，既然来了就别再潜水了。",
+    "哦？终于有人说话了啊，我还以为大家都忙着潜水去了呢。",
+    "哟，总算冒头啦？刚才我自己玩得正起劲呢，既然来了就别再潜水了。",
 )
 
 _WAKEUP_TIER3_LINES: tuple[str, ...] = (
-    "哎呀，总算有活人回来冒泡了？刚才本小姐电台都放了好几轮了，算你赶上好时候。",
-    "哼，可算舍得回神啦？我还以为今天要一路陪你们静音挂机到下播呢，欢迎回来。",
+    "哎呀，总算有活人回来冒泡了？刚才电台都放了好几轮了，算你赶上好时候。",
+    "总算舍得回来冒泡啦？我还以为今天要一路陪你们静音挂机到下播呢，欢迎回来。",
 )
 
 
@@ -182,12 +182,12 @@ class ColdRoomDirector:
         if hasattr(draw_and_guess, "start_round_llm"):
             try:
                 return await _maybe_await(
-                    draw_and_guess.start_round_llm(llm, trigger_user="Aqua", mode=mode)
+                    draw_and_guess.start_round_llm(llm, trigger_user="主播", mode=mode)
                 )
             except TypeError:
-                return await _maybe_await(draw_and_guess.start_round_llm(llm, trigger_user="Aqua"))
+                return await _maybe_await(draw_and_guess.start_round_llm(llm, trigger_user="主播"))
         if hasattr(draw_and_guess, "start_round"):
-            return draw_and_guess.start_round(trigger_user="Aqua")
+            return draw_and_guess.start_round(trigger_user="主播")
         return None
 
     async def _run_roast_segment(self, llm: Any, roast_radio: Any, store: Any) -> dict[str, Any] | None:
@@ -201,9 +201,9 @@ class ColdRoomDirector:
         if hasattr(turtle_soup, "is_active") and turtle_soup.is_active():
             return None
         if hasattr(turtle_soup, "start_round_llm"):
-            return await _maybe_await(turtle_soup.start_round_llm(llm, trigger_user="Aqua"))
+            return await _maybe_await(turtle_soup.start_round_llm(llm, trigger_user="主播"))
         if hasattr(turtle_soup, "start_round"):
-            return turtle_soup.start_round(trigger_user="Aqua")
+            return turtle_soup.start_round(trigger_user="主播")
         return None
 
     async def next_segment(
@@ -247,7 +247,7 @@ class ColdRoomDirector:
             self.tier2_index += 1
             if slot == 0:
                 payload = await self._run_draw_teaser(llm, draw_and_guess, mode="aqua_draws") or {}
-                spoken = payload.get("spoken_text") or "没人说话？那本小姐自己开一局涂鸦，看得懂的随时在弹幕抢答。"
+                spoken = payload.get("spoken_text") or "没人说话？那我自己开一局涂鸦，看得懂的随时在弹幕抢答。"
                 segment = {
                     "tier": 2,
                     "kind": "show_rotation",

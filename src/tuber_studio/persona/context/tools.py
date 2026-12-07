@@ -219,10 +219,10 @@ class LiveAmbientEnvironmentTool(BaseAgentTool):
 
 
 class LiveBarrageContextTool(BaseAgentTool):
-    """Injects recent live room chat context so the streamer perceives audience chatter flow."""
+    """Injects recent live room chat and gift context so the streamer perceives audience flow."""
 
     name = "live_barrage_context"
-    description = "Injects recent ambient viewer chatter into live prompt context."
+    description = "Injects recent ambient viewer chatter and gifts into live prompt context."
     kind = ToolKind.CONTEXT_AUGMENT
 
     def __init__(self, live_session=None):
@@ -237,9 +237,14 @@ class LiveBarrageContextTool(BaseAgentTool):
     def render_context(self, data: dict[str, Any] | None) -> str | None:
         if not data or not any(data.values()):
             return None
+        payload = {key: value for key, value in data.items() if value}
+        if not payload:
+            return None
+        has_gifts = bool(payload.get("recent_gifts") or payload.get("礼物"))
+        header = "[本场近期弹幕、礼物与活动]" if has_gifts else "[本场近期弹幕与活动]"
         return (
-            "[本场近期弹幕与活动]\n"
-            + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+            f"{header}\n"
+            + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         )
 
 
@@ -308,16 +313,12 @@ def build_default_tool_registry(
     draw_and_guess=None,
     live_session=None,
 ) -> ToolRegistry:
-    """Factory creating and registering standard Tuber Studio tools."""
+    """Factory creating and registering standard slim default tools (live clock/room state are on-demand)."""
+    del game_livestream, draw_and_guess
     registry = ToolRegistry()
-    registry.register(LiveAmbientEnvironmentTool(live_session))
     if live_session:
         registry.register(LiveBarrageContextTool(live_session))
     if daily_memory:
         registry.register(RecentAnecdotesTool(daily_memory))
         registry.register(HistoricalRecallTool(daily_memory))
-    if game_livestream:
-        registry.register(GameStatusTool(game_livestream))
-    if draw_and_guess:
-        registry.register(DrawAndGuessContextTool(draw_and_guess))
     return registry
