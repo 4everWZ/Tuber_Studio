@@ -173,6 +173,8 @@ class LiveFacade:
 
     def status(self) -> dict:
         session = self._session
+        wind_down_fn = getattr(session, "wind_down_status", None)
+        blocking_fn = getattr(session, "blocking_tasks", None)
         return {
             "state": session.state,
             "busy": getattr(session, "busy", False),
@@ -183,8 +185,22 @@ class LiveFacade:
             "playback": getattr(session, "playback", None),
             "timings": dict(getattr(session, "timings", {})),
             "recent_activities": list(getattr(session, "recent_activities", ())),
-            "winding_down": session.wind_down_status(),
-            "blocking_tasks": session.blocking_tasks(),
+            "winding_down": (
+                wind_down_fn()
+                if callable(wind_down_fn)
+                else dict(
+                    getattr(
+                        session,
+                        "winding_down",
+                        {"active": session.state == "winding_down", "state": session.state},
+                    )
+                )
+            ),
+            "blocking_tasks": (
+                blocking_fn()
+                if callable(blocking_fn)
+                else list(getattr(session, "blocking_tasks", ()))
+            ),
         }
 
     async def control(self, action: str):
@@ -497,7 +513,8 @@ class LiveFacade:
 
     # Pluggable Live Platform, Gift Semantics, On-Demand Status & Graceful Wind-Down
     def list_plugins(self) -> list[dict]:
-        return self._session.plugin_registry.list_plugins(self._session)
+        registry = getattr(self._session, "plugin_registry", None)
+        return registry.list_plugins(self._session) if registry is not None else []
 
     def plugin_config(self) -> dict:
         return self._session.plugin_registry.config().model_dump()
