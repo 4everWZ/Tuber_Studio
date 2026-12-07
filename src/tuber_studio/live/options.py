@@ -1,6 +1,7 @@
 """Operator-owned live options and the single optional read per text turn."""
 
 import asyncio
+import inspect
 import json
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,6 +14,19 @@ from ..infra.web_client.fetch import WEB_FETCH_SCHEMA, WebFetchRequest, fetch_ex
 
 LOOKUP_TIMEOUT = 2.0
 WEATHER_TTL = 600
+STATUS_TOOL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "status": {
+            "oneOf": [
+                {"type": "boolean", "enum": [True]},
+                {"type": "string", "enum": ["all", "time", "plugins", "schedule", "music", "gifts"]},
+            ]
+        }
+    },
+    "required": ["status"],
+    "additionalProperties": False,
+}
 
 
 class WeatherLocation(StrictModel):
@@ -27,6 +41,7 @@ class LiveOptions(StrictModel):
     weather: WeatherLocation | None = None
     idle: StrictBool = False
     idle_text: str = Field(default="", max_length=120)
+    wind_down_timeout_minutes: int = Field(default=0, ge=0, le=240)
 
     @field_validator("timezone")
     @classmethod
@@ -74,11 +89,23 @@ class LiveLookup:
         self.weather_cache = key, time.monotonic() + WEATHER_TTL, fields
         return fields
 
-    async def generate(self, provider, messages, event_id, options):
+    async def generate(
+        self,
+        provider,
+        messages,
+        event_id,
+        options,
+        *,
+        status_reader=None,
+        plugin_tools=None,
+    ):
         schema = Reply.model_json_schema()
         schema["properties"]["reply_to"]["items"] = {"type": "string", "enum": [event_id]}
         schema["properties"]["reply_to"]["maxItems"] = 1
-        choices, instructions = [schema], []
+        choices = [schema, STATUS_TOOL_SCHEMA]
+        instructions = [
+            '需要核对当前时间、插件活动、排班加班、点歌或礼物状态时选 {"status":"all"|"time"|"plugins"|"schedule"|"music"|"gifts"}（或 {"status":true}）。'
+        ]
         if options.web_fetch:
             choices.append(WEB_FETCH_SCHEMA)
             instructions.append('需要看网页原文时选 {"web_fetch":"公开HTTPS网页完整链接"}。')
@@ -90,8 +117,16 @@ class LiveLookup:
                 "additionalProperties": False,
             })
             instructions.append('需要查设置地点的天气时选 {"weather":true}。')
-        maximum = provider.config.get("max_tokens", 160)
-        generate = getattr(provider, "generate_live_json", provider.generate_json)
+        extra_tools = []
+        for item in plugin_tools or ():
+            if isinstance(item, dict) and isinstance(item.get("schema"), dict):
+                choices.append(item["schema"])
+                if item.get("instruction"):
+                    instructions.append(str(item["instruction"]))
+                extra_tools.append(item)
+        config = getattr(provider, "config", None) or {}
+        maximum = config.get("max_tokens", 160)
+        generate = getattr(provider, "generate_live_json", None) or provider.generate_json
         request = await generate(
             [*messages, {
                 "role": "system",
@@ -100,13 +135,23 @@ class LiveLookup:
             {"type": "object", "oneOf": choices},
             max_tokens=maximum,
         )
-        if "weather" in request or "web_fetch" in request:
-            result = await self.read(options, request)
+        if isinstance(request, dict) and (
+            "status" in request
+            or "weather" in request
+            or "web_fetch" in request
+            or any(
+                tool.get("key") and tool["key"] in request
+                for tool in extra_tools
+            )
+        ):
+            result = await self._dispatch_tool(options, request, status_reader=status_reader, plugin_tools=extra_tools)
             request = await generate(
                 [*messages, {
                     "role": "user",
                     "content": "本轮取材结果："
-                    + json.dumps(result, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e"),
+                    + json.dumps(result, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+                    + "（回复台词用于语音朗读：时间、数字与插件名称请使用自然中文口语表达，"
+                    + "避免直接输出如 23:30 冒号时刻、百分比符号或英文插件 ID。）",
                 }],
                 schema,
                 max_tokens=maximum,
@@ -115,6 +160,35 @@ class LiveLookup:
         if any(reference != event_id for reference in reply.reply_to):
             raise ValueError("模型引用了其他事件")
         return reply
+
+    async def _dispatch_tool(self, options, request, *, status_reader=None, plugin_tools=()):
+        if "status" in request:
+            raw_section = request["status"]
+            section = "all" if raw_section is True else str(raw_section)
+            if callable(status_reader):
+                try:
+                    res = status_reader(section)
+                    if inspect.isawaitable(res):
+                        res = await res
+                    return res
+                except Exception:
+                    return {"状态": "读取直播间状态失败"}
+            return {"状态": "当前未挂载直播间状态读取器"}
+        if "weather" in request or "web_fetch" in request:
+            return await self.read(options, request)
+        for tool in plugin_tools:
+            key = tool.get("key")
+            handler = tool.get("handler")
+            if key and key in request and callable(handler):
+                try:
+                    async with asyncio.timeout(LOOKUP_TIMEOUT):
+                        res = handler(request)
+                        if inspect.isawaitable(res):
+                            res = await res
+                        return res
+                except Exception:
+                    return {"状态": "插件工具调用未返回结果"}
+        return {"状态": "没有查到本轮所需资料"}
 
     async def read(self, options, request):
         try:

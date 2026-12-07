@@ -297,11 +297,8 @@ class ChatIntent(StrictModel):
     seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     source: Literal["video", "discussion", "game"] | None = None
-    game: Literal["stardew_valley", "pvz"] | None = None
-    game_action: Literal[
-        "step", "water_crops", "chop_wood", "go_fishing", "eat_snack", "harvest", "sleep_day",
-        "plant_sunflower", "plant_peashooter", "plant_wallnut", "use_cherry_bomb",
-    ] | None = None
+    game: str | None = Field(default=None, max_length=60)
+    game_action: str | None = Field(default=None, max_length=60)
     settings_group: str | None = Field(default=None, max_length=40, exclude_if=lambda value: value is None)
     arrangement: Arrangement | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_schedule: OperationScheduleSpec | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -433,11 +430,8 @@ class TurnRoute(StrictModel):
     seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     source: Literal["video", "discussion", "game"] | None = None
-    game: Literal["stardew_valley", "pvz"] | None = None
-    game_action: Literal[
-        "step", "water_crops", "chop_wood", "go_fishing", "eat_snack", "harvest", "sleep_day",
-        "plant_sunflower", "plant_peashooter", "plant_wallnut", "use_cherry_bomb",
-    ] | None = None
+    game: str | None = Field(default=None, max_length=60)
+    game_action: str | None = Field(default=None, max_length=60)
     settings_group: str | None = Field(default=None, max_length=40)
     publication_channel: Literal["dynamics", "comments", "messages"] | None = None
     arrangement: Arrangement | None = None

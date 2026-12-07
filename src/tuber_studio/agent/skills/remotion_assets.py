@@ -1,4 +1,4 @@
-"""Visual asset staging, procedural shallow-sea BGM/SFX, and 80/20 Aqua script prompt helpers."""
+"""Visual asset staging, BGM/SFX synthesis, and character-agnostic video script prompt helpers."""
 
 from __future__ import annotations
 
@@ -206,8 +206,10 @@ def _resolve_catalog_item_path(meme_catalog, item: dict[str, Any], asset_id: str
 
 
 def load_whale_meme_catalog(assets_root: Path, *, meme_catalog=None, character_id: str = "whale") -> list[dict[str, Any]]:
-    """Load public whale meme metadata from `assets/whale/memes/manifest.json` merged with MemeCatalog."""
-    memes_dir, manifest_path = Path(assets_root) / "assets/whale/memes", Path(assets_root) / "assets/whale/memes/manifest.json"
+    """Load public meme metadata from `assets/<character_id>/memes/manifest.json` merged with MemeCatalog."""
+    char_key = str(character_id or "whale").strip() or "whale"
+    char_key = "whale" if any(bad in char_key for bad in ("/", "\\", "..")) else char_key
+    memes_dir, manifest_path = Path(assets_root) / f"assets/{char_key}/memes", Path(assets_root) / f"assets/{char_key}/memes/manifest.json"
     catalog: list[dict[str, Any]] = []
     if manifest_path.is_file():
         try:
@@ -317,11 +319,14 @@ def stage_whale_visual_assets(
     assets_root: Path, public_dir: Path, *, include_avatar: bool, requested_meme_ids: list[str],
     scene_cues: list[str], meme_catalog=None, character_id: str = "whale",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Copy real Aqua avatar GIFs and whale meme stickers into `public/` and extract GIF frames."""
-    whale_dir, memes_src_dir, avatar_assets = Path(assets_root) / "assets/whale", Path(assets_root) / "assets/whale/memes", {}
-    if include_avatar and whale_dir.is_dir():
+    """Copy character avatar GIFs and meme stickers into `public/` and extract GIF frames."""
+    char_key = str(character_id or "whale").strip() or "whale"
+    char_key = "whale" if any(bad in char_key for bad in ("/", "\\", "..")) else char_key
+    char_dir = Path(assets_root) / f"assets/{char_key}"
+    memes_src_dir, avatar_assets = char_dir / "memes", {}
+    if include_avatar and char_dir.is_dir():
         avatar_pub = public_dir / "avatar"
-        for state, src_gif in [(s, whale_dir / f"{s}.gif") for s in AVATAR_STATES] + [(s, memes_src_dir / fn) for s, fn in AVATAR_MEME_STATES.items()]:
+        for state, src_gif in [(s, char_dir / f"{s}.gif") for s in AVATAR_STATES] + [(s, memes_src_dir / fn) for s, fn in AVATAR_MEME_STATES.items()]:
             if src_gif.is_file():
                 rel_file, frames, avg_ms = _stage_gif_or_file_entry(src_gif, avatar_pub, state, "avatar")
                 avatar_assets[state] = {"file": rel_file, "frames": frames, "frameDurationMs": avg_ms}
@@ -385,7 +390,7 @@ _MODE_PLANNER_STRUCTURES: dict[str, str] = {
         "当前视频类型为「热点吐槽 / 杂谈（commentary）」，去掉「总-分-总」科普播音腔，改用 B 站轻快短吐槽结构：\n"
         "1) 第 1 镜（TitleCard）：3 秒钩子开场，一针见血抛出痛点或反差吐槽；\n"
         "2) 中间 1~N 镜（CodeWalkthrough / ChartCompare / QuoteSpotlight / KineticStatement / MemeCutaway）：抓最戳人的细节对比或反转槽点展开；\n"
-        "3) 末镜（MemeCutaway 或 TimelineSummary）：用 1 句轻傲娇、干白饭或「低功耗保鲜摸鱼」式俏皮收尾。"
+        "3) 末镜（MemeCutaway 或 TimelineSummary）：用 1 句贴合当前角色人设的俏皮或收束口吻自然收尾。"
     ),
     "daily_vlog": (
         "当前视频类型为「工坊实验 / 微调日记（daily_vlog）」，用真实折腾日志的节奏讲述：\n"
@@ -401,7 +406,7 @@ _MODE_PLANNER_STRUCTURES: dict[str, str] = {
     ),
     "self_intro": (
         "当前视频类型为「角色与工坊自我介绍（self_intro）」，结合角色卡设定与传入的 `brief_text` 资料自然表达：\n"
-        "1) 第 1 镜（TitleCard）：鲜明身份与反差感钩子开场（80% 鲸鱼娘吐槽感 + 20% 本地开发者底色）；\n"
+        "1) 第 1 镜（TitleCard）：鲜明身份与反差感钩子开场（贴合角色卡设定与创作者底色）；\n"
         "2) 中间 1~N 镜（ArchitectureFlow / UIShowcase / QuoteSpotlight / MemeCutaway / CodeWalkthrough / TimelineSummary）：展开核心能力、工坊日常工作流与陪伴生态；\n"
         "3) 末镜（MemeCutaway 或 TimelineSummary）：友好社区互动号召收尾（欢迎三连/评论区搭话）。"
     ),
@@ -421,29 +426,33 @@ _MODE_PLANNER_STRUCTURES: dict[str, str] = {
 
 
 def build_aqua_video_planner_intent(
-    video_mode: VideoMode = "commentary",
-    pinned_meme_ids: Sequence[str] = (),
-    uploaded_image_files: Sequence[str] = (),
+    video_mode: VideoMode = "commentary", pinned_meme_ids: Sequence[str] = (), uploaded_image_files: Sequence[str] = (),
+    character: dict[str, Any] | None = None,
 ) -> str:
-    """Return the 80/20 Aqua Bilibili video script planner instruction parameterized by mode."""
+    """Return the character-aware Bilibili video script planner instruction parameterized by mode."""
     mode_block = _MODE_PLANNER_STRUCTURES.get(video_mode, _MODE_PLANNER_STRUCTURES["commentary"])
-    extra_lines: list[str] = []
     clean_pins = [str(p).strip() for p in pinned_meme_ids if str(p).strip()]
     clean_uploads = [str(u).strip() for u in uploaded_image_files if str(u).strip()]
-    if clean_pins:
-        extra_lines.append(f"- 用户已置顶图库表情 {clean_pins}，请优先将它们分配到不同分镜的 visual_props.meme_asset_id（相邻分镜禁止重复同一表情）；\n")
-    if clean_uploads:
-        extra_lines.append(f"- 用户上传了本次专属公开配图/截图/片段 {clean_uploads}，请依次绑定到 UIShowcase / QuoteSpotlight / MemeCutaway / CodeWalkthrough 分镜的 visual_props.uploaded_image_file 或 uploaded_video_file；\n")
-    extra_block = "".join(extra_lines)
+    extra_block = (
+        (f"- 用户已置顶图库表情 {clean_pins}，请优先将它们分配到不同分镜的 visual_props.meme_asset_id（相邻分镜禁止重复同一表情）；\n" if clean_pins else "")
+        + (f"- 用户上传了本次专属公开配图/截图/片段 {clean_uploads}，请依次绑定到 UIShowcase / QuoteSpotlight / MemeCutaway / CodeWalkthrough 分镜的 visual_props.uploaded_image_file 或 uploaded_video_file；\n" if clean_uploads else "")
+    )
+    char_card = character if isinstance(character, dict) else {}
+    char_name = str(char_card.get("display_name") or char_card.get("name") or "").strip()
+    char_ident = str((char_card.get("core") or {}).get("identity") or char_card.get("self_description") or "").strip()[:120]
+    char_style = str((char_card.get("style") or {}).get("instructions") or char_card.get("speaking_style") or "").strip()[:120]
+    persona_line = (
+        f"视觉风格是「清爽手账 / 二次元杂谈桌 + {char_name} 浮动虚拟主播」，人设严格遵循当前角色卡（{char_name}"
+        + (f"：{char_ident}" if char_ident else "") + (f"；口吻：{char_style}" if char_style else "") + "）。\n"
+        if char_name else "视觉风格是「清爽手账 / 二次元杂谈桌 + 虚拟主播」，人设严格遵循当前角色卡设定、口吻与规则。\n"
+    )
     return (
         "只基于传入的公开来源、brief_text 与 reference_pages 生成结构化 VideoScriptPlan JSON，并将 video_mode 原样设为传入模式。"
-        "视觉风格是「浅海手账 / 清爽二次元杂谈桌 + Aqua 浮动虚拟主播」，"
-        "人设遵循 80% 鲸鱼娘 OC（灵动吐槽、轻傲娇、偶尔白饭/摸鱼梗，自称「我」「Aqua」「本鲸」但不自称「大肥鱼」）、20% 本地开发者底色。\n"
-        f"{mode_block}\n"
+        + persona_line + f"{mode_block}\n"
         "配音节奏要求（为 TTS 合成优化，程序会自动在句间插入 0.45s、切镜插入 0.75s 气口停顿）：\n"
         "- 每条口播台词 lines[].text 控制在 10~22 个字左右的短促口语，一句只讲一个爆点，少用生僻英文缩写堆砌；\n"
         "- 关键台词可在 emphasis 填入 1~2 个必须直接出自该句 text 原文的亮眼关键词，用于 B 站综艺花字高亮；\n"
-        "- 请为每一镜的 visual_props.meme_asset_id 从 available_memes 中挑选【互不重复】的鲸鱼表情包/动图，并给每句分配丰富的 avatar_cue（curious/thinking/surprised/cheerful/proud/calm）；\n"
+        "- 请为每一镜的 visual_props.meme_asset_id 从 available_memes 中挑选【互不重复】的表情包/动图，并给每句分配丰富的 avatar_cue（curious/thinking/surprised/cheerful/proud/calm）；\n"
         f"{extra_block}"
         "- 可用模板严格限于 TitleCard、CodeWalkthrough、ChartCompare、MemeCutaway、QuoteSpotlight、TimelineSummary、ChapterBumper、ArchitectureFlow、UIShowcase、KineticStatement；严禁写可执行代码或引用私人记忆与私信。"
     )
@@ -466,9 +475,11 @@ def _preferred_showcase_url(sources: list[Any]) -> str:
 def build_fallback_aqua_scenes(
     *, topic: str, style_note: str, sources: list[Any], max_scenes: int, available_memes: list[dict[str, Any]],
     video_mode: VideoMode = "commentary", brief_text: str = "", pinned_meme_ids: Sequence[str] = (), uploaded_image_files: Sequence[str] = (),
+    character: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Construct lively 80/20 Aqua fallback scenes supporting 4 video modes and 2-10 scenes."""
+    """Construct lively character-aware fallback scenes supporting 6 video modes and 2-10 scenes."""
     lead, meme_ids, used_memes = topic[:48], {m["id"] for m in available_memes}, set()
+    char_name = str((character or {}).get("display_name") or (character or {}).get("name") or "").strip()
     pinned_queue = list(dict.fromkeys(
         c for pid in pinned_meme_ids if (c := resolve_catalog_meme_id(available_memes, pid)) and c in meme_ids
     ))
@@ -485,20 +496,20 @@ def build_fallback_aqua_scenes(
         return picked
 
     hook_copy = {
-        "self_intro": ("你好呀，我是 Aqua，你的本地鲸鱼搭档！", "自我介绍来啦，今天不端架子直接聊！", ["Aqua", "自我介绍"]),
+        "self_intro": (f"你好呀，我是{char_name}，你的本地创作搭档！" if char_name else "你好呀，我是你的本地创作搭档！", "自我介绍来啦，今天不端架子直接聊！", [char_name or "创作搭档", "自我介绍"]),
         "daily_vlog": (f"今天记录一次{lead[:12]}实测折腾！", "微调前后到底差在哪，直接上实测结果。", ["实测", "折腾"]),
         "watched_roundup": ("最近刷到几条超有意思的内容，一期盘完！", "挑重点拆给你看，省得自己一条条翻。", ["盘完", "重点"]),
         "project_showcase": (f"{lead[:14]}到底解决了什么痛点？", "先看痛点与亮点，再看开源结构！", ["痛点", "开源"]),
-        "explainer": (f"为什么{lead[:12]}总让人一头雾水？", "别背定义啦，本鲸拆成几步讲透。", ["一头雾水", "讲透"]),
-        "commentary": (f"等等，{lead[:14]}这事也太真实了。", "先别急着点头，本鲸直接给你划重点。", ["太真实了", "划重点"]),
-    }.get(video_mode, (f"聊聊{lead[:14]}这件有意思的事。", "本鲸直接给你划重点。", ["划重点", "有意思"]))
+        "explainer": (f"为什么{lead[:12]}总让人一头雾水？", "别背定义啦，我拆成几步讲透。", ["一头雾水", "讲透"]),
+        "commentary": (f"等等，{lead[:14]}这事也太真实了。", "先别急着点头，我直接给你划重点。", ["太真实了", "划重点"]),
+    }.get(video_mode, (f"聊聊{lead[:14]}这件有意思的事。", "直接给你划重点。", ["划重点", "有意思"]))
     outro_copy = {
         "self_intro": ("想一起折腾创作和代码，记得在评论区叫我！", "以后工坊日常和直播都靠大家多多关照啦。", ["评论区", "关照"]),
         "daily_vlog": ("这次实验记录就到这，下轮调优继续汇报！", "想看哪组对照实验，评论区告诉我。", ["实验记录", "评论区"]),
-        "watched_roundup": ("这几条看完是不是还挺解馋？", "还有想让本鲸顺手点评的，评论区丢链接。", ["解馋", "评论区"]),
+        "watched_roundup": ("这几条看完是不是还挺解馋？", "还有想让我顺手点评的，评论区丢链接。", ["解馋", "评论区"]),
         "project_showcase": ("仓库地址放在卡片上，欢迎亲自上手试试看！", "觉得顺手就点个 Star，有想法评论区直接开聊。", ["仓库地址", "评论区"]),
         "explainer": ("记住这一条主线，原理其实一点都不玄学。", "还有想拆解的技术点，评论区随时点单！", ["一点都不玄学", "评论区"]),
-        "commentary": ("行了，本鲸要切回低功耗模式摸鱼了。", "有更好玩的槽点，记得在评论区叫我。", ["低功耗模式", "评论区"]),
+        "commentary": ("好啦，这一期的重点先收到这里。", "有更好玩的槽点，记得在评论区叫我。", ["重点", "评论区"]),
     }.get(video_mode, ("总结先收到这里啦。", "欢迎评论区继续聊。", ["总结", "评论区"]))
 
     hook_scene = {
@@ -535,11 +546,12 @@ def build_fallback_aqua_scenes(
             "lines": [{"line_id": f"l{line_idx}", "text": f"先看第{idx + 1}点，重点其实非常直接。", "avatar_cue": cue, "emphasis": ["非常直接"]}, {"line_id": f"l{line_idx + 1}", "text": f"把{point[:10]}拎出来看就全明白。", "avatar_cue": "thinking", "emphasis": ["全明白"]}],
         })
         line_idx += 2
-    outro_citation = showcase_url[:120] if video_mode == "project_showcase" and showcase_url else str((sources[0].url or sources[0].title) if sources else "Aqua 浅海手账")[:120]
+    default_outro_label = f"{char_name} 创作手账" if char_name else "创作工坊手账"
+    outro_citation = showcase_url[:120] if video_mode == "project_showcase" and showcase_url else str((sources[0].url or sources[0].title) if sources else default_outro_label)[:120]
     outro_scene = {
         "scene_id": "scene_outro", "template": "TimelineSummary" if video_mode in {"project_showcase", "explainer"} else "MemeCutaway",
-        "heading": "开源地址与适用场景" if video_mode == "project_showcase" else ("一句话带走核心结论" if video_mode == "explainer" else "讲完收工，去干一碗热白饭"),
-        "visual_props": {"subtitle": showcase_url or excerpt or "听完别光点赞，评论区交出你的看法", "bullets": [p[:48] for p in points[:2]] or ["本鲸低功耗保鲜中", "欢迎评论区接梗"], "meme_asset_id": _take_meme("proud", "story-meal"), "citation_label": outro_citation},
+        "heading": "开源地址与适用场景" if video_mode == "project_showcase" else ("一句话带走核心结论" if video_mode == "explainer" else "讲完收工，评论区接着聊"),
+        "visual_props": {"subtitle": showcase_url or excerpt or "听完别光点赞，评论区交出你的看法", "bullets": [p[:48] for p in points[:2]] or ["收工歇会儿", "欢迎评论区接梗"], "meme_asset_id": _take_meme("proud", "story-meal"), "citation_label": outro_citation},
         "lines": [{"line_id": f"l{line_idx}", "text": outro_copy[0], "avatar_cue": "proud", "emphasis": [outro_copy[2][0]]}, {"line_id": f"l{line_idx + 1}", "text": outro_copy[1], "avatar_cue": "cheerful", "emphasis": [outro_copy[2][1]]}],
         "avatar_cue": "proud",
     }

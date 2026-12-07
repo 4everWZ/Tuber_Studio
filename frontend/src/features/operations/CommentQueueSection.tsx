@@ -7,8 +7,9 @@ import {
   type MentionSaveItem,
 } from "@/shared";
 import { apiGet, apiPost, isAbortError } from "@/shared/api/client";
+import { useAppSession } from "@/shared/hooks/useAppSession";
 import { streamBatchPublish } from "@/shared/api/sse";
-import { errorMessage, safeMessage } from "@/shared/lib/errors";
+import { errorMessage, safeMessage, webCharacterName } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
 import { commentFinished } from "./commentState";
 import { createReplyHandoff } from "./replyHandoff";
@@ -227,6 +228,8 @@ export function CommentQueueSection({
   onSelectionCleared,
   onUnsavedChange,
 }: CommentQueueSectionProps) {
+  const { status: sessionStatus } = useAppSession();
+  const characterName = webCharacterName(sessionStatus?.character) || undefined;
   const [view, setView] = useState<QueueViewName>(initialView);
   const [queueDisplayMode, setQueueDisplayMode] = useState<"tree" | "flat">("tree");
   const [offset, setOffset] = useState(0);
@@ -784,8 +787,9 @@ export function CommentQueueSection({
         activities: contextActivities,
         comments: sourceComments ?? contextComments,
         detailsByKey,
+        characterName,
       }),
-    [rows, contextTasks, contextIntents, contextActivities, sourceComments, contextComments, detailsByKey]
+    [rows, contextTasks, contextIntents, contextActivities, sourceComments, contextComments, detailsByKey, characterName]
   );
 
   async function runRowAction(

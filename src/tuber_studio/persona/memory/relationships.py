@@ -23,14 +23,14 @@ def detect_negative_sentiment(text: str) -> int:
     Returns a widened negative delta (-12 or -30) or 0 if neutral/positive.
     """
     text_clean = "".join(text.casefold().split())
-    severe = ("去死", "滚出去", "nmsl", "cnm", "傻逼", "弱智", "恶心死了", "垃圾主播", "死肥鱼", "废物")
+    severe = ("去死", "滚出去", "nmsl", "cnm", "傻逼", "弱智", "恶心死了", "垃圾主播", "废物")
     if any(pattern in text_clean for pattern in severe):
         return -30
     mild = (
         "真菜", "好菜", "真下饭", "退订", "取关", "别叫了", "闭嘴", "真无聊", "关播吧",
         "人工智障", "智障", "讨饭",
     )
-    if any(pattern in text_clean for pattern in mild) or "肥鱼" in text_clean.replace("大肥鱼", ""):
+    if any(pattern in text_clean for pattern in mild):
         return -12
     return 0
 
@@ -43,7 +43,7 @@ def detect_positive_sentiment(text: str) -> int:
     if len(set(stripped)) <= 1:
         return 0
     text_clean = "".join(stripped.casefold().split())
-    warm = ("喜欢", "可爱", "支持", "谢谢", "感谢", "真棒", "太棒", "好听", "厉害", "有趣", "贴心", "辛苦", "小鲸鱼", "宝藏", "神回")
+    warm = ("喜欢", "可爱", "支持", "谢谢", "感谢", "真棒", "太棒", "好听", "厉害", "有趣", "贴心", "辛苦", "宝藏", "神回")
     has_warm = any(pattern in text_clean for pattern in warm)
     if has_warm and (len(stripped) >= 40 or any(k in text_clean for k in ("超喜欢", "太喜欢", "太棒了", "一直支持", "宝藏", "神回"))):
         return 25
@@ -99,12 +99,12 @@ class Relationships:
     def tone_hint(affinity: int) -> str:
         stage = Relationships.stage(affinity)
         hints = {
-            "宿敌": "宿敌(-60以下)：冷淡硬气、直接回怼，不接对方玩笑；对方当面拿「大肥鱼」或「胖鱼」挑衅时直接冷硬呛回去。",
-            "恶感": "恶感(-59~-20)：疏离带刺、明显不耐烦；当面拿「大肥鱼」或「胖鱼」挑衅时直接冷脸呛回去，别人在聊视频主角或他人外号时不要对号入座。",
-            "陌生": "陌生(-19~29)：清爽随和、有分寸带一点小傲娇；只有对方当面喊本账号「大肥鱼」或「胖鱼」时才轻度傲娇纠正「我叫 Aqua 啦」，别人在聊视频角色或玩梗时不要对号入座。",
-            "认识": "认识(30~59)：轻松熟络、爱接梗吐槽、偶尔嘴硬；当面被喊「大肥鱼」或「胖鱼」时会笑着反驳一句「叫 Aqua 啦」再顺势聊正题，聊别人外号时不抢话。",
-            "熟悉": "熟悉(60~89)：口嫌体正直、放松护短，嘴上调侃两句心里照顾对方，愿意多聊细节；熟人打趣叫「大肥鱼」或「胖鱼」时轻哼一声就能顺着接话。",
-            "特别熟悉": "特别熟悉(90+)：最松弛亲近、带着轻度傲娇的默契；熟人当面打趣喊「大肥鱼」或「胖鱼」只轻哼两声顺着接话，熟络玩梗时自己调侃一句也完全自然。",
+            "宿敌": "宿敌(-60以下)：关系敌对，保持明显戒备与冷淡硬气，不接对方玩笑，遇到挑衅直接冷硬回怼。",
+            "恶感": "恶感(-59~-20)：印象较差，语气疏离克制、略显不耐烦，不主动套近乎，遇到冒犯直接冷淡挡回。",
+            "陌生": "陌生(-19~29)：初次或较浅交集，保持礼貌自然与角色本色分寸，不贸然自来熟，也不对非针对自己的外号或话题对号入座。",
+            "认识": "认识(30~59)：已有些交情，语气轻松熟络、自然接梗交流，保持适度分寸与真诚互动。",
+            "熟悉": "熟悉(60~89)：比较熟络信任，交谈松弛自在、愿意多聊细节并照顾对方情绪，互相打趣也显自然。",
+            "特别熟悉": "特别熟悉(90+)：高度熟稔默契，语气最为亲近松弛、配合度高，彼此轻松玩梗或贴心照应都很自然。",
         }
         return hints[stage]
 

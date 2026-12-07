@@ -52,7 +52,7 @@ def build_messages(
         if mode == "comment_draft":
             messages[1]["content"] += (
                 "\n公屏评论像真实 B 站观众一样写 1-2 句有活人感的短评或回复，每条换着用不同句式开局，"
-                "避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，绝不说脏话或写八股总结。"
+                "避开模板化重复起手式与角色禁用词，绝不说脏话或写八股总结。"
             )
     else:
         messages[1]["content"] += (
@@ -64,10 +64,14 @@ def build_messages(
             "\n会话记录按时间顺序排列：role_label 为“对方”(viewer)是来信人、“号主人工接管”(operator)是号主手动代回、"
             "“当前角色已发送”(oc)是你已发出的消息。务必结合号主接管后的最新语境自然承接未回复(open)的来信，不要重复号主已经回答过的内容。"
         )
-    if mode == "live" and event.get("live_outcome"):
+    live_meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+    gift_context = event.get("gift_context") or live_meta.get("gift_context")
+    live_outcome = event.get("live_outcome") or live_meta.get("live_outcome")
+    if mode == "live" and (gift_context or live_outcome):
         messages[1]["content"] += (
-            "\n按 live_outcome 里已确认的结果向观众接话。"
-            "游戏动作状态 enqueued 表示已经排队，可以感谢送礼的人并说接下来要做的事。"
+            "\n若上下文包含 gift_context（礼物名称、数量、价值、含义及已执行的效果状态/摘要）或 live_outcome，"
+            "按已确认的客观结果自然接话：结合当前角色性格自由表达反应（例如收到加班/互动类礼物时按人设调侃、撒娇或顺势互动，不必套用机械感谢模板），"
+            "游戏或插件动作状态 enqueued 表示已排队生效。"
         )
     actors = None
     if mode == "comment_draft" and event.get("self_actor") and actor_formatter is not None:
@@ -77,6 +81,30 @@ def build_messages(
     # Logical history and its compacted summary belong to ContextManager. Do not
     # inject a second, empty history snapshot after the actual conversation.
     optional = {"confirmed_relationship": relationship}
+    if mode == "live":
+        if isinstance(gift_context, dict) and gift_context:
+            gift_summary = {
+                key: gift_context[key]
+                for key in (
+                    "gift_name",
+                    "name",
+                    "count",
+                    "num",
+                    "coins",
+                    "total_coins",
+                    "meaning",
+                    "effect_kind",
+                    "effect_status",
+                    "effect_summary",
+                )
+                if key in gift_context and gift_context[key] not in (None, "")
+            }
+            for key, val in gift_context.items():
+                if key not in gift_summary and val not in (None, ""):
+                    gift_summary[key] = val
+            optional["gift_context"] = gift_summary
+        if live_outcome:
+            optional["live_outcome"] = live_outcome
     if not operator_chat:
         if background := front_background(character, event["text"], history=history):
             optional["角色背景"] = background

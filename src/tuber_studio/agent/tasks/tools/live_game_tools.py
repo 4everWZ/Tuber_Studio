@@ -1,11 +1,13 @@
 """Live session handoffs, simulated game controls and Stardew Valley device tools via LiveFacade."""
 
 import asyncio
+import inspect
 import os
 import time
 from uuid import UUID
 
 import httpx
+from pydantic import Field
 
 from ....core.models import StrictModel
 from ....infra.inference.http_api import InferenceQueueBusy, response_json
@@ -13,6 +15,70 @@ from ....live.facade import DeviceCommand, LiveFacade, live_facade
 from ..handoff import PublicText, handoff_text, supplied_private_fragments
 from ..runtime import Tool, ToolWait
 from .schemas import FarmAction, GameAction, LiveText
+
+
+class GameStatusQuery(StrictModel):
+    game: str = Field(default="", max_length=48)
+
+
+def _action_name(item) -> str:
+    if isinstance(item, dict):
+        return str(item.get("action") or item.get("name") or item.get("id") or "").strip()
+    return str(item or "").strip()
+
+
+def _normalize_plugin_entry(item: dict) -> dict:
+    manifest = item.get("manifest") if isinstance(item.get("manifest"), dict) else {}
+    return {
+        "id": item.get("id") or manifest.get("id"),
+        "name": item.get("name") or manifest.get("name"),
+        "category": item.get("category") or manifest.get("category"),
+        "enabled": item.get("enabled"),
+        "active": item.get("active"),
+        "actions": item.get("actions") if "actions" in item else manifest.get("actions"),
+        "status": item.get("status") if isinstance(item.get("status"), dict) else None,
+    }
+
+
+def _plugin_ids_from_result(result: dict) -> set[str]:
+    ids: set[str] = set()
+    for key in ("available_plugins", "plugins", "available_games"):
+        for item in result.get(key) or ():
+            if isinstance(item, dict):
+                pid = item.get("id") or (item.get("manifest") or {}).get("id")
+                if pid:
+                    ids.add(str(pid))
+    return ids
+
+
+def _has_observed_game(steps, target_game: str) -> bool:
+    for step in reversed(steps):
+        if step["tool"] == "game_status":
+            result = step.get("result", {})
+            if not result.get("error") and result.get("simulated") is True:
+                if result.get("game") == target_game:
+                    return True
+                return target_game in _plugin_ids_from_result(result)
+            return False
+    return False
+
+
+def _find_registered_plugin(facade, plugin_id: str) -> dict | None:
+    merged: dict | None = None
+    for method_name in ("available_chat_games", "list_plugins"):
+        fn = getattr(facade, method_name, None)
+        if callable(fn):
+            for item in fn() or ():
+                if isinstance(item, dict):
+                    info = _normalize_plugin_entry(item)
+                    if info.get("id") == plugin_id:
+                        if merged is None:
+                            merged = info
+                        else:
+                            for k, v in info.items():
+                                if merged.get(k) is None and v is not None:
+                                    merged[k] = v
+    return merged
 
 
 def observed_game(steps):
@@ -52,8 +118,20 @@ async def observed_live_status(runtime):
         except (TimeoutError, ValueError, InferenceQueueBusy, httpx.InvalidURL, httpx.HTTPError):
             pass
         result["native_program"] = {"state": state}
-    status = live_facade(runtime).status()
-    return result | {"state": status["state"], "muted": status["muted"], "session_id": status["session_id"]}
+    facade = live_facade(runtime)
+    status = facade.status()
+    payload = result | {"state": status["state"], "muted": status["muted"], "session_id": status["session_id"]}
+    for key in ("winding_down", "enabled_plugins", "active_plugins", "blocking_tasks"):
+        if key in status:
+            payload[key] = status[key]
+    plugins_fn = getattr(facade, "list_plugins", None)
+    if callable(plugins_fn):
+        normalized = [_normalize_plugin_entry(p) for p in (plugins_fn() or ()) if isinstance(p, dict)]
+        if "enabled_plugins" not in payload:
+            payload["enabled_plugins"] = [p["id"] for p in normalized if p.get("id") and p.get("enabled")]
+        if "active_plugins" not in payload:
+            payload["active_plugins"] = [p["id"] for p in normalized if p.get("id") and p.get("active")]
+    return payload
 
 
 def build_live_game_tools(runtime):
@@ -61,8 +139,42 @@ def build_live_game_tools(runtime):
         return await observed_live_status(runtime)
 
     async def game(request, args):
-        state = live_facade(runtime).game_status()
-        return {"simulated": True, "game": state["active_game_id"], "state": state["active_status"]}
+        facade = live_facade(runtime)
+        requested_game = (getattr(args, "game", "") or "").strip()
+        state = facade.game_status()
+        chat_games_fn = getattr(facade, "available_chat_games", None)
+        chat_games = list(chat_games_fn() or ()) if callable(chat_games_fn) else []
+        plugins_fn = getattr(facade, "list_plugins", None)
+        plugins = [
+            {
+                k: info[k]
+                for k in ("id", "name", "category", "enabled", "active")
+            }
+            for p in (plugins_fn() or ())
+            if isinstance(p, dict) and (info := _normalize_plugin_entry(p)).get("id")
+        ] if callable(plugins_fn) else []
+
+        if requested_game and requested_game != state.get("active_game_id"):
+            plugin_status = facade.game_adapter_status(requested_game)
+            plugin_meta = _find_registered_plugin(facade, requested_game)
+            if not plugin_status and plugin_meta is None:
+                return {"error": f"未找到游戏或演出插件：{requested_game}"}
+            resolved_state = plugin_status or (plugin_meta.get("status") if plugin_meta else None) or plugin_meta
+            out = {"simulated": True, "game": requested_game, "state": resolved_state}
+        else:
+            target_game = state.get("active_game_id")
+            target_state = state.get("active_status")
+            if not target_game and chat_games:
+                target_game = chat_games[0].get("id")
+                if target_game:
+                    target_state = facade.game_adapter_status(target_game)
+            out = {"simulated": True, "game": target_game, "state": target_state}
+
+        if chat_games:
+            out["available_plugins"] = chat_games
+        if plugins:
+            out["plugins"] = plugins
+        return out
 
     def review_live(args):
         facade = live_facade(runtime)
@@ -95,21 +207,60 @@ def build_live_game_tools(runtime):
             return await live_facade(runtime).cancel_handoff(identity, session)
 
     def review_game(args):
-        return live_facade(runtime).validate_game_handoff(
-            args.game,
-            args.action,
-            live_enabled=bool(runtime.settings.data.get("features", {}).get("live_enabled")),
-        )
+        facade = live_facade(runtime)
+        live_enabled = bool(runtime.settings.data.get("features", {}).get("live_enabled"))
+        if not live_enabled:
+            raise ValueError("请先启用游戏工作台")
+        state = facade.game_status()
+        legacy_ids = {g.get("id") for g in state.get("available_games") or () if isinstance(g, dict)}
+        if args.game == state.get("active_game_id") and args.game in legacy_ids:
+            return facade.validate_game_handoff(args.game, args.action, live_enabled=live_enabled)
+        plugin = _find_registered_plugin(facade, args.game)
+        if plugin is not None:
+            if plugin.get("enabled") is False:
+                raise ValueError(f"插件 {args.game} 当前未启用")
+            actions = {act for a in (plugin.get("actions") or ()) if (act := _action_name(a))} | {"step"}
+            if args.action != "step" and plugin.get("actions") is not None and args.action not in actions:
+                raise ValueError("当前插件不支持这个动作")
+            adapter_status = facade.game_adapter_status(args.game) or plugin.get("status") or {}
+            display_name = (
+                plugin.get("name")
+                or (adapter_status.get("display_name") if isinstance(adapter_status, dict) else None)
+                or args.game
+            )
+            return {
+                "target": f"{display_name}（插件）",
+                "plugin_id": args.game,
+                "guard": adapter_status,
+            }
+        return facade.validate_game_handoff(args.game, args.action, live_enabled=live_enabled)
 
     async def game_action(request, args):
         facade = live_facade(runtime)
-        if receipt := facade.game_handoff_receipt(request.id, args.game, args.action):
-            return receipt
-        if observed_game(request.receipts) != args.game:
+        state = facade.game_status()
+        legacy_ids = {g.get("id") for g in state.get("available_games") or () if isinstance(g, dict)}
+        is_legacy_active = args.game == state.get("active_game_id") and args.game in legacy_ids
+        if is_legacy_active:
+            if receipt := facade.game_handoff_receipt(request.id, args.game, args.action):
+                return receipt
+            if not _has_observed_game(request.receipts, args.game):
+                return {"error": "执行前须取得本轮对应模拟游戏的局面回执。"}
+            current = review_game(args)
+            if request.approval != current:
+                return {"error": "模拟游戏局面或控制权已变化，须重新核对动作。"}
+            return facade.execute_game_handoff(request.id, args.game, args.action)
+
+        if not _has_observed_game(request.receipts, args.game):
             return {"error": "执行前须取得本轮对应模拟游戏的局面回执。"}
         current = review_game(args)
         if request.approval != current:
             return {"error": "模拟游戏局面或控制权已变化，须重新核对动作。"}
+        exec_fn = getattr(facade, "execute_plugin_action", None)
+        if callable(exec_fn):
+            res = exec_fn(args.game, args.action, None, request_id=request.id)
+            if inspect.isawaitable(res):
+                res = await res
+            return res
         return facade.execute_game_handoff(request.id, args.game, args.action)
 
     return {
@@ -117,8 +268,8 @@ def build_live_game_tools(runtime):
                             parallel_read=True, foreground_read=True),
         "live_handoff": Tool("提议向当前直播讲一段可公开的材料。需号主确认正文，实际播完才返回台词。",
                              LiveText, live_handoff, stop_handoff, review_live),
-        "game_status": Tool("读取当前模拟游戏局面。", StrictModel, game, foreground_read=True),
-        "game_action": Tool("提议一个模拟游戏动作，必须先核对游戏局面，需号主确认。",
+        "game_status": Tool("读取当前模拟游戏或直播演出插件局面。", GameStatusQuery, game, foreground_read=True),
+        "game_action": Tool("提议一个模拟游戏或演出插件动作，必须先核对局面，需号主确认。",
                             GameAction, game_action, review=review_game),
     }
 

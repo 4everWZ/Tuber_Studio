@@ -373,7 +373,7 @@ class Runtime:
         return self.generation_lock.locked() or self.operation_generation_lock.locked()
 
     def operations_waiting(self):
-        return self.live.state in {"live", "paused"} and self.live.busy
+        return self.live.state in {"live", "paused", "winding_down"} and self.live.busy
 
     async def open(self):
         self.operation_images.start()
@@ -535,6 +535,8 @@ class Runtime:
                 "inference_url": self.settings.data["omni"].get("base_url"),
             },
             "playback": self.live.playback,
+            "winding_down": self.live.wind_down_status(),
+            "blocking_tasks": self.live.blocking_tasks(),
             "operations_waiting": self.operations_waiting(),
             "automation": automation,
             "heartbeat": self.heartbeat.status(),

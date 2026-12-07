@@ -1169,7 +1169,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 checked={includeAvatar}
                 onChange={(e) => setIncludeAvatar(e.target.checked)}
               />
-              <span className="hint">Aqua 右下角演出小窗</span>
+              <span className="hint">角色右下角演出小窗</span>
             </label>
             <label className={styles.inlineCheckField}>
               <input

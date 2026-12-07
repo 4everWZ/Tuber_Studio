@@ -147,8 +147,20 @@ describe("VideoContextTreeCard & Operations Phase B Enhancements", () => {
     expect(branch.turns.map((t) => t.roleLabel)).toEqual([
       "人工接管",
       "待回复",
-      "Aqua 草稿",
+      "当前角色 草稿",
     ]);
+
+    const customTree = buildVideoContextTree({
+      rows,
+      tasks,
+      intents,
+      activities,
+      comments,
+      detailsByKey,
+      characterName: "星璃",
+    });
+    expect(customTree.videos[0]!.branches[0]!.turns.at(-1)?.roleLabel).toBe("星璃 草稿");
+    expect(customTree.videos[0]!.branches[0]!.turns.at(-1)?.author).toBe("星璃");
 
     const onSelectRow = vi.fn();
     const onToggleCheck = vi.fn();

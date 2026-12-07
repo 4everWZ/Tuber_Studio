@@ -102,6 +102,13 @@ def test_comment_thread_context_keeps_16_turns_and_speaker_roles():
     )
     early_roles = {entry["comment_id"]: entry["speaker_role"] for entry in ctx_early["timeline"]}
     assert early_roles["1"] == "UP主"
-    assert early_roles["3"] == "小鲸鱼"
+    assert early_roles["3"] == "当前角色"
     assert early_roles["4"] == "号主人工接管"
     assert early_roles["2"] == "评论者"
+
+    ctx_named = comment_thread_context(
+        items[3], items[:6], {"root": "1", "parent": "4"},
+        account_id="100", resource_author_uid="200", confirmed_ids={"3"}, character_name="星璃",
+    )
+    named_roles = {entry["comment_id"]: entry["speaker_role"] for entry in ctx_named["timeline"]}
+    assert named_roles["3"] == "星璃"

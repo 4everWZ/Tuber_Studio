@@ -1,12 +1,29 @@
 import type {
   ColdDirectorStatusData,
   DrawGuessStatusData,
+  GiftCatalogData,
+  GiftSemanticRule,
+  LivePluginEntry,
+  LivePluginSessionConfig,
+  LivePluginsResponse,
   LiveShowsStatusData,
+  MutexValidationResult,
   OvertimeStatusData,
   RoastRadioStatusData,
   SceneData,
   TurtleSoupStatusData,
+  WindingDownState,
 } from "./types";
+
+export type {
+  GiftCatalogData,
+  GiftSemanticRule,
+  LivePluginEntry,
+  LivePluginSessionConfig,
+  LivePluginsResponse,
+  MutexValidationResult,
+  WindingDownState,
+};
 
 export type ObsLayoutId = "chat" | "karaoke" | "game";
 
@@ -44,7 +61,8 @@ export type RundownSegmentKind =
   | "roast_radio"
   | "song_party"
   | "stardew_valley"
-  | "pvz";
+  | "pvz"
+  | (string & {});
 
 export interface RundownSegment {
   id: string;
@@ -127,6 +145,9 @@ export interface ExtendedLiveShowsStatusData extends LiveShowsStatusData {
   poll?: LivePollState | null;
   rundown?: RundownRuntimeState | null;
   scene_layout?: SceneLayoutState | null;
+  winding_down?: WindingDownState | null;
+  plugins?: LivePluginEntry[];
+  plugin_config?: LivePluginSessionConfig | null;
 }
 
 export interface ShowStageLayerProps {

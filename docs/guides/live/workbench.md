@@ -15,7 +15,7 @@
 ## 曲库与正常点歌
 
 1. 导入16-bit PCM WAV、FLAC或MP3歌曲，每个文件最多96MiB、时长0.05至600秒、单／双声道。原始文件直接缓存与播放，使用对应媒体类型，支持范围请求。填写歌曲名、演唱者、来源与用途说明；未确认目标直播用途的条目可保存，不能播放。商业模式另检查商业用途。
-2. 可同时提供独立人声用于开／合嘴；未提供时提示口型降级，保持待机，不以伴奏振幅驱动张嘴。默认嘴型复用已有大肥鱼图集，其他OC可提供`sing_open`／`sing_closed`标签。可选伴奏作为后续演唱接口的素材预留，当前直接播放仍使用完整歌曲文件。
+2. 可同时提供独立人声用于开／合嘴；未提供时提示口型降级，保持待机，不以伴奏振幅驱动张嘴。仓库内置示例图集（`third_party/whale-avatar`）提供默认嘴型，任意角色卡均可通过 `sing_open`／`sing_closed` 标签提供专属口型。可选伴奏作为后续演唱接口的素材预留，当前直接播放仍使用完整歌曲文件。
 3. 可提供带时间戳的LRC歌词，如`[00:12.00]第一句`。歌词以实际播放器时钟逐行更新，未提供时显示无同步歌词。
 4. 显式开始Mock直播并打开播放器，从曲库点歌即可正常播放现成音频，不经过TTS唱歌。TTS继续用于互动说话。`song`事件可用`metadata.song_id`明确曲目；纯歌名只接受唯一精确匹配，同名须在曲库确认。
 
@@ -45,6 +45,49 @@
 
 在「直播设置」或主工作台「设置 → 存储与维护」可查看实际容量、受保护与可回收大小，设置各池上限并清理。导入曲库与在线歌曲共用音乐额度，曲库引用和播放／待播素材受保护，需先移除曲库条目才可回收其原文件。
 
+
+## 插件组合、礼物语义与优雅下播
+
+### 插件组合与互斥规则
+
+1. 在「互动与玩法 → 插件组合与互斥」可自由勾选已注册插件，支持纯聊天（仅启用 `ambient_chat` 等共存能力）、单游戏／单互动节目、多游戏轮换池及共存能力（点歌派对、加班能量、冷场导演等）任意组合。
+2. 启用多游戏轮换时，可设置 `rotation_enabled`、轮换池 `rotation_pool`、触发方式 `rotation_trigger`（`manual` 手动 / `round_end` 回合结束 / `duration` 定时 / `vote` 观众投票）及间隔 `rotation_interval_minutes`。
+3. 系统按两层规则实时校验配置（`/api/v1/live/plugins/validate`）：
+   - **配置期互斥**：检查插件声明的 `conflicts_with`、`config_mutex_groups`、前置依赖 `requires` 及不支持轮换（`can_rotate=False`）插件在同一槽位的配置冲突，存在错误时阻止保存并展示具体冲突原因。
+   - **运行期互斥槽位**：同一 `exclusive_slots`（例如主舞台 `stage_activity`）在运行期最多激活一个插件；同槽位多个已启用插件可通过界面按钮（`/api/v1/live/plugins/{plugin_id}/activate`）或轮换策略即时切换。
+4. 工作台中的游戏／互动控制按钮由当前激活插件的 `manifest.actions` 动态渲染，无需为新增游戏手工改动页面枚举。
+
+### 礼物语义映射
+
+1. 在「礼物与语义规则」管理 `GiftCatalogConfig`（`/api/v1/live/gifts/catalog`），可新增、编辑、启停和删除自定义规则（匹配 `gift_names`、电池区间 `min_coin` / `max_coin` 与优先级 `priority`），并设置未匹配礼物的兜底语义 `unmatched_default_meaning`。
+2. 每条规则可配置语义含义 `meaning` 与确定性副作用 `effect_kind`：
+   - `sentiment`：仅记录情感与语义上下文；
+   - `overtime_extend` / `overtime_energy`：在启用加班插件且未进入下播收尾时按 `extend_minutes` 或 `energy_bonus` 增加加班时长或能量；
+   - `plugin_action` / `custom`：触发指定 `target_plugin_id` 的 `action`（附 `action_params`）。
+3. 已启用插件声明的 `default_gift_effects` 会自动并入目录（操作者自定义规则优先级更高）。礼物副作用执行后，结构化结果（`gift_context` / `live_outcome`）会交由当前角色卡驱动模型自然回应，不再使用固定套话跳过生成。
+
+### 优雅下播（`winding_down`）
+
+1. 在「直播设置 / 排班与选项」配置 `wind_down_timeout_minutes`（默认 `0` 表示等待当前活跃插件到达任务边界再结束；`> 0` 表示最迟等待指定分钟数）。
+2. 当排班到期、加班时间耗尽或号主点击「任务结束后下播（`wind_down`）」时，会话状态进入 `winding_down`：
+   - 顶栏显示 `winding_down` 徽标与当前阻塞任务（`blocking_tasks`，如等待一局游戏 `round_end`、当前歌曲 `song_end` 或动作步 `step_end`）；
+   - 系统停止接收新开局、新点歌与插件轮换，同时保留正在收尾的当前任务直至自然结束或超时；
+   - 任务结束后由当前角色生成自然告别台词并迁至 `stopped`，同时自动清理临时覆盖（`live_session_overrides` / 激活的 `persona_session_overrides`）并恢复运营任务状态。
+3. 需要立即中断演出时，请使用「立即停止（`stop`）」或「紧急静音（`mute`）」，二者保持即时生效而不等待插件任务边界。
+
+## 如何接入新游戏插件
+
+新增游戏插件无需修改核心对话路由（`agent/chat`）或直播主循环枚举，按以下步骤即可同时接入直播与号主对话双链路：
+
+1. **实现游戏适配器或插件类**：
+   - **适配现有接口（推荐）**：继承 `tuber_studio.live.games.game_livestream.BaseGameAdapter`，声明 `name`、`display_name`、`actions`，实现 `get_status()`、`decide_and_step()` 与 `execute_action(action, params=None)`，随后通过 `GameAdapterPlugin`（`src/tuber_studio/live/plugins/builtin_games.py`）包装。
+   - **原生插件协议**：直接实现 `tuber_studio.core.live_plugins.LivePlugin` 协议并提供 `PluginManifest`（设置符合 `^[a-z0-9_]{1,48}$` 的 `id`、`category="game"`、`exclusive_slots=["stage_activity"]`、`graceful_boundary` 如 `"round_end"`/`"step_end"`、声明带 `supports_chat` / `supports_live` / `requires_confirmation` 的 `PluginActionSpec` 列表、可选 `default_gift_effects` 等）。
+2. **注册到插件注册表**：在装配阶段调用 `LivePluginRegistry.register(plugin)` 注册实例。
+3. **自动联动能力**：完成注册后，新游戏将自动获得：
+   - 直播工作台「插件组合与互斥」中的启停／轮换／动态动作面板；
+   - 礼物语义规则编辑器中的 `target_plugin_id` / `action` 可选目标；
+   - 直播模型按需查询 `status` 短工具（`section="plugins"`）与 `winding_down` 边界等待支持；
+   - 号主对话链路通过 `live_facade(runtime).available_chat_games()`、`available_plugin_actions()` 与 `execute_plugin_action()` 提供的动态发现与执行能力。
 
 ## 房间活动与可选 Q 版 Live2D
 

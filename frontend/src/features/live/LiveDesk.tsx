@@ -18,6 +18,8 @@ import {
 import { BroadcastTopBar } from "./BroadcastTopBar";
 import type {
   ExtendedLiveShowsStatusData,
+  LivePluginEntry,
+  LivePluginsResponse,
   LivePollState,
   ObsLayoutId,
   RundownStatusResponse,
@@ -52,6 +54,7 @@ export interface LiveDeskProps {
   mode?: "workbench" | "standalone";
   visible?: boolean;
   onNavigateStandaloneView?: (view: "interaction" | "scene" | "music" | "settings") => void;
+  onCharacterName?: (name: string) => void;
 }
 
 export function LiveDesk({
@@ -59,11 +62,13 @@ export function LiveDesk({
   mode = "workbench",
   visible = true,
   onNavigateStandaloneView,
+  onCharacterName,
 }: LiveDeskProps) {
   const [view, setView] = useState<LiveStudioData | null>(null);
   const [shows, setShows] = useState<ExtendedLiveShowsStatusData | null>(null);
   const [gameStatus, setGameStatus] = useState<GameStatusData | null>(null);
   const [rundownStatus, setRundownStatus] = useState<RundownStatusResponse | null>(null);
+  const [pluginsList, setPluginsList] = useState<LivePluginEntry[]>([]);
 
   const [fresh, setFresh] = useState(false);
   const [pending, setPending] = useState(false);
@@ -104,15 +109,17 @@ export function LiveDesk({
   }, [visible]);
 
   const load = useCallback(async () => {
-    const [studioRes, showsRes, gamesRes, rundownRes] = await Promise.allSettled([
+    const [studioRes, showsRes, gamesRes, rundownRes, pluginsRes] = await Promise.allSettled([
       apiGet<"/api/v1/live/studio", LiveStudioData>("/api/v1/live/studio"),
       apiRequest<ExtendedLiveShowsStatusData>("/api/v1/live/shows/status", { method: "GET" }),
       apiGet<"/api/v1/live/games/status", GameStatusData>("/api/v1/live/games/status"),
       apiRequest<RundownStatusResponse>("/api/v1/live/rundown", { method: "GET" }),
+      apiRequest<Partial<LivePluginsResponse>>("/api/v1/live/plugins", { method: "GET" }),
     ]);
 
     if (studioRes.status === "fulfilled" && studioRes.value && typeof studioRes.value === "object") {
       setView(studioRes.value);
+      onCharacterName?.(studioRes.value.character?.name || "");
       setFresh(true);
       setLoadError("");
     } else {
@@ -130,7 +137,9 @@ export function LiveDesk({
         "cold_director" in showsRes.value ||
         "rundown" in showsRes.value ||
         "poll" in showsRes.value ||
-        "scene_layout" in showsRes.value)
+        "scene_layout" in showsRes.value ||
+        "winding_down" in showsRes.value ||
+        "plugins" in showsRes.value)
     ) {
       setShows(showsRes.value);
     }
@@ -151,7 +160,25 @@ export function LiveDesk({
     ) {
       setRundownStatus(rundownRes.value);
     }
-  }, []);
+
+    if (
+      pluginsRes.status === "fulfilled" &&
+      isNonEmptyObject(pluginsRes.value) &&
+      Array.isArray(pluginsRes.value.plugins)
+    ) {
+      setPluginsList(pluginsRes.value.plugins);
+    } else if (
+      studioRes.status === "fulfilled" &&
+      Array.isArray(studioRes.value?.plugins)
+    ) {
+      setPluginsList(studioRes.value.plugins);
+    } else if (
+      showsRes.status === "fulfilled" &&
+      Array.isArray(showsRes.value?.plugins)
+    ) {
+      setPluginsList(showsRes.value.plugins);
+    }
+  }, [onCharacterName]);
 
   const refresh = useCallback(() => {
     if (!isVisible()) return Promise.resolve();
@@ -486,6 +513,8 @@ export function LiveDesk({
             poll={poll}
             rundownStatus={rundownStatus}
             gameStatus={gameStatus}
+            plugins={pluginsList}
+            characterName={view?.character?.name}
             busy={pending}
             canAct={canAct}
             onPostAction={handlePostAction}
@@ -532,6 +561,8 @@ export function LiveDesk({
               poll={poll}
               rundownStatus={rundownStatus}
               gameStatus={gameStatus}
+              plugins={pluginsList}
+              characterName={view?.character?.name}
               busy={pending}
               canAct={canAct}
               onPostAction={handlePostAction}

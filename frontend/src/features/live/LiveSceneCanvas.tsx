@@ -340,7 +340,7 @@ export function LiveSceneCanvas({
           <OcAvatarStage
             manifest={ocAvatar}
             mouthSample={mouthSample}
-            characterName={view.character?.name || "Aqua"}
+            characterName={view.character?.name || "当前主播"}
             reducedMotion={reducedMotion}
             className={styles.ocPortraitImg}
             onError={markAssetFailed}
@@ -355,7 +355,7 @@ export function LiveSceneCanvas({
         if (reducedMotion && !stillUsable && url.toLowerCase().endsWith(".gif")) {
           fallbackContent = (
             <span className={`${styles.avatarEmpty} avatar-empty`}>
-              {view.character?.name || "Aqua"}
+              {view.character?.name || "当前主播"}
             </span>
           );
         } else {
@@ -363,7 +363,7 @@ export function LiveSceneCanvas({
           fallbackContent = (
             <img
               src={source}
-              alt={view.character?.name || "Aqua"}
+              alt={view.character?.name || "当前主播"}
               draggable={false}
               onError={() => markAssetFailed(source)}
             />
@@ -400,7 +400,7 @@ export function LiveSceneCanvas({
             layoutMode={normalizedScene?.background === "transparent" ? "pip" : "stage"}
             playback={view.playback}
             readMouth={readMouth}
-            characterName={view.character?.name || "Aqua"}
+            characterName={view.character?.name || "当前主播"}
             reducedMotion={reducedMotion}
             className={styles.oc3dCanvas}
             onActive={setOc3dActive}

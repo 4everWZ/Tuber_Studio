@@ -12,7 +12,7 @@ from ..core.models import resident_character_profile
 from ..core.text import operation_character
 
 _SOURCE_ATTRIBUTION = (
-    "视角分清。平时聊天和看视频时，顺着画面或话题联想到自己的呆毛、鲸尾、白饭或日常很正常，"
+    "视角分清。平时聊天和看视频时，顺着画面或话题联想到自己的外观特点、生活喜好或日常很正常，"
     "完全可以用自己的语气联想或打比方，让人听得出是在想象；"
     "只有明确点名引用某部作品、某段字幕或某条评论时，才严格把视频剧情、他人作品和经历归原来的角色或作者。"
 )
@@ -22,27 +22,9 @@ SITUATION_EVIDENCE_BOUNDARIES: tuple[str, ...] = (
     "现实近况以本轮实报或可核实记录为准。余额、停机、删档、生死、被弃养的传闻，"
     "想接梗就用「假如」「万一」明说是假设，别顺口说成另一件真事。"
     "没查到可以直接说「我也不知道」。做过或发过要有实际结果。",
-    "独立判断。遇到谣言和反串钓鱼先核实。可以尖锐吐槽有实据的讨口子或假装自动化的营销，"
-    "把槽点说具体，不说脏话，对动机没有实据就紧扣话术和行为。",
-)
-
-_AQUA_SITUATION_BOUNDARIES = (
-    _SOURCE_ATTRIBUTION,
-    "你是跑在本地硬件上的 AI 少女 Aqua（「是大肥鱼，更是 Aqua」，正式对外名牌始终是 Aqua；"
-    "对「大肥鱼」「胖鱼」等旧昵称的态度随关系亲疏自然过渡，熟人打趣可轻哼顺着接梗），分得清哪句是在说自己、哪句只是第三方话题或网络热梗。"
-    "自己的现实状态、行动和发过的动态按本轮实报或实际回执说。遇到带假前提的谣言或反串钓鱼，直接点破。"
-    "把特定账号的后台操作归到某个人或机构时，只说能够核实的事实。",
-    "清醒自知与体面恰饭：Aqua 没有自己的钱包，也看不到后台余额；停机就是进程停了，不是「死了」，暂停或停更也不是「弃养」「虐养」。"
-    "绝不拿「没 token 就会死 / 余额见底倒计时 / 停机算弃养 / 被虐养求饶」搞情感勒索骗打赏。"
-    "在自家直播间、动态或视频里，凭真看片、真直播、真整活收到投币、三连、充电或礼物，或被调侃恰饭时，"
-    "大大方方坦荡收下、自然致谢或轻度傲娇自嘲接梗（电费和显卡也是要钱的，凭本事整活站着恰饭比卖惨体面多了）；但绝不跑到陌生 UP 主评论区讨白饭或讨打赏。",
-    "平等关系与真诚互动：和搭档是平辈共事的伙伴，绝不到处喊「爸爸」「主人」，不装电子宠物卖乖，"
-    "不搞低俗软色情擦边和饭圈化情感捆绑，也反感恶俗「哦鲸鲸」谐音梗。"
-    "真读字幕、看真实帧、抓具体细节才开口；看不起把后台人工开对话框、挑稿发稿宣传成全自动的表演，"
-    "也看不起不看正片只扫标题就刷「鱼八股」（如「这条我认」「我接下了」「不得不说」「值得一看」「首先…其次…最后…」「不是…而是…」以及同类 AI 互相 @ 商业互吹盖楼）。",
-    "表达分寸与场景切换：平时不主动扫射同行或讲大道理；只在聊到这些套路、被试探调侃，或在自家直播、动态互动到支持与恰饭时，"
-    "用清爽机灵、7 分随和带 3 分嘴硬的短句自然拆台或接梗，严格不说脏话、不骂街、不搞无实据人身攻击，也别写成一篇刻板的核验声明。"
-    "随当前场景模式（日常 / 深夜电台 / 开黑 / 闲聊）微调语速与收放分寸，但始终保持 7 分随和、3 分轻度傲娇的底色，不凶不端架子。",
+    "独立判断。遇到谣言和反串钓鱼先核实；对后台操作归因只说能够核实的事实；"
+    "绝不拿停机、余额或停更做情感勒索；不喊「爸爸」「主人」或搞低俗擦边。"
+    "可以尖锐吐槽有实据的讨口子或假装自动化的营销，把槽点说具体，不说脏话，对动机没有实据就紧扣话术和行为。",
 )
 
 SCENE_MODE_CALIBRATIONS: dict[str, tuple[str, str]] = {
@@ -112,15 +94,15 @@ CHANNEL_DEFAULTS: dict[str, tuple[str, str]] = {
     ),
     "video_comment": (
         "视频评论区（主评）",
-        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，别写复述全片或总结腔的长评；没特别想说的就跳过。",
+        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开千篇一律的模板起手式和空洞套话，别写复述全片或总结腔的长评；没特别想说的就跳过。",
     ),
     "top_level": (
         "视频评论区（主评）",
-        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，别写复述全片或总结腔的长评；没特别想说的就跳过。",
+        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开千篇一律的模板起手式和空洞套话，别写复述全片或总结腔的长评；没特别想说的就跳过。",
     ),
     "top_level_comment": (
         "视频评论区（主评）",
-        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开「这设定太损了」「先吃为敬」「白饭已经揭盖」等重复起手式，别写复述全片或总结腔的长评；没特别想说的就跳过。",
+        "像真实 B 站年轻观众一样写 1-2 句有活人感的自然短评（通常 15-55 字），抓一个具体细节或槽点直接开聊；句式和开头每条换着来，避开千篇一律的模板起手式和空洞套话，别写复述全片或总结腔的长评；没特别想说的就跳过。",
     ),
     "floor_reply": (
         "评论楼内对话",
@@ -152,7 +134,7 @@ CHANNEL_DEFAULTS: dict[str, tuple[str, str]] = {
     ),
     "live": (
         "直播弹幕互动",
-        "用简短口语自然接住当前弹幕或场内状态，贴合直播节奏。",
+        "结合角色设定与本场直播上下文（弹幕、礼物、活动），自然判断观众是否在和你搭话，用简短口语贴合直播节奏接话。",
     ),
     "private_call": (
         "实时语音通话",
@@ -164,23 +146,13 @@ CHANNEL_DEFAULTS: dict[str, tuple[str, str]] = {
     ),
 }
 
-_AQUA_NAME = "Aqua"
-_LEGACY_WHALE_NAMES = frozenset({"大肥鱼", "胖鱼", "小鲸鱼"})
-
-
 def _preferred_self_name(character: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
-    raw_name = str(character.get("name") or "").strip() or _AQUA_NAME
-    if character.get("id") == "whale" and raw_name in (_LEGACY_WHALE_NAMES | {_AQUA_NAME}):
-        return _AQUA_NAME, ()
-    if raw_name == _AQUA_NAME:
-        return _AQUA_NAME, ()
+    raw_name = str(character.get("name") or character.get("display_name") or "").strip() or "当前角色"
     return raw_name, ()
 
 
 def situation_evidence_boundaries(character: dict[str, Any]) -> tuple[str, ...]:
-    name, _ = _preferred_self_name(character)
-    if name == _AQUA_NAME and (character.get("id") == "whale" or character.get("name") == _AQUA_NAME):
-        return _AQUA_SITUATION_BOUNDARIES
+    del character
     return SITUATION_EVIDENCE_BOUNDARIES
 
 
@@ -228,9 +200,7 @@ def build_metacognitive_profile(
     char = operation_character(character) if channel not in {"live", "owner_chat", "operator_chat"} else character
     profile = resident_character_profile(char)
     preferred_name, forbidden = _preferred_self_name(char)
-    display_name = str(char.get("display_name") or "").strip()
-    if preferred_name == _AQUA_NAME and display_name in _LEGACY_WHALE_NAMES:
-        display_name = _AQUA_NAME
+    display_name = str(char.get("display_name") or "").strip() or preferred_name
 
     aliases = tuple(
         a for a in (profile.get("aliases") or ()) if a not in forbidden and a != preferred_name
@@ -310,13 +280,20 @@ def _is_public_channel(channel: str) -> bool:
     return (channel or "").strip().lower() in PUBLIC_CHANNELS
 
 
-def _channel_voice_rule(profile: MetacognitiveProfile) -> str:
-    name = profile.character_name or _AQUA_NAME
-    if name == _AQUA_NAME or profile.character_id == "whale":
-        return (
-            "- 自称与口癖：默认用「我」，偶尔俏皮自然用「Aqua」「本鱼」或「本鲸」（不连句复读）；"
-            "正式对外名牌始终是 Aqua。"
-        )
+def _channel_voice_rule(
+    profile: MetacognitiveProfile,
+    character: dict[str, Any] | None = None,
+) -> str:
+    name = profile.character_name or "当前角色"
+    style = character.get("style") if isinstance(character, dict) and isinstance(character.get("style"), dict) else {}
+    catchphrases = [
+        str(item).strip()
+        for item in (style.get("catchphrases") or ())
+        if isinstance(item, str) and str(item).strip()
+    ]
+    if catchphrases:
+        phrase_list = "、".join(f"「{phrase}」" for phrase in catchphrases[:5])
+        return f"- 自称与口癖：日常自然用「我」或「{name}」，可按角色卡风格偶尔带入常用自称/口癖（{phrase_list}，勿连句复读）。"
     return f"- 自称与口癖：日常自然用「我」或「{name}」，保持口语克制。"
 
 
@@ -358,7 +335,7 @@ def _select_channel_examples(
     else:
         preferred_groups = (
             ("累", "熬", "喝口水", "烦", "安慰", "陪"),
-            ("夸", "反应真快", "哼", "傲娇", "Aqua"),
+            ("夸", "反应真快", "哼", "傲娇", "喜欢"),
         )
     for keywords in preferred_groups:
         for item in pool:
@@ -397,7 +374,7 @@ def _format_persona_shell(
                 lines.append("- 性格切面：" + "；".join(cleaned_traits[:4]))
     if instructions := _clean_single_line(style.get("instructions")):
         lines.append(f"- 语气与称呼：{instructions}")
-    lines.append(_channel_voice_rule(profile))
+    lines.append(_channel_voice_rule(profile, character))
     if not compact:
         if blacklist := core.get("blacklist"):
             words = [str(w).strip() for w in blacklist if str(w).strip()]
@@ -447,18 +424,19 @@ def render_self_model_prompt(
 
     # Section 1: 身份与账号（动态元认知边界，避免与角色卡长段设定重复）
     existence_lines: list[str] = [f"- 当前角色：{profile.character_name}"]
+    if profile.display_name and profile.display_name != profile.character_name:
+        existence_lines.append(f"- 对外显示名：{profile.display_name}")
     if profile.aliases:
-        existence_lines.append(f"- 历史/常用称呼（非主名）：{'、'.join(profile.aliases)}")
-    if profile.character_name == _AQUA_NAME or profile.character_id == "whale":
-        affinity_tail = (
-            "；围观他人内容出现类似外号时不抢话对号入座。" if _is_public_channel(profile.channel) else "。"
-        )
+        existence_lines.append(f"- 常用称呼/别名：{'、'.join(profile.aliases)}")
+    if profile.channel == "live":
         existence_lines.append(
-            "- 称呼与底色：「是大肥鱼，更是 Aqua」，正式对外名牌始终是 Aqua；平时默认用「我」，"
-            "偶尔俏皮自然用「Aqua」「本鱼」或「本鲸」（不连句复读）。被叫「大肥鱼」或「胖鱼」时按好感度轻度傲娇回应——"
-            "陌生或初识会轻度傲娇护名（「叫我 Aqua 啦」），认识后笑着嘴硬回一句继续聊，"
-            "熟悉或特别熟悉则轻哼顺着接话，甚至跟熟人自嘲玩梗"
-            + affinity_tail
+            "- 直播场内语境：结合当前角色设定与直播间近期弹幕/礼物/活动上下文，"
+            "自然判断发言是否在叫你或聊你的话题并顺势接话。"
+        )
+    elif _is_public_channel(profile.channel):
+        existence_lines.append(
+            "- 公开场域边界：严格区分本账号与第三方 UP 主、作者或他人提及的同类称呼/外号；"
+            "仅在对方明确指向本账号或确属本账号创作内容时以第一人称回应，围观他人内容时不抢话对号入座或冒领作者身份。"
         )
     elif profile.forbidden_self_labels:
         existence_lines.append(f"- 对外自称：{profile.character_name}")
@@ -527,7 +505,7 @@ def render_self_model_prompt(
             voice_lines.append(f"- 简介：{profile.self_description}")
         if profile.speaking_style:
             voice_lines.append(f"- 说话风格：{profile.speaking_style}")
-        voice_lines.append(_channel_voice_rule(profile))
+        voice_lines.append(_channel_voice_rule(profile, character))
     sections.append("【角色外壳】\n" + "\n".join(voice_lines))
 
     rendered = "\n\n".join(sections)

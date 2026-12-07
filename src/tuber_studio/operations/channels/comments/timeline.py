@@ -79,12 +79,22 @@ def confirmed_bot_comment_ids(store, account_id, character_id, resource, root_id
     }
 
 
-def comment_thread_context(item, items, target, *, account_id=None, resource_author_uid=None, confirmed_ids=()):
+def comment_thread_context(
+    item,
+    items,
+    target,
+    *,
+    account_id=None,
+    resource_author_uid=None,
+    confirmed_ids=(),
+    character_name=None,
+):
     comment_id, root_id = str(item["comment_id"]), str(target["root"])
     timeline = [row for row in items if str(row.get("thread_id") or row.get("comment_id")) == root_id]
     by_id = {str(row["comment_id"]): row for row in timeline if row.get("comment_id")}
     actual = by_id.get(comment_id, item)
     confirmed_set = {str(cid) for cid in (confirmed_ids or ())}
+    resolved_role_name = str(character_name or "").strip() or "当前角色"
 
     def parent_of(row):
         if row.get("parent_verified") is False:
@@ -97,7 +107,7 @@ def comment_thread_context(item, items, target, *, account_id=None, resource_aut
         cid = str(row.get("comment_id") or "")
         if account_id and uid == str(account_id):
             if cid in confirmed_set:
-                return "小鲸鱼"
+                return resolved_role_name
             return "号主人工接管"
         if resource_author_uid and uid == str(resource_author_uid):
             return "UP主"

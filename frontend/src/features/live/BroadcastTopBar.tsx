@@ -6,7 +6,12 @@ import type {
   RundownRuntimeState,
   SceneLayoutState,
 } from "./consoleTypes";
-import { formatElapsed, liveActionDisabled, type LiveControlAction } from "./liveControls";
+import {
+  formatBlockingTasks,
+  formatElapsed,
+  liveActionDisabled,
+  type LiveControlAction,
+} from "./liveControls";
 import styles from "./LiveWorkbench.module.css";
 import type { LiveStudioData } from "./types";
 
@@ -15,6 +20,7 @@ const SESSION_LABELS: Record<string, string> = {
   live: "本地会话运行中",
   paused: "队列已暂停",
   degraded: "连接降级",
+  winding_down: "正在收尾下播",
 };
 
 const COLD_TIER_NAMES: Record<number, string> = {
@@ -130,10 +136,15 @@ export function BroadcastTopBar({
   const otThreshold = overtime?.threshold && overtime.threshold > 0 ? overtime.threshold : 100;
   const otPct = Math.min(100, Math.round((Math.max(0, overtime?.energy ?? 0) / otThreshold) * 100));
 
+  const windingDown = view?.winding_down ?? shows?.winding_down ?? null;
+  const isWindingDown =
+    view?.state === "winding_down" || shows?.state === "winding_down" || Boolean(windingDown?.active);
+  const blockingTasks = formatBlockingTasks(windingDown?.blocking_tasks);
+
   const sessionPillClass =
     view?.state === "live"
       ? `${styles.statusPill} ${styles.statusPillLive}`
-      : view?.state === "degraded"
+      : view?.state === "degraded" || isWindingDown
         ? `${styles.statusPill} ${styles.statusPillWarn}`
         : styles.statusPill;
 
@@ -162,6 +173,13 @@ export function BroadcastTopBar({
           <strong className={styles.deskError} data-desk-mute-state>
             {view?.muted ? "已静音" : ""}
           </strong>
+          {isWindingDown && (
+            <span className={`${styles.statusPill} ${styles.statusPillWarn}`} data-desk-winding-down role="status">
+              ⏳ 任务结束后下播
+              {windingDown?.reason ? ` · ${windingDown.reason}` : ""}
+              {blockingTasks.length > 0 ? ` · 等待：${blockingTasks.join("、")}` : ""}
+            </span>
+          )}
         </div>
 
         <div className={styles.topBarCluster}>
@@ -177,8 +195,8 @@ export function BroadcastTopBar({
             data-desk-overtime-pill
           >
             {overtime?.active
-              ? `🍚 +${overtime.overtime_minutes ?? 0}m · ${otPct}% · ${formatElapsed(overtime.remaining_seconds)}`
-              : "🍚 加班条待机"}
+              ? `⚡ +${overtime.overtime_minutes ?? 0}m · ${otPct}% · ${formatElapsed(overtime.remaining_seconds)}`
+              : "⚡ 加班条待机"}
           </span>
           <a
             className={styles.deskChip}
@@ -405,11 +423,21 @@ export function BroadcastTopBar({
             <button
               type="button"
               className={styles.compactBtn}
+              data-desk-action="wind_down"
+              hidden={!view || view.state === "stopped" || isWindingDown}
+              disabled={isDisabled("wind_down")}
+              onClick={() => onControl("wind_down")}
+            >
+              任务结束后下播
+            </button>
+            <button
+              type="button"
+              className={styles.compactBtn}
               data-desk-action="stop"
               disabled={isDisabled("stop")}
               onClick={() => onControl("stop")}
             >
-              停止
+              {isWindingDown ? "立即停止" : "停止"}
             </button>
             <button
               type="button"

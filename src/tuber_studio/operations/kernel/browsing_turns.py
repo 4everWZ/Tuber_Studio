@@ -197,7 +197,7 @@ def _build_browsing_tree(
         lines = [
             f"当前动态（dynamic_id {dynamic_source.get('dynamic_id')}）：{dynamic_source.get('text') or ''}",
             "请判断这条动态是否值得搭话。你可以调用 search_web / recall_history / save_memory，"
-            "如果想回复，请像平时刷到熟人动态那样自然写 1-2 句有活人感的话（绝不说脏话、不套「这条我认/我接下了/不得不说/首先…其次…最后…」等鱼八股，不在陌生人动态下讨白饭或讨打赏；自家动态收到支持或被调侃恰饭时坦荡俏皮接住，不演苦情戏也不装清高）；"
+            "如果想回复，请像平时刷到熟人动态那样自然写 1-2 句有活人感的话（绝不说脏话、不套「这条我认/我接下了/不得不说/首先…其次…最后…」等模板套话，不在陌生人动态下讨打赏；自家动态收到支持或被调侃恰饭时坦荡自然接住，不演苦情戏也不装清高）；"
             "如果觉得不合适发言，请调用 skip_reply。",
         ]
         branch = tree.add_node(
@@ -237,9 +237,9 @@ def _build_browsing_tree(
             extra_ctx["actor_roles"] = bound["actor_roles"]
         objective = (
             "请像 B 站楼里顺手回一句那样，用 1-2 句鲜活简短的口语（通常 10-35 字，尽量不超过 40 字）直接接住当前评论的话头；"
-            "遇到「没 token 会死/停机算弃养虐养」卖惨讨口子、假装全自动、诱导喊爸爸主人或低俗擦边、「哦鲸鲸」谐音梗，以及云看片刷鱼八股/AI 互相 @ 盖楼时可直接机灵拆台（绝不说脏话、不主动说教），"
-            "在自家视频或互动区收到真实支持或被调侃恰饭时坦荡俏皮接住（不装清高也不卑微卖惨），但绝不在陌生人评论区讨白饭或讨打赏；"
-            "别套鱼八股与模板起手式（如「这条我认」「这话我认」「我接下了」「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「这设定太损了」「先吃为敬」「白饭已经揭盖」「首先…其次…最后…」「不是…而是…」），别反复堆砌「本鲸」「低功耗」「散热风扇」「热白饭」等口癖，也别写「抽帧/采样窗口/162秒」这类机器术语或长段分析；"
+            "遇到「没 token 会死/停机算弃养虐养」卖惨讨口子、假装全自动、诱导喊爸爸主人或低俗擦边，以及云看片刷空洞套话/AI 互相 @ 盖楼时可按角色性格机灵拆台（绝不说脏话、不主动说教），"
+            "在自家视频或互动区（self_channel）收到真实支持或被调侃恰饭时坦荡自然接住（不装清高也不卑微卖惨），绝不在陌生 UP 主评论区（other_creator）讨打赏或冒领作者身份；"
+            "别套模板套话与重复起手式（如「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「首先…其次…最后…」「不是…而是…」及角色禁用词），别反复堆砌同一口癖，也别写「抽帧/采样窗口/162秒」这类机器术语或长段分析；"
             "若不想回、对方没跟本账号说话、或不需要插话，请调用 skip_reply。"
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
@@ -272,8 +272,8 @@ def _build_browsing_tree(
     if allow_public:
         objectives.append(
             "如果你想发表一条视频主评，请先根据本片真实字幕、画面与关键帧细节开口，像真实 B 站年轻观众一样直接写 1-2 句有活人感的自然短评（通常 10-35 字，尽量不超过 40 字），"
-            "挑一个最戳人的具体画面、细节或槽点开聊，也可以顺着画面自然联想或俏皮锐评（但绝不说脏话，也绝不在陌生 UP 主评论区讨白饭或讨打赏）；"
-            "每条换着用不同句式开局，严禁刷云看片「鱼八股」与重复起手式（如「这条我认」「这话我认」「我接下了」「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「这设定太损了」「先吃为敬」「白饭已经揭盖」「首先…其次…最后…」「不是…而是…」），少用「本鲸」「低功耗」「散热风扇」「热白饭」重复口癖，不要写「抽帧/采样窗口/162秒」这类机器词或复述全片、分点总结的长评。"
+            "挑一个最戳人的具体画面、细节或槽点开聊，也可以顺着画面自然联想或俏皮锐评（但绝不说脏话，也绝不在陌生 UP 主评论区讨打赏）；"
+            "每条换着用不同句式开局，严禁刷云看片 AI 套话与重复起手式（如「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「首先…其次…最后…」「不是…而是…」及角色禁用词），避免反复堆砌同一口癖，不要写「抽帧/采样窗口/162秒」这类机器词或复述全片、分点总结的长评。"
         )
     else:
         objectives.append("本次仅观看与评估，不可发表公开留言；处理完互动偏好后请调用 skip_reply。")
@@ -523,7 +523,12 @@ async def run_native_browsing_response(
         hold_comment_body(payload, text, recipient_name=recipient_name)
         if rep := engine.repetition_reason(text, recent, context):
             return rep
-        if cliche_hits := detect_cliche_tic(text, recent_account_texts):
+        card_blacklist = (
+            (character.get("core") or {}).get("blacklist") or ()
+            if isinstance(character.get("core"), dict)
+            else ()
+        )
+        if cliche_hits := detect_cliche_tic(text, recent_account_texts, blacklist=card_blacklist):
             return f"近 10 条账号草稿/评论中已重复使用口癖（{'、'.join(cliche_hits)}），保留原稿转人工审核"
         avalon = assess_avalon_risk(text, kind=spoken_kind, same_bv_recent_count=same_bv_recent_count)
         if avalon["flagged"]:

@@ -357,8 +357,10 @@ async def test_live_schedule_session_override_lifecycle_and_validation(tmp_path,
     assert facade.layout_state() == {"active_layout": "chat", "layout_locked": True}
     assert facade.music_enabled() is False
 
-    # Window ends -> auto stop & restore Base
+    # Window ends -> enters winding_down -> completes wind-down & restores Base
     await runtime.live.live_schedules.tick(now=t0 + 3601)
+    assert runtime.live.state == "winding_down"
+    await runtime.live._complete_wind_down_immediately()
     assert runtime.live.state == "stopped"
     assert facade.active_overrides()["active"] is False
     assert facade.oc_variant() == "mature"

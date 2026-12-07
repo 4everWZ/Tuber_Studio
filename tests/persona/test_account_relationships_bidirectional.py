@@ -11,12 +11,12 @@ from tuber_studio.persona.memory.relationships import (
 def test_detect_negative_sentiment():
     assert detect_negative_sentiment("主播真下饭，好菜啊") == -12
     assert detect_negative_sentiment("真无聊，退订了，关播吧") == -12
-    assert detect_negative_sentiment("死肥鱼，弱智主播真恶心死了") == -30
-    assert detect_negative_sentiment("今天大肥鱼唱得太棒啦！") == 0
+    assert detect_negative_sentiment("弱智主播真恶心死了") == -30
+    assert detect_negative_sentiment("今天唱得太棒啦！") == 0
     assert detect_negative_sentiment("晚上吃什么呀？") == 0
     assert detect_positive_sentiment("晚上吃什么呀？") == 5
-    assert detect_positive_sentiment("小鲸鱼真可爱") == 15
-    assert detect_positive_sentiment("超喜欢小鲸鱼！今天这期视频科普讲得真棒，一直支持你做下去！") == 25
+    assert detect_positive_sentiment("今天真是太可爱啦") == 15
+    assert detect_positive_sentiment("超喜欢！今天这期视频科普讲得真棒，一直支持你做下去！") == 25
 
 
 def test_warband_affinity_stages():
@@ -33,22 +33,16 @@ def test_warband_affinity_stages():
     assert Relationships.stage(89) == "熟悉"
     assert Relationships.stage(90) == "特别熟悉"
     assert Relationships.stage(100) == "特别熟悉"
-    assert "大肥鱼" in Relationships.tone_hint(0)
-    assert "胖鱼" in Relationships.tone_hint(0)
-    assert "Aqua" in Relationships.tone_hint(0)
-    assert "小鲸鱼" not in Relationships.tone_hint(0)
-    assert "不要对号入座" in Relationships.tone_hint(0)
-    assert "宿主" not in Relationships.tone_hint(90)
     for aff in (-80, -30, 0, 40, 70, 95):
         hint = Relationships.tone_hint(aff)
-        assert "大肥鱼" in hint and "胖鱼" in hint
-    assert "警惕保持距离" not in Relationships.tone_hint(0)
-    assert "冷硬呛回去" in Relationships.tone_hint(-80)
-    assert "冷脸呛回去" in Relationships.tone_hint(-30)
-    assert "轻度傲娇纠正" in Relationships.tone_hint(0) and "Aqua" in Relationships.tone_hint(0)
-    assert "笑着反驳" in Relationships.tone_hint(40) and "叫 Aqua 啦" in Relationships.tone_hint(40)
-    assert "轻哼一声" in Relationships.tone_hint(70) and "顺着接话" in Relationships.tone_hint(70)
-    assert "轻哼两声" in Relationships.tone_hint(95) and "调侃一句" in Relationships.tone_hint(95)
+        for leaked in ("大肥鱼", "胖鱼", "小鲸鱼", "Aqua", "叫 Aqua", "宿主"):
+            assert leaked not in hint
+    assert "冷硬回怼" in Relationships.tone_hint(-80)
+    assert "疏离克制" in Relationships.tone_hint(-30)
+    assert "不对非针对自己的外号或话题对号入座" in Relationships.tone_hint(0)
+    assert "轻松熟络" in Relationships.tone_hint(40)
+    assert "松弛自在" in Relationships.tone_hint(70)
+    assert "最为亲近松弛" in Relationships.tone_hint(95)
 
 
 def test_negative_affinity_reduction_and_clamping(store, monkeypatch):

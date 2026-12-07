@@ -618,7 +618,7 @@ export function ContextualMockRail({
                 className={styles.compactBtn}
                 data-quick-mock="cold-wakeup"
                 disabled={mockDisabled}
-                onClick={() => quickSend("chat", "Aqua 我回来啦！刚才在忙啥呢？")}
+                onClick={() => quickSend("chat", "我回来啦！刚才在忙啥呢？")}
               >
                 观众回来了 (唤醒)
               </button>
@@ -627,7 +627,7 @@ export function ContextualMockRail({
                 className={styles.compactBtn}
                 data-quick-mock="chat-hello"
                 disabled={mockDisabled}
-                onClick={() => quickSend("chat", "Aqua晚上好，今天吃白饭了吗？")}
+                onClick={() => quickSend("chat", "晚上好，今天过得怎么样？")}
               >
                 刷弹幕重置 T0
               </button>
@@ -648,7 +648,7 @@ export function ContextualMockRail({
                 className={styles.compactBtn}
                 data-quick-mock="chat-game-fish"
                 disabled={mockDisabled}
-                onClick={() => quickSend("chat", "Aqua 快去钓鱼！")}
+                onClick={() => quickSend("chat", "快去试试钓鱼！")}
               >
                 弹幕建议：去钓鱼
               </button>
@@ -678,7 +678,7 @@ export function ContextualMockRail({
                 className={styles.compactBtn}
                 data-quick-mock="chat-hello"
                 disabled={mockDisabled}
-                onClick={() => quickSend("chat", "Aqua晚上好，今天吃白饭了吗？")}
+                onClick={() => quickSend("chat", "晚上好，今天在播什么呀？")}
               >
                 打招呼弹幕
               </button>
@@ -693,7 +693,7 @@ export function ContextualMockRail({
             data-quick-mock="gift-rice"
             disabled={mockDisabled}
             onClick={() =>
-              quickSend("gift", "白饭应援", { gift_name: "白饭应援", count: 1, price: 100 })
+              quickSend("gift", "应援礼物", { gift_name: "应援礼物", count: 1, price: 100 })
             }
           >
             🎁 送礼冲加班条 (100币)
@@ -703,9 +703,9 @@ export function ContextualMockRail({
             className={styles.compactBtn}
             data-quick-mock="chat-energy"
             disabled={mockDisabled}
-            onClick={() => quickSend("chat", "Aqua今天也要干两大碗白饭！冲冲冲！")}
+            onClick={() => quickSend("chat", "今天也要元气满满！冲冲冲！")}
           >
-            🍚 活跃弹幕充能
+            ⚡ 活跃弹幕充能
           </button>
         </div>
 

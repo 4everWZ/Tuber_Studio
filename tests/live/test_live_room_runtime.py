@@ -130,8 +130,8 @@ async def test_lookup_once_only_and_timeout_still_allows_one_final(runtime, monk
     )
     assert reply.spoken_text == "这次没读到。"
     assert len(calls) == 2 and reads == ["https://public.example/page"]
-    assert len(calls[0][1]["oneOf"]) == 2 and "oneOf" not in calls[1][1]
-    assert any("（UTC）" in msg["content"] for msg in calls[0][0])
+    assert len(calls[0][1]["oneOf"]) == 3 and "oneOf" not in calls[1][1]
+    assert runtime.live.room_status_snapshot("time")["time"]["timezone"] == "UTC"
     assert any("没有查到" in msg["content"] for msg in calls[1][0])
     initial_messages, final_messages = calls[0][0], calls[1][0]
     # Swap the lookup instruction for its result without losing the original persona or context.

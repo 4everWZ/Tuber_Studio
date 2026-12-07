@@ -847,12 +847,15 @@ class ChatContext:
         return text
 
     def live_view(self):
-        status = live_facade(self.runtime).status()
+        facade = live_facade(self.runtime)
+        status = facade.status()
         return {
             "state": status["state"],
             "muted": status["muted"],
             "busy": status["busy"],
             "enabled": self.runtime.settings.data.get("features", {}).get("live_enabled", False),
+            "plugins": facade.list_plugins(),
+            "blocking_tasks": status.get("blocking_tasks") or [],
         }
 
     @staticmethod

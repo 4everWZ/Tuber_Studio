@@ -51,7 +51,21 @@ _ALLOWED_SESSION_OVERRIDE_KEYS = frozenset({"scene_mode", "pets.enabled"})
 _PERSISTENT_ONLY: list[ControlScope] = ["persistent"]
 _PERSISTENT_AND_SESSION: list[ControlScope] = ["persistent", "session"]
 _SESSION_ONLY: list[ControlScope] = ["session"]
-_PROTECTED_SELF_NAMES = frozenset({"aqua", "大肥鱼", "小鲸鱼"})
+
+
+def _protected_self_names(
+    runtime: Any = None,
+    character: dict[str, Any] | None = None,
+) -> frozenset[str]:
+    char = character if isinstance(character, dict) and character else _active_character(runtime)
+    if not isinstance(char, dict):
+        return frozenset()
+    names: set[str] = set()
+    for raw in (char.get("name"), char.get("display_name"), *(char.get("aliases") or ())):
+        cleaned = str(raw or "").strip()
+        if cleaned:
+            names.add(cleaned.casefold())
+    return frozenset(names)
 
 _HARVESTER_DEFAULT_CONFIG: dict[str, Any] = {
     "comment_harvest_enabled": True,
@@ -330,6 +344,7 @@ def sanitize_public_memory_text(
     content: str,
     *,
     runtime: Any = None,
+    character: dict[str, Any] | None = None,
     private_fragments: Sequence[str] = (),
 ) -> str:
     """Deterministically strip private fragments (names, UIDs, URLs, paths, contacts) for public memory."""
@@ -339,10 +354,11 @@ def sanitize_public_memory_text(
     if contains_memory_credential(raw):
         raise ValueError("记忆内容不能包含凭据或密钥")
 
+    protected_names = _protected_self_names(runtime, character)
     collected: list[str] = []
     for frag in (*private_fragments, *_runtime_private_fragments(runtime), *_SUPPLIED_NAME_RE.findall(raw)):
         text = str(frag or "").strip()
-        if len(text) >= 2 and text.casefold() not in _PROTECTED_SELF_NAMES and text not in collected:
+        if len(text) >= 2 and text.casefold() not in protected_names and text not in collected:
             collected.append(text)
 
     cleaned = raw

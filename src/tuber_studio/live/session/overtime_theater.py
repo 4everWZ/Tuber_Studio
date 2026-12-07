@@ -1,4 +1,4 @@
-"""Transparent comedic Overtime Theater ('白饭/加班能量条') for live sessions."""
+"""Transparent comedic Overtime Theater ('加班能量条') for live sessions."""
 
 from __future__ import annotations
 
@@ -6,22 +6,22 @@ import time
 from typing import Any
 
 _GIFT_EXTEND_LINES = (
-    "{name} 刚丢了一发【{gift}】把加班能量条怼满了！行吧，本鲸被迫再加 {step} 分钟，这碗白饭算你们赊账的。",
-    "喂喂，{name} 这波是铁了心不让本鲸按时干饭啊？好吧好吧，再陪你们 {step} 分钟，仅此一次！",
-    "能量条又爆了！你们这帮家伙嘴上说着让本鲸休息，手倒是很诚实嘛——加时 {step} 分钟，不准中途跑路！",
+    "{name} 送出了【{gift}】把加班能量条充满啦！那就再多陪大家 {step} 分钟。",
+    "{name} 这波直接把能量条拉满了，看来还不想下播呀——再加时 {step} 分钟！",
+    "能量条又满格了！感谢大家的支持，再继续陪聊 {step} 分钟，别中途溜走哦！",
 )
 
 _CHAT_EXTEND_LINES = (
-    "弹幕聊太嗨把白饭能量条顶满了！算了，看在 {name} 你们这么起劲的份上，本鲸勉为其难再加 {step} 分钟。",
-    "被你们聊得差点忘了要下班！加班条满了，那就再续 {step} 分钟，别冷场啊！",
+    "弹幕聊得太热闹把加班能量条顶满了！看在 {name} 大家这么起劲的份上，再加 {step} 分钟。",
+    "被大家聊得差点忘了下播时间！能量条满了，那就再续 {step} 分钟，继续嗨起来！",
 )
 
 _CAPPED_LINES = (
-    "能量条满归满，今天已经加班到上限 {max_ot} 分钟了！真得去盛白饭了，下场再继续！",
+    "能量条满归满，今天已经加班到上限 {max_ot} 分钟了！差不多该收尾休息啦，下场再继续！",
 )
 
-_CLOSING_SOON_LINE = "还有不到五分钟本鲸就要打卡下班干白饭了，没别的本事别想留我！"
-_ENDED_LINE = "到点打卡下班！今天的白饭我先干为敬，明天再战！"
+_CLOSING_SOON_LINE = "还有不到五分钟就到点准备下播休息啦，还有什么想聊的抓紧时间哦！"
+_ENDED_LINE = "到点准备收尾下播啦！感谢大家今天的陪伴，明天再见！"
 
 
 class OvertimeTheater:
@@ -148,7 +148,7 @@ class OvertimeTheater:
         self.scheduled_end_at = self.base_end_at
         self.last_tick_at = now_ts
         self.stage = "working"
-        self.last_event_line = "打卡开播！今天到点就准时下班干白饭，谁也别想拦本鲸。"
+        self.last_event_line = "打卡开播！今天看看大家的弹幕能不能把加班能量条充满。"
         self._last_chat_by_user.clear()
         self._line_index = 0
         self._closing_cue_emitted = False
@@ -230,7 +230,7 @@ class OvertimeTheater:
             }
 
         if self.energy >= self.threshold * 0.75:
-            self.last_event_line = "警告警告，白饭锅盖快按不住了，再聊再喂就要被迫加班了啊！"
+            self.last_event_line = "警告警告，加班能量条快要顶满了，再聊再送就要加时了哦！"
         return {
             "kind": "overtime_energy",
             "extended": False,
@@ -380,5 +380,5 @@ class OvertimeTheater:
         """End the Overtime Theater window cleanly."""
         self.active = False
         self.stage = "stopped"
-        self.last_event_line = "本场加班小剧场已收工，去盛白饭咯。"
+        self.last_event_line = "本场加班小剧场已收工，准备下播休息。"
         return self.status()

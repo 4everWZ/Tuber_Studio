@@ -577,8 +577,26 @@ async def dispatch_read_action(dispatcher, intent, char, request_id, data, event
     if kind == "live_status":
         status = await runtime.tasks.read(kind, request_id, request, runtime.tasks.scope())
         view.update(state=status["state"], muted=status["muted"])
-        labels = {"stopped": "未开播", "live": "正在直播", "paused": "已暂停"}
+        labels = {
+            "stopped": "未开播",
+            "live": "正在直播",
+            "paused": "已暂停",
+            "winding_down": "正在收尾下播",
+        }
         text = f"直播间当前{labels.get(status['state'], '状态暂不可查')}。"
+        if status["state"] != "stopped":
+            enabled_plugins = [
+                str((item.get("manifest") or {}).get("name") or (item.get("manifest") or {}).get("id") or "")
+                for item in (view.get("plugins") or [])
+                if isinstance(item, dict) and item.get("enabled")
+            ]
+            enabled_plugins = [name for name in enabled_plugins if name]
+            if enabled_plugins:
+                text += f"已启用插件：{'、'.join(enabled_plugins)}。"
+        if status["state"] == "winding_down":
+            blocking = status.get("blocking_tasks") or view.get("blocking_tasks") or []
+            if blocking:
+                text += f"正在等待 {len(blocking)} 项进行中任务完成后下播。"
         if program := status.get("native_program"):
             program_labels = {
                 "idle": "空闲", "starting": "正在启动", "publishing": "正在发布",

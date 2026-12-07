@@ -868,4 +868,342 @@ describe("LiveInteractionPage & Dual-Layout LiveScenePage", () => {
       expect(document.body.textContent).toContain("场景编排（游戏 PiP）");
     });
   });
+
+  it("manages plugin combination & 2-layer mutex validation, gift semantics catalog editor, wind_down_timeout_minutes, and dynamic plugin actions", async () => {
+    const writes: Array<{ url: string; method: string; body?: unknown }> = [];
+    let pluginConfig = {
+      enabled_plugins: ["draw_and_guess", "ambient_chat"],
+      active_slot_plugins: { stage_activity: "draw_and_guess" },
+      rotation_enabled: false,
+      rotation_pool: [] as string[],
+      rotation_trigger: "manual",
+      rotation_interval_minutes: 20,
+      plugin_settings: {},
+    };
+    const pluginsList = [
+      {
+        manifest: {
+          id: "draw_and_guess",
+          name: "你画我猜 2.0",
+          description: "主播作画观众猜",
+          category: "show",
+          default_layout: "game",
+          exclusive_slots: ["stage_activity"],
+          conflicts_with: [],
+          config_mutex_groups: [],
+          requires: [],
+          can_rotate: true,
+          graceful_boundary: "round_end",
+          actions: [{ name: "start_round", label: "开始新一轮", allowed_in_gift: true }],
+        },
+        active: true,
+        enabled: true,
+        has_active_task: false,
+        active_task_summary: null,
+        status_summary: {},
+      },
+      {
+        manifest: {
+          id: "chinese_chess",
+          name: "中国象棋",
+          description: "双人对弈象棋插件",
+          category: "game",
+          default_layout: "game",
+          exclusive_slots: ["stage_activity"],
+          conflicts_with: ["stardew_valley"],
+          config_mutex_groups: ["board_games"],
+          requires: [],
+          can_rotate: true,
+          graceful_boundary: "round_end",
+          actions: [
+            { name: "move_piece", label: "♟️ 走棋一步", allowed_in_gift: true },
+            { name: "resign", label: "🏳️ 认输", allowed_in_gift: false },
+          ],
+        },
+        active: false,
+        enabled: false,
+        has_active_task: false,
+        active_task_summary: null,
+        status_summary: {},
+      },
+      {
+        manifest: {
+          id: "stardew_valley",
+          name: "星露谷物语",
+          description: "农场模拟联动",
+          category: "game",
+          default_layout: "game",
+          exclusive_slots: ["stage_activity"],
+          conflicts_with: ["chinese_chess"],
+          config_mutex_groups: ["board_games"],
+          requires: [],
+          can_rotate: false,
+          graceful_boundary: "step_end",
+          actions: [{ name: "water_crops", label: "💧 浇水", allowed_in_gift: true }],
+        },
+        active: false,
+        enabled: false,
+        has_active_task: false,
+        active_task_summary: null,
+        status_summary: {},
+      },
+      {
+        manifest: {
+          id: "ambient_chat",
+          name: "常规聊天",
+          description: "直播间自由聊天",
+          category: "capability",
+          default_layout: "chat",
+          exclusive_slots: ["none"],
+          conflicts_with: [],
+          config_mutex_groups: [],
+          requires: [],
+          can_rotate: false,
+          graceful_boundary: "immediate",
+          actions: [],
+        },
+        active: true,
+        enabled: true,
+        has_active_task: false,
+        active_task_summary: null,
+        status_summary: {},
+      },
+    ];
+    let giftCatalog = {
+      rules: [
+        {
+          id: "rule_ot",
+          label: "加班能量投喂",
+          gift_names: ["小心心", "花束"],
+          min_coin: 10,
+          meaning: "鼓励继续直播",
+          effect_kind: "overtime_energy",
+          target_plugin: null,
+          effect_action: null,
+          enabled: true,
+          priority: 20,
+        },
+      ],
+      unmatched_default_meaning: "普通观众支持",
+      plugin_defaults: [],
+    };
+    let liveOptions = {
+      timezone: "Asia/Shanghai",
+      web_fetch: false,
+      weather: null,
+      idle: false,
+      idle_text: "",
+      wind_down_timeout_minutes: 0,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        if (method !== "GET") writes.push({ url, method, body });
+
+        if (url.endsWith("/api/v1/live/rundown")) return Response.json(buildBaseRundown());
+        if (url.endsWith("/api/v1/live/schedules")) return Response.json([]);
+        if (url.endsWith("/api/v1/live/fine-settings")) return Response.json(buildFineSettings());
+        if (url.endsWith("/api/v1/live/interactive-rules")) return Response.json(buildBaseRules());
+        if (url.endsWith("/api/v1/live/options") && method === "GET") {
+          return Response.json(liveOptions);
+        }
+        if (url.endsWith("/api/v1/live/options") && method === "PUT") {
+          liveOptions = { ...liveOptions, ...(body as typeof liveOptions) };
+          return Response.json(liveOptions);
+        }
+        if (url.endsWith("/api/v1/live/plugins") && method === "GET") {
+          return Response.json({
+            plugins: pluginsList,
+            config: pluginConfig,
+            validation: { ok: true, conflicts: [], warnings: [] },
+          });
+        }
+        if (url.endsWith("/api/v1/live/plugins/validate") && method === "POST") {
+          const cfg = body as typeof pluginConfig;
+          const hasConflict =
+            cfg.enabled_plugins.includes("chinese_chess") &&
+            cfg.enabled_plugins.includes("stardew_valley");
+          return Response.json(
+            hasConflict
+              ? {
+                  ok: false,
+                  conflicts: [
+                    {
+                      kind: "conflicts_with",
+                      plugins: ["chinese_chess", "stardew_valley"],
+                      slot_or_group: "board_games",
+                      message: "中国象棋与星露谷物语不可同时启用",
+                    },
+                  ],
+                  warnings: ["存在未激活的冲突插件"],
+                }
+              : {
+                  ok: true,
+                  conflicts: [],
+                  warnings: cfg.rotation_enabled ? ["已启用多插件轮换"] : [],
+                }
+          );
+        }
+        if (url.includes("/api/v1/live/plugins/config") && method === "PUT") {
+          pluginConfig = body as typeof pluginConfig;
+          return Response.json({
+            plugins: pluginsList,
+            config: pluginConfig,
+            validation: { ok: true, conflicts: [], warnings: [] },
+          });
+        }
+        if (url.endsWith("/api/v1/live/plugins/chinese_chess/activate") && method === "POST") {
+          pluginsList.forEach((p) => {
+            if (p.manifest.exclusive_slots.includes("stage_activity")) {
+              p.active = p.manifest.id === "chinese_chess";
+            }
+          });
+          return Response.json({ ok: true });
+        }
+        if (url.endsWith("/api/v1/live/plugins/chinese_chess/action") && method === "POST") {
+          return Response.json({ spoken_text: "马走日，先手出击！" });
+        }
+        if (url.endsWith("/api/v1/live/gifts/catalog") && method === "GET") {
+          return Response.json(giftCatalog);
+        }
+        if (url.endsWith("/api/v1/live/gifts/catalog") && method === "PUT") {
+          giftCatalog = { ...giftCatalog, ...(body as typeof giftCatalog) };
+          return Response.json(giftCatalog);
+        }
+        if (url.endsWith("/api/v1/live/games/status")) {
+          return Response.json({
+            active_game_id: "chinese_chess",
+            owner: "studio",
+            active_status: { display_name: "中国象棋", summary: "对弈准备中" },
+          });
+        }
+        if (url.endsWith("/api/v1/live/games/device/stardew")) {
+          return Response.json({ configured: false, online: false, state: null });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<LiveInteractionPage visible initialTab="plugins" onFeedback={vi.fn()} />);
+
+    // 1. Plugins loaded & conflict validation displayed when enabling conflicting plugins
+    await waitFor(() => {
+      expect(document.querySelector('[data-plugin-card="chinese_chess"]')).not.toBeNull();
+    });
+    fireEvent.click(document.querySelector('[data-plugin-toggle="chinese_chess"]') as HTMLInputElement);
+    fireEvent.click(document.querySelector('[data-plugin-toggle="stardew_valley"]') as HTMLInputElement);
+
+    await waitFor(() => {
+      const conflictsBox = document.querySelector("[data-plugin-conflicts]");
+      expect(conflictsBox).not.toBeNull();
+      expect(conflictsBox?.textContent).toContain("中国象棋与星露谷物语不可同时启用");
+    });
+
+    // Uncheck stardew_valley, enable rotation & save
+    fireEvent.click(document.querySelector('[data-plugin-toggle="stardew_valley"]') as HTMLInputElement);
+    fireEvent.click(document.getElementById("plugin-rotation-enabled") as HTMLInputElement);
+    fireEvent.change(document.getElementById("plugin-rotation-trigger") as HTMLSelectElement, {
+      target: { value: "round_end" },
+    });
+    fireEvent.click(document.getElementById("plugins-save-btn") as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(document.getElementById("plugins-save-state")?.textContent).toBe("插件组合配置已保存。");
+    });
+    const pluginPut = writes.find((w) => w.url.endsWith("/api/v1/live/plugins/config") && w.method === "PUT");
+    expect(pluginPut?.body).toMatchObject({
+      enabled_plugins: expect.arrayContaining(["draw_and_guess", "chinese_chess"]),
+      rotation_enabled: true,
+      rotation_trigger: "round_end",
+    });
+
+    // Activate chinese_chess
+    fireEvent.click(document.querySelector('[data-plugin-activate="chinese_chess"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(
+        writes.some((w) => w.url.endsWith("/api/v1/live/plugins/chinese_chess/activate") && w.method === "POST")
+      ).toBe(true);
+    });
+
+    // 2. Wind-down timeout in schedules tab
+    fireEvent.click(document.getElementById("interaction-tab-schedules") as HTMLButtonElement);
+    const wdInput = document.getElementById("schedule-wind-down-timeout") as HTMLInputElement;
+    expect(wdInput.value).toBe("0");
+    fireEvent.change(wdInput, { target: { value: "10" } });
+    fireEvent.submit(document.getElementById("wind-down-options-form") as HTMLFormElement);
+    await waitFor(() => {
+      expect(document.getElementById("wind-down-timeout-state")?.textContent).toBe("下播收尾超时设置已保存。");
+    });
+    const optPut = writes.find((w) => w.url.endsWith("/api/v1/live/options") && w.method === "PUT");
+    expect((optPut?.body as { wind_down_timeout_minutes: number }).wind_down_timeout_minutes).toBe(10);
+
+    // 3. Gift semantics catalog editor in rules tab
+    fireEvent.click(document.getElementById("interaction-tab-rules") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.querySelector('[data-gift-rule="rule_ot"]')).not.toBeNull();
+    });
+    fireEvent.change(document.getElementById("gift-unmatched-meaning") as HTMLInputElement, {
+      target: { value: "路过支持心意" },
+    });
+    fireEvent.click(document.getElementById("gift-rule-add-btn") as HTMLButtonElement);
+    const ruleCards = document.querySelectorAll("[data-gift-rule]");
+    expect(ruleCards).toHaveLength(2);
+    const newRuleId = ruleCards[1].getAttribute("data-gift-rule") as string;
+    fireEvent.change(document.querySelector(`[data-gift-rule-names="${newRuleId}"]`) as HTMLInputElement, {
+      target: { value: "小花, 荧光棒" },
+    });
+    fireEvent.change(document.querySelector(`[data-gift-rule-effect="${newRuleId}"]`) as HTMLSelectElement, {
+      target: { value: "plugin_action" },
+    });
+    fireEvent.change(document.querySelector(`[data-gift-rule-plugin="${newRuleId}"]`) as HTMLSelectElement, {
+      target: { value: "chinese_chess" },
+    });
+    fireEvent.change(document.querySelector(`[data-gift-rule-action="${newRuleId}"]`) as HTMLSelectElement, {
+      target: { value: "move_piece" },
+    });
+    fireEvent.change(document.querySelector(`[data-gift-rule-meaning="${newRuleId}"]`) as HTMLInputElement, {
+      target: { value: "送小花触发象棋走棋" },
+    });
+    fireEvent.change(document.querySelector(`[data-gift-rule-label="${newRuleId}"]`) as HTMLInputElement, {
+      target: { value: "rule_chess_move" },
+    });
+    fireEvent.click(document.getElementById("gift-catalog-save-btn") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("gift-catalog-state")?.textContent).toBe("礼物语义目录已保存。");
+    });
+    const giftPut = writes.find((w) => w.url.endsWith("/api/v1/live/gifts/catalog") && w.method === "PUT");
+    expect(giftPut?.body).toMatchObject({
+      unmatched_default_meaning: "路过支持心意",
+      rules: expect.arrayContaining([
+        expect.objectContaining({
+          id: "rule_chess_move",
+          meaning: "送小花触发象棋走棋",
+          gift_names: ["小花", "荧光棒"],
+          effect_kind: "plugin_action",
+          target_plugin_id: "chinese_chess",
+          action: "move_piece",
+        }),
+      ]),
+    });
+
+    // 4. Dynamic manifest.actions on games sub-tab
+    fireEvent.click(document.getElementById("interaction-tab-games") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.querySelector('[data-game-action="move_piece"]')).not.toBeNull();
+    });
+    fireEvent.click(document.querySelector('[data-game-action="move_piece"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(
+        writes.some(
+          (w) =>
+            w.url.endsWith("/api/v1/live/plugins/chinese_chess/action") &&
+            (w.body as { action?: string })?.action === "move_piece"
+        )
+      ).toBe(true);
+    });
+  });
 });

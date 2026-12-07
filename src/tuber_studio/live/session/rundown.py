@@ -29,7 +29,7 @@ GAME_CATALOG: list[dict[str, str]] = [
         "kind": "draw_and_guess",
         "label": "你画我猜 2.0",
         "default_layout": "game",
-        "description": "Aqua 矢量画板 + 渐进提示 + 弹幕抢答",
+        "description": "矢量画板 + 渐进提示 + 弹幕抢答",
     },
     {
         "kind": "turtle_soup",
@@ -859,7 +859,7 @@ class RundownManager:
         return 1.0
 
     async def tick(self, *, now: float | None = None) -> dict[str, Any] | None:
-        if not self.active or self.paused:
+        if not self.active or self.paused or getattr(self.session, "state", None) == "winding_down":
             return None
         now_ts = time.time() if now is None else float(now)
         plan = self.plan()

@@ -14,12 +14,14 @@ from tuber_studio.live.games.draw_and_guess import (
 
 def test_word_bank_structure_and_no_legacy_name():
     assert 10 <= len(WORD_BANK) <= 12
-    aqua_items = [item for item in WORD_BANK if item["word"] == "Aqua"]
-    assert len(aqua_items) == 1
-    aqua = aqua_items[0]
-    assert "蓝发小鲸鱼" in aqua["category"] or "蓝发小鲸鱼" in aqua["aliases"]
-    assert "小鲸鱼" in aqua["aliases"]
-    assert "大肥鱼" not in json.dumps(aqua, ensure_ascii=False)
+    whale_items = [item for item in WORD_BANK if item["word"] == "蓝鲸"]
+    assert len(whale_items) == 1
+    whale = whale_items[0]
+    assert "海洋动物" in whale["category"] or "蓝鲸" in whale["aliases"]
+    assert "鲸鱼" in whale["aliases"]
+    serialized_bank = json.dumps(WORD_BANK, ensure_ascii=False)
+    for legacy in ("大肥鱼", "Aqua", "本鲸", "白饭", "小鲸鱼"):
+        assert legacy not in serialized_bank
 
     for item in WORD_BANK:
         assert "word" in item
@@ -38,7 +40,7 @@ def test_normalize_guess():
     assert normalize_guess("猫咪") == "猫咪"
     assert normalize_guess("我猜是 猫咪！") == "猫咪"
     assert normalize_guess("答案是：西瓜。") == "西瓜"
-    assert normalize_guess("难道是小鲸鱼？") == "小鲸鱼"
+    assert normalize_guess("难道是蓝鲸？") == "蓝鲸"
     assert normalize_guess("CAT") == "cat"
 
 
@@ -101,15 +103,15 @@ def test_start_round_and_theme():
     service = DrawAndGuessService()
     assert service.is_active() is False
 
-    res = service.start_round(trigger_user="小明", gift_name="画笔", theme="蓝发小鲸鱼")
+    res = service.start_round(trigger_user="小明", gift_name="画笔", theme="海洋动物")
     assert res["status"] == "started"
     assert res["llm_generated"] is False
-    assert res["theme"] == "蓝发小鲸鱼"
+    assert res["theme"] == "海洋动物"
     assert service.is_active() is True
     assert "小明" in res["spoken_text"]
     assert res["gift_name"] == "画笔"
     assert service.current_word is not None
-    assert service.current_word["word"] == "Aqua"
+    assert service.current_word["word"] == "蓝鲸"
 
 
 def test_check_guess_and_win_updates_scoreboard():
@@ -146,11 +148,11 @@ def test_tick_timeout_and_stop_round():
     service = DrawAndGuessService()
     service.start_round(trigger_user="小李", duration_sec=1)
     service.current_word = {
-        "id": "aqua",
-        "word": "Aqua",
-        "category": "蓝发小鲸鱼",
-        "aliases": ["小鲸鱼"],
-        "hint": "可爱的蓝发小鲸鱼",
+        "id": "blue_whale",
+        "word": "蓝鲸",
+        "category": "海洋动物",
+        "aliases": ["鲸鱼"],
+        "hint": "喷水花的蓝鲸",
         "progressive_hints": ["p1", "p2", "p3"],
         "strokes": [],
     }
@@ -159,7 +161,7 @@ def test_tick_timeout_and_stop_round():
     timeout_res = service.tick()
     assert timeout_res is not None
     assert timeout_res["status"] == "timeout"
-    assert timeout_res["word"] == "Aqua"
+    assert timeout_res["word"] == "蓝鲸"
     assert service.state == "finished"
 
     service.start_round(trigger_user="小李", duration_sec=60)
@@ -214,7 +216,7 @@ def test_get_overlay_state_progressive_hints():
 @pytest.mark.asyncio
 async def test_start_round_llm_success_and_sanitization():
     service = DrawAndGuessService()
-    service.recent_words.append("热白饭")
+    service.recent_words.append("蛋炒饭")
 
     llm = MagicMock()
     llm.generate_json = AsyncMock(
@@ -240,7 +242,7 @@ async def test_start_round_llm_success_and_sanitization():
     assert res["theme"] == "家电"
     assert llm.generate_json.await_count == 1
     sent_messages = llm.generate_json.call_args.args[0]
-    assert "热白饭" in sent_messages[1]["content"]
+    assert "蛋炒饭" in sent_messages[1]["content"]
 
     st = service.get_overlay_state()
     assert st["llm_generated"] is True
@@ -337,16 +339,16 @@ async def test_evaluate_guess_llm_fast_path_near_miss_and_semantic_win():
     # 3. Fast-path exact match must NOT call LLM
     service.start_round(trigger_user="小王", duration_sec=75)
     service.current_word = {
-        "id": "hot_white_rice",
-        "word": "热白饭",
+        "id": "egg_fried_rice",
+        "word": "蛋炒饭",
         "category": "干饭日常",
-        "aliases": ["白饭"],
+        "aliases": ["炒饭"],
         "hint": "干饭",
         "progressive_hints": ["h1", "h2", "h3"],
         "strokes": [{"type": "circle", "cx": 100, "cy": 100, "r": 20, "fill": "#ffffff"}],
     }
     llm.generate_json = AsyncMock()
-    fast_win = await service.evaluate_guess_llm(llm, user_id="u3", display_name="干饭王", text="我猜是白饭！")
+    fast_win = await service.evaluate_guess_llm(llm, user_id="u3", display_name="干饭王", text="我猜是炒饭！")
     assert fast_win is not None
     assert fast_win["won"] is True
     assert fast_win["winner"] == "干饭王"

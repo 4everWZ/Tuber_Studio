@@ -675,7 +675,7 @@ describe("Live2DAvatarCanvas", () => {
     expect(img).not.toBeNull();
     expect(img.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
     expect(img.getAttribute("data-oc-state")).toBe("idle");
-    expect(container.textContent).toContain("Aqua");
+    expect(container.textContent).toContain("当前主播");
 
     // Natural eye-blink triggers every 4000ms for 140ms
     act(() => {

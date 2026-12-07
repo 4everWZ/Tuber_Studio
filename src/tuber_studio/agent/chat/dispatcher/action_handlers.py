@@ -1,5 +1,6 @@
 """Task control, delegation, video browsing and live/game action handlers."""
 
+import inspect
 import json
 import re
 from datetime import timedelta
@@ -132,7 +133,9 @@ async def live_handoff(dispatcher, intent, char, request_id, request, tasks):
             return {"reply_text": "该视频任务暂时没有可交接的时码材料。", "card": None}
         sources = findings
     elif intent.source == "game":
-        sources = [facade.game_status()["active_status"]["summary"]]
+        g_status = facade.game_status()
+        summary = (g_status.get("active_status") or {}).get("summary")
+        sources = [summary] if summary else []
     elif intent.source == "discussion":
         rows = ctx.store.all(
             "SELECT request_id,message,result FROM operator_chat_turns WHERE character_id=? AND character_version=? "
@@ -189,33 +192,116 @@ async def live_handoff(dispatcher, intent, char, request_id, request, tasks):
     }
 
 
-def game_action(dispatcher, intent, request_id):
+def _plugin_metadata(facade, plugin_id: str) -> dict | None:
+    merged: dict | None = None
+    for method_name in ("available_chat_games", "list_plugins"):
+        fn = getattr(facade, method_name, None)
+        if callable(fn):
+            for item in fn() or ():
+                if not isinstance(item, dict):
+                    continue
+                manifest = item.get("manifest") if isinstance(item.get("manifest"), dict) else {}
+                pid = item.get("id") or manifest.get("id")
+                if pid == plugin_id:
+                    entry = {
+                        "id": pid,
+                        "name": item.get("name") or manifest.get("name"),
+                        "category": item.get("category") or manifest.get("category"),
+                        "status": item.get("status") if isinstance(item.get("status"), dict) else None,
+                    }
+                    if merged is None:
+                        merged = entry
+                    else:
+                        merged = {
+                            "id": pid,
+                            "name": merged.get("name") or entry.get("name"),
+                            "category": merged.get("category") or entry.get("category"),
+                            "status": merged.get("status") or entry.get("status"),
+                        }
+    return merged
+
+
+async def game_action(dispatcher, intent, request_id):
     facade = live_facade(dispatcher.ctx.runtime)
     state = facade.game_status()
-    summary = state["active_status"]["summary"]
+    active_status = state.get("active_status") or {}
+    summary = active_status.get("summary") or ""
     if intent.action == "game_status":
-        if intent.game and intent.game != state["active_game_id"]:
-            return {"reply_text": facade.game_adapter_status(intent.game)["summary"], "card": None}
-        return {"reply_text": summary, "card": None}
+        if intent.game and intent.game != state.get("active_game_id"):
+            meta = _plugin_metadata(facade, intent.game)
+            adapter_status = facade.game_adapter_status(intent.game) or (meta.get("status") if meta else {}) or {}
+            if isinstance(adapter_status, dict) and adapter_status.get("summary"):
+                return {"reply_text": adapter_status["summary"], "card": None}
+            if isinstance(adapter_status, dict) and adapter_status:
+                label = (
+                    adapter_status.get("display_name")
+                    or adapter_status.get("name")
+                    or (meta.get("name") if meta else None)
+                    or intent.game
+                )
+                detail = adapter_status.get("message") or adapter_status.get("status") or json.dumps(adapter_status, ensure_ascii=False)
+                return {"reply_text": f"{label}：{detail}", "card": None}
+            if meta is not None:
+                return {"reply_text": f"{meta.get('name') or intent.game}（已注册插件）", "card": None}
+            return {"reply_text": f"未找到插件 {intent.game} 的状态。", "card": None}
+        if summary:
+            return {"reply_text": summary, "card": None}
+        return {"reply_text": "当前没有激活的游戏或插件。", "card": None}
     if not intent.game_action:
         return {"reply_text": "你想让当前游戏执行哪个动作？", "card": None}
     if not dispatcher.ctx.live_view()["enabled"]:
         return {"reply_text": "请先在直播工作台启用游戏玩法。", "card": None}
+    target_game = intent.game or state.get("active_game_id")
+    if not target_game:
+        plugins_fn = getattr(facade, "available_chat_games", None)
+        if callable(plugins_fn):
+            plugins = list(plugins_fn() or ())
+            if plugins and isinstance(plugins[0], dict):
+                target_game = plugins[0].get("id")
+    if not target_game:
+        return {"reply_text": "当前没有可执行的游戏或演出插件。", "card": None}
+    legacy_ids = {g.get("id") for g in state.get("available_games") or () if isinstance(g, dict)}
+    use_legacy = target_game == state.get("active_game_id") and target_game in legacy_ids
     try:
-        result = facade.execute_game_handoff(request_id, intent.game or state["active_game_id"], intent.game_action)
-    except ValueError as error:
+        if use_legacy:
+            result = facade.execute_game_handoff(request_id, target_game, intent.game_action)
+        else:
+            exec_fn = getattr(facade, "execute_plugin_action", None)
+            if callable(exec_fn):
+                result = exec_fn(target_game, intent.game_action, None, request_id=request_id)
+                if inspect.isawaitable(result):
+                    result = await result
+            else:
+                result = facade.execute_game_handoff(request_id, target_game, intent.game_action)
+    except (ValueError, LookupError) as error:
         return {"reply_text": str(error), "card": None}
-    if not result["success"]:
-        return {"reply_text": result["message"], "card": None}
+    if not result.get("success", True):
+        return {"reply_text": result.get("message") or "插件动作未能执行。", "card": None}
+    meta = _plugin_metadata(facade, target_game) or {}
+    adapter_status = facade.game_adapter_status(target_game) or meta.get("status") or {}
+    target_label = active_status.get("display_name") if use_legacy else None
+    if not target_label:
+        target_label = (
+            meta.get("name")
+            or (adapter_status.get("display_name") if isinstance(adapter_status, dict) else None)
+            or result.get("display_name")
+            or target_game
+        )
+    result_state = result.get("state")
+    if result_state is None:
+        if isinstance(adapter_status, dict):
+            result_state = adapter_status.get("summary") or adapter_status
+        else:
+            result_state = ""
     return {
         "reply_text": "游戏已返回执行结果。",
         "card": {
             "type": "game_handoff",
             "data": {
-                "target": state["active_status"]["display_name"],
+                "target": target_label,
                 "action": intent.game_action,
-                "text": result["message"],
-                "state": result["state"],
+                "text": result.get("message") or result.get("spoken_text") or "动作已执行。",
+                "state": result_state,
             },
         },
     }
@@ -528,7 +614,10 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
     if kind == "live_history":
         return dispatcher.live_history(char, topic)
     if kind in {"game_status", "game_handoff"}:
-        return dispatcher.game_action(intent, request_id)
+        res = dispatcher.game_action(intent, request_id)
+        if inspect.isawaitable(res):
+            return await res
+        return res
     if kind in {"event_details", "event_author", "event_reply", "remember_event"}:
         event = events.get(focus if reference is None else reference, (None, None))[1]
         if event is None:

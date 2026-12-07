@@ -312,6 +312,7 @@ def test_live_phase2_rest_routes_contract(settings):
         )
         assert dg_res.status_code == 200
         assert dg_res.json()["status"] == "started"
+        client.post("/api/v1/live/draw-and-guess/stop").raise_for_status()
 
         # Turtle Soup start / hint / reveal
         ts_start = client.post("/api/v1/live/shows/turtle-soup/start", json={"genre": "daily", "use_llm": False})

@@ -1,9 +1,30 @@
-import type { LiveQueueItem, SongLyricsLine, SongQuality } from "./types";
+import type {
+  LiveQueueItem,
+  SongLyricsLine,
+  SongQuality,
+  WindingDownBlockingTask,
+} from "./types";
+
+export function formatBlockingTasks(
+  tasks?: readonly WindingDownBlockingTask[] | null
+): string[] {
+  if (!Array.isArray(tasks)) return [];
+  return tasks
+    .map((item) => {
+      if (typeof item === "string") return item.trim();
+      if (item && typeof item === "object") {
+        return String(item.name || item.id || item.kind || "").trim();
+      }
+      return "";
+    })
+    .filter(Boolean);
+}
 
 export type LiveControlAction =
   | "start"
   | "pause"
   | "resume"
+  | "wind_down"
   | "stop"
   | "mute"
   | "unmute"
@@ -23,7 +44,7 @@ export function liveActionDisabled(
   { enabled = false }: { enabled?: boolean } = {}
 ): boolean {
   const state = status.state || "stopped";
-  if (!enabled && !(action === "stop" && state !== "stopped")) {
+  if (!enabled && !((action === "stop" || action === "wind_down") && state !== "stopped")) {
     return true;
   }
   switch (action) {
@@ -33,6 +54,8 @@ export function liveActionDisabled(
       return !["live", "degraded"].includes(state);
     case "resume":
       return !["paused", "degraded"].includes(state);
+    case "wind_down":
+      return !["live", "paused", "degraded"].includes(state);
     case "stop":
       return state === "stopped";
     case "mute":

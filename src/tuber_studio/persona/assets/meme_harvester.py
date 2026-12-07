@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import ipaddress
 import json
 import math
@@ -58,8 +59,8 @@ _AD_QR_RE = re.compile(
     r"进群|扣扣群|QQ群|\bQR\b|https?://)",
     re.I,
 )
-_WHALE_MEME_CUE_RE = re.compile(
-    r"(?:whale|aqua|大肥鱼|小鲸鱼|鲸鱼|表情包|表情|梗图|斗图|配图|收图|存图|偷图|好图|可爱|萌|贴贴|图)",
+_GENERIC_MEME_CUE_RE = re.compile(
+    r"(?:表情包|表情|梗图|斗图|配图|收图|存图|偷图|好图|可爱|萌|贴贴|图)",
     re.I,
 )
 _VALID_EMOTIONS = frozenset(Emotion.__args__)
@@ -120,7 +121,28 @@ def parse_public_https_url(raw: str) -> httpx.URL:
     return url
 
 
-def passes_comment_coarse_filter(text: str | None, attachments: list | tuple | None) -> bool:
+def _character_cue_keywords(character: dict | None = None) -> tuple[str, ...]:
+    if not isinstance(character, dict):
+        return ()
+    words: list[str] = []
+    for raw in (
+        character.get("id"),
+        character.get("name"),
+        character.get("display_name"),
+        *(character.get("aliases") or ()),
+    ):
+        val = str(raw or "").strip()
+        if len(val) >= 2 and val.casefold() not in {w.casefold() for w in words}:
+            words.append(val)
+    return tuple(words)
+
+
+def passes_comment_coarse_filter(
+    text: str | None,
+    attachments: list | tuple | None,
+    *,
+    character: dict | None = None,
+) -> bool:
     """Fast rule filter for passive comment attachment harvesting (no network or LLM)."""
     items = attachments or ()
     has_image = any(
@@ -135,8 +157,10 @@ def passes_comment_coarse_filter(text: str | None, attachments: list | tuple | N
     cleaned = without_article_links(raw, dict_items) if dict_items else raw
     if _AD_QR_RE.search(cleaned):
         return False
-    if len(raw) > 400 and not _WHALE_MEME_CUE_RE.search(raw):
-        return False
+    if len(raw) > 400 and not _GENERIC_MEME_CUE_RE.search(raw):
+        lowered = raw.casefold()
+        if not any(kw.casefold() in lowered for kw in _character_cue_keywords(character)):
+            return False
     return True
 
 
@@ -678,6 +702,26 @@ class MemeHarvester:
             )
         return qid
 
+    def _active_character_card(self, character_id: str | None = None) -> dict:
+        if self.runtime is not None and isinstance(getattr(self.runtime, "character", None), dict):
+            rt_char = self.runtime.character
+            if not character_id or rt_char.get("id") == character_id:
+                return rt_char
+        if self.store is not None and callable(getattr(self.store, "character", None)):
+            try:
+                return self.store.character(character_id) if character_id else self.store.character()
+            except Exception:
+                pass
+        return {}
+
+    def _resolved_character_id(self, character_id: str | None = None) -> str:
+        if character_id and str(character_id).strip():
+            return str(character_id).strip()
+        card = self._active_character_card()
+        if isinstance(card, dict) and card.get("id"):
+            return str(card["id"])
+        return "whale"
+
     async def screen_stage2(
         self,
         content: bytes,
@@ -694,9 +738,11 @@ class MemeHarvester:
         manifest_entry: dict | None = None,
         queue_id: str | None = None,
         image_url: str = "",
-        character_id: str = "whale",
+        character_id: str | None = None,
     ) -> dict:
         """Stage 2 screening: optional manifest fast-path or vision classification + inbox/catalog routing."""
+        target_char_id = self._resolved_character_id(character_id)
+        char_card = self._active_character_card(target_char_id)
         source_valid = MemeSource.model_validate(source).model_dump()
         license_valid = MemeLicense.model_validate(license).model_dump()
 
@@ -712,7 +758,7 @@ class MemeHarvester:
             ):
                 labels = _normalize_labels(manifest_entry.get("tags", []), manifest_entry.get("description", ""))
                 asset = await self.catalog.register(
-                    character_id,
+                    target_char_id,
                     content,
                     title=_clean_title(raw_title),
                     emotions=list(dict.fromkeys(raw_emotions)),
@@ -755,8 +801,20 @@ class MemeHarvester:
                         )
                         else nullcontext()
                     )
+                    classify_fn = provider.classify_meme_image
+                    sig_params = inspect.signature(classify_fn).parameters
+                    supports_char = "character" in sig_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                    )
                     async with slot:
-                        vision_result = await provider.classify_meme_image(frames, context_hint=context_hint)
+                        if supports_char:
+                            vision_result = await classify_fn(
+                                frames,
+                                context_hint=context_hint,
+                                character=char_card or None,
+                            )
+                        else:
+                            vision_result = await classify_fn(frames, context_hint=context_hint)
                 except Exception as err:
                     vision_error = str(err)
 
@@ -798,15 +856,19 @@ class MemeHarvester:
             )
             return {"outcome": "pending_vision", "queue_id": qid, "error": vision_error}
 
-        is_whale = bool(vision_result.get("is_whale_aqua"))
+        is_match = bool(
+            vision_result["matches_character"]
+            if "matches_character" in vision_result
+            else vision_result.get("is_whale_aqua")
+        )
         clean_ok = bool(vision_result.get("clean_ok"))
         try:
             confidence = float(vision_result.get("confidence", 0.0))
         except (TypeError, ValueError):
             confidence = 0.0
 
-        if not (is_whale and clean_ok and confidence >= VISION_PASS_CONFIDENCE):
-            reason = f"vision_rejected:whale={is_whale},clean={clean_ok},conf={confidence:.2f}"
+        if not (is_match and clean_ok and confidence >= VISION_PASS_CONFIDENCE):
+            reason = f"vision_rejected:match={is_match},clean={clean_ok},conf={confidence:.2f}"
             self._upsert_discard_cache(stage1["sha256"], stage1["dhash"], reason)
             return {"outcome": "discarded", "reason": reason}
 
@@ -816,7 +878,7 @@ class MemeHarvester:
 
         if channel == "remote_feed" and auto_approve:
             asset = await self.catalog.register(
-                character_id,
+                target_char_id,
                 content,
                 title=title,
                 emotions=emotions,
@@ -1157,6 +1219,7 @@ class MemeHarvester:
 
         queued = 0
         bytes_map = image_bytes_by_url or {}
+        active_char = self._active_character_card()
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -1164,7 +1227,7 @@ class MemeHarvester:
             if not isinstance(attachments, list) or not attachments:
                 continue
             text = str(item.get("content") or item.get("text") or "")
-            if not passes_comment_coarse_filter(text, attachments):
+            if not passes_comment_coarse_filter(text, attachments, character=active_char or None):
                 continue
             comment_id = str(item.get("comment_id") or "")
             author = str(item.get("display_name") or item.get("author_name") or item.get("username") or "").strip()
@@ -1881,8 +1944,9 @@ class MemeHarvester:
         tags: list[str] | None = None,
         description: str | None = None,
         usage_scope: Literal["all_channels", "interaction_only"] | None = None,
-        character_id: str = "whale",
+        character_id: str | None = None,
     ) -> dict:
+        target_char_id = self._resolved_character_id(character_id)
         async with self._inbox_lock:
             row = self.store.one("SELECT * FROM meme_inbox WHERE item_id=? AND status='pending'", (item_id,))
             if row is None:
@@ -1895,7 +1959,7 @@ class MemeHarvester:
             final_desc = description if description is not None else item["description"]
             final_scope = usage_scope if usage_scope is not None else item["usage_scope"]
             asset = await self.catalog.register(
-                character_id,
+                target_char_id,
                 content,
                 title=final_title,
                 emotions=final_emotions,
@@ -1935,7 +1999,7 @@ class MemeHarvester:
         item_ids: list[str],
         *,
         usage_scope: Literal["all_channels", "interaction_only"] | None = None,
-        character_id: str = "whale",
+        character_id: str | None = None,
     ) -> dict:
         if action not in {"approve", "reject"}:
             raise ValueError("批量操作须为 approve 或 reject")

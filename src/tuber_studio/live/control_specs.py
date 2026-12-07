@@ -17,6 +17,7 @@ from ..core.control_plane import (
     RiskTier,
     flatten_dotted_dict,
 )
+from ..core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig
 from .games.interactive_rules import (
     DrawAndGuessRule,
     GameLivestreamRule,
@@ -207,7 +208,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
             "scene.oc_variant",
             "OC 立绘形象版本",
             {"type": "string", "enum": ["mature", "q"]},
-            description="切换 Aqua OC 形象版本（mature 常规版 / q Q版）",
+            description="切换 OC 形象版本（mature 常规版 / q Q版）",
         )
     )
 
@@ -225,8 +226,37 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("weather", "直播天气地点"),
         ("idle", "冷场自动接话开关"),
         ("idle_text", "固定冷场台词"),
+        ("wind_down_timeout_minutes", "收尾下播等待超时 (分钟)"),
     ):
         add_model(f"options.{field_name}", title, LiveOptions, field_name)
+
+    for field_name, title in (
+        ("enabled_plugins", "已启用直播插件列表"),
+        ("active_slot_plugins", "互斥槽位当前激活插件"),
+        ("rotation_enabled", "插件自动轮播开关"),
+        ("rotation_pool", "插件轮播候选池"),
+        ("rotation_trigger", "插件轮播触发方式"),
+        ("rotation_interval_minutes", "插件轮播间隔 (分钟)"),
+        ("plugin_settings", "插件自定义参数"),
+    ):
+        add_model(f"plugins.{field_name}", title, LivePluginSessionConfig, field_name)
+
+    specs.append(
+        _custom_spec(
+            "plugins.switch_active",
+            "切换当前舞台插件",
+            {"type": "string", "minLength": 1, "maxLength": 48},
+            description="将指定插件切换为对应互斥槽位的当前活跃插件",
+            allowed_scopes=_SESSION_ONLY,
+            kind="action",
+        )
+    )
+
+    for field_name, title in (
+        ("rules", "礼物语义与效果映射规则"),
+        ("unmatched_default_meaning", "未匹配礼物默认语义"),
+    ):
+        add_model(f"gifts.{field_name}", title, GiftCatalogConfig, field_name)
 
     add_model("music.enabled", "在线点歌总开关", SongRequestSettings, "enabled")
     for field_name, title in (
@@ -413,6 +443,17 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     )
     specs.append(
         _custom_spec(
+            "session.wind_down",
+            "优雅收尾下播",
+            {"type": ["boolean", "string", "object", "null"]},
+            description="进入收尾下播阶段，等待当前回合或歌曲结束后自然告别并停止直播",
+            risk_tier="T1",
+            allowed_scopes=_SESSION_ONLY,
+            kind="action",
+        )
+    )
+    specs.append(
+        _custom_spec(
             "schedule.create",
             "创建定时直播计划",
             {
@@ -451,7 +492,9 @@ _ACTION_TARGETS = frozenset(
         "rundown.skip_segment",
         "rundown.jump_segment",
         "overrides.clear",
+        "plugins.switch_active",
         "session.start",
+        "session.wind_down",
         "schedule.create",
     }
 )
@@ -521,7 +564,38 @@ def _validate_target_value(target: str, value: Any) -> Any:
         if not isinstance(value, str) or not value.strip():
             raise ValueError("请提供目标环节 ID")
         return value.strip()
+    if target == "plugins.switch_active":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("请提供目标插件 ID")
+        return value.strip()
     return value
+
+
+def _updated_plugin_config_patch(
+    current_cfg: dict[str, Any], field: str, val: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build candidate plugin config & session override patch while pruning stale disabled refs."""
+    patch: dict[str, Any] = {f"plugins.{field}": val}
+    candidate = dict(current_cfg)
+    candidate[field] = val
+    if field == "enabled_plugins":
+        enabled_set = set(val or ())
+        pool = [pid for pid in (candidate.get("rotation_pool") or ()) if pid in enabled_set]
+        if pool != list(candidate.get("rotation_pool") or ()):
+            candidate["rotation_pool"] = pool
+            patch["plugins.rotation_pool"] = pool
+        slots = {
+            slot: pid
+            for slot, pid in (candidate.get("active_slot_plugins") or {}).items()
+            if pid in enabled_set
+        }
+        if slots != dict(candidate.get("active_slot_plugins") or {}):
+            candidate["active_slot_plugins"] = slots
+            patch["plugins.active_slot_plugins"] = slots
+        if candidate.get("rotation_enabled") and len(pool) < 2:
+            candidate["rotation_enabled"] = False
+            patch["plugins.rotation_enabled"] = False
+    return candidate, patch
 
 
 class LiveControlProvider:
@@ -597,6 +671,8 @@ class LiveControlProvider:
             rules = session.interactive_rules.base_rules().model_dump()
             fine = session.base_fine_settings()
             plan = session.rundown.base_plan().model_dump()
+            plugins_cfg = session.plugin_registry.base_config().model_dump()
+            gifts_cfg = session.gift_catalog.base_catalog().model_dump()
             preset_id = None
         else:
             ls = session.media.layout_state()
@@ -608,6 +684,8 @@ class LiveControlProvider:
             rules = session.interactive_rules.get_rules().model_dump()
             fine = session.fine_settings()
             plan = session.rundown.plan().model_dump()
+            plugins_cfg = session.plugin_registry.config().model_dump()
+            gifts_cfg = session.gift_catalog.catalog().model_dump()
             preset_id = (session.overrides.active() or {}).get("preset_id")
 
         return {
@@ -622,6 +700,17 @@ class LiveControlProvider:
                 "height": scene["height"],
             },
             "options": opts,
+            "plugins": plugins_cfg,
+            "available_plugins": [
+                {
+                    "id": item["manifest"]["id"],
+                    "name": item["manifest"]["name"],
+                    "category": item["manifest"]["category"],
+                    "exclusive_slots": item["manifest"]["exclusive_slots"],
+                }
+                for item in session.plugin_registry.list_plugins()
+            ],
+            "gifts": gifts_cfg,
             "music": {
                 **music_cfg,
                 "enabled": online_cfg["enabled"],
@@ -645,6 +734,10 @@ class LiveControlProvider:
         session = _live_session(runtime)
         if target == "session.start":
             return session.state == "live"
+        if target == "session.wind_down":
+            return session.state == "winding_down"
+        if target == "plugins.switch_active":
+            return session.plugin_registry.config().active_slot_plugins.get("stage_activity")
         if target == "schedule.create":
             return None
         if target == "overrides.clear":
@@ -698,6 +791,17 @@ class LiveControlProvider:
             plan = session.rundown.base_plan().model_dump()
             plan[field] = val
             return session.rundown.save_plan(plan).model_dump()
+        if target.startswith("plugins."):
+            field = target.split(".", 1)[1]
+            cfg, _ = _updated_plugin_config_patch(
+                session.plugin_registry.base_config().model_dump(), field, val
+            )
+            return session.plugin_registry.save_config(cfg, host=session).model_dump()
+        if target.startswith("gifts."):
+            field = target.split(".", 1)[1]
+            cfg = session.gift_catalog.base_catalog().model_dump()
+            cfg[field] = val
+            return session.gift_catalog.save_catalog(cfg).model_dump()
         raise ValueError(f"持久模式不支持操作: {target}")
 
     async def apply_op(
@@ -774,6 +878,12 @@ class LiveControlProvider:
             res = await session.control("start")
             state = res.get("state", "live") if isinstance(res, dict) else "live"
             return {"started": True, "state": str(state or "live")}
+        if op.target == "session.wind_down":
+            reason = val if isinstance(val, str) and val.strip() else str((op.params or {}).get("reason") or "对话指令触发收尾下播")
+            return await session.request_wind_down(reason=reason, source="chat")
+        if op.target == "plugins.switch_active":
+            force = bool((op.params or {}).get("force", False))
+            return await session.plugin_registry.activate_plugin(session, str(val), force=force)
         if op.target == "overrides.clear":
             return await self.clear_overrides(runtime)
         if op.target == "rundown.extend_minutes":
@@ -803,7 +913,22 @@ class LiveControlProvider:
                 field = op.target.split(".", 2)[2]
                 session.rundown.plan().model_copy(update={field: val})
                 session.rundown.plan().model_validate(session.rundown.plan().model_dump() | {field: val})
-            res = session.overrides.apply_session_patch({op.target: val})
+            elif op.target.startswith("plugins."):
+                field = op.target.split(".", 1)[1]
+                candidate, plugin_patch = _updated_plugin_config_patch(
+                    session.plugin_registry.config().model_dump(), field, val
+                )
+                validation = session.plugin_registry.validate_configuration(candidate, host=session)
+                if not validation.valid:
+                    reasons = "；".join(item.reason for item in validation.conflicts)
+                    raise ValueError(f"插件配置互斥校验失败: {reasons}")
+                res = session.overrides.apply_session_patch(plugin_patch)
+            elif op.target.startswith("gifts."):
+                field = op.target.split(".", 1)[1]
+                GiftCatalogConfig.model_validate(session.gift_catalog.catalog().model_dump() | {field: val})
+                res = session.overrides.apply_session_patch({op.target: val})
+            else:
+                res = session.overrides.apply_session_patch({op.target: val})
 
         if op.target == "preset" or op.target.startswith("scene."):
             await session.send_overlay({"type": "scene"})

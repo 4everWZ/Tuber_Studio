@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from ....core.models import StrictModel
-from ....live.facade import PvZAdapter, StardewValleyAdapter
+from ....live.facade import live_facade
 from ..delivery import NON_NARRATIVE
 from ..runtime import MAX_STEPS, ReceiptCondition
 
@@ -136,8 +136,8 @@ class LiveText(StrictModel):
 
 
 class GameAction(StrictModel):
-    game: Literal["stardew_valley", "pvz"]
-    action: str = Field(min_length=1, max_length=40)
+    game: str = Field(min_length=1, max_length=48)
+    action: str = Field(min_length=1, max_length=60)
 
 
 class ToolSequence(StrictModel):
@@ -171,7 +171,42 @@ _CONDITION_CUES = {
     "video_has_only_subtitles": re.compile(r"(?:如果|若|只在|只有在|当)[^，。！？；]{0,25}(?:只有字幕|仅有字幕)"),
     "game_has_unwatered_crops": re.compile(r"(?:如果|若|只在|还有|仍有)[^，。！？；]{0,20}(?:没浇水|未浇水|待浇水|需要浇水)"),
 }
-_GAME_ACTIONS = {adapter.name: sorted(adapter.actions | {"step"}) for adapter in (PvZAdapter, StardewValleyAdapter)}
+def _action_name(item) -> str:
+    if isinstance(item, dict):
+        return str(item.get("action") or item.get("name") or item.get("id") or "").strip()
+    return str(item or "").strip()
+
+
+def resolve_game_actions(runtime=None) -> dict[str, list[str]]:
+    """Resolve per-game/plugin action lists dynamically via live_facade(runtime)."""
+    if runtime is None:
+        return {}
+    try:
+        facade = live_facade(runtime)
+        games_fn = getattr(facade, "available_chat_games", None)
+        if callable(games_fn):
+            out: dict[str, list[str]] = {}
+            for item in games_fn() or ():
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                gid = str(item["id"]).strip()
+                actions = sorted({act for a in (item.get("actions") or ()) if (act := _action_name(a))} | {"step"})
+                if gid:
+                    out[gid] = actions
+            if out:
+                return out
+        status = facade.game_status() if hasattr(facade, "game_status") else {}
+        active_id = status.get("active_game_id") if isinstance(status, dict) else None
+        if active_id:
+            supported = facade.supported_game_actions() if hasattr(facade, "supported_game_actions") else ()
+            return {str(active_id): sorted({str(a) for a in supported if a} | {"step"})}
+    except Exception:
+        return {}
+    return {}
+
+
+# Fallback compatibility mapping for callers importing schemas directly without runtime.
+_GAME_ACTIONS: dict[str, list[str]] = {}
 _RESULT_CONDITIONS = {
     "video_has_only_subtitles": ReceiptCondition(tool="inspect_video", path="viewing", operator="eq", value="subtitles_only"),
     "game_has_unwatered_crops": ReceiptCondition(tool="game_status", path="state.unwatered_crops", operator="gt", value=0),

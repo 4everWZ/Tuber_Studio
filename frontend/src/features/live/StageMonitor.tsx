@@ -75,13 +75,15 @@ export function StageMonitor({
 
   const phase = view?.muted
     ? "已静音"
-    : playback?.paused
-      ? "歌曲已暂停"
-      : audible
-        ? "正在播出"
-        : playback
-          ? "等待播放器确认"
-          : (current?.status ? JOB_LABELS[current.status] : undefined) || "空闲";
+    : view?.state === "winding_down"
+      ? "正在收尾下播"
+      : playback?.paused
+        ? "歌曲已暂停"
+        : audible
+          ? "正在播出"
+          : playback
+            ? "等待播放器确认"
+            : (current?.status ? JOB_LABELS[current.status] : undefined) || "空闲";
 
   const qualityText = formatSongQuality(playback?.song?.song?.quality);
   const trackDetails = song
@@ -239,7 +241,7 @@ export function StageMonitor({
         <div className={styles.stageFooterMeta}>
           <span className={styles.deskHint} data-desk-portrait>
             {view
-              ? `${view.character?.name || "Aqua"} · ${view.performance?.pets_enabled ? "显示形象" : "已隐藏形象"}`
+              ? `${view.character?.name || "当前主播"} · ${view.performance?.pets_enabled ? "显示形象" : "已隐藏形象"}`
               : ""}
           </span>
           <span className={styles.deskHint}>本地预览静音，声音仅由 OBS 输出</span>

@@ -1,5 +1,6 @@
 import styles from "./OverlayPlayer.module.css";
 import type { OvertimeHudProps } from "./consoleTypes";
+import { formatBlockingTasks } from "./liveControls";
 
 const COLD_TIER_LABELS: Record<number, string> = {
   0: "活跃互动",
@@ -41,6 +42,8 @@ export function OvertimeHud({
   const activeColdDirector =
     coldDirector !== undefined ? coldDirector : shows?.cold_director ?? null;
   const activeRundown = rundown !== undefined ? rundown : shows?.rundown ?? null;
+  const isWindingDown = shows?.state === "winding_down" || Boolean(shows?.winding_down?.active);
+  const blockingTasks = formatBlockingTasks(shows?.winding_down?.blocking_tasks);
 
   const threshold =
     activeOvertime?.threshold && activeOvertime.threshold > 0 ? activeOvertime.threshold : 100;
@@ -49,7 +52,7 @@ export function OvertimeHud({
   const hasColdTier = typeof activeColdDirector?.tier === "number";
   const showRundownPill = Boolean(activeRundown?.active);
 
-  if (!activeOvertime?.active && !hasColdTier && !showRundownPill) {
+  if (!activeOvertime?.active && !hasColdTier && !showRundownPill && !isWindingDown) {
     return null;
   }
 
@@ -67,7 +70,7 @@ export function OvertimeHud({
       {activeOvertime?.active && (
         <section id="overtime-hud" className={styles.overtimeHud}>
           <div className={styles.overtimeHeader}>
-            <span>🍚 白饭加班能量条</span>
+            <span>⚡ 加班能量条</span>
             <span id="overtime-countdown">
               下班倒计时 {formatCountdown(activeOvertime.remaining_seconds)}
             </span>
@@ -89,7 +92,7 @@ export function OvertimeHud({
             <div className={styles.overtimeFill} style={{ width: `${energyPct}%` }} />
           </div>
           <p id="overtime-status-line" className={styles.overtimeLine}>
-            {activeOvertime.last_event_line || "准点打卡干白饭中，别随便投喂续命啊！"}
+            {activeOvertime.last_event_line || "准点待命中，收到礼物会积攒加班能量！"}
           </p>
         </section>
       )}
@@ -113,6 +116,12 @@ export function OvertimeHud({
                 ? "等待本局结束"
                 : formatCountdown(activeRundown.remaining_seconds)}
           </span>
+        </div>
+      )}
+      {isWindingDown && (
+        <div id="winding-down-stage-pill" className={styles.rundownPill} data-stage-winding-down>
+          <span>⏳ 正在收尾下播</span>
+          {blockingTasks.length > 0 && <span>等待：{blockingTasks.join("、")}</span>}
         </div>
       )}
     </aside>

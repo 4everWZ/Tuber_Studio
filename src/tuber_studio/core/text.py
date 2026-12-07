@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 
 # A local transport/storage resource bound, not a claimed Bilibili word limit.
 MAX_OPERATION_TEXT_BYTES = 256 * 1024
@@ -94,13 +95,10 @@ def verified_comment_quote(source, quote):
 
 
 AVALON_CLICHE_TICS: tuple[str, ...] = (
-    "本鲸",
     "低功耗",
     "散热风扇",
-    "热白饭",
     "节能模式",
     "待机模式",
-    "小鱼干",
 )
 AVALON_COMBATIVE_WORDS: tuple[str, ...] = (
     "骂",
@@ -141,13 +139,24 @@ def detect_sampling_jargon(text: str) -> list[str]:
     return hits
 
 
-def detect_cliche_tic(text: str, recent_texts: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """Detect overused persona tics that also appeared in recent account drafts/comments."""
+def detect_cliche_tic(
+    text: str,
+    recent_texts: list[str] | tuple[str, ...] = (),
+    *,
+    blacklist: Sequence[str] = (),
+) -> list[str]:
+    """Detect overused AI-tic phrases or card blacklist terms repeated in recent account drafts/comments."""
     body = str(text or "")
     if not body or not recent_texts:
         return []
     recent = [str(item or "") for item in recent_texts if item]
-    return [tic for tic in AVALON_CLICHE_TICS if tic in body and any(tic in prev for prev in recent)]
+    candidates = list(AVALON_CLICHE_TICS)
+    for term in blacklist:
+        if isinstance(term, str):
+            cleaned = term.strip()
+            if len(cleaned) >= 2 and cleaned not in candidates:
+                candidates.append(cleaned)
+    return [tic for tic in candidates if tic in body and any(tic in prev for prev in recent)]
 
 
 def assess_avalon_risk(

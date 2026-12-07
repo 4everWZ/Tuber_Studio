@@ -212,6 +212,7 @@ export interface BuildTreeParams {
   activities?: ActivityItem[];
   comments?: CommentRecord[];
   detailsByKey?: Record<string, QueueDetail>;
+  characterName?: string;
 }
 
 export function buildVideoContextTree({
@@ -221,6 +222,7 @@ export function buildVideoContextTree({
   activities = [],
   comments = [],
   detailsByKey = {},
+  characterName,
 }: BuildTreeParams): VideoContextTreeData {
   const taskByBvid = new Map<string, BrowsingTask>();
   for (const task of tasks) {
@@ -440,15 +442,16 @@ export function buildVideoContextTree({
         });
       }
 
-      // 5. Drafted Aqua reply
+      // 5. Drafted character reply
       const draftText = detail?.text || intent?.text || comment?.draft?.text || "";
       if (draftText) {
         const isSent = row.status === "published";
+        const actorName = characterName?.trim() || "当前角色";
         pushTurn({
           id: `draft-${rowKey}`,
-          author: "Aqua",
+          author: actorName,
           role: isSent ? "aqua" : "draft",
-          roleLabel: isSent ? "Aqua 已发" : "Aqua 草稿",
+          roleLabel: isSent ? `${actorName} 已发` : `${actorName} 草稿`,
           text: draftText,
         });
       }

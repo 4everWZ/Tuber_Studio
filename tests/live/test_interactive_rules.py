@@ -114,7 +114,7 @@ def test_match_game_action(service):
     # Gift asking to water crops in Stardew Valley
     gift_ev = Event(
         type="gift",
-        text="大肥鱼快去给农作物浇水！",
+        text="快去给农作物浇水！",
         metadata={"gift_name": "小心心", "price": 10},
     )
     action, label = service.match_game_action(gift_ev, "stardew_valley")

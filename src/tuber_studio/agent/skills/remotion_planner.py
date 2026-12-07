@@ -91,8 +91,8 @@ def resolve_duration_and_scenes(
 
 def _build_planner_system_message(char: dict[str, Any], intent: str) -> dict[str, str]:
     profile = resident_character_profile(char or {})
-    name = str(profile.get("name") or "Aqua")
-    desc = str(profile.get("self_description") or "白发鲸鱼娘，日常轻傲娇吐槽与本地开发者搭档")
+    name = str(profile.get("name") or (char or {}).get("display_name") or "当前角色")
+    desc = str(profile.get("self_description") or "本地常驻虚拟创作伙伴")
     style = str(profile.get("speaking_style") or "自然口语短句，节奏明快")
     return {
         "role": "system",
@@ -313,9 +313,11 @@ def build_cinematic_fallback_scenes(
     available_memes: list[dict[str, Any]], video_mode: VideoMode = "commentary", brief_text: str = "",
     research_bundle: dict[str, Any] | None = None, candidates: Sequence[dict[str, Any]] = (),
     pinned_meme_ids: Sequence[str] = (), uploaded_image_files: Sequence[str] = (), uploaded_video_files: Sequence[str] = (),
+    character: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build multi-chapter cinematic scenes across all 6 modes and 10 Remotion templates."""
     lead, bundle = topic[:48], research_bundle or {}
+    char_name = str((character or {}).get("display_name") or (character or {}).get("name") or "").strip()
     points = _extract_points(brief_text, bundle, candidates, topic)
     modules = [str(m) for m in (bundle.get("modules") or ())]
     meme_ids, used_memes = {m["id"] for m in available_memes}, set()
@@ -331,13 +333,18 @@ def build_cinematic_fallback_scenes(
     showcase_url = next((str(s.get("url")) for s in sources if s.get("url") and "github.com/" in str(s["url"]).lower()), "") or next((str(s.get("url")) for s in sources if s.get("url")), "")
     lines_range = DURATION_PRESETS[duration_preset]["lines_per_scene"]
     lines_per_scene = lines_range[0] if target_scenes <= 6 else lines_range[1]
+    intro_greeting = (
+        (f"你好呀，我是{char_name}，你的本地创作搭档！", "今天带你逛一圈我的创作工坊与日常工作流。", [char_name, "创作工坊"])
+        if char_name
+        else ("你好呀，我是你的本地创作搭档！", "今天带你逛一圈创作工坊与日常工作流。", ["创作搭档", "创作工坊"])
+    )
     hook_lines_map = {
         "daily_vlog": (f"今天把{lead[:12]}的实验日志摊开聊聊！", "从翻车现场到调参对比，一镜一镜看变化。", ["实验日志", "调参对比"]),
         "watched_roundup": (f"最近刷完这波视频，{lead[:12]}最有话聊！", "不水时长，直接按看点串起一期精华盘点。", ["精华盘点", "不水时长"]),
         "project_showcase": (f"{lead[:14]}到底解决了什么痛点？", "先看架构设计，再带大家逛一圈真实界面。", ["架构设计", "真实界面"]),
-        "explainer": (f"为什么{lead[:12]}总让人一头雾水？", "别背概念啦，本鲸拆成流程图一步步讲透。", ["流程图", "一步步讲透"]),
-        "self_intro": ("你好呀，我是 Aqua，你的本地鲸鱼搭档！", "今天带你逛一圈我的创作工坊与日常工作流。", ["Aqua", "创作工坊"]),
-        "commentary": (f"等等，{lead[:14]}这事也太真实了。", "别光跟着点头，本鲸直接把重点拎出来聊。", ["太真实了", "重点"]),
+        "explainer": (f"为什么{lead[:12]}总让人一头雾水？", "别背概念啦，我拆成流程图一步步讲透。", ["流程图", "一步步讲透"]),
+        "self_intro": intro_greeting,
+        "commentary": (f"等等，{lead[:14]}这事也太真实了。", "别光跟着点头，我直接把重点拎出来聊。", ["太真实了", "重点"]),
     }
     h0, h1, h_emp = hook_lines_map.get(video_mode, hook_lines_map["commentary"])
     hook_scene: dict[str, Any] = {
@@ -409,7 +416,8 @@ def build_cinematic_fallback_scenes(
     outro_tpl = "TimelineSummary" if video_mode in {"project_showcase", "explainer", "watched_roundup"} else "MemeCutaway"
     if last_tpl == outro_tpl:
         outro_tpl = "QuoteSpotlight"
-    outro_citation = showcase_url[:120] if video_mode == "project_showcase" and showcase_url else str((sources[0].get("url") or sources[0].get("title")) if sources else "Aqua 浅海手账")[:120]
+    default_label = f"{char_name} 创作手账" if char_name else "创作工坊手账"
+    outro_citation = showcase_url[:120] if video_mode == "project_showcase" and showcase_url else str((sources[0].get("url") or sources[0].get("title")) if sources else default_label)[:120]
     outro_scene: dict[str, Any] = {
         "scene_id": "scene_outro", "template": outro_tpl, "chapter_title": "总结与互动",
         "heading": "开源地址与适用场景" if video_mode == "project_showcase" else "总结收工，评论区继续聊",
@@ -456,7 +464,12 @@ async def plan_cinematic_script_two_stage(
 ) -> tuple[dict[str, Any], str, str | None]:
     """Run legacy custom_planner_fn, Two-Stage LLM Director, or 6-mode cinematic fallback."""
     duration_preset, target_scenes = resolve_duration_and_scenes(args.video_mode, getattr(args, "duration_preset", None), getattr(args, "max_scenes", None))
-    intent = _ra.build_aqua_video_planner_intent(args.video_mode, pinned_meme_ids=pinned_meme_ids, uploaded_image_files=uploaded_image_files)
+    intent = _ra.build_aqua_video_planner_intent(
+        args.video_mode,
+        pinned_meme_ids=pinned_meme_ids,
+        uploaded_image_files=uploaded_image_files,
+        character=char,
+    )
     sys_msg = system_message or _build_planner_system_message(char, intent)
     packet = {
         "topic": args.topic, "video_mode": args.video_mode, "duration_preset": duration_preset, "brief_text": args.brief_text,
@@ -514,10 +527,25 @@ async def plan_cinematic_script_two_stage(
         topic=args.topic, style_note=args.style_note, sources=sources, target_scenes=target_scenes, duration_preset=duration_preset,
         available_memes=available_memes, video_mode=args.video_mode, brief_text=args.brief_text, research_bundle=research_bundle,
         candidates=candidates, pinned_meme_ids=pinned_meme_ids, uploaded_image_files=uploaded_image_files, uploaded_video_files=uploaded_video_files,
+        character=char,
     )
+    char_name = str((char or {}).get("display_name") or (char or {}).get("name") or "").strip()
+    summary_prefix = f"{char_name} 围绕" if char_name else "围绕"
+    dynamic_tags = [
+        t
+        for t in dict.fromkeys(
+            [
+                str((char or {}).get("display_name") or "").strip(),
+                str((char or {}).get("name") or "").strip(),
+                "创作手账",
+                args.video_mode[:16],
+            ]
+        )
+        if t
+    ]
     fallback_plan = {
-        "title": lead, "summary": f"Aqua 围绕「{args.topic[:100]}」的浅海手账创作。引用来源：" + "；".join(str(s.get("url") or s.get("title") or "") for s in sources[:3]),
-        "tags": ["Aqua", "浅海手账", args.video_mode[:16]], "video_mode": args.video_mode, "duration_preset": duration_preset,
+        "title": lead, "summary": f"{summary_prefix}「{args.topic[:100]}」的创作。引用来源：" + "；".join(str(s.get("url") or s.get("title") or "") for s in sources[:3]),
+        "tags": dynamic_tags, "video_mode": args.video_mode, "duration_preset": duration_preset,
         "fps": args.fps, "include_avatar": args.include_avatar, "bgm_enabled": args.bgm_enabled,
         "line_pause_seconds": args.line_pause_seconds, "scene_pause_seconds": args.scene_pause_seconds, "scenes": raw_scenes, "sources": sources,
     }
@@ -525,26 +553,30 @@ async def plan_cinematic_script_two_stage(
 
 
 def pitch_video_ideas(
-    *, candidates: Sequence[dict[str, Any]], public_memories: Sequence[dict[str, Any]], brief_hint: str = "", max_ideas: int = 5
+    *, candidates: Sequence[dict[str, Any]], public_memories: Sequence[dict[str, Any]], brief_hint: str = "", max_ideas: int = 5,
+    character: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate concrete VideoIdeaPitch items triaged across video modes and dynamic posts."""
     pitches: list[VideoIdeaPitch] = []
     hint = str(brief_hint or "").strip()
+    char_name = str((character or {}).get("display_name") or (character or {}).get("name") or "").strip()
+    narrator_label = char_name or "角色"
     if hint:
         assessment = assess_editorial_channel(hint, brief_text=hint)
         pitches.append(VideoIdeaPitch(
             idea_id="pitch_hint_focus", title=f"围绕「{hint[:24]}」做一期结构化实录", topic=hint[:160],
             channel=assessment.recommended_channel, video_mode=assessment.video_mode, duration_preset=assessment.duration_preset,
-            hook="先把最戳人的前后变化甩出来，再拆开每一步操作细节。", visual_angle="UIShowcase + ChartCompare 前后对比 + Aqua 实况解说",
+            hook="先把最戳人的前后变化甩出来，再拆开每一步操作细节。", visual_angle=f"UIShowcase + ChartCompare 前后对比 + {narrator_label}实况解说",
             source_refs=["operator_hint"], why_this_channel=assessment.reasoning,
         ))
     if len(candidates) >= 2:
         top_bvids = [str(c.get("bvid") or "") for c in candidates[:4] if c.get("bvid")]
         titles = "、".join(str(c.get("title") or c.get("bvid"))[:18] for c in candidates[:3])
+        roundup_prefix = f"{char_name} " if char_name else ""
         pitches.append(VideoIdeaPitch(
-            idea_id="pitch_watched_roundup", title="Aqua 近期看片盘点：这几部视频最值得拎出来聊",
+            idea_id="pitch_watched_roundup", title=f"{roundup_prefix}近期看片盘点：这几部视频最值得拎出来聊",
             topic=f"盘点近期看过的 {len(top_bvids)} 部视频（{titles}）", channel="video", video_mode="watched_roundup", duration_preset="standard",
-            hook="最近连刷了几部硬核视频，有几处反差细节不吐不快！", visual_angle="QuoteSpotlight 原句摘录 + ChartCompare 看点评分 + 鲸鱼表情包串场",
+            hook="最近连刷了几部硬核视频，有几处反差细节不吐不快！", visual_angle="QuoteSpotlight 原句摘录 + ChartCompare 看点评分 + 表情包串场",
             source_refs=top_bvids, why_this_channel="多部视频存在共同脉络与对比维度，适合做串联盘点视频。",
         ))
     elif len(candidates) == 1:
@@ -560,7 +592,7 @@ def pitch_video_ideas(
         pitches.append(VideoIdeaPitch(
             idea_id="pitch_lora_daily_vlog", title="LoRA 微调与本地实验日志：调参前后到底差在哪",
             topic="记录最近一次 LoRA 微调实验：数据集清理、前后效果对比与踩坑复盘", channel="video", video_mode="daily_vlog", duration_preset="standard",
-            hook="同样一段提示词，微调前像背书，微调后终于有点鲸鱼味了？", visual_angle="UIShowcase 样本截图 + ChartCompare 指标对比 + KineticStatement 结论",
+            hook="同样一段提示词，微调前像背书，微调后终于有点角色味了？", visual_angle="UIShowcase 样本截图 + ChartCompare 指标对比 + KineticStatement 结论",
             source_refs=["daily_vlog"], why_this_channel="微调过程具备明确前后对比与实验曲线，视觉信息增益高。",
         ))
     pitches.append(VideoIdeaPitch(
@@ -569,11 +601,11 @@ def pitch_video_ideas(
         hook="为什么本地写代码也能做出会卡点、有运镜的二次元杂谈视频？", visual_angle="ArchitectureFlow 数据流动画 + CodeWalkthrough 高亮 + UIShowcase 工作台演示",
         source_refs=["workspace_docs"], why_this_channel="项目架构与工作台界面需要流程图、代码与截图联动讲解。",
     ))
-    mem_hint = str(public_memories[0].get("content") or "刚结束一轮高强度调参，先干一碗热白饭保鲜")[:48] if public_memories else "刚把脚本跑通，先吃口白饭低功耗保鲜"
+    mem_hint = str(public_memories[0].get("content") or "刚结束一轮高强度调参，正好冒泡歇会儿")[:48] if public_memories else "刚把脚本跑通，正好冒泡歇会儿"
     pitches.append(VideoIdeaPitch(
         idea_id="pitch_light_dynamic", title="轻量动态随想：一句日常冒泡或下期预告",
         topic=f"发一条轻量动态分享：{mem_hint}", channel="dynamic", video_mode="commentary", duration_preset="short",
-        hook="一句话交代当下状态与下期预告，配一张鲸鱼表情包直接发。", visual_angle="单图动态卡片（无需做多镜视频）",
+        hook="一句话交代当下状态与下期预告，配一张表情包直接发。", visual_angle="单图动态卡片（无需做多镜视频）",
         source_refs=["public_memory"] if public_memories else [], why_this_channel="单点生活感或预告无需铺开多镜脚本，发动态更轻快自然。",
     ))
     return [item.model_dump(mode="json") for item in pitches[:max(1, min(10, int(max_ideas)))]]

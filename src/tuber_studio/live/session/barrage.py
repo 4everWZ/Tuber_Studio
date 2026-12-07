@@ -10,6 +10,22 @@ from ..activity_filter import ActivitySummary, LiveActivityFilter
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
 
+def _supports_lookup_json(provider) -> bool:
+    """Return True for structured JSON providers without breaking minimal generate/generate_live stubs."""
+    if callable(getattr(provider, "generate_live_json", None)):
+        return True
+    if not callable(getattr(provider, "generate_json", None)):
+        return False
+    if getattr(provider, "supports_operation_web_fetch", False):
+        return True
+    if "generate_json" in getattr(provider, "__dict__", {}):
+        return True
+    has_plain = callable(getattr(provider, "generate", None)) or callable(
+        getattr(provider, "generate_live", None)
+    )
+    return not has_plain
+
+
 class LiveSessionBarrageMixin:
     async def submit(self, event, *, online_snapshot=None, verified_account_id=None):
         if event.platform == HANDOFF_PLATFORM:
@@ -36,10 +52,16 @@ class LiveSessionBarrageMixin:
         status, reason = "queued", None
         if event.type == "idle" and not internal:
             raise ValueError("冷场任务只由直播调度器生成")
+        if event.type == "farewell" and not internal:
+            raise ValueError("下播告别任务只由直播调度器生成")
         metadata = dict(event.metadata)
         metadata.pop("_live_account", None)
         metadata.pop("_live_input", None)
         metadata.pop("_handoff_account", None)
+        if not internal:
+            metadata.pop("gift_context", None)
+            metadata.pop("plugin_outcomes", None)
+            metadata.pop("farewell_reason", None)
         for key in LIVE_OUTCOMES:
             metadata.pop(key, None)
         if event.platform == HANDOFF_PLATFORM and internal:
@@ -73,285 +95,91 @@ class LiveSessionBarrageMixin:
                     "at": event.timestamp.timestamp(),
                 })
             try:
-                if event.type in {"chat", "gift", "song"} and event.platform != HANDOFF_PLATFORM:
-                    wakeup = self.cold_director.on_viewer_activity()
-                    if wakeup:
-                        event = event.model_copy(
-                            update={"metadata": {**event.metadata, "cold_wakeup": wakeup}}
+                if event.type in {"chat", "gift"} and event.platform != HANDOFF_PLATFORM:
+                    if event.type == "chat":
+                        event, rundown_early = await self._handle_rundown_command(event)
+                        if rundown_early is not None:
+                            return rundown_early
+                        rundown_handled = any(
+                            k in event.metadata
+                            for k in ("rundown_vote_opened", "rundown_vote_progress", "rundown_chat_extended")
                         )
-                    if self.overtime_theater.active:
-                        ot_res = None
-                        if event.type == "gift":
-                            gname, coin, _ = self.interactive_rules.extract_gift_info(event)
-                            ot_res = self.overtime_theater.on_gift(
-                                user_id=event.platform_user_id or event.display_name,
-                                display_name=event.display_name,
-                                gift_name=gname,
-                                coins=coin,
+                        if not rundown_handled:
+                            outcomes = await self.plugin_registry.dispatch_event(
+                                self, event, gift_resolution=None
                             )
-                        elif event.type == "chat":
-                            ot_res = self.overtime_theater.on_chat(
-                                user_id=event.platform_user_id or event.display_name,
-                                display_name=event.display_name,
-                                text=event.text,
-                            )
-                        if ot_res and ot_res.get("extended"):
-                            event = event.model_copy(
-                                update={"metadata": {**event.metadata, "overtime_extended": ot_res}}
-                            )
-
-                if event.type == "chat" and event.platform != HANDOFF_PLATFORM:
-                    event, rundown_early = await self._handle_rundown_command(event)
-                    if rundown_early is not None:
-                        return rundown_early
-                    rundown_handled = any(
-                        k in event.metadata
-                        for k in ("rundown_vote_opened", "rundown_vote_progress", "rundown_chat_extended")
-                    )
-
-                    # 1. Check if Draw & Guess is active and evaluate guess (fast-path + LLM)
-                    if not rundown_handled and self.draw_and_guess.is_active():
-                        guess_res = await self.draw_and_guess.evaluate_guess_llm(
-                            self.runtime.llm,
-                            user_id=event.platform_user_id,
-                            display_name=event.display_name,
-                            text=event.text,
-                            character_id=self.runtime.character["id"],
-                            character_version=self.runtime.character["version"],
-                        )
-                        if guess_res:
-                            if guess_res.get("won") or guess_res.get("status") == "won":
-                                event = event.model_copy(
-                                    update={"metadata": {**event.metadata, "draw_guess_won": guess_res}}
+                            if outcomes:
+                                recorded_outcome = next(
+                                    (o for o in outcomes if o.data.get("recorded_only")), None
                                 )
-                            elif guess_res.get("near_miss"):
-                                event = event.model_copy(
-                                    update={"metadata": {**event.metadata, "draw_guess_near_miss": guess_res}}
-                                )
-
-                    # 2. Check if Turtle Soup is active and judge Q&A / solve
-                    if not rundown_handled and self.turtle_soup.is_active() and not event.metadata.get("draw_guess_won"):
-                        if self.interactive_rules.match_turtle_soup_hint(event):
-                            ts_res = self.turtle_soup.give_hint()
-                            event = event.model_copy(
-                                update={"metadata": {**event.metadata, "turtle_soup_qa": ts_res}}
-                            )
-                        else:
-                            ts_res = await self.turtle_soup.handle_danmaku(
-                                self.runtime.llm,
-                                user_id=event.platform_user_id or event.display_name,
-                                display_name=event.display_name,
-                                text=event.text,
-                            )
-                            if ts_res:
-                                ts_fine = self.fine_settings()["turtle_soup"]
-                                q_count = len(self.turtle_soup.qa_history)
-                                auto_every = int(ts_fine.get("auto_hint_every_n_questions") or 0)
-                                max_q = int(ts_fine.get("max_questions") or 0)
-                                if ts_res.get("verdict") != "solved" and self.turtle_soup.is_active():
-                                    if max_q > 0 and q_count >= max_q:
-                                        rev = self.turtle_soup.reveal_and_stop()
-                                        ts_res = {
-                                            **ts_res,
-                                            "verdict": "solved",
-                                            "spoken_text": f"{ts_res['spoken_text']} 提问达到上限，{rev['spoken_text']}",
+                                if recorded_outcome is not None:
+                                    return {
+                                        "id": None,
+                                        "status": "recorded",
+                                        "reason": "辩论已计票",
+                                        "vote": recorded_outcome.data,
+                                    }
+                                meta_update = dict(event.metadata)
+                                meta_update["plugin_outcomes"] = [o.model_dump() for o in outcomes]
+                                for o in outcomes:
+                                    if o.kind in LIVE_OUTCOMES and o.data:
+                                        meta_update[o.kind] = dict(o.data)
+                                event = event.model_copy(update={"metadata": meta_update})
+                            if not any(o.suppress_further_dispatch for o in outcomes):
+                                interpreted = await self.online_songs.interpret(event)
+                                if interpreted and isinstance(interpreted, tuple):
+                                    _, online_snapshot = interpreted
+                                elif interpreted and interpreted.get("status") == "needs_confirmation":
+                                    if self.state == "winding_down":
+                                        return {
+                                            "id": None,
+                                            "status": "filtered",
+                                            "reason": "直播正在收尾下播，不再接收新点歌",
                                         }
-                                    elif auto_every > 0 and q_count > 0 and q_count % auto_every == 0:
-                                        hint_res = self.turtle_soup.give_hint()
-                                        if hint_res.get("hint"):
-                                            ts_res = {
-                                                **ts_res,
-                                                "clues_found": list(self.turtle_soup.clues_found),
-                                                "spoken_text": f"{ts_res['spoken_text']} 顺便给个提示：{hint_res['hint']}",
-                                            }
-                                ts_key = (
-                                    "turtle_soup_solved"
-                                    if ts_res.get("verdict") == "solved"
-                                    else "turtle_soup_qa"
-                                )
-                                event = event.model_copy(
-                                    update={"metadata": {**event.metadata, ts_key: ts_res}}
-                                )
-
-                    # 3. Check if Roast Radio debate is active and record votes
-                    if not rundown_handled and self.roast_radio.is_active() and not (
-                        event.metadata.get("draw_guess_won") or event.metadata.get("turtle_soup_solved")
-                    ):
-                        vote = self.roast_radio.record_vote(
-                            user_id=event.platform_user_id or event.display_name,
-                            display_name=event.display_name,
-                            text=event.text,
-                        )
-                        if vote:
-                            if not clean_barrage(event.text):
-                                return {"id": None, "status": "recorded", "reason": "辩论已计票", "vote": vote}
-                            event = event.model_copy(
-                                update={"metadata": {**event.metadata, "roast_radio_vote": vote}}
-                            )
-
-                    # 4. Check if chat command requests starting Draw & Guess / Turtle Soup / Roast Radio / Game switch
-                    if not rundown_handled and not (
-                        event.metadata.get("draw_guess_won")
-                        or event.metadata.get("turtle_soup_solved")
-                        or event.metadata.get("turtle_soup_qa")
-                    ):
-                        should_start, theme = self.interactive_rules.match_draw_and_guess_start(event)
-                        if should_start:
-                            start_info = await self.draw_and_guess.start_round_llm(
-                                self.runtime.llm,
-                                trigger_user=event.display_name,
-                                theme=theme,
-                            )
-                            event = event.model_copy(
-                                update={
-                                    "metadata": {**event.metadata, "draw_guess_start": start_info},
-                                }
-                            )
-                        else:
-                            should_ts, genre = self.interactive_rules.match_turtle_soup_start(event)
-                            if should_ts:
-                                ts_start = await self.turtle_soup.start_round_llm(
-                                    self.runtime.llm,
-                                    trigger_user=event.display_name,
-                                    genre=genre,
-                                )
-                                event = event.model_copy(
-                                    update={"metadata": {**event.metadata, "turtle_soup_start": ts_start}}
-                                )
-                            else:
-                                should_debate, debate_args = self.interactive_rules.match_roast_radio_debate(event)
-                                if should_debate and debate_args:
-                                    debate_info = self.roast_radio.start_debate(
-                                        topic=debate_args["topic"],
-                                        side_a=debate_args.get("side_a", "正方"),
-                                        side_b=debate_args.get("side_b", "反方"),
-                                        trigger_user=event.display_name,
+                                    db_id, fresh = self.store.add_event(
+                                        event, self.session_id, "needs_confirmation", interpreted["reason"]
                                     )
-                                    event = event.model_copy(
-                                        update={"metadata": {**event.metadata, "roast_radio_debate": debate_info}}
-                                    )
-                                else:
-                                    should_roast, roast_topic = self.interactive_rules.match_roast_radio_roast(event)
-                                    if should_roast:
-                                        roast_info = await self.roast_radio.generate_roast_segment(
-                                            self.runtime.llm,
-                                            self.store,
-                                            topic=roast_topic,
-                                        )
+                                    return {**interpreted, "id": db_id} if fresh else {"id": db_id, "status": "duplicate"}
+                                elif interpreted:
+                                    online_snapshot = interpreted
+                                if online_snapshot:
+                                    if self.state == "winding_down":
+                                        online_snapshot = None
+                                        status, reason = "filtered", "直播正在收尾下播，不再接收新点歌"
+                                    else:
                                         event = event.model_copy(
-                                            update={"metadata": {**event.metadata, "roast_radio_roast": roast_info}}
+                                            update={"type": "song", "text": online_snapshot["song"]["title"], "metadata": {}}
                                         )
-
-                    # 5. Check if chat command requests switching game
-                    if not rundown_handled and not (
-                        event.metadata.get("draw_guess_won")
-                        or event.metadata.get("draw_guess_start")
-                        or event.metadata.get("turtle_soup_start")
-                        or event.metadata.get("roast_radio_debate")
-                        or event.metadata.get("roast_radio_roast")
-                    ):
-                        target_gid, _ = self.interactive_rules.match_game_switch(event)
-                        if target_gid and target_gid != self.game_livestream.active_game_id:
-                            sw_info = self.game_livestream.switch_game(
-                                target_gid, reason=f"{event.display_name} 弹幕点播"
-                            )
-                            event = event.model_copy(
-                                update={
-                                    "metadata": {**event.metadata, "game_switch": sw_info},
-                                }
-                            )
-
-                    interpreted = None if rundown_handled else await self.online_songs.interpret(event)
-                    if interpreted and isinstance(interpreted, tuple):
-                        _, online_snapshot = interpreted
-                    elif interpreted and interpreted.get("status") == "needs_confirmation":
-                        db_id, fresh = self.store.add_event(
-                            event, self.session_id, "needs_confirmation", interpreted["reason"]
+                    elif event.type == "gift":
+                        gift_resolution = await self.gift_catalog.resolve_and_execute(
+                            self, event, registry=self.plugin_registry
                         )
-                        return {**interpreted, "id": db_id} if fresh else {"id": db_id, "status": "duplicate"}
-                    elif interpreted:
-                        online_snapshot = interpreted
-                    if online_snapshot:
-                        event = event.model_copy(
-                            update={"type": "song", "text": online_snapshot["song"]["title"], "metadata": {}}
-                        )
-                elif event.type == "gift":
-                    # 1. Game switch via gift (if targeted game switch requested)
-                    target_gid, _ = self.interactive_rules.match_game_switch(event)
-                    if target_gid and target_gid != self.game_livestream.active_game_id:
-                        sw_info = self.game_livestream.switch_game(
-                            target_gid, reason=f"{event.display_name} 送礼点播"
-                        )
-                        event = event.model_copy(
-                            update={
-                                "metadata": {**event.metadata, "game_switch": sw_info},
+                        self.recent_gifts.append(
+                            {
+                                "platform": event.platform,
+                                "room_id": event.room_id,
+                                "event_id": event.event_id,
+                                "display_name": event.display_name,
+                                "gift_name": gift_resolution.gift_name,
+                                "coins": gift_resolution.coins,
+                                "count": gift_resolution.count,
+                                "meaning": gift_resolution.meaning,
+                                "at": event.timestamp.timestamp(),
                             }
                         )
-                    else:
-                        # 2. In-game bounty action via gift
-                        action, label = self.interactive_rules.match_game_action(
-                            event, self.game_livestream.active_game_id
+                        outcomes = await self.plugin_registry.dispatch_event(
+                            self, event, gift_resolution=gift_resolution
                         )
-                        if action and label:
-                            gname, _, _ = self.interactive_rules.extract_gift_info(event)
-                            act_info = self.game_livestream.handle_gift_action(
-                                action, label, event.display_name, gname
-                            )
-                            event = event.model_copy(
-                                update={
-                                    "metadata": {**event.metadata, "game_action": act_info},
-                                }
-                            )
-                        else:
-                            # 3. Draw & Guess / Turtle Soup / Roast Radio via gift
-                            gname, _, _ = self.interactive_rules.extract_gift_info(event)
-                            should_start, theme = self.interactive_rules.match_draw_and_guess_start(event)
-                            if should_start:
-                                start_info = await self.draw_and_guess.start_round_llm(
-                                    self.runtime.llm,
-                                    trigger_user=event.display_name,
-                                    gift_name=gname,
-                                    theme=theme,
-                                )
-                                event = event.model_copy(
-                                    update={
-                                        "metadata": {**event.metadata, "draw_guess_start": start_info},
-                                    }
-                                )
-                            else:
-                                should_ts, genre = self.interactive_rules.match_turtle_soup_start(event)
-                                if should_ts:
-                                    ts_start = await self.turtle_soup.start_round_llm(
-                                        self.runtime.llm,
-                                        trigger_user=event.display_name,
-                                        genre=genre,
-                                    )
-                                    event = event.model_copy(
-                                        update={"metadata": {**event.metadata, "turtle_soup_start": ts_start}}
-                                    )
-                                else:
-                                    should_debate, debate_args = self.interactive_rules.match_roast_radio_debate(event)
-                                    if should_debate and debate_args:
-                                        debate_info = self.roast_radio.start_debate(
-                                            topic=debate_args["topic"],
-                                            side_a=debate_args.get("side_a", "正方"),
-                                            side_b=debate_args.get("side_b", "反方"),
-                                            trigger_user=event.display_name,
-                                        )
-                                        event = event.model_copy(
-                                            update={"metadata": {**event.metadata, "roast_radio_debate": debate_info}}
-                                        )
-                                    else:
-                                        should_roast, roast_topic = self.interactive_rules.match_roast_radio_roast(event)
-                                        if should_roast:
-                                            roast_info = await self.roast_radio.generate_roast_segment(
-                                                self.runtime.llm,
-                                                self.store,
-                                                topic=roast_topic,
-                                            )
-                                            event = event.model_copy(
-                                                update={"metadata": {**event.metadata, "roast_radio_roast": roast_info}}
-                                            )
+                        meta_update = {
+                            **event.metadata,
+                            "gift_context": gift_resolution.model_dump(),
+                        }
+                        if outcomes:
+                            meta_update["plugin_outcomes"] = [o.model_dump() for o in outcomes]
+                            for o in outcomes:
+                                if o.kind in LIVE_OUTCOMES and o.data:
+                                    meta_update[o.kind] = dict(o.data)
+                        event = event.model_copy(update={"metadata": meta_update})
                 elif event.type == "song" and "online_id" in event.metadata:
                     online_snapshot = await self.online_songs.selection(event.metadata["online_id"], event)
             except ValueError as error:
@@ -361,6 +189,8 @@ class LiveSessionBarrageMixin:
             return {"id": None, "status": "filtered", "reason": "处理期间直播场次已切换"}
         if self.state == "stopped":
             status, reason = "filtered", "Mock会话未启动"
+        elif self.state == "winding_down" and event.type in {"song", "sfx"} and not internal:
+            status, reason = "filtered", "直播正在收尾下播，不再接收新点歌或音效"
         elif age > self.settings.data["event_ttl_seconds"] or age < -30:
             status, reason = "expired", "事件过期或时间在未来"
         elif event.type == "song" and status == "queued":
@@ -384,7 +214,11 @@ class LiveSessionBarrageMixin:
                 status, reason = "filtered", str(error)
         elif event.type == "disconnect":
             status, reason = "filtered", "模拟平台断线；需人工恢复"
-        elif event.type == "chat" and not clean_barrage(event.text):
+        elif (
+            event.type == "chat"
+            and not clean_barrage(event.text)
+            and not event.metadata.get("plugin_outcomes")
+        ):
             status, reason = "filtered", "空消息或重复字符"
         # Bound both acceptance rate and the tracking map; anonymous viewers are not merged by nickname.
         user_key = (
@@ -417,7 +251,7 @@ class LiveSessionBarrageMixin:
             self.observe_relationship(self.runtime.character, event.model_dump(mode="json"), support=True)
         if status != "queued":
             return {"id": db_id, "status": status, "reason": reason}
-        if event.type != "idle":
+        if event.type not in {"idle", "farewell"}:
             self.last_activity = time.monotonic()
         if user_key:
             self.accept_times[user_key] = time.monotonic()
@@ -448,11 +282,12 @@ class LiveSessionBarrageMixin:
         self.wake.set()
         return {"id": db_id, "job_id": job_id, "status": "queued"}
 
-    def room_context(self, event):
+    def room_context(self, event=None):
+        event = event or {}
         room = (event.get("platform"), event.get("room_id"))
         event_id = event.get("event_id")
         cutoff = time.time() - self.settings.data["event_ttl_seconds"]
-        return {
+        result = {
             "弹幕": [
                 {key: item[key] for key in ("event_id", "uid", "display_name", "text")}
                 for item in self.recent_barrage
@@ -465,6 +300,18 @@ class LiveSessionBarrageMixin:
                 if (item["platform"], item["room_id"]) == room
             ][-2:],
         }
+        gifts = [
+            {
+                key: item[key]
+                for key in ("display_name", "gift_name", "coins", "count", "meaning")
+            }
+            for item in self.recent_gifts
+            if (not event.get("platform") or (item["platform"], item["room_id"]) == room)
+            and item["at"] >= cutoff
+        ][-4:]
+        if gifts:
+            result["礼物"] = gifts
+        return result
 
     def observe_relationship(self, character, event, *, support=False):
         source = "live:" + json.dumps(
@@ -482,8 +329,14 @@ class LiveSessionBarrageMixin:
         if options.weather and self.settings.data.get("commercial_mode"):
             options = options.model_copy(update={"weather": None})
         provider = self.runtime.llm
-        if (options.web_fetch or options.weather) and getattr(provider, "supports_operation_web_fetch", False):
-            return await self.lookup.generate(provider, messages, event["event_id"], options)
+        if _supports_lookup_json(provider):
+            return await self.lookup.generate(
+                provider,
+                messages,
+                event["event_id"],
+                options,
+                status_reader=lambda section="all": self.room_status_snapshot(section),
+            )
         generate_live = getattr(provider, "generate_live", generate)
         return await generate_live(messages, character, event["event_id"], event["text"])
 
@@ -491,6 +344,8 @@ class LiveSessionBarrageMixin:
         cmd = (event.text or "").strip()
         plan = self.rundown.plan()
         if cmd in {"#投票选游戏", "#换游戏"} or cmd.startswith("#投票选游戏 ") or cmd.startswith("#换游戏 "):
+            if self.state == "winding_down":
+                return event, {"id": None, "status": "filtered", "reason": "直播正在收尾下播，不再发起新投票"}
             if not plan.chat_entry.allow_chat_vote_trigger:
                 return event, None
             if self.activity_filter.is_poll_active():

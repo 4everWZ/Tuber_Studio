@@ -53,7 +53,7 @@ export function VideoPitchIdeasCard({ disabled, onApplyVideoIdea }: VideoPitchId
         <div>
           <strong>创作灵感与渠道判定（视频 / 动态 / 评论）</strong>
           <p className="hint" style={{ margin: "2px 0 0" }}>
-            让 Aqua 结合近期已看视频与公开记忆，建议哪些选题适合做多镜视频、发动态或评论回复。
+            让当前角色结合近期已看视频与公开记忆，建议哪些选题适合做多镜视频、发动态或评论回复。
           </p>
         </div>
         <div className="actions">

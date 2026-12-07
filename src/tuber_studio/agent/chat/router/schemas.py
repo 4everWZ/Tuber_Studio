@@ -2,6 +2,7 @@
 
 import json
 
+from ....live.facade import live_facade
 from ...memory_organizer import recall as recall_memory
 from ...tasks.delegation import function
 from ..lookup import workshop_lookup
@@ -151,6 +152,49 @@ def _delegation_reads(runtime):
     }
 
 
+def _action_name(item) -> str:
+    if isinstance(item, dict):
+        return str(item.get("action") or item.get("name") or item.get("id") or "").strip()
+    return str(item or "").strip()
+
+
+def _dynamic_game_schemas(runtime) -> tuple[dict, dict]:
+    """Resolve dynamic game/show plugin IDs and actions from LiveFacade with safe fallback."""
+    game_ids: list[str] = []
+    action_names: list[str] = []
+    try:
+        facade = live_facade(runtime) if runtime is not None else None
+        if facade is not None:
+            games_fn = getattr(facade, "available_chat_games", None)
+            if callable(games_fn):
+                for item in games_fn() or ():
+                    if isinstance(item, dict) and item.get("id"):
+                        gid = str(item["id"]).strip()
+                        if gid and gid not in game_ids:
+                            game_ids.append(gid)
+            actions_fn = getattr(facade, "available_plugin_actions", None)
+            if callable(actions_fn):
+                for act in actions_fn() or ():
+                    act_s = _action_name(act)
+                    if act_s and act_s not in action_names:
+                        action_names.append(act_s)
+                if action_names and "step" not in action_names:
+                    action_names.append("step")
+            elif hasattr(facade, "game_status"):
+                status = facade.game_status() or {}
+                for item in status.get("available_games") or ():
+                    if isinstance(item, dict) and item.get("id"):
+                        gid = str(item["id"]).strip()
+                        if gid and gid not in game_ids:
+                            game_ids.append(gid)
+    except Exception:
+        game_ids = []
+        action_names = []
+    game_schema = {"type": "string", "enum": game_ids} if game_ids else {"type": "string", "maxLength": 48}
+    action_schema = {"type": "string", "enum": sorted(action_names)} if action_names else {"type": "string", "maxLength": 60}
+    return game_schema, action_schema
+
+
 def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False, allow_identity_read=True,
                 has_clarification=False):
     """Build the 7 compact flat Responses tools without object_ref-based pruning."""
@@ -160,6 +204,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
     )
     task_enum = [card["id"] for card in cards]
     delegation_reads = _delegation_reads(runtime)
+    game_schema, game_action_schema = _dynamic_game_schemas(runtime)
     read_tool_schema = (
         {"type": "string", "enum": list(delegation_reads)}
         if delegation_reads
@@ -250,7 +295,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "watch_totals=仅问今天看了几条数量（问具体看了哪些或想聊哪条视频用 workshop_lookup, collection=video）；"
                 "workshop_lookup=查今天/昨天/具体日期（YYYY-MM-DD）或已知BV的已看视频、原视频链接、已发动态及编号（必填 collection=video|comment|dynamic，day仅填today/yesterday/YYYY-MM-DD，严禁填上周或模糊时段）；"
                 "recall_memory=按话题回查过往/上周/较早的原评、评论内容、经历、记忆或私聊（回查上周/历史原评必选此项，填 topic；追问 candidates 中的 recalled_source 时填 object_ref）；"
-                "operation_status=当场问自主运营状态；live_status=当场问直播间开播状态；"
+                "operation_status=当场问自主运营状态；live_status=当场问直播间开播状态、已开启插件组合、加班倒计时或收尾状态；"
                 "workbench_capabilities=问能调哪些设置或工具；"
                 "owner_profile=去B站联网核验/去看绑定主人的最新B站主页资料；"
                 "owner_binding=查本地记录的绑定主人B站主页链接和UID（不联网，用于问主人/他的主页、链接、UID）；"
@@ -289,7 +334,8 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "maxItems": 4,
                 "items": {"type": "string", "enum": ["live", "operations", "persona", "system"]},
                 "description": (
-                    "当 action=configure_control 时选择目标控制域（可多选：直播间/场次/点歌/玩法/画布/OC变体选 live；"
+                    "当 action=configure_control 时选择目标控制域（可多选："
+                    "直播间/场次/插件组合与互斥开关/点歌/玩法/礼物语义目录/任务结束后下播(wind_down)/画布/OC变体选 live；"
                     "自主运营/刷视频/inbox私信/配额/发评方式/定时排班选 operations；"
                     "对话场景模式 daily/radio/gaming/casual、音色、桌面宠物、公开或私密记忆、表情包收割配置与订阅源同步选 persona；"
                     "系统与27B网关/配额健康度或高危权限选 system）。"
@@ -310,14 +356,8 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
             "memory_tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 40}},
             "object_ref": object_schema,
             "reference": {"type": "string", "maxLength": 90},
-            "game": {"type": "string", "enum": ["stardew_valley", "pvz"]},
-            "game_action": {
-                "type": "string",
-                "enum": [
-                    "step", "water_crops", "chop_wood", "go_fishing", "eat_snack", "harvest", "sleep_day",
-                    "plant_sunflower", "plant_peashooter", "plant_wallnut", "use_cherry_bomb",
-                ],
-            },
+            "game": game_schema,
+            "game_action": game_action_schema,
             "source": {"type": "string", "enum": ["video", "discussion", "game"]},
             "part": {"type": "integer", "minimum": 1},
             "seconds": {"type": "number", "minimum": 0},
@@ -329,7 +369,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         menu.append(
             tool(
                 "direct_action",
-                "单轮立即查看/修改控制配置、长期记忆或执行控制（凡是调整或查询 live 直播场次/预设/OC变体/点歌/玩法/节目单/预约、operations 自主运营管道/配额/发评方式/定时排班、persona 场景模式/音色/桌面宠物/公开或私密记忆/图库收割配置、system 健康度与受保护权限引导，统一选 configure_control(domains, scope_hint, mode)；也可用于开启自主运营 start_operations、定时自主运营 schedule_operations、记忆快捷操作 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频/抽帧、游戏或直播交接、停止 stop；纯闲聊或假设禁止选此项）。",
+                "单轮立即查看/修改控制配置、长期记忆或执行控制（凡是调整或查询 live 直播场次/预设/插件组合与互斥/礼物语义规则/任务结束后下播/OC变体/点歌/玩法/节目单/预约、operations 自主运营管道/配额/发评方式/定时排班、persona 场景模式/音色/桌面宠物/公开或私密记忆/图库收割配置、system 健康度与受保护权限引导，统一选 configure_control(domains, scope_hint, mode)；也可用于开启自主运营 start_operations、定时自主运营 schedule_operations、记忆快捷操作 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频/抽帧、游戏或直播交接、停止 stop；纯闲聊或假设禁止选此项）。",
                 with_clarification(direct_props),
                 required=("action",),
             )
