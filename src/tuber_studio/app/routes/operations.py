@@ -226,7 +226,23 @@ async def _sync_quota_limits(facade, payload: dict, *, scope: str | None = None)
         await facade.configure_control(quota_patch)
 
 
-def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> None:
+def _open_browsing_adapter(browsing, account=None):
+    adapter = getattr(browsing, "adapter", None)
+    if adapter is not None and not bool(getattr(getattr(adapter, "client", None), "is_closed", False)):
+        return adapter
+    acct = (
+        account
+        if account is not None
+        else getattr(browsing, "bilibili_account", None)
+        or getattr(getattr(browsing, "runtime", None), "account", None)
+    )
+    acct_adapter = getattr(acct, "adapter", None) if acct is not None else None
+    if acct_adapter is not None and not bool(getattr(getattr(acct_adapter, "client", None), "is_closed", False)):
+        return acct_adapter
+    return adapter if adapter is not None else acct_adapter
+
+
+def register_browsing_routes(app, browsing, require_admin, *, messages=None, account=None) -> None:
     """Register `/api/v1/operations/*` autonomous control, Discovery, Inbox, quotas, claims, and activity routes."""
     deps = [Depends(require_admin)]
     prefix = "/api/v1/operations"
@@ -555,7 +571,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None) -> 
                 raise ValueError("候选已变化，请刷新正文和提及")
             target = row["target"]
             mentions, pending = await bind_mentions(
-                browsing.adapter,
+                _open_browsing_adapter(browsing, account),
                 data.get("text", row["text"]),
                 data["mentions"],
                 [{"uid": target.get("recipient"), "name": target.get("recipient_name")}],
@@ -581,7 +597,7 @@ def register_operations_routes(
     app, runtime, store, account, comments, browsing, dynamics, messages, require_admin
 ) -> None:
     """Register `/api/v1/operations/*` browsing controls, illustrations, and continuation recovery routes."""
-    register_browsing_routes(app, browsing, require_admin, messages=messages)
+    register_browsing_routes(app, browsing, require_admin, messages=messages, account=account)
     deps = [Depends(require_admin)]
     prefix = "/api/v1/operations"
     channels = {"comments": comments, "messages": messages, "dynamics": dynamics, "browsing": browsing}
@@ -704,7 +720,7 @@ def register_operations_routes(
             store,
             draft_id,
             account_id=acct,
-            adapter=browsing.adapter,
+            adapter=_open_browsing_adapter(browsing, account),
             operations=runtime.operations,
             social_graph=getattr(runtime, "social_graph", None),
         )

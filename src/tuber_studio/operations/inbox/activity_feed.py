@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from ...core.identity import resolve_actor_identity
+from ...infra.platforms.bilibili.account import PROFILE_CACHE_KEY
 from ..kernel.follow_drafts import (
     approve_follow_draft,
     create_follow_draft,
@@ -170,6 +171,85 @@ def _safe_json(raw: Any, default: Any) -> Any:
     return default
 
 
+def _adapter_is_open(adapter: Any) -> bool:
+    return adapter is not None and not bool(getattr(getattr(adapter, "client", None), "is_closed", False))
+
+
+def _resolve_open_adapter(browsing: Any) -> Any:
+    browsing_adapter = getattr(browsing, "adapter", None)
+    if _adapter_is_open(browsing_adapter):
+        return browsing_adapter
+    bilibili_account = getattr(browsing, "bilibili_account", None)
+    acct_adapter = getattr(bilibili_account, "adapter", None) if bilibili_account is not None else None
+    if _adapter_is_open(acct_adapter):
+        if browsing_adapter is not None:
+            browsing.adapter = acct_adapter
+        return acct_adapter
+    runtime = getattr(browsing, "runtime", None)
+    runtime_account = getattr(runtime, "account", None) if runtime is not None else None
+    runtime_adapter = getattr(runtime_account, "adapter", None) if runtime_account is not None else None
+    if _adapter_is_open(runtime_adapter):
+        return runtime_adapter
+    return None
+
+
+def _extract_account_uid(account_obj: Any) -> str:
+    if account_obj is None:
+        return ""
+    display_fn = getattr(account_obj, "display_account_id", None)
+    if callable(display_fn):
+        try:
+            uid = str(display_fn() or "").strip()
+            if uid:
+                return uid
+        except Exception:
+            pass
+    verified = str(getattr(account_obj, "verified_account_id", "") or "").strip()
+    if verified:
+        return verified
+    status_fn = getattr(account_obj, "status", None)
+    if callable(status_fn):
+        try:
+            status = status_fn()
+            if isinstance(status, dict):
+                profile = status.get("profile")
+                if isinstance(profile, dict) and profile.get("uid"):
+                    uid = str(profile["uid"]).strip()
+                    if uid:
+                        return uid
+        except Exception:
+            pass
+    creds = getattr(account_obj, "credentials", None)
+    if isinstance(creds, dict) and creds.get("uid"):
+        uid = str(creds["uid"]).strip()
+        if uid:
+            return uid
+    return ""
+
+
+def _resolve_account_id(browsing: Any) -> str:
+    direct = str(getattr(browsing, "account", "") or "").strip()
+    if direct:
+        return direct
+    runtime = getattr(browsing, "runtime", None)
+    for account_obj in (
+        getattr(browsing, "bilibili_account", None),
+        getattr(runtime, "account", None) if runtime is not None else None,
+        getattr(browsing, "account_svc", None),
+    ):
+        uid = _extract_account_uid(account_obj)
+        if uid:
+            return uid
+    store = getattr(browsing, "store", None)
+    if store is not None and hasattr(store, "get"):
+        cached_profile = store.get(PROFILE_CACHE_KEY, {})
+        if isinstance(cached_profile, dict):
+            profile = cached_profile.get("profile")
+            if isinstance(profile, dict) and profile.get("uid"):
+                return str(profile["uid"]).strip()
+    return ""
+
+
 class ActivityFeedCollector:
     """Collects non-comment Bilibili activity feeds with unread-probe optimization and pulse routing."""
 
@@ -261,8 +341,8 @@ class ActivityFeedCollector:
         """Probe unread counts first, then sync enabled activity feeds without invoking any LLM."""
         store = self.browsing.store
         ensure_activity_feed_schema(store)
-        adapter = getattr(self.browsing, "adapter", None)
-        account_id = str(getattr(self.browsing, "account", "") or "").strip()
+        adapter = _resolve_open_adapter(self.browsing)
+        account_id = _resolve_account_id(self.browsing)
         if adapter is None or not account_id:
             return {"synced": False, "reason": "account_or_adapter_unavailable", "inserted": 0, "pulses": 0}
 
@@ -530,10 +610,7 @@ class ActivityFeedCollector:
 
 
 def _context_for_tier(browsing: Any) -> tuple[str, dict[str, Any] | None, set[str], Any]:
-    account_id = str(getattr(browsing, "account", "") or "").strip()
-    if not account_id and hasattr(browsing, "account_svc"):
-        status = browsing.account_svc.status()
-        account_id = str((status.get("profile") or {}).get("uid") or "").strip()
+    account_id = _resolve_account_id(browsing)
     policy = browsing.policy() if hasattr(browsing, "policy") else {}
     runtime = getattr(browsing, "runtime", None)
     char = getattr(runtime, "character", None) if runtime is not None else None

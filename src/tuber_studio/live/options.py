@@ -1,9 +1,11 @@
 """Operator-owned live options and the single optional read per text turn."""
 
 import asyncio
+import copy
 import inspect
 import json
 import time
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -48,6 +50,40 @@ SKIP_DECISION_SCHEMA = {
     "required": ["skip", "reason"],
     "additionalProperties": False,
 }
+
+
+def _inline_json_schema_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Recursively inline local ``#/$defs/<Name>`` references and drop ``$defs``."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        defs = {}
+
+    def _resolve(node: Any, seen: frozenset[str] = frozenset()) -> Any:
+        if isinstance(node, list):
+            return [_resolve(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return copy.deepcopy(node)
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            name = ref[len("#/$defs/"):]
+            if name in defs and name not in seen:
+                target = copy.deepcopy(defs[name])
+                resolved_target = _resolve(target, seen | {name})
+                siblings = {
+                    key: _resolve(value, seen)
+                    for key, value in node.items()
+                    if key != "$ref"
+                }
+                if isinstance(resolved_target, dict) and siblings:
+                    return {**resolved_target, **siblings}
+                return resolved_target
+        return {
+            key: _resolve(value, seen)
+            for key, value in node.items()
+            if key != "$defs"
+        }
+
+    return _resolve(schema)
 
 
 class WeatherLocation(StrictModel):
@@ -172,6 +208,8 @@ class LiveLookup:
                 "仅在明确需要顺势触发已启用插件动作时，可在回复中附带可选 plugin_intent，"
                 "候选动作：" + "、".join(candidates) + "。"
             )
+        schema = _inline_json_schema_defs(schema)
+        choices[0] = schema
         if allow_skip:
             choices.append(SKIP_DECISION_SCHEMA)
             instructions.append(

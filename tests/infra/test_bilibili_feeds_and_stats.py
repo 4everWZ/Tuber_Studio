@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -414,3 +416,91 @@ async def test_coin_and_follow_write_primitives_single_attempt():
         assert attempts["follow"] == 2
     finally:
         await adapter.close()
+
+
+async def test_account_status_service_skips_closed_or_stale_browsing_adapter_and_closes_temp(store, monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/x/web-interface/nav":
+            return httpx.Response(200, json=_nav_payload(10001))
+        if path == "/x/relation/stat":
+            return httpx.Response(200, json={"code": 0, "data": {"follower": 777, "following": 11}})
+        if path == "/x/space/upstat":
+            return httpx.Response(200, json={"code": 0, "data": {"archive": {"view": 2000}, "likes": 300}})
+        if path == "/x/msgfeed/unread":
+            return httpx.Response(200, json={"code": 0, "data": {"reply": 0, "at": 0, "like": 0, "sys_msg": 0, "up": 0}})
+        if path == "/x/space/wbi/arc/search":
+            return httpx.Response(200, json={"code": 0, "data": {"list": {"vlist": []}}})
+        return httpx.Response(404)
+
+    closed_browsing_adapter = await _make_adapter(handler)
+    await closed_browsing_adapter.close()
+    assert closed_browsing_adapter.client.is_closed is True
+
+    open_account_adapter = await _make_adapter(handler)
+    open_account_adapter._sessdata = "new-sess"
+
+    stale_open_browsing_adapter = await _make_adapter(handler)
+    stale_open_browsing_adapter._sessdata = "old-sess"
+
+    class _AccountStub:
+        verified_account_id = "10001"
+        credentials = {"sessdata": "new-sess", "csrf": "c", "uid": "10001"}
+
+        def __init__(self, adp):
+            self.adapter = adp
+
+        def status(self):
+            return {"state": "logged_in", "profile": {"uid": "10001"}}
+
+    try:
+        # 1) Closed browsing.adapter falls back to open account.adapter when ops is off (browsing.account == "")
+        browsing_closed = SimpleNamespace(account="", adapter=closed_browsing_adapter)
+        acct = _AccountStub(open_account_adapter)
+        svc = AccountStatusService(store, acct, browsing_provider=lambda: browsing_closed)
+        res1 = await svc.query("10001", force_refresh=True)
+        assert res1["source"] == "live"
+        assert res1["follower"] == 777
+
+        # 2) Open browsing.adapter with stale _sessdata is skipped in favor of open account.adapter
+        browsing_stale = SimpleNamespace(account="", adapter=stale_open_browsing_adapter)
+        svc_stale = AccountStatusService(store, acct, browsing_provider=lambda: browsing_stale)
+        assert svc_stale._resolve_adapter() is open_account_adapter
+
+        # 3) Mock browsing.adapter without .client attribute is preserved
+        class _NoClientAdapter:
+            async def account_stats(self, uid=None):
+                return {"account_id": "10001", "follower": 901, "following": 2}
+
+        browsing_mock = SimpleNamespace(account="", adapter=_NoClientAdapter())
+        svc_mock = AccountStatusService(store, acct, browsing_provider=lambda: browsing_mock)
+        res_mock = await svc_mock.query("10001", force_refresh=True)
+        assert res_mock["source"] == "live"
+        assert res_mock["follower"] == 901
+
+        # 4) Fallback temporary BrowsingAdapter constructed from credentials is closed in finally
+        await open_account_adapter.close()
+        created_temps: list[Any] = []
+
+        class _TempAdapter:
+            def __init__(self, creds):
+                self.creds = creds
+                self.closed = False
+                created_temps.append(self)
+
+            async def account_stats(self, uid=None):
+                return {"account_id": "10001", "follower": 902, "following": 3}
+
+            async def close(self):
+                self.closed = True
+
+        monkeypatch.setattr("tuber_studio.infra.platforms.bilibili.account_stats.BrowsingAdapter", _TempAdapter)
+        svc_temp = AccountStatusService(store, acct, browsing_provider=lambda: browsing_closed)
+        res_temp = await svc_temp.query("10001", force_refresh=True)
+        assert res_temp["source"] == "live"
+        assert res_temp["follower"] == 902
+        assert len(created_temps) == 1
+        assert created_temps[0].closed is True
+    finally:
+        await stale_open_browsing_adapter.close()
+        await open_account_adapter.close()

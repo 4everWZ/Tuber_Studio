@@ -496,3 +496,177 @@ async def test_chat_account_status_isolated_from_assistant_history(settings):
                 ),
             )
         assert ctx.assistant_history(char, "10001") == []
+
+
+async def test_messages_center_and_sync_work_when_ops_off_and_browsing_adapter_closed(store):
+    _prepare_owner(store)
+    social = SocialGraphStore(store)
+    stats_svc = AccountStatusService(store)
+    stats_svc.record_snapshot(
+        {
+            "account_id": "10001",
+            "captured_at": time.time(),
+            "follower": 400,
+            "following": 10,
+            "unread": {"reply": 1, "at": 1, "like": 1, "sys_msg": 0, "up": 0},
+        }
+    )
+
+    closed_adapter = SimpleNamespace(client=SimpleNamespace(is_closed=True))
+
+    class _OpenAccountAdapter:
+        client = SimpleNamespace(is_closed=False)
+
+        async def unread_counts(self):
+            return {"account_id": "10001", "reply": 0, "at": 0, "like": 1, "sys_msg": 0, "up": 0}
+
+        async def notifications(self, kind, cursor=None):
+            if kind == "like":
+                return {
+                    "items": [
+                        {
+                            "event_id": "like_ops_off_1",
+                            "kind": "like",
+                            "timestamp": 1700000100,
+                            "counts": 1,
+                            "users": [{"uid": "9001", "name": "测试号主"}],
+                            "business_id": 1,
+                            "resource_type": "video",
+                            "title": "ops关闭时的赞",
+                            "uri": "https://www.bilibili.com/video/BV1xx411c7mD",
+                            "item_id": "i_off_1",
+                            "source_text": "点赞视频",
+                        }
+                    ]
+                }
+            return {"items": []}
+
+    open_adapter = _OpenAccountAdapter()
+    bilibili_account = SimpleNamespace(
+        adapter=open_adapter,
+        verified_account_id="10001",
+        credentials={"uid": "10001", "sessdata": "s2", "csrf": "c2"},
+        display_account_id=lambda: "10001",
+        status=lambda: {"state": "logged_in", "profile": {"uid": "10001"}},
+    )
+
+    with store.db:
+        store.db.execute(
+            "CREATE TABLE IF NOT EXISTS browsing_events("
+            "id TEXT PRIMARY KEY,account_id TEXT,kind TEXT,source_key TEXT,timestamp REAL,"
+            "status TEXT,payload TEXT,error TEXT,created_at REAL)"
+        )
+        store.db.execute(
+            "INSERT INTO browsing_events VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                "mention_off_1",
+                "10001",
+                "mention",
+                "off_1",
+                1700000200.0,
+                "received",
+                json.dumps(
+                    {
+                        "event_id": "mention_off_1",
+                        "kind": "mention",
+                        "sender_uid": "9001",
+                        "sender_name": "测试号主",
+                        "resource_type": "video",
+                        "bvid": "BV1xx411c7mD",
+                        "title": "ops关闭时的@提醒",
+                        "uri": "https://www.bilibili.com/video/BV1xx411c7mD",
+                        "source_text": "@一下看看",
+                        "timestamp": 1700000200,
+                    },
+                    ensure_ascii=False,
+                ),
+                None,
+                1700000200.0,
+            ),
+        )
+        store.db.execute(
+            "CREATE TABLE IF NOT EXISTS dm_inbox("
+            "id INTEGER PRIMARY KEY,platform TEXT,account_id TEXT,message_id TEXT,"
+            "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL)"
+        )
+        store.db.execute(
+            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','dm_off_1','5001','好友','私信内容不外泄',1700000300,'char_test',1700000300)"
+        )
+
+    runtime_stub = SimpleNamespace(
+        character=store.character(),
+        account_stats=stats_svc,
+        relationships=None,
+        account=bilibili_account,
+    )
+    browsing_stub = SimpleNamespace(
+        store=store,
+        adapter=closed_adapter,
+        account="",
+        bilibili_account=bilibili_account,
+        runtime=runtime_stub,
+        social_graph=social,
+        effective=lambda: {
+            "like_feed_enabled": True,
+            "system_notice_enabled": False,
+            "follower_feed_enabled": False,
+            "follow_feed_enabled": False,
+            "work_milestone_enabled": False,
+            "trusted_uids": [],
+        },
+        policy=lambda: {
+            "like_feed_enabled": True,
+            "system_notice_enabled": False,
+            "follower_feed_enabled": False,
+            "follow_feed_enabled": False,
+            "work_milestone_enabled": False,
+            "trusted_uids": [],
+        },
+    )
+
+    collector = ActivityFeedCollector(browsing_stub)
+    sync_res = await collector.sync_once()
+    assert sync_res["synced"] is True
+    assert sync_res["inserted"] == 1
+    assert browsing_stub.adapter is open_adapter
+
+    center = messages_center_view(browsing_stub, kind="all")
+    assert center["account_id"] == "10001"
+    assert center["dm_count"] == 1
+    assert center["total"] == 2
+    ids = {item["id"] for item in center["items"]}
+    assert "event:mention_off_1" in ids
+    assert any(item["source_table"] == "bilibili_activity_feed" and item["kind"] == "like_received" for item in center["items"])
+
+
+def test_http_routes_use_open_account_adapter_when_browsing_adapter_closed(settings):
+    app = create_app(settings)
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        store = app.state.store
+        browsing = app.state.browsing
+        runtime.account.verified_account_id = "10001"
+        assert client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).status_code == 200
+
+        browsing.adapter = SimpleNamespace(
+            client=SimpleNamespace(is_closed=True),
+            follow_user=lambda *a, **kw: pytest.fail("closed browsing.adapter must not be called"),
+        )
+        follow_calls: list[str] = []
+
+        async def open_follow_user(uid, *, before_send=None):
+            if before_send is not None:
+                before_send()
+            follow_calls.append(str(uid))
+            return {"platform": "bilibili", "code": 0, "uid": str(uid), "action": "follow"}
+
+        runtime.account.adapter = SimpleNamespace(
+            client=SimpleNamespace(is_closed=False),
+            follow_user=open_follow_user,
+        )
+        draft = create_follow_draft(store, account_id="10001", target_uid="9902", target_name="测试UP", reason="值得关注")
+        r_app = client.post(f"/api/v1/operations/follow-drafts/{draft['id']}/approve")
+        assert r_app.status_code == 200
+        assert r_app.json()["draft"]["status"] == "published"
+        assert follow_calls == ["9902"]
+

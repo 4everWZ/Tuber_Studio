@@ -15,7 +15,7 @@ from tuber_studio.core.live_plugins import (
     PluginManifest,
 )
 from tuber_studio.core.models import Event, LivePluginIntent, LiveReply, Reply
-from tuber_studio.live.options import LiveOptions
+from tuber_studio.live.options import LiveLookup, LiveOptions
 from tuber_studio.live.scene import LiveScene
 from tuber_studio.persona.context import compaction as compaction_mod
 
@@ -360,7 +360,9 @@ async def test_plugin_intent_executes_filters_confirmation_enforces_cooldown_and
 
     # Candidate schema exposed ping_board, excluded requires_confirmation=True & supports_live=False
     reply_branch = captured_schemas[0]["oneOf"][0]
-    intent_props = reply_branch["$defs"]["LivePluginIntent"]["properties"]
+    assert "$defs" not in reply_branch
+    intent_schema = reply_branch["properties"]["plugin_intent"]["anyOf"][0]
+    intent_props = intent_schema["properties"]
     assert "ping_board" in intent_props["action"]["enum"]
     assert "danger_reset" not in intent_props["action"]["enum"]
     assert "offline_only" not in intent_props["action"]["enum"]
@@ -498,3 +500,81 @@ async def test_narrative_summary_scheduling_preconditions_and_silent_degradation
     await task2
     assert live.narrative_summary == previous_summary
     assert runtime.error is None
+
+
+def _assert_no_defs_or_refs(node: Any) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _assert_no_defs_or_refs(item)
+    elif isinstance(node, dict):
+        assert "$defs" not in node, f"Unexpected $defs in schema: {node}"
+        assert "$ref" not in node, f"Unexpected $ref in schema: {node}"
+        for value in node.values():
+            _assert_no_defs_or_refs(value)
+
+
+async def test_live_lookup_inlines_defs_in_first_and_second_turn_schemas():
+    captured_schemas: list[dict[str, Any]] = []
+    responses = iter([
+        {"status": "plugins"},
+        {
+            "spoken_text": "这就更新一下互动题板！",
+            "reply_to": ["ev-inline-1"],
+            "plugin_intent": {
+                "plugin_id": "demo_board",
+                "action": "ping_board",
+                "params": {"note": "round-2"},
+            },
+        },
+    ])
+
+    class _Provider:
+        config = {"max_tokens": 160}
+
+        async def generate_live_json(self, messages, schema, *, max_tokens):
+            captured_schemas.append(schema)
+            return next(responses)
+
+    lookup = LiveLookup()
+    reply = await lookup.generate(
+        _Provider(),
+        [{"role": "user", "content": "换个题板"}],
+        "ev-inline-1",
+        LiveOptions(),
+        status_reader=lambda section: {"plugins": ["demo_board"]},
+        available_plugin_actions=[
+            {
+                "plugin_id": "demo_board",
+                "action": "ping_board",
+                "label": "更新题板",
+                "supports_live": True,
+                "requires_confirmation": False,
+            },
+            {
+                "plugin_id": "demo_board",
+                "action": "danger_reset",
+                "label": "高危重置",
+                "supports_live": True,
+                "requires_confirmation": True,
+            },
+        ],
+        allow_skip=True,
+        allow_plugin_intent=True,
+    )
+    assert isinstance(reply, LiveReply)
+    assert reply.plugin_intent is not None
+    assert reply.plugin_intent.action == "ping_board"
+    assert len(captured_schemas) == 2
+
+    for schema in captured_schemas:
+        _assert_no_defs_or_refs(schema)
+        reply_branch = schema["oneOf"][0]
+        intent_branch = next(
+            branch
+            for branch in reply_branch["properties"]["plugin_intent"]["anyOf"]
+            if branch.get("type") == "object"
+        )
+        assert intent_branch["properties"]["plugin_id"]["enum"] == ["demo_board"]
+        assert intent_branch["properties"]["action"]["enum"] == ["ping_board"]
+        assert intent_branch["properties"]["params"]["type"] == "object"
+        assert intent_branch["properties"]["params"]["additionalProperties"] is True

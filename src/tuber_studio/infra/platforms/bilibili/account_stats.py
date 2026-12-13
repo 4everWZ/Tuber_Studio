@@ -40,6 +40,14 @@ def _int_or_none(value: Any) -> int | None:
     return int(value) if type(value) is int else None
 
 
+def _adapter_is_open(adapter: Any) -> bool:
+    return (
+        adapter is not None
+        and hasattr(adapter, "account_stats")
+        and not bool(getattr(getattr(adapter, "client", None), "is_closed", False))
+    )
+
+
 def _compute_top_growing_work(
     latest_uploads: list[dict[str, Any]],
     baseline_uploads: list[dict[str, Any]] | None,
@@ -151,21 +159,31 @@ class AccountStatusService:
         )
         return str(row["account_id"]) if row and row["account_id"] else None
 
-    def _resolve_adapter(self) -> Any:
+    def _resolve_adapter_pair(self) -> tuple[Any, bool]:
+        account = self._account()
+        account_adapter = getattr(account, "adapter", None) if account is not None else None
+        account_adapter_open = _adapter_is_open(account_adapter)
+        creds = getattr(account, "credentials", None) if account is not None else None
         if self._browsing_provider is not None:
             browsing = self._browsing_provider()
             adapter = getattr(browsing, "adapter", None)
-            if adapter is not None and hasattr(adapter, "account_stats"):
-                return adapter
-        account = self._account()
-        if account is not None:
-            adapter = getattr(account, "adapter", None)
-            if adapter is not None and hasattr(adapter, "account_stats"):
-                return adapter
-            creds = getattr(account, "credentials", None)
-            if isinstance(creds, dict) and creds.get("sessdata"):
-                return BrowsingAdapter(creds)
-        return None
+            if _adapter_is_open(adapter):
+                stale_sessdata = (
+                    isinstance(adapter, BrowsingAdapter)
+                    and account_adapter_open
+                    and isinstance(creds, dict)
+                    and getattr(adapter, "_sessdata", None) != str(creds.get("sessdata") or "")
+                )
+                if not stale_sessdata:
+                    return adapter, False
+        if account_adapter_open:
+            return account_adapter, False
+        if isinstance(creds, dict) and creds.get("sessdata"):
+            return BrowsingAdapter(creds), True
+        return None, False
+
+    def _resolve_adapter(self) -> Any:
+        return self._resolve_adapter_pair()[0]
 
     def _row_to_snapshot(self, row: Any) -> dict[str, Any]:
         payload = _safe_json(row["payload_json"], {})
@@ -335,7 +353,7 @@ class AccountStatusService:
             ):
                 return {**cached, "stale": False, "stale_reason": None, "source": "cache"}
 
-            adapter = self._resolve_adapter()
+            adapter, owns_adapter = self._resolve_adapter_pair()
             if adapter is None:
                 return {
                     **cached,
@@ -352,5 +370,8 @@ class AccountStatusService:
                     "stale_reason": str(error),
                     "source": "cache_fallback" if cached["available"] else "cache",
                 }
+            finally:
+                if owns_adapter and hasattr(adapter, "close"):
+                    await adapter.close()
             stored = self.record_snapshot(live_stats)
             return {**stored, "stale": False, "stale_reason": None, "source": "live"}
