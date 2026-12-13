@@ -6,6 +6,7 @@ import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from ...core.identity import resolve_actor_identity
 from ..activity_filter import ActivitySummary, LiveActivityFilter
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
@@ -58,6 +59,8 @@ class LiveSessionBarrageMixin:
         metadata.pop("_live_account", None)
         metadata.pop("_live_input", None)
         metadata.pop("_handoff_account", None)
+        metadata.pop("_actor_tier", None)
+        metadata.pop("_is_owner", None)
         if not internal:
             metadata.pop("gift_context", None)
             metadata.pop("plugin_outcomes", None)
@@ -69,6 +72,41 @@ class LiveSessionBarrageMixin:
         original_type, original_text = event.type, event.text
         if verified_account_id and event.platform == "bilibili":
             metadata["_live_account"] = str(verified_account_id)
+        if event.platform != HANDOFF_PLATFORM:
+            account_id = metadata.get("_live_account", "")
+            social_graph = getattr(self, "social_graph", None) or getattr(self.runtime, "social_graph", None)
+            social_rel = (
+                social_graph.lookup(account_id, event.platform_user_id)
+                if social_graph is not None and account_id and event.platform == "bilibili" and event.platform_user_id
+                else None
+            )
+            browsing = getattr(self.runtime, "browsing", None)
+            trusted_uids = (
+                (browsing.effective().get("trusted_uids") if browsing is not None and hasattr(browsing, "effective") else ())
+                or ()
+            )
+            rel_view = (
+                self.runtime.relationships.live_view(
+                    self.session_id,
+                    self.runtime.character["id"],
+                    event.platform,
+                    event.platform_user_id,
+                    account_id=account_id,
+                )
+                if self.session_id and event.platform_user_id
+                else None
+            )
+            actor_identity = resolve_actor_identity(
+                event.platform,
+                event.platform_user_id,
+                character=self.runtime.character,
+                self_uid=account_id or None,
+                social_relation=social_rel,
+                relationship_view=rel_view,
+                trusted_uids=trusted_uids,
+            )
+            metadata["_actor_tier"] = actor_identity["tier"]
+            metadata["_is_owner"] = bool(actor_identity["is_owner"])
         event = event.model_copy(update={"metadata": metadata})
         if self.state != "stopped" and -30 <= age <= self.settings.data["event_ttl_seconds"]:
             self.expire_poll()
@@ -147,8 +185,17 @@ class LiveSessionBarrageMixin:
                                         online_snapshot = None
                                         status, reason = "filtered", "直播正在收尾下播，不再接收新点歌"
                                     else:
+                                        preserved_meta = {
+                                            k: event.metadata[k]
+                                            for k in ("_live_account", "_actor_tier", "_is_owner")
+                                            if k in event.metadata
+                                        }
                                         event = event.model_copy(
-                                            update={"type": "song", "text": online_snapshot["song"]["title"], "metadata": {}}
+                                            update={
+                                                "type": "song",
+                                                "text": online_snapshot["song"]["title"],
+                                                "metadata": preserved_meta,
+                                            }
                                         )
                     elif event.type == "gift":
                         gift_resolution = await self.gift_catalog.resolve_and_execute(
@@ -226,10 +273,12 @@ class LiveSessionBarrageMixin:
             if event.platform_user_id
             else None
         )
-        cooldown = self.media.config()["cooldown_seconds"] if event.type == "song" else 1
+        is_bound_owner = bool(event.metadata.get("_is_owner"))
+        cooldown = self.media.config()["cooldown_seconds"] if event.type == "song" else (0 if is_bound_owner else 1)
         if (
             user_key
             and status == "queued"
+            and cooldown > 0
             and time.monotonic() - self.accept_times.get(user_key, -10000) < cooldown
         ):
             status, reason = "filtered", "同用户短时限流"

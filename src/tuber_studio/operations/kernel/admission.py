@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 
+from ...core.identity import owner_uids
 from .quotas import DailyReplyLimitReached, day_window
 
 
@@ -34,10 +35,16 @@ class CommentAdmission:
         )
 
     @contextmanager
-    def slot(self, row, kind, bvid=None, recipient="", *, direct=None):
+    def slot(self, row, kind, bvid=None, recipient="", *, direct=None, exempt_recipient_cooldown=None):
         if not self.requires_slot(row, kind):
             yield None
             return
+        if exempt_recipient_cooldown is None and recipient:
+            try:
+                character = self.browsing.store.character(row["character_id"], row["character_version"])
+                exempt_recipient_cooldown = str(recipient).strip() in owner_uids(character)
+            except Exception:
+                exempt_recipient_cooldown = False
         channel = {
             "comment_like": "comment_likes",
             "video_like": "video_likes",
@@ -72,5 +79,6 @@ class CommentAdmission:
             recipient=str(recipient or ""),
             video_reply=video_reply,
             direct=is_direct,
+            exempt_recipient_cooldown=bool(exempt_recipient_cooldown),
         ) as blocked:
             yield blocked or draft_blocked

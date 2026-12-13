@@ -1,9 +1,11 @@
 """Unified Inbox event normalization (`comment_reply`, `mention`, `own_content_comment`, `dm`) and views."""
 
+import inspect
 import json
 import time
 from dataclasses import dataclass, field
 
+from ...core.identity import ACTOR_TIER_PRIORITY, resolve_actor_identity
 from ..kernel.feedback import generation_view
 
 INBOUND_KIND_TO_PIPELINE_KIND = {
@@ -47,6 +49,7 @@ class InboundMessage:
     comment_id: str = ""
     conversation_id: str = ""
     status: str = ""
+    actor_tier: str = "stranger"
     payload: dict = field(default_factory=dict)
 
 
@@ -62,7 +65,57 @@ def _json_dict(raw) -> dict:
     return {}
 
 
-def normalize_inbound_event(row: dict, *, kind_hint: str | None = None, character_id: str = "") -> InboundMessage:
+def _resolve_tier(
+    uid: str,
+    account_id: str,
+    *,
+    actor_tier: str | None = None,
+    character: dict | None = None,
+    self_uid: str | None = None,
+    social_lookup=None,
+    relationship_lookup=None,
+    trusted_uids=(),
+) -> str:
+    if actor_tier in ACTOR_TIER_PRIORITY:
+        return str(actor_tier)
+    if character is not None or self_uid is not None or social_lookup is not None or relationship_lookup is not None or trusted_uids:
+        social_rel = None
+        if uid and social_lookup is not None:
+            if isinstance(social_lookup, dict):
+                social_rel = social_lookup.get(uid)
+            elif callable(social_lookup):
+                params = inspect.signature(social_lookup).parameters
+                social_rel = social_lookup(uid) if len(params) == 1 else social_lookup(account_id, uid)
+        rel_view = None
+        if uid and relationship_lookup is not None:
+            if isinstance(relationship_lookup, dict):
+                rel_view = relationship_lookup.get(uid)
+            elif callable(relationship_lookup):
+                rel_view = relationship_lookup(uid)
+        return resolve_actor_identity(
+            "bilibili",
+            uid,
+            character=character,
+            self_uid=self_uid or account_id,
+            social_relation=social_rel,
+            relationship_view=rel_view,
+            trusted_uids=trusted_uids,
+        )["tier"]
+    return "stranger"
+
+
+def normalize_inbound_event(
+    row: dict,
+    *,
+    kind_hint: str | None = None,
+    character_id: str = "",
+    actor_tier: str | None = None,
+    character: dict | None = None,
+    self_uid: str | None = None,
+    social_lookup=None,
+    relationship_lookup=None,
+    trusted_uids=(),
+) -> InboundMessage:
     """Normalize a `browsing_events` or `dm_inbox` row into an `InboundMessage`."""
     raw_kind = str(kind_hint or row.get("kind") or "reply")
     normalized_kind = INBOUND_KIND_TO_PIPELINE_KIND.get(raw_kind, raw_kind)
@@ -70,6 +123,16 @@ def normalize_inbound_event(row: dict, *, kind_hint: str | None = None, characte
     if normalized_kind == "dm":
         account_id = str(row.get("account_id") or "")
         uid = str(row.get("platform_user_id") or payload.get("platform_user_id") or "")
+        tier = _resolve_tier(
+            uid,
+            account_id,
+            actor_tier=actor_tier,
+            character=character,
+            self_uid=self_uid,
+            social_lookup=social_lookup,
+            relationship_lookup=relationship_lookup,
+            trusted_uids=trusted_uids,
+        )
         return InboundMessage(
             kind="dm",
             raw_kind=raw_kind,
@@ -85,6 +148,7 @@ def normalize_inbound_event(row: dict, *, kind_hint: str | None = None, characte
             resource_id=uid,
             conversation_id=f"{account_id}:{character_id or row.get('character_id') or ''}:{uid}",
             status=str(row.get("status") or ""),
+            actor_tier=tier,
             payload=payload or dict(row),
         )
     resource_type = str(payload.get("resource_type") or ("video" if payload.get("bvid") else ""))
@@ -93,14 +157,26 @@ def normalize_inbound_event(row: dict, *, kind_hint: str | None = None, characte
     comment_id = str(payload.get("comment_id") or payload.get("parent") or "")
     root_id = str(payload.get("root") or payload.get("thread_id") or comment_id)
     resource_id = bvid or oid
+    account_id = str(row.get("account_id") or payload.get("account_id") or "")
+    uid = str(payload.get("sender_uid") or payload.get("platform_user_id") or "")
+    tier = _resolve_tier(
+        uid,
+        account_id,
+        actor_tier=actor_tier,
+        character=character,
+        self_uid=self_uid,
+        social_lookup=social_lookup,
+        relationship_lookup=relationship_lookup,
+        trusted_uids=trusted_uids,
+    )
     return InboundMessage(
         kind=normalized_kind,
         raw_kind=raw_kind,
         event_id=str(row.get("id") or payload.get("event_id") or ""),
         source_key=str(row.get("source_key") or comment_id),
-        account_id=str(row.get("account_id") or payload.get("account_id") or ""),
+        account_id=account_id,
         character_id=str(character_id or payload.get("character_id") or ""),
-        author_uid=str(payload.get("sender_uid") or payload.get("platform_user_id") or ""),
+        author_uid=uid,
         author_name=str(payload.get("sender_name") or payload.get("display_name") or ""),
         text=str(payload.get("source_text") or payload.get("content") or ""),
         timestamp=float(row.get("timestamp") or row.get("created_at") or 0),
@@ -111,13 +187,19 @@ def normalize_inbound_event(row: dict, *, kind_hint: str | None = None, characte
         root_id=root_id,
         comment_id=comment_id,
         status=str(row.get("status") or ""),
+        actor_tier=tier,
         payload=payload,
     )
 
 
 def inbox_priority_key(message: InboundMessage) -> tuple:
-    """Sort key prioritizing Inbox direct interactions before older low-priority notices."""
-    return (INBOUND_PRIORITY.get(message.kind, 9), float(message.timestamp or 0), message.event_id)
+    """Sort key prioritizing higher-trust actor tiers, then Inbox direct interactions."""
+    return (
+        ACTOR_TIER_PRIORITY.get(message.actor_tier, 5),
+        INBOUND_PRIORITY.get(message.kind, 9),
+        float(message.timestamp or 0),
+        message.event_id,
+    )
 
 
 def inbox(browsing) -> dict:

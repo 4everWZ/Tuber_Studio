@@ -107,13 +107,21 @@ class LiveSessionRunnerMixin:
         )
 
     def pick(self):
-        # Basic P0 gift priority, alternating with chat to prevent starvation; P1 audio quotas remain separate.
-        selected = 0
-        if not self.last_gift:
-            for i, job_id in enumerate(self.queue):
-                if self.store.event(self.store.job(job_id)["event_id"])["payload"]["type"] == "gift":
-                    selected = i
-                    break
+        # Prioritize queued bound_owner events first, while keeping gift/chat alternation for others.
+        selected = None
+        for i, job_id in enumerate(self.queue):
+            payload = self.store.event(self.store.job(job_id)["event_id"])["payload"]
+            meta = payload.get("metadata") or {}
+            if meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner":
+                selected = i
+                break
+        if selected is None:
+            selected = 0
+            if not self.last_gift:
+                for i, job_id in enumerate(self.queue):
+                    if self.store.event(self.store.job(job_id)["event_id"])["payload"]["type"] == "gift":
+                        selected = i
+                        break
         job_id = self.queue.pop(selected)
         self.last_gift = self.store.event(self.store.job(job_id)["event_id"])["payload"]["type"] == "gift"
         return job_id

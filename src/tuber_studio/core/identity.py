@@ -6,6 +6,25 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from typing import Literal
+
+ActorTier = Literal[
+    "bound_owner",
+    "self_account",
+    "trusted_circle",
+    "mutual_or_following",
+    "familiar_viewer",
+    "stranger",
+]
+
+ACTOR_TIER_PRIORITY: dict[str, int] = {
+    "bound_owner": 0,
+    "self_account": 1,
+    "trusted_circle": 2,
+    "mutual_or_following": 3,
+    "familiar_viewer": 4,
+    "stranger": 5,
+}
 
 _START = "<current-account-identity>"
 _END = "</current-account-identity>"
@@ -31,14 +50,109 @@ BILIBILI_OWNER_INSTRUCTION = (
 )
 
 
-def bilibili_owner_context(character, platform, speaker_uid):
+def owner_uids(character) -> tuple[str, ...]:
+    """Return all verified Bilibili owner UIDs `(primary_uid, *alt_uids)` for a character card."""
+    if not isinstance(character, dict):
+        return ()
     owner = character.get("bilibili_owner")
+    if not isinstance(owner, dict):
+        return ()
+    primary = str(owner.get("uid") or "").strip()
+    if not primary:
+        return ()
+    result = [primary]
+    for raw in owner.get("alt_uids") or ():
+        uid = str(raw or "").strip()
+        if uid and uid not in result:
+            result.append(uid)
+    return tuple(result)
+
+
+def bilibili_owner_context(character, platform, speaker_uid):
+    owner = character.get("bilibili_owner") if isinstance(character, dict) else None
     if not owner:
         return {}
+    all_uids = owner_uids(character)
+    if not all_uids:
+        return {}
+    alt_uids = list(all_uids[1:])
+    owner_info = {"uid": owner["uid"], "name": owner["name"]}
+    if alt_uids:
+        owner_info["alt_uids"] = alt_uids
     return {
-        "bilibili_owner": {"uid": owner["uid"], "name": owner["name"]},
-        "speaker_is_bilibili_owner": platform == "bilibili" and str(speaker_uid) == owner["uid"],
+        "bilibili_owner": owner_info,
+        "owner_address": owner_address_label(character),
+        "speaker_is_bilibili_owner": (
+            platform == "bilibili"
+            and speaker_uid is not None
+            and str(speaker_uid).strip() in all_uids
+        ),
     }
+
+
+def resolve_actor_identity(
+    platform: str | None,
+    uid: str | int | None,
+    *,
+    character: dict | None = None,
+    self_uid: str | int | None = None,
+    social_relation: dict | None = None,
+    relationship_view: dict | None = None,
+    trusted_uids=(),
+) -> dict:
+    """Resolve a speaker's 6-tier identity strictly by verified platform UID (never by nickname)."""
+    platform_str = str(platform or "").strip()
+    uid_str = str(uid).strip() if uid is not None else ""
+    self_uid_str = str(self_uid).strip() if self_uid is not None else ""
+    social = social_relation if isinstance(social_relation, dict) else {}
+    rel_view = relationship_view if isinstance(relationship_view, dict) else {}
+    try:
+        affinity = int(rel_view.get("affinity", 0) or 0)
+    except (TypeError, ValueError):
+        affinity = 0
+    trusted_set = {str(item).strip() for item in (trusted_uids or ()) if str(item or "").strip()}
+    all_owner_uids = owner_uids(character) if platform_str == "bilibili" else ()
+
+    is_self = bool(uid_str and self_uid_str and uid_str == self_uid_str)
+    is_owner = bool(uid_str and platform_str == "bilibili" and uid_str in all_owner_uids)
+    is_special = bool(uid_str and social.get("special"))
+    is_mutual = bool(uid_str and social.get("mutual"))
+    is_following = bool(uid_str and (social.get("following") or is_mutual))
+    is_follower = bool(uid_str and (social.get("follower") or is_mutual))
+    is_trusted = bool(uid_str and (uid_str in trusted_set or is_special))
+    is_familiar = bool(uid_str and affinity >= 60)
+
+    if is_owner:
+        tier: ActorTier = "bound_owner"
+    elif is_self:
+        tier = "self_account"
+    elif is_trusted:
+        tier = "trusted_circle"
+    elif is_mutual or is_following:
+        tier = "mutual_or_following"
+    elif is_familiar:
+        tier = "familiar_viewer"
+    else:
+        tier = "stranger"
+
+    result = {
+        "platform": platform_str,
+        "uid": uid_str or None,
+        "tier": tier,
+        "priority": ACTOR_TIER_PRIORITY[tier],
+        "is_owner": is_owner,
+        "is_self": is_self,
+        "is_trusted": is_owner or is_trusted,
+        "is_special": is_special,
+        "is_mutual": is_mutual,
+        "is_following": is_following,
+        "is_follower": is_follower,
+        "is_familiar": is_familiar,
+        "affinity": affinity,
+    }
+    if is_owner and isinstance(character, dict):
+        result["owner_address"] = owner_address_label(character)
+    return result
 
 
 def operating_account_facts(status):

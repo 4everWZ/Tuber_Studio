@@ -122,6 +122,31 @@ class BilibiliOwner(StrictModel):
     uid: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
     name: str = Field(min_length=1, max_length=100)
     avatar_url: str | None = None
+    alt_uids: list[str] = Field(default_factory=list, max_length=8, exclude_if=lambda value: not value)
+
+    @field_validator("alt_uids", mode="before")
+    @classmethod
+    def normalize_alt_uids(cls, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("alt_uids 必须为列表")
+        cleaned = []
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("alt_uids 每项须为字符串 UID")
+            uid = item.strip()
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", uid):
+                raise ValueError("alt_uids 每项须为有效的数字 UID")
+            if uid not in cleaned:
+                cleaned.append(uid)
+        return cleaned
+
+    @model_validator(mode="after")
+    def exclude_primary_uid_from_alts(self):
+        if self.alt_uids:
+            self.alt_uids = [uid for uid in self.alt_uids if uid != self.uid]
+        return self
 
 
 _PROFILE_LIMIT = 120

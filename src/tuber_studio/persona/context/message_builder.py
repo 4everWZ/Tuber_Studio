@@ -3,9 +3,11 @@
 import json
 
 from ...core.identity import (
+    ACTOR_TIER_PRIORITY,
     BILIBILI_OWNER_INSTRUCTION,
     bilibili_owner_context,
     private_participant_instructions,
+    resolve_actor_identity,
 )
 from ...core.text import operation_character
 from ..characters.background import front_background
@@ -33,6 +35,7 @@ def build_messages(
     history=(),
     operating_account=None,
     actor_formatter=None,
+    actor_identity=None,
 ):
     operator_chat = mode == "operator_chat"
     if mode != "live" and not operator_chat:
@@ -121,6 +124,34 @@ def build_messages(
         if owner := bilibili_owner_context(character, event.get("platform"), event.get("platform_user_id")):
             optional.update(owner)
             messages[1]["content"] += "\n" + BILIBILI_OWNER_INSTRUCTION
+        resolved_identity = actor_identity or event.get("actor_identity")
+        if resolved_identity is None and actors:
+            resolved_identity = (
+                (actors.get("actor_roles") or {}).get("current_speaker", {}).get("actor_identity")
+                or actors.get("actor_identity")
+            )
+        if resolved_identity is None and event.get("platform_user_id"):
+            self_uid = (
+                (actors or {}).get("self_actor", {}).get("account_uid")
+                or (event.get("self_actor") or {}).get("account_uid")
+                or (operating_account or {}).get("uid")
+                or live_meta.get("_live_account")
+                or event.get("account_id")
+            )
+            resolved_identity = resolve_actor_identity(
+                event.get("platform") or "bilibili",
+                event.get("platform_user_id"),
+                character=character,
+                self_uid=self_uid,
+                relationship_view=relationship,
+            )
+            verified_tier = live_meta.get("_actor_tier")
+            if isinstance(verified_tier, str) and verified_tier in ACTOR_TIER_PRIORITY and resolved_identity.get("tier") == "stranger":
+                resolved_identity["tier"] = verified_tier
+                resolved_identity["priority"] = ACTOR_TIER_PRIORITY[verified_tier]
+                resolved_identity["is_owner"] = bool(live_meta.get("_is_owner")) or verified_tier == "bound_owner"
+        if isinstance(resolved_identity, dict) and resolved_identity:
+            optional["actor_identity"] = resolved_identity
     if actors:
         optional.update(
             self_actor=actors["self_actor"],
@@ -128,7 +159,9 @@ def build_messages(
             thread=actors.get("thread"),
         )
     messages.append({"role": "user", "content": "上下文数据：" + json.dumps(optional, ensure_ascii=False)})
-    internal = {"self_actor", "comment_context"} if actors else set()
+    internal = ({"self_actor", "comment_context"} if actors else set()) | (
+        {"actor_identity"} if "actor_identity" in event else set()
+    )
     if mode == "direct_message":
         internal.add("conversation_sha256")
     wire_event = {key: value for key, value in event.items() if key not in internal} if internal else event

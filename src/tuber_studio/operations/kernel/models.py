@@ -1,5 +1,6 @@
 """Bounded browsing decisions and the optional video-evidence provider contract."""
 
+import re
 from copy import deepcopy
 from typing import Literal, Protocol
 
@@ -130,6 +131,26 @@ class BrowsingPolicy(StrictModel):
         default_factory=lambda: ["zh-CN", "zh-Hans", "zh"], min_length=1, max_length=8
     )
     report_enabled: bool = True
+    trusted_uids: list[str] = Field(default_factory=list, max_length=50)
+    social_graph_sync_enabled: bool = True
+
+    @field_validator("trusted_uids", mode="before")
+    @classmethod
+    def normalize_trusted_uids(cls, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("trusted_uids 必须为列表")
+        cleaned = []
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("trusted_uids 每项须为字符串 UID")
+            uid = item.strip()
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", uid):
+                raise ValueError("trusted_uids 每项须为有效的数字 UID")
+            if uid not in cleaned:
+                cleaned.append(uid)
+        return cleaned
 
     @field_validator("business_timezone")
     @classmethod

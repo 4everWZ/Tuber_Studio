@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ....core.identity import runtime_identity
+from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
+from ...kernel.control import resolve_operation_actor
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
     build_base_node,
@@ -79,6 +80,9 @@ async def generate_native_dm_reply(
     unified_public = unified.for_prompt("public", character_id=character["id"], limit=15) if unified is not None else []
     peer_uid = str(draft["platform_user_id"])
     peer_name = str(draft.get("display_name") or "")
+    peer_identity = resolve_operation_actor(
+        runtime, draft["account_id"], peer_uid, character=character, relationship_view=relationship
+    )
 
     base = build_base_node(
         character,
@@ -87,7 +91,8 @@ async def generate_native_dm_reply(
         operating_account=snapshot,
         memories=unified_public,
         memory_scope="public",
-        speaker={"uid": peer_uid, "name": peer_name, "relationship": relationship},
+        speaker={"uid": peer_uid, "name": peer_name, "relationship": relationship, "actor_identity": peer_identity},
+        actor_identity=peer_identity,
     )
     tree = create_context_tree(base)
     objective = (
@@ -101,6 +106,9 @@ async def generate_native_dm_reply(
         conversation=event.get("conversation") or (),
         open_messages=event.get("open_messages") or (),
         source_comment=_source_comment_from_event(draft, event),
+        owner_uids=owner_uids(character),
+        owner_address=owner_address_label(character),
+        peer_identity=peer_identity,
         objective=objective,
     )
 
@@ -124,6 +132,7 @@ async def generate_native_dm_reply(
         "event_id": event["event_id"],
         "conversation_sha256": event.get("conversation_sha256") or content_hash(event.get("conversation") or ()),
         "self_identity": snapshot,
+        "peer_tier": peer_identity["tier"],
     }
 
     def guard():

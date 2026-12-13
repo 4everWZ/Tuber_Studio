@@ -298,8 +298,78 @@ class BrowsingAdapter(BilibiliAdapter):
                 "top_level",
                 "dynamic_comments",
                 "publication_visibility",
+                "social_graph",
             )
         }
+
+    @staticmethod
+    def _parse_relation_items(raw, *, default_following=False, default_follower=False, default_special=False):
+        if raw is None:
+            raw = []
+        if not isinstance(raw, list) or len(raw) > 200:
+            raise PlatformReadError("invalid", "平台关系列表格式无效")
+        items = []
+        for row in raw:
+            if not isinstance(row, dict):
+                raise PlatformReadError("invalid", "平台关系条目格式无效")
+            uid = _identifier(row.get("mid") if row.get("mid") is not None else row.get("uid"))
+            name = _text(row.get("uname") if row.get("uname") is not None else row.get("name", ""), 100)
+            attr = row.get("attribute")
+            if attr is not None and type(attr) is not int:
+                raise PlatformReadError("invalid", "平台关系属性格式无效")
+            mutual = (attr == 6) if type(attr) is int else bool(row.get("mutual"))
+            special = default_special or row.get("special") == 1 or bool(row.get("is_special"))
+            following = default_following or mutual or special or (type(attr) is int and attr in {2, 6})
+            follower = default_follower or mutual
+            items.append(
+                {
+                    "uid": uid,
+                    "name": name,
+                    "following": bool(following),
+                    "follower": bool(follower),
+                    "mutual": bool(mutual),
+                    "special": bool(special),
+                    **({"attribute": attr} if type(attr) is int else {}),
+                }
+            )
+        return items
+
+    async def followings(self, account, page=1, limit=50):
+        account = _identifier(account)
+        _integer(page, minimum=1, maximum=100)
+        _integer(limit, minimum=1, maximum=50)
+        data = await self._get("/x/relation/followings", {"vmid": account, "pn": page, "ps": limit})
+        items = self._parse_relation_items(data.get("list"), default_following=True)
+        raw_total = data.get("total")
+        total = _integer(raw_total, minimum=0) if raw_total is not None else None
+        has_more = bool(items) and (page * limit < total if total is not None else len(items) >= limit)
+        return {"items": items, "total": total, "page": page, "has_more": has_more}
+
+    async def special_followings(self, page=1, limit=50):
+        _integer(page, minimum=1, maximum=100)
+        _integer(limit, minimum=1, maximum=50)
+        data = await self._read("/x/relation/tag", {"tagid": -10, "pn": page, "ps": limit})
+        if isinstance(data, dict):
+            raw = data.get("list")
+            raw_total = data.get("total")
+            total = _integer(raw_total, minimum=0) if raw_total is not None else None
+        else:
+            raw = data
+            total = None
+        items = self._parse_relation_items(raw, default_following=True, default_special=True)
+        has_more = bool(items) and (page * limit < total if total is not None else len(items) >= limit)
+        return {"items": items, "total": total, "page": page, "has_more": has_more}
+
+    async def followers(self, account, page=1, limit=50):
+        account = _identifier(account)
+        _integer(page, minimum=1, maximum=100)
+        _integer(limit, minimum=1, maximum=50)
+        data = await self._get("/x/relation/followers", {"vmid": account, "pn": page, "ps": limit})
+        items = self._parse_relation_items(data.get("list"), default_follower=True)
+        raw_total = data.get("total")
+        total = _integer(raw_total, minimum=0) if raw_total is not None else None
+        has_more = bool(items) and (page * limit < total if total is not None else len(items) >= limit)
+        return {"items": items, "total": total, "page": page, "has_more": has_more}
 
     async def own_uploads(self, account, limit=3):
         account = _identifier(account)

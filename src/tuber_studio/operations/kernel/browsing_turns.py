@@ -8,7 +8,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from ...core.identity import captured_identity
+from ...core.identity import captured_identity, owner_address_label, owner_uids
 from ...core.meter import GenerationMeter
 from ...core.models import content_hash
 from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
@@ -67,6 +67,9 @@ def _third_party_skip_reason(
     if not comment_reply:
         return None
     addressing = (bound.get("thread") or {}).get("addressing") or {}
+    actor_identity = bound.get("actor_identity") or {}
+    if actor_identity.get("is_owner") or addressing.get("owner_summon"):
+        return None
     if addressing.get("is_explicitly_mentioned") or addressing.get("is_reply_to_self"):
         return None
     if addressing.get("conversation_nature") == "third_party_dialogue":
@@ -186,6 +189,7 @@ def _build_browsing_tree(
         channel="video_browsing",
         self_actor=self_actor,
         operating_account=self_actor,
+        actor_identity=bound.get("actor_identity"),
         memories=bound.get("unified_public_memories") or (),
         memory_scope="public",
         video_material=base_video,
@@ -260,6 +264,9 @@ def _build_browsing_tree(
             confirmed_bot_comment_ids=confirmed_ids,
             uploader_uid=str(uploader_uid or "") or None,
             owner_uid=owner_uid,
+            owner_uids=owner_uids(character),
+            owner_address=owner_address_label(character),
+            speaker_identities=bound.get("speaker_identities"),
             objective=objective,
             extra_context=extra_ctx or None,
             addressing=addressing,

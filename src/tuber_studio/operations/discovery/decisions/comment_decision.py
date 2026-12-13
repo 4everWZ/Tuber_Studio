@@ -6,7 +6,7 @@ from ....core.turns import operation_lane
 from ...channels.comments import category
 from ...channels.comments.materials import prepare_comment_materials
 from ...channels.direct_messages.outreach import handoff_comment
-from ...kernel.control import canonical_intent
+from ...kernel.control import canonical_intent, social_lookup_for_account, trusted_uids_for_host
 from ...kernel.generation import GenerationInvalid
 from ...kernel.inputs import bind_response_actors
 from ...kernel.quotas import DailyReplyLimitReached, day_window
@@ -113,20 +113,22 @@ class CommentDecisionMixin:
                     source = source | {"grouped_comments": grouped}
                 thread_response = self.invited_private_response(row, thread_context)
                 if thread_response is None:
-                    bound_addressing = (
-                        (
-                            bind_response_actors(
-                                {"video_source": metadata or {}, "thread": thread_context},
-                                {"account_uid": str(row.get("account_id") or "")},
-                            ).get("thread")
-                            or {}
-                        ).get("addressing")
-                        or {}
+                    character = self.browsing.store.character(row["character_id"], row["character_version"])
+                    account_id_str = str(row.get("account_id") or "")
+                    bound_check = bind_response_actors(
+                        {"video_source": metadata or {}, "thread": thread_context},
+                        {"account_uid": account_id_str},
+                        character=character,
+                        social_lookup=social_lookup_for_account(self.browsing, account_id_str),
+                        trusted_uids=trusted_uids_for_host(self.browsing, row.get("config")),
                     )
+                    bound_addressing = (bound_check.get("thread") or {}).get("addressing") or {}
                     if (
                         bound_addressing.get("conversation_nature") == "third_party_dialogue"
                         and not bound_addressing.get("is_explicitly_mentioned")
                         and not bound_addressing.get("is_reply_to_self")
+                        and not bound_addressing.get("owner_summon")
+                        and not (bound_check.get("actor_identity") or {}).get("is_owner")
                     ):
                         return None
                 if thread_response is None:

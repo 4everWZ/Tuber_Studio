@@ -50,8 +50,10 @@ class OperationsService:
         visual=None,
         read_interval=0.25,
         bilibili_account=None,
+        social_graph=None,
     ):
         self.settings, self.store, self.runtime = settings, store, runtime
+        self.social_graph = social_graph if social_graph is not None else getattr(runtime, "social_graph", None)
         self.comments, self.messages, self.dynamics = comments, messages, dynamics
         self.bilibili_account = bilibili_account or comments.account
         self.operations, self.repo = runtime.operations, runtime.browsing_repository

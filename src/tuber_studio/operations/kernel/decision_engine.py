@@ -15,6 +15,7 @@ from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
 from .browsing_turns import run_native_browsing_response
+from .control import social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
 from .inputs import (
     CLASSIFICATION_INPUT_VERSION,
@@ -167,7 +168,13 @@ class ResponseEngine:
         thread = data.get("thread") or {}
         if data.get("kind") == "reply_public" and (thread.get("target") or {}).get("bvid"):
             data = data | {"thread": {key: value for key, value in thread.items() if key != "public_text"}}
-        bound = bind_response_actors(data, actor)
+        bound = bind_response_actors(
+            data,
+            actor,
+            character=character,
+            social_lookup=social_lookup_for_account(self.browsing, row.get("account_id")),
+            trusted_uids=trusted_uids_for_host(self.browsing, row.get("config")),
+        )
         thread = bound.get("thread") or {}
         target, source = thread.get("target") or {}, thread.get("source") or {}
         bound.update(bilibili_owner_context(character, "bilibili", source.get("author_uid")))

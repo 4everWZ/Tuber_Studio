@@ -5,10 +5,11 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ....core.identity import runtime_identity
+from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.meter import GenerationMeter
 from ....core.models import Reply, content_hash
 from ....core.text import operation_output_diagnostics, validate_comment_body
+from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
 from ...kernel.generation import generate_with_recovery, hold_comment_body
 from ...kernel.inputs import bind_response_actors
 from ...kernel.l2_bridge import (
@@ -78,7 +79,18 @@ async def generate_native_comment_reply(
     bound_data = {"thread": thread}
     if uploader_uid or metadata.get("owner"):
         bound_data["video_source"] = {"owner_uid": uploader_uid, "owner": metadata.get("owner")}
-    bound = bind_response_actors(bound_data, self_actor)
+    social_lookup = social_lookup_for_account(browsing or runtime, account_id)
+    trusted_uids = trusted_uids_for_host(browsing or runtime)
+    speaker_uid_str = str(source.get("author_uid") or "")
+    rel_lookup = {speaker_uid_str: relationship} if speaker_uid_str and relationship else None
+    bound = bind_response_actors(
+        bound_data,
+        self_actor,
+        character=character,
+        social_lookup=social_lookup,
+        relationship_lookup=rel_lookup,
+        trusted_uids=trusted_uids,
+    )
     actor_roles = bound["actor_roles"]
 
     base = build_base_node(
@@ -86,6 +98,7 @@ async def generate_native_comment_reply(
         channel="comment_reply",
         self_actor=self_actor,
         operating_account=self_actor,
+        actor_identity=bound.get("actor_identity"),
         memories=unified_public,
         memory_scope="public",
         video_material=video_material,
@@ -114,6 +127,9 @@ async def generate_native_comment_reply(
         confirmed_bot_comment_ids=confirmed_ids,
         uploader_uid=str(uploader_uid or "") or None,
         owner_uid=owner_uid,
+        owner_uids=owner_uids(character),
+        owner_address=owner_address_label(character),
+        speaker_identities=bound.get("speaker_identities"),
         objective=objective,
         extra_context=extra_ctx or None,
         addressing=bound["thread"]["addressing"],

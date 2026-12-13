@@ -397,6 +397,12 @@ async def configure(svc, data, *, scope: ControlScope | None = None):
                 if value != current_base.get(key):
                     t2_persistent[key] = value
                 continue
+            if key in {"trusted_uids", "social_graph_sync_enabled"}:
+                if scope == "session":
+                    raise ValueError(f"{key} 仅支持持久设置，不支持临时覆盖")
+                if value != current_base.get(key):
+                    t2_persistent[key] = value
+                continue
             if key in {"discovery_enabled", "inbox_enabled"}:
                 ov_patch[f"pipelines.{key}"] = value
             else:

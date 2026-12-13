@@ -51,10 +51,18 @@ _INTERNAL_BROWSING_FIELDS: frozenset[str] = frozenset(
     }
 )
 
+_PERSISTENT_ONLY_BROWSING_FIELDS: frozenset[str] = frozenset(
+    {
+        "trusted_uids",
+        "social_graph_sync_enabled",
+    }
+)
+
 _BROWSING_OVERRIDE_FIELDS: frozenset[str] = frozenset(
     name
     for name in BrowsingPolicy.model_fields
     if name not in _INTERNAL_BROWSING_FIELDS
+    and name not in _PERSISTENT_ONLY_BROWSING_FIELDS
     and name not in {"discovery_enabled", "inbox_enabled"}
     and not name.endswith("_auto_publish")
 )

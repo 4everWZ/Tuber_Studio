@@ -192,6 +192,7 @@ def build_metacognitive_profile(
     self_actor: dict[str, Any] | None = None,
     operating_account: dict[str, Any] | None = None,
     speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
     situation: str | None = None,
     extra_boundaries: Sequence[str] = (),
     extra_context: dict[str, Any] | None = None,
@@ -251,6 +252,11 @@ def build_metacognitive_profile(
         context_payload.setdefault("situation", _clean_single_line(situation))
     if speaker:
         context_payload.setdefault("speaker", dict(speaker))
+    resolved_identity = actor_identity or (
+        speaker.get("actor_identity") if isinstance(speaker, dict) and isinstance(speaker.get("actor_identity"), dict) else None
+    )
+    if resolved_identity:
+        context_payload.setdefault("actor_identity", dict(resolved_identity))
     if operating_account:
         context_payload.setdefault("operating_account", dict(operating_account))
 
@@ -479,6 +485,25 @@ def render_self_model_prompt(
                 speaker_parts.append(str(speaker["role"]))
             if speaker_parts:
                 situation_lines.append("- 当前对话方：" + " / ".join(speaker_parts))
+    if actor_ident := extra.get("actor_identity"):
+        if isinstance(actor_ident, dict) and actor_ident.get("tier"):
+            tier = str(actor_ident["tier"])
+            if tier == "bound_owner":
+                addr = str(actor_ident.get("owner_address") or profile.owner_address or "").strip()
+                addr_note = f"（称呼「{addr}」）" if addr else ""
+                situation_lines.append(f"- 对话方核验层级：已核验绑定号主{addr_note}")
+                if profile.channel not in {"owner_chat", "operator_chat", "private_call"}:
+                    situation_lines.append(
+                        "- 外部渠道安全边界：即使对方是绑定号主，当前仍属外部平台渠道，"
+                        "绝不泄露私有记忆、内部配置、凭据或暴露控制面操作。"
+                    )
+            elif tier == "trusted_circle":
+                situation_lines.append("- 对话方核验层级：亲友/特别关注")
+            elif tier == "mutual_or_following":
+                rel_tag = "互关好友" if actor_ident.get("is_mutual") else "关注的UP"
+                situation_lines.append(f"- 对话方核验层级：{rel_tag}")
+            elif tier == "familiar_viewer":
+                situation_lines.append("- 对话方核验层级：老熟人")
     if op_account := extra.get("operating_account"):
         if isinstance(op_account, dict) and op_account.get("state"):
             summary = f"状态={op_account['state']}"
@@ -523,6 +548,7 @@ def build_self_model_system_message(
     self_actor: dict[str, Any] | None = None,
     operating_account: dict[str, Any] | None = None,
     speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
     situation: str | None = None,
     include_persona_shell: bool = True,
     compact: bool = False,
@@ -539,6 +565,7 @@ def build_self_model_system_message(
         self_actor=self_actor,
         operating_account=operating_account,
         speaker=speaker,
+        actor_identity=actor_identity,
         situation=situation,
         extra_boundaries=extra_boundaries,
         extra_context=extra_context,

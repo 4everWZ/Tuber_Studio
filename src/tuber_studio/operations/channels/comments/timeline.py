@@ -158,9 +158,18 @@ def comment_thread_context(
     }
 
 
-def comment_is_third_party(thread, account_id):
+def comment_is_third_party(thread, account_id, *, character=None, social_lookup=None, trusted_uids=()):
     participants = {key: thread[key] for key in ("source", "parent", "addressing") if key in thread}
-    addressing = bind_response_actors({"thread": participants}, {"account_uid": account_id})["thread"]["addressing"]
+    bound = bind_response_actors(
+        {"thread": participants},
+        {"account_uid": account_id},
+        character=character,
+        social_lookup=social_lookup,
+        trusted_uids=trusted_uids,
+    )
+    addressing = bound["thread"]["addressing"]
+    if addressing.get("owner_summon") or (bound.get("actor_identity") or {}).get("is_owner"):
+        return False
     return (
         addressing["conversation_nature"] == "third_party_dialogue"
         and not addressing["is_explicitly_mentioned"]

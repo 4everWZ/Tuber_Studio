@@ -73,6 +73,8 @@ DISCOVERY_SETTING_FIELDS = frozenset(
         "published_before",
         "languages",
         "report_enabled",
+        "trusted_uids",
+        "social_graph_sync_enabled",
     }
 )
 
@@ -89,6 +91,8 @@ INBOX_SETTING_FIELDS = frozenset(
         "min_comment_interval_seconds",
         "min_reaction_interval_seconds",
         "direct_quota_reserve",
+        "trusted_uids",
+        "social_graph_sync_enabled",
     }
 )
 

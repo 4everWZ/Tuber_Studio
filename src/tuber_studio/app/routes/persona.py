@@ -321,10 +321,14 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
                     if not isinstance(account, str) or len(account) > 2048:
                         raise ValueError("请输入 B 站 UID 或个人空间链接")
                     uid = space_uid(account)
+                    alt_uids = owner.get("alt_uids") if isinstance(owner, dict) else None
                     if owner == previous_owner:
                         card["bilibili_owner"] = previous_owner
                     else:
-                        card["bilibili_owner"] = (await runtime.account.owner_profile(uid)).model_dump()
+                        verified_owner = (await runtime.account.owner_profile(uid)).model_dump()
+                        if alt_uids is not None:
+                            verified_owner["alt_uids"] = alt_uids
+                        card["bilibili_owner"] = verified_owner
                 except ValueError as error:
                     raise HTTPException(422, [{"field": "bilibili_owner", "message": str(error)}]) from error
             try:

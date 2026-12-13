@@ -322,6 +322,25 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     for field_name, title, desc in browsing_t0_defs:
         add_model(f"browsing.{field_name}", title, BrowsingPolicy, field_name, description=desc)
 
+    add_model(
+        "browsing.trusted_uids",
+        "亲友与熟人 UID 白名单",
+        BrowsingPolicy,
+        "trusted_uids",
+        description="手动指定的亲友/熟人 B 站 UID 列表（持久生效）",
+        risk_tier="T0",
+        allowed_scopes=_PERSISTENT_ONLY,
+    )
+    add_model(
+        "browsing.social_graph_sync_enabled",
+        "自动同步社交关系图谱",
+        BrowsingPolicy,
+        "social_graph_sync_enabled",
+        description="是否定期只读同步关注、特别关注与互关关系缓存（持久生效）",
+        risk_tier="T0",
+        allowed_scopes=_PERSISTENT_ONLY,
+    )
+
     # Browsing T2 auto-publish switches (strictly persistent + #automation only)
     for field_name, title in (
         ("top_level_auto_publish", "视频主评自动发布"),

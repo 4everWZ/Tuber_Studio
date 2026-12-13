@@ -1,6 +1,7 @@
 """Compact model input and invocation-local, typed evidence bindings."""
 
 import hashlib
+import inspect
 import json
 import re
 import shlex
@@ -8,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ...core.identity import resolve_actor_identity
 from ...core.text import verified_comment_quote
 from ...persona.context.subtitles import (
     CitationBlock,
@@ -28,11 +30,82 @@ RESPONSE_ACTOR_INSTRUCTION = (
 )
 
 
-def bind_response_actors(data, self_actor, *, character=None):
+def _lookup_social_relation(social_lookup, account_id: str, uid: str) -> dict | None:
+    if not uid or social_lookup is None:
+        return None
+    if isinstance(social_lookup, dict):
+        return social_lookup.get(uid)
+    if callable(social_lookup):
+        try:
+            params = inspect.signature(social_lookup).parameters
+            if len(params) == 1:
+                return social_lookup(uid)
+            return social_lookup(account_id, uid)
+        except (TypeError, ValueError):
+            return social_lookup(uid)
+    return None
+
+
+def _lookup_relationship_view(relationship_lookup, uid: str, default_view=None) -> dict | None:
+    if isinstance(default_view, dict) and default_view:
+        return default_view
+    if not uid or relationship_lookup is None:
+        return None
+    if isinstance(relationship_lookup, dict):
+        return relationship_lookup.get(uid)
+    if callable(relationship_lookup):
+        return relationship_lookup(uid)
+    return None
+
+
+def bind_response_actors(
+    data,
+    self_actor,
+    *,
+    character=None,
+    social_lookup=None,
+    relationship_lookup=None,
+    trusted_uids=(),
+):
     """Describe actors without changing original source/citation identities."""
     result = deepcopy(data)
     result["self_actor"] = deepcopy(self_actor)
     own_uid = str(self_actor.get("account_uid") or "")
+    platform = str(self_actor.get("platform") or "bilibili")
+    resolved_character = character
+    if resolved_character is None and isinstance(self_actor.get("bilibili_owner"), dict):
+        resolved_character = {
+            "bilibili_owner": self_actor["bilibili_owner"],
+            "owner_address": self_actor.get("owner_address"),
+        }
+
+    speaker_identities: dict[str, dict] = {}
+
+    def resolve_uid(uid, *, rel_view=None):
+        uid_str = str(uid or "").strip()
+        if not uid_str:
+            return resolve_actor_identity(
+                platform,
+                None,
+                character=resolved_character,
+                self_uid=own_uid or None,
+                trusted_uids=trusted_uids,
+            )
+        if uid_str in speaker_identities and not rel_view:
+            return speaker_identities[uid_str]
+        social_rel = _lookup_social_relation(social_lookup, own_uid, uid_str)
+        resolved_rel = _lookup_relationship_view(relationship_lookup, uid_str, rel_view)
+        ident = resolve_actor_identity(
+            platform,
+            uid_str,
+            character=resolved_character,
+            self_uid=own_uid or None,
+            social_relation=social_rel,
+            relationship_view=resolved_rel,
+            trusted_uids=trusted_uids,
+        )
+        speaker_identities[uid_str] = ident
+        return ident
 
     def relation(uid):
         uid = str(uid or "")
@@ -44,6 +117,8 @@ def bind_response_actors(data, self_actor, *, character=None):
             source = result[key]
             rel = relation(source.get("owner_uid"))
             source["uploader_relation_to_self"] = rel
+            if source.get("owner_uid"):
+                resolve_uid(source.get("owner_uid"))
             if ownership_rel == "unknown":
                 ownership_rel = rel
 
@@ -59,7 +134,7 @@ def bind_response_actors(data, self_actor, *, character=None):
     raw_aliases = (
         self_actor.get("aliases")
         or self_actor.get("character_aliases")
-        or (character.get("aliases") if isinstance(character, dict) else None)
+        or (resolved_character.get("aliases") if isinstance(resolved_character, dict) else None)
         or ()
     )
     clean_aliases = list(
@@ -91,6 +166,8 @@ def bind_response_actors(data, self_actor, *, character=None):
         }
     if not isinstance(thread, dict):
         result["actor_roles"] = roles
+        if speaker_identities:
+            result["speaker_identities"] = speaker_identities
         return result
     source = thread.get("source") or {}
     addressing = thread.setdefault("addressing", {})
@@ -161,9 +238,16 @@ def bind_response_actors(data, self_actor, *, character=None):
         else "general_public_comment"
     )
     if source:
+        speaker_rel = result.get("confirmed_relationship") or thread.get("confirmed_relationship")
+        speaker_identity = resolve_uid(source.get("author_uid"), rel_view=speaker_rel)
+        if is_explicitly_mentioned and speaker_identity.get("is_owner"):
+            addressing["owner_summon"] = True
+            addressing["conversation_nature"] = "direct_interaction_with_self"
+        result["actor_identity"] = speaker_identity
         result["reply_target"] = deepcopy(source) | {
             "relation_to_self": relation(source.get("author_uid")),
             "addressed_to": deepcopy(addressing["addressed_to"]),
+            "actor_identity": speaker_identity,
         }
         roles["current_speaker"] = {
             "uid": str(source.get("author_uid") or "") or None,
@@ -171,6 +255,8 @@ def bind_response_actors(data, self_actor, *, character=None):
             "is_self": relation(source.get("author_uid")) == "self",
         }
     if parent and str(parent.get("comment_id") or "") != str(source.get("comment_id") or ""):
+        if parent.get("author_uid"):
+            resolve_uid(parent.get("author_uid"))
         roles["replying_to"] = {
             "comment_id": str(parent.get("comment_id") or "") or None,
             "uid": str(parent.get("author_uid") or "") or None,
@@ -181,12 +267,17 @@ def bind_response_actors(data, self_actor, *, character=None):
     for key in ("root", "parent"):
         if isinstance(thread.get(key), dict):
             thread[key]["relation_to_self"] = relation(thread[key].get("author_uid"))
+            if thread[key].get("author_uid"):
+                resolve_uid(thread[key].get("author_uid"))
     for key in ("timeline", "items"):
         for item in thread.get(key, []):
             if isinstance(item, dict):
-                item["relation_to_self"] = relation(
-                    item.get("author_uid") or item.get("platform_user_id") or item.get("user_id")
-                )
+                uid = item.get("author_uid") or item.get("platform_user_id") or item.get("user_id")
+                item["relation_to_self"] = relation(uid)
+                if uid:
+                    resolve_uid(uid)
+    if speaker_identities:
+        result["speaker_identities"] = speaker_identities
     return result
 
 

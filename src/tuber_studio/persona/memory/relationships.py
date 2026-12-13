@@ -15,6 +15,19 @@ LIVE_SCORE_TTL = 7200
 LIVE_SCORE_LIMIT = 2000
 SCORE_COOLDOWN = 10
 SCORE_DAILY_LIMIT = 50
+FAMILIAR_AFFINITY_THRESHOLD = 60
+
+
+def is_familiar(view_or_affinity) -> bool:
+    """Return True when a relationship view or numeric affinity reaches the familiar threshold (>= 60)."""
+    if isinstance(view_or_affinity, dict):
+        raw = view_or_affinity.get("affinity", 0)
+    else:
+        raw = view_or_affinity
+    try:
+        return int(raw if raw is not None else 0) >= FAMILIAR_AFFINITY_THRESHOLD
+    except (TypeError, ValueError):
+        return False
 
 
 def detect_negative_sentiment(text: str) -> int:
@@ -68,6 +81,8 @@ class UserProfile(StrictModel):
 
 
 class Relationships:
+    is_familiar = staticmethod(is_familiar)
+
     def __init__(self, store):
         self.store = store
         self._live_scores = OrderedDict()

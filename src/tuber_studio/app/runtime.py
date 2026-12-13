@@ -23,6 +23,7 @@ from ..infra.inference.api_providers import APIProvider, create_chat_llm, create
 from ..infra.inference.providers import VoiceService, public_error
 from ..infra.inference.video_vision_service import restore_admission
 from ..infra.media.cache import MediaCache
+from ..infra.platforms.bilibili.social_graph import SocialGraphStore
 from ..live.facade import HANDOFF_PLATFORM, LiveScene, LiveSession, create_live_facade
 from ..operations.channels.attachments.images import OperationImages
 from ..operations.facade import browsing_visual_provider, business_timezone
@@ -67,6 +68,7 @@ class Runtime:
             store, self.operations, parent_repository=self.browsing_repository
         )
         self.relationships = Relationships(store)
+        self.social_graph = SocialGraphStore(store)
         self._chat_llm_explicit = False
         self._default_chat_llm_tracking = False
         self.llm = create_llm(settings)
@@ -92,6 +94,7 @@ class Runtime:
             singing_provider=singing_provider,
             live_scene=live_scene,
             timezone_provider=lambda: business_timezone(getattr(self, "browsing", None)),
+            social_graph=self.social_graph,
         )
         self.live_facade = create_live_facade(self.live)
         self.visual_provider = None

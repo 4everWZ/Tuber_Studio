@@ -406,7 +406,12 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
     # approved sends can still join an existing discussion.
     if row["status"] == "pending_review" and target.get("bvid") and not target.get("source_event"):
         source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
-        if source and comment_is_third_party(comment_thread_context(source, items, target), account):
+        character = store.character(row["character_id"], row["character_version"])
+        if source and comment_is_third_party(
+            comment_thread_context(source, items, target),
+            account,
+            character=character,
+        ):
             reason = "当前楼回复指向第三方账号，保留草稿待审核"
             store.execute(
                 "UPDATE browsing_intents SET auto_authorized=0,error=?,updated_at=? "

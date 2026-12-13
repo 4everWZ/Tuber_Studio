@@ -172,7 +172,15 @@ def create_app(
         else configured_video_provider(runtime)
     )
     browsing = BrowsingService(
-        settings, store, runtime, comments, messages, dynamics, visual=visual, bilibili_account=account
+        settings,
+        store,
+        runtime,
+        comments,
+        messages,
+        dynamics,
+        visual=visual,
+        bilibili_account=account,
+        social_graph=runtime.social_graph,
     )
     runtime.browsing = browsing
     runtime.visual_provider = visual

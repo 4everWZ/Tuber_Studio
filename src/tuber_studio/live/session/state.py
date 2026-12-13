@@ -78,8 +78,10 @@ class LiveSessionState:
         singing_provider=None,
         live_scene=None,
         timezone_provider: Callable[[], str] | None = None,
+        social_graph=None,
     ):
         self.runtime = runtime
+        self.social_graph = social_graph if social_graph is not None else getattr(runtime, "social_graph", None)
         self._timezone_provider = timezone_provider
         self.settings, self.store = runtime.settings, runtime.store
         self.overrides = LiveOverrideLayer(self.store)

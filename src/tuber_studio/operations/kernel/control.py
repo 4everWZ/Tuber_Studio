@@ -9,12 +9,54 @@ from uuid import uuid4
 from pydantic import Field
 
 from ...core.errors import SendLimitReached
+from ...core.identity import owner_uids, resolve_actor_identity
 from ...core.models import StrictModel
 from .claims import OperationClaims
 from .models import BrowsingPolicy
 from .overrides import OperationOverrideLayer
 from .quotas import BrowsingQuotas
 from .revisions import OperationRevisions
+
+
+def social_lookup_for_account(host, account_id):
+    """Return a safe `uid -> social_relation` lookup callable from a browsing or runtime host."""
+    acc = str(account_id or "").strip()
+    if not acc or host is None:
+        return None
+    social_graph = getattr(host, "social_graph", None)
+    if social_graph is None and getattr(host, "runtime", None) is not None:
+        social_graph = getattr(host.runtime, "social_graph", None)
+    if social_graph is None and getattr(host, "browsing", None) is not None:
+        social_graph = getattr(host.browsing, "social_graph", None)
+    if social_graph is None or not callable(getattr(social_graph, "lookup", None)):
+        return None
+    return lambda uid: social_graph.lookup(acc, uid)
+
+
+def trusted_uids_for_host(host, config=None) -> tuple:
+    """Return configured `trusted_uids` from config or host effective policy."""
+    if isinstance(config, dict):
+        return tuple(config.get("trusted_uids") or ())
+    browsing = host if hasattr(host, "effective") else getattr(host, "browsing", None)
+    if browsing is not None and hasattr(browsing, "effective"):
+        return tuple((browsing.effective() or {}).get("trusted_uids") or ())
+    return ()
+
+
+def resolve_operation_actor(host, account_id, uid, *, character=None, relationship_view=None, config=None) -> dict:
+    """Resolve 6-tier actor identity for an operation speaker using host social graph & trusted_uids."""
+    social_lookup = social_lookup_for_account(host, account_id)
+    uid_str = str(uid or "").strip()
+    social_rel = social_lookup(uid_str) if social_lookup and uid_str else None
+    return resolve_actor_identity(
+        "bilibili",
+        uid_str,
+        character=character,
+        self_uid=str(account_id or "").strip() or None,
+        social_relation=social_rel,
+        relationship_view=relationship_view,
+        trusted_uids=trusted_uids_for_host(host, config),
+    )
 
 
 class OperationsPolicy(StrictModel):
@@ -365,6 +407,7 @@ class OperationsControl:
         content_hash=None,
         admission_hook=None,
         scheduled_guard=None,
+        exempt_recipient_cooldown=None,
     ):
         if not isinstance(intent, str) or not intent or len(intent) > 1000 or not str(account_id):
             raise ValueError("发送需要固定账号与来源意图")
@@ -454,7 +497,9 @@ class OperationsControl:
             if blocks:
                 raise max(blocks, key=lambda error: error.next_at)
             cooldown = max(policy["recipient_cooldown_seconds"], limits.get("recipient_cooldown_seconds", 0))
-            if recipient and cooldown:
+            if exempt_recipient_cooldown is None:
+                exempt_recipient_cooldown = bool(recipient and str(recipient).strip() in owner_uids(character))
+            if recipient and cooldown and not exempt_recipient_cooldown:
                 last = db.execute(
                     "SELECT MAX(started_at) FROM operation_write_attempts WHERE account_id=? "
                     "AND recipient=? AND started_at>? AND NOT(root_token=? AND resolved_status='rejected')",

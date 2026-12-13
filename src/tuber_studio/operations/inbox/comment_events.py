@@ -25,7 +25,12 @@ from ..channels.comments.timeline import (
     source_discussion,
 )
 from ..channels.direct_messages.outreach import handoff_comment
-from ..kernel.control import canonical_intent
+from ..kernel.control import (
+    canonical_intent,
+    resolve_operation_actor,
+    social_lookup_for_account,
+    trusted_uids_for_host,
+)
 from ..kernel.models import ResponseDecision
 from ..kernel.quotas import DailyReplyLimitReached, day_window
 from ..kernel.read_gate import PIPELINE_READ
@@ -471,7 +476,21 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         resource_author_uid=author_uid,
         confirmed_ids=confirmed_ids,
     )
-    third_party = source_pipeline == "discovery" and comment_is_third_party(discussion, row["account_id"])
+    character = browsing.store.character(row["character_id"], row["character_version"])
+    social_lookup = social_lookup_for_account(browsing, row["account_id"])
+    trusted_uids = trusted_uids_for_host(browsing, config)
+    rel_view = browsing.runtime.relationships.view(row["character_id"], "bilibili", str(source["author_uid"]), account_id=row["account_id"])
+    actor_identity = resolve_operation_actor(
+        browsing, row["account_id"], source["author_uid"], character=character, relationship_view=rel_view, config=config
+    )
+    is_bound_owner = bool(actor_identity["is_owner"])
+    third_party = (
+        source_pipeline == "discovery"
+        and not is_bound_owner
+        and comment_is_third_party(
+            discussion, row["account_id"], character=character, social_lookup=social_lookup, trusted_uids=trusted_uids
+        )
+    )
     parent_uid = str((discussion.get("parent") or {}).get("author_uid") or "")
     own_uid = str(row["account_id"] or "")
     mentions_list = list(source_row.get("mentions") or (thread.get("addressing") or {}).get("source_mentions") or [])
@@ -516,7 +535,9 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         return like_intent
     is_direct = source_pipeline == "inbox"
     admission = slots.enter_context(
-        browsing.comment_admission.slot(row, "reply_public", target.get("bvid"), source["author_uid"], direct=is_direct)
+        browsing.comment_admission.slot(
+            row, "reply_public", target.get("bvid"), source["author_uid"], direct=is_direct, exempt_recipient_cooldown=is_bound_owner
+        )
     ) if reply_enabled else None
     can_like = like_enabled and not source_row.get("liked_by_self")
     like_admission = None

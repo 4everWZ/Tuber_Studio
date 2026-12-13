@@ -79,11 +79,28 @@ class OperationSends:
 
     @contextmanager
     def preparation_slot(
-        self, account, channel, limits, *, retry_seconds, recipient="", video_reply=None, min_interval=0, direct=None,
+        self,
+        account,
+        channel,
+        limits,
+        *,
+        retry_seconds,
+        recipient="",
+        video_reply=None,
+        min_interval=0,
+        direct=None,
+        exempt_recipient_cooldown=False,
     ):
         blocked = self.preparation_block(
-            account, channel, limits, retry_seconds=retry_seconds,
-            recipient=recipient, video_reply=video_reply, min_interval=min_interval, direct=direct,
+            account,
+            channel,
+            limits,
+            retry_seconds=retry_seconds,
+            recipient=recipient,
+            video_reply=video_reply,
+            min_interval=min_interval,
+            direct=direct,
+            exempt_recipient_cooldown=exempt_recipient_cooldown,
         )
         if blocked:
             yield blocked
@@ -406,7 +423,17 @@ class OperationSends:
         return max(blocks, key=lambda error: error.next_at, default=None)
 
     def preparation_block(
-        self, account, channel, limits, *, retry_seconds, recipient="", video_reply=None, min_interval=0, direct=None,
+        self,
+        account,
+        channel,
+        limits,
+        *,
+        retry_seconds,
+        recipient="",
+        video_reply=None,
+        min_interval=0,
+        direct=None,
+        exempt_recipient_cooldown=False,
     ):
         policy = self.control.policy()
         now = time.time()
@@ -475,7 +502,7 @@ class OperationSends:
         if channel == "comments" and (comments_due := self.comments_cooldown_until(account)) > now:
             blocks.append(SendLimitReached("平台评论发送上限冷却中，暂缓评论拟稿", comments_due))
         cooldown = max(policy["recipient_cooldown_seconds"], limits.get("recipient_cooldown_seconds", 0))
-        if recipient and cooldown:
+        if recipient and cooldown and not exempt_recipient_cooldown:
             if any(str(item["recipient"]) == recipient for item in pending):
                 blocks.append(SendLimitReached("该用户已有待发回应，暂不拟稿", retry))
             if last := next((item for item in attempts if item["recipient"] == recipient), None):
