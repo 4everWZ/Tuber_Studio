@@ -731,8 +731,8 @@ export interface AccountStatsResponse {
 }
 
 export interface FollowDraftItem {
-  id: string;
-  draft_id?: string;
+  id: string | number;
+  draft_id?: string | number;
   account_id?: string | null;
   character_id?: string | null;
   target_uid: string;

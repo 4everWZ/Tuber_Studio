@@ -223,9 +223,17 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
   it("renders pending follow drafts card and approves/rejects drafts", async () => {
     const user = userEvent.setup();
     const postCalls: string[] = [];
-    let drafts = [
+    let drafts: Array<{
+      id: number | string;
+      target_uid: string;
+      target_name: string;
+      reason: string;
+      source_ref?: string;
+      source_href?: string;
+      status: string;
+    }> = [
       {
-        id: "fd-1",
+        id: 101,
         target_uid: "998877",
         target_name: "珊瑚创作组",
         reason: "在评论区有深度海洋动画交流，值得回关",
@@ -233,7 +241,7 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
         status: "pending_review",
       },
       {
-        id: "fd-2",
+        id: 102,
         target_uid: "554433",
         target_name: "普通路人号",
         reason: "高频互动候选",
@@ -253,15 +261,15 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
         if (url === "/api/v1/operations/follow-drafts" && method === "GET") {
           return jsonResponse({ items: drafts });
         }
-        if (url === "/api/v1/operations/follow-drafts/fd-1/approve" && method === "POST") {
+        if (url === "/api/v1/operations/follow-drafts/101/approve" && method === "POST") {
           postCalls.push(url);
-          drafts = drafts.filter((d) => d.id !== "fd-1");
-          return jsonResponse({ id: "fd-1", status: "approved" });
+          drafts = drafts.filter((d) => d.id !== 101);
+          return jsonResponse({ draft: { id: 101, status: "approved" } });
         }
-        if (url === "/api/v1/operations/follow-drafts/fd-2/reject" && method === "POST") {
+        if (url === "/api/v1/operations/follow-drafts/102/reject" && method === "POST") {
           postCalls.push(url);
-          drafts = drafts.filter((d) => d.id !== "fd-2");
-          return jsonResponse({ id: "fd-2", status: "rejected" });
+          drafts = drafts.filter((d) => d.id !== 102);
+          return jsonResponse({ draft: { id: 102, status: "rejected" } });
         }
         if (url.startsWith("/api/v1/operations/messages-center")) {
           return jsonResponse({ items: [], total: 0, page: 1, page_size: 20, dm_count: 0 });
@@ -279,13 +287,13 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
     const approveButtons = screen.getAllByRole("button", { name: "通过关注" });
     await user.click(approveButtons[0]);
     await waitFor(() => {
-      expect(postCalls).toContain("/api/v1/operations/follow-drafts/fd-1/approve");
+      expect(postCalls).toContain("/api/v1/operations/follow-drafts/101/approve");
       expect(screen.queryByText("珊瑚创作组")).toBeNull();
     });
 
     await user.click(screen.getByRole("button", { name: "拒绝" }));
     await waitFor(() => {
-      expect(postCalls).toContain("/api/v1/operations/follow-drafts/fd-2/reject");
+      expect(postCalls).toContain("/api/v1/operations/follow-drafts/102/reject");
       expect(screen.getByText("暂无待审核的关注草稿。")).toBeInTheDocument();
     });
   });

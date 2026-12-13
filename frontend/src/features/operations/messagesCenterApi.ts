@@ -1,4 +1,4 @@
-import { apiRequest } from "@/shared/api/client";
+import { apiGet, apiPost } from "@/shared/api/client";
 import type {
   AccountStatsResponse,
   ActivityRouteMode,
@@ -292,7 +292,12 @@ export async function fetchMessagesCenter(
   params: MessagesCenterQueryParams,
   signal?: AbortSignal
 ): Promise<MessagesCenterResponse> {
-  const query: Record<string, string | number> = {
+  const query: {
+    kind?: string;
+    tier?: string | null;
+    page?: number;
+    page_size?: number;
+  } = {
     kind: params.kind || "all",
     page: params.page ?? 1,
     page_size: params.page_size ?? 20,
@@ -300,46 +305,58 @@ export async function fetchMessagesCenter(
   if (params.tier && params.tier !== "all") {
     query.tier = params.tier;
   }
-  return apiRequest<MessagesCenterResponse>("/api/v1/operations/messages-center", {
-    method: "GET",
-    query,
-    signal,
-  });
+  return apiGet<"/api/v1/operations/messages-center", MessagesCenterResponse>(
+    "/api/v1/operations/messages-center",
+    {
+      query,
+      signal,
+    }
+  );
 }
 
 export async function fetchAccountStats(
   refresh = false,
   signal?: AbortSignal
 ): Promise<AccountStatsResponse> {
-  return apiRequest<AccountStatsResponse>("/api/v1/account/stats", {
-    method: "GET",
+  return apiGet<"/api/v1/account/stats", AccountStatsResponse>("/api/v1/account/stats", {
     query: { refresh },
     signal,
   });
 }
 
 export async function fetchFollowDrafts(signal?: AbortSignal): Promise<FollowDraftItem[]> {
-  const res = await apiRequest<FollowDraftsResponse | FollowDraftItem[]>(
+  const res = await apiGet<
     "/api/v1/operations/follow-drafts",
-    {
-      method: "GET",
-      signal,
-    }
-  );
+    FollowDraftsResponse | FollowDraftItem[]
+  >("/api/v1/operations/follow-drafts", {
+    signal,
+  });
   if (Array.isArray(res)) return res;
   return Array.isArray(res?.items) ? res.items : [];
 }
 
-export async function approveFollowDraft(draftId: string): Promise<FollowDraftItem> {
-  return apiRequest<FollowDraftItem>("/api/v1/operations/follow-drafts/{draft_id}/approve", {
-    method: "POST",
-    pathParams: { draft_id: draftId },
+export async function approveFollowDraft(
+  draftId: string | number
+): Promise<FollowDraftItem | { draft: FollowDraftItem }> {
+  return apiPost<
+    "/api/v1/operations/follow-drafts/{draft_id}/approve",
+    FollowDraftItem | { draft: FollowDraftItem },
+    never
+  >("/api/v1/operations/follow-drafts/{draft_id}/approve", {
+    pathParams: { draft_id: Number(draftId) },
   });
 }
 
-export async function rejectFollowDraft(draftId: string): Promise<FollowDraftItem> {
-  return apiRequest<FollowDraftItem>("/api/v1/operations/follow-drafts/{draft_id}/reject", {
-    method: "POST",
-    pathParams: { draft_id: draftId },
+export async function rejectFollowDraft(
+  draftId: string | number,
+  reason?: string
+): Promise<FollowDraftItem | { draft: FollowDraftItem }> {
+  return apiPost<
+    "/api/v1/operations/follow-drafts/{draft_id}/reject",
+    FollowDraftItem | { draft: FollowDraftItem },
+    { reason?: string }
+  >("/api/v1/operations/follow-drafts/{draft_id}/reject", {
+    pathParams: { draft_id: Number(draftId) },
+    ...(reason ? { body: { reason } } : {}),
   });
 }

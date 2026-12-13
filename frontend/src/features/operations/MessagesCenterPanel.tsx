@@ -257,7 +257,7 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
   );
 
   async function handleFollowDraftAction(draft: FollowDraftItem, action: "approve" | "reject") {
-    const id = draft.draft_id || draft.id;
+    const id = String(draft.draft_id ?? draft.id ?? "");
     if (!id || actingDraftIds.has(id)) return;
     setActingDraftIds((prev) => new Set(prev).add(id));
     setDraftsError("");
@@ -427,7 +427,7 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
         ) : (
           <div className={styles.followDraftList}>
             {pendingFollowDrafts.map((draft) => {
-              const id = draft.draft_id || draft.id;
+              const id = String(draft.draft_id ?? draft.id ?? "");
               const isActing = actingDraftIds.has(id);
               const sourceHref = resolveFollowDraftSourceHref(draft);
               const targetLabel = draft.target_name || draft.name || `UID ${draft.target_uid}`;
