@@ -71,9 +71,9 @@ class OperationsPolicy(StrictModel):
     max_recoveries: int = Field(default=8, ge=0, le=64)
 
 
-REACTION_CHANNELS = frozenset({"comment_likes", "video_likes", "video_favorites", "dynamic_likes",
+REACTION_CHANNELS = frozenset({"comment_likes", "video_likes", "video_favorites", "video_coins", "dynamic_likes",
                                "comment_dislikes", "video_dislikes"})
-COMMENT_WRITE_FILTER = "COALESCE(CASE WHEN json_valid(intent) THEN json_extract(intent,'$[2]') END,'') NOT IN ('like','favorite')"
+COMMENT_WRITE_FILTER = "COALESCE(CASE WHEN json_valid(intent) THEN json_extract(intent,'$[2]') END,'') NOT IN ('like','favorite','coin')"
 
 
 AUTOMATIC_SWITCHES = {

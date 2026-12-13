@@ -18,7 +18,11 @@ from ...operations.facade import (
     OperationScheduleCreate,
     OperationScheduleUpdate,
     OperationsFacade,
+    approve_follow_draft,
     illustration_for_row,
+    list_follow_drafts,
+    messages_center_view,
+    reject_follow_draft,
 )
 from .system import ERROR_RESPONSES
 
@@ -41,6 +45,11 @@ DISCOVERY_SETTING_FIELDS = frozenset(
         "dynamic_like_auto_publish",
         "video_fav_enabled",
         "video_fav_auto_publish",
+        "video_coin_enabled",
+        "video_coin_auto_publish",
+        "daily_coin_limit",
+        "follow_draft_enabled",
+        "follow_feed_enabled",
         "max_replies_per_video",
         "daily_watch_limit",
         "business_timezone",
@@ -75,6 +84,13 @@ DISCOVERY_SETTING_FIELDS = frozenset(
         "report_enabled",
         "trusted_uids",
         "social_graph_sync_enabled",
+        "follow_draft_enabled",
+        "like_feed_enabled",
+        "system_notice_enabled",
+        "follower_feed_enabled",
+        "follow_feed_enabled",
+        "work_milestone_enabled",
+        "activity_routing",
     }
 )
 
@@ -93,6 +109,13 @@ INBOX_SETTING_FIELDS = frozenset(
         "direct_quota_reserve",
         "trusted_uids",
         "social_graph_sync_enabled",
+        "follow_draft_enabled",
+        "like_feed_enabled",
+        "system_notice_enabled",
+        "follower_feed_enabled",
+        "follow_feed_enabled",
+        "work_milestone_enabled",
+        "activity_routing",
     }
 )
 
@@ -619,3 +642,87 @@ def register_operations_routes(
         if handler is None:
             raise ValueError("该渠道尚无恢复任务入口")
         return await handler(local_id, data["continuation_id"])
+
+    @app.get(
+        prefix + "/messages-center",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
+    async def operations_messages_center(
+        kind: str = "all",
+        tier: str | None = None,
+        page: int = Query(1, ge=1),
+        page_size: int = Query(30, ge=1, le=100),
+        sync: bool = False,
+    ):
+        if sync and hasattr(browsing, "inbox_runner"):
+            await browsing.inbox_runner.activity_feed.sync_once()
+        return messages_center_view(
+            browsing,
+            kind=kind,
+            tier=tier,
+            page=page,
+            page_size=page_size,
+        )
+
+    @app.get(
+        "/api/v1/account/stats",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["account"],
+    )
+    async def account_stats_route(refresh: bool = False):
+        return await runtime.account_stats.query(force_refresh=refresh)
+
+    @app.get(
+        prefix + "/follow-drafts",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
+    async def operations_follow_drafts(
+        status: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        acct = account.display_account_id() or None
+        return {
+            "account_id": acct or "",
+            "items": list_follow_drafts(store, account_id=acct, status=status, limit=limit),
+        }
+
+    @app.post(
+        prefix + "/follow-drafts/{draft_id}/approve",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
+    async def operations_approve_follow_draft(draft_id: int):
+        acct = account.display_account_id() or None
+        updated = await approve_follow_draft(
+            store,
+            draft_id,
+            account_id=acct,
+            adapter=browsing.adapter,
+            operations=runtime.operations,
+            social_graph=getattr(runtime, "social_graph", None),
+        )
+        return {"draft": updated}
+
+    @app.post(
+        prefix + "/follow-drafts/{draft_id}/reject",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
+    async def operations_reject_follow_draft(draft_id: int, data: dict = Body(default={})):
+        if set(data) - {"reason"}:
+            raise ValueError("未知拒绝关注草稿字段")
+        acct = account.display_account_id() or None
+        updated = reject_follow_draft(
+            store,
+            draft_id,
+            account_id=acct,
+            reason=str(data.get("reason") or ""),
+        )
+        return {"draft": updated}

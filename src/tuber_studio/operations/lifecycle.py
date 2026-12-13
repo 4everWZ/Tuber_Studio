@@ -178,6 +178,7 @@ def permissions(svc):
         "reply_notifications": config["replies_enabled"],
         "video_like": mode(config["video_like_enabled"], config["video_like_auto_publish"]),
         "video_fav": mode(config["video_fav_enabled"], config["video_fav_auto_publish"]),
+        "video_coin": mode(config.get("video_coin_enabled", False), config.get("video_coin_auto_publish", False)),
         "dynamics": mode(dynamics.get("enabled", False), dynamics.get("auto_publish", True)),
     }
 

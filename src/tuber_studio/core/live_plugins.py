@@ -13,7 +13,7 @@ PluginSlot = Literal["stage_activity", "canvas_overlay", "audio_stage", "none"]
 GracefulBoundary = Literal["immediate", "round_end", "song_end", "step_end"]
 RotationTrigger = Literal["manual", "round_end", "duration", "vote"]
 GiftEffectKind = Literal["sentiment", "overtime_extend", "overtime_energy", "plugin_action", "custom"]
-RoomStatusSection = Literal["all", "time", "plugins", "schedule", "music", "gifts"]
+RoomStatusSection = Literal["all", "time", "plugins", "schedule", "music", "gifts", "account"]
 
 
 class PluginActionSpec(StrictModel):

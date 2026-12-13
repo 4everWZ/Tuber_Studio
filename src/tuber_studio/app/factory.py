@@ -182,6 +182,7 @@ def create_app(
         bilibili_account=account,
         social_graph=runtime.social_graph,
     )
+    browsing.inbox_runner.activity_feed.on_pulse_event = runtime.heartbeat.emit_activity_pulse
     runtime.browsing = browsing
     runtime.visual_provider = visual
     runtime.tasks = create_task_runtime(runtime, store, browsing)

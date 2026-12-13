@@ -50,6 +50,7 @@ _T2_FALLBACK_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (re.compile(r"自动.{0,3}(?:点?赞评论|评论点赞)|comment_like_auto_publish", re.I), "operations", "browsing.comment_like_auto_publish"),
     (re.compile(r"自动.{0,3}(?:给视频点赞|视频点赞)|video_like_auto_publish", re.I), "operations", "browsing.video_like_auto_publish"),
     (re.compile(r"自动.{0,3}(?:收藏视频|视频收藏)|video_fav_auto_publish", re.I), "operations", "browsing.video_fav_auto_publish"),
+    (re.compile(r"自动.{0,3}(?:给视频投币|视频投币|投币)|video_coin_auto_publish", re.I), "operations", "browsing.video_coin_auto_publish"),
     (re.compile(r"自动.{0,3}点赞动态|dynamic_like_auto_publish", re.I), "operations", "browsing.dynamic_like_auto_publish"),
     (re.compile(r"自动.{0,3}(?:发私信|私信)|auto_send", re.I), "operations", "messages.auto_send"),
     (re.compile(r"自动.{0,3}(?:发动态|发布动态)|dynamics\.auto_publish", re.I), "operations", "dynamics.auto_publish"),

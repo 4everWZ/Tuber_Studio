@@ -387,6 +387,65 @@ async def dispatch_read_action(dispatcher, intent, char, request_id, data, event
             "card": None,
             "tool_receipt": {"action": "read", "group": "account", "values": facts},
         }
+    if kind == "account_status":
+        svc = getattr(runtime, "account_stats", None)
+        if svc is None:
+            return {
+                "reply_text": "暂时还无法读取账号统计服务。",
+                "card": {"type": "account_status", "data": {"available": False, "stale": True, "stale_reason": "unavailable"}},
+                "tool_receipt": {"action": "read", "group": "account_status", "values": {"available": False}},
+            }
+        force_refresh = bool(re.search(r"刷新|实时|最新|重新查|同步", request))
+        stats = await svc.query(force_refresh=force_refresh)
+        if not stats.get("available"):
+            reply = "当前还没有已同步的 B 站账号统计数据，请先登录或刷新一次。"
+        else:
+            deltas = stats.get("deltas") or {}
+            parts = [f"当前粉丝 {stats.get('follower', 0)}、关注 {stats.get('following', 0)}"]
+            if stats.get("archive_views") is not None:
+                parts.append(f"视频播放 {stats['archive_views']}")
+            if stats.get("total_likes") is not None:
+                parts.append(f"累计获赞 {stats['total_likes']}")
+            delta_bits = []
+            if deltas.get("follower_24h") is not None:
+                delta_bits.append(f"24h粉丝 {deltas['follower_24h']:+d}")
+            if deltas.get("follower_7d") is not None:
+                delta_bits.append(f"7d粉丝 {deltas['follower_7d']:+d}")
+            if deltas.get("views_24h") is not None:
+                delta_bits.append(f"24h播放 {deltas['views_24h']:+d}")
+            if deltas.get("likes_24h") is not None:
+                delta_bits.append(f"24h获赞 {deltas['likes_24h']:+d}")
+            reply = "，".join(parts) + "。"
+            if delta_bits:
+                reply += "变化趋势：" + "、".join(delta_bits) + "。"
+            unread = stats.get("unread") or {}
+            if unread:
+                reply += (
+                    f"未读消息：回复 {unread.get('reply', 0)}、@ {unread.get('at', 0)}、"
+                    f"点赞 {unread.get('like', 0)}、系统通知 {unread.get('sys_msg', 0)}。"
+                )
+            top_work = deltas.get("top_growing_work")
+            if isinstance(top_work, dict) and top_work.get("bvid"):
+                reply += f"近期增长最快作品：《{top_work.get('title') or top_work['bvid']}》（{top_work['bvid']}，播放 {top_work.get('view_delta', 0):+d}）。"
+            if stats.get("stale"):
+                reply += "（注：当前展示的是最近一次缓存快照。）"
+        return {
+            "reply_text": reply,
+            "reply_format": "plain",
+            "card": {"type": "account_status", "data": stats},
+            "tool_receipt": {
+                "action": "read",
+                "group": "account_status",
+                "values": {
+                    "available": bool(stats.get("available")),
+                    "account_id": stats.get("account_id"),
+                    "follower": stats.get("follower"),
+                    "following": stats.get("following"),
+                    "stale": bool(stats.get("stale")),
+                    "source": stats.get("source"),
+                },
+            },
+        }
     if kind == "meme_gallery_status":
         summary = await runtime.tasks.read("meme_harvester_status", request_id, request, runtime.tasks.scope())
         if "error" in summary:

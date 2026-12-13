@@ -35,6 +35,15 @@ async def reconcile_intent(publisher, identity):
         intent_row = publisher.browsing.repo.decode(
             publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
         )
+        if intent_row and intent_row.get("kind") == "video_coin":
+            try:
+                coin_status = await publisher.browsing.adapter.video_coin_status(intent_row["target"])
+            except Exception:
+                return {"status": "check_failed"}
+            expected = int(intent_row["target"].get("multiply") or 1)
+            if coin_status.get("coined") and int(coin_status.get("multiply") or 0) >= expected:
+                return {"status": "visible", "receipt": coin_status}
+            return {"status": "not_found"}
         if intent_row and intent_row.get("kind") in ("video_like", "video_fav"):
             return {"status": "unsupported"}
         try:

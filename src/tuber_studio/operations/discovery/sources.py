@@ -110,7 +110,7 @@ class BackgroundDiscovery:
         if not isinstance(selection, dict) or set(selection) != {"mode", "keywords", "watch_videos"}:
             raise ValueError("来源配置需要模式、关键词和指定视频")
         mode, keywords, videos = (selection[key] for key in ("mode", "keywords", "watch_videos"))
-        if mode not in ("recommend", "search", "popular", "autonomous", "specified"):
+        if mode not in ("recommend", "search", "popular", "autonomous", "specified", "following"):
             raise ValueError("请选择有效的发现来源")
         if (
             not isinstance(keywords, list)
@@ -566,7 +566,7 @@ async def discover_candidates(browsing, row, retries):
                         cursor_key,
                         page + 1 if result.get("has_more", False) and page < MAX_SOURCE_PAGE else 1,
                     )
-                if (len(merged) >= config["candidate_limit"] and fresh_ids) or not result.get("has_more", False):
+                if (len(merged) >= config["candidate_limit"] and fresh_ids) or not result.get("has_more", False) or source == "following":
                     break
     candidates = list(merged.values())
     if batch:

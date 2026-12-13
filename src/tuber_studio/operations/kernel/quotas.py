@@ -3,6 +3,7 @@
 import json
 import time
 from contextlib import contextmanager
+from typing import Any
 
 from ...core.time import day_window
 
@@ -49,6 +50,18 @@ class BrowsingQuotas:
                 PRIMARY KEY(account_id,character_id,source_key));
             CREATE INDEX IF NOT EXISTS browsing_reply_day
                 ON browsing_reply_quotas(account_id,character_id,bvid,started_at,status);
+            CREATE TABLE IF NOT EXISTS browsing_coin_quotas(
+                token TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                bvid TEXT NOT NULL,
+                multiply INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL,
+                business_day TEXT NOT NULL,
+                started_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS browsing_coin_day
+                ON browsing_coin_quotas(account_id,business_day,status,started_at);
         """)
         if "published_at" not in {
             column[1] for column in store.db.execute("PRAGMA table_info(browsing_reply_quotas)")
@@ -241,3 +254,93 @@ class BrowsingQuotas:
                 "UPDATE browsing_reply_quotas SET status=?,updated_at=?,published_at=? WHERE token=? AND status!='published'",
                 (outcome, now, publication_time(receipt, now) if outcome == "published" else None, token),
             )
+
+    def coin_status(self, account_id, limit, timezone="Asia/Taipei", *, now=None):
+        now = time.time() if now is None else now
+        window = day_window(timezone, now)
+        row = self.store.one(
+            "SELECT COALESCE(SUM(multiply),0) AS used FROM browsing_coin_quotas "
+            "WHERE account_id=? AND status IN ('reserved','uncertain','published') "
+            "AND started_at>=? AND started_at<?",
+            (str(account_id), window["start_at"], window["next_at"]),
+        )
+        used = int(row["used"]) if row else 0
+        return {
+            **window,
+            "used": used,
+            "limit": int(limit),
+            "remaining": max(0, int(limit) - used) if limit else None,
+        }
+
+    def reserve_coin(self, token, account_id, bvid, multiply, limit, timezone="Asia/Taipei", *, now=None):
+        now = time.time() if now is None else now
+        window = day_window(timezone, now)
+        count = int(multiply or 1)
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT status, multiply FROM browsing_coin_quotas WHERE token=?",
+                (token,),
+            ).fetchone()
+            if existing and existing["status"] in ("reserved", "uncertain", "published"):
+                return token
+            used_row = db.execute(
+                "SELECT COALESCE(SUM(multiply),0) FROM browsing_coin_quotas "
+                "WHERE account_id=? AND status IN ('reserved','uncertain','published') "
+                "AND started_at>=? AND started_at<?",
+                (str(account_id), window["start_at"], window["next_at"]),
+            ).fetchone()
+            used = int(used_row[0] or 0)
+            if limit and used + count > int(limit):
+                raise ValueError(f"今日投币额度已满（{used}/{int(limit)}），已跳过本次投币")
+            db.execute(
+                "INSERT INTO browsing_coin_quotas VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(token) DO UPDATE SET status='reserved',multiply=excluded.multiply,updated_at=excluded.updated_at",
+                (token, str(account_id), bvid, count, "reserved", window["day"], now, now),
+            )
+        return token
+
+    def settle_coin(self, token, status, *, now=None):
+        outcome = {
+            "published": "published",
+            "uncertain": "uncertain",
+            "rejected": "released",
+            "cancelled": "released",
+        }.get(status)
+        if outcome is None:
+            raise ValueError("无效的投币结算状态")
+        now = time.time() if now is None else now
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE browsing_coin_quotas SET status=?,updated_at=? WHERE token=? AND status!='published'",
+                (outcome, now, token),
+            )
+
+
+async def send_coin_with_quota(
+    quotas: BrowsingQuotas,
+    adapter: Any,
+    target: Any,
+    *,
+    token_provider: Any,
+    account_id: str,
+    bvid: str,
+    multiply: int,
+    select_like: int | bool,
+    limit: int,
+    timezone: str,
+    before_send: Any = None,
+) -> dict:
+    """Reserve daily coin quota inside the send boundary and execute a single coin_video request."""
+
+    def guarded_before_send():
+        if before_send is not None:
+            before_send()
+        token = token_provider() if callable(token_provider) else token_provider
+        quotas.reserve_coin(token, account_id, bvid, multiply, limit, timezone)
+
+    return await adapter.coin_video(
+        target,
+        multiply=multiply,
+        select_like=select_like,
+        before_send=guarded_before_send,
+    )

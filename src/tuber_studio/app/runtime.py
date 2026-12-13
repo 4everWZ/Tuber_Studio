@@ -23,6 +23,7 @@ from ..infra.inference.api_providers import APIProvider, create_chat_llm, create
 from ..infra.inference.providers import VoiceService, public_error
 from ..infra.inference.video_vision_service import restore_admission
 from ..infra.media.cache import MediaCache
+from ..infra.platforms.bilibili.account_stats import AccountStatusService
 from ..infra.platforms.bilibili.social_graph import SocialGraphStore
 from ..live.facade import HANDOFF_PLATFORM, LiveScene, LiveSession, create_live_facade
 from ..operations.channels.attachments.images import OperationImages
@@ -69,6 +70,11 @@ class Runtime:
         )
         self.relationships = Relationships(store)
         self.social_graph = SocialGraphStore(store)
+        self.account_stats = AccountStatusService(
+            store,
+            lambda: getattr(self, "account", None),
+            browsing_provider=lambda: getattr(self, "browsing", None),
+        )
         self._chat_llm_explicit = False
         self._default_chat_llm_tracking = False
         self.llm = create_llm(settings)

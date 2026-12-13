@@ -19,11 +19,12 @@ from .context import read_round
 from .control import canonical_intent
 from .feedback import FeedbackPublication, PublicationContext
 from .generation import generation_requires_review
+from .quotas import send_coin_with_quota
 from .repository import infer_round_pipeline
 from .sends import current_send
 
 _COMMENT_KINDS = {"top_level", "reply_public"}
-_ENGAGEMENT_CHANNELS = {"video_like": "video_likes", "video_fav": "video_favorites", "comment_like": "comment_likes", "dynamic_like": "dynamic_likes"}
+_ENGAGEMENT_CHANNELS = {"video_like": "video_likes", "video_fav": "video_favorites", "video_coin": "video_coins", "comment_like": "comment_likes", "dynamic_like": "dynamic_likes"}
 _ENGAGEMENT_KINDS = _ENGAGEMENT_CHANNELS.keys()
 
 
@@ -128,6 +129,8 @@ class IntentPublisher:
             source = "like"
         elif kind == "video_fav":
             source = "favorite"
+        elif kind == "video_coin":
+            source = "coin"
         else:
             source = str(target.get("parent", "0"))
         source_key = (
@@ -397,6 +400,7 @@ class IntentPublisher:
             "dynamic_like": ("dynamic_like_enabled", "dynamic_like_auto_publish"),
             "video_like": ("video_like_enabled", "video_like_auto_publish"),
             "video_fav": ("video_fav_enabled", "video_fav_auto_publish"),
+            "video_coin": ("video_coin_enabled", "video_coin_auto_publish"),
         }.get(kind)
         return bool(keys and all(config.get(key, False) for key in keys))
 
@@ -857,28 +861,27 @@ class IntentPublisher:
                 elif is_dynamic_like:
                     receipt = await self.browsing.adapter.like_dynamic(row["target"], before_send=before_send)
                 elif row["kind"] == "video_like":
-                    receipt = await self.browsing.adapter.like_video(
-                        row["target"], like=True, before_send=before_send
-                    )
+                    receipt = await self.browsing.adapter.like_video(row["target"], like=True, before_send=before_send)
                 elif row["kind"] == "video_fav":
                     receipt = await self.browsing.adapter.favorite_video(row["target"], before_send=before_send)
+                elif row["kind"] == "video_coin":
+                    eff = self.browsing.effective()
+                    receipt = await send_coin_with_quota(
+                        self.browsing.quotas, self.browsing.adapter, row["target"],
+                        token_provider=lambda: token, account_id=row["account_id"], bvid=row["target"]["bvid"],
+                        multiply=int(row["target"].get("multiply") or 1), select_like=bool(row["target"].get("select_like")),
+                        limit=int(eff.get("daily_coin_limit", 5)), timezone=str(eff.get("business_timezone") or "Asia/Taipei"),
+                        before_send=before_send,
+                    )
                 elif row["kind"] == "top_level":
-                    receipt = await self.browsing.adapter.publish_top_level(
-                        row["target"], row["text"], before_send=before_send, **options
-                    )
+                    receipt = await self.browsing.adapter.publish_top_level(row["target"], row["text"], before_send=before_send, **options)
                 else:
-                    receipt = await self.browsing.adapter.publish_resource_reply(
-                        row["target"], row["text"], before_send=before_send
-                    )
+                    receipt = await self.browsing.adapter.publish_resource_reply(row["target"], row["text"], before_send=before_send)
                 if image and isinstance(receipt, dict):
                     receipt.update(image_ref=ref)
-                if (
-                    not token
-                    or not isinstance(receipt, dict)
-                    or (
-                        row["kind"] not in ("video_like", "video_fav", "dynamic_like")
-                        and (not str(receipt.get("rpid", "")).isdigit() or int(receipt["rpid"]) <= 0)
-                    )
+                if not token or not isinstance(receipt, dict) or (
+                    row["kind"] not in ("video_like", "video_fav", "video_coin", "dynamic_like")
+                    and (not str(receipt.get("rpid", "")).isdigit() or int(receipt["rpid"]) <= 0)
                 ):
                     raise PublishUncertain("没有有效一次提交回执")
                 if is_dynamic_like and not await self._verify_dynamic_like(row["target"]):
@@ -907,6 +910,8 @@ class IntentPublisher:
                     self.browsing.operations.finish(
                         token, "uncertain" if uncertain else "rejected", receipt=receipt, error=public_error(error)
                     )
+                    if row["kind"] == "video_coin":
+                        self.browsing.quotas.settle_coin(token, "uncertain" if uncertain else "rejected")
                     if uncertain:
                         FeedbackPublication(
                             self.browsing.runtime, self.browsing.store, self.browsing.operations
@@ -941,6 +946,8 @@ class IntentPublisher:
                     (dump(receipt), time.time(), identity),
                 )
                 self.browsing.operations.finish(token, "published", receipt=receipt)
+                if row["kind"] == "video_coin":
+                    self.browsing.quotas.settle_coin(token, "published")
             except Exception:
                 self.browsing.operations.finish(token, "uncertain", receipt=receipt, error="平台成功后本地保存失败")
                 FeedbackPublication(

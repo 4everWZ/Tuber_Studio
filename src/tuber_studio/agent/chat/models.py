@@ -62,7 +62,7 @@ _ROUTE_READ_ACTIONS = (
     "clock", "activity", "event_details", "event_author", "event_reply",
     "video_activity", "video_details", "live_status", "game_status", "live_history",
     "public_experiences", "recall_experience", "owner_binding", "owner_profile",
-    "operating_account", "operation_status", "web_lookup", "task_status",
+    "operating_account", "account_status", "operation_status", "web_lookup", "task_status",
     "workbench_capabilities", "outgoing_queue", "identity_read",
     LOOKUP_TOOL, "watch_totals", recall_memory.NAME, "memory_summary",
     "meme_gallery_status",
@@ -101,10 +101,10 @@ _LIVE_TOOL_CONTEXT = (
 )
 
 _DIRECT_READS = {action for domain in CAPABILITIES.values() for action in domain.read_actions}
-_PRESENTED_READS = _DIRECT_READS | {LOOKUP_TOOL, recall_memory.NAME, "meme_gallery_status"}
+_PRESENTED_READS = _DIRECT_READS | {LOOKUP_TOOL, recall_memory.NAME, "meme_gallery_status", "account_status"}
 _DIRECT_CHANGES = {action for domain in CAPABILITIES.values() for action in domain.change_actions}
 _CURRENT_SCOPE_READS = {
-    "clock", "game_status", "live_status", "operating_account", "operation_status", "workbench_capabilities",
+    "clock", "game_status", "live_status", "operating_account", "account_status", "operation_status", "workbench_capabilities",
     "outgoing_queue", "meme_gallery_status",
 }
 _OWNER_RELATION = re.compile(
@@ -123,7 +123,7 @@ _LIVE_PROFILE = re.compile(r"核验|核对|最新|近期|投稿|去看|打开|�
 _CURRENT_ACCOUNT = re.compile(r"登录|运营账号|登录账号")
 _OBJECT_READS = {
     "owner": {"owner_binding", "owner_profile"},
-    "account": {"operating_account"},
+    "account": {"operating_account", "account_status"},
     "operations": {"operation_status", "activity", "video_activity"},
     "event": {"event_author", "event_details", "event_reply"},
     "video": {"video_details", "inspect_video_frame", "full_video"},
@@ -150,7 +150,7 @@ _WORKBENCH_TOOL_CONTEXT = (
 _POLICY_FIELDS = {
     "browsing": {
         "discovery_enabled", "top_level_enabled", "reply_enabled",
-        "comment_like_enabled", "video_like_enabled", "video_fav_enabled",
+        "comment_like_enabled", "video_like_enabled", "video_fav_enabled", "video_coin_enabled",
     },
     "messages": {"enabled", "auto_poll", "allow_comment_handoff"},
     "dynamics": {"enabled"},
@@ -159,6 +159,7 @@ _T2_OPERATION_POLICY_FIELDS = {
     "browsing": {
         "top_level_auto_publish", "reply_auto_publish", "comment_like_auto_publish",
         "video_like_auto_publish", "dynamic_like_auto_publish", "video_fav_auto_publish",
+        "video_coin_auto_publish",
     },
     "messages": {"auto_send"},
     "dynamics": {"auto_publish"},
@@ -276,7 +277,7 @@ class ChatIntent(StrictModel):
         "recall_experience", "inspect_video_frame", "live_handoff", "live_preference", "forget_memory",
         "save_memory", "update_memory", "delete_memory", "memory_summary",
         "game_status", "game_handoff", "live_history", "owner_profile", "owner_binding", "operating_account",
-        "operation_status", "web_lookup", "task_status", "agent_task", "steer_task", "cancel_task",
+        "account_status", "operation_status", "web_lookup", "task_status", "agent_task", "steer_task", "cancel_task",
         "pause_task", "resume_task", "watch_goal",
         "workbench_capabilities", "meme_gallery_status",
         "outgoing_queue", "prepare_publication", "workshop_lookup", "recall_memory",

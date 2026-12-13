@@ -49,6 +49,7 @@ _TOOL_LABEL_MAP = {
     "owner_profile": "查看 B 站主人主页",
     "owner_binding": "核对 B 站绑定信息",
     "operating_account": "核对运营账号",
+    "account_status": "查询B站账号数据概览",
     "identity_read": "核对账号信息",
     "operation_status": "查看自主运营状态",
     "start_operations": "开启自主运营",

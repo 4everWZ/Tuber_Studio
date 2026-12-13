@@ -48,6 +48,7 @@ def _disambiguate_route(route: TurnRoute, message: str, candidates: list[dict]) 
     if route.action in {
         "clock",
         "operating_account",
+        "account_status",
         "operation_status",
         "schedule_operations",
         "workbench_capabilities",

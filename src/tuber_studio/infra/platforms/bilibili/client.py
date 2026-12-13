@@ -1027,6 +1027,102 @@ class BilibiliAdapter:
             "already_favorited": payload["code"] == 11201,
         }
 
+    async def video_coin_status(self, target: str) -> dict:
+        params = _video_params(target)
+        payload = await self._get_payload("/x/web-interface/archive/coins", params)
+        data = _data(payload)
+        multiply = int(data.get("multiply") or 0) if isinstance(data, dict) else 0
+        return {
+            "platform": "bilibili",
+            "video_id": params.get("bvid") or f"av{params['aid']}",
+            "multiply": multiply,
+            "coined": multiply > 0,
+        }
+
+    async def coin_video(
+        self,
+        target: str,
+        *,
+        multiply: int = 1,
+        select_like: int | bool = 0,
+        before_send=None,
+    ) -> dict:
+        if not self._sessdata or not self._csrf:
+            raise ValueError("投币需要配置 SESSDATA 和 CSRF；当前不可操作")
+        if type(multiply) is not int or multiply not in (1, 2):
+            raise ValueError("投币数量只能为 1 或 2")
+        info = await self._video(target)
+        if before_send is not None:
+            before_send()
+        try:
+            response = await self.client.post(
+                "/x/web-interface/coin/add",
+                data={
+                    "aid": info["aid"],
+                    "bvid": info["bvid"],
+                    "multiply": multiply,
+                    "select_like": 1 if select_like else 0,
+                    "csrf": self._csrf,
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise PublishUncertain("投币结果未知，请到 B 站核对；不会自动重试") from None
+        if not isinstance(payload, dict) or type(payload.get("code")) is not int:
+            raise PublishUncertain("投币响应无有效回执，请到 B 站核对；不会自动重试")
+        if payload["code"] != 0:
+            raise platform_rejection(
+                payload,
+                fallback=_ERRORS.get(payload["code"], "平台明确拒绝了本次投币"),
+                secret_values=(self._sessdata, self._csrf),
+            )
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        return {
+            "platform": "bilibili",
+            "code": 0,
+            "video_id": info["bvid"],
+            "aid": info["aid"],
+            "multiply": multiply,
+            "like": bool(data.get("like", select_like)),
+            "action": "coin",
+        }
+
+    async def follow_user(self, uid: int | str, *, before_send=None) -> dict:
+        if not self._sessdata or not self._csrf:
+            raise ValueError("关注需要配置 SESSDATA 和 CSRF；当前不可操作")
+        fid = _positive_id(uid)
+        if before_send is not None:
+            before_send()
+        try:
+            response = await self.client.post(
+                "/x/relation/modify",
+                data={
+                    "fid": fid,
+                    "act": 1,
+                    "re_src": 11,
+                    "csrf": self._csrf,
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise PublishUncertain("关注结果未知，请到 B 站核对；不会自动重试") from None
+        if not isinstance(payload, dict) or type(payload.get("code")) is not int:
+            raise PublishUncertain("关注响应无有效回执，请到 B 站核对；不会自动重试")
+        if payload["code"] != 0:
+            raise platform_rejection(
+                payload,
+                fallback=_ERRORS.get(payload["code"], "平台明确拒绝了本次关注"),
+                secret_values=(self._sessdata, self._csrf),
+            )
+        return {
+            "platform": "bilibili",
+            "code": 0,
+            "uid": str(fid),
+            "action": "follow",
+        }
+
     async def reconcile_publication(self, target, *, author_uid, text, started_at, receipt=None):
         from .reconciliation import reconcile_comment
 

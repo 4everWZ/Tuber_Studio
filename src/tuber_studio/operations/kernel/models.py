@@ -71,8 +71,8 @@ MAX_BATCH_CANDIDATES = 20
 
 
 class BrowsingPolicy(StrictModel):
-    sources: list[Literal["recommend", "search", "popular", "specified"]] = Field(
-        default_factory=lambda: ["recommend"], max_length=4
+    sources: list[Literal["recommend", "search", "popular", "specified", "following"]] = Field(
+        default_factory=lambda: ["recommend"], max_length=5
     )
     keywords: list[str] = Field(default_factory=list, max_length=20)
     watch_videos: list[str] = Field(default_factory=list, max_length=20)
@@ -91,6 +91,18 @@ class BrowsingPolicy(StrictModel):
     dynamic_like_auto_publish: bool = False
     video_fav_enabled: bool = False
     video_fav_auto_publish: bool = False
+    video_coin_enabled: bool = False
+    video_coin_auto_publish: bool = False
+    daily_coin_limit: int = Field(default=5, ge=0)
+    follow_draft_enabled: bool = False
+    like_feed_enabled: bool = True
+    system_notice_enabled: bool = True
+    follower_feed_enabled: bool = True
+    follow_feed_enabled: bool = False
+    work_milestone_enabled: bool = True
+    activity_routing: dict[str, dict[str, Literal["archive_only", "pulse_only", "interact"]]] = Field(
+        default_factory=dict
+    )
     max_replies_per_video: int = Field(default=2, ge=0)
     daily_watch_limit: int = Field(default=0, ge=0)
     business_timezone: str = "Asia/Taipei"
@@ -133,6 +145,27 @@ class BrowsingPolicy(StrictModel):
     report_enabled: bool = True
     trusted_uids: list[str] = Field(default_factory=list, max_length=50)
     social_graph_sync_enabled: bool = True
+
+    @field_validator("activity_routing", mode="before")
+    @classmethod
+    def normalize_activity_routing(cls, value):
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("activity_routing 必须为字典")
+        cleaned: dict[str, dict[str, str]] = {}
+        for event_kind, tier_map in value.items():
+            if not isinstance(event_kind, str) or not event_kind.strip():
+                raise ValueError("activity_routing 事件类型无效")
+            if not isinstance(tier_map, dict):
+                raise ValueError("activity_routing 层级映射必须为字典")
+            cleaned_tiers: dict[str, str] = {}
+            for tier, route in tier_map.items():
+                if not isinstance(tier, str) or not tier.strip():
+                    raise ValueError("activity_routing 关系层级无效")
+                cleaned_tiers[tier.strip()] = str(route)
+            cleaned[event_kind.strip()] = cleaned_tiers
+        return cleaned
 
     @field_validator("trusted_uids", mode="before")
     @classmethod
@@ -436,6 +469,9 @@ class VideoEngagementDecision(StrictModel):
     like_reason: str = ""
     should_favorite: bool = False
     favorite_reason: str = ""
+    should_coin: bool = False
+    coin_reason: str = ""
+    coin_count: int = Field(default=1, ge=1, le=2)
 
 
 def content_decision_schema(evidence_ids=(), *, allow_visual=True):

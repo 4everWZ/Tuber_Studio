@@ -71,7 +71,7 @@ class OperationSends:
             CREATE VIEW IF NOT EXISTS operation_send_items AS
                 SELECT q.*,q.rowid AS queue_order,d.approval,d.blocked,
                     CASE WHEN q.channel='browsing' AND i.kind IN
-                         ('comment_like','video_like','video_fav','dynamic_like','comment_dislike','video_dislike')
+                         ('comment_like','video_like','video_fav','video_coin','dynamic_like','comment_dislike','video_dislike')
                          THEN 1 ELSE 0 END AS reaction
                 FROM operation_send_queue q LEFT JOIN operation_send_details d USING(channel,source_id)
                 LEFT JOIN browsing_intents i ON q.channel='browsing' AND i.id=q.source_id;
@@ -448,7 +448,7 @@ class OperationSends:
             """
             SELECT CASE WHEN q.channel='browsing' THEN CASE i.kind
                 WHEN 'comment_like' THEN 'comment_likes' WHEN 'video_like' THEN 'video_likes'
-                WHEN 'video_fav' THEN 'video_favorites' ELSE 'comments' END ELSE q.channel END AS channel,
+                WHEN 'video_fav' THEN 'video_favorites' WHEN 'video_coin' THEN 'video_coins' ELSE 'comments' END ELSE q.channel END AS channel,
                 q.character_id, COALESCE(json_extract(i.target,'$.bvid'),c.video_id) AS bvid,
                 COALESCE(json_extract(i.target,'$.recipient'),d.platform_user_id,c.platform_user_id,'') AS recipient
             FROM operation_send_items q
