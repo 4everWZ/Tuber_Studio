@@ -13,6 +13,7 @@ from ...core.meter import GenerationMeter
 from ...core.models import content_hash
 from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
 from ...persona.context.anti_template import (
+    build_activity_recency_hint,
     build_anti_template_hint,
     build_volatile_tail,
     format_volatile_clock,
@@ -214,6 +215,12 @@ def _build_browsing_tree(
         character=character,
     )
     local_clock = format_volatile_clock(tz_name=tz_name)
+    activity_recency = build_activity_recency_hint(
+        store,
+        account_id=str(row.get("account_id") or ""),
+        character_id=str(character.get("id") or ""),
+        tz_name=tz_name,
+    )
     unavailable_materials = any(
         isinstance(item, dict) and item.get("status") == "unavailable"
         for item in (comment_materials or ())
@@ -275,6 +282,7 @@ def _build_browsing_tree(
             anti_template_hint=anti_template_hint,
             unreadable_media=dynamic_unreadable,
             local_clock=local_clock,
+            activity_recency=activity_recency,
             include_rule_anchor=True,
         ):
             branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
@@ -336,6 +344,7 @@ def _build_browsing_tree(
             video_author=video_author,
             anti_template_hint=anti_template_hint,
             local_clock=local_clock,
+            activity_recency=activity_recency,
             unreadable_media=unavailable_materials,
             include_rule_anchor=True,
         )
@@ -364,6 +373,7 @@ def _build_browsing_tree(
         objective="\n".join(objectives),
         anti_template_hint=anti_template_hint,
         local_clock=local_clock,
+        activity_recency=activity_recency,
         include_rule_anchor=True,
     )
     return tree, branch.node_id

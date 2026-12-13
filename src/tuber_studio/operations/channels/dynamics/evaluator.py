@@ -17,7 +17,11 @@ from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme
 from ....persona.characters.front_persona import expressive_persona
-from ....persona.context.anti_template import VOLATILE_RULE_ANCHOR, build_anti_template_hint
+from ....persona.context.anti_template import (
+    VOLATILE_RULE_ANCHOR,
+    build_activity_recency_hint,
+    build_anti_template_hint,
+)
 from ....persona.context.delivery import memory_source_allowed
 from ....persona.control_specs import daily_routine_enabled
 from ....persona.memory import recall as recall_memory
@@ -715,6 +719,13 @@ class DynamicsEvaluatorMixin:
                             character=char,
                         ):
                             payload["anti_template_hint"] = anti_hint
+                        if activity_recency := build_activity_recency_hint(
+                            self.store,
+                            account_id=str(evaluation_account or ""),
+                            character_id=str(char.get("id") or ""),
+                            tz_name=tz_name,
+                        ):
+                            payload["activity_recency"] = activity_recency
                         payload["rule_anchor"] = VOLATILE_RULE_ANCHOR
                         payload["public_sources"] = public_sources
                         account = getattr(self.account, "display_account_id", lambda: "")()

@@ -7,7 +7,11 @@ from typing import Any
 from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
-from ....persona.context.anti_template import build_anti_template_hint, format_volatile_clock
+from ....persona.context.anti_template import (
+    build_activity_recency_hint,
+    build_anti_template_hint,
+    format_volatile_clock,
+)
 from ....persona.control_specs import daily_routine_enabled
 from ....persona.memory.daily import DailyRoutineService
 from ...kernel.control import resolve_operation_actor
@@ -107,6 +111,12 @@ async def generate_native_dm_reply(
         character=character,
     )
     local_clock = format_volatile_clock(tz_name=tz_name)
+    activity_recency = build_activity_recency_hint(
+        service.store,
+        account_id=str(draft.get("account_id") or ""),
+        character_id=str(character.get("id") or ""),
+        tz_name=tz_name,
+    )
 
     base = build_base_node(
         character,
@@ -138,6 +148,7 @@ async def generate_native_dm_reply(
         objective=objective,
         anti_template_hint=anti_template_hint,
         local_clock=local_clock,
+        activity_recency=activity_recency,
         unreadable_media=bool(event.get("media_unreadable")),
         include_rule_anchor=True,
     )

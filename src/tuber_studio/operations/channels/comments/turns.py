@@ -9,7 +9,11 @@ from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.meter import GenerationMeter
 from ....core.models import Reply, content_hash
 from ....core.text import operation_output_diagnostics, validate_comment_body
-from ....persona.context.anti_template import build_anti_template_hint, format_volatile_clock
+from ....persona.context.anti_template import (
+    build_activity_recency_hint,
+    build_anti_template_hint,
+    format_volatile_clock,
+)
 from ....persona.control_specs import daily_routine_enabled
 from ....persona.memory.daily import DailyRoutineService
 from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
@@ -117,6 +121,12 @@ async def generate_native_comment_reply(
         character=character,
     )
     local_clock = format_volatile_clock(tz_name=tz_name)
+    activity_recency = build_activity_recency_hint(
+        store,
+        account_id=str(account_id or ""),
+        character_id=str(character.get("id") or ""),
+        tz_name=tz_name,
+    )
     unreadable_media = has_unavailable_comment_materials(materials)
 
     base = build_base_node(
@@ -164,6 +174,7 @@ async def generate_native_comment_reply(
         video_author=actor_roles.get("video_author"),
         anti_template_hint=anti_template_hint,
         local_clock=local_clock,
+        activity_recency=activity_recency,
         unreadable_media=unreadable_media,
         include_rule_anchor=True,
     )

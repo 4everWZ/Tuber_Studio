@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from ...core.agent_types import ContextNode, ContextTree, MemoryItem, MemoryScope, parse_memory_scope
 from ..self_model import build_metacognitive_profile, render_self_model_prompt
-from .anti_template import build_volatile_tail
+from .anti_template import build_volatile_tail, format_relative_elapsed
 from .subtitles import timestamp
 
 DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000
@@ -377,6 +377,11 @@ def _video_header_lines(
         lines.append(f"- UP主：{owner or '未知'}{uid_part}{ownership}")
     if duration := metadata.get("duration"):
         lines.append(f"- 时长：{timestamp(_safe_float(duration))}（{int(_safe_float(duration))}秒）")
+    if pub_elapsed := format_relative_elapsed(
+        metadata.get("pubdate") if metadata.get("pubdate") is not None else metadata.get("published_at"),
+        include_hm=False,
+    ):
+        lines.append(f"- 投稿时间：{pub_elapsed}")
     tags = [str(tag).strip() for tag in (metadata.get("tags") or ()) if str(tag).strip()]
     if tags:
         lines.append(f"- 标签：{'、'.join(tags[:12])}")
@@ -680,6 +685,7 @@ def fork_top_level_comment_branch(
     daily_routine: str = "",
     anti_template_hint: str = "",
     local_clock: str = "",
+    activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
@@ -710,6 +716,7 @@ def fork_top_level_comment_branch(
         anti_template_hint=anti_template_hint,
         unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
         local_clock=local_clock,
+        activity_recency=activity_recency,
         include_rule_anchor=include_rule_anchor,
     ):
         messages.append({"role": "user", "content": tail})
@@ -807,6 +814,7 @@ def fork_comment_floor_branch(
     daily_routine: str = "",
     anti_template_hint: str = "",
     local_clock: str = "",
+    activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
@@ -957,6 +965,7 @@ def fork_comment_floor_branch(
         anti_template_hint=anti_template_hint,
         unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
         local_clock=local_clock,
+        activity_recency=activity_recency,
         include_rule_anchor=include_rule_anchor,
     ):
         messages.append({"role": "user", "content": tail})
@@ -990,6 +999,7 @@ def fork_dm_session_branch(
     daily_routine: str = "",
     anti_template_hint: str = "",
     local_clock: str = "",
+    activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
@@ -1093,6 +1103,7 @@ def fork_dm_session_branch(
         anti_template_hint=anti_template_hint,
         unreadable_media=detected_unreadable,
         local_clock=local_clock,
+        activity_recency=activity_recency,
         include_rule_anchor=include_rule_anchor,
     ):
         messages.append({"role": "user", "content": tail})

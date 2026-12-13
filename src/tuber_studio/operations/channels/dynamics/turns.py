@@ -12,8 +12,10 @@ from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics, validate_operation_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID
 from ....persona.context.anti_template import (
+    build_activity_recency_hint,
     build_anti_template_hint,
     build_volatile_tail,
+    format_relative_elapsed,
     format_volatile_clock,
 )
 from ....persona.control_specs import daily_routine_enabled
@@ -79,7 +81,9 @@ def _source_author(src: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
-def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: str = "") -> str:
+def _format_dynamic_sources(
+    public_sources: list[dict[str, Any]], *, self_uid: str = "", tz_name: str = "Asia/Taipei"
+) -> str:
     if not public_sources:
         return "最近没有强制要提的公开互动记录；如果你想分享个人随想、日常观察或角色灵感，也可以直接发表一条独立动态。"
     lines: list[str] = []
@@ -87,6 +91,11 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
         stype = src.get("type") or src.get("kind") or "material"
         fictional_label = "虚构设定/故事" if src.get("fictional") else "真实公开经历"
         resource = (src.get("reference") or {}).get("resource") or _source_bvid(src)
+        age = format_relative_elapsed(
+            src.get("observed_at") if src.get("observed_at") is not None else (src.get("reference") or {}).get("created_at"),
+            tz_name=tz_name,
+        )
+        age_suffix = f" · {age}" if age else ""
         if stype == "published_reply":
             orig = src.get("original_comment") or {}
             uid, author = _source_author(src)
@@ -100,7 +109,7 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
             reply_account = str(src.get("reply_account_uid") or "")
             attributed = self_uid and self_uid == reply_account and COMMENT_ID.fullmatch(str(receipt))
             publisher = "你已发布的回复" if attributed else "记录中的已发布回复"
-            lines.append(f"- [评论区互动 {resource}] {actor}的评论 {orig.get('id') or '编号未保存'}{received}；"
+            lines.append(f"- [评论区互动 {resource}{age_suffix}] {actor}的评论 {orig.get('id') or '编号未保存'}{received}；"
                          f"{publisher} {receipt or ''}：{json.dumps(reply, ensure_ascii=False)}")
         elif stype == "public_comment":
             uid, author = _source_author(src)
@@ -111,7 +120,7 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
             relation = "旁观到的他人评论" if uid else "读到的公开评论"
             if self_uid and uid and str(uid) == str(self_uid):
                 relation = "同账号的公开评论，角色归属未确认"
-            lines.append(f"- [{relation} {resource}] 作者 {actor}，评论 "
+            lines.append(f"- [{relation} {resource}{age_suffix}] 作者 {actor}，评论 "
                          f"{(src.get('reference') or {}).get('comment_id') or '编号未保存'}："
                          f"{json.dumps(text, ensure_ascii=False)}")
         elif stype == "public_incident":
@@ -123,7 +132,7 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
                 if uid:
                     author += f"（UID {uid}）"
                 text = str(src.get("text") or "").strip()
-                lines.append(f"- [{label} {resource}] {author}，摘录：{json.dumps(text, ensure_ascii=False)}")
+                lines.append(f"- [{label} {resource}{age_suffix}] {author}，摘录：{json.dumps(text, ensure_ascii=False)}")
                 continue
             headline = src.get("headline") or ""
             anecdote = src.get("anecdote") or src.get("text") or ""
@@ -133,7 +142,7 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
                 if isinstance(p, dict) and (p.get("quote") or p.get("text"))
             ]
             quote_part = f"；原评论：「{' / '.join(quotes)}」" if quotes else ""
-            lines.append(f"- [公开经历记录 · {headline}] 摘要：{anecdote}{quote_part}")
+            lines.append(f"- [公开经历记录 · {headline}{age_suffix}] 摘要：{anecdote}{quote_part}")
         elif stype in {"watched_video", "video_watch"}:
             video = src.get("video") or {}
             participant_uid, participant_name = _source_author(src)
@@ -147,12 +156,12 @@ def _format_dynamic_sources(public_sources: list[dict[str, Any]], *, self_uid: s
             if owner_uid:
                 owner_label += f"（UID {owner_uid}）"
             title_label = f"《{title}》 " if title else ""
-            lines.append(f"- [观看素材 {resource}] {title_label}{owner_label}，视频片段："
+            lines.append(f"- [观看素材 {resource}{age_suffix}] {title_label}{owner_label}，视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
         else:
             text = src.get("text") or src.get("quote") or src.get("summary") or ""
             if text:
-                lines.append(f"- [{stype} · {fictional_label}] {text}")
+                lines.append(f"- [{stype} · {fictional_label}{age_suffix}] {text}")
     return "\n".join(lines)
 
 
@@ -323,6 +332,12 @@ async def evaluate_native_dynamic(
         character=char,
     )
     local_clock = format_volatile_clock(tz_name=tz_name)
+    activity_recency = build_activity_recency_hint(
+        service.store,
+        account_id=str(evaluation_account or ""),
+        character_id=str(char.get("id") or ""),
+        tz_name=tz_name,
+    )
     base = build_base_node(
         char,
         channel="dynamic_post",
@@ -335,10 +350,17 @@ async def evaluate_native_dynamic(
     )
     tree = create_context_tree(base)
 
-    recent_block = "\n".join(f"- {p.get('content', '')}" for p in recent_posts[:6] if p.get("content"))
+    recent_lines: list[str] = []
+    for p in recent_posts[:6]:
+        body = str(p.get("content") or "").strip()
+        if not body:
+            continue
+        age = format_relative_elapsed(p.get("published_at"), tz_name=tz_name)
+        recent_lines.append(f"- [{age}] {body}" if age else f"- {body}")
+    recent_block = "\n".join(recent_lines)
     parts = []
     if recent_block:
-        parts.append("近期带发布回执的动态正文（供去重）：\n" + recent_block)
+        parts.append("近期带发布回执的动态正文（供去重与对照时间间隔）：\n" + recent_block)
     if related_posts:
         history = [
             {"status": "平台已确认" if post["status"] == "shared" else "未确认发布", "content": post["content"]}
@@ -347,7 +369,10 @@ async def evaluate_native_dynamic(
         parts.append("相关的动态记录（供去重或跟进进展）：\n" + json.dumps(history, ensure_ascii=False))
     if topic:
         parts.append(f"本次指定分享主题：{topic}")
-    parts.append("可用公开经历与互动参考：\n" + _format_dynamic_sources(public_sources, self_uid=str(evaluation_account or "")))
+    parts.append(
+        "可用公开经历与互动参考：\n"
+        + _format_dynamic_sources(public_sources, self_uid=str(evaluation_account or ""), tz_name=tz_name)
+    )
     parts.append(
         "请用自己的自然口吻直接写出一条要发的 B 站动态正文（不需要 JSON 包裹，也不要写内部编号）。\n"
         "- 可以围绕上面某段看过的视频或评论互动，把起因和来龙去脉讲清楚，让没看过原楼的关注者也能看懂（程序会自动关联真实链接与 @）；\n"
@@ -369,6 +394,7 @@ async def evaluate_native_dynamic(
     if tail := build_volatile_tail(
         anti_template_hint=anti_template_hint,
         local_clock=local_clock,
+        activity_recency=activity_recency,
         include_rule_anchor=True,
     ):
         branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})

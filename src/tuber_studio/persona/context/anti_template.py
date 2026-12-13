@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -46,6 +47,153 @@ def format_volatile_clock(tz_name: str = "Asia/Taipei", now: datetime | None = N
     current = now.astimezone(zone) if now is not None else datetime.now(zone)
     weekday = _WEEKDAYS_ZH[current.weekday()]
     return f"[当前时间] {current.strftime('%Y年%m月%d日 %H:%M')} 星期{weekday}（{resolved_name}）"
+
+
+def _parse_unix_ts(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        ts = value.timestamp()
+    else:
+        try:
+            ts = float(value)
+        except (TypeError, ValueError):
+            return None
+    return ts if math.isfinite(ts) and ts > 0 else None
+
+
+def format_relative_elapsed(
+    ts: float | int | datetime | None,
+    *,
+    now: float | datetime | None = None,
+    tz_name: str = "Asia/Taipei",
+    include_hm: bool = True,
+) -> str:
+    """Format a unix timestamp as concise Chinese relative elapsed time."""
+    target_ts = _parse_unix_ts(ts)
+    if target_ts is None:
+        return ""
+    zone, _ = _safe_zone(tz_name)
+    if isinstance(now, datetime):
+        now_ts = now.timestamp()
+    elif now is not None:
+        parsed_now = _parse_unix_ts(now)
+        if parsed_now is None:
+            return ""
+        now_ts = parsed_now
+    else:
+        now_ts = datetime.now(zone).timestamp()
+
+    delta = now_ts - target_ts
+    if delta < -60:
+        return ""
+    delta = max(0.0, delta)
+    if delta < 120:
+        return "刚刚"
+    if delta < 3600:
+        return f"{int(delta // 60)}分钟前"
+    if delta < 86400:
+        hours = int(delta // 3600)
+        minutes = int((delta % 3600) // 60)
+        if hours < 6 and minutes > 0:
+            return f"{hours}小时{minutes}分钟前"
+        return f"{hours}小时前"
+    local_dt = datetime.fromtimestamp(target_ts, tz=zone)
+    days = int(delta // 86400)
+    if days < 7:
+        hours = int((delta % 86400) // 3600)
+        hour_part = f"{hours}小时" if hours > 0 else ""
+        date_fmt = "%Y-%m-%d %H:%M" if include_hm else "%Y-%m-%d"
+        return f"{days}天{hour_part}前（{local_dt.strftime(date_fmt)}）"
+    return f"{days}天前（{local_dt.strftime('%Y-%m-%d')}）"
+
+
+def _max_table_ts(
+    store: Any,
+    *,
+    table: str,
+    ts_expr: str,
+    where: str,
+    account_id: str,
+    character_id: str,
+) -> float | None:
+    if not _has_table(store, table):
+        return None
+    clauses = [where]
+    params: list[Any] = []
+    if character_id and _has_column(store, table, "character_id"):
+        clauses.append("character_id = ?")
+        params.append(character_id)
+    if account_id and _has_column(store, table, "account_id"):
+        clauses.append("account_id = ?")
+        params.append(account_id)
+    row = store.one(
+        f"SELECT MAX({ts_expr}) AS max_ts FROM {table} WHERE {' AND '.join(clauses)}",
+        tuple(params),
+    )
+    if not row:
+        return None
+    raw = row["max_ts"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+    return _parse_unix_ts(raw)
+
+
+def build_activity_recency_hint(
+    store: Any,
+    *,
+    account_id: str = "",
+    character_id: str = "",
+    tz_name: str = "Asia/Taipei",
+    now: float | datetime | None = None,
+) -> str:
+    """Build deterministic activity recency facts from verified platform/browsing timestamps."""
+    if store is None:
+        return ""
+    dyn_ts = _max_table_ts(
+        store,
+        table="dynamic_posts",
+        ts_expr="COALESCE(published_at, updated_at)",
+        where="status = 'published' AND json_extract(receipt, '$.dynamic_id') IS NOT NULL",
+        account_id=account_id,
+        character_id=character_id,
+    )
+    intent_comment_ts = _max_table_ts(
+        store,
+        table="browsing_intents",
+        ts_expr="updated_at",
+        where="status = 'published' AND kind IN ('top_level', 'reply_public', 'comment')",
+        account_id=account_id,
+        character_id=character_id,
+    )
+    draft_comment_ts = _max_table_ts(
+        store,
+        table="drafts",
+        ts_expr="updated_at",
+        where="status = 'published'",
+        account_id=account_id,
+        character_id=character_id,
+    )
+    comment_candidates = [ts for ts in (intent_comment_ts, draft_comment_ts) if ts is not None]
+    comment_ts = max(comment_candidates) if comment_candidates else None
+    watch_ts = _max_table_ts(
+        store,
+        table="browsing_video_progress",
+        ts_expr="updated_at",
+        where="read_state IN ('complete', 'viewed')",
+        account_id=account_id,
+        character_id=character_id,
+    )
+
+    parts: list[str] = []
+    for label, ts in (
+        ("上次发动态", dyn_ts),
+        ("上次发评论", comment_ts),
+        ("上次刷视频", watch_ts),
+    ):
+        if elapsed := format_relative_elapsed(ts, now=now, tz_name=tz_name):
+            parts.append(f"{label}：{elapsed}")
+    if not parts:
+        return ""
+    return "[近期活跃时间线] " + "；".join(parts)
 
 
 def _has_table(store: Any, table: str) -> bool:
@@ -383,6 +531,7 @@ def build_volatile_tail(
     anti_template_hint: str = "",
     unreadable_media: bool = False,
     local_clock: str = "",
+    activity_recency: str = "",
     include_rule_anchor: bool = True,
 ) -> str:
     """Assemble high-churn prompt directives to append at the end of user messages."""
@@ -393,6 +542,8 @@ def build_volatile_tail(
         lines.append(anti_template_hint.strip())
     if local_clock and local_clock.strip():
         lines.append(local_clock.strip())
+    if activity_recency and activity_recency.strip():
+        lines.append(activity_recency.strip())
     if include_rule_anchor:
         lines.append(VOLATILE_RULE_ANCHOR)
     return "\n".join(lines)
