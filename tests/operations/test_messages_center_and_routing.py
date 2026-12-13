@@ -19,6 +19,7 @@ from tuber_studio.infra.platforms.bilibili.social_graph import SocialGraphStore
 from tuber_studio.operations.control_specs import OperationsControlProvider
 from tuber_studio.operations.inbox.activity_feed import (
     ActivityFeedCollector,
+    ensure_activity_feed_schema,
     messages_center_view,
     resolve_activity_route,
 )
@@ -669,4 +670,33 @@ def test_http_routes_use_open_account_adapter_when_browsing_adapter_closed(setti
         assert r_app.status_code == 200
         assert r_app.json()["draft"]["status"] == "published"
         assert follow_calls == ["9902"]
+
+
+def test_messages_center_kind_follower_and_follow_feed_aliases(store):
+    _prepare_owner(store)
+    ensure_activity_feed_schema(store)
+    now = time.time()
+    for kind, source_key, title in (
+        ("new_follower", "f-1", "新粉丝关注"),
+        ("follow_update", "u-1", "关注动态更新"),
+    ):
+        store.execute(
+            "INSERT INTO bilibili_activity_feed("
+            "account_id,kind,source_key,actor_uid,actor_name,actor_tier,route,title,summary,occurred_at,created_at"
+            ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("10001", kind, source_key, "20001", "观众甲", "stranger", "archive_only", title, title, now, now),
+        )
+    browsing = SimpleNamespace(
+        store=store,
+        account="10001",
+        runtime=SimpleNamespace(character=store.character(), relationships=None),
+        social_graph=None,
+    )
+    follower_res = messages_center_view(browsing, kind="follower")
+    assert follower_res["total"] == 1
+    assert follower_res["items"][0]["kind"] == "new_follower"
+
+    feed_res = messages_center_view(browsing, kind="follow_feed")
+    assert feed_res["total"] == 1
+    assert feed_res["items"][0]["kind"] == "follow_update"
 

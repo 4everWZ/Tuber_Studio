@@ -547,3 +547,18 @@ async def test_widened_jitter_and_interleaved_same_floor_pacing(browsing, monkey
     browsing.sends.changed.set()
     await asyncio.sleep(0.05)
     assert sent == ["f-a1", "f-b1", "f-a1-dup"]
+
+
+def test_visibility_risk_ignores_anon_zero_when_auth_records_at_least_two(browsing):
+    now = 2_000_000.0
+    res = browsing.sends.record_visibility_outcome(
+        "100",
+        "self_only",
+        intent_id="i-anon-0",
+        bvid=BV,
+        detail={"anon_found": False, "coverage": {"anon_records": 0, "auth_records": 20}},
+        now=now,
+    )
+    assert res is None
+    assert browsing.sends.visibility_risk_status("100", now=now) is None
+    assert browsing.sends.comments_cooldown_until("100") == 0.0

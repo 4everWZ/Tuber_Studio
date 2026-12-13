@@ -328,6 +328,15 @@ class OperationSends:
             if prev:
                 self.store.set(key, None)
             return None
+        if status == "self_only" and isinstance(detail, dict):
+            cov = detail.get("coverage")
+            if (
+                isinstance(cov, dict)
+                and cov.get("anon_records") == 0
+                and int(cov.get("auth_records") or 0) >= 2
+                and not detail.get("anon_found")
+            ):
+                return self.visibility_risk_status(account, now=current)
         if status not in VISIBILITY_INVISIBLE_STATES:
             return self.visibility_risk_status(account, now=current)
         recent_ids = list(prev.get("recent_intent_ids") or [])

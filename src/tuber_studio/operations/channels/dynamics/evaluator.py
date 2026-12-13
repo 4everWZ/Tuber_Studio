@@ -666,7 +666,9 @@ class DynamicsEvaluatorMixin:
                             raise ValueError("动态取材来源或授权已变化")
 
                     if topic:
-                        sources = recall_memory.search_public(self, recall_memory.RecallQuery(topic=topic))["items"]
+                        topic_sources = recall_memory.search_public(self, recall_memory.RecallQuery(topic=topic))["items"]
+                        if topic_sources:
+                            sources = topic_sources
                     originals = recall_memory.originals(sources)
                     public_sources = [dynamic_model_material(source, comment_texts=originals) for source in sources]
                     if not manual and self._live_busy():

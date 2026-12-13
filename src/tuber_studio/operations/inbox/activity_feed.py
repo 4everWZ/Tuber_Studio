@@ -29,6 +29,8 @@ _VALID_ROUTES = frozenset({"archive_only", "pulse_only", "interact"})
 _KIND_ALIASES = {
     "like": "like_received",
     "system": "system_notice",
+    "follower": "new_follower",
+    "follow_feed": "follow_update",
 }
 
 __all__ = [

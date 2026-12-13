@@ -43,6 +43,43 @@ _INTERNAL_TAG_RE = re.compile(
 _BRACKET_TAG_RE = re.compile(r"(?:[（(]?\s*指\s*ref\s*:\s*\d+\s*[)）]?|\[(?:ref:\d+|e\d+(?:\|[^\]]*)?)\])", re.IGNORECASE)
 _WORD_REF_RE = re.compile(r"(?<![A-Za-z0-9_])ref:\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _FORBIDDEN_WRAPPER_KEYS = frozenset({"action", "evidence_ids", "text_ref", "quote_ref", "public_text_ref", "source_ids"})
+_META_ANNOUNCEMENT_PREFIX_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:主评|评论|回复|留言|动态|私信)(?:就发这句|文案|内容|如下)?"
+    r"|(?:已|就|拟|准备|打算)发(?:主评|评论|回复|动态|这句)?"
+    r"|(?:Comment|Reply|Draft|Response|Output)\s*"
+    r")\s*[:：]",
+    re.IGNORECASE,
+)
+_META_PROTOCOL_MENTION_RE = re.compile(
+    r"(?:"
+    r"私信转接不适用(?:这个|当前|该)?场景"
+    r"|不适用(?:于)?\s*(?:queue_dm_handoff|propose_follow|like_video|skip_reply)"
+    r"|(?:queue_dm_handoff|propose_follow|skip_reply|inspect_video_frames|read_video_segment)\s*(?:工具|不适用|无法)"
+    r")",
+    re.IGNORECASE,
+)
+_UNCONFIRMED_PUBLICATION_MEMORY_RE = re.compile(
+    r"(?:"
+    r"(?:^|[，,。；;\s])(?:我|本人|已经|已|刚|刚刚|刚才)?(?:发了|发布了|发过|发表了|发出|发送了|留了|写好并发了|评论了|回复了)\s*(?:一条|这?条)?(?:主评|评论|回复|动态|私信)"
+    r"|(?:^|[，,。；;\s])(?:已发主评|已发布主评|已评论|已回复|已发动态|已发送私信)"
+    r"|(?:在|给|对)\s*(?:BV[0-9A-Za-z]{10}|这[条个]?(?:视频|动态|评论))[^\n。]{0,24}(?:发了主评|留了主评|发了评论|留了评论|发了回复|已发主评|已评论|已回复)"
+    r")",
+    re.IGNORECASE,
+)
+_DRAFTING_MEMORY_CHANNELS = frozenset(
+    {"video_browsing", "comment_reply", "comment_draft", "dynamic_post", "direct_message"}
+)
+
+
+def detect_unconfirmed_publication_memory(text: str) -> str | None:
+    """Reject memory writes during drafting that claim unconfirmed platform publication."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return None
+    if _UNCONFIRMED_PUBLICATION_MEMORY_RE.search(stripped):
+        return "起草阶段尚未实际发布到平台，禁止将未确认发送的草稿或评论行为写入长期记忆"
+    return None
 
 
 def sanitize_spoken_text(text: str | None) -> str:
@@ -66,6 +103,10 @@ def detect_internal_protocol_leak(text: str) -> str | None:
             parsed = None
         if isinstance(parsed, dict) and (_FORBIDDEN_WRAPPER_KEYS & parsed.keys() or set(parsed.keys()) <= {"text", "content", "reason"}):
             return "正文不能是 JSON 包裹结构，请直接说出自然话语"
+    if _META_ANNOUNCEMENT_PREFIX_RE.search(stripped):
+        return "正文不能包含「主评就发这句：」「已发主评：」「Comment:」等元说明前缀，请直接说出自然话语"
+    if _META_PROTOCOL_MENTION_RE.search(stripped):
+        return "正文不能提及内部工具或「私信转接不适用」等协议说明"
     if leak := detect_reasoning_leak(stripped):
         return leak
     return None
@@ -150,7 +191,23 @@ def operation_tool_definitions(
             )
         )
     if "save_memory" in allowed:
-        tools.extend(saved_memory_tool_schemas(format="responses", allow_save=True, allow_update=False, allow_delete=False))
+        for schema in saved_memory_tool_schemas(format="responses", allow_save=True, allow_update=False, allow_delete=False):
+            if schema.get("name") == "save_memory":
+                schema = dict(schema)
+                schema["description"] = (
+                    "将长期有效的稳定偏好、观众特点或已核实的长期事实写入公开记忆（只写已确认的观察或长期偏好；"
+                    "当前仍在起草、尚未经审批送达的评论／回复／动态绝不可写成「已发主评／已评论／已回复／已发布」）。"
+                )
+                params = dict(schema.get("parameters") or {})
+                props = dict(params.get("properties") or {})
+                if isinstance(props.get("content"), dict):
+                    props["content"] = {
+                        **props["content"],
+                        "description": "清晰、独立的长期事实或观众偏好；严禁写入尚未确认送达的草稿或假定已发出的平台操作。",
+                    }
+                    params["properties"] = props
+                    schema["parameters"] = params
+            tools.append(schema)
     if "recall_history" in allowed:
         tools.append(recall_history_tool_schema(format="responses"))
     if "like_video" in allowed:
@@ -404,11 +461,22 @@ class OperationToolSession:
     def _save_memory(self, args: dict[str, Any]) -> dict[str, Any]:
         if self.unified_memory is None:
             return {"ok": False, "action": "rejected", "reason": "memory_store_unavailable"}
+        content = str(args.get("content") or "")
+        if self.channel in _DRAFTING_MEMORY_CHANNELS:
+            if reason := detect_unconfirmed_publication_memory(content):
+                return {
+                    "ok": False,
+                    "action": "rejected",
+                    "scope": str(MemoryScope.PUBLIC),
+                    "reason": "unconfirmed_publication_memory",
+                    "error": reason,
+                    "message": reason,
+                }
         # Hard Python isolation: operations tools may ONLY ever write PUBLIC scope.
         return execute_saved_memory_tool(
             self.unified_memory,
             "save_memory",
-            {"content": str(args.get("content") or ""), "tags": list(args.get("tags") or ())},
+            {"content": content, "tags": list(args.get("tags") or ())},
             scope=MemoryScope.PUBLIC,
             character_id=self._character_id(),
             source=self.channel,

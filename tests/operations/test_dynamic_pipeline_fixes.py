@@ -785,3 +785,66 @@ def test_published_dynamic_direct_edit_with_restored_links_and_redraft_endpoints
         assert redraft["status"] == "pending_review"
         assert redraft["outgoing_links"] == [expected_link]
         assert redraft["comment_card"] is not None
+
+
+async def test_dynamics_evaluate_conversational_topic_falls_back_to_recent_public_sources(
+    settings, store, monkeypatch
+):
+    from tuber_studio.operations.channels.dynamics import evaluator as dynamic_evaluator
+    from tuber_studio.persona.memory import recall as recall_memory
+    from tuber_studio.persona.memory.recall import RecallQuery
+
+    account = SimpleNamespace(
+        adapter=SimpleNamespace(),
+        credential_lock=asyncio.Lock(),
+        credentials={"sessdata": "s", "csrf": "c"},
+        credentials_configured=True,
+        display_account_id=lambda: "100",
+    )
+    runtime = SimpleNamespace(
+        operation_llm=SimpleNamespace(config={}),
+        generation_lock=asyncio.Lock(),
+        offline_generation=lambda *a, **kw: asyncio.Lock(),
+        unified_memory=None,
+    )
+    dynamics = Dynamics(settings, store, runtime, SimpleNamespace(account=account), account=account)
+    char = store.character()
+    dynamics.operations.configure({"enabled": True}, account_id="100", character=char)
+    monkeypatch.setattr(dynamics, "_valid_sources", lambda row: True)
+    monkeypatch.setattr(dynamic_evaluator, "should_use_native_dynamic_turns", lambda d: True)
+
+    recent_source = {
+        "id": "src-recent-1",
+        "type": "video_comment",
+        "text": "最近刚看完潜水视频",
+        "bvid": "BV1recent01",
+    }
+
+    def fake_search_public(svc, query: RecallQuery):
+        if query.topic:
+            return {"items": []}
+        return {"items": [recent_source]}
+
+    captured_sources = []
+
+    async def fake_eval_native(svc, **kwargs):
+        captured_sources.append(kwargs["public_sources"])
+        return (
+            {
+                "action": "skip",
+                "reason": "先不发",
+                "content": "",
+                "source_ids": [],
+                "next_evaluation_seconds": 1800,
+            },
+            None,
+        )
+
+    monkeypatch.setattr(recall_memory, "search_public", fake_search_public)
+    monkeypatch.setattr(recall_memory, "originals", lambda items: [])
+    monkeypatch.setattr(dynamic_evaluator, "evaluate_native_dynamic", fake_eval_native)
+
+    await dynamics.evaluate(manual=True, topic="好久没发动态，终于回来冒个泡")
+    assert len(captured_sources) == 1
+    assert len(captured_sources[0]) == 1
+    assert captured_sources[0][0]["id"] == "src-recent-1"

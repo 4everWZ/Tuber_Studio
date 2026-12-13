@@ -1015,3 +1015,27 @@ async def test_pre_comment_engagement_sends_heartbeat_reads_missing_thread_and_r
     assert paths_reply[-1] == "/x/v2/reply/add"
     dwells_reply = [s for s in sleeps if s > 0]
     assert len(dwells_reply) == 1 and 4.0 <= dwells_reply[0] <= 12.0
+
+
+async def test_verify_publication_anon_zero_with_auth_records_marks_check_failed_not_self_only(adapter_factory):
+    def handle(request):
+        if request.url.path == "/x/web-interface/nav":
+            return nav()
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return result({"replies": []})
+        assert request.url.path == "/x/v2/reply"
+        if request.headers.get("cookie"):
+            rows = [{"rpid": 555, "ctime": 2000}] + [{"rpid": 900 + i, "ctime": 1900 - i} for i in range(19)]
+            return result({"replies": rows, "page": {"count": 20}})
+        # Anonymous endpoint returns 0 records despite 20 authenticated records
+        return result({"replies": [], "page": {"count": 0}})
+
+    adapter = await adapter_factory(handle)
+    report = await adapter.verify_publication({"resource_type": "video", "oid": "123"}, {"rpid": "555"})
+    assert report["status"] == "check_failed"
+    assert report["auth_visible"] is True
+    assert report["anon_visible"] is None
+    assert report["coverage"]["auth_records"] == 20
+    assert report["coverage"]["anon_records"] == 0
+    assert report["coverage"]["anon_covered"] is False
+    assert "0 条记录" in report["reason"]

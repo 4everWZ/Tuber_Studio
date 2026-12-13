@@ -1809,10 +1809,21 @@ class BrowsingAdapter(BilibiliAdapter):
         auth_visible = auth_view["found"] and not auth_view["invisible"]
         anon_visible = anon_view["found"] and not anon_view["invisible"]
         anon_target_public = not is_reply or (anon_view["root_visible"] and anon_view["parent_visible"])
+        anon_unverified = (
+            auth_visible
+            and not anon_view["found"]
+            and anon_view["records"] == 0
+            and auth_view["records"] >= 2
+            and (not is_reply or not anon_view["root_visible"])
+        )
+        if anon_unverified:
+            anon_covered = False
         if anon_visible:
             status = "public_visible"
         elif auth_view["found"] and auth_view["invisible"]:
             status = "shadow_deleted"
+        elif anon_unverified:
+            status = "check_failed"
         elif auth_visible and ((anon_view["found"] and anon_view["invisible"]) or (anon_covered and anon_target_public)):
             status = "self_only"
         else:
@@ -1827,7 +1838,7 @@ class BrowsingAdapter(BilibiliAdapter):
             "status": status,
             "checked_at": time.time(),
             "auth_visible": auth_visible,
-            "anon_visible": anon_visible,
+            "anon_visible": None if anon_unverified else anon_visible,
             "auth_found": auth_view["found"],
             "anon_found": anon_view["found"],
             "auth_invisible": auth_view["invisible"],
@@ -1847,6 +1858,11 @@ class BrowsingAdapter(BilibiliAdapter):
                     "anon_parent_visible": anon_view["parent_visible"]} if is_reply else {}),
             },
             **({"receipt_hints": hints} if hints else {}),
-            **({"reason": "匿名读回未核实原评论楼和父评论均可见"}
-               if status == "not_found" and anon_covered and not anon_target_public else {}),
+            **(
+                {"reason": f"匿名读回返回 0 条记录（登录态可见 {auth_view['records']} 条），无法确认公开可见性"}
+                if anon_unverified
+                else {"reason": "匿名读回未核实原评论楼和父评论均可见"}
+                if status == "not_found" and anon_covered and not anon_target_public
+                else {}
+            ),
         }

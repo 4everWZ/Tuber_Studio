@@ -163,7 +163,10 @@ async def test_responses_payload_has_zero_citation_ceremony_and_exposes_all_8_to
     assert payload["store"] is False
     assert payload["tool_choice"] == "auto"
     assert payload["chat_template_kwargs"]["enable_thinking"] is True
-    assert [t["name"] for t in payload["tools"]] == list(ALL_OPERATION_TOOL_NAMES)
+    expected_top_level_tools = [
+        name for name in ALL_OPERATION_TOOL_NAMES if name not in {"queue_dm_handoff", "propose_follow"}
+    ]
+    assert [t["name"] for t in payload["tools"]] == expected_top_level_tools
     assert "response_format" not in payload
     dumped = json.dumps(payload, ensure_ascii=False)
     for forbidden in ("[ref:", "text_ref", "quote_ref", "public_text_ref", "evidence_ids", "[e1|", '"ref:1"'):
@@ -571,3 +574,74 @@ async def test_native_dynamic_preserves_rejected_planning_output_for_review(brow
         assert len(calls) == 1 and not browsing.adapter.sent
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize(
+    "bad_text",
+    [
+        "主评就发这句：原来加盐会让密度变大。",
+        "已发主评：海面波光好好看。",
+        "Comment: Nice experiment!",
+        "私信转接不适用这个场景，我就在评论区回一句吧。",
+    ],
+)
+def test_meta_announcement_wrappers_rejected_by_protocol_leak_guard(bad_text):
+    assert detect_internal_protocol_leak(bad_text) is not None
+    with pytest.raises(ValueError):
+        validate_spoken_output(bad_text, kind="top_level")
+
+
+async def test_browsing_turns_filters_inapplicable_tools_and_blocks_unpublished_save_memory(browsing):
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured.append(body)
+        return _resp_msg("resp_filter", "实验步骤很清晰。")
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handler)
+    try:
+        row = await _prepared_row(browsing)
+        material = _sample_material(1)
+        # video_actions=False, handoff ineligible, follow_draft_enabled=False -> omits like_video, queue_dm_handoff, propose_follow
+        await browsing.decisions._response(
+            row,
+            material,
+            {"target": {"bvid": BV, "oid": "42"}},
+            {"11:0"},
+            "top_level",
+            {"lock_wait_seconds": 0},
+            video_actions=False,
+        )
+        tool_names = [t["name"] for t in captured[-1]["tools"]]
+        assert "like_video" not in tool_names
+        assert "queue_dm_handoff" not in tool_names
+        assert "propose_follow" not in tool_names
+
+        # Check save_memory description explicitly forbids unpublished draft claims
+        save_schema = next(t for t in captured[-1]["tools"] if t["name"] == "save_memory")
+        assert "已发主评" in save_schema["description"]
+    finally:
+        await client.close()
+
+    # OperationToolSession rejects saving unpublished draft as already-published action
+    from tuber_studio.persona.memory.unified import UnifiedMemoryStore
+
+    unified = UnifiedMemoryStore(browsing.store)
+    session = OperationToolSession(
+        channel="video_browsing",
+        character=browsing.runtime.character,
+        account_id="100",
+        store=browsing.store,
+        unified_memory=unified,
+    )
+    rejected = await session.execute("save_memory", {"content": f"在 {BV} 下发了主评夸赞实验很清楚"})
+    assert rejected["ok"] is False
+    assert rejected["action"] == "rejected"
+    assert rejected["reason"] == "unconfirmed_publication_memory"
+    assert unified.list_memories(scope="public", character_id=browsing.runtime.character["id"]) == []
+
+    # Legitimate observation memory still saves cleanly
+    accepted = await session.execute("save_memory", {"content": "观众对盐水浮力实验反应热烈"})
+    assert accepted["ok"] is True
+    assert accepted["action"] == "created"

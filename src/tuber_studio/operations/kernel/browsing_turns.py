@@ -32,7 +32,7 @@ from .l2_bridge import (
 )
 from .models import ResponseDecision
 from .session import OperationTurnResult, run_tool_session
-from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession
+from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession, detect_internal_protocol_leak
 
 _THIRD_PARTY_UP_REF_RE = re.compile(r"(?i)(?:up主|up 主|作者|博主|主播|\bup\b)")
 _THIRD_PARTY_UP_LEADING_RE = re.compile(r"^\s*(?:up主|up 主|作者|博主|主播|\bup\b)(?:\s|[，,：:！!？?呢啊吧呀的]|$)", re.IGNORECASE)
@@ -500,6 +500,15 @@ async def run_native_browsing_response(
         return {"ok": False, "reason": "visual_deferred", "message": "本次上下文仅提供现有字幕，可直接结合字幕回应或跳过。"}
 
     handoff_elig = _handoff_eligibility(engine, row, context, comment_reply)
+    follow_enabled = bool((row.get("config") or {}).get("follow_draft_enabled", False))
+    omitted_tools: set[str] = set()
+    if not handoff_elig.get("eligible"):
+        omitted_tools.add("queue_dm_handoff")
+    if not video_actions:
+        omitted_tools.add("like_video")
+    if not follow_enabled:
+        omitted_tools.add("propose_follow")
+    exposed_tools = tuple(name for name in ALL_OPERATION_TOOL_NAMES if name not in omitted_tools)
     tool_session = OperationToolSession(
         channel="video_browsing",
         character=character,
@@ -550,7 +559,7 @@ async def run_native_browsing_response(
                     tree,
                     branch_id,
                     tool_session,
-                    tool_names=ALL_OPERATION_TOOL_NAMES,
+                    tool_names=exposed_tools,
                     spoken_kind="top_level" if kind == "top_level" else "reply_public",
                     max_output_tokens=output_tokens,
                 )
@@ -611,6 +620,8 @@ async def run_native_browsing_response(
         text = str(payload.get("text") or "")
         recipient_name = source.get("author_name") or ""
         hold_comment_body(payload, text, recipient_name=recipient_name)
+        if leak := detect_internal_protocol_leak(text):
+            return leak
         if rep := engine.repetition_reason(text, recent, context):
             return rep
         card_blacklist = (
