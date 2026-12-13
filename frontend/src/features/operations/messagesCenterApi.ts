@@ -160,6 +160,7 @@ export function normalizeActivityRouting(
 }
 
 export interface NormalizedAccountStats {
+  available: boolean;
   follower: number | null;
   following: number | null;
   likes: number | null;
@@ -172,6 +173,8 @@ export interface NormalizedAccountStats {
   capturedAt: number | string | null;
   stale: boolean;
   staleReason: string | null;
+  partial: boolean;
+  partialReasons: string[];
 }
 
 function toFiniteNumber(val: unknown): number | null {
@@ -195,11 +198,18 @@ export function normalizeAccountStats(raw: AccountStatsResponse | null | undefin
   const deltas = raw?.deltas || {};
 
   return {
+    available: raw?.available !== false,
     follower: toFiniteNumber(raw?.follower ?? raw?.followers ?? nestedStats?.follower ?? nestedStats?.followers),
     following: toFiniteNumber(raw?.following ?? nestedStats?.following),
     likes: toFiniteNumber(raw?.likes ?? raw?.total_likes ?? nestedStats?.likes ?? nestedStats?.total_likes),
     views: toFiniteNumber(
-      raw?.views ?? raw?.total_views ?? raw?.archive_view ?? nestedStats?.views ?? nestedStats?.archive_view
+      raw?.archive_views ??
+        raw?.views ??
+        raw?.total_views ??
+        raw?.archive_view ??
+        nestedStats?.archive_views ??
+        nestedStats?.views ??
+        nestedStats?.archive_view
     ),
     follower24h: toFiniteNumber(deltas.follower_24h),
     follower7d: toFiniteNumber(deltas.follower_7d),
@@ -209,6 +219,8 @@ export function normalizeAccountStats(raw: AccountStatsResponse | null | undefin
     capturedAt: raw?.captured_at ?? null,
     stale: Boolean(raw?.stale),
     staleReason: raw?.stale_reason ?? raw?.error ?? null,
+    partial: Boolean(raw?.partial),
+    partialReasons: Array.isArray(raw?.partial_reasons) ? raw.partial_reasons.filter(Boolean) : [],
   };
 }
 
@@ -223,9 +235,27 @@ export function formatMetricCount(value: number | null | undefined): string {
   return value.toLocaleString("zh-CN");
 }
 
+function resolveRefHref(ref: string | null | undefined): string | null {
+  if (!ref || typeof ref !== "string") return null;
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const bvMatch = trimmed.match(/BV[0-9A-Za-z]{10}/);
+  if (bvMatch) {
+    return `https://www.bilibili.com/video/${encodeURIComponent(bvMatch[0])}`;
+  }
+  const dynMatch = trimmed.match(/^dynamic:(\d+)$/);
+  if (dynMatch) {
+    return `https://t.bilibili.com/${encodeURIComponent(dynMatch[1])}`;
+  }
+  return null;
+}
+
 export function resolveMessagesCenterItemSourceHref(item: MessagesCenterItem): string | null {
   const direct = item.uri || item.source_href || item.href;
   if (direct && typeof direct === "string") return direct;
+  const fromRef = resolveRefHref(item.target_ref);
+  if (fromRef) return fromRef;
   if (item.bvid && /^BV[0-9A-Za-z]{10}$/.test(item.bvid)) {
     return `https://www.bilibili.com/video/${encodeURIComponent(item.bvid)}`;
   }
@@ -239,6 +269,8 @@ export function resolveMessagesCenterItemSourceHref(item: MessagesCenterItem): s
 export function resolveFollowDraftSourceHref(draft: FollowDraftItem): string | null {
   if (draft.source_href) return draft.source_href;
   if (draft.source_url) return draft.source_url;
+  const fromRef = resolveRefHref(draft.source_ref);
+  if (fromRef) return fromRef;
   const bvid = draft.source_bvid || draft.bvid;
   if (bvid && /^BV[0-9A-Za-z]{10}$/.test(bvid)) {
     return `https://www.bilibili.com/video/${encodeURIComponent(bvid)}`;

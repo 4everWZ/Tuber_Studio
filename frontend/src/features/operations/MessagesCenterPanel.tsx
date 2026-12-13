@@ -54,11 +54,16 @@ function formatUnreadBadges(unread: MessagesCenterUnreadSummary | null | undefin
 }
 
 function summarizeItemActor(item: MessagesCenterItem): string {
-  if (Array.isArray(item.users) && item.users.length > 0) {
-    const names = item.users
+  const payloadUsers = Array.isArray(item.payload?.users)
+    ? (item.payload.users as Array<{ uid?: string | number | null; name?: string | null }>)
+    : undefined;
+  const users = Array.isArray(item.users) && item.users.length > 0 ? item.users : payloadUsers;
+  if (Array.isArray(users) && users.length > 0) {
+    const names = users
       .map((u) => (u.name ? String(u.name).trim() : u.uid ? `UID ${u.uid}` : ""))
       .filter(Boolean);
-    const total = typeof item.counts === "number" && item.counts > names.length ? item.counts : names.length;
+    const rawCount = item.counts ?? (typeof item.payload?.counts === "number" ? item.payload.counts : undefined);
+    const total = typeof rawCount === "number" && rawCount > names.length ? rawCount : names.length;
     if (names.length > 0) {
       return total > names.length
         ? `${names.slice(0, 2).join("、")} 等 ${total} 人`
@@ -332,9 +337,14 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
           </p>
         )}
 
-        {normalizedStats.stale && normalizedStats.staleReason && (
+        {(normalizedStats.stale && normalizedStats.staleReason) && (
           <p className="hint" role="status" data-account-stale-reason="" style={{ margin: 0 }}>
             回退说明：{safeMessage(normalizedStats.staleReason)}
+          </p>
+        )}
+        {normalizedStats.partial && normalizedStats.partialReasons.length > 0 && (
+          <p className="hint" role="status" data-account-partial-reason="" style={{ margin: 0 }}>
+            部分指标不可用：{normalizedStats.partialReasons.map(safeMessage).join("；")}
           </p>
         )}
 
@@ -566,7 +576,7 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
               const actorSummary = summarizeItemActor(item);
               const body = resolveItemBody(item);
               const sourceHref = resolveMessagesCenterItemSourceHref(item);
-              const ts = item.timestamp ?? item.created_at;
+              const ts = item.occurred_at ?? item.timestamp ?? item.created_at;
               const routeLabel = item.route ? ROUTE_MODE_LABELS[item.route] || item.route : null;
 
               return (

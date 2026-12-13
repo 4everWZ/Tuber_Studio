@@ -45,13 +45,15 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
             account_id: "10086",
             follower: isForce ? 1250 : 1208,
             following: 36,
-            likes: 9800,
-            views: 154320,
+            total_likes: 9800,
+            archive_views: 154320,
             unread: { reply: 2, at: 1, like: 5, sys_msg: 0, up: 3 },
             deltas: { follower_24h: isForce ? 42 : 18 },
             captured_at: 1700000000,
             stale: !isForce,
             stale_reason: !isForce ? "B站空间统计返回 412，暂用上次缓存" : null,
+            partial: !isForce,
+            partial_reasons: !isForce ? ["upstat 暂不可用"] : [],
           });
         }
         if (url.startsWith("/api/v1/operations/follow-drafts")) {
@@ -117,7 +119,8 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
         counts: 4,
         title: "海洋合唱纪念",
         route: "pulse_only",
-        timestamp: 1700000050,
+        target_ref: "BV1like998877",
+        occurred_at: 1700000050,
       },
       {
         id: "evt-follower-mutual",
@@ -226,7 +229,7 @@ describe("MessagesCenterPanel & AutomationDashboardPage tab", () => {
         target_uid: "998877",
         target_name: "珊瑚创作组",
         reason: "在评论区有深度海洋动画交流，值得回关",
-        source_bvid: "BV1follow9988",
+        source_ref: "BV1follow9988",
         status: "pending_review",
       },
       {

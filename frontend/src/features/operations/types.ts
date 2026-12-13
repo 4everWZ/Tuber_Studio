@@ -626,6 +626,7 @@ export interface MessagesCenterUser {
 export interface MessagesCenterItem {
   id?: string;
   event_id?: string;
+  source_table?: string;
   kind: string;
   actor_tier?: ActorTier | string | null;
   actor_uid?: string | number | null;
@@ -644,12 +645,16 @@ export interface MessagesCenterItem {
   uri?: string | null;
   href?: string | null;
   source_href?: string | null;
+  target_ref?: string | null;
+  reply_supported?: boolean;
+  business_id?: string | number | null;
   bvid?: string | null;
   resource_type?: string | null;
   resource_title?: string | null;
   route?: ActivityRouteMode | string | null;
   urgent?: boolean;
   status?: string | null;
+  occurred_at?: number | string | null;
   timestamp?: number | string | null;
   created_at?: number | string | null;
   payload?: Record<string, unknown> | null;
@@ -697,6 +702,7 @@ export interface AccountStatsDeltas {
 }
 
 export interface AccountStatsResponse {
+  available?: boolean;
   account_id?: string | null;
   follower?: number | null;
   followers?: number | null;
@@ -705,14 +711,20 @@ export interface AccountStatsResponse {
   total_likes?: number | null;
   views?: number | null;
   total_views?: number | null;
+  archive_views?: number | null;
   archive_view?: number | null;
+  article_views?: number | null;
   unread?: MessagesCenterUnreadSummary | null;
   deltas?: AccountStatsDeltas | null;
+  recent_uploads?: AccountStatsWorkItem[];
   recent_works?: AccountStatsWorkItem[];
   works?: AccountStatsWorkItem[];
   captured_at?: number | string | null;
   stale?: boolean;
   stale_reason?: string | null;
+  partial?: boolean;
+  partial_reasons?: string[];
+  source?: string | null;
   error?: string | null;
   stats?: Record<string, unknown> | null;
   [key: string]: unknown;
@@ -727,11 +739,14 @@ export interface FollowDraftItem {
   target_name?: string | null;
   name?: string | null;
   reason?: string | null;
+  source_ref?: string | null;
   source_href?: string | null;
   source_url?: string | null;
   source_bvid?: string | null;
   bvid?: string | null;
   status: string;
+  write_token?: string | null;
+  receipt?: unknown;
   error?: string | null;
   created_at?: number | null;
   updated_at?: number | null;
