@@ -171,6 +171,9 @@ class OperatorChat:
     def history(self, limit, before):
         return self.transport.history(limit, before)
 
+    def sessions(self, limit: int = 20):
+        return self.transport.sessions(limit)
+
     async def send(self, data, emit=None, *, call_origin=None, call_task=None):
         return await self.transport.send(
             data,

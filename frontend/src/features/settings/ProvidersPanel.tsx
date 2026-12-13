@@ -55,7 +55,7 @@ function formStateFromOmni(omni: OmniProviderConfig): ProviderFormState {
 }
 
 export function ProvidersPanel() {
-  const { settings, refreshSettings, refreshStatus } = useAppSession();
+  const { status, settings, refreshSettings, refreshStatus } = useAppSession();
   const omni = (settings?.omni as unknown as OmniProviderConfig | null | undefined) ?? null;
   const providerCreds =
     (settings?.provider_credentials as ProviderCredentialsState | null | undefined) ?? null;
@@ -203,6 +203,16 @@ export function ProvidersPanel() {
 
   const maxFramesCap = omni?.video_options?.frame_strategy === "joint" ? 8 : 24;
   const isContainerGateway = /^https?:\/\/omni-gateway(?::\d+)?(?:\/|$)/i.test(form.baseUrl.trim());
+  const effectiveContextTokens =
+    (typeof status?.context?.server_tokens === "number" && status.context.server_tokens > 0
+      ? status.context.server_tokens
+      : null) ??
+    (typeof omni?.context_tokens === "number" && omni.context_tokens > 0
+      ? omni.context_tokens
+      : null) ??
+    (typeof status?.context?.configured_tokens === "number" && status.context.configured_tokens > 0
+      ? status.context.configured_tokens
+      : null);
 
   return (
     <section
@@ -226,6 +236,12 @@ export function ProvidersPanel() {
           检查已保存的连接
         </button>
       </div>
+      {effectiveContextTokens !== null && (
+        <p id="providers-context-capacity" className="hint">
+          当前模型上下文窗口：{effectiveContextTokens} tokens
+          {status?.context?.server_tokens ? "（模型卡已核验）" : ""}
+        </p>
+      )}
       <p id="providers-check-result" className="hint" role="status">
         {checkResult}
       </p>

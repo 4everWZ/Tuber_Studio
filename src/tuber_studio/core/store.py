@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -46,6 +47,7 @@ class Store:
         }
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;
@@ -149,14 +151,16 @@ class Store:
         self.db.close()
 
     def one(self, sql, args=()):
-        row = self.db.execute(sql, args).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.db.execute(sql, args).fetchone()
+            return dict(row) if row else None
 
     def all(self, sql, args=()):
-        return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+        with self._lock:
+            return [dict(row) for row in self.db.execute(sql, args).fetchall()]
 
     def execute(self, sql, args=()):
-        with self.db:
+        with self._lock, self.db:
             cursor = self.db.execute(sql, args)
         return cursor
 

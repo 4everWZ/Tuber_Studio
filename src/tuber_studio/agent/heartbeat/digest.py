@@ -234,3 +234,59 @@ def build_daily_digest_event(
         },
         created_at=now,
     )
+
+
+def build_daily_digest_view(
+    store: Any,
+    state_store: HeartbeatStateStore,
+    *,
+    tz_name: str,
+    daily_digest_enabled: bool,
+    daily_digest_time: str,
+    account_id: str,
+    char_id: str,
+    persisted_state: dict[str, Any],
+    eval_res: dict[str, Any],
+    latest_pulse: dict[str, Any] | None,
+    now: float,
+) -> dict[str, Any]:
+    """Build a read-only daily operations digest view without mutating dedup state."""
+    try:
+        zone = ZoneInfo(tz_name)
+    except Exception:
+        zone = ZoneInfo("Asia/Taipei")
+        tz_name = "Asia/Taipei"
+    day_key = datetime.fromtimestamp(float(now), zone).date().isoformat()
+    digest_event = build_daily_digest_event(
+        store,
+        state_store,
+        tz_name=tz_name,
+        daily_digest_enabled=True,
+        daily_digest_time="00:00",
+        account_id=account_id,
+        char_id=char_id,
+        persisted_state=persisted_state,
+        eval_res=eval_res,
+        now=now,
+        force_brief=True,
+    )
+    payload = dict(digest_event.payload) if digest_event is not None else {}
+    dedup_key = f"daily_digest:{account_id}:{day_key}"
+    return {
+        "enabled": daily_digest_enabled,
+        "daily_digest_enabled": daily_digest_enabled,
+        "daily_digest_time": daily_digest_time,
+        "timezone": tz_name,
+        "character_id": char_id,
+        "account_id": account_id,
+        "day_key": payload.get("day_key", day_key),
+        "yesterday_key": payload.get("yesterday_key"),
+        "title": digest_event.title if digest_event is not None else f"{day_key} 运营日报",
+        "summary": digest_event.summary if digest_event is not None else "",
+        "delivered": payload.get("delivered") or {"replies": 0, "dms": 0, "dynamics": 0, "likes": 0, "coins": 0},
+        "stats_delta": payload.get("stats_delta"),
+        "stats_snapshot": payload.get("stats_snapshot"),
+        "faults": payload.get("faults") or {"active": [], "recent_urgent_pulses": 0, "total": 0},
+        "emitted_today": state_store.is_dedup_active(char_id, account_id, dedup_key, now=now),
+        "latest_pulse": latest_pulse,
+    }

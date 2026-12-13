@@ -427,7 +427,22 @@ class ResponseEngine:
                             else packet
                         )
                         tokens = await self.browsing.runtime.operation_llm.count_tokens(counted)
-                        if tokens + output > self.browsing.settings.data["omni"]["context_tokens"] * 95 // 100:
+                        provider = self.browsing.runtime.operation_llm
+                        if getattr(provider, "uses_model_card", False):
+                            await provider.ensure_capacity()
+                            window = provider.capacity_window
+                        else:
+                            effective_cfg = (
+                                self.browsing.runtime.operation_context.effective_llm_config()
+                                if getattr(self.browsing.runtime, "operation_context", None) is not None
+                                else {}
+                            )
+                            window = int(
+                                effective_cfg.get("context_tokens")
+                                or self.browsing.settings.data["omni"].get("context_tokens")
+                                or 131072
+                            )
+                        if tokens + output > window * 95 // 100:
                             raise ContextWindowExceeded("浏览输入超出真实窗口，未静默截断材料")
                     return await budgeted_json(
                         self.browsing.runtime.operation_llm,

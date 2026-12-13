@@ -40,7 +40,16 @@ class VideoDecisionMixin:
             await provider.ensure_capacity()
             available = provider.capacity_window - output
         else:
-            context = self.browsing.settings.data["omni"]["context_tokens"]
+            effective_cfg = (
+                self.browsing.runtime.operation_context.effective_llm_config()
+                if getattr(self.browsing.runtime, "operation_context", None) is not None
+                else {}
+            )
+            context = int(
+                effective_cfg.get("context_tokens")
+                or self.browsing.settings.data["omni"].get("context_tokens")
+                or 131072
+            )
             available = min(context // 2, context * 95 // 100 - output)
         if row["config"]["max_input_tokens"]:
             available = min(available, row["config"]["max_input_tokens"] // 2)

@@ -5,6 +5,7 @@ export interface BilibiliOwnerProfile {
   uid: string;
   name: string;
   avatar_url?: string | null;
+  alt_uids?: string[];
 }
 
 export interface CharacterCore {
@@ -222,6 +223,28 @@ export interface RecentEventItem {
 export interface RecentEventsResponse {
   scope: string;
   items: RecentEventItem[];
+}
+
+export interface DailyRoutineSchedule {
+  morning?: string;
+  noon?: string;
+  afternoon?: string;
+  evening?: string;
+  late_night?: string;
+  [key: string]: string | undefined;
+}
+
+export interface DailyRoutineResponse {
+  character_id: string;
+  day_key: string;
+  timezone: string;
+  period: string;
+  beat_key: string;
+  beat_text: string;
+  summary: string;
+  routine: DailyRoutineSchedule;
+  created_at: number;
+  enabled: boolean;
 }
 
 export interface PersonaContextStatus {

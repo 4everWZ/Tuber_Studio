@@ -72,6 +72,9 @@ def load_profile(saved, defaults):
         if not isinstance(saved["omni"], dict):
             raise ValueError("Omni 配置须为对象")
         profile.update(saved["omni"])
+        if profile.get("context_source") == "model_card":
+            for stale_key in ("context_tokens", "native_context_tokens", "auto_compact_token_limit"):
+                profile.pop(stale_key, None)
         if isinstance(profile.get("video_options"), dict):
             # A saved Omni checkpoint pin belongs to the former vision route.
             profile["video_options"] = {key: value for key, value in profile["video_options"].items()

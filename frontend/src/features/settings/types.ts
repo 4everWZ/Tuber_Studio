@@ -6,6 +6,9 @@ export interface OmniProviderConfig {
   responses_model: string;
   operations_max_tokens: number;
   enable_thinking: boolean;
+  context_source?: string | null;
+  context_tokens?: number | null;
+  native_context_tokens?: number | null;
   video_options?: {
     max_frames?: number;
     frame_strategy?: string;

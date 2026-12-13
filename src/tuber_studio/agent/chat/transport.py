@@ -143,6 +143,69 @@ class ChatTransport:
             "next_cursor": rows[limit - 1]["request_id"] if len(rows) > limit else None,
         }
 
+    def sessions(self, limit: int = 20) -> dict:
+        ctx = self.ctx
+        char = ctx.runtime.character
+        active_id = str(ctx.conversation(char) or char["id"])
+        account_id = ctx.account()
+        scope = (char["id"], ctx.private_owner, char["version"], account_id, ctx.private_owner)
+        rows = ctx.store.all(
+            "SELECT request_id, message, result, created_at FROM operator_chat_turns WHERE character_id=? AND "
+            "COALESCE(json_extract(result,'$.owner_source')=?,1) AND "
+            "((character_version=? AND COALESCE(json_extract(result,'$.account_id'),'')=?) "
+            "OR json_extract(result,'$.private_owner')=?) "
+            "ORDER BY created_at DESC, request_id DESC",
+            scope,
+        )
+        grouped: dict[str, dict] = {}
+        for row in rows:
+            try:
+                saved = json.loads(row.get("result") or "{}")
+            except ValueError:
+                saved = {}
+            conv_id = str(saved.get("conversation_id") or char["id"])
+            created_at = float(row.get("created_at") or 0.0)
+            entry = grouped.get(conv_id)
+            if entry is None:
+                grouped[conv_id] = {
+                    "conversation_id": conv_id,
+                    "character_id": char["id"],
+                    "account_id": account_id,
+                    "active": conv_id == active_id,
+                    "turn_count": 1,
+                    "last_request_id": row["request_id"],
+                    "last_message": str(row.get("message") or "")[:120],
+                    "started_at": created_at,
+                    "updated_at": created_at,
+                }
+            else:
+                entry["turn_count"] += 1
+                if created_at < entry["started_at"]:
+                    entry["started_at"] = created_at
+        if active_id not in grouped:
+            grouped[active_id] = {
+                "conversation_id": active_id,
+                "character_id": char["id"],
+                "account_id": account_id,
+                "active": True,
+                "turn_count": 0,
+                "last_request_id": None,
+                "last_message": "",
+                "started_at": None,
+                "updated_at": None,
+            }
+        ordered = sorted(
+            grouped.values(),
+            key=lambda item: (item["active"], float(item["updated_at"] or 0.0)),
+            reverse=True,
+        )[: max(1, min(int(limit), 100))]
+        return {
+            "character_id": char["id"],
+            "account_id": account_id,
+            "active_conversation_id": active_id,
+            "sessions": ordered,
+        }
+
     async def send(self, data, emit=None, *, call_origin=None, call_task=None, action_runner=None):
         ctx = self.ctx
         request_id = str(data.request_id)

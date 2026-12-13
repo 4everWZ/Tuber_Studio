@@ -14,6 +14,7 @@ import {
   MEMORIES_CHANGED_EVENT,
   OPEN_MANAGE_MEMORIES_EVENT,
   type CharacterCard,
+  type DailyRoutineResponse,
   type MemoryPreferenceState,
   type PersonaContextStatus,
   type RecentEventItem,
@@ -22,6 +23,13 @@ import {
 } from "./types";
 
 const DEFAULT_MEMORY_LIMIT = 100;
+const ROUTINE_BEAT_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ["morning", "清晨"],
+  ["noon", "中午"],
+  ["afternoon", "下午"],
+  ["evening", "傍晚"],
+  ["late_night", "深夜"],
+];
 
 function instructionsTextFromCard(card: CharacterCard): string {
   const raw = card.style?.instructions;
@@ -54,6 +62,11 @@ export function PersonalizationPage() {
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [instructionsStatus, setInstructionsStatus] = useState("");
 
+  // Daily routine card state
+  const [dailyRoutine, setDailyRoutine] = useState<DailyRoutineResponse | null>(null);
+  const [dailyRoutineError, setDailyRoutineError] = useState("");
+  const [regeneratingRoutine, setRegeneratingRoutine] = useState(false);
+
   // Collapsed legacy / advanced context & memory tools
   const [statement, setStatement] = useState("");
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -79,6 +92,7 @@ export function PersonalizationPage() {
   const statementRef = useRef("");
   const scopeVersionRef = useRef(0);
   const cardReqSeqRef = useRef(0);
+  const routineReqSeqRef = useRef(0);
 
   const manageOpenerRef = useRef<HTMLButtonElement | null>(null);
   const summaryOpenerRef = useRef<HTMLButtonElement | null>(null);
@@ -206,6 +220,46 @@ export function PersonalizationPage() {
     }
   }, []);
 
+  const loadDailyRoutine = useCallback(async (charId: string) => {
+    const seq = ++routineReqSeqRef.current;
+    try {
+      const next = await apiGet<"/api/v1/persona/daily-routine", DailyRoutineResponse>(
+        "/api/v1/persona/daily-routine",
+        charId ? { query: { character_id: charId } } : undefined
+      );
+      if (seq !== routineReqSeqRef.current) return;
+      if (next && typeof next === "object" && typeof next.day_key === "string") {
+        setDailyRoutine(next);
+        setDailyRoutineError("");
+      } else {
+        setDailyRoutine(null);
+      }
+    } catch (error) {
+      if (seq === routineReqSeqRef.current) {
+        setDailyRoutineError(`读取今日作息失败：${errorMessage(error)}`);
+      }
+    }
+  }, []);
+
+  const handleRegenerateRoutine = useCallback(async () => {
+    if (regeneratingRoutine) return;
+    setRegeneratingRoutine(true);
+    setDailyRoutineError("");
+    try {
+      const next = await apiPost<"/api/v1/persona/daily-routine/regenerate", DailyRoutineResponse>(
+        "/api/v1/persona/daily-routine/regenerate",
+        activeCharacterId ? { query: { character_id: activeCharacterId } } : undefined
+      );
+      if (next && typeof next === "object" && typeof next.day_key === "string") {
+        setDailyRoutine(next);
+      }
+    } catch (error) {
+      setDailyRoutineError(`刷新作息失败：${errorMessage(error)}`);
+    } finally {
+      setRegeneratingRoutine(false);
+    }
+  }, [activeCharacterId, regeneratingRoutine]);
+
   const loadRecent = useCallback(
     async ({ background = false }: { background?: boolean } = {}) => {
       const readSeq = ++readingRecentSeqRef.current;
@@ -250,7 +304,8 @@ export function PersonalizationPage() {
 
   useEffect(() => {
     void loadCharacterPreferences(activeCharacterId);
-  }, [activeCharacterId, scopeVersion, loadCharacterPreferences]);
+    void loadDailyRoutine(activeCharacterId);
+  }, [activeCharacterId, scopeVersion, loadCharacterPreferences, loadDailyRoutine]);
 
   // 15s background polling
   useEffect(() => {
@@ -586,6 +641,64 @@ export function PersonalizationPage() {
         >
           重新读取记忆设置
         </button>
+
+        {/* Daily Routine Card */}
+        {(dailyRoutine || dailyRoutineError) && (
+          <section className={styles.rowsCard} id="daily-routine-card" aria-label="今日作息">
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>
+                今日作息 · {characterCard?.display_name || characterCard?.name || status?.character?.display_name || "当前角色"}
+              </h2>
+              <div className={styles.entryActions}>
+                {dailyRoutine && (
+                  <span className="hint">
+                    {dailyRoutine.day_key} · 当前时段：{dailyRoutine.period}
+                    {dailyRoutine.enabled === false ? "（未启用注入）" : ""}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  id="regenerate-daily-routine"
+                  className={styles.pillButton}
+                  disabled={regeneratingRoutine}
+                  onClick={() => void handleRegenerateRoutine()}
+                >
+                  {regeneratingRoutine ? "生成中…" : "重新生成"}
+                </button>
+              </div>
+            </div>
+            {dailyRoutineError ? (
+              <p className="hint" style={{ padding: "12px 20px" }} role="status">
+                {dailyRoutineError}
+              </p>
+            ) : dailyRoutine ? (
+              <div className={styles.routineBody}>
+                {dailyRoutine.beat_text && (
+                  <p className={styles.routineCurrentBeat}>{dailyRoutine.summary}</p>
+                )}
+                <dl className={styles.routineBeats}>
+                  {ROUTINE_BEAT_LABELS.map(([key, label]) => {
+                    const text = dailyRoutine.routine?.[key];
+                    if (!text) return null;
+                    const isCurrent = dailyRoutine.beat_key === key;
+                    return (
+                      <div
+                        key={key}
+                        className={`${styles.routineBeatRow} ${isCurrent ? styles.routineBeatActive : ""}`}
+                      >
+                        <dt>
+                          {label}
+                          {isCurrent ? "（当前）" : ""}
+                        </dt>
+                        <dd>{text}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </div>
+            ) : null}
+          </section>
+        )}
 
         {/* Custom Instructions & Owner Address Preference */}
         {characterCard && (

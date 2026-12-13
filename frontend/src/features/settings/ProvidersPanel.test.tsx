@@ -484,4 +484,27 @@ describe("ProvidersPanel & SettingsPage", () => {
       "容器／服务内部网关默认地址"
     );
   });
+
+  it("surfaces verified model-card context window capacity on initial load", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({})));
+
+    const session = makeSession({
+      status: {
+        character: { id: "whale", display_name: "Aqua" },
+        context: { server_tokens: 131072, configured_tokens: 131072, verified: true },
+      } as unknown as NonNullable<AppSessionValue["status"]>,
+    });
+
+    const { container } = render(
+      <AppSessionProvider value={session}>
+        <ProvidersPanel />
+      </AppSessionProvider>
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector("#providers-context-capacity")?.textContent).toContain(
+        "131072 tokens"
+      );
+    });
+  });
 });

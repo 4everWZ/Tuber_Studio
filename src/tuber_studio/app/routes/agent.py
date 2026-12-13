@@ -71,10 +71,14 @@ def register_agent_routes(
     register_remotion_tools(runtime.tasks, runtime=runtime, store=store, browsing=browsing)
     register_task_routes(app, runtime.tasks, require_admin)
 
-    # --- Operator Chat (13) ---
+    # --- Operator Chat (14) ---
     @app.get(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def chat_history(limit: int = Query(20, ge=1, le=100), before: UUID | None = None):
         return operator_chat.history(limit, str(before) if before else None)
+
+    @app.get(prefix + "/chat/sessions", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def chat_sessions(limit: int = Query(20, ge=1, le=100)):
+        return operator_chat.sessions(limit)
 
     @app.post(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def chat_send(data: ChatTurn):

@@ -132,6 +132,48 @@
   font-weight: 600;
 }
 
+.routineBody {
+  padding: 14px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.routineCurrentBeat {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 560;
+}
+
+.routineBeats {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.routineBeatRow {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+
+.routineBeatActive {
+  background: var(--win-bg);
+  font-weight: 560;
+}
+
+.routineBeatRow dt {
+  color: var(--muted);
+}
+
+.routineBeatRow dd {
+  margin: 0;
+}
+
 input[type="checkbox"].switchInput {
   appearance: none;
   flex: 0 0 42px;

@@ -25,9 +25,10 @@ from ...infra.web_client.search import search_public_web
 from ...operations.facade import business_timezone, heartbeat_pulse_snapshot
 from ...persona.self_model import build_self_model_system_message
 from .bus import AgentEventBus, HeartbeatEvent
-from .digest import build_daily_digest_event
+from .digest import build_daily_digest_event, build_daily_digest_view
 from .state import (
     HeartbeatStateStore,
+    collect_urgent_faults,
     evaluate_snapshot,
     is_in_quiet_hours,
     pending_summary_from_snapshot,
@@ -931,3 +932,40 @@ class HeartbeatService:
             "bus": self.bus.stats(),
             "recent_pulse_count": recent_count,
         }
+
+    def digest(self) -> dict[str, Any]:
+        """Return the current daily operations digest summary and latest emitted digest pulse."""
+        now = float(self._clock())
+        policy = self.policy()
+        char_id = str(self._current_character().get("id") or "")
+        snap = self._last_snapshot
+        if snap is None and self._current_browsing() is not None:
+            try:
+                snap = heartbeat_pulse_snapshot(self._current_browsing(), store=self.store)
+            except Exception:
+                snap = None
+        account_id = str((snap or {}).get("account_id") or "")
+        persisted = self.state_store.load_state(char_id, account_id)
+        fault_events = (
+            list(
+                collect_urgent_faults(
+                    snap, now, liveness_stall_minutes=policy.liveness_stall_minutes
+                ).items()
+            )
+            if snap is not None
+            else []
+        )
+        eval_res = {"fault_events": fault_events, "attention_events": []}
+        latest_pulse = next(
+            (
+                p for p in self.list_pulses(limit=20, character_id=char_id)
+                if isinstance(p.get("payload"), dict) and p["payload"].get("daily_digest") is not None
+            ),
+            None,
+        )
+        return build_daily_digest_view(
+            self.store, self.state_store, tz_name=self._business_tz(),
+            daily_digest_enabled=policy.daily_digest_enabled, daily_digest_time=policy.daily_digest_time,
+            account_id=account_id, char_id=char_id, persisted_state=persisted,
+            eval_res=eval_res, latest_pulse=latest_pulse, now=now,
+        )

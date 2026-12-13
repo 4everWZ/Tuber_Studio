@@ -18,6 +18,8 @@ import type {
   BrowsingIntent,
   BrowsingRound,
   BrowsingTask,
+  DiscoveryHistoryItem,
+  DiscoveryHistoryResponse,
   DiscoveryPublishedItem,
   DiscoveryRecordsResponse,
   EvidenceSegment,
@@ -58,6 +60,9 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
   const [intents, setIntents] = useState<BrowsingIntent[]>([]);
   const [inbox, setInbox] = useState<InboxEventItem[]>([]);
   const [publishedItems, setPublishedItems] = useState<DiscoveryPublishedItem[]>([]);
+  const [watchedVideos, setWatchedVideos] = useState<DiscoveryHistoryItem[]>([]);
+  const [watchedDay, setWatchedDay] = useState("");
+  const [watchedTotal, setWatchedTotal] = useState(0);
   const [evidenceCache, setEvidenceCache] = useState<Record<string, EvidenceSegment[]>>({});
 
   // Round activity
@@ -65,6 +70,7 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
   const [activityPage, setActivityPage] = useState(1);
   const [activityPages, setActivityPages] = useState(1);
   const [activityError, setActivityError] = useState("");
+  const [selectedActivityRoundId, setSelectedActivityRoundId] = useState<string | null>(null);
   const [openEvents, setOpenEvents] = useState<Set<string>>(() => new Set());
   const [recheckingIds, setRecheckingIds] = useState<Set<string>>(() => new Set());
 
@@ -86,12 +92,13 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
   }, [routeRoundId, routeTaskId]);
 
   const loadRoundActivity = useCallback(
-    async (roundId: string | undefined, targetPage: number) => {
+    async (roundId: string | undefined, targetPage: number): Promise<number> => {
       if (!roundId) {
         setActivityItems([]);
         setActivityPages(1);
         setActivityError("");
-        return;
+        setSelectedActivityRoundId(null);
+        return 0;
       }
       const seq = ++activityRequestSeq.current;
       try {
@@ -105,15 +112,19 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
             },
           }
         );
-        if (seq !== activityRequestSeq.current) return;
-        setActivityItems(data.items || []);
+        if (seq !== activityRequestSeq.current) return 0;
+        const nextItems = data.items || [];
+        setActivityItems(nextItems);
         setActivityPage(data.page || targetPage);
         setActivityPages(data.pages || 1);
         setActivityError("");
+        setSelectedActivityRoundId(roundId);
+        return nextItems.length;
       } catch {
         if (seq === activityRequestSeq.current) {
           setActivityError("本轮事件读取失败，刷新后重试。");
         }
+        return 0;
       }
     },
     []
@@ -138,6 +149,10 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
       apiGet<"/api/v1/operations/discovery/records", DiscoveryRecordsResponse>(
         "/api/v1/operations/discovery/records"
       ),
+      apiGet<"/api/v1/operations/discovery/history", DiscoveryHistoryResponse>(
+        "/api/v1/operations/discovery/history",
+        { query: { page: 1, page_size: 20 } }
+      ),
     ]);
     if (seq !== refreshSeq.current) return;
 
@@ -156,19 +171,38 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
     if (results[4].status === "fulfilled") {
       setPublishedItems(results[4].value.sent || []);
     }
+    if (results[5].status === "fulfilled") {
+      setWatchedVideos(results[5].value.items || []);
+      setWatchedDay(results[5].value.day || "");
+      setWatchedTotal(results[5].value.total ?? (results[5].value.items || []).length);
+    }
 
-    const currentRound =
+    const preferredRound =
       routeRoundId ||
       nextRounds.find((item) => item.status === "running")?.id ||
       nextRounds[0]?.id;
 
     let nextPage = activityPage;
-    if (currentRound !== activeActivityRoundRef.current) {
-      activeActivityRoundRef.current = currentRound;
+    if (preferredRound !== activeActivityRoundRef.current) {
+      activeActivityRoundRef.current = preferredRound;
       nextPage = 1;
       setActivityPage(1);
     }
-    await loadRoundActivity(currentRound, nextPage);
+    const count = await loadRoundActivity(preferredRound, nextPage);
+    if (!routeRoundId && count === 0 && nextRounds.length > 1) {
+      for (const candidate of nextRounds.slice(0, 10)) {
+        if (!candidate?.id || candidate.id === preferredRound) continue;
+        const foundCount = await loadRoundActivity(candidate.id, 1);
+        if (seq !== refreshSeq.current) return;
+        if (foundCount > 0) {
+          activeActivityRoundRef.current = candidate.id;
+          setActivityPage(1);
+          return;
+        }
+      }
+      // Restore preferred round if all recent rounds are genuinely empty
+      await loadRoundActivity(preferredRound, 1);
+    }
   }, [routeRoundId, activityPage, loadRoundActivity, rounds]);
 
   useEffect(() => {
@@ -211,7 +245,12 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
       </div>
 
       <section className="win-group-box">
-        <h2 id="automation-round-activity-title">本轮事件</h2>
+        <div className="panel-heading">
+          <h2 id="automation-round-activity-title">本轮事件</h2>
+          {selectedActivityRoundId && (
+            <span className="hint">轮次 {selectedActivityRoundId.slice(0, 8)}</span>
+          )}
+        </div>
         <div id="automation-round-activity">
           {activityError ? (
             <p role="status">{activityError}</p>
@@ -356,6 +395,66 @@ export function AutomationRecordsPage({ route }: { route: ParsedRoute }) {
                 下一页
               </button>
             </div>
+          )}
+        </div>
+      </section>
+
+      <section className="win-group-box" id="automation-watched-videos" style={{ marginTop: 16 }}>
+        <div className="panel-heading">
+          <h2 id="automation-watched-videos-title">近期观看视频</h2>
+          <span className="hint">
+            {watchedDay ? `${watchedDay} · ` : ""}共 {watchedTotal} 条
+          </span>
+        </div>
+        <div id="automation-watched-list">
+          {watchedVideos.length === 0 ? (
+            <p className="hint">暂无已观看视频记录。</p>
+          ) : (
+            watchedVideos.map((video) => {
+              const statusMeta = humanizeStatus(video.status);
+              const decisionText = video.main_decision?.explanation || video.reason || video.error;
+              const pref = video.main_decision?.video_preference;
+              const prefLabel =
+                pref === "like"
+                  ? "喜欢"
+                  : pref === "not_interested"
+                    ? "不感兴趣"
+                    : pref === "neutral"
+                      ? "一般"
+                      : "";
+              const href = video.href || `https://www.bilibili.com/video/${video.bvid}`;
+              return (
+                <article key={video.bvid} className={styles.activityRow}>
+                  <div>
+                    <strong>
+                      {video.title || video.bvid} · {video.bvid} · {statusMeta.label}
+                    </strong>
+                    <p className="hint">
+                      {[
+                        video.watched ? "已观看" : "已收录",
+                        prefLabel ? `偏好：${prefLabel}` : "",
+                        (video.reply_count ?? 0) > 0 ? `已发评论 ${video.reply_count} 条` : "",
+                        formatTimestamp(video.updated_at, {
+                          includeSeconds: true,
+                          timeZone: displayTimezone,
+                        }),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    {decisionText && <p>{decisionText}</p>}
+                    <div className="actions">
+                      <a href={href} target="_blank" rel="noreferrer">
+                        打开视频
+                      </a>
+                      {video.round_id && (
+                        <a href={`#automation-records/${video.round_id}`}>查看所在轮次</a>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })
           )}
         </div>
       </section>

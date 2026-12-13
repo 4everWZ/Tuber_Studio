@@ -6,16 +6,13 @@ import asyncio
 import base64
 import binascii
 import hashlib
-import io
 import json
 from typing import Annotated, Literal
-from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 from fastapi import Body, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import Response
-from PIL import Image, ImageOps
 from pydantic import Field, ValidationError, model_validator
 
 from ...agent.api.character_memory import (
@@ -36,7 +33,7 @@ from ...agent.tasks.history import history_preference
 from ...core.config import atomic_bytes
 from ...core.control_plane import ControlOp
 from ...core.meter import budgeted_call
-from ...core.models import DEFAULT_CHARACTER_MANIFEST, Character, StrictModel, content_hash
+from ...core.models import DEFAULT_CHARACTER_MANIFEST, BilibiliOwner, Character, StrictModel, content_hash
 from ...core.store import character_card, dump, editable_character
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import space_uid
@@ -56,14 +53,16 @@ from ...persona.assets.illustration_policy import (
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
 from ...persona.assets.memes import MemeLabels, MemeLicense, MemeSource
 from ...persona.characters.pets import PetSelection
-from ...persona.characters.references import DEFAULTS as REFERENCE_DEFAULTS
 from ...persona.characters.references import MAX_BYTES as MAX_REFERENCE_BYTES
 from ...persona.characters.references import PREFIX as REFERENCE_PREFIX
 from ...persona.characters.references import Variant as ReferenceVariant
-from ...persona.characters.references import _location as reference_location
 from ...persona.characters.references import _selection as reference_selection
 from ...persona.characters.references import _validate_upload as validate_reference_upload
-from ...persona.characters.references import resolve_reference
+from ...persona.characters.references import (
+    list_references_payload,
+    render_reference_thumbnail,
+    resolve_reference,
+)
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
 from .persona_routine import register_persona_routine_routes
@@ -293,6 +292,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     @app.get(
         prefix + "/characters/{character_id}/bilibili-owner",
         dependencies=deps,
+        response_model=BilibiliOwner,
         responses=ERROR_RESPONSES,
         tags=["persona"],
     )
@@ -325,6 +325,13 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
                     alt_uids = owner.get("alt_uids") if isinstance(owner, dict) else None
                     if owner == previous_owner:
                         card["bilibili_owner"] = previous_owner
+                    elif isinstance(previous_owner, dict) and uid == previous_owner.get("uid"):
+                        verified_owner = dict(previous_owner)
+                        if alt_uids is not None:
+                            verified_owner["alt_uids"] = alt_uids
+                        else:
+                            verified_owner.pop("alt_uids", None)
+                        card["bilibili_owner"] = verified_owner
                     else:
                         verified_owner = (await runtime.account.owner_profile(uid)).model_dump()
                         if alt_uids is not None:
@@ -885,38 +892,21 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     ref_route = REFERENCE_PREFIX + "/{character_id}"
 
     @app.get(ref_route, dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    def list_references(character_id: str):
+    async def list_references(character_id: str):
         store.character(character_id)
-        variants = {}
-        for variant in REFERENCE_DEFAULTS:
-            try:
-                _, digest, source = reference_location(settings, character_id, variant)
-                url = f"{REFERENCE_PREFIX}/{quote(character_id, safe='')}/{variant}?sha256={digest}"
-                variants[variant] = dict(
-                    available=True,
-                    source=source,
-                    sha256=digest,
-                    preview_url=url,
-                    thumbnail_url=url + "&thumbnail=true",
-                )
-            except FileNotFoundError:
-                variants[variant] = dict(available=False, source=None, sha256=None, preview_url=None)
-        return dict(character_id=character_id, variants=variants)
+        return list_references_payload(settings, character_id)
 
     @app.get(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    def preview_reference(character_id: str, variant: ReferenceVariant, sha256: str | None = None, thumbnail: bool = False):
+    async def preview_reference(
+        character_id: str, variant: ReferenceVariant, sha256: str | None = None, thumbnail: bool = False
+    ):
         store.character(character_id)
         try:
             ref = resolve_reference(settings, character_id, variant, sha256=sha256)
         except FileNotFoundError:
             raise HTTPException(404, "该版本参考图不可用") from None
         if thumbnail:
-            with Image.open(io.BytesIO(ref.data)) as picture:
-                picture.thumbnail((224, 224), Image.Resampling.LANCZOS)
-                thumb = ImageOps.exif_transpose(picture).convert("RGBA")
-                out = io.BytesIO()
-                thumb.save(out, "PNG")
-            return Response(out.getvalue(), media_type="image/png")
+            return Response(await asyncio.to_thread(render_reference_thumbnail, ref.data), media_type="image/png")
         mime = "image/png" if ref.data.startswith(b"\x89PNG") else "image/jpeg"
         return Response(ref.data, media_type=mime)
 
@@ -933,13 +923,13 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         folder = reference_selection(settings, character_id, variant)
         atomic_bytes(folder / digest, data, private=True)
         atomic_bytes(folder / "active", digest.encode("ascii"), private=True)
-        return list_references(character_id)
+        return list_references_payload(settings, character_id)
 
     @app.delete(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    def restore_reference(character_id: str, variant: ReferenceVariant):
+    async def restore_reference(character_id: str, variant: ReferenceVariant):
         store.character(character_id)
         (reference_selection(settings, character_id, variant) / "active").unlink(missing_ok=True)
-        return list_references(character_id)
+        return list_references_payload(settings, character_id)
 
     @app.get(prefix + "/illustrations/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def read_illustration_policy():

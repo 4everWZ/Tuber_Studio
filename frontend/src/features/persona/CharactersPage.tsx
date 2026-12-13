@@ -27,6 +27,7 @@ interface VisualFormState {
   selfDescription: string;
   speakingStyle: string;
   bilibiliOwner: string;
+  bilibiliOwnerAltUids: string;
   identity: string;
   background: string;
   traits: string;
@@ -46,6 +47,7 @@ const EMPTY_VISUAL: VisualFormState = {
   selfDescription: "",
   speakingStyle: "",
   bilibiliOwner: "",
+  bilibiliOwnerAltUids: "",
   identity: "",
   background: "",
   traits: "",
@@ -99,11 +101,28 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function ownerObjectFromCard(owner: unknown): BilibiliOwnerProfile | null {
   if (!isPlainObject(owner)) return null;
   if (typeof owner.uid !== "string" || typeof owner.name !== "string") return null;
+  const altUids = Array.isArray(owner.alt_uids)
+    ? owner.alt_uids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : [];
   return {
     uid: owner.uid,
     name: owner.name,
     avatar_url: typeof owner.avatar_url === "string" ? owner.avatar_url : null,
+    ...(altUids.length > 0 ? { alt_uids: altUids } : {}),
   };
+}
+
+function parseAltUids(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of raw.split(/[、，,\s]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
 }
 
 function visualFromCard(card: CharacterCard): VisualFormState {
@@ -111,6 +130,10 @@ function visualFromCard(card: CharacterCard): VisualFormState {
   const catchphrases = card.style?.catchphrases;
   const instructions = card.style?.instructions;
   const owner = card.bilibili_owner;
+  const ownerObj = ownerObjectFromCard(owner);
+  const rawAltUids = isPlainObject(owner) && Array.isArray(owner.alt_uids)
+    ? owner.alt_uids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : ownerObj?.alt_uids || [];
   return {
     name: card.name || "",
     displayName: card.display_name || "",
@@ -118,7 +141,8 @@ function visualFromCard(card: CharacterCard): VisualFormState {
     aliases: Array.isArray(card.aliases) ? card.aliases.join("、") : "",
     selfDescription: card.self_description || "",
     speakingStyle: card.speaking_style || "",
-    bilibiliOwner: typeof owner === "string" ? owner : ownerObjectFromCard(owner)?.uid || "",
+    bilibiliOwner: typeof owner === "string" ? owner : ownerObj?.uid || "",
+    bilibiliOwnerAltUids: rawAltUids.join("、"),
     identity: card.core?.identity || "",
     background: card.core?.background || "",
     traits: Array.isArray(traits) ? traits.join("\n") : typeof traits === "string" ? traits : "",
@@ -182,9 +206,35 @@ function applyVisualFieldToCard(
     }
     case "bilibiliOwner": {
       const trimmed = value.trim();
-      const existingUid = ownerObjectFromCard(next.bilibili_owner)?.uid;
-      if (trimmed !== existingUid) {
-        next.bilibili_owner = trimmed || null;
+      const existingOwner = ownerObjectFromCard(next.bilibili_owner);
+      const existingUid = existingOwner?.uid;
+      if (!trimmed) {
+        next.bilibili_owner = null;
+      } else if (trimmed !== existingUid) {
+        const preservedAlts = existingOwner?.alt_uids?.filter((uid) => uid !== trimmed);
+        next.bilibili_owner =
+          preservedAlts && preservedAlts.length > 0
+            ? ({ uid: trimmed, alt_uids: preservedAlts } as unknown as BilibiliOwnerProfile)
+            : trimmed;
+      }
+      break;
+    }
+    case "bilibiliOwnerAltUids": {
+      const altUids = parseAltUids(value);
+      if (isPlainObject(next.bilibili_owner)) {
+        const updatedOwner: Record<string, unknown> = { ...(next.bilibili_owner as unknown as Record<string, unknown>) };
+        if (altUids.length > 0) {
+          updatedOwner.alt_uids = altUids;
+        } else {
+          delete updatedOwner.alt_uids;
+        }
+        next.bilibili_owner = updatedOwner as unknown as BilibiliOwnerProfile;
+      } else if (typeof next.bilibili_owner === "string" && next.bilibili_owner.trim()) {
+        const primaryUid = next.bilibili_owner.trim();
+        next.bilibili_owner =
+          altUids.length > 0
+            ? ({ uid: primaryUid, alt_uids: altUids } as unknown as BilibiliOwnerProfile)
+            : primaryUid;
       }
       break;
     }
@@ -578,13 +628,24 @@ export function CharactersPage() {
         return;
       }
 
-      const nextCard: CharacterCard = { ...card, bilibili_owner: owner };
+      const existingAlts = (
+        isPlainObject(card.bilibili_owner) && Array.isArray(card.bilibili_owner.alt_uids)
+          ? card.bilibili_owner.alt_uids.filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+          : parseAltUids(visual.bilibiliOwnerAltUids)
+      ).filter((u) => u !== owner.uid);
+      const nextOwner: BilibiliOwnerProfile =
+        existingAlts.length > 0 ? { ...owner, alt_uids: existingAlts } : owner;
+      const nextCard: CharacterCard = { ...card, bilibili_owner: nextOwner };
       const serialized = JSON.stringify(nextCard, null, 2);
       editorTextRef.current = serialized;
       ownerInputValueRef.current = owner.uid;
       setEditorText(serialized);
-      setVisual((prev) => ({ ...prev, bilibiliOwner: owner.uid }));
-      setOwnerPreview(owner);
+      setVisual((prev) => ({
+        ...prev,
+        bilibiliOwner: owner.uid,
+        bilibiliOwnerAltUids: existingAlts.join("、"),
+      }));
+      setOwnerPreview(nextOwner);
       setOwnerStatus("");
       setDirtyStatusNote(null);
     } catch (error) {
@@ -983,8 +1044,22 @@ export function CharactersPage() {
                 {ownerStatus}
               </span>
             </div>
+            <label className="win-subgroup-title" htmlFor="oc-bilibili-owner-alt-uids" style={{ marginTop: 10, display: "block" }}>
+              号主小号 / 备用 UID（alt_uids，可选）
+            </label>
+            <input
+              id="oc-bilibili-owner-alt-uids"
+              className={styles.ownerInput}
+              maxLength={512}
+              placeholder="多个数字 UID 用逗号或顿号分隔"
+              aria-describedby="oc-owner-help"
+              autoComplete="off"
+              disabled={!character || !visual.bilibiliOwner.trim()}
+              value={visual.bilibiliOwnerAltUids}
+              onChange={(event) => handleVisualInput("bilibiliOwnerAltUids", event.target.value)}
+            />
             <p id="oc-owner-help" className="hint">
-              点击「保存角色」后生效。清空此项并保存可解除绑定。
+              点击「保存角色」后生效。清空主号主 UID 并保存可解除绑定。
             </p>
           </div>
 

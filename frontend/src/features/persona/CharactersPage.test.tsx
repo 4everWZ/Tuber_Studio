@@ -342,6 +342,51 @@ describe("CharactersPage", () => {
     expect(ownerAvatar.querySelector("img")?.getAttribute("src")).toBeNull();
   });
 
+  it("displays and edits bilibili_owner.alt_uids in the character editor", async () => {
+    const owner = {
+      uid: "672516515",
+      name: "愛染橋",
+      avatar_url: "https://i1.hdslb.com/bfs/face/owner.jpg",
+      alt_uids: ["111222333"],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/persona/characters")) {
+          return Response.json([{ id: "whale", name: "Aqua", bilibili_owner: owner }]);
+        }
+        if (url.endsWith("/api/v1/persona/characters/whale")) {
+          return Response.json({ id: "whale", name: "Aqua", version: 1, bilibili_owner: owner });
+        }
+        if (url.endsWith("/api/v1/persona/voices")) return Response.json([]);
+        if (url.endsWith("/api/v1/persona/daily-memory/recent-events")) {
+          return Response.json({ scope: "s1", items: [] });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(
+      <AppSessionProvider value={makeSession({ status: { state: "stopped", character: { id: "whale" } } })}>
+        <CharactersPage />
+      </AppSessionProvider>
+    );
+
+    const altInput = (await waitFor(() => {
+      const el = document.getElementById("oc-bilibili-owner-alt-uids") as HTMLInputElement | null;
+      expect(el?.value).toBe("111222333");
+      return el!;
+    }));
+
+    fireEvent.change(altInput, { target: { value: "111222333, 444555666" } });
+    const editor = document.getElementById("character-editor") as HTMLTextAreaElement;
+    expect((JSON.parse(editor.value) as CharacterCard).bilibili_owner).toEqual({
+      ...owner,
+      alt_uids: ["111222333", "444555666"],
+    });
+  });
+
   it("retains selection and unsaved edits when canceling a character switch, and supports create/clone/delete/restore", async () => {
     const user = userEvent.setup();
     const cards: CharacterCard[] = [

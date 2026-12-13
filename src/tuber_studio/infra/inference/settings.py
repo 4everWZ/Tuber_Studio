@@ -71,6 +71,9 @@ def proposal(settings, body):
         keys.clear()
     elif key:
         keys["omni"] = key
+    if updated.get("context_source") == "model_card":
+        for stale_key in ("context_tokens", "native_context_tokens", "auto_compact_token_limit"):
+            updated.pop(stale_key, None)
     data["omni"] = updated
     settings._validate(data)
     return data, keys

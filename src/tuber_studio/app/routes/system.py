@@ -163,9 +163,39 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     async def status():
         return runtime.status() | {"comment_policy": comments.policy(), "dynamic_policy": dynamics.policy()}
 
+    def _effective_settings_payload() -> dict[str, Any]:
+        public = settings.public_data()
+        omni = public.get("omni")
+        if isinstance(omni, dict) and omni.get("context_source") == "model_card":
+            verified_tokens = next(
+                (
+                    getattr(provider, "server_tokens", None)
+                    for provider in (
+                        getattr(runtime, "operation_llm", None),
+                        getattr(runtime, "llm", None),
+                        getattr(runtime, "chat_llm", None),
+                    )
+                    if getattr(provider, "uses_model_card", False)
+                    and isinstance(getattr(provider, "server_tokens", None), int)
+                    and getattr(provider, "server_tokens", 0) >= 4096
+                ),
+                None,
+            )
+            if verified_tokens is None:
+                ctx_status = runtime.context.status()
+                if isinstance(ctx_status.get("server_tokens"), int) and ctx_status["server_tokens"] >= 4096:
+                    verified_tokens = ctx_status["server_tokens"]
+            if verified_tokens is not None:
+                omni = dict(omni)
+                omni["context_tokens"] = verified_tokens
+                omni["native_context_tokens"] = verified_tokens
+                omni.pop("auto_compact_token_limit", None)
+                public["omni"] = omni
+        return public
+
     @app.get(prefix + "/settings", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
     async def config(request: Request):
-        return settings.public_data() | {
+        return _effective_settings_payload() | {
             "local_access": auth.local_access(request),
             "config_path": str(settings.path),
             "overlay_url": str(request.base_url).rstrip("/") + "/overlay#token=" + settings.overlay_token,
@@ -204,7 +234,8 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     @app.put(prefix + "/settings/providers", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
     async def provider_settings(data: dict = Body(...)):
         try:
-            return await apply_settings(runtime, data)
+            result = await apply_settings(runtime, data)
+            return result | {"omni": _effective_settings_payload()["omni"]}
         except ProviderConfigurationError as error:
             raise HTTPException(409, str(error)) from None
         except RuntimeError as error:
@@ -300,6 +331,10 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
             "policy": updated.model_dump(),
             "status": runtime.heartbeat.status(refresh_snapshot=True),
         }
+
+    @app.get(prefix + "/heartbeat/digest", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    async def heartbeat_digest():
+        return runtime.heartbeat.digest()
 
     @app.websocket("/ws/admin")
     async def admin_ws(websocket: WebSocket):

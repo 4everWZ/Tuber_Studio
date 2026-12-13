@@ -5,8 +5,9 @@ import io
 import re
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import quote
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 Variant = Literal["q", "mature"]
 MAX_BYTES = 4 * 1024 * 1024
@@ -71,4 +72,31 @@ def _validate_upload(data):
             picture.load()
     except (OSError, SyntaxError, Image.DecompressionBombError):
         raise ValueError("无法读取完整的 PNG 或 JPEG 参考图") from None
+
+
+def list_references_payload(settings, character_id: str) -> dict:
+    variants = {}
+    for variant in DEFAULTS:
+        try:
+            _, digest, source = _location(settings, character_id, variant)
+            url = f"{PREFIX}/{quote(character_id, safe='')}/{variant}?sha256={digest}"
+            variants[variant] = dict(
+                available=True,
+                source=source,
+                sha256=digest,
+                preview_url=url,
+                thumbnail_url=url + "&thumbnail=true",
+            )
+        except FileNotFoundError:
+            variants[variant] = dict(available=False, source=None, sha256=None, preview_url=None)
+    return dict(character_id=character_id, variants=variants)
+
+
+def render_reference_thumbnail(data: bytes) -> bytes:
+    with Image.open(io.BytesIO(data)) as picture:
+        picture.thumbnail((224, 224), Image.Resampling.LANCZOS)
+        thumb = ImageOps.exif_transpose(picture).convert("RGBA")
+        out = io.BytesIO()
+        thumb.save(out, "PNG")
+    return out.getvalue()
 

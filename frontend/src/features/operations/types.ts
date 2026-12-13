@@ -173,6 +173,42 @@ export interface DiscoveryPublishedItem {
   updated_at: number;
 }
 
+export interface DiscoveryHistoryItem {
+  bvid: string;
+  title?: string | null;
+  status: string;
+  read_state?: string | null;
+  fully_read?: boolean;
+  watched?: boolean;
+  main_replies?: number;
+  comment_replies?: number;
+  reply_count?: number;
+  main_decision?: {
+    action?: string;
+    reason?: string;
+    explanation?: string;
+    video_preference?: string;
+    preference_reason?: string;
+  } | null;
+  reason?: string | null;
+  error?: string | null;
+  round_id?: string | null;
+  href?: string | null;
+  updated_at: number;
+}
+
+export interface DiscoveryHistoryResponse {
+  day: string;
+  timezone?: string;
+  days?: string[];
+  page: number;
+  pages?: number;
+  total: number;
+  counts?: Record<string, number>;
+  summary?: Record<string, number>;
+  items: DiscoveryHistoryItem[];
+}
+
 export interface DiscoveryRecordsResponse {
   sent?: DiscoveryPublishedItem[];
   issues?: IssueRecordItem[];

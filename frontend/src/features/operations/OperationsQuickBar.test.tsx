@@ -309,6 +309,83 @@ describe("AutomationRecordsPage", () => {
       expect(seenUrls).toContain("POST /api/v1/operations/intents/intent-1/review");
     });
   });
+
+  it("renders discovery/history watched videos and falls back to latest round with activity when rounds[0] is empty", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/operations/rounds")) {
+          return jsonResponse([
+            { id: "round-empty-inbox", kind: "inbox", status: "completed", public_drafts: 0 },
+            { id: "round-active-disc", kind: "discovery", status: "completed", public_drafts: 1 },
+          ]);
+        }
+        if (url.startsWith("/api/v1/operations/tasks")) return jsonResponse([]);
+        if (url.startsWith("/api/v1/operations/intents")) return jsonResponse([]);
+        if (url.startsWith("/api/v1/operations/inbox")) return jsonResponse({ items: [] });
+        if (url.startsWith("/api/v1/operations/discovery/records")) {
+          return jsonResponse({ sent: [], issues: [], issue_history: [] });
+        }
+        if (url.startsWith("/api/v1/operations/discovery/history")) {
+          return jsonResponse({
+            day: "2026-12-14",
+            page: 1,
+            pages: 1,
+            total: 1,
+            items: [
+              {
+                bvid: "BV1watch9999",
+                title: "海洋科普纪录片",
+                status: "viewed_without_comment",
+                watched: true,
+                reply_count: 0,
+                main_decision: {
+                  video_preference: "like",
+                  explanation: "看完画面很震撼，暂时先收藏",
+                },
+                round_id: "round-active-disc",
+                updated_at: 1700000100,
+              },
+            ],
+          });
+        }
+        if (url.includes("round_id=round-empty-inbox")) {
+          return jsonResponse({ day: "2026-12-14", page: 1, pages: 1, total: 0, items: [] });
+        }
+        if (url.includes("round_id=round-active-disc")) {
+          return jsonResponse({
+            day: "2026-12-14",
+            page: 1,
+            pages: 1,
+            total: 1,
+            items: [
+              {
+                id: "act-1",
+                kind: "video",
+                title: "海洋科普纪录片",
+                bvid: "BV1watch9999",
+                status: "viewed_without_comment",
+                text: "本轮完成观影",
+              },
+            ],
+          });
+        }
+        return jsonResponse({});
+      })
+    );
+
+    const { container } = render(
+      <AutomationRecordsPage route={parseHashRoute("#automation-records")} />
+    );
+
+    expect(await screen.findByText(/本轮完成观影/)).toBeInTheDocument();
+    expect(container.querySelector("#automation-watched-videos")?.textContent).toContain("BV1watch9999");
+    expect(container.querySelector("#automation-watched-videos")?.textContent).toContain("海洋科普纪录片");
+    expect(container.querySelector("#automation-watched-videos")?.textContent).toContain(
+      "看完画面很震撼，暂时先收藏"
+    );
+  });
 });
 
 describe("IssuesPage", () => {
