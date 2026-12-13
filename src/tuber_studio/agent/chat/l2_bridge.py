@@ -126,7 +126,7 @@ def build_owner_chat_context(
             extra_context=extra_context,
             anti_template_hint=anti_template_hint,
             local_clock=local_clock,
-            include_rule_anchor=True,
+            include_rule_anchor=False,
         )
         messages = list(render(tree, branch.node_id))
         if memory_notes:
@@ -145,6 +145,7 @@ def build_owner_chat_context(
         daily_routine=daily_routine,
         anti_template_hint=anti_template_hint,
         local_clock=local_clock,
+        include_rule_anchor=False,
     )
     if history:
         messages[-3:-3] = list(history)

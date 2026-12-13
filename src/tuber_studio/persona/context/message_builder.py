@@ -160,6 +160,11 @@ def build_messages(
             optional["actor_identity"] = resolved_identity
     if daily_routine and str(daily_routine).strip():
         optional["daily_routine"] = str(daily_routine).strip()
+    if operator_chat:
+        if anti_template_hint and str(anti_template_hint).strip():
+            optional["anti_template_hint"] = str(anti_template_hint).strip()
+        if local_clock and str(local_clock).strip():
+            optional["local_clock"] = str(local_clock).strip()
     if actors:
         optional.update(
             self_actor=actors["self_actor"],
@@ -180,11 +185,13 @@ def build_messages(
         or event.get("media_unreadable")
         or live_meta.get("media_unreadable")
     )
-    if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
-        unreadable_media=resolved_unreadable,
-        local_clock=local_clock,
-        include_rule_anchor=include_rule_anchor,
+    if not operator_chat and (
+        tail := build_volatile_tail(
+            anti_template_hint=anti_template_hint,
+            unreadable_media=resolved_unreadable,
+            local_clock=local_clock,
+            include_rule_anchor=include_rule_anchor,
+        )
     ):
         messages.append({"role": "user", "content": tail})
     length_instruction = "按当前交流自然决定篇幅。"

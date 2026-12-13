@@ -84,9 +84,17 @@ review验收沿用生产的持久任务、模型行动与直接互动优先调�
 公开回应使用原生多轮上下文与工具协议（`ContextNode Base -> Branches` + `Responses` 工具循环，不再向模型注入 `[ref:N]` / `[eN|...]`）。当前账号身份固定在系统上下文，当前原评论优先呈现一次，root／parent／timeline 通过真实 UID 和时间线轮次关联（保留 `[人工接管 · ...]` 轮次）；Python 侧来源四字段哈希与防重不变。视频主评只取该视频 `Video Base` 元数据及字幕／画面，不混入整视频各楼对话；后台仍可读取评论检查已有主评。具体评论回复只带当前楼与相关材料，上传者和当前账号的关系按 UID 明示。评论原文与视频字幕／画面可并列核对，相关同楼的真实错事经历按来源召回，可自然承认、以meme自嘲或解构，不要求每次道歉，也不把错误正文作为回答示范。来源与清理规则见[关系与记忆](../foundation/memory.md)。私信邀请在生成前由程序按真实来源和 UID 路由，详见[私信规范](private-messages.md)。
 
 ### 评论对象、分组与视频证据
+- **6 级演员身份与亲友圈识别**。`core/identity.py` 的 `resolve_actor_identity` 严格按已核验平台 UID（禁止凭昵称推断）识别 6 级关系：`bound_owner`（支持主 UID 与 `alt_uids`，结合 `owner_address` 称呼）→ `self_account` → `trusted_circle`（`browsing.trusted_uids` 或 B 站特别关注）→ `mutual_or_following`（经 `BilibiliSocialGraphService` 在 `browsing.social_graph_sync_enabled` 开启时只读同步互关／关注缓存）→ `familiar_viewer`（长期好感 ≥ 60）→ `stranger`。评论、私信与直播共用同一身份判定与号主识别边界。
 - **连续评论分组**。同一作者、同楼、同父评和同提及对象的连续评论可一起交给角色，保留每条原文和真实 ID。回复仍绑定一个真实目标。审核和未知回执时保留覆盖预占，确认发送后结算；明确未发送的终态释放组内其他评论。
 - **账号与回复对象**。使用已核验账号 UID，并分别提供作者、父评对象和已核验的提及对象。角色可旁观参与公开讨论。自己的视频下也要以父评和提及对象为准，上传者身份只补充没有明确对象的顶层评论。主动探索遇到明确指向第三方账号的对话时保留浏览记录，跳过自动回复。既有候选在提交前按新读取的原楼重核，明确指向第三方则撤掉自动发送授权并保留草稿供审核。
 - **视频证据预算**。日常先读字幕，由角色决定是否局部补看。缺字幕时，沿时间轴按约 10–15 秒的故事板窗口扫描，每批受网关容量限制。视觉事实绑定分 P、实际时码和材料版本，未取得的窗口保留缺口。证据不足时可继续读、暂缓或仅针对评论原话接话。
+- **不可读附件防幻觉与观众自助遗忘**。评论、动态或私信附带当前模型不可见的图文／卡片附件时（`unreadable_media=True`），提示词统一注入 `MEDIA_ANTI_HALLUCINATION_CUE`，要求模型直说看不到而严禁猜测编造；当 `browsing.audience_self_forget_enabled` 开启且收到经真实 UID 与对话指向核验为 `direct_interaction_with_self` 的观众遗忘／恢复指令时，`apply_direct_comment_opt_out` 原子停用或恢复该观众个性化好感与档案（停用时清空好感分与直播临时分），同时完整保留审计元数据与已有平台回执。
+
+### 消息中心、扩展 feeds、投币与只读关注草稿（M2）
+- **Web 消息中心与二维路由（`Event×Tier`）**：`ActivityFeedCollector` 只读采集 B 站 `like_received`（收到的赞）、`system_notice`（系统通知，不标已读）、`new_follower`（新增粉丝）、`follow_update`（关注动态／投稿更新）与 `work_milestone`（自有投稿播放／点赞里程碑），经 `/api/v1/operations/messages-center` 与前端「消息中心」分页展示。每条事件先经过 `resolve_activity_route(kind, actor_tier, policy)` 无 LLM 确定性路由（支持在 `browsing.activity_routing` 按「事件类型 × 关系层级」覆写）：`archive_only` 仅归档、 `pulse_only` 仅送 Heartbeat 脉冲、 `interact` 进入互动决策路径。
+- **账号统计快照与单轮查询**：`BilibiliAccountStatsService` 维护粉丝、关注、总播放、累计获赞、未读数及 24h / 7d 增量与增长最快作品快照（`/api/v1/account/stats`），同时暴露单轮 `instant_read(action="account_status")` 在聊天内直出结构化账号概览卡片。
+- **关注动态发现、视频投币与人工审批关注草稿**：`BrowsingPolicy.sources` 支持 `following` 来源；视频决策新增 `coin_video` 能力（受 `browsing.video_coin_enabled`、`browsing.daily_coin_limit` 与固定 **T2** 守卫 `browsing.video_coin_auto_publish` 约束，提交前事务预留日投币额度，遇 `PublishUncertain` 时先只读核对 `video_coin_status`）；模型提议关注 UP 主仅可生成只读待审 `follow_drafts`（`browsing.follow_draft_enabled`），必须经 `/api/v1/operations/follow-drafts/{draft_id}/{approve,reject}` 人工审批后单次发送，**绝不自动关注**。
+- **前缀缓存与每日作息（M4）**：运营与前台渠道共用「稳定角色设定与规则 → `DailyRoutineService` 跨渠道作息段落（受 T0 `persona.daily_routine_enabled` 控制，`/api/v1/persona/daily-routine*`）→ 上下文与历史 → 尾部易变时钟、`build_anti_template_hint` 反重复提示与 `VOLATILE_RULE_ANCHOR`」的前缀缓存友好布局；Heartbeat 新增 `liveness_stall_minutes` 调度卡死守望与按业务日幂等的 `daily_digest` 日报。
 
 ## 模块职责
 
