@@ -25,10 +25,9 @@ import {
 const DEFAULT_MEMORY_LIMIT = 100;
 const ROUTINE_BEAT_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["morning", "清晨"],
-  ["noon", "中午"],
   ["afternoon", "下午"],
   ["evening", "傍晚"],
-  ["late_night", "深夜"],
+  ["night", "深夜"],
 ];
 
 function instructionsTextFromCard(card: CharacterCard): string {

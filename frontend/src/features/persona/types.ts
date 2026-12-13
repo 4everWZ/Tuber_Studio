@@ -227,10 +227,9 @@ export interface RecentEventsResponse {
 
 export interface DailyRoutineSchedule {
   morning?: string;
-  noon?: string;
   afternoon?: string;
   evening?: string;
-  late_night?: string;
+  night?: string;
   [key: string]: string | undefined;
 }
 

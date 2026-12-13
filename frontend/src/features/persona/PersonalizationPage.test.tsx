@@ -110,15 +110,14 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
             day_key: "2026-12-14",
             timezone: "Asia/Taipei",
             period: "深夜",
-            beat_key: "late_night",
+            beat_key: "night",
             beat_text: "重新梳理后的深夜休息节奏",
             summary: "当前时段：深夜｜今日作息参考：重新梳理后的深夜休息节奏",
             routine: {
               morning: "起床喝水看私信",
-              noon: "午饭后逛逛主页",
               afternoon: "剪辑整理素材",
               evening: "准备晚上聊天话题",
-              late_night: "重新梳理后的深夜休息节奏",
+              night: "重新梳理后的深夜休息节奏",
             },
             created_at: 1700000100,
             enabled: true,
@@ -130,15 +129,14 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
             day_key: "2026-12-14",
             timezone: "Asia/Taipei",
             period: "深夜",
-            beat_key: "late_night",
+            beat_key: "night",
             beat_text: "睡前听听电台整理心情",
             summary: "当前时段：深夜｜今日作息参考：睡前听听电台整理心情",
             routine: {
               morning: "起床喝水看私信",
-              noon: "午饭后逛逛主页",
               afternoon: "剪辑整理素材",
               evening: "准备晚上聊天话题",
-              late_night: "睡前听听电台整理心情",
+              night: "睡前听听电台整理心情",
             },
             created_at: 1700000000,
             enabled: true,
@@ -217,12 +215,20 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
     expect(hostSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(OPEN_MANAGE_MEMORIES_EVENT, hostSpy);
 
-    // Daily routine card is rendered with active period and regenerate support
+    // Daily routine card is rendered with all 4 coarse beats, active night highlight, and regenerate support
     const routineCard = document.getElementById("daily-routine-card")!;
     expect(routineCard).toBeTruthy();
     expect(routineCard.textContent).toContain("2026-12-14");
     expect(routineCard.textContent).toContain("睡前听听电台整理心情");
+    const beatTerms = Array.from(routineCard.querySelectorAll("dl dt")).map((el) => el.textContent);
+    expect(beatTerms).toEqual(["清晨", "下午", "傍晚", "深夜（当前）"]);
+    const activeBeatRow = screen.getByText("深夜（当前）").closest("div");
+    expect(activeBeatRow?.className).toContain("routineBeatActive");
+    expect(activeBeatRow?.textContent).toContain("睡前听听电台整理心情");
+
     await user.click(document.getElementById("regenerate-daily-routine")!);
     expect((await screen.findAllByText(/重新梳理后的深夜休息节奏/)).length).toBeGreaterThanOrEqual(1);
+    const regenTerms = Array.from(routineCard.querySelectorAll("dl dt")).map((el) => el.textContent);
+    expect(regenTerms).toEqual(["清晨", "下午", "傍晚", "深夜（当前）"]);
   });
 });
