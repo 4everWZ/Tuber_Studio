@@ -8,6 +8,7 @@ import {
   SessionOverrideBanner,
   type ControlSyncEventDetail,
 } from "@/shared/ui/SessionOverrideBanner";
+import { ActivityRoutingSettingsSection } from "./ActivityRoutingSettingsSection";
 import { DiscoverySourceForm } from "./DiscoveryPanel";
 import { OperationRecoveryPolicyForm } from "./OperationRecoveryPolicyForm";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
@@ -24,6 +25,7 @@ interface RoundFieldSpec {
 
 const ROUND_DEFAULTS = {
   daily_watch_limit: 0,
+  daily_coin_limit: 0,
   max_replies_per_video: 2,
   max_per_hour: 5,
   max_per_day: 20,
@@ -36,6 +38,7 @@ const ROUND_DEFAULTS = {
 
 const ROUND_FIELD_SPECS: RoundFieldSpec[] = [
   { key: "daily_watch_limit", id: "op-daily-watch" },
+  { key: "daily_coin_limit", id: "op-daily-coin-limit" },
   { key: "max_replies_per_video", id: "op-max-replies" },
   { key: "max_per_hour", id: "op-max-per-hour" },
   { key: "max_per_day", id: "matrix-max-per-day" },
@@ -378,6 +381,18 @@ export function AutomationSettingsPage() {
                 />
               </label>
               <label>
+                每日投币上限
+                <input
+                  id="op-daily-coin-limit"
+                  type="number"
+                  min={0}
+                  required
+                  value={roundValues.daily_coin_limit}
+                  onChange={(e) => updateRoundField("daily_coin_limit", e.target.value)}
+                />
+                <small className="hint">0 表示不限；硬币由平台账号余额约束</small>
+              </label>
+              <label>
                 每个视频每日回复数
                 <input
                   id="op-max-replies"
@@ -547,6 +562,12 @@ export function AutomationSettingsPage() {
         account={control.account}
         onSaveChange={(change) => control.saveAutomationSettings(change)}
         onRefresh={() => control.refreshStatus()}
+      />
+
+      {/* Activity Feed & 2D Routing Settings (M2) */}
+      <ActivityRoutingSettingsSection
+        status={status}
+        onSaveChange={(change) => control.saveAutomationSettings(change)}
       />
 
       {/* Dynamic Policy */}

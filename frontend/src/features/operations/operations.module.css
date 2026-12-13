@@ -1291,14 +1291,266 @@
     grid-column: 1;
     grid-row: auto;
   }
+  .accountStatsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 520px) {
-  .countsGrid {
+  .countsGrid,
+  .accountStatsGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .settingsGrid3,
   .fetchRow {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* M2: Dashboard Tab Switcher, Messages Center & Activity Routing */
+.dashboardTabBar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: var(--win-panel-header);
+  border: 1px solid var(--win-border-light);
+  border-radius: 10px;
+}
+
+.dashboardTabBar button {
+  border-radius: 7px;
+  padding: 6px 14px;
+  font-size: 0.9rem;
+}
+
+.messagesCenterStack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.accountStatusCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--win-border-light);
+  border-radius: 14px;
+}
+
+.accountStatusHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+
+.accountStatsGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.accountStatCell {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7f9fc;
+  border: 1px solid var(--win-border-light);
+  min-width: 0;
+}
+
+.accountStatCell dt {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.accountStatCell dd {
+  margin: 3px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.unreadSummaryText {
+  font-size: 0.85rem !important;
+  font-weight: 550 !important;
+  color: var(--win-ink-secondary) !important;
+}
+
+.deltaPositive {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--win-green);
+}
+
+.deltaNegative {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--win-danger);
+}
+
+.deltaNeutral {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.followDraftList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.followDraftCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--win-border-light);
+  background: #f8fafc;
+}
+
+.followDraftMain {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.followDraftReason {
+  margin: 2px 0;
+  color: var(--win-ink-secondary);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.followDraftActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dmCountPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--win-accent-soft);
+  border: 1px solid var(--win-border);
+  color: var(--win-accent-hover);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.dmCountPill:hover {
+  background: #dff0f5;
+  text-decoration: none;
+}
+
+.messagesFilterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-block: 10px 14px;
+}
+
+.messagesFeedList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.messagesFeedItem {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--win-border-light);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.messagesFeedTitle {
+  margin-top: 6px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.matrixActionCardHighRisk {
+  border-color: var(--win-warning-border);
+  background: var(--win-warning-bg);
+}
+
+.t2RiskBadge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--win-danger-bg);
+  border: 1px solid var(--win-danger-border);
+  color: var(--win-danger);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.feedSwitchesGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.feedSwitchCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid var(--win-border-light);
+  border-radius: 8px;
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.feedSwitchTop {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.routingMatrixTable {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+.routingMatrixTable th,
+.routingMatrixTable td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--win-border-light);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.routingMatrixTable select {
+  min-width: 108px;
+  margin: 0;
 }

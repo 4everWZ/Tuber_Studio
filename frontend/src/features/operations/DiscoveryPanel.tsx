@@ -35,6 +35,7 @@ const SOURCE_LABELS: Record<string, string> = {
   recommend: "首页推荐",
   search: "关键词搜索",
   popular: "热门榜单",
+  following: "关注 UP 主动态",
   autonomous: "由当前角色自主选题",
   specified: "指定特定视频 BV",
 };
@@ -195,6 +196,7 @@ export function DiscoverySourceForm({ discovery, onSaveSource }: DiscoverySource
             <option value="recommend">首页推荐</option>
             <option value="search">关键词搜索</option>
             <option value="popular">热门榜单</option>
+            <option value="following">关注 UP 主动态</option>
             <option value="autonomous">由当前角色自主选题</option>
             <option value="specified">指定特定视频 BV</option>
           </select>

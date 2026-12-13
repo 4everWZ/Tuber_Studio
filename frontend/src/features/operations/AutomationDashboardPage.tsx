@@ -5,6 +5,7 @@ import { webCharacterName } from "@/shared/lib/errors";
 import type { ParsedRoute } from "@/shell/navigation";
 import { DiscoveryProgressDetails } from "./DiscoveryPanel";
 import { IssuesPanel } from "./IssuesPage";
+import { MessagesCenterPanel } from "./MessagesCenterPanel";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
 import { OperationsActivityFeed } from "./OperationsActivityFeed";
 import { OperationsQuickBar, automationHomeStateLabel } from "./OperationsQuickBar";
@@ -30,6 +31,10 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
   const [refreshTick, setRefreshTick] = useState(0);
 
   const showIssues = route.routeKind === "issues";
+  const isMessagesCenterRoute = route.routeKind === "messages-center";
+  const [dashboardTab, setDashboardTab] = useState<"overview" | "messages-center">(
+    isMessagesCenterRoute ? "messages-center" : "overview"
+  );
   const commentRound =
     route.routeKind === "comments" && /^[\w-]+$/.test(route.routeId || "")
       ? route.routeId || null
@@ -40,6 +45,14 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
       : route.routeKind === "video"
         ? "videos"
         : "all";
+
+  useEffect(() => {
+    if (route.routeKind === "messages-center") {
+      setDashboardTab("messages-center");
+    } else if (route.routeKind === "issues" || route.routeKind === "comments" || route.routeKind === "video") {
+      setDashboardTab("overview");
+    }
+  }, [route.routeKind]);
 
   useEffect(() => {
     void control.refreshDashboard();
@@ -190,46 +203,77 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
         </p>
       )}
 
-      <OperationsQuickBar
-        status={syncedStatus}
-        controlPending={control.controlPending}
-        onToggleMaster={() => void control.toggleMasterAutomation()}
-      />
+      <div className={styles.dashboardTabBar} role="tablist" aria-label="渠道活动视图">
+        <button
+          id="dashboard-tab-overview"
+          type="button"
+          role="tab"
+          aria-selected={dashboardTab === "overview"}
+          data-dashboard-tab="overview"
+          className={dashboardTab === "overview" ? styles.navBtnActive : undefined}
+          onClick={() => setDashboardTab("overview")}
+        >
+          活动概览
+        </button>
+        <button
+          id="dashboard-tab-messages-center"
+          type="button"
+          role="tab"
+          aria-selected={dashboardTab === "messages-center"}
+          data-dashboard-tab="messages-center"
+          className={dashboardTab === "messages-center" ? styles.navBtnActive : undefined}
+          onClick={() => setDashboardTab("messages-center")}
+        >
+          消息中心
+        </button>
+      </div>
 
-      <OperationSchedulePanel
-        status={syncedStatus}
-        controlPending={control.controlPending}
-        onCreateSchedule={(input) => control.createOperationSchedule(input)}
-        onUpdateSchedule={(id, patch) => control.updateOperationSchedule(id, patch)}
-        onDeleteSchedule={(id) => control.deleteOperationSchedule(id)}
-        onPrepareVideo={control.prepareOperationScheduleVideo}
-      />
-
-      <Stage2PipelineCards
-        status={syncedStatus}
-        account={control.account}
-        discovery={control.discovery}
-        quotas={control.quotas}
-        inboxRecords={control.inboxRecords}
-        claims={control.claims}
-        controlPending={control.controlPending}
-        onToggleInbox={(enabled) => control.toggleInboxEnabled(enabled)}
-        onToggleDiscovery={(enabled) => control.toggleDiscoveryEnabled(enabled)}
-        onSaveInboxSettings={(patch) => control.saveInboxSettings(patch)}
-        onSaveDiscoverySettings={(patch) => control.saveDiscoverySettings(patch)}
-        onSaveQuotas={(patch) => control.saveQuotaControls(patch)}
-      />
-
-      <DiscoveryProgressDetails discovery={control.discovery ?? control.status?.discovery ?? null} />
-
-      {showIssues ? (
-        <IssuesPanel embedded />
+      {dashboardTab === "messages-center" ? (
+        <MessagesCenterPanel refreshTick={refreshTick} />
       ) : (
-        <OperationsActivityFeed
-          initialKind={initialKind}
-          roundId={commentRound}
-          refreshTick={refreshTick}
-        />
+        <>
+          <OperationsQuickBar
+            status={syncedStatus}
+            controlPending={control.controlPending}
+            onToggleMaster={() => void control.toggleMasterAutomation()}
+          />
+
+          <OperationSchedulePanel
+            status={syncedStatus}
+            controlPending={control.controlPending}
+            onCreateSchedule={(input) => control.createOperationSchedule(input)}
+            onUpdateSchedule={(id, patch) => control.updateOperationSchedule(id, patch)}
+            onDeleteSchedule={(id) => control.deleteOperationSchedule(id)}
+            onPrepareVideo={control.prepareOperationScheduleVideo}
+          />
+
+          <Stage2PipelineCards
+            status={syncedStatus}
+            account={control.account}
+            discovery={control.discovery}
+            quotas={control.quotas}
+            inboxRecords={control.inboxRecords}
+            claims={control.claims}
+            controlPending={control.controlPending}
+            onToggleInbox={(enabled) => control.toggleInboxEnabled(enabled)}
+            onToggleDiscovery={(enabled) => control.toggleDiscoveryEnabled(enabled)}
+            onSaveInboxSettings={(patch) => control.saveInboxSettings(patch)}
+            onSaveDiscoverySettings={(patch) => control.saveDiscoverySettings(patch)}
+            onSaveQuotas={(patch) => control.saveQuotaControls(patch)}
+          />
+
+          <DiscoveryProgressDetails discovery={control.discovery ?? control.status?.discovery ?? null} />
+
+          {showIssues ? (
+            <IssuesPanel embedded />
+          ) : (
+            <OperationsActivityFeed
+              initialKind={initialKind}
+              roundId={commentRound}
+              refreshTick={refreshTick}
+            />
+          )}
+        </>
       )}
     </section>
   );

@@ -45,8 +45,10 @@ export interface DiscoveryAttentionItem {
   at?: number;
 }
 
+export type ActivityRouteMode = "archive_only" | "pulse_only" | "interact";
+
 export interface DiscoverySourceConfig {
-  mode: "recommend" | "search" | "popular" | "autonomous" | "specified";
+  mode: "recommend" | "search" | "popular" | "autonomous" | "specified" | "following";
   keywords: string[];
   watch_videos: string[];
 }
@@ -182,6 +184,16 @@ export interface AutomationPolicySettings {
   dynamic_like_auto_publish?: boolean;
   video_fav_enabled?: boolean;
   video_fav_auto_publish?: boolean;
+  video_coin_enabled?: boolean;
+  video_coin_auto_publish?: boolean;
+  daily_coin_limit?: number;
+  follow_draft_enabled?: boolean;
+  like_feed_enabled?: boolean;
+  system_notice_enabled?: boolean;
+  follower_feed_enabled?: boolean;
+  follow_feed_enabled?: boolean;
+  work_milestone_enabled?: boolean;
+  activity_routing?: Record<string, Record<string, ActivityRouteMode | string>>;
   daily_watch_limit?: number;
   max_replies_per_video?: number;
   max_per_hour?: number;

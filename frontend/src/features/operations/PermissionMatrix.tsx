@@ -3,50 +3,69 @@ import { safeMessage } from "@/shared/lib/errors";
 import styles from "./operations.module.css";
 import type { AutomationStatus, BilibiliAccountSnapshot } from "./types";
 
-const MATRIX_ACTIONS = [
+interface MatrixActionDef {
+  name: string;
+  legend: string;
+  enabledKey: string;
+  autoKey: string;
+  labels: readonly [string, string, string];
+  highRisk?: boolean;
+  riskNote?: string;
+}
+
+const MATRIX_ACTIONS: readonly MatrixActionDef[] = [
   {
     name: "matrix_top_level",
     legend: "在视频下发表评论",
     enabledKey: "top_level_enabled",
     autoKey: "top_level_auto_publish",
-    labels: ["禁止", "先审草稿", "自动发布"] as const,
+    labels: ["禁止", "先审草稿", "自动发布"],
   },
   {
     name: "matrix_reply",
     legend: "回复已有评论",
     enabledKey: "reply_enabled",
     autoKey: "reply_auto_publish",
-    labels: ["禁止", "先审草稿", "自动发布"] as const,
+    labels: ["禁止", "先审草稿", "自动发布"],
   },
   {
     name: "matrix_comment_like",
     legend: "评论点赞",
     enabledKey: "comment_like_enabled",
     autoKey: "comment_like_auto_publish",
-    labels: ["禁止", "需要审核", "自动点赞"] as const,
+    labels: ["禁止", "需要审核", "自动点赞"],
   },
   {
     name: "matrix_video_like",
     legend: "视频点赞",
     enabledKey: "video_like_enabled",
     autoKey: "video_like_auto_publish",
-    labels: ["禁止", "需要审核", "自动点赞"] as const,
+    labels: ["禁止", "需要审核", "自动点赞"],
   },
   {
     name: "matrix_dynamic_like",
     legend: "动态点赞",
     enabledKey: "dynamic_like_enabled",
     autoKey: "dynamic_like_auto_publish",
-    labels: ["禁止", "需要审核", "自动点赞"] as const,
+    labels: ["禁止", "需要审核", "自动点赞"],
   },
   {
     name: "matrix_video_fav",
     legend: "视频收藏",
     enabledKey: "video_fav_enabled",
     autoKey: "video_fav_auto_publish",
-    labels: ["禁止", "需要审核", "自动收藏"] as const,
+    labels: ["禁止", "需要审核", "自动收藏"],
   },
-] as const;
+  {
+    name: "matrix_video_coin",
+    legend: "视频投币",
+    enabledKey: "video_coin_enabled",
+    autoKey: "video_coin_auto_publish",
+    labels: ["禁止", "需要审核", "自动投币（T2 高风险）"],
+    highRisk: true,
+    riskNote: "T2 高风险：消耗账号硬币，仅可在运营设置持久开启",
+  },
+];
 
 export function deriveAutomaticSendingWarning(
   status: AutomationStatus | null,
@@ -165,8 +184,23 @@ export function PermissionMatrix({
             const isAuto = Boolean(settings?.[action.autoKey]);
             const modeValue = !isEnabled ? "0" : isAuto ? "2" : "1";
             return (
-              <fieldset key={action.name} className={styles.matrixActionCard}>
-                <legend>{action.legend}</legend>
+              <fieldset
+                key={action.name}
+                className={`${styles.matrixActionCard} ${action.highRisk ? styles.matrixActionCardHighRisk : ""}`.trim()}
+              >
+                <legend>
+                  {action.legend}
+                  {action.highRisk && (
+                    <span className={styles.t2RiskBadge} data-risk-tier="T2">
+                      T2 高风险
+                    </span>
+                  )}
+                </legend>
+                {action.riskNote && (
+                  <p className="hint" style={{ margin: "0 0 6px", fontSize: "0.78rem" }}>
+                    {action.riskNote}
+                  </p>
+                )}
                 <div className={styles.matrixRadioGroup}>
                   {(["0", "1", "2"] as const).map((value, idx) => (
                     <label key={value}>

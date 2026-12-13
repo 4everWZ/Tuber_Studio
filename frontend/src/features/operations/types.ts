@@ -1,11 +1,13 @@
 import type { ContinuationRecord } from "@/shared";
 import type {
+  ActivityRouteMode,
   AutomationStatus as SharedAutomationStatus,
   MessagePolicyState,
   PipelineSource,
 } from "@/shared/operations/types";
 
 export type {
+  ActivityRouteMode,
   PipelineSource,
   BilibiliAccountSnapshot,
   ReadGateDiscoveryBackoff,
@@ -596,4 +598,146 @@ export interface DynamicEditResult {
   outgoing?: string;
   status: "draft" | "submitting" | "pending_verification" | "applied" | string;
   error?: string | null;
+}
+
+export type MessagesCenterKind =
+  | "all"
+  | "mention"
+  | "reply"
+  | "like_received"
+  | "system_notice"
+  | "new_follower"
+  | "follow_update"
+  | "work_milestone";
+
+export type ActorTier =
+  | "bound_owner"
+  | "self_account"
+  | "trusted_circle"
+  | "mutual_or_following"
+  | "familiar_viewer"
+  | "stranger";
+
+export interface MessagesCenterUser {
+  uid?: string | number | null;
+  name?: string | null;
+}
+
+export interface MessagesCenterItem {
+  id?: string;
+  event_id?: string;
+  kind: string;
+  actor_tier?: ActorTier | string | null;
+  actor_uid?: string | number | null;
+  sender_uid?: string | number | null;
+  uid?: string | number | null;
+  actor_name?: string | null;
+  sender_name?: string | null;
+  author_name?: string | null;
+  users?: MessagesCenterUser[];
+  counts?: number | null;
+  title?: string | null;
+  text?: string | null;
+  source_text?: string | null;
+  summary?: string | null;
+  content?: string | null;
+  uri?: string | null;
+  href?: string | null;
+  source_href?: string | null;
+  bvid?: string | null;
+  resource_type?: string | null;
+  resource_title?: string | null;
+  route?: ActivityRouteMode | string | null;
+  urgent?: boolean;
+  status?: string | null;
+  timestamp?: number | string | null;
+  created_at?: number | string | null;
+  payload?: Record<string, unknown> | null;
+}
+
+export interface MessagesCenterUnreadSummary {
+  reply?: number;
+  at?: number;
+  like?: number;
+  sys_msg?: number;
+  up?: number;
+  [key: string]: number | undefined;
+}
+
+export interface MessagesCenterResponse {
+  items: MessagesCenterItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages?: number;
+  unread?: MessagesCenterUnreadSummary | number | null;
+  dm_count: number;
+  private_href?: string;
+  account_id?: string | null;
+  [key: string]: unknown;
+}
+
+export interface AccountStatsWorkItem {
+  bvid?: string;
+  title?: string;
+  view?: number;
+  like?: number;
+  coin?: number;
+  favorite?: number;
+  share?: number;
+  reply?: number;
+}
+
+export interface AccountStatsDeltas {
+  follower_24h?: number | null;
+  follower_7d?: number | null;
+  likes_24h?: number | null;
+  views_24h?: number | null;
+  top_growing_work?: AccountStatsWorkItem | string | null;
+}
+
+export interface AccountStatsResponse {
+  account_id?: string | null;
+  follower?: number | null;
+  followers?: number | null;
+  following?: number | null;
+  likes?: number | null;
+  total_likes?: number | null;
+  views?: number | null;
+  total_views?: number | null;
+  archive_view?: number | null;
+  unread?: MessagesCenterUnreadSummary | null;
+  deltas?: AccountStatsDeltas | null;
+  recent_works?: AccountStatsWorkItem[];
+  works?: AccountStatsWorkItem[];
+  captured_at?: number | string | null;
+  stale?: boolean;
+  stale_reason?: string | null;
+  error?: string | null;
+  stats?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+export interface FollowDraftItem {
+  id: string;
+  draft_id?: string;
+  account_id?: string | null;
+  character_id?: string | null;
+  target_uid: string;
+  target_name?: string | null;
+  name?: string | null;
+  reason?: string | null;
+  source_href?: string | null;
+  source_url?: string | null;
+  source_bvid?: string | null;
+  bvid?: string | null;
+  status: string;
+  error?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface FollowDraftsResponse {
+  items: FollowDraftItem[];
+  total?: number;
 }
