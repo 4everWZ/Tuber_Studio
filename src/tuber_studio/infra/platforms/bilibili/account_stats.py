@@ -121,7 +121,7 @@ class AccountStatusService:
         ref = self._account_ref
         return ref() if callable(ref) else ref
 
-    def _resolve_account_id(self, account_id: str | int | None = None) -> str | None:
+    def _resolve_account_id(self, account_id: str | int | None = None, *, query_db: bool = True) -> str | None:
         if account_id is not None and str(account_id).strip():
             return str(account_id).strip()
         account = self._account()
@@ -144,6 +144,8 @@ class AccountStatusService:
             profile = cached_profile.get("profile")
             if isinstance(profile, dict) and profile.get("uid"):
                 return str(profile["uid"]).strip()
+        if not query_db:
+            return None
         row = self.store.one(
             "SELECT account_id FROM account_stat_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1"
         )
@@ -199,7 +201,7 @@ class AccountStatusService:
 
     def cached(self, account_id: str | int | None = None) -> dict[str, Any]:
         """Read latest stored snapshot and deltas synchronously with zero network I/O."""
-        uid = self._resolve_account_id(account_id)
+        uid = self._resolve_account_id(account_id, query_db=False)
         if uid:
             row = self.store.one(
                 "SELECT account_id, captured_at, follower, following, archive_views, total_likes, "

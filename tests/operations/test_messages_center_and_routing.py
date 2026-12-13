@@ -46,34 +46,46 @@ def _prepare_owner(store):
 
 def test_resolve_activity_route_2d_matrix():
     assert resolve_activity_route("like_received", "stranger") == "archive_only"
-    assert resolve_activity_route("like_received", "familiar") == "archive_only"
-    assert resolve_activity_route("like_received", "mutual") == "pulse_only"
-    assert resolve_activity_route("like_received", "trusted") == "pulse_only"
-    assert resolve_activity_route("like_received", "owner") == "pulse_only"
+    assert resolve_activity_route("like_received", "familiar_viewer") == "archive_only"
+    assert resolve_activity_route("like_received", "mutual_or_following") == "pulse_only"
+    assert resolve_activity_route("like_received", "trusted_circle") == "pulse_only"
+    assert resolve_activity_route("like_received", "bound_owner") == "pulse_only"
 
     assert resolve_activity_route("new_follower", "stranger") == "archive_only"
-    assert resolve_activity_route("new_follower", "familiar") == "pulse_only"
-    assert resolve_activity_route("new_follower", "mutual") == "pulse_only"
-    assert resolve_activity_route("new_follower", "trusted") == "pulse_only"
-    assert resolve_activity_route("new_follower", "owner") == "pulse_only"
+    assert resolve_activity_route("new_follower", "familiar_viewer") == "pulse_only"
+    assert resolve_activity_route("new_follower", "mutual_or_following") == "pulse_only"
+    assert resolve_activity_route("new_follower", "trusted_circle") == "pulse_only"
+    assert resolve_activity_route("new_follower", "bound_owner") == "pulse_only"
 
     assert resolve_activity_route("system_notice", "system") == "archive_only"
     assert resolve_activity_route("system_notice", "urgent") == "pulse_only"
-    assert resolve_activity_route("work_milestone", "owner") == "pulse_only"
+    assert resolve_activity_route("work_milestone", "bound_owner") == "pulse_only"
 
     # follow_update requires BOTH follow_feed_enabled=True and activity_routing interact
-    policy_disabled = {"follow_feed_enabled": False, "activity_routing": {"follow_update": {"trusted": "interact"}}}
-    assert resolve_activity_route("follow_update", "trusted", policy_disabled) == "archive_only"
+    policy_disabled = {
+        "follow_feed_enabled": False,
+        "activity_routing": {"follow_update": {"trusted_circle": "interact"}},
+    }
+    assert resolve_activity_route("follow_update", "trusted_circle", policy_disabled) == "archive_only"
 
-    policy_enabled = {"follow_feed_enabled": True, "activity_routing": {"follow_update": {"trusted": "interact"}}}
-    assert resolve_activity_route("follow_update", "trusted", policy_enabled) == "interact"
+    policy_enabled = {
+        "follow_feed_enabled": True,
+        "activity_routing": {"follow_update": {"trusted_circle": "interact"}},
+    }
+    assert resolve_activity_route("follow_update", "trusted_circle", policy_enabled) == "interact"
     assert resolve_activity_route("follow_update", "stranger", policy_enabled) == "archive_only"
 
 
 async def test_activity_collector_unread_probe_milestones_and_messages_center(store):
     _prepare_owner(store)
     social = SocialGraphStore(store)
-    social.upsert_relations("10001", [{"uid": "5001", "name": "互关好友", "mutual": True, "following": True}])
+    social.upsert_relations(
+        "10001",
+        [
+            {"uid": "5001", "name": "互关好友", "mutual": True, "following": True},
+            {"uid": "6001", "name": "特别关心", "special": True, "following": True},
+        ],
+    )
 
     stats_svc = AccountStatusService(store)
     stats_svc.record_snapshot(
@@ -150,13 +162,23 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
                 "items": [
                     {"uid": "8888", "name": "新粉丝路人"},
                     {"uid": "5001", "name": "互关好友"},
+                    {"uid": "6001", "name": "特别关心"},
+                    {"uid": "4001", "name": "熟客观众"},
                 ]
             }
+
+    class _RelationshipsStub:
+        @staticmethod
+        def view(char_id, platform, uid, *, account_id=""):
+            if str(uid) == "4001":
+                return {"affinity": 65}
+            return {"affinity": 0}
 
     pulses: list[dict] = []
     runtime_stub = SimpleNamespace(
         character=store.character(),
         account_stats=stats_svc,
+        relationships=_RelationshipsStub(),
         llm=SimpleNamespace(call=lambda *a, **kw: pytest.fail("Activity collector must NOT call LLM")),
     )
     browsing_stub = SimpleNamespace(
@@ -190,7 +212,11 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
     # Owner like + moderation system notice + mutual new follower + view milestone + like milestone = 5 pulses
     assert res1["pulses"] >= 4
     assert any(p["kind"] == "system_notice" and p["urgent"] is True for p in pulses)
-    assert any(p["kind"] == "like_received" and p["actor_tier"] == "owner" for p in pulses)
+    assert any(p["kind"] == "like_received" and p["actor_tier"] == "bound_owner" for p in pulses)
+    assert any(p["kind"] == "new_follower" and p["actor_tier"] == "mutual_or_following" for p in pulses)
+    assert any(p["kind"] == "new_follower" and p["actor_tier"] == "trusted_circle" for p in pulses)
+    assert any(p["kind"] == "new_follower" and p["actor_tier"] == "familiar_viewer" for p in pulses)
+    assert any(p["kind"] == "work_milestone" and p["actor_tier"] == "bound_owner" for p in pulses)
     # Stranger like & stranger follower must be archive_only (not pulsed)
     assert not any(p["actor_tier"] == "stranger" for p in pulses)
 
@@ -257,8 +283,9 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
     assert mentions_only["total"] == 1
     assert mentions_only["items"][0]["uri"] == "https://www.bilibili.com/read/cv99"
 
-    owner_tier = messages_center_view(browsing_stub, kind="all", tier="owner")
-    assert all(item["actor_tier"] == "owner" for item in owner_tier["items"])
+    owner_tier = messages_center_view(browsing_stub, kind="all", tier="bound_owner")
+    assert len(owner_tier["items"]) >= 2
+    assert all(item["actor_tier"] == "bound_owner" for item in owner_tier["items"])
 
 
 async def test_operation_tool_session_account_coin_and_follow_drafts(store):

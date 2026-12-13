@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Literal
 
-from ...core.identity import owner_uids
+from ...core.identity import resolve_actor_identity
 from ..kernel.follow_drafts import (
     approve_follow_draft,
     create_follow_draft,
@@ -105,9 +105,17 @@ def resolve_activity_route(
         return override  # type: ignore[return-value]
 
     if kind == "like_received":
-        return "pulse_only" if tier in {"owner", "trusted", "mutual"} else "archive_only"
+        return (
+            "pulse_only"
+            if tier in {"bound_owner", "trusted_circle", "mutual_or_following"}
+            else "archive_only"
+        )
     if kind == "new_follower":
-        return "pulse_only" if tier in {"owner", "trusted", "mutual", "familiar"} else "archive_only"
+        return (
+            "pulse_only"
+            if tier in {"bound_owner", "trusted_circle", "mutual_or_following", "familiar_viewer"}
+            else "archive_only"
+        )
     if kind == "system_notice":
         return "pulse_only" if tier == "urgent" else "archive_only"
     if kind == "work_milestone":
@@ -119,25 +127,34 @@ def _resolve_actor_tier(
     uid: str | int | None,
     *,
     account_id: str,
-    owners: set[str],
-    trusted: set[str],
+    character: dict[str, Any] | None = None,
+    trusted: set[str] | frozenset[str] = (),
     social_graph: Any = None,
+    relationships: Any = None,
 ) -> str:
     clean_uid = str(uid or "").strip()
     if not clean_uid:
         return "stranger"
-    if clean_uid in owners:
-        return "owner"
-    if clean_uid in trusted:
-        return "trusted"
-    if social_graph is not None and hasattr(social_graph, "lookup"):
-        rel = social_graph.lookup(account_id, clean_uid)
-        if isinstance(rel, dict):
-            if rel.get("mutual") or rel.get("special"):
-                return "mutual"
-            if rel.get("following"):
-                return "familiar"
-    return "stranger"
+    social_rel = (
+        social_graph.lookup(account_id, clean_uid)
+        if social_graph is not None and hasattr(social_graph, "lookup")
+        else None
+    )
+    rel_view = None
+    if relationships is not None and hasattr(relationships, "view") and isinstance(character, dict) and character.get("id"):
+        try:
+            rel_view = relationships.view(character["id"], "bilibili", clean_uid, account_id=account_id)
+        except Exception:
+            rel_view = None
+    return resolve_actor_identity(
+        "bilibili",
+        clean_uid,
+        character=character,
+        self_uid=account_id,
+        social_relation=social_rel,
+        relationship_view=rel_view,
+        trusted_uids=trusted,
+    )["tier"]
 
 
 def _safe_json(raw: Any, default: Any) -> Any:
@@ -167,14 +184,11 @@ class ActivityFeedCollector:
         if callable(cb):
             cb(event)
 
-    def _owner_and_trusted_sets(self, policy: dict[str, Any]) -> tuple[set[str], set[str]]:
-        owners: set[str] = set()
+    def _character_and_trusted(self, policy: dict[str, Any]) -> tuple[dict[str, Any] | None, set[str]]:
         runtime = getattr(self.browsing, "runtime", None)
         char = getattr(runtime, "character", None) if runtime is not None else None
-        if isinstance(char, dict):
-            owners = {str(u) for u in owner_uids(char)}
         trusted = {str(u).strip() for u in (policy.get("trusted_uids") or []) if str(u).strip()}
-        return owners, trusted
+        return char if isinstance(char, dict) else None, trusted
 
     def _insert_item(
         self,
@@ -253,8 +267,10 @@ class ActivityFeedCollector:
             return {"synced": False, "reason": "account_or_adapter_unavailable", "inserted": 0, "pulses": 0}
 
         policy = self.browsing.effective()
-        owners, trusted = self._owner_and_trusted_sets(policy)
+        char, trusted = self._character_and_trusted(policy)
         social_graph = getattr(self.browsing, "social_graph", None)
+        runtime = getattr(self.browsing, "runtime", None)
+        relationships = getattr(runtime, "relationships", None) if runtime is not None else None
 
         unread: dict[str, int] = {}
         prev_unread = self._last_unread.get(account_id)
@@ -289,11 +305,23 @@ class ActivityFeedCollector:
                     best_uid = ""
                     best_name = ""
                     best_tier = "stranger"
-                    tier_rank = {"owner": 4, "trusted": 3, "mutual": 2, "familiar": 1, "stranger": 0}
+                    tier_rank = {
+                        "bound_owner": 5,
+                        "self_account": 4,
+                        "trusted_circle": 3,
+                        "mutual_or_following": 2,
+                        "familiar_viewer": 1,
+                        "stranger": 0,
+                    }
                     for u in users:
                         uid = str(u.get("uid") or "")
                         tier = _resolve_actor_tier(
-                            uid, account_id=account_id, owners=owners, trusted=trusted, social_graph=social_graph
+                            uid,
+                            account_id=account_id,
+                            character=char,
+                            trusted=trusted,
+                            social_graph=social_graph,
+                            relationships=relationships,
                         )
                         if tier_rank.get(tier, 0) > tier_rank.get(best_tier, 0) or not best_uid:
                             best_uid = uid
@@ -382,7 +410,12 @@ class ActivityFeedCollector:
                     if not uid:
                         continue
                     tier = _resolve_actor_tier(
-                        uid, account_id=account_id, owners=owners, trusted=trusted, social_graph=social_graph
+                        uid,
+                        account_id=account_id,
+                        character=char,
+                        trusted=trusted,
+                        social_graph=social_graph,
+                        relationships=relationships,
                     )
                     route = resolve_activity_route("new_follower", tier, policy)
                     uname = str(u.get("name") or "")
@@ -415,7 +448,12 @@ class ActivityFeedCollector:
                 for entry in feed_res.get("items") or []:
                     uid = str(entry.get("author_uid") or "")
                     tier = _resolve_actor_tier(
-                        uid, account_id=account_id, owners=owners, trusted=trusted, social_graph=social_graph
+                        uid,
+                        account_id=account_id,
+                        character=char,
+                        trusted=trusted,
+                        social_graph=social_graph,
+                        relationships=relationships,
                     )
                     route = resolve_activity_route("follow_update", tier, policy)
                     dyn_id = str(entry.get("dynamic_id") or entry.get("bvid") or "")
@@ -466,14 +504,14 @@ class ActivityFeedCollector:
                             if not crossed:
                                 continue
                             highest = crossed[-1]
-                            route = resolve_activity_route("work_milestone", "owner", policy)
+                            route = resolve_activity_route("work_milestone", "bound_owner", policy)
                             created = self._insert_item(
                                 account_id=account_id,
                                 kind="work_milestone",
                                 source_key=f"milestone:{bvid}:{metric}:{highest}",
                                 actor_uid=account_id,
                                 actor_name="我的投稿",
-                                actor_tier="owner",
+                                actor_tier="bound_owner",
                                 route=route,
                                 title=f"作品《{wtitle}》{label}突破 {highest}",
                                 summary=f"{bvid} 当前{label} {val}，达成 {highest} 里程碑",
@@ -491,19 +529,17 @@ class ActivityFeedCollector:
         return {"synced": True, "inserted": inserted, "pulses": pulses, "unread": unread}
 
 
-def _account_and_tier_sets(browsing: Any) -> tuple[str, set[str], set[str]]:
+def _context_for_tier(browsing: Any) -> tuple[str, dict[str, Any] | None, set[str], Any]:
     account_id = str(getattr(browsing, "account", "") or "").strip()
     if not account_id and hasattr(browsing, "account_svc"):
         status = browsing.account_svc.status()
         account_id = str((status.get("profile") or {}).get("uid") or "").strip()
     policy = browsing.policy() if hasattr(browsing, "policy") else {}
-    owners: set[str] = set()
     runtime = getattr(browsing, "runtime", None)
     char = getattr(runtime, "character", None) if runtime is not None else None
-    if isinstance(char, dict):
-        owners = {str(u) for u in owner_uids(char)}
+    relationships = getattr(runtime, "relationships", None) if runtime is not None else None
     trusted = {str(u).strip() for u in (policy.get("trusted_uids") or []) if str(u).strip()}
-    return account_id, owners, trusted
+    return account_id, char if isinstance(char, dict) else None, trusted, relationships
 
 
 def _count_dm_sessions(store: Any, account_id: str) -> int:
@@ -551,7 +587,7 @@ def messages_center_view(
     """
     store = browsing.store
     ensure_activity_feed_schema(store)
-    account_id, owners, trusted = _account_and_tier_sets(browsing)
+    account_id, char, trusted, relationships = _context_for_tier(browsing)
     social_graph = getattr(browsing, "social_graph", None)
     normalized_kind = _KIND_ALIASES.get(kind, kind)
     page = max(1, int(page))
@@ -572,7 +608,12 @@ def messages_center_view(
             payload = _safe_json(row["payload"], {})
             actor_uid = str(payload.get("sender_uid") or "")
             actor_tier = _resolve_actor_tier(
-                actor_uid, account_id=account_id, owners=owners, trusted=trusted, social_graph=social_graph
+                actor_uid,
+                account_id=account_id,
+                character=char,
+                trusted=trusted,
+                social_graph=social_graph,
+                relationships=relationships,
             )
             resource_type = str(payload.get("resource_type") or "unsupported")
             reply_supported = bool(
