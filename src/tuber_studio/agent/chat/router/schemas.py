@@ -28,6 +28,7 @@ _PRIMARY_READ_ACTIONS = (
     "owner_profile",
     "owner_binding",
     "operating_account",
+    "account_status",
     "identity_read",
     "web_lookup",
     "outgoing_queue",
@@ -136,7 +137,7 @@ def direct_tool_actions() -> tuple[str, ...]:
             "task_status", "agent_task", "steer_task", "cancel_task",
             "prepare_publication", "outgoing_queue", "identity_read",
             workshop_lookup.LOOKUP_TOOL, recall_memory.NAME,
-            "owner_profile", "owner_binding", "operating_account", "operation_status",
+            "owner_profile", "owner_binding", "operating_account", "account_status", "operation_status",
             "web_lookup", "workbench_capabilities",
             "meme_gallery_status", "configure_control",
         }
@@ -300,6 +301,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "owner_profile=去B站联网核验/去看绑定主人的最新B站主页资料；"
                 "owner_binding=查本地记录的绑定主人B站主页链接和UID（不联网，用于问主人/他的主页、链接、UID）；"
                 "operating_account=查当前登录的B站运营账号昵称和UID；"
+                "account_status=单轮查询当前B站账号粉丝数、播放获赞、24h/7d变化、未读消息与近期投稿表现；"
                 "identity_read=同时查绑定主人与运营账号（填 identity_subject=bilibili_owner|operating_account|both）；"
                 "meme_gallery_status=当场查询图库待审箱新图数量与订阅源同步状态，只读不触发同步；"
                 "web_lookup=联网搜新闻或公开网页；outgoing_queue=查待发队列；task_status=查已有交办进度；activity=今日趣事；game_status=游戏状态。",

@@ -435,6 +435,9 @@ async def run_native_browsing_response(
         visual_allowed=bool(material and engine.browsing.evidence.has_visual_provider() and not (material or {}).get("visual_source_ids")),
         web_search_allowed=True,
         handoff_eligibility=handoff_elig,
+        account_stats=getattr(engine.browsing.runtime, "account_stats", None),
+        browsing=engine.browsing,
+        policy=dict(row.get("config") or {}),
         search_fn=web_search_cb,
         inspect_frames_fn=inspect_frames_cb,
     )

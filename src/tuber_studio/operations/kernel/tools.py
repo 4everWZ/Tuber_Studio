@@ -8,8 +8,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.errors import PlatformRejected, PublishUncertain
 from ...core.text import detect_reasoning_leak, validate_comment_body, validate_operation_text
 from ...infra.web_client.search import search_public_web
+from .control import canonical_intent
+from .follow_drafts import create_follow_draft
 from .l2_bridge import (
     MemoryScope,
     execute_saved_memory_tool,
@@ -18,6 +21,7 @@ from .l2_bridge import (
     saved_memory_tool_schemas,
     slice_video_segments,
 )
+from .quotas import BrowsingQuotas
 
 ALL_OPERATION_TOOL_NAMES = (
     "search_web",
@@ -28,6 +32,8 @@ ALL_OPERATION_TOOL_NAMES = (
     "like_video",
     "skip_reply",
     "queue_dm_handoff",
+    "get_account_status",
+    "propose_follow",
 )
 
 _INTERNAL_TAG_RE = re.compile(
@@ -151,12 +157,14 @@ def operation_tool_definitions(
         tools.append(
             _response_tool(
                 "like_video",
-                "表达对当前视频的真实喜欢／收藏态度（与是否留言评论相互独立）。",
+                "表达对当前视频的真实喜欢／收藏／投币态度（与是否留言评论相互独立）。",
                 {
                     "type": "object",
                     "properties": {
                         "like": {"type": "boolean", "description": "是否点赞这个视频。"},
                         "favorite": {"type": "boolean", "description": "是否特别值得收藏（标准更高）。"},
+                        "coin": {"type": "boolean", "description": "是否投币支持（需开启视频投币且未超每日限额）。"},
+                        "coin_count": {"type": "integer", "enum": [1, 2], "description": "投币数量（1 或 2，默认 1）。"},
                         "reason": {"type": "string", "description": "简短真实的喜欢或判断理由。"},
                     },
                     "required": ["like", "favorite", "reason"],
@@ -199,6 +207,37 @@ def operation_tool_definitions(
                 },
             )
         )
+    if "get_account_status" in allowed:
+        tools.append(
+            _response_tool(
+                "get_account_status",
+                "只读查询当前登录 B 站账号的粉丝数、播放与获赞总览、24h/7d变化趋势、未读计数及近期投稿表现。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "force_refresh": {"type": "boolean", "description": "是否强制联网刷新账号统计，默认 false。"},
+                    },
+                    "additionalProperties": False,
+                },
+            )
+        )
+    if "propose_follow" in allowed:
+        tools.append(
+            _response_tool(
+                "propose_follow",
+                "向号主提交一条需要人工审核确认的关注草稿建议（绝不自动关注，必须由号主逐条审批）。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "uid": {"type": "string", "description": "建议关注的 B 站用户 UID。"},
+                        "name": {"type": "string", "description": "对方用户名/昵称。"},
+                        "reason": {"type": "string", "description": "为什么建议关注这个账号的简洁理由。"},
+                    },
+                    "required": ["uid", "name", "reason"],
+                    "additionalProperties": False,
+                },
+            )
+        )
     if format == "chat":
         return [
             {
@@ -232,6 +271,16 @@ class OperationToolSession:
     visual_allowed: bool = False
     web_search_allowed: bool = True
     handoff_eligibility: dict[str, Any] = field(default_factory=dict)
+    account_stats: Any = None
+    browsing: Any = None
+    adapter: Any = None
+    operations: Any = None
+    quotas: Any = None
+    policy: dict[str, Any] = field(default_factory=dict)
+    video_coin_enabled: bool | None = None
+    video_coin_auto_publish: bool | None = None
+    daily_coin_limit: int | None = None
+    follow_draft_enabled: bool | None = None
     search_fn: Callable[[str], Awaitable[Any]] | None = None
     inspect_frames_fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     provenance: list[str] = field(default_factory=list)
@@ -239,6 +288,7 @@ class OperationToolSession:
     inspected_frames: list[dict[str, Any]] = field(default_factory=list)
     web_results: list[dict[str, Any]] = field(default_factory=list)
     video_engagement: dict[str, Any] | None = None
+    follow_drafts: list[dict[str, Any]] = field(default_factory=list)
     skipped: dict[str, str] | None = None
     handoff_queued: dict[str, Any] | None = None
     tool_events: list[dict[str, Any]] = field(default_factory=list)
@@ -269,11 +319,15 @@ class OperationToolSession:
         if name == "recall_history":
             return self._recall_history(args)
         if name == "like_video":
-            return self._like_video(args)
+            return await self._like_video(args)
         if name == "skip_reply":
             return self._skip_reply(args)
         if name == "queue_dm_handoff":
             return self._queue_dm_handoff(args)
+        if name == "get_account_status":
+            return await self._get_account_status(args)
+        if name == "propose_follow":
+            return self._propose_follow(args)
         return {"ok": False, "reason": "unknown_tool", "message": f"未知工具：{name}"}
 
     async def _search_web(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -378,14 +432,206 @@ class OperationToolSession:
             root_id=args.get("root_id") or self.root_id,
         )
 
-    def _like_video(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _effective_policy(self) -> dict[str, Any]:
+        if self.policy:
+            return self.policy
+        if self.browsing is not None and hasattr(self.browsing, "policy"):
+            return self.browsing.policy()
+        return {}
+
+    def _coin_quotas(self) -> BrowsingQuotas | None:
+        if self.quotas is not None:
+            return self.quotas
+        if self.browsing is not None and getattr(self.browsing, "quotas", None) is not None:
+            return self.browsing.quotas
+        if self.store is not None:
+            return BrowsingQuotas(self.store)
+        return None
+
+    async def _like_video(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.video_engagement_enabled:
-            return {"ok": False, "reason": "not_video_task", "message": "当前非视频浏览场景，不能对视频执行赞藏。"}
+            return {"ok": False, "reason": "not_video_task", "message": "当前非视频浏览场景，不能对视频执行赞藏投币。"}
         like = bool(args.get("like"))
         favorite = bool(args.get("favorite"))
+        coin = bool(args.get("coin", False))
+        coin_count = int(args.get("coin_count") or 1)
+        if coin_count not in (1, 2):
+            return {"ok": False, "reason": "invalid_coin_count", "message": "投币数量只能为 1 或 2。"}
         reason = str(args.get("reason") or "").strip()[:1024]
-        self.video_engagement = {"should_like": like, "should_favorite": favorite, "reason": reason}
-        return {"ok": True, "should_like": like, "should_favorite": favorite, "reason": reason}
+        cfg = self._effective_policy()
+
+        coin_receipt: dict[str, Any] | None = None
+        if coin:
+            coin_enabled = (
+                self.video_coin_enabled
+                if self.video_coin_enabled is not None
+                else bool(cfg.get("video_coin_enabled", False))
+            )
+            if not coin_enabled:
+                return {
+                    "ok": False,
+                    "reason": "video_coin_disabled",
+                    "message": "当前未开启视频投币开关（video_coin_enabled），不能投币。",
+                }
+            coin_limit = (
+                self.daily_coin_limit
+                if self.daily_coin_limit is not None
+                else int(cfg.get("daily_coin_limit", 5))
+            )
+            tz = str(cfg.get("business_timezone") or "Asia/Taipei")
+            quotas = self._coin_quotas()
+            if quotas is not None and coin_limit > 0:
+                status = quotas.coin_status(self.account_id, coin_limit, tz)
+                if status["used"] + coin_count > coin_limit:
+                    return {
+                        "ok": False,
+                        "reason": "daily_coin_limit_reached",
+                        "message": f"今日投币额度已达上限（{status['used']}/{coin_limit}），不能继续投币。",
+                        "coin_status": status,
+                    }
+
+            auto_coin = (
+                self.video_coin_auto_publish
+                if self.video_coin_auto_publish is not None
+                else bool(cfg.get("video_coin_auto_publish", False))
+            )
+            meta = (self.material or {}).get("metadata") or {}
+            bvid = str(meta.get("bvid") or self.resource or "")
+            if self.adapter is not None and auto_coin and bvid:
+                ops = self.operations
+                if ops is None and self.browsing is not None:
+                    ops = getattr(self.browsing, "operations", None)
+                intent_key = canonical_intent("bilibili", bvid, "coin", self._character_id() or "operator")
+                binding = {"account_id": str(self.account_id), "bvid": bvid, "multiply": coin_count}
+                token: str | None = None
+
+                def before_send() -> None:
+                    nonlocal token
+                    if token is not None:
+                        raise ValueError("同一投币操作不能重复发送")
+                    if ops is not None and hasattr(ops, "reserve"):
+                        token = ops.reserve(
+                            str(self.account_id),
+                            self.character,
+                            intent_key,
+                            "video_coins",
+                            automatic=True,
+                            binding=binding,
+                        )
+                    else:
+                        token = intent_key
+                    if quotas is not None:
+                        quotas.reserve_coin(token, self.account_id, bvid, coin_count, coin_limit, tz)
+
+                try:
+                    coin_receipt = await self.adapter.coin_video(
+                        bvid,
+                        multiply=coin_count,
+                        select_like=1 if like else 0,
+                        before_send=before_send,
+                    )
+                except PublishUncertain as error:
+                    reconciled = None
+                    if hasattr(self.adapter, "video_coin_status"):
+                        try:
+                            reconciled = await self.adapter.video_coin_status(bvid)
+                        except Exception:
+                            reconciled = None
+                    if reconciled and reconciled.get("coined") and int(reconciled.get("multiply") or 0) >= coin_count:
+                        if ops is not None and hasattr(ops, "finish") and token:
+                            ops.finish(token, "published", receipt=reconciled)
+                        if quotas is not None and token:
+                            quotas.settle_coin(token, "published")
+                        coin_receipt = reconciled
+                    else:
+                        if ops is not None and hasattr(ops, "finish") and token:
+                            ops.finish(token, "uncertain", error=str(error))
+                        if quotas is not None and token:
+                            quotas.settle_coin(token, "uncertain")
+                        return {
+                            "ok": False,
+                            "status": "publish_uncertain",
+                            "reason": "publish_uncertain",
+                            "write_token": token,
+                            "message": str(error),
+                        }
+                except (PlatformRejected, ValueError) as error:
+                    if ops is not None and hasattr(ops, "finish") and token:
+                        ops.finish(token, "rejected", error=str(error))
+                    if quotas is not None and token:
+                        quotas.settle_coin(token, "rejected")
+                    return {"ok": False, "reason": "coin_rejected", "message": str(error)}
+                else:
+                    if ops is not None and hasattr(ops, "finish") and token:
+                        ops.finish(token, "published", receipt=coin_receipt)
+                    if quotas is not None and token:
+                        quotas.settle_coin(token, "published")
+
+        self.video_engagement = {
+            "should_like": like,
+            "should_favorite": favorite,
+            "should_coin": coin,
+            "coin_count": coin_count if coin else 0,
+            "reason": reason,
+            **({"coin_receipt": coin_receipt} if coin_receipt is not None else {}),
+        }
+        return {
+            "ok": True,
+            "should_like": like,
+            "should_favorite": favorite,
+            "should_coin": coin,
+            "coin_count": coin_count if coin else 0,
+            "reason": reason,
+            **({"coin_receipt": coin_receipt} if coin_receipt is not None else {}),
+        }
+
+    async def _get_account_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        svc = self.account_stats
+        if svc is None and self.browsing is not None:
+            runtime = getattr(self.browsing, "runtime", None)
+            svc = getattr(runtime, "account_stats", None) if runtime is not None else None
+        if svc is None:
+            return {
+                "ok": False,
+                "available": False,
+                "reason": "account_stats_unavailable",
+                "message": "当前无法访问账号统计服务。",
+            }
+        stats = await svc.query(
+            account_id=str(self.account_id or "") or None,
+            force_refresh=bool(args.get("force_refresh", False)),
+        )
+        return {"ok": True, **stats}
+
+    def _propose_follow(self, args: dict[str, Any]) -> dict[str, Any]:
+        cfg = self._effective_policy()
+        enabled = (
+            self.follow_draft_enabled
+            if self.follow_draft_enabled is not None
+            else bool(cfg.get("follow_draft_enabled", False))
+        )
+        if not enabled:
+            return {
+                "ok": False,
+                "reason": "follow_draft_disabled",
+                "message": "当前未开启关注草稿建议开关，无法创建关注草稿。",
+            }
+        if self.store is None:
+            return {"ok": False, "reason": "store_unavailable", "message": "存储不可用，无法创建关注草稿。"}
+        try:
+            draft = create_follow_draft(
+                self.store,
+                account_id=str(self.account_id or ""),
+                character_id=self._character_id(),
+                target_uid=str(args.get("uid") or "").strip(),
+                target_name=str(args.get("name") or "").strip(),
+                reason=str(args.get("reason") or "").strip(),
+                source_ref=str(self.resource or ""),
+            )
+        except ValueError as error:
+            return {"ok": False, "reason": "invalid_follow_draft", "message": str(error)}
+        self.follow_drafts.append(draft)
+        return {"ok": True, "action": "follow_draft_created", "draft": draft}
 
     def _skip_reply(self, args: dict[str, Any]) -> dict[str, Any]:
         reason = str(args.get("reason") or "skip").strip() or "skip"

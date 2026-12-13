@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from ...core.live_plugins import RoomStatusSection
 
 VALID_STATUS_SECTIONS: frozenset[str] = frozenset(
-    {"all", "time", "plugins", "schedule", "music", "gifts"}
+    {"all", "time", "plugins", "schedule", "music", "gifts", "account"}
 )
 
 
@@ -195,6 +195,42 @@ def _gifts_section(host: Any, gift_catalog: Any, registry: Any) -> dict[str, Any
     }
 
 
+def _account_section(host: Any) -> dict[str, Any]:
+    """Read cached Bilibili account stats synchronously without network I/O."""
+    svc = getattr(host, "account_stats", None)
+    if svc is None:
+        runtime = getattr(host, "runtime", None)
+        svc = getattr(runtime, "account_stats", None) if runtime is not None else None
+    if svc is not None and hasattr(svc, "cached"):
+        snap = svc.cached()
+        return {
+            "available": bool(snap.get("available")),
+            "account_id": snap.get("account_id"),
+            "follower": snap.get("follower"),
+            "following": snap.get("following"),
+            "archive_views": snap.get("archive_views"),
+            "total_likes": snap.get("total_likes"),
+            "unread": snap.get("unread") or {},
+            "deltas": snap.get("deltas") or {},
+            "captured_at": snap.get("captured_at"),
+            "stale": bool(snap.get("stale")),
+            "stale_reason": snap.get("stale_reason"),
+        }
+    return {
+        "available": False,
+        "account_id": None,
+        "follower": None,
+        "following": None,
+        "archive_views": None,
+        "total_likes": None,
+        "unread": {},
+        "deltas": {},
+        "captured_at": None,
+        "stale": True,
+        "stale_reason": "unavailable",
+    }
+
+
 def build_live_room_status(
     host: Any,
     section: RoomStatusSection = "all",
@@ -220,6 +256,8 @@ def build_live_room_status(
         return {"section": "music", "ts": ts, "music": _music_section(host)}
     if section == "gifts":
         return {"section": "gifts", "ts": ts, "gifts": _gifts_section(host, cat, reg)}
+    if section == "account":
+        return {"section": "account", "ts": ts, "account": _account_section(host)}
 
     return {
         "section": "all",
@@ -229,4 +267,5 @@ def build_live_room_status(
         "schedule": _schedule_section(host),
         "music": _music_section(host),
         "gifts": _gifts_section(host, cat, reg),
+        "account": _account_section(host),
     }

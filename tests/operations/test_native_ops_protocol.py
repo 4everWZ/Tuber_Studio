@@ -111,7 +111,7 @@ def _sample_material(count: int = 1, *, long_text: bool = False):
 def test_tool_definitions_and_post_guard_enforce_zero_citation_protocol():
     tools = operation_tool_definitions(format="responses")
     assert [t["name"] for t in tools] == list(ALL_OPERATION_TOOL_NAMES)
-    assert len(tools) == 8
+    assert len(tools) == 10
 
     assert sanitize_spoken_text("<think>internal reasoning</think>这就是盐水实验的浮力原理！") == "这就是盐水实验的浮力原理！"
     assert validate_spoken_output("<|im_start|>今天海底的水草也摇晃得很好看。", kind="dynamic") == "今天海底的水草也摇晃得很好看。"

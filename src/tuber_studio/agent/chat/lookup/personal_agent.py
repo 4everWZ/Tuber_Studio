@@ -28,8 +28,8 @@ class Capability:
 
 
 CAPABILITIES = {
-    "identity": Capability("当前角色、绑定主人、运营登录账号", "身份、UID、主页、已核验公开资料",
-                           read_actions=("owner_binding", "owner_profile", "operating_account")),
+    "identity": Capability("当前角色、绑定主人、运营登录账号", "身份、UID、主页、账号数据与已核验公开资料",
+                           read_actions=("owner_binding", "owner_profile", "operating_account", "account_status")),
     "settings": Capability("直播、运营、角色、宠物、图库与系统设置", "当前配置、可用能力与系统健康", "按风险分级调整工作台配置与会话覆盖",
                            ("workbench_capabilities",), ("configure_control",)),
     "operations": Capability("运营、公开活动和平台回执", "运行状态、经历、来源、作者、送达", "开启、定时／时间段排班、调整或停止自主运营",

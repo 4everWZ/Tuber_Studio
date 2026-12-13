@@ -49,6 +49,7 @@ class CommentAdmission:
             "comment_like": "comment_likes",
             "video_like": "video_likes",
             "video_fav": "video_favorites",
+            "video_coin": "video_coins",
         }.get(kind, "comments")
         limits = self.browsing.comments.publication_limits() if channel == "comments" else {}
         video_reply = None

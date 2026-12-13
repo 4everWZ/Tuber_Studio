@@ -290,6 +290,14 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("video_like_enabled", "视频点赞功能开关", "是否允许为视频点赞"),
         ("dynamic_like_enabled", "动态点赞功能开关", "是否允许为动态点赞"),
         ("video_fav_enabled", "视频收藏功能开关", "是否允许收藏视频"),
+        ("video_coin_enabled", "视频投币功能开关", "是否允许给视频投币"),
+        ("daily_coin_limit", "每日视频投币上限", "每日视频投币个数上限，0 表示不限"),
+        ("follow_draft_enabled", "关注草稿建议开关", "是否允许模型提议新增关注草稿（需号主逐条审批，绝不自动关注）"),
+        ("like_feed_enabled", "收到的赞汇总开关", "是否在消息中心聚合收到的赞通知"),
+        ("system_notice_enabled", "系统通知读取开关", "是否只读同步官方系统通知列表（不标已读）"),
+        ("follower_feed_enabled", "新增粉丝关注读取开关", "是否监控并聚合近期新增粉丝列表"),
+        ("follow_feed_enabled", "关注UP主更新流开关", "是否聚合已关注UP主的最新投稿与动态"),
+        ("work_milestone_enabled", "自己作品里程碑播报开关", "是否基于统计快照检测近期投稿里程碑并触发脉冲播报"),
         ("max_replies_per_video", "单视频最大回复数", "单个视频允许回复的最大次数，0 表示不限"),
         ("daily_watch_limit", "每日观看视频上限", "每日自动观看视频数量上限，0 表示不限"),
         ("business_timezone", "运营业务时区", "统计每日额度与排班窗口的 IANA 时区"),
@@ -340,6 +348,15 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         risk_tier="T0",
         allowed_scopes=_PERSISTENT_ONLY,
     )
+    add_model(
+        "browsing.activity_routing",
+        "消息事件与关系分层二维路由策略",
+        BrowsingPolicy,
+        "activity_routing",
+        description="按事件类型×关系层级配置 archive_only / pulse_only / interact 路由规则（持久生效）",
+        risk_tier="T0",
+        allowed_scopes=_PERSISTENT_ONLY,
+    )
 
     # Browsing T2 auto-publish switches (strictly persistent + #automation only)
     for field_name, title in (
@@ -348,6 +365,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("comment_like_auto_publish", "评论点赞自动执行"),
         ("video_like_auto_publish", "视频点赞自动执行"),
         ("video_fav_auto_publish", "视频收藏自动执行"),
+        ("video_coin_auto_publish", "视频投币自动执行"),
         ("dynamic_like_auto_publish", "动态点赞自动执行"),
     ):
         add_model(

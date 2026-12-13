@@ -21,6 +21,7 @@ OPERATION_T2_TARGETS: frozenset[str] = frozenset(
         "browsing.comment_like_auto_publish",
         "browsing.video_like_auto_publish",
         "browsing.video_fav_auto_publish",
+        "browsing.video_coin_auto_publish",
         "browsing.dynamic_like_auto_publish",
         "messages.auto_send",
         "dynamics.auto_publish",
@@ -29,6 +30,7 @@ OPERATION_T2_TARGETS: frozenset[str] = frozenset(
         "comment_like_auto_publish",
         "video_like_auto_publish",
         "video_fav_auto_publish",
+        "video_coin_auto_publish",
         "dynamic_like_auto_publish",
         "auto_send",
         "auto_publish",
@@ -55,6 +57,7 @@ _PERSISTENT_ONLY_BROWSING_FIELDS: frozenset[str] = frozenset(
     {
         "trusted_uids",
         "social_graph_sync_enabled",
+        "activity_routing",
     }
 )
 

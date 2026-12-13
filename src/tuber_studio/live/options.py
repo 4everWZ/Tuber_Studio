@@ -20,7 +20,7 @@ STATUS_TOOL_SCHEMA = {
         "status": {
             "oneOf": [
                 {"type": "boolean", "enum": [True]},
-                {"type": "string", "enum": ["all", "time", "plugins", "schedule", "music", "gifts"]},
+                {"type": "string", "enum": ["all", "time", "plugins", "schedule", "music", "gifts", "account"]},
             ]
         }
     },
@@ -104,7 +104,7 @@ class LiveLookup:
         schema["properties"]["reply_to"]["maxItems"] = 1
         choices = [schema, STATUS_TOOL_SCHEMA]
         instructions = [
-            '需要核对当前时间、插件活动、排班加班、点歌或礼物状态时选 {"status":"all"|"time"|"plugins"|"schedule"|"music"|"gifts"}（或 {"status":true}）。'
+            '需要核对当前时间、插件活动、排班加班、点歌、礼物或账号状态时选 {"status":"all"|"time"|"plugins"|"schedule"|"music"|"gifts"|"account"}（或 {"status":true}）。'
         ]
         if options.web_fetch:
             choices.append(WEB_FETCH_SCHEMA)

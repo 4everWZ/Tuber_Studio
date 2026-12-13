@@ -14,6 +14,7 @@ _READ_KINDS = frozenset({
     "recall_memory",
     "owner_profile",
     "operating_account",
+    "account_status",
     "operation_status",
     "web_lookup",
     "public_experiences",

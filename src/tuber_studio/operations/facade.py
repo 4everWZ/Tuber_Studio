@@ -28,9 +28,20 @@ from .channels.comments.timeline import (
 from .channels.direct_messages import MessagePolicy
 from .channels.dynamics import DynamicsPolicy
 from .control_specs import OPERATIONS_INTERNAL_ONLY_FIELDS, OperationsControlProvider
+from .inbox.activity_feed import (
+    ActivityFeedCollector,
+    messages_center_view,
+    resolve_activity_route,
+)
 from .kernel.caption_corrections import CORRECTED_VIDEOS, corrected_caption
 from .kernel.control import OperationsPolicy, canonical_intent
 from .kernel.feedback import FeedbackPublication
+from .kernel.follow_drafts import (
+    approve_follow_draft,
+    create_follow_draft,
+    list_follow_drafts,
+    reject_follow_draft,
+)
 from .kernel.models import BrowsingPolicy
 from .kernel.overrides import (
     OPERATION_T2_TARGETS,
@@ -657,6 +668,7 @@ __all__ = [
     "DynamicsPolicy",
     "FeedbackPublication",
     "IllustrationPolicy",
+    "ActivityFeedCollector",
     "MessagePolicy",
     "OPERATIONS_INTERNAL_ONLY_FIELDS",
     "OPERATION_T2_TARGETS",
@@ -670,6 +682,12 @@ __all__ = [
     "acknowledge_issues",
     "active_operation_schedule",
     "activity",
+    "approve_follow_draft",
+    "create_follow_draft",
+    "list_follow_drafts",
+    "messages_center_view",
+    "reject_follow_draft",
+    "resolve_activity_route",
     "browsing_policy",
     "browsing_round",
     "browsing_status",

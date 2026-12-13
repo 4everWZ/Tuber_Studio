@@ -19,6 +19,7 @@ _COMMENT_KINDS = {"top_level", "reply_public"}
 _ENGAGEMENT_CHANNELS = {
     "video_like": "video_likes",
     "video_fav": "video_favorites",
+    "video_coin": "video_coins",
     "comment_like": "comment_likes",
     "dynamic_like": "dynamic_likes",
 }
@@ -370,7 +371,7 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
     if kind == "top_level":
         await publisher._verify_top_level_target(row, materials, job=job)
         return None
-    if kind in ("video_like", "video_fav"):
+    if kind in ("video_like", "video_fav", "video_coin"):
         return None
     target = row["target"]
     observe_thread = publisher._channel("observe_thread")

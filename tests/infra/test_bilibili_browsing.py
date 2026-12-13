@@ -482,7 +482,7 @@ async def test_notification_pages_account_scope_ids_and_same_second_events(adapt
     assert page["cursor"] == {"id": "1001", "time": 200, "is_end": True}
     assert not page["has_more"] and not any("read" in path for path in paths)
     with pytest.raises(ValueError):
-        await adapter.notifications("like")
+        await adapter.notifications("follow")
 
 
 async def test_video_discussion_refresh_reads_one_thread_without_notification_or_scroll_side_effects(

@@ -153,12 +153,31 @@ async def test_status_tool_submillisecond_and_live_lookup_single_tool_call(runti
     facade = live_facade(runtime)
     await runtime.control("start")
 
+    runtime.account_stats.record_snapshot(
+        {
+            "account_id": "10001",
+            "captured_at": time.time(),
+            "follower": 4321,
+            "following": 18,
+            "archive_views": 9876,
+            "total_likes": 654,
+            "unread": {"reply": 1, "at": 2, "like": 3, "sys_msg": 0, "up": 4},
+        }
+    )
+
     t0 = time.perf_counter()
-    for section in ("all", "time", "plugins", "schedule", "music", "gifts"):
+    for section in ("all", "time", "plugins", "schedule", "music", "gifts", "account"):
         snap = facade.room_status_snapshot(section)
         assert snap["section"] == section
     elapsed_ms = (time.perf_counter() - t0) * 1000
     assert elapsed_ms < 50.0
+
+    t_acct = time.perf_counter()
+    acct_snap = facade.room_status_snapshot("account")
+    acct_ms = (time.perf_counter() - t_acct) * 1000
+    assert acct_ms < 10.0
+    assert acct_snap["account"]["available"] is True
+    assert acct_snap["account"]["follower"] == 4321
 
     # LiveLookup exposes status short tool even when web_fetch & weather are off
     calls: list[tuple] = []

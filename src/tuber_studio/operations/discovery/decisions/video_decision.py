@@ -516,9 +516,16 @@ class VideoDecisionMixin:
             slots.close()
             like_enabled = row["config"].get("video_like_enabled", False)
             fav_enabled = row["config"].get("video_fav_enabled", False)
-            if (like_enabled or fav_enabled) and actionable:
+            coin_enabled = row["config"].get("video_coin_enabled", False)
+            if (like_enabled or fav_enabled or coin_enabled) and actionable:
                 enabled_actions = [
-                    kind for kind, enabled in (("video_like", like_enabled), ("video_fav", fav_enabled)) if enabled
+                    kind
+                    for kind, enabled in (
+                        ("video_like", like_enabled),
+                        ("video_fav", fav_enabled),
+                        ("video_coin", coin_enabled),
+                    )
+                    if enabled
                 ]
                 if all(self.browsing.comment_admission.requires_slot(row, kind) for kind in enabled_actions):
                     admission = slots.enter_context(
@@ -592,6 +599,46 @@ class VideoDecisionMixin:
                         status = "selected"
                         if fav_intent["auto_authorized"]:
                             self.browsing.queue_publication(fav_intent["id"])
+                        slots.close()
+
+                if engagement_decision.should_coin and coin_enabled:
+                    coin_source_key = canonical_intent("bilibili", bvid, "coin", row["character_id"])
+                    existing_coin = self.browsing.store.one(
+                        "SELECT id FROM browsing_intents WHERE account_id=? AND character_id=? AND source_key=?",
+                        (row["account_id"], row["character_id"], coin_source_key),
+                    )
+                    coin_limit = int(row["config"].get("daily_coin_limit", 5))
+                    tz = str(row["config"].get("business_timezone") or "Asia/Taipei")
+                    coin_count = int(getattr(engagement_decision, "coin_count", 1) or 1)
+                    coin_status = self.browsing.quotas.coin_status(row["account_id"], coin_limit, tz)
+                    if not existing_coin and (coin_limit == 0 or coin_status["used"] + coin_count <= coin_limit):
+                        admission = slots.enter_context(
+                            self.browsing.comment_admission.slot(row, "video_coin", direct=False)
+                        )
+                        if admission:
+                            raise admission
+                        coin_target = {
+                            "type": 1,
+                            "oid": str(aid),
+                            "bvid": bvid,
+                            "title": title,
+                            "action": "coin",
+                            "multiply": coin_count,
+                            "select_like": 1 if (engagement_decision.should_like and like_enabled) else 0,
+                        }
+                        coin_response = ResponseDecision(
+                            action="reply_public",
+                            text=engagement_decision.coin_reason or "非常认可作品，投币支持UP主",
+                            reason="light_interaction",
+                            evidence_ids=list(chosen)[:4] if chosen else [],
+                        )
+                        coin_intent = self.browsing.publication._intent(
+                            row, "video_coin", coin_target, coin_response, [result["material_key"]], chosen
+                        )
+                        payload["coin_intent_id"] = coin_intent["id"]
+                        status = "selected"
+                        if coin_intent["auto_authorized"]:
+                            self.browsing.queue_publication(coin_intent["id"])
                         slots.close()
 
             may_discuss = (
@@ -733,14 +780,20 @@ class VideoDecisionMixin:
             "desc": desc[:200] if desc else "",
             "summary_evidence": summary_evidence[:4],
         }
+        coin_enabled = bool(row["config"].get("video_coin_enabled", False))
+        coin_hint = (
+            "4. 投币（should_coin / coin_count）：仅在确实特别优秀、值得硬币支持时为 true（默认 1 个币，极其惊艳可用 2 个币）并说明理由；否则 false。"
+            if coin_enabled
+            else "4. 当前未开启视频投币功能，请保持 should_coin 为 false。"
+        )
         instruction = (
             "你正在像真实用户一样在 B 站“刷视频”。\n"
-            "结合你的角色人设、兴趣偏好与视频内容，自主决策是否对该视频进行【点赞】和【收藏】。\n"
+            "结合你的角色人设、兴趣偏好与视频内容，自主决策是否对该视频进行【点赞】、【收藏】与【投币】。\n"
             "原则与要求：\n"
             "1. 真诚互动，不敷衍、不机械刷赞刷藏。\n"
             "2. 点赞（should_like）：当你觉得视频有趣、有启发、有共鸣、认可创作者的用心或契合你的角色兴趣时为 true，并用简短一句话说明理由；否则为 false。\n"
             "3. 收藏（should_favorite）：收藏的标准高于单纯点赞。仅当你觉得该视频质量极高、值得反复回看、当作重要素材或触动极深时为 true，并说明理由；一般视频仅点赞不收藏，为 false。\n"
-            "4. 投币功能目前暂不启用（TBD）。"
+            + coin_hint
         )
         try:
             return await self._model(

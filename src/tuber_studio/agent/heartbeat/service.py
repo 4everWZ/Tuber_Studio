@@ -37,6 +37,7 @@ from .state import (
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_POLICY_KEY = "agent_heartbeat_policy"
+ACCOUNT_STATS_REFRESH_SECONDS = 7200.0
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_ENTITY_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{2,}")
 _BVID_ONLY_RE = re.compile(r"^(?:bv[0-9a-zA-Z]{6,}|av\d+)$", re.IGNORECASE)
@@ -228,6 +229,41 @@ class HeartbeatService:
         if account_svc is None or not hasattr(account_svc, "status"):
             return None
         return operating_account_facts(account_svc.status())
+
+    async def _maybe_capture_account_stats(self, now: float) -> None:
+        stats_svc = getattr(self.runtime, "account_stats", None)
+        account_svc = getattr(self.runtime, "account", None)
+        if stats_svc is None or account_svc is None or not hasattr(account_svc, "status"):
+            return
+        status = account_svc.status()
+        if status.get("state") != "logged_in":
+            return
+        uid = (status.get("profile") or {}).get("uid")
+        if not uid:
+            return
+        cached = stats_svc.cached(uid)
+        captured_at = cached.get("captured_at")
+        if captured_at is not None and (now - float(captured_at)) < ACCOUNT_STATS_REFRESH_SECONDS:
+            return
+        with suppress(Exception):
+            await stats_svc.query(uid, ttl_seconds=int(ACCOUNT_STATS_REFRESH_SECONDS))
+
+    def emit_activity_pulse(self, activity_event: dict[str, Any]) -> None:
+        kind = str(activity_event.get("kind") or "activity")
+        source_key = str(activity_event.get("source_key") or activity_event.get("id") or "")
+        title = str(activity_event.get("title") or "B站消息动态")[:160]
+        summary = str(activity_event.get("summary") or "")[:800]
+        urgent = bool(activity_event.get("urgent"))
+        ev = HeartbeatEvent(
+            kind="activity_pulse",
+            source="activity_feed",
+            dedup_key=f"activity:{kind}:{source_key}"[:240],
+            severity="urgent" if urgent else "info",
+            title=title or "B站消息动态",
+            summary=summary,
+            payload=dict(activity_event),
+        )
+        self.bus.publish(ev)
 
     async def research_topic(
         self,
@@ -603,6 +639,7 @@ class HeartbeatService:
             now = float(self._clock())
             self._last_tick_at = now
             self._last_snapshot_synthetic = snapshot is not None
+            await self._maybe_capture_account_stats(now)
             snap = snapshot if snapshot is not None else heartbeat_pulse_snapshot(
                 self._current_browsing(), store=self.store
             )

@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from ...core.turns import operation_checkpoint
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
 from . import comment_events as inbox_comment_events
+from .activity_feed import ActivityFeedCollector
 from .dm_bridge import DMBridge
 
 INBOX_RUNNER_ACTIVE: ContextVar[bool] = ContextVar("inbox_runner_active", default=False)
@@ -15,9 +16,10 @@ INBOX_RUNNER_ACTIVE: ContextVar[bool] = ContextVar("inbox_runner_active", defaul
 class InboxRunner:
     """Independent background coordinator driving Pipeline B (survives Discovery 412 & standalone 24h runs)."""
 
-    def __init__(self, browsing, *, dm_bridge: DMBridge | None = None):
+    def __init__(self, browsing, *, dm_bridge: DMBridge | None = None, activity_feed: ActivityFeedCollector | None = None):
         self.browsing = browsing
         self.dm_bridge = dm_bridge if dm_bridge is not None else DMBridge(browsing)
+        self.activity_feed = activity_feed if activity_feed is not None else ActivityFeedCollector(browsing)
         self._poller_task: asyncio.Task | None = None
         self._interaction_task: asyncio.Task | None = None
 
@@ -96,6 +98,7 @@ class InboxRunner:
                     finally:
                         operation_checkpoint.reset(checkpoint)
             dm_result = await self.dm_bridge.sync_once()
+            await self.activity_feed.sync_once()
         except BilibiliAccountExpired:
             await browsing.handle_auth_loss()
             return float(delay)
