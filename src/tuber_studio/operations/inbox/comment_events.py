@@ -35,6 +35,7 @@ from ..kernel.models import ResponseDecision
 from ..kernel.quotas import DailyReplyLimitReached, day_window
 from ..kernel.read_gate import PIPELINE_READ
 from ..kernel.repository import eligible_event_heads, event_scope
+from .opt_out import apply_direct_comment_opt_out
 
 
 def _claims_manager(browsing):
@@ -598,6 +599,11 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     browsing.store.execute(
         "UPDATE browsing_events SET status='context_ready',source_key=? WHERE id=?",
         (canonical, event_row["id"]),
+    )
+    apply_direct_comment_opt_out(
+        browsing, row, thread, source,
+        canonical=canonical, character=character, config=config,
+        social_lookup=social_lookup, trusted_uids=trusted_uids,
     )
     browsing.runtime.relationships.observe(
         row["character_id"],

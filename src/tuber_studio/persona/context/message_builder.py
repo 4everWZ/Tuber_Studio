@@ -13,6 +13,7 @@ from ...core.text import operation_character
 from ..characters.background import front_background
 from ..characters.front_persona import expressive_persona, persona_instructions
 from ..self_model import situation_evidence_boundaries
+from .anti_template import build_volatile_tail
 
 SYSTEM_RULES = (
     "以当前角色的第一人称接话，语气随说话对象和话题变化。角色设定："
@@ -36,6 +37,11 @@ def build_messages(
     operating_account=None,
     actor_formatter=None,
     actor_identity=None,
+    daily_routine="",
+    anti_template_hint="",
+    local_clock="",
+    unreadable_media=False,
+    include_rule_anchor=True,
 ):
     operator_chat = mode == "operator_chat"
     if mode != "live" and not operator_chat:
@@ -152,6 +158,8 @@ def build_messages(
                 resolved_identity["is_owner"] = bool(live_meta.get("_is_owner")) or verified_tier == "bound_owner"
         if isinstance(resolved_identity, dict) and resolved_identity:
             optional["actor_identity"] = resolved_identity
+    if daily_routine and str(daily_routine).strip():
+        optional["daily_routine"] = str(daily_routine).strip()
     if actors:
         optional.update(
             self_actor=actors["self_actor"],
@@ -167,6 +175,18 @@ def build_messages(
     wire_event = {key: value for key, value in event.items() if key not in internal} if internal else event
     speaker = {"operator_chat": "对话者", "direct_message": "来信人"}.get(mode, "观众")
     messages.append({"role": "user", "content": f"当前{speaker}消息：" + json.dumps(wire_event, ensure_ascii=False)})
+    resolved_unreadable = bool(
+        unreadable_media
+        or event.get("media_unreadable")
+        or live_meta.get("media_unreadable")
+    )
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        unreadable_media=resolved_unreadable,
+        local_clock=local_clock,
+        include_rule_anchor=include_rule_anchor,
+    ):
+        messages.append({"role": "user", "content": tail})
     length_instruction = "按当前交流自然决定篇幅。"
     if mode == "live":
         style = character["style"]

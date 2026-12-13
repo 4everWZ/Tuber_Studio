@@ -66,6 +66,7 @@ from ...persona.characters.references import _validate_upload as validate_refere
 from ...persona.characters.references import resolve_reference
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
+from .persona_routine import register_persona_routine_routes
 from .system import ERROR_RESPONSES
 
 try:
@@ -994,3 +995,5 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         else:
             store.set(PERSONA_SCENE_MODE_KEY, body.scene_mode)
         return _scene_mode_view()
+
+    register_persona_routine_routes(app, prefix, deps, runtime, store, settings, ERROR_RESPONSES)

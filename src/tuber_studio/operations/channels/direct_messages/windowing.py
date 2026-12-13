@@ -117,6 +117,14 @@ class DirectMessagesWindowingMixin:
             conversation = self._reply_window(draft, source)
             event["conversation"] = conversation.timeline
             event["conversation_sha256"] = conversation.fingerprint
+            try:
+                source_meta = json.loads(source.get("metadata") or "{}")
+            except (TypeError, ValueError):
+                source_meta = {}
+            if (isinstance(source_meta, dict) and source_meta.get("media_unreadable")) or any(
+                isinstance(item, dict) and item.get("media_unreadable") for item in conversation.timeline
+            ):
+                event["media_unreadable"] = True
         if len(json.dumps(event, ensure_ascii=False)) > 1_000_000:
             raise ValueError("来源上下文过大，保留原文；请整理该楼后重新准备私信")
         return event
@@ -132,7 +140,7 @@ class DirectMessagesWindowingMixin:
         common = "platform=? AND platform_user_id=? AND character_id=? AND account_id=?"
         order = " ORDER BY sequence DESC,sent_at DESC,id DESC"
         incoming = self.store.all(
-            "SELECT i.id,message_id,content,sent_at,sequence,s.incoming_id AS settled,'viewer' AS origin "
+            "SELECT i.id,message_id,content,sent_at,sequence,COALESCE(i.metadata,'{}') AS metadata,s.incoming_id AS settled,'viewer' AS origin "
             "FROM dm_inbox i LEFT JOIN dm_incoming_settlements s ON s.incoming_id=i.id WHERE "
             + common
             + " AND CASE WHEN sequence>0 AND ?>0 THEN sequence<=? ELSE (sent_at,i.id)<=(?,?) END"
@@ -173,12 +181,18 @@ class DirectMessagesWindowingMixin:
         refs, links, public = {}, {}, []
         pending_ids = {message["id"] for message in pending}
         for index, item in enumerate(timeline, 1):
+            try:
+                item_meta = json.loads(item.get("metadata") or "{}") if isinstance(item.get("metadata"), str) else (item.get("metadata") or {})
+            except (TypeError, ValueError):
+                item_meta = {}
             ref = {
                 "message": index,
                 "speaker": item["origin"],
                 "role_label": _ROLE_LABELS.get(item["origin"], item["origin"]),
                 "text": item["content"],
             }
+            if isinstance(item_meta, dict) and item_meta.get("media_unreadable"):
+                ref["media_unreadable"] = True
             if item["origin"] == "viewer" and item["id"] in pending_ids:
                 refs[index] = item["id"]
             public.append(ref)

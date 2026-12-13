@@ -457,6 +457,10 @@ except ImportError:
         metadata: dict[str, Any] | None = None,
         node_id: str = "base",
         title: str = "Base",
+        anecdotes: tuple | list = (),
+        daily_routine: str = "",
+        memories_in_user: bool = False,
+        **_extra: Any,
     ) -> ContextNode:
         sys_msg = build_self_model_system_message(
             character,
@@ -561,6 +565,12 @@ except ImportError:
         objective: str = "",
         extra_context: dict[str, Any] | None = None,
         branch_id: str | None = None,
+        daily_routine: str = "",
+        anti_template_hint: str = "",
+        local_clock: str = "",
+        unreadable_media: bool = False,
+        include_rule_anchor: bool = True,
+        **_extra: Any,
     ) -> ContextNode:
         parts: list[str] = []
         if existing_hot_comments:
@@ -615,6 +625,12 @@ except ImportError:
         extra_context: dict[str, Any] | None = None,
         addressing: dict[str, Any] | None = None,
         video_author: dict[str, Any] | None = None,
+        daily_routine: str = "",
+        anti_template_hint: str = "",
+        local_clock: str = "",
+        unreadable_media: bool = False,
+        include_rule_anchor: bool = True,
+        **_extra: Any,
     ) -> ContextNode:
         confirmed = {str(x) for x in confirmed_bot_comment_ids if x}
         messages: list[dict[str, Any]] = []
@@ -718,6 +734,12 @@ except ImportError:
         parent_id: str | None = None,
         branch_id: str | None = None,
         objective: str = "",
+        daily_routine: str = "",
+        anti_template_hint: str = "",
+        local_clock: str = "",
+        unreadable_media: bool = False,
+        include_rule_anchor: bool = True,
+        **_extra: Any,
     ) -> ContextNode:
         messages: list[dict[str, Any]] = []
         peer_label = f"{peer_name}（UID {peer_uid}）".strip() if peer_name else f"UID {peer_uid}"

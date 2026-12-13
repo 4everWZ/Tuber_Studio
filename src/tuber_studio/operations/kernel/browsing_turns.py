@@ -12,6 +12,13 @@ from ...core.identity import captured_identity, owner_address_label, owner_uids
 from ...core.meter import GenerationMeter
 from ...core.models import content_hash
 from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
+from ...persona.context.anti_template import (
+    build_anti_template_hint,
+    build_volatile_tail,
+    format_volatile_clock,
+)
+from ...persona.control_specs import daily_routine_enabled
+from ...persona.memory.daily import DailyRoutineService
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -184,6 +191,34 @@ def _build_browsing_tree(
         if exp_lines:
             extra_base_blocks.append("过往公开互动经历：\n" + "\n".join(exp_lines))
 
+    browsing = getattr(engine, "browsing", None)
+    store = getattr(browsing, "store", None)
+    runtime = getattr(browsing, "runtime", None)
+    tz_name = str(
+        (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
+        or "Asia/Taipei"
+    )
+    routine_summary = ""
+    if daily_routine_enabled(store) and store is not None:
+        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(store)
+        routine_summary = routine_svc.current_period_summary(
+            character["id"],
+            tz_name=tz_name,
+            character=character,
+        )
+    anti_template_hint = build_anti_template_hint(
+        store,
+        account_id=str(row.get("account_id") or ""),
+        character_id=str(character.get("id") or ""),
+        channel="comment" if not dynamic_source else "dynamic",
+        character=character,
+    )
+    local_clock = format_volatile_clock(tz_name=tz_name)
+    unavailable_materials = any(
+        isinstance(item, dict) and item.get("status") == "unavailable"
+        for item in (comment_materials or ())
+    )
+
     base = build_base_node(
         character,
         channel="video_browsing",
@@ -192,14 +227,35 @@ def _build_browsing_tree(
         actor_identity=bound.get("actor_identity"),
         memories=bound.get("unified_public_memories") or (),
         memory_scope="public",
+        daily_routine=routine_summary,
+        memories_in_user=True,
         video_material=base_video,
         extra_base_blocks=tuple(extra_base_blocks),
     )
     tree = create_context_tree(base)
 
     if dynamic_source:
+        dyn_text = str(dynamic_source.get("text") or "").strip()
+        forwarded_card = (
+            dynamic_source.get("orig")
+            or dynamic_source.get("origin")
+            or dynamic_source.get("forwarded_card")
+            or dynamic_source.get("card")
+        )
+        missing_forwarded_body = isinstance(forwarded_card, dict) and not str(
+            forwarded_card.get("text")
+            or forwarded_card.get("content")
+            or forwarded_card.get("body")
+            or forwarded_card.get("desc")
+            or ""
+        ).strip()
+        dynamic_unreadable = bool(
+            dynamic_source.get("media_unreadable")
+            or not dyn_text
+            or missing_forwarded_body
+        )
         lines = [
-            f"当前动态（dynamic_id {dynamic_source.get('dynamic_id')}）：{dynamic_source.get('text') or ''}",
+            f"当前动态（dynamic_id {dynamic_source.get('dynamic_id')}）：{dyn_text or '[转发卡片/无正文]'}",
             "请判断这条动态是否值得搭话。你可以调用 search_web / recall_history / save_memory，"
             "如果想回复，请像平时刷到熟人动态那样自然写 1-2 句有活人感的话（绝不说脏话、不套「这条我认/我接下了/不得不说/首先…其次…最后…」等模板套话，不在陌生人动态下讨打赏；自家动态收到支持或被调侃恰饭时坦荡自然接住，不演苦情戏也不装清高）；"
             "如果觉得不合适发言，请调用 skip_reply。",
@@ -215,6 +271,13 @@ def _build_browsing_tree(
             )
         )
         branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(lines)})
+        if tail := build_volatile_tail(
+            anti_template_hint=anti_template_hint,
+            unreadable_media=dynamic_unreadable,
+            local_clock=local_clock,
+            include_rule_anchor=True,
+        ):
+            branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
         return tree, branch.node_id
 
     if comment_reply:
@@ -271,6 +334,10 @@ def _build_browsing_tree(
             extra_context=extra_ctx or None,
             addressing=addressing,
             video_author=video_author,
+            anti_template_hint=anti_template_hint,
+            local_clock=local_clock,
+            unreadable_media=unavailable_materials,
+            include_rule_anchor=True,
         )
         return tree, branch.node_id
 
@@ -295,6 +362,9 @@ def _build_browsing_tree(
     branch = fork_top_level_comment_branch(
         tree,
         objective="\n".join(objectives),
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
+        include_rule_anchor=True,
     )
     return tree, branch.node_id
 

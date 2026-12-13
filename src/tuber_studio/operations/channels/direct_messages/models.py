@@ -111,6 +111,8 @@ class IncomingMessage(StrictModel):
     text: str = Field(min_length=1, max_length=4000)
     timestamp: float = Field(ge=0)
     account_id: str = Field(default="", max_length=100)
+    media_unreadable: bool = False
+    metadata: dict = Field(default_factory=dict)
 
 
 class MessageInputChanged(ValueError):

@@ -91,6 +91,7 @@ DISCOVERY_SETTING_FIELDS = frozenset(
         "follow_feed_enabled",
         "work_milestone_enabled",
         "activity_routing",
+        "audience_self_forget_enabled",
     }
 )
 
@@ -116,9 +117,9 @@ INBOX_SETTING_FIELDS = frozenset(
         "follow_feed_enabled",
         "work_milestone_enabled",
         "activity_routing",
+        "audience_self_forget_enabled",
     }
 )
-
 
 class IssueObservation(StrictModel):
     id: str = Field(min_length=1, max_length=200)

@@ -36,11 +36,13 @@ from ..operations.kernel.turns import OperationTurns
 from ..persona.assets.meme_harvester import MemeHarvester
 from ..persona.characters.front_persona import front_identity
 from ..persona.characters.pets import PetAppearances
+from ..persona.context.anti_template import build_anti_template_hint, format_volatile_clock
 from ..persona.context.delivery import comment_scope
 from ..persona.context.manager import ContextManager
 from ..persona.context.tools import build_default_tool_registry
+from ..persona.control_specs import daily_routine_enabled
 from ..persona.memory.core_memory import missing_slots
-from ..persona.memory.daily import DailyMemoryService, MemoryChanged
+from ..persona.memory.daily import DailyMemoryService, DailyRoutineService, MemoryChanged
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
 from .live_frame import build_live_world_state_messages
@@ -90,6 +92,7 @@ class Runtime:
         self._default_chat_llm_tracking = True
         self.voices = VoiceService(settings)
         self.daily_memory = DailyMemoryService(store)
+        self.daily_routine = DailyRoutineService(store)
         self.unified_memory = UnifiedMemoryStore(store)
         # Startup auto-migration of legacy daily_highlights/grounded_memory rows is disabled
         # so Layer 1 Saved Memories stay distilled and legacy tables are queried via Layer 2 recall.
@@ -619,6 +622,27 @@ class Runtime:
             if mode == "live" and getattr(getattr(self, "live", None), "live_scene", None)
             else None
         )
+        tz_name = (
+            business_timezone(getattr(self, "browsing", None))
+            if hasattr(self, "browsing")
+            else (self.live.timezone() if callable(getattr(getattr(self, "live", None), "timezone", None)) else "Asia/Taipei")
+        )
+        routine_summary = ""
+        if daily_routine_enabled(self.store) and hasattr(self, "daily_routine"):
+            routine_summary = self.daily_routine.current_period_summary(
+                character["id"],
+                tz_name=tz_name,
+                character=character,
+            )
+        anti_template_hint = build_anti_template_hint(
+            self.store,
+            account_id=str(event.get("account_id") or ""),
+            character_id=str(character.get("id") or ""),
+            channel=mode,
+            character=character,
+            live_recent=getattr(getattr(self, "live", None), "recent_spoken", ()) if mode == "live" else (),
+        )
+        local_clock = format_volatile_clock(tz_name=tz_name)
         if is_live_world_state:
             messages = build_live_world_state_messages(
                 self.live,
@@ -631,18 +655,27 @@ class Runtime:
                 unified_items=unified_items,
                 daily_memory_enabled=daily_memory_enabled,
                 scene=scene,
+                daily_routine=routine_summary,
+                anti_template_hint=anti_template_hint,
+                local_clock=local_clock,
             )
         else:
-            extra = [{"role": "user", "kind": "context", "content": "与当前话题相关的记忆：" + dump([
-                {"note": row["anecdote"]} for row in organized
-            ])}] if organized else []
+            extra = []
             if unified_items:
                 extra.append(
                     {
-                        "role": "system",
+                        "role": "user",
                         "kind": "context",
                         "content": "已保存的长期记忆（自然承接背景即可，勿生硬复读）：\n"
                         + "\n".join(f"- {item['content']}" for item in unified_items),
+                    }
+                )
+            if organized:
+                extra.append(
+                    {
+                        "role": "user",
+                        "kind": "context",
+                        "content": "与当前话题相关的记忆：" + dump([{"note": row["anecdote"]} for row in organized]),
                     }
                 )
             messages = await context.prepare(
@@ -650,6 +683,9 @@ class Runtime:
                 daily_memory_enabled=daily_memory_enabled,
                 on_memory=remember_dependency,
                 operating_account=operating_account_facts(self.account.status()) if mode == "operator_chat" and hasattr(self, "account") else None,
+                daily_routine=routine_summary,
+                anti_template_hint=anti_template_hint,
+                local_clock=local_clock,
             )
         if mode == "comment_draft":
             from ..operations.channels.mentions import MENTION_INSTRUCTION

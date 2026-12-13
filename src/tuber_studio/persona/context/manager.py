@@ -219,8 +219,35 @@ class ContextManager:
         self.last_key = row["key"]
 
     @staticmethod
-    def parts(character, event, relationship, mode, *, history=(), operating_account=None, actor_formatter=None):
-        scaffold = build_messages(character, event, relationship, mode, history=history, operating_account=operating_account, actor_formatter=actor_formatter)
+    def parts(
+        character,
+        event,
+        relationship,
+        mode,
+        *,
+        history=(),
+        operating_account=None,
+        actor_formatter=None,
+        daily_routine="",
+        anti_template_hint="",
+        local_clock="",
+        unreadable_media=False,
+        include_rule_anchor=True,
+    ):
+        scaffold = build_messages(
+            character,
+            event,
+            relationship,
+            mode,
+            history=history,
+            operating_account=operating_account,
+            actor_formatter=actor_formatter,
+            daily_routine=daily_routine,
+            anti_template_hint=anti_template_hint,
+            local_clock=local_clock,
+            unreadable_media=unreadable_media,
+            include_rule_anchor=include_rule_anchor,
+        )
         prefix = scaffold[:2]
         initial_context = [dict(scaffold[2], kind="context")]
         pending = dict(
@@ -245,6 +272,8 @@ class ContextManager:
     async def prepare(
         self, scope, character, event, relationship=None, mode="live", *, evidence=None, output_tokens=None,
         extra=(), daily_memory_enabled=True, on_memory=None, operating_account=None,
+        daily_routine="", anti_template_hint="", local_clock="", unreadable_media=False,
+        include_rule_anchor=True,
     ):
         row = self.window(scope, character)
         history = self.history_for_model(scope, character, json.loads(row["history"]))
@@ -256,6 +285,11 @@ class ContextManager:
             history=history,
             operating_account=operating_account,
             actor_formatter=self.actor_formatter,
+            daily_routine=daily_routine,
+            anti_template_hint=anti_template_hint,
+            local_clock=local_clock,
+            unreadable_media=unreadable_media,
+            include_rule_anchor=include_rule_anchor,
         )
         if event is None:
             pending = None

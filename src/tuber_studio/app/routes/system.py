@@ -62,8 +62,11 @@ class HeartbeatPolicyPatch(StrictModel):
     curiosity_research_enabled: bool | None = None
     curiosity_max_queries_per_tick: int | None = Field(default=None, ge=0, le=5)
     surface_to_chat: bool | None = None
+    liveness_stall_minutes: int | None = Field(default=None, ge=0, le=1440)
+    daily_digest_enabled: bool | None = None
+    daily_digest_time: str | None = None
 
-    @field_validator("quiet_hours_start", "quiet_hours_end")
+    @field_validator("quiet_hours_start", "quiet_hours_end", "daily_digest_time")
     @classmethod
     def _validate_quiet_clock(cls, value: str | None) -> str | None:
         if value is None:

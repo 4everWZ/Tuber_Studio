@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from ..memory.daily.routine import coarse_period_for_hour
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -190,24 +192,27 @@ class DrawAndGuessContextTool(BaseAgentTool):
 
 
 class LiveAmbientEnvironmentTool(BaseAgentTool):
-    """Injects real-time current date, time, weekday, and ambient real-world context for live stream."""
+    """Provides coarse period context without injecting volatile minute-level clocks into prompt prefixes."""
 
     name = "live_ambient_environment"
-    description = "Provides real-time date/time, weekday, and ambient context for live stream without polling."
+    description = "Provides coarse time period context without volatile minute-level prefix churn."
     kind = ToolKind.CONTEXT_AUGMENT
 
     def __init__(self, live_session=None):
         self.live_session = live_session
 
     def can_handle(self, event: dict[str, Any], context_info: dict[str, Any]) -> bool:
-        return context_info.get("mode") == "live"
+        # Minute-level clock belongs exclusively in the volatile user tail, never in prefix/middle.
+        return False
 
     def execute(self, event: dict[str, Any], context_info: dict[str, Any]) -> dict[str, Any]:
         timezone = self.live_session.timezone() if self.live_session else "Asia/Taipei"
         now = datetime.now(ZoneInfo(timezone))
         weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+        period_label, _ = coarse_period_for_hour(now.hour)
         return {
-            "datetime": now.strftime("%Y年%m月%d日 %H:%M"),
+            "date": now.strftime("%Y年%m月%d日"),
+            "period": period_label,
             "weekday": f"星期{weekdays[now.weekday()]}",
             "timezone": timezone,
         }
@@ -215,7 +220,7 @@ class LiveAmbientEnvironmentTool(BaseAgentTool):
     def render_context(self, data: dict[str, Any] | None) -> str | None:
         if not data:
             return None
-        return f"[直播时钟] {data['datetime']}，{data['weekday']}（{data['timezone']}）。"
+        return f"[直播时段] {data['date']} {data['period']}，{data['weekday']}（{data['timezone']}）。"
 
 
 class LiveBarrageContextTool(BaseAgentTool):

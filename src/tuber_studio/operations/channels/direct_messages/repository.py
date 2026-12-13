@@ -5,7 +5,8 @@ import json
 import re
 import time
 
-from ....infra.platforms.bilibili.messages import message_sequence
+from ....core.store import dump
+from ....infra.platforms.bilibili.messages import message_sequence, parse_dm_history_row
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
@@ -45,6 +46,8 @@ class DirectMessagesRepositoryMixin:
             store.execute("ALTER TABLE dm_attempts ADD COLUMN image_submission TEXT")
         if "account_id" not in {row[1] for row in store.db.execute("PRAGMA table_info(dm_inbox)")}:
             store.execute("ALTER TABLE dm_inbox ADD COLUMN account_id TEXT DEFAULT ''")
+        if "metadata" not in {row[1] for row in store.db.execute("PRAGMA table_info(dm_inbox)")}:
+            store.execute("ALTER TABLE dm_inbox ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
         if "account_id" not in {row[1] for row in store.db.execute("PRAGMA table_info(dm_drafts)")}:
             store.execute("ALTER TABLE dm_drafts ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
         if "video_evidence" not in {row[1] for row in store.db.execute("PRAGMA table_info(dm_drafts)")}:
@@ -55,10 +58,10 @@ class DirectMessagesRepositoryMixin:
             with store.db:
                 store.db.execute("BEGIN IMMEDIATE")
                 store.db.execute(
-                    "CREATE TABLE dm_inbox_scoped(id INTEGER PRIMARY KEY,platform TEXT NOT NULL,message_id TEXT NOT NULL,platform_user_id TEXT NOT NULL,display_name TEXT,content TEXT NOT NULL,sent_at REAL,character_id TEXT,received_at REAL,account_id TEXT NOT NULL DEFAULT '',UNIQUE(platform,account_id,message_id))"
+                    "CREATE TABLE dm_inbox_scoped(id INTEGER PRIMARY KEY,platform TEXT NOT NULL,message_id TEXT NOT NULL,platform_user_id TEXT NOT NULL,display_name TEXT,content TEXT NOT NULL,sent_at REAL,character_id TEXT,received_at REAL,account_id TEXT NOT NULL DEFAULT '',metadata TEXT NOT NULL DEFAULT '{}',UNIQUE(platform,account_id,message_id))"
                 )
                 store.db.execute(
-                    "INSERT INTO dm_inbox_scoped SELECT id,platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,COALESCE(account_id,'') FROM dm_inbox"
+                    "INSERT INTO dm_inbox_scoped SELECT id,platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,COALESCE(account_id,''),COALESCE(metadata,'{}') FROM dm_inbox"
                 )
                 store.db.execute("DROP TABLE dm_inbox")
                 store.db.execute("ALTER TABLE dm_inbox_scoped RENAME TO dm_inbox")
@@ -115,6 +118,9 @@ class DirectMessagesRepositoryMixin:
         message = IncomingMessage.model_validate(value).model_dump()
         if message["timestamp"] > time.time() + 30:
             raise ValueError("私信时间在未来")
+        meta = dict(message.get("metadata") or {})
+        if message.get("media_unreadable"):
+            meta["media_unreadable"] = True
         existing = self.store.one(
             "SELECT * FROM dm_inbox WHERE platform=? AND account_id=? AND message_id=?",
             (message["platform"], message["account_id"], message["message_id"]),
@@ -135,7 +141,7 @@ class DirectMessagesRepositoryMixin:
             return existing["id"], False
         self.store.ensure_user(message["platform"], message["platform_user_id"], message["display_name"])
         identity = self.store.execute(
-            "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id,sequence) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id,sequence,metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (
                 message["platform"],
                 message["message_id"],
@@ -147,6 +153,7 @@ class DirectMessagesRepositoryMixin:
                 time.time(),
                 message["account_id"],
                 sequence,
+                dump(meta),
             ),
         ).lastrowid
         return identity, True
@@ -155,7 +162,8 @@ class DirectMessagesRepositoryMixin:
         count = 0
         receipt_characters = None
         for row in sorted(rows, key=lambda row: (message_sequence(row.get("msg_seqno")), int(row.get("timestamp", 0)))):
-            if row.get("receiver_type", 1) != 1 or row.get("msg_type") != 1 or row.get("msg_status", 0) != 0:
+            parsed = parse_dm_history_row(row)
+            if parsed is None:
                 continue
             sender = str(row.get("sender_uid", ""))
             receiver = str(row.get("receiver_id", ""))
@@ -163,11 +171,7 @@ class DirectMessagesRepositoryMixin:
             sequence = message_sequence(row.get("msg_seqno"))
             if not re.fullmatch(r"[1-9][0-9]{0,19}", msg_key):
                 raise ValueError("平台私信缺少有效消息ID")
-            content = row.get("content")
-            content = json.loads(content) if isinstance(content, str) else content
-            msg_text = content.get("content", "") if isinstance(content, dict) else str(content)
-            if not isinstance(msg_text, str) or not msg_text.strip():
-                continue
+            msg_text = parsed["text"]
             ts = float(row.get("timestamp", 0))
 
             if sender == str(uid) and receiver == str(own_uid):
@@ -178,6 +182,8 @@ class DirectMessagesRepositoryMixin:
                     "text": msg_text,
                     "timestamp": ts,
                     "account_id": str(own_uid),
+                    "media_unreadable": parsed["media_unreadable"],
+                    "metadata": parsed["metadata"],
                 }, sequence=sequence)
                 count += int(fresh)
             elif sender == str(own_uid) and receiver == str(uid):

@@ -95,6 +95,11 @@ def model_comment_materials(materials):
             for item in materials]
 
 
+def has_unavailable_comment_materials(materials) -> bool:
+    """Return True when any prepared comment attachment could not be read."""
+    return any(isinstance(item, dict) and item.get("status") == "unavailable" for item in (materials or ()))
+
+
 def validate_comment_material_sources(materials, items, comment_id):
     used = {item["source"] for item in materials if item.get("status") == "read"}
     if not used:

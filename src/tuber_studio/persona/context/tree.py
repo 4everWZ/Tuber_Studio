@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from ...core.agent_types import ContextNode, ContextTree, MemoryItem, MemoryScope, parse_memory_scope
 from ..self_model import build_metacognitive_profile, render_self_model_prompt
+from .anti_template import build_volatile_tail
 from .subtitles import timestamp
 
 DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000
@@ -465,6 +466,55 @@ def _format_memories_block(memories: Iterable[MemoryItem | dict[str, Any] | str]
     )
 
 
+def _format_anecdotes_block(anecdotes: Sequence[Any]) -> str:
+    items: list[str] = []
+    for entry in anecdotes or ():
+        if isinstance(entry, dict):
+            text = str(entry.get("anecdote") or entry.get("content") or entry.get("text") or "").strip()
+        else:
+            text = str(entry or "").strip()
+        if text:
+            items.append(f"- {text}")
+    if not items:
+        return ""
+    return "近期生活与社群新鲜事：\n" + "\n".join(items)
+
+
+def _detect_unreadable_comment_media(extra_context: dict[str, Any] | None) -> bool:
+    if not isinstance(extra_context, dict):
+        return False
+    if extra_context.get("unreadable_media") or extra_context.get("media_unreadable"):
+        return True
+    for key in ("comment_materials", "materials", "comment_attachments"):
+        items = extra_context.get(key)
+        if isinstance(items, (list, tuple)):
+            for item in items:
+                if isinstance(item, dict) and str(item.get("status") or "").strip().lower() == "unavailable":
+                    return True
+    for card_key in ("forwarded_card", "orig_card", "origin_dynamic", "dynamic_card"):
+        card = extra_context.get(card_key)
+        if isinstance(card, dict):
+            if card.get("media_unreadable"):
+                return True
+            body = str(card.get("text") or card.get("content") or card.get("body") or card.get("desc") or "").strip()
+            if not body:
+                return True
+    return False
+
+
+def _detect_unreadable_dm_media(items: Sequence[dict[str, Any]]) -> bool:
+    for item in items or ():
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        if item.get("media_unreadable") or meta.get("media_unreadable"):
+            return True
+        text = str(item.get("text") if item.get("text") is not None else (item.get("content") or "")).strip()
+        if "[图片消息·当前无法查看画面]" in text or "[分享卡片·当前无法读取正文]" in text:
+            return True
+    return False
+
+
 def build_base_node(
     character: dict[str, Any],
     *,
@@ -478,6 +528,9 @@ def build_base_node(
     extra_context: dict[str, Any] | None = None,
     memories: Iterable[MemoryItem | dict[str, Any] | str] = (),
     memory_scope: str | MemoryScope = MemoryScope.PUBLIC,
+    anecdotes: Sequence[Any] = (),
+    daily_routine: str = "",
+    memories_in_user: bool = False,
     video_material: dict[str, Any] | None = None,
     first_impression: str = "",
     extra_base_blocks: Sequence[str] = (),
@@ -515,13 +568,26 @@ def build_base_node(
             compact=compact,
         )
     ]
-    if mem_block := _format_memories_block(memories, resolved_scope):
+    mem_block = _format_memories_block(memories, resolved_scope)
+    if mem_block and not memories_in_user:
         sys_parts.append(mem_block)
     for block in extra_base_blocks:
         if isinstance(block, str) and block.strip():
             sys_parts.append(block.strip())
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": "\n\n".join(sys_parts)}]
+    if memories_in_user:
+        slow_user_parts: list[str] = []
+        if mem_block:
+            slow_user_parts.append(mem_block)
+        if anecdote_block := _format_anecdotes_block(anecdotes):
+            slow_user_parts.append(anecdote_block)
+        if slow_user_parts:
+            messages.append({"role": "user", "content": "\n\n".join(slow_user_parts)})
+    elif anecdote_block := _format_anecdotes_block(anecdotes):
+        messages.append({"role": "user", "content": anecdote_block})
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
     degraded = False
     meta = dict(metadata or {})
 
@@ -611,8 +677,16 @@ def fork_top_level_comment_branch(
     objective: str = "",
     extra_context: dict[str, Any] | None = None,
     branch_id: str | None = None,
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
+    unreadable_media: bool = False,
+    include_rule_anchor: bool = True,
 ) -> ContextNode:
     """Fork a top-level video comment/reaction branch sharing the immutable Video Base."""
+    messages: list[dict[str, Any]] = []
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
     lines = ["【当前分支：视频评论区主评】"]
     if existing_hot_comments:
         lines.append("当前评论区已有部分热门/近期评论（避免跟风复读相同内容）：")
@@ -631,6 +705,14 @@ def fork_top_level_comment_branch(
         "抓一个具体细节或槽点直接开聊，别写复述全片的长评。"
         "想发就直接输出纯文本评论（或先按需调用工具查证/看帧/补读片段/点赞）；不发则调用 skip_reply。"
     )
+    messages.append({"role": "user", "content": "\n".join(lines)})
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
+        local_clock=local_clock,
+        include_rule_anchor=include_rule_anchor,
+    ):
+        messages.append({"role": "user", "content": tail})
     return _branch_node(
         tree,
         parent_id=parent_id,
@@ -638,7 +720,7 @@ def fork_top_level_comment_branch(
         channel="top_level_comment",
         scope="top_level",
         title="视频主评分支",
-        messages=[{"role": "user", "content": "\n".join(lines)}],
+        messages=messages,
     )
 
 
@@ -722,6 +804,11 @@ def fork_comment_floor_branch(
     extra_context: dict[str, Any] | None = None,
     addressing: dict[str, Any] | None = None,
     video_author: dict[str, Any] | None = None,
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
+    unreadable_media: bool = False,
+    include_rule_anchor: bool = True,
 ) -> ContextNode:
     """Fork a per-root_id comment floor branch including owner manual takeover turns."""
     root_str = str(root_id).strip()
@@ -739,6 +826,8 @@ def fork_comment_floor_branch(
     by_id = {item["comment_id"]: item for item in normalized_items if item["comment_id"]}
 
     messages: list[dict[str, Any]] = []
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
     header = [f"【当前分支：评论楼内对话 (root_id={root_str})】"]
     is_self_channel = bool(video_author and video_author.get("is_self"))
     if video_author:
@@ -864,6 +953,13 @@ def fork_comment_floor_branch(
         "若需查证或跳过，调用对应工具（如 search_web、read_video_segment、inspect_video_frames、skip_reply、queue_dm_handoff）。"
     )
     messages.append({"role": "user", "content": "\n".join(cue_lines)})
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
+        local_clock=local_clock,
+        include_rule_anchor=include_rule_anchor,
+    ):
+        messages.append({"role": "user", "content": tail})
 
     return _branch_node(
         tree,
@@ -891,6 +987,11 @@ def fork_dm_session_branch(
     parent_id: str | None = None,
     branch_id: str | None = None,
     objective: str = "",
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
+    unreadable_media: bool = False,
+    include_rule_anchor: bool = True,
 ) -> ContextNode:
     """Fork a DM session branch including owner manual takeover turns and pending inbox items."""
     peer_uid_str = str(peer_uid).strip()
@@ -924,7 +1025,10 @@ def fork_dm_session_branch(
             "\n身份核验：对方是已核验的老熟人，可自然熟络回信；"
             "外部私信严禁泄露号主私有信息或后台控制面。"
         )
-    messages: list[dict[str, Any]] = [
+    messages: list[dict[str, Any]] = []
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
+    messages.append(
         {
             "role": "user",
             "content": (
@@ -934,7 +1038,7 @@ def fork_dm_session_branch(
                 + tier_note
             ),
         }
-    ]
+    )
     if source_comment:
         src_bits = ["[触发本次私信的公开评论来源]"]
         if bvid := source_comment.get("bvid") or source_comment.get("video_id"):
@@ -980,6 +1084,18 @@ def fork_dm_session_branch(
             "若来信已由人工接管完整回答或无需回复，请调用 skip_reply。",
         }
     )
+    detected_unreadable = (
+        unreadable_media
+        or _detect_unreadable_dm_media(conversation)
+        or _detect_unreadable_dm_media(open_messages)
+    )
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        unreadable_media=detected_unreadable,
+        local_clock=local_clock,
+        include_rule_anchor=include_rule_anchor,
+    ):
+        messages.append({"role": "user", "content": tail})
     return _branch_node(
         tree,
         parent_id=parent_id,
@@ -1004,9 +1120,16 @@ def fork_owner_chat_branch(
     extra_context: dict[str, Any] | None = None,
     parent_id: str | None = None,
     branch_id: str | None = None,
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
+    unreadable_media: bool = False,
+    include_rule_anchor: bool = False,
 ) -> ContextNode:
     """Fork an owner chat branch from a Base node while keeping Base prefix byte-identical."""
     messages: list[dict[str, Any]] = []
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
     for item in history:
         role = str(item.get("role") or "").strip()
         if role not in {"user", "assistant", "tool"}:
@@ -1022,6 +1145,13 @@ def fork_owner_chat_branch(
         )
     if current_message:
         messages.append({"role": "user", "content": current_message})
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        unreadable_media=unreadable_media,
+        local_clock=local_clock,
+        include_rule_anchor=include_rule_anchor,
+    ):
+        messages.append({"role": "user", "content": tail})
     return _branch_node(
         tree,
         parent_id=parent_id,

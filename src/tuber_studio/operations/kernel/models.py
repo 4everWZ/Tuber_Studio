@@ -145,6 +145,7 @@ class BrowsingPolicy(StrictModel):
     report_enabled: bool = True
     trusted_uids: list[str] = Field(default_factory=list, max_length=50)
     social_graph_sync_enabled: bool = True
+    audience_self_forget_enabled: bool = True
 
     @field_validator("activity_routing", mode="before")
     @classmethod

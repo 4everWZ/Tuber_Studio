@@ -14,6 +14,11 @@ from ..core.identity import (
 from ..core.store import dump
 from ..persona.characters.background import front_background
 from ..persona.characters.front_persona import expressive_persona
+from ..persona.context.anti_template import (
+    build_volatile_tail,
+    expression_budget_hint,
+    format_volatile_clock,
+)
 from ..persona.context.message_builder import SYSTEM_RULES
 from ..persona.self_model import situation_evidence_boundaries
 
@@ -30,6 +35,9 @@ def build_live_world_state_messages(
     unified_items: list[dict[str, Any]],
     daily_memory_enabled: bool,
     scene: Any,
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
 ) -> list[dict[str, Any]]:
     """Build compact stateless World-State prompt messages without ContextManager history."""
     system_content = SYSTEM_RULES + json.dumps(expressive_persona(character), ensure_ascii=False)
@@ -76,6 +84,8 @@ def build_live_world_state_messages(
     narrative_text = str(narrative.get("text") or "").strip()
     if narrative_text:
         slow_sections.append("【本场气氛小结·仅供叙事连贯参考，非事实依据】\n" + narrative_text)
+    if daily_routine and str(daily_routine).strip():
+        slow_sections.append(str(daily_routine).strip())
     if slow_sections:
         messages.append({"role": "user", "content": "\n\n".join(slow_sections)})
 
@@ -152,6 +162,19 @@ def build_live_world_state_messages(
         else event
     )
     messages.append({"role": "user", "content": "当前观众消息：" + json.dumps(wire_event, ensure_ascii=False)})
+    tz_name = live.timezone() if callable(getattr(live, "timezone", None)) else "Asia/Taipei"
+    resolved_anti = anti_template_hint or expression_budget_hint(
+        getattr(live, "recent_spoken", ()),
+        character=character,
+    )
+    resolved_clock = local_clock or format_volatile_clock(tz_name=tz_name)
+    if tail := build_volatile_tail(
+        anti_template_hint=resolved_anti,
+        unreadable_media=bool(event.get("media_unreadable") or live_meta.get("media_unreadable")),
+        local_clock=resolved_clock,
+        include_rule_anchor=True,
+    ):
+        messages.append({"role": "user", "content": tail})
     style = character["style"]
     messages.append(
         {

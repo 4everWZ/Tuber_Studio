@@ -11,6 +11,13 @@ from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics, validate_operation_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID
+from ....persona.context.anti_template import (
+    build_anti_template_hint,
+    build_volatile_tail,
+    format_volatile_clock,
+)
+from ....persona.control_specs import daily_routine_enabled
+from ....persona.memory.daily import DailyRoutineService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
     ContextNode,
@@ -295,6 +302,27 @@ async def evaluate_native_dynamic(
     """Run native multi-turn dynamic post drafting supporting grounded & standalone posts."""
     runtime = service.runtime
     snapshot = runtime_identity(runtime, char, evaluation_account or None)
+    browsing = getattr(runtime, "browsing", None)
+    tz_name = str(
+        (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
+        or "Asia/Taipei"
+    )
+    routine_summary = ""
+    if daily_routine_enabled(service.store):
+        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(service.store)
+        routine_summary = routine_svc.current_period_summary(
+            char["id"],
+            tz_name=tz_name,
+            character=char,
+        )
+    anti_template_hint = build_anti_template_hint(
+        service.store,
+        account_id=str(evaluation_account or ""),
+        character_id=str(char.get("id") or ""),
+        channel="dynamic",
+        character=char,
+    )
+    local_clock = format_volatile_clock(tz_name=tz_name)
     base = build_base_node(
         char,
         channel="dynamic_post",
@@ -302,11 +330,13 @@ async def evaluate_native_dynamic(
         operating_account=snapshot,
         memories=[item.get("content") or "" for item in unified_public],
         memory_scope="public",
+        daily_routine=routine_summary,
+        memories_in_user=True,
     )
     tree = create_context_tree(base)
 
     recent_block = "\n".join(f"- {p.get('content', '')}" for p in recent_posts[:6] if p.get("content"))
-    parts = [f"当前时间：{current_time}"]
+    parts = []
     if recent_block:
         parts.append("近期带发布回执的动态正文（供去重）：\n" + recent_block)
     if related_posts:
@@ -336,6 +366,12 @@ async def evaluate_native_dynamic(
         )
     )
     branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(parts)})
+    if tail := build_volatile_tail(
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
+        include_rule_anchor=True,
+    ):
+        branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
 
     tool_session = OperationToolSession(
         channel="dynamic_post",

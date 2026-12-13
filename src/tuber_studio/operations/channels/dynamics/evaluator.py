@@ -17,8 +17,11 @@ from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme
 from ....persona.characters.front_persona import expressive_persona
+from ....persona.context.anti_template import VOLATILE_RULE_ANCHOR, build_anti_template_hint
 from ....persona.context.delivery import memory_source_allowed
+from ....persona.control_specs import daily_routine_enabled
 from ....persona.memory import recall as recall_memory
+from ....persona.memory.daily import DailyRoutineService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
@@ -692,6 +695,27 @@ class DynamicsEvaluatorMixin:
                         unified_public = unified_store.for_prompt("public", character_id=char["id"], limit=15) if unified_store is not None else []
                         if unified_public:
                             payload["unified_public_memories"] = [item["content"] for item in unified_public]
+                        browsing = getattr(self.runtime, "browsing", None)
+                        tz_name = str(
+                            (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
+                            or "Asia/Taipei"
+                        )
+                        if daily_routine_enabled(self.store):
+                            routine_svc = getattr(self.runtime, "daily_routine", None) or DailyRoutineService(self.store)
+                            payload["daily_routine"] = routine_svc.current_period_summary(
+                                char["id"],
+                                tz_name=tz_name,
+                                character=char,
+                            )
+                        if anti_hint := build_anti_template_hint(
+                            self.store,
+                            account_id=str(evaluation_account or ""),
+                            character_id=str(char.get("id") or ""),
+                            channel="dynamic",
+                            character=char,
+                        ):
+                            payload["anti_template_hint"] = anti_hint
+                        payload["rule_anchor"] = VOLATILE_RULE_ANCHOR
                         payload["public_sources"] = public_sources
                         account = getattr(self.account, "display_account_id", lambda: "")()
                         payload["related_posts"] = self._related_posts(char, account, sources)

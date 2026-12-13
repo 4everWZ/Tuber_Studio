@@ -10,7 +10,7 @@ from ....infra.platforms.bilibili.account import cached_account_actor
 from ...kernel.control import canonical_intent
 from ...kernel.inputs import bind_response_actors
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
-from .materials import model_comment_materials, prepare_comment_materials
+from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
 from .timeline import comment_source, comment_thread_context
 from .turns import generate_native_comment_reply, should_use_native_comment_turns
 
@@ -136,6 +136,8 @@ class CommentsDrafterMixin:
         if automatic and browsing:
             event["video_evidence"] = await browsing.comment_evidence(row, character)
         materials = await self._attach_current_materials(browsing, row, event) if browsing else []
+        if has_unavailable_comment_materials(materials):
+            event["media_unreadable"] = True
         if not event["text"].strip() and not event.get("video_evidence") and not any(
             item["status"] == "read" for item in materials
         ):

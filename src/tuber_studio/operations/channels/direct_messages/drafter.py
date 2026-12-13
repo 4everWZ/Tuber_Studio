@@ -14,6 +14,7 @@ from ....core.text import operation_output_diagnostics, validate_operation_text
 from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme
+from ....persona.memory.relationships import detect_memory_opt_out_command
 from ...kernel.control import canonical_intent
 from ...kernel.feedback import (
     FeedbackPublication,
@@ -491,17 +492,36 @@ class DirectMessagesDrafterMixin:
                     return
                 handled = list(window.prior_settled or ())
                 reply_ids = list((window.unanswered_refs or refs).values())
+            dm_source_intent = canonical_intent(
+                draft["platform"],
+                source.get("video_id", "dm"),
+                source.get("comment_id") or source.get("message_id"),
+                character["id"],
+            )
+            browsing = getattr(self.runtime, "browsing", None)
+            self_forget_enabled = (
+                browsing.policy().get("audience_self_forget_enabled", True)
+                if browsing is not None and callable(getattr(browsing, "policy", None))
+                else True
+            )
+            if self_forget_enabled and draft["source_kind"] == "message":
+                opt_cmd = detect_memory_opt_out_command(event["text"])
+                if opt_cmd is not None:
+                    self.runtime.relationships.apply_audience_opt_out(
+                        draft["account_id"],
+                        character["id"],
+                        draft["platform"],
+                        draft["platform_user_id"],
+                        enabled=(opt_cmd == "remember"),
+                        source_id=dm_source_intent,
+                        quote=event["text"],
+                    )
             relationship = self.runtime.relationships.observe(
                 character["id"],
                 draft["platform"],
                 draft["platform_user_id"],
                 draft["display_name"],
-                canonical_intent(
-                    draft["platform"],
-                    source.get("video_id", "dm"),
-                    source.get("comment_id") or source.get("message_id"),
-                    character["id"],
-                ),
+                dm_source_intent,
                 event["text"],
                 account_id=draft["account_id"],
             )

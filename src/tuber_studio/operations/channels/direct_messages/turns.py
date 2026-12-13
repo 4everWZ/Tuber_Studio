@@ -7,6 +7,9 @@ from typing import Any
 from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
+from ....persona.context.anti_template import build_anti_template_hint, format_volatile_clock
+from ....persona.control_specs import daily_routine_enabled
+from ....persona.memory.daily import DailyRoutineService
 from ...kernel.control import resolve_operation_actor
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
@@ -84,6 +87,27 @@ async def generate_native_dm_reply(
         runtime, draft["account_id"], peer_uid, character=character, relationship_view=relationship
     )
 
+    tz_name = str(
+        getattr(getattr(service, "operations", None), "policy", lambda: {})().get("business_timezone")
+        or "Asia/Taipei"
+    )
+    routine_summary = ""
+    if daily_routine_enabled(service.store):
+        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(service.store)
+        routine_summary = routine_svc.current_period_summary(
+            character["id"],
+            tz_name=tz_name,
+            character=character,
+        )
+    anti_template_hint = build_anti_template_hint(
+        service.store,
+        account_id=str(draft.get("account_id") or ""),
+        character_id=str(character.get("id") or ""),
+        channel="direct_message",
+        character=character,
+    )
+    local_clock = format_volatile_clock(tz_name=tz_name)
+
     base = build_base_node(
         character,
         channel="direct_message",
@@ -91,6 +115,8 @@ async def generate_native_dm_reply(
         operating_account=snapshot,
         memories=unified_public,
         memory_scope="public",
+        daily_routine=routine_summary,
+        memories_in_user=True,
         speaker={"uid": peer_uid, "name": peer_name, "relationship": relationship, "actor_identity": peer_identity},
         actor_identity=peer_identity,
     )
@@ -110,6 +136,10 @@ async def generate_native_dm_reply(
         owner_address=owner_address_label(character),
         peer_identity=peer_identity,
         objective=objective,
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
+        unreadable_media=bool(event.get("media_unreadable")),
+        include_rule_anchor=True,
     )
 
     tool_session = OperationToolSession(

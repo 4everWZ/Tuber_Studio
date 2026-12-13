@@ -2,9 +2,10 @@
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StringConstraints, field_validator
 
@@ -28,6 +29,46 @@ def is_familiar(view_or_affinity) -> bool:
         return int(raw if raw is not None else 0) >= FAMILIAR_AFFINITY_THRESHOLD
     except (TypeError, ValueError):
         return False
+
+
+_OPT_OUT_QUOTE_MARKERS_RE = re.compile(r"[「」『』“”‘’\"']")
+_OPT_OUT_INDIRECT_RE = re.compile(
+    r"(?:他说|她说|TA说|有人说|别人说|评论里?说|朋友说|网友说|假如|如果|比如|举例|例句|开玩笑|试着说|不是让你|别真)"
+)
+_OPT_OUT_FORGET_RE = re.compile(
+    r"^(?:(?:麻烦|请|帮我|希望|以后|从现在起|能不能|可以)\s*)*"
+    r"(?:忘了我(?:吧|好吗|行吗)?|忘记我(?:吧|好吗|行吗)?|"
+    r"(?:清除|清空|删除|抹掉|取消)(?:对我)?的?记忆|"
+    r"(?:请)?(?:别|不要)(?:再)?记住我(?:了|吧)?|"
+    r"取消记住我)"
+    r"(?:[，,、\s]*(?:谢谢|感谢|拜托了?|好吗|了))*$"
+)
+_OPT_OUT_REMEMBER_RE = re.compile(
+    r"^(?:(?:麻烦|请|帮我|希望|可以)\s*)*"
+    r"(?:重新记住我(?:吧|好吗)?|恢复记住我(?:吧|好吗)?|"
+    r"再记住我(?:吧|好吗)?|恢复对我的记忆|取消遗忘)"
+    r"(?:[，,、\s]*(?:谢谢|感谢|好吗|了))*$"
+)
+
+
+def detect_memory_opt_out_command(text: str) -> Literal["forget", "remember"] | None:
+    """Deterministically detect explicit direct opt-out/opt-in memory commands while ignoring quotes/indirect speech."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw or len(raw) > 80:
+        return None
+    if _OPT_OUT_QUOTE_MARKERS_RE.search(raw) or _OPT_OUT_INDIRECT_RE.search(raw):
+        return None
+    stripped = re.sub(r"^(?:@\S+\s+)+", "", raw).strip()
+    stripped = stripped.rstrip("！!。.~～呀啊吧啦呢嘛")
+    stripped = re.sub(r"^(?:麻烦|请|帮我)\s*", "", stripped).strip()
+    stripped = stripped.rstrip("！!。.~～呀啊吧啦呢嘛").strip()
+    if not stripped or len(stripped) > 48:
+        return None
+    if _OPT_OUT_FORGET_RE.fullmatch(stripped):
+        return "forget"
+    if _OPT_OUT_REMEMBER_RE.fullmatch(stripped):
+        return "remember"
+    return None
 
 
 def detect_negative_sentiment(text: str) -> int:
@@ -163,6 +204,9 @@ class Relationships:
             "last_interaction_at": data.get("updated_at"),
             "confirmed_at": confirmed_at,
             "source": "operator_confirmed" if confirmed_at else None,
+            "opt_out_source_id": data.get("opt_out_source_id"),
+            "opt_out_updated_at": data.get("opt_out_updated_at"),
+            "opt_out_quote": data.get("opt_out_quote"),
         }
 
     def profile_revision(self, account_id, character_id, platform, uid):
@@ -196,6 +240,48 @@ class Relationships:
             for key in [key for key in self._live_scores if key[1:] == prefix]:
                 del self._live_scores[key]
         return self.profile(account_id, character_id, platform, uid)
+
+    def apply_audience_opt_out(
+        self,
+        account_id,
+        character_id,
+        platform,
+        uid,
+        *,
+        enabled: bool,
+        source_id: str,
+        quote: str = "",
+    ):
+        """Atomically opt a viewer out (clearing affinity/profile) or back in while keeping audit metadata & receipts."""
+        uid_str = str(uid or "").strip()
+        if not uid_str:
+            raise ValueError("需要有效的平台用户 ID")
+        user_id = self.store.ensure_user(platform, uid_str, "")
+        now = time.time()
+        acct = str(account_id or "")
+        relation_table = "account_relations" if acct else "relations"
+        with self.store.db:
+            self.store.db.execute("BEGIN IMMEDIATE")
+            existing = self._data(acct, character_id, user_id)
+            if enabled:
+                data = dict(existing)
+                data["personalization_enabled"] = True
+            else:
+                data = {"personalization_enabled": False}
+            data["opt_out_source_id"] = str(source_id or "")
+            data["opt_out_updated_at"] = now
+            data["opt_out_quote"] = str(quote or "")[:300]
+            data["profile_revision"] = now
+            row_values = (acct, character_id, user_id, dump(data)) if acct else (character_id, user_id, dump(data))
+            self.store.db.execute(
+                f"INSERT OR REPLACE INTO {relation_table} VALUES({','.join('?' for _ in row_values)})",
+                row_values,
+            )
+        if not enabled:
+            prefix = (acct, character_id, platform, uid_str)
+            for key in [key for key in self._live_scores if key[1:] == prefix]:
+                del self._live_scores[key]
+        return self.profile(acct, character_id, platform, uid_str)
 
     @staticmethod
     def _scope(account_id, character_id, user_id):

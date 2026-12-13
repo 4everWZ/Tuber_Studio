@@ -9,6 +9,9 @@ from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.meter import GenerationMeter
 from ....core.models import Reply, content_hash
 from ....core.text import operation_output_diagnostics, validate_comment_body
+from ....persona.context.anti_template import build_anti_template_hint, format_volatile_clock
+from ....persona.control_specs import daily_routine_enabled
+from ....persona.memory.daily import DailyRoutineService
 from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
 from ...kernel.generation import generate_with_recovery, hold_comment_body
 from ...kernel.inputs import bind_response_actors
@@ -21,6 +24,7 @@ from ...kernel.l2_bridge import (
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import bind_mentions, detect_plain_mentions, mention_participants
+from .materials import has_unavailable_comment_materials
 from .timeline import comment_source, comment_thread
 
 
@@ -93,6 +97,28 @@ async def generate_native_comment_reply(
     )
     actor_roles = bound["actor_roles"]
 
+    tz_name = str(
+        (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
+        or "Asia/Taipei"
+    )
+    routine_summary = ""
+    if daily_routine_enabled(store):
+        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(store)
+        routine_summary = routine_svc.current_period_summary(
+            character["id"],
+            tz_name=tz_name,
+            character=character,
+        )
+    anti_template_hint = build_anti_template_hint(
+        store,
+        account_id=str(account_id or ""),
+        character_id=str(character.get("id") or ""),
+        channel="comment",
+        character=character,
+    )
+    local_clock = format_volatile_clock(tz_name=tz_name)
+    unreadable_media = has_unavailable_comment_materials(materials)
+
     base = build_base_node(
         character,
         channel="comment_reply",
@@ -101,6 +127,8 @@ async def generate_native_comment_reply(
         actor_identity=bound.get("actor_identity"),
         memories=unified_public,
         memory_scope="public",
+        daily_routine=routine_summary,
+        memories_in_user=True,
         video_material=video_material,
     )
     tree = create_context_tree(base)
@@ -134,6 +162,10 @@ async def generate_native_comment_reply(
         extra_context=extra_ctx or None,
         addressing=bound["thread"]["addressing"],
         video_author=actor_roles.get("video_author"),
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
+        unreadable_media=unreadable_media,
+        include_rule_anchor=True,
     )
 
     tool_names = ["search_web", "save_memory", "recall_history", "skip_reply"]

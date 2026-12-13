@@ -26,6 +26,65 @@ def message_sequence(value):
     return 0
 
 
+_IGNORED_DM_SYSTEM_TYPES = frozenset({5, 10, 11, 12, 13, 14, 15, 16, 18, 306})
+
+
+def parse_dm_history_row(row: dict) -> dict | None:
+    """Normalize a Bilibili DM history row into text or a structured unreadable-media placeholder.
+
+    Returns ``None`` for group messages, recalled/revoked items, system/control events,
+    or blank text messages. Image (``msg_type == 2``) and share-card/non-text DMs yield
+    structured placeholders marked with ``media_unreadable=True``.
+    """
+    if not isinstance(row, dict):
+        return None
+    if row.get("receiver_type", 1) != 1 or row.get("msg_status", 0) != 0:
+        return None
+    msg_type = row.get("msg_type")
+    if not isinstance(msg_type, int) or isinstance(msg_type, bool) or msg_type in _IGNORED_DM_SYSTEM_TYPES:
+        return None
+    raw_content = row.get("content")
+    parsed_content = raw_content
+    if isinstance(raw_content, str):
+        try:
+            parsed_content = json.loads(raw_content)
+        except ValueError:
+            parsed_content = raw_content
+    if msg_type == 1:
+        msg_text = parsed_content.get("content", "") if isinstance(parsed_content, dict) else str(parsed_content or "")
+        if not isinstance(msg_text, str) or not msg_text.strip():
+            return None
+        return {
+            "text": msg_text,
+            "media_unreadable": False,
+            "media_kind": "text",
+            "metadata": {"msg_type": 1},
+        }
+    if msg_type == 2:
+        meta: dict = {"msg_type": 2, "media_kind": "image", "media_unreadable": True}
+        if isinstance(parsed_content, dict):
+            for key in ("url", "image_url", "width", "height"):
+                if parsed_content.get(key) not in (None, ""):
+                    meta[key] = parsed_content[key]
+        return {
+            "text": "[图片消息·当前无法查看画面]",
+            "media_unreadable": True,
+            "media_kind": "image",
+            "metadata": meta,
+        }
+    meta = {"msg_type": msg_type, "media_kind": "share_card", "media_unreadable": True}
+    if isinstance(parsed_content, dict):
+        title = parsed_content.get("title") or parsed_content.get("source_title")
+        if isinstance(title, str) and title.strip():
+            meta["title"] = title.strip()[:120]
+    return {
+        "text": "[分享卡片·当前无法读取正文]",
+        "media_unreadable": True,
+        "media_kind": "share_card",
+        "metadata": meta,
+    }
+
+
 class MessagePreparationCancelled(asyncio.CancelledError):
     """No final message submission occurred; the reviewed draft can be retained."""
 

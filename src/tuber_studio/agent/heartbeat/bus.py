@@ -23,6 +23,8 @@ HeartbeatEventKind = Literal[
     "curiosity_research",
     "video_candidate",
     "activity_pulse",
+    "liveness_stall",
+    "daily_digest",
     "custom",
 ]
 HeartbeatSeverity = Literal["info", "attention", "urgent"]

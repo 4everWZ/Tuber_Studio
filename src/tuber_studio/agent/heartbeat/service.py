@@ -25,6 +25,7 @@ from ...infra.web_client.search import search_public_web
 from ...operations.facade import business_timezone, heartbeat_pulse_snapshot
 from ...persona.self_model import build_self_model_system_message
 from .bus import AgentEventBus, HeartbeatEvent
+from .digest import build_daily_digest_event
 from .state import (
     HeartbeatStateStore,
     evaluate_snapshot,
@@ -59,8 +60,11 @@ class HeartbeatPolicy(StrictModel):
     curiosity_research_enabled: bool = True
     curiosity_max_queries_per_tick: int = Field(default=2, ge=0, le=5)
     surface_to_chat: bool = True
+    liveness_stall_minutes: int = Field(default=30, ge=0, le=1440)
+    daily_digest_enabled: bool = True
+    daily_digest_time: str = "09:00"
 
-    @field_validator("quiet_hours_start", "quiet_hours_end")
+    @field_validator("quiet_hours_start", "quiet_hours_end", "daily_digest_time")
     @classmethod
     def _validate_quiet_clock(cls, value: str) -> str:
         return validate_hhmm(value)
@@ -550,7 +554,10 @@ class HeartbeatService:
             for s in research_sources[:3]
             if s.get("url")
         ]
+        digest_ev = next((e for e in ordered if e.kind == "daily_digest"), None)
         payload = {"event_ids": [e.event_id for e in ordered], "kinds": [e.kind for e in ordered]}
+        if digest_ev is not None:
+            payload["daily_digest"] = dict(digest_ev.payload)
         with self.store.db:
             self.store.db.execute(
                 "INSERT INTO agent_heartbeat_pulses("
@@ -658,16 +665,32 @@ class HeartbeatService:
                 now=now,
                 bypass_cooldown=bypass_cooldown,
                 clear_bus_cooldown=self.bus.clear_cooldown,
+                liveness_stall_minutes=policy.liveness_stall_minutes,
             )
             suppressions: list[dict[str, Any]] = list(eval_res["suppressions"])
             fault_events: list[tuple[str, HeartbeatEvent]] = eval_res["fault_events"]
+            digest_event = build_daily_digest_event(
+                self.store,
+                self.state_store,
+                tz_name=self._business_tz(),
+                daily_digest_enabled=policy.daily_digest_enabled,
+                daily_digest_time=policy.daily_digest_time,
+                account_id=account_id,
+                char_id=char_id,
+                persisted_state=persisted_state,
+                eval_res=eval_res,
+                now=now,
+                force_brief=force_brief,
+            )
             non_urgent_items: list[tuple[str, HeartbeatEvent, Any]] = [
                 ("attention", ev, None) for ev in eval_res["attention_events"]
             ] + [
                 ("draft:" + tag, ev, fields) for tag, ev, fields in eval_res["draft_events"]
             ] + [
                 ("hot_topic", ev, None) for ev in eval_res["hot_events"]
-            ]
+            ] + (
+                [("daily_digest", digest_event, None)] if digest_event is not None else []
+            )
 
             has_urgent = bool(fault_events)
             gate_reason = (
@@ -727,6 +750,16 @@ class HeartbeatService:
                     emitted_events.append(ev)
                     if is_edge_draft:
                         committed_drafts.append((tag.split(":", 1)[1], meta))
+                    elif tag == "daily_digest":
+                        self.state_store.record_dedup(
+                            char_id,
+                            account_id,
+                            ev.dedup_key,
+                            kind="daily_digest",
+                            digest=str(ev.payload.get("day_key") or ""),
+                            ttl_seconds=172800.0,
+                            now=now,
+                        )
                 else:
                     suppressions.append({"at": now, "reason": res.reason, "dedup_key": ev.dedup_key, "kind": ev.kind, "detail": "bus"})
 
@@ -887,6 +920,9 @@ class HeartbeatService:
             "quiet_hours_start": policy.quiet_hours_start,
             "quiet_hours_end": policy.quiet_hours_end,
             "curiosity_research_enabled": policy.curiosity_research_enabled,
+            "liveness_stall_minutes": policy.liveness_stall_minutes,
+            "daily_digest_enabled": policy.daily_digest_enabled,
+            "daily_digest_time": policy.daily_digest_time,
             "in_quiet_hours": in_quiet,
             "unreplied_pulses": unreplied,
             "pending_summary": pending_summary,

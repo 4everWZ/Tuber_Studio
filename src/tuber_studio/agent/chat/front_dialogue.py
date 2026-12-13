@@ -11,6 +11,8 @@ from fastapi import HTTPException
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
 from ...core.store import dump
+from ...persona.context.anti_template import build_anti_template_hint, format_volatile_clock
+from ...persona.control_specs import daily_routine_enabled
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
 from ..tasks.history import history_preference
 from .assistant_output import AssistantTextStream, assistant_markdown, clock_readout, workbench_fields
@@ -75,7 +77,8 @@ async def _generate_plain_text(provider, messages, *, max_tokens, on_content=Non
 
 
 def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memories=(), task_summaries=(),
-                          account_facts=None, temporary=False, history_enabled=True, clock_hint=""):
+                          account_facts=None, temporary=False, history_enabled=True, clock_hint="",
+                          daily_routine="", anti_template_hint="", local_clock=""):
     owner = owner_address_label(char)
     ref = owner if owner != "你" else "对方"
     role = build_owner_system_prefix(char, request_id, user_text, account_facts=account_facts)
@@ -87,18 +90,16 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
     )
     if not temporary and not history_enabled:
         instruction += f"本轮只提供当前对话；若{ref}问及早先私聊记录而未附带上下文，请直接请{ref}点名或复述相关内容。"
-    if clock_hint:
-        instruction += clock_hint
     messages = [*role, {"role": "system", "content": instruction}]
     if unified_memories:
         messages.append({
-            "role": "system",
+            "role": "user",
             "content": "已记住的长期记忆（自然记在心里作为背景即可，不必刻意背诵或逐字复述）：\n"
             + "\n".join(f"- {item['content']}" for item in unified_memories),
         })
     if notes:
         messages.append({
-            "role": "system",
+            "role": "user",
             "content": "与本轮相关的记忆资料，只作为自然语气背景：" + dump([
                 {
                     "note": entry["anecdote"],
@@ -111,11 +112,19 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
                 for entry in notes
             ]),
         })
+    if daily_routine and str(daily_routine).strip():
+        messages.append({"role": "user", "content": str(daily_routine).strip()})
     if task_summaries:
         messages.append({
-            "role": "system",
+            "role": "user",
             "content": "当前活跃或近期交办摘要（仅供参考，禁止虚构未交付成果）：" + dump(task_summaries[:3]),
         })
+    if anti_template_hint and str(anti_template_hint).strip():
+        messages.append({"role": "user", "content": str(anti_template_hint).strip()})
+    if clock_hint:
+        messages.append({"role": "user", "content": clock_hint})
+    elif local_clock and str(local_clock).strip():
+        messages.append({"role": "user", "content": str(local_clock).strip()})
     return messages
 
 
@@ -151,6 +160,30 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         if data.temporary
         else runtime.unified_memory.for_prompt("owner", character_id=char["id"], limit=15)
     )
+    if isinstance(local, dict):
+        tz_name = str(local.get("timezone") or "Asia/Taipei")
+    else:
+        tz_info = getattr(local, "tzinfo", None)
+        tz_name = str(getattr(tz_info, "key", None) or tz_info or "Asia/Taipei")
+    routine_summary = ""
+    store = getattr(runtime, "store", None)
+    if daily_routine_enabled(store) and hasattr(runtime, "daily_routine"):
+        routine_summary = runtime.daily_routine.current_period_summary(
+            char["id"],
+            tz_name=tz_name,
+            character=char,
+        )
+    anti_template_hint = (
+        ""
+        if data.temporary
+        else build_anti_template_hint(
+            store,
+            character_id=str(char.get("id") or ""),
+            channel="operator_chat",
+            character=char,
+        )
+    )
+    local_clock = "" if data.temporary else format_volatile_clock(tz_name=tz_name)
     prefix = _thin_system_messages(
         char,
         request_id,
@@ -162,10 +195,13 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         temporary=data.temporary,
         history_enabled=history_preference(runtime)["history_enabled"],
         clock_hint=clock_hint,
+        daily_routine=routine_summary,
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
     )
     if discussed_facts is not None:
         prefix.append({
-            "role": "system",
+            "role": "user",
             "content": (
                 "这是只读交谈，本轮没有新交办或修改，请严格按下面附带版本回答。"
                 "选材理由只引用记录中的真实理由，区分对方原话与补充说明；记录没写时坦诚说明。"

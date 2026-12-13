@@ -87,7 +87,7 @@ def build_owner_system_prefix(
         "sender_name": owner_address_label(char),
         "is_operator": True,
     }
-    return build_messages(char, event, {}, "operator_chat", operating_account=account_facts)[:-2]
+    return build_messages(char, event, {}, "operator_chat", operating_account=account_facts)[:2]
 
 
 def build_owner_chat_context(
@@ -99,6 +99,9 @@ def build_owner_chat_context(
     history: tuple | list = (),
     extra_context=None,
     memory_notes: tuple | list = (),
+    daily_routine: str = "",
+    anti_template_hint: str = "",
+    local_clock: str = "",
 ) -> list[dict[str, str]]:
     """Assemble owner-chat prompt messages via L2 ContextTree when available."""
     build_base = getattr(_persona_context_tree, "build_base_node", None)
@@ -112,6 +115,8 @@ def build_owner_chat_context(
             operating_account=account_facts,
             memories=list(memories),
             memory_scope="owner",
+            daily_routine=daily_routine,
+            memories_in_user=True,
         )
         tree = create_tree(base)
         branch = fork_branch(
@@ -119,11 +124,15 @@ def build_owner_chat_context(
             history=list(history),
             current_message=str(event.get("text") or ""),
             extra_context=extra_context,
+            anti_template_hint=anti_template_hint,
+            local_clock=local_clock,
+            include_rule_anchor=True,
         )
         messages = list(render(tree, branch.node_id))
         if memory_notes:
             note_text = "相关记忆资料：" + "\n".join(str(note) for note in memory_notes)
-            messages.insert(-1, {"role": "system", "content": note_text})
+            insert_idx = max(1, len(messages) - 2) if str(event.get("text") or "") else max(1, len(messages) - 1)
+            messages.insert(insert_idx, {"role": "user", "content": note_text})
         return messages
 
     messages = build_messages(
@@ -133,14 +142,17 @@ def build_owner_chat_context(
         "operator_chat",
         history=list(history),
         operating_account=account_facts,
+        daily_routine=daily_routine,
+        anti_template_hint=anti_template_hint,
+        local_clock=local_clock,
     )
     if history:
-        messages[-2:-2] = list(history)
+        messages[-3:-3] = list(history)
     if memory_notes:
-        messages.insert(-1, {"role": "system", "content": "相关记忆资料：" + "\n".join(str(note) for note in memory_notes)})
+        messages.insert(-2, {"role": "user", "content": "相关记忆资料：" + "\n".join(str(note) for note in memory_notes)})
     if memories:
         lines = [f"- {m['content']}" if isinstance(m, dict) else f"- {m}" for m in memories]
-        messages.insert(-1, {"role": "system", "content": "已记住的长期记忆：\n" + "\n".join(lines)})
+        messages.insert(-2, {"role": "user", "content": "已记住的长期记忆：\n" + "\n".join(lines)})
     return messages
 
 

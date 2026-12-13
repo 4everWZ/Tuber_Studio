@@ -326,6 +326,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("published_before", "最晚发布时间戳", "仅发现该时间戳之前发布的视频（0 表示不限）"),
         ("languages", "目标语言列表", "优先筛选的视频语言列表"),
         ("report_enabled", "轮次摘要报告开关", "是否生成本轮浏览摘要记录"),
+        ("audience_self_forget_enabled", "观众自助遗忘记忆开关", "允许观众通过明确指令清除或恢复对其的个性化记忆"),
     )
     for field_name, title, desc in browsing_t0_defs:
         add_model(f"browsing.{field_name}", title, BrowsingPolicy, field_name, description=desc)

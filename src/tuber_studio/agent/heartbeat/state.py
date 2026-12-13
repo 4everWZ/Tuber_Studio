@@ -173,7 +173,12 @@ def is_account_healthy(snapshot: dict[str, Any]) -> bool:
     return isinstance(acct, dict) and acct.get("state") == "logged_in"
 
 
-def collect_urgent_faults(snapshot: dict[str, Any], now: float) -> dict[str, HeartbeatEvent]:
+def collect_urgent_faults(
+    snapshot: dict[str, Any],
+    now: float,
+    *,
+    liveness_stall_minutes: int = 30,
+) -> dict[str, HeartbeatEvent]:
     """Extract all currently active urgent faults keyed by stable fault key."""
     faults: dict[str, HeartbeatEvent] = {}
     disc = snapshot.get("discovery") or {}
@@ -259,6 +264,52 @@ def collect_urgent_faults(snapshot: dict[str, Any], now: float) -> dict[str, Hea
             payload={"uncertain_count": int(writes["uncertain_count"])},
             created_at=now,
         )
+
+    stall_mins = int(liveness_stall_minutes or 0)
+    if stall_mins > 0 and snapshot.get("control_state") != "emergency":
+        disc_active = bool(disc.get("enabled")) and str(disc.get("state") or "").lower() not in {
+            "off",
+            "paused",
+            "stopped",
+            "disabled",
+        }
+        inbox_active = bool(inbox.get("enabled")) and str(inbox.get("state") or "").lower() not in {
+            "off",
+            "paused",
+            "stopped",
+            "disabled",
+        }
+        if disc_active or inbox_active:
+            liveness = snapshot.get("liveness") if isinstance(snapshot.get("liveness"), dict) else {}
+            backlog = int(
+                liveness.get("actionable_backlog")
+                if "actionable_backlog" in liveness
+                else (int(inbox.get("pending_events") or 0) + int(inbox.get("dm_pending") or 0))
+            )
+            last_progress = liveness.get("last_progress_at")
+            if last_progress is None:
+                last_progress = snapshot.get("last_progress_at")
+            if backlog > 0 and last_progress is not None and float(last_progress) > 0:
+                elapsed = float(now) - float(last_progress)
+                if elapsed > stall_mins * 60.0:
+                    faults["fault:liveness:stall"] = HeartbeatEvent(
+                        kind="liveness_stall",
+                        source="liveness",
+                        dedup_key="health:liveness:stall",
+                        severity="urgent",
+                        title="运营自动化疑似停滞",
+                        summary=(
+                            f"自动化处于运行状态且仍有 {backlog} 项待处理任务，"
+                            f"但已超过 {stall_mins} 分钟未推进进展。"
+                        ),
+                        payload={
+                            "last_progress_at": float(last_progress),
+                            "elapsed_minutes": round(elapsed / 60.0, 1),
+                            "actionable_backlog": backlog,
+                            "threshold_minutes": stall_mins,
+                        },
+                        created_at=now,
+                    )
     return faults
 
 
@@ -462,10 +513,15 @@ def evaluate_snapshot(
     now: float,
     bypass_cooldown: bool,
     clear_bus_cooldown=None,
+    liveness_stall_minutes: int = 30,
 ) -> dict[str, Any]:
     """Evaluate snapshot against persisted state into edge-triggered faults, drafts, hot topics, and suppressions."""
     suppressions: list[dict[str, Any]] = []
-    current_faults = collect_urgent_faults(snapshot, now)
+    current_faults = collect_urgent_faults(
+        snapshot,
+        now,
+        liveness_stall_minutes=liveness_stall_minutes,
+    )
     prev_faults = dict(persisted_state.get("active_faults") or {})
     fault_events: list[tuple[str, HeartbeatEvent]] = []
     for fkey, ev in current_faults.items():

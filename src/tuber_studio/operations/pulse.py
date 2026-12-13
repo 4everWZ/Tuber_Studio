@@ -168,6 +168,7 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
                 "error": None,
             },
             "writes": {"uncertain_count": 0, "uncertain_ids": []},
+            "liveness": {"last_progress_at": 0.0, "actionable_backlog": 0},
             "hot_topics": select_video_candidates(None, store=db_store, limit=hot_limit),
         }
 
@@ -247,6 +248,29 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
         raw_attr = getattr(acct_svc, "account_error", None) or getattr(acct_svc, "error", None)
         if isinstance(raw_attr, str) and raw_attr.strip():
             acct_error = raw_attr.strip()
+    last_progress_candidates: list[float] = []
+    for candidate_ts in (
+        getattr(raw, "last_progress_at", None),
+        getattr(discovery_obj, "last_run_at", None),
+        getattr(messages_svc, "last_sync", None),
+    ):
+        if isinstance(candidate_ts, (int, float)) and candidate_ts > 0:
+            last_progress_candidates.append(float(candidate_ts))
+    if db_store is not None:
+        for tbl, col, cond in (
+            ("browsing_intents", "MAX(updated_at)", "1=1"),
+            ("browsing_events", "MAX(timestamp)", "status NOT IN ('pending','queued')"),
+            ("dm_inbox", "MAX(received_at)", "1=1"),
+            ("dm_drafts", "MAX(updated_at)", "1=1"),
+            ("dynamic_posts", "MAX(updated_at)", "1=1"),
+        ):
+            if _table_exists(db_store, tbl):
+                row_ts = db_store.one(f"SELECT {col} AS ts FROM {tbl} WHERE {cond}")
+                if row_ts and row_ts["ts"] is not None and float(row_ts["ts"]) > 0:
+                    last_progress_candidates.append(float(row_ts["ts"]))
+    last_progress_at = max(last_progress_candidates, default=0.0)
+    actionable_backlog = int(inbox_info.get("pending_events") or 0) + int(dm_pending) + int(dyn_pending)
+
     blockers = list(getattr(raw, "blockers", ()) or ())
     return {
         "account_id": account_id,
@@ -256,6 +280,10 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
         "account_error": acct_error,
         "credentials_configured": creds_ok,
         "blockers": blockers,
+        "liveness": {
+            "last_progress_at": last_progress_at,
+            "actionable_backlog": actionable_backlog,
+        },
         "discovery": {
             "state": disc_state,
             "enabled": disc_enabled,
