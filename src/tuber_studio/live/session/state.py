@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import json
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -39,13 +41,14 @@ from ..plugins import (
     build_game_plugins,
     build_live_room_status,
 )
+from ..scene import LiveScene
 from .cold_director import ColdRoomDirector
 from .overrides import LiveOverrideLayer
 from .overtime_theater import OvertimeTheater
 from .rundown import DrawAndGuessFineSettings, RundownManager, TurtleSoupFineSettings
 from .schedules import LiveSchedules
 
-TERMINAL = {"completed", "failed", "cancelled", "expired"}
+TERMINAL = {"completed", "failed", "cancelled", "expired", "skipped"}
 HANDOFF_PLATFORM = "operator_handoff"
 IDLE_AFTER = 90
 IDLE_COOLDOWN = 180
@@ -139,6 +142,15 @@ class LiveSessionState:
         self.recent_barrage = deque(maxlen=20)
         self.recent_activities = deque(maxlen=8)
         self.recent_gifts = deque(maxlen=12)
+        self.recent_spoken: deque[dict[str, Any]] = deque(maxlen=8)
+        self.session_milestones: deque[dict[str, Any]] = deque(maxlen=12)
+        self.narrative_summary: dict[str, Any] = {"text": "", "updated_at": 0.0, "covered_turns": 0}
+        self._completed_spoken_turns: int = 0
+        self._narrative_task: asyncio.Task | None = None
+        self._plugin_intent_cooldowns: dict[tuple[str, str], float] = {}
+        self._owner_arrived: bool = False
+        self._session_started_at: float = time.time()
+        self._runner_live_decisions: bool = False
         self.lookup = LiveLookup()
         self.last_activity = time.monotonic()
         self.idle_attempts = deque(maxlen=2)
@@ -170,7 +182,162 @@ class LiveSessionState:
             "assets": self.settings.assets(character) if show["pets_enabled"] else [],
         }
 
+    def _clear_session_world_state(self) -> None:
+        task = self._narrative_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._narrative_task = None
+        self.recent_spoken.clear()
+        self.session_milestones.clear()
+        self.narrative_summary = {"text": "", "updated_at": 0.0, "covered_turns": 0}
+        self._completed_spoken_turns = 0
+        self._plugin_intent_cooldowns.clear()
+        self._owner_arrived = False
+        self._session_started_at = time.time()
+        self._runner_live_decisions = False
+
+    def record_milestone(self, kind: str, summary: str, *, at: float | None = None) -> dict[str, Any]:
+        clean_kind = str(kind or "event").strip()[:48] or "event"
+        clean_summary = " ".join(str(summary or "").split())[:120]
+        entry = {
+            "kind": clean_kind,
+            "summary": clean_summary,
+            "at": float(time.time() if at is None else at),
+        }
+        self.session_milestones.append(entry)
+        return entry
+
+    def _has_session_history(self) -> bool:
+        if self._completed_spoken_turns > 0 or self.recent_spoken:
+            return True
+        if not self.session_id:
+            return False
+        if self.store.one(
+            "SELECT 1 FROM jobs WHERE session_id=? AND status='completed' LIMIT 1",
+            (self.session_id,),
+        ):
+            return True
+        return bool(
+            self.store.one(
+                "SELECT 1 FROM grounded_memory WHERE scope=? LIMIT 1",
+                ("live:" + self.session_id,),
+            )
+        )
+
+    def project_world_state(self, event=None, *, scene=None) -> dict[str, Any]:
+        """Return a strictly read-only snapshot of current live session world state."""
+        plugins_snap = build_live_room_status(
+            self, "plugins", registry=self.plugin_registry, gift_catalog=self.gift_catalog
+        ).get("plugins", {})
+        music_snap = build_live_room_status(
+            self, "music", registry=self.plugin_registry, gift_catalog=self.gift_catalog
+        ).get("music", {})
+        schedule_snap = build_live_room_status(
+            self, "schedule", registry=self.plugin_registry, gift_catalog=self.gift_catalog
+        ).get("schedule", {})
+        room_ctx = self.room_context(event)
+        plugin_contexts = self.plugin_registry.collect_prompt_contexts(self, event)
+        recent_spoken = [dict(item) for item in self.recent_spoken]
+        milestones = [dict(item) for item in self.session_milestones]
+        meta = (event.get("metadata") or {}) if isinstance(event, dict) else {}
+        owner_present = bool(
+            self._owner_arrived
+            or meta.get("_is_owner")
+            or meta.get("_actor_tier") == "bound_owner"
+            or any(item.get("speaker_tier") == "bound_owner" for item in recent_spoken)
+        )
+        visual_scene = None
+        if isinstance(scene, LiveScene) and self.session_id and scene.current(self.session_id):
+            visual_scene = scene.state
+        return {
+            "session_id": self.session_id,
+            "state": self.state,
+            "muted": bool(self.muted),
+            "owner_present": owner_present,
+            "plugins": plugins_snap,
+            "music": music_snap,
+            "schedule": schedule_snap,
+            "room_context": room_ctx,
+            "plugin_contexts": plugin_contexts,
+            "recent_spoken": recent_spoken,
+            "session_milestones": milestones,
+            "visual_scene": visual_scene,
+        }
+
+    def recall_session_history(self, query: str, *, limit: int = 4) -> dict[str, Any]:
+        """Zero-network recall combining GroundedMemory and completed session jobs/events."""
+        bounded_limit = max(1, min(int(limit), 10))
+        cleaned_query = str(query or "").strip()
+        if not self.session_id or not cleaned_query:
+            return {
+                "query": cleaned_query,
+                "session_id": self.session_id,
+                "memory_evidence": [],
+                "turns": [],
+            }
+        mem = self.runtime.context.memory.retrieve(
+            "live:" + self.session_id,
+            self.runtime.character,
+            cleaned_query,
+            limit=bounded_limit,
+        )
+        terms = set(re.findall(r"[A-Za-z0-9_]{2,}", cleaned_query.lower()))
+        for run in re.findall(r"[\u4e00-\u9fff]+", cleaned_query):
+            if len(run) == 1:
+                terms.add(run)
+            else:
+                terms.update(run[i : i + 2] for i in range(len(run) - 1))
+        rows = self.store.all(
+            "SELECT j.id AS job_id, j.text AS spoken_text, j.updated_at AS completed_at, "
+            "e.event_id AS event_id, e.payload AS payload "
+            "FROM jobs j JOIN events e ON e.id = j.event_id "
+            "WHERE j.session_id = ? AND j.status = 'completed' "
+            "ORDER BY j.updated_at DESC LIMIT 200",
+            (self.session_id,),
+        )
+        scored: list[tuple[int, float, dict[str, Any]]] = []
+        q_lower = cleaned_query.lower()
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"] or {})
+            except (TypeError, ValueError):
+                continue
+            if payload.get("type") == "idle":
+                continue
+            user_text = str(payload.get("text") or "")
+            speaker = str(payload.get("display_name") or "观众")
+            spoken_text = str(row.get("spoken_text") or "")
+            ev_id = str(payload.get("event_id") or row.get("event_id") or "")
+            haystack = f"{speaker}\n{user_text}\n{spoken_text}\n{ev_id}".lower()
+            score = sum(1 for term in terms if term in haystack)
+            if len(q_lower) >= 2 and q_lower in haystack:
+                score += 5
+            if score <= 0:
+                continue
+            scored.append(
+                (
+                    score,
+                    float(row.get("completed_at") or 0.0),
+                    {
+                        "event_id": ev_id,
+                        "type": payload.get("type"),
+                        "speaker": speaker,
+                        "user_text": user_text[:160],
+                        "spoken_text": spoken_text[:160],
+                        "at": float(row.get("completed_at") or 0.0),
+                    },
+                )
+            )
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return {
+            "query": cleaned_query,
+            "session_id": self.session_id,
+            "memory_evidence": mem.get("evidence", [])[:bounded_limit],
+            "turns": [item[2] for item in scored[:bounded_limit]],
+        }
+
     def new_session(self):
+        self._clear_session_world_state()
         self.online_songs.choices.clear()
         self.reset_poll()
         self.recent_barrage.clear()
@@ -269,6 +436,7 @@ class LiveSessionState:
                 "farewell_queued": False,
                 "farewell_done": False,
             }
+            self.record_milestone("wind_down", reason or "直播收尾下播")
             self.wake.set()
             self.online_songs.sync()
         return self.wind_down_status()
@@ -293,13 +461,16 @@ class LiveSessionState:
         if action == "wind_down":
             await self.request_wind_down(reason="人工触发收尾下播", source="manual")
         elif action == "start":
-            if self.state == "stopped":
+            was_stopped = self.state == "stopped"
+            if was_stopped:
                 self.new_session()
             self._wind_down = None
             self.state = "live"
             self.runtime.error = None
             self.cold_director.reset()
             self.overrides.activate_staged()
+            if was_stopped or not self.session_milestones:
+                self.record_milestone("session_start", "直播会话启动")
             if self.online_songs.config()["enabled"]:
                 with contextlib.suppress(ValueError):
                     await self.online_songs.open()
@@ -319,6 +490,7 @@ class LiveSessionState:
         elif action == "stop":
             self.state = "stopped"
             self._wind_down = None
+            self._clear_session_world_state()
             self.online_songs.choices.clear()
             self.reset_poll()
             self.recent_barrage.clear()

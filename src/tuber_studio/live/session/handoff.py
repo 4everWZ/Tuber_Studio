@@ -9,7 +9,7 @@ from uuid import uuid4
 from ...core.models import Event
 from ...core.store import dump
 from ..media import inspect_wav
-from .state import HANDOFF_PLATFORM, TERMINAL
+from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
 
 class LiveSessionHandoffMixin:
@@ -217,16 +217,102 @@ class LiveSessionHandoffMixin:
             event = self.store.event(job["event_id"])["payload"]
             character = self.store.character(job["character_id"], job["character_version"])
             check = json.loads(job["answer_check"]) if job.get("answer_check") else {}
-            if event["type"] not in {"song", "idle"} and event["platform"] != HANDOFF_PLATFORM:
-                if account_id := event["metadata"].get("_live_account"):
+            meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+            if event["type"] == "song":
+                media = json.loads(job["media"]) if job.get("media") else {}
+                title = (media.get("song") or {}).get("title") or event.get("text") or "歌曲"
+                self.record_milestone("song_complete", f"播放完成《{title}》")
+            elif event["type"] != "idle" and event["platform"] != HANDOFF_PLATFORM:
+                if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
-                self.runtime.context.record(
-                    "live:" + job["session_id"],
-                    character,
-                    event,
-                    None if check.get("organized_memory") or "memory_preference_revision" in check else spoken,
-                    memory_kind=check.get("memory_kind"),
+                self.recent_spoken.append(
+                    {
+                        "event_id": event["event_id"],
+                        "speaker": event.get("display_name") or "观众",
+                        "speaker_tier": meta.get("_actor_tier") or "stranger",
+                        "user_text": str(event.get("text") or "")[:160],
+                        "spoken_text": spoken[:160],
+                        "at": time.time(),
+                    }
                 )
+                self._completed_spoken_turns += 1
+                if (meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner") and not self._owner_arrived:
+                    self._owner_arrived = True
+                    self.record_milestone(
+                        "owner_arrival",
+                        f"号主 {event.get('display_name') or '号主'} 到场互动",
+                    )
+                if event["type"] == "gift":
+                    gift_ctx = meta.get("gift_context") if isinstance(meta.get("gift_context"), dict) else {}
+                    coins = int(
+                        gift_ctx.get("coins")
+                        or meta.get("price")
+                        or meta.get("coin")
+                        or meta.get("total_coin")
+                        or 0
+                    )
+                    gift_name = str(
+                        gift_ctx.get("gift_name")
+                        or meta.get("gift_name")
+                        or meta.get("name")
+                        or event.get("text")
+                        or "礼物"
+                    ).strip()
+                    if (
+                        coins >= 10
+                        or gift_ctx.get("executed")
+                        or gift_ctx.get("matched_rule_id")
+                        or meta.get("paid_support") is True
+                    ):
+                        self.record_milestone(
+                            "gift",
+                            f"{event.get('display_name') or '观众'} 送出 {gift_name}（{coins}）",
+                        )
+                plugin_outcomes = meta.get("plugin_outcomes")
+                if isinstance(plugin_outcomes, list) and plugin_outcomes:
+                    first_outcome = plugin_outcomes[0] if isinstance(plugin_outcomes[0], dict) else {}
+                    self.record_milestone(
+                        "live_outcome",
+                        str(first_outcome.get("summary") or f"互动结果：{first_outcome.get('kind') or 'event'}"),
+                    )
+                else:
+                    for kind in LIVE_OUTCOMES:
+                        if kind in meta:
+                            outcome_data = meta[kind] if isinstance(meta[kind], dict) else {}
+                            summary = (
+                                outcome_data.get("summary")
+                                or outcome_data.get("spoken_text")
+                                or f"互动事件：{kind}"
+                            )
+                            self.record_milestone("live_outcome", str(summary))
+                            break
+                live_scope = "live:" + job["session_id"]
+                if str(event.get("text") or "").strip():
+                    self.runtime.context.memory.record(
+                        live_scope, character, event["event_id"], "user", event["text"]
+                    )
+                suppress_assistant = bool(
+                    check.get("organized_memory") or "memory_preference_revision" in check
+                )
+                if not suppress_assistant and spoken and spoken.strip():
+                    self.runtime.context.memory.record(
+                        live_scope,
+                        character,
+                        event["event_id"],
+                        "assistant",
+                        spoken,
+                        kind=check.get("memory_kind") or "role_story",
+                    )
+                new_turns = self._completed_spoken_turns - int(self.narrative_summary.get("covered_turns") or 0)
+                updated_at = float(self.narrative_summary.get("updated_at") or 0.0)
+                baseline = (
+                    updated_at if updated_at > 0 else float(getattr(self, "_session_started_at", 0.0) or 0.0)
+                )
+                elapsed = (time.time() - baseline) if baseline > 0 else 0.0
+                if (new_turns >= 10 or (elapsed >= 600.0 and new_turns >= 4)) and hasattr(
+                    self, "maybe_schedule_narrative_summary"
+                ):
+                    self.maybe_schedule_narrative_summary()
             if event["type"] == "chat" and event["platform"] != HANDOFF_PLATFORM:
                 self.observe_relationship(character, event)
             self.last_played = self.store.job(job["id"])

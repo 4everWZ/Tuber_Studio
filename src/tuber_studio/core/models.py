@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -86,6 +86,21 @@ class Reply(BaseModel):
         if not text:
             raise ValueError("台词为空")
         return text
+
+
+class LivePluginIntent(StrictModel):
+    plugin_id: str = Field(min_length=1, max_length=48)
+    action: str = Field(min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class LiveReply(Reply):
+    plugin_intent: LivePluginIntent | None = None
+
+
+class LiveSkipDecision(StrictModel):
+    skip: Literal[True] = True
+    reason: str = Field(min_length=1, max_length=120)
 
 
 class PublicMentionRequest(StrictModel):

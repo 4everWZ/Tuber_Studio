@@ -43,6 +43,7 @@ from ..persona.memory.core_memory import missing_slots
 from ..persona.memory.daily import DailyMemoryService, MemoryChanged
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
+from .live_frame import build_live_world_state_messages
 
 
 def _comment_actor_formatter(event):
@@ -552,7 +553,17 @@ class Runtime:
             "video_production": self.remotion_skill.status(),
         }
 
-    async def generate_reply(self, scope, character, event, relationship=None, mode="live", *, context=None):
+    async def generate_reply(
+        self,
+        scope,
+        character,
+        event,
+        relationship=None,
+        mode="live",
+        *,
+        context=None,
+        allow_live_decisions: bool = False,
+    ):
         """Generate once with source memory; lexical diagnostics never rewrite speech."""
         if mode == "live" and event.get("platform") == HANDOFF_PLATFORM:
             return await self._generate_handoff_reply(character, event)
@@ -593,26 +604,53 @@ class Runtime:
 
         if memory_refs:
             remember_dependency()
-        extra = [{"role": "user", "kind": "context", "content": "与当前话题相关的记忆：" + dump([
-            {"note": row["anecdote"]} for row in organized
-        ])}] if organized else []
         unified_scope = "owner" if mode == "operator_chat" else "public"
         unified_items = self.unified_memory.for_prompt(unified_scope, character_id=character["id"], limit=15)
-        if unified_items:
-            extra.append(
-                {
-                    "role": "system",
-                    "kind": "context",
-                    "content": "已保存的长期记忆（自然承接背景即可，勿生硬复读）：\n"
-                    + "\n".join(f"- {item['content']}" for item in unified_items),
-                }
-            )
-        messages = await context.prepare(
-            scope, character, event, relationship, mode, evidence=evidence, extra=extra,
-            daily_memory_enabled=preference["enabled"] if preference else not hasattr(self, "browsing"),
-            on_memory=remember_dependency,
-            operating_account=operating_account_facts(self.account.status()) if mode == "operator_chat" and hasattr(self, "account") else None,
+        daily_memory_enabled = preference["enabled"] if preference else not hasattr(self, "browsing")
+        is_live_world_state = (
+            mode == "live"
+            and isinstance(scope, str)
+            and scope.startswith("live:")
+            and hasattr(self, "live")
+            and getattr(self.live, "session_id", None) is not None
         )
+        scene = (
+            self.live.live_scene(self.live.session_id, event)
+            if mode == "live" and getattr(getattr(self, "live", None), "live_scene", None)
+            else None
+        )
+        if is_live_world_state:
+            messages = build_live_world_state_messages(
+                self.live,
+                self.daily_memory,
+                character,
+                event,
+                relationship,
+                evidence=evidence,
+                organized=organized,
+                unified_items=unified_items,
+                daily_memory_enabled=daily_memory_enabled,
+                scene=scene,
+            )
+        else:
+            extra = [{"role": "user", "kind": "context", "content": "与当前话题相关的记忆：" + dump([
+                {"note": row["anecdote"]} for row in organized
+            ])}] if organized else []
+            if unified_items:
+                extra.append(
+                    {
+                        "role": "system",
+                        "kind": "context",
+                        "content": "已保存的长期记忆（自然承接背景即可，勿生硬复读）：\n"
+                        + "\n".join(f"- {item['content']}" for item in unified_items),
+                    }
+                )
+            messages = await context.prepare(
+                scope, character, event, relationship, mode, evidence=evidence, extra=extra,
+                daily_memory_enabled=daily_memory_enabled,
+                on_memory=remember_dependency,
+                operating_account=operating_account_facts(self.account.status()) if mode == "operator_chat" and hasattr(self, "account") else None,
+            )
         if mode == "comment_draft":
             from ..operations.channels.mentions import MENTION_INSTRUCTION
 
@@ -698,11 +736,6 @@ class Runtime:
                 allow_web_fetch=True,
             )
         else:
-            scene = (
-                self.live.live_scene(self.live.session_id, event)
-                if mode == "live" and self.live.live_scene
-                else None
-            )
             reply = None
             if isinstance(scene, LiveScene) and scene.current(self.live.session_id):
                 visual = browsing_visual_provider(getattr(self, "browsing", None), self)
@@ -712,12 +745,47 @@ class Runtime:
                 if reply is None and scene.current(self.live.session_id):
                     messages = scene.annotate(messages)
             if reply is None:
-                reply = (
-                    await self.live.generate_text_reply(generate, messages, character, event)
-                    if mode == "live"
-                    else await generate(messages, character, event["event_id"], event["text"])
-                )
+                if mode == "live":
+                    effective_decisions = allow_live_decisions or bool(
+                        getattr(self.live, "_runner_live_decisions", False)
+                    )
+                    allow_skip = bool(
+                        effective_decisions
+                        and event.get("type") == "chat"
+                        and not event.get("live_outcome")
+                        and not event.get("gift_context")
+                    )
+                    allow_plugin_intent = bool(effective_decisions and self.live.state == "live")
+                    reply = await self.live.generate_text_reply(
+                        generate,
+                        messages,
+                        character,
+                        event,
+                        allow_skip=allow_skip,
+                        allow_plugin_intent=allow_plugin_intent,
+                    )
+                else:
+                    reply = await generate(messages, character, event["event_id"], event["text"])
         self.validate_memory_delivery(memory_audit)
+        if getattr(reply, "skip", False):
+            audit = {
+                "generation_identity": generation_identity,
+                "sources": evidence["evidence"],
+                "required_slots": evidence["required_slots"],
+                "supported_slots": [],
+                "method": "lexical_coverage",
+                "status": "skipped",
+                "semantic_verdict": None,
+                "missing": [],
+                "retried": False,
+                "warning": None,
+                "memory_kind": "role_story",
+                "skipped": True,
+                "skip_reason": getattr(reply, "reason", ""),
+            }
+            if "memory_preference_revision" in memory_audit:
+                audit.update(memory_audit)
+            return reply, audit
         missing = missing_slots(reply.spoken_text, evidence)
         supported = [
             slot

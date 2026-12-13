@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from ...core.identity import resolve_actor_identity
+from ...core.models import LiveReply, LiveSkipDecision, Reply
 from ..activity_filter import ActivitySummary, LiveActivityFilter
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
@@ -373,21 +374,55 @@ class LiveSessionBarrageMixin:
             account_id=event["metadata"].get("_live_account", ""), support=support,
         )
 
-    async def generate_text_reply(self, generate, messages, character, event):
+    async def generate_text_reply(
+        self,
+        generate,
+        messages,
+        character,
+        event,
+        *,
+        allow_skip: bool = False,
+        allow_plugin_intent: bool = False,
+    ):
         options = self.options()
         if options.weather and self.settings.data.get("commercial_mode"):
             options = options.model_copy(update={"weather": None})
         provider = self.runtime.llm
         if _supports_lookup_json(provider):
+            session_recall_reader = (
+                (lambda query, limit=4: self.recall_session_history(query, limit=limit))
+                if self._has_session_history()
+                else None
+            )
+            plugin_actions = (
+                [
+                    item
+                    for item in self.plugin_registry.available_plugin_actions(self)
+                    if item.get("supports_live") is True and item.get("requires_confirmation") is False
+                ]
+                if allow_plugin_intent and self.state == "live"
+                else None
+            )
             return await self.lookup.generate(
                 provider,
                 messages,
                 event["event_id"],
                 options,
                 status_reader=lambda section="all": self.room_status_snapshot(section),
+                session_recall_reader=session_recall_reader,
+                available_plugin_actions=plugin_actions,
+                allow_skip=allow_skip,
+                allow_plugin_intent=allow_plugin_intent and self.state == "live",
             )
         generate_live = getattr(provider, "generate_live", generate)
-        return await generate_live(messages, character, event["event_id"], event["text"])
+        raw = await generate_live(messages, character, event["event_id"], event["text"])
+        if isinstance(raw, dict):
+            if allow_skip and raw.get("skip") is True:
+                return LiveSkipDecision.model_validate(raw)
+            if allow_plugin_intent and "plugin_intent" in raw:
+                return LiveReply.model_validate(raw)
+            return Reply.model_validate(raw)
+        return raw
 
     async def _handle_rundown_command(self, event):
         cmd = (event.text or "").strip()

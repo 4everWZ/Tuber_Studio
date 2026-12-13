@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from pydantic import Field, StrictBool, field_validator
 
-from ..core.models import Reply, StrictModel
+from ..core.models import LiveReply, LiveSkipDecision, Reply, StrictModel
 from ..infra.web_client.fetch import WEB_FETCH_SCHEMA, WebFetchRequest, fetch_excerpt
 
 LOOKUP_TIMEOUT = 2.0
@@ -25,6 +25,27 @@ STATUS_TOOL_SCHEMA = {
         }
     },
     "required": ["status"],
+    "additionalProperties": False,
+}
+RECALL_SESSION_TOOL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "recall_session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+        }
+    },
+    "required": ["recall_session"],
+    "additionalProperties": False,
+}
+SKIP_DECISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "skip": {"type": "boolean", "enum": [True]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 120},
+    },
+    "required": ["skip", "reason"],
     "additionalProperties": False,
 }
 
@@ -98,8 +119,23 @@ class LiveLookup:
         *,
         status_reader=None,
         plugin_tools=None,
+        session_recall_reader=None,
+        available_plugin_actions=None,
+        allow_skip: bool = False,
+        allow_plugin_intent: bool = False,
     ):
-        schema = Reply.model_json_schema()
+        filtered_actions = [
+            dict(item)
+            for item in (available_plugin_actions or ())
+            if isinstance(item, dict)
+            and item.get("supports_live") is True
+            and item.get("requires_confirmation") is False
+            and item.get("plugin_id")
+            and item.get("action")
+        ]
+        use_plugin_intent = bool(filtered_actions) and (allow_plugin_intent or available_plugin_actions is not None)
+        reply_model = LiveReply if use_plugin_intent else Reply
+        schema = reply_model.model_json_schema()
         schema["properties"]["reply_to"]["items"] = {"type": "string", "enum": [event_id]}
         schema["properties"]["reply_to"]["maxItems"] = 1
         choices = [schema, STATUS_TOOL_SCHEMA]
@@ -117,6 +153,30 @@ class LiveLookup:
                 "additionalProperties": False,
             })
             instructions.append('需要查设置地点的天气时选 {"weather":true}。')
+        if callable(session_recall_reader):
+            choices.append(RECALL_SESSION_TOOL_SCHEMA)
+            instructions.append('需要回忆本场早期对话、礼物或事件原文时选 {"recall_session":"关键词"}。')
+        if use_plugin_intent:
+            intent_props = (schema.get("$defs") or {}).get("LivePluginIntent", {}).get("properties", {})
+            plugin_ids = sorted({str(item["plugin_id"]) for item in filtered_actions})
+            action_names = sorted({str(item["action"]) for item in filtered_actions})
+            if "plugin_id" in intent_props and plugin_ids:
+                intent_props["plugin_id"]["enum"] = plugin_ids
+            if "action" in intent_props and action_names:
+                intent_props["action"]["enum"] = action_names
+            candidates = [
+                f"{item['plugin_id']}.{item['action']}({item.get('label') or item['action']})"
+                for item in filtered_actions[:16]
+            ]
+            instructions.append(
+                "仅在明确需要顺势触发已启用插件动作时，可在回复中附带可选 plugin_intent，"
+                "候选动作：" + "、".join(candidates) + "。"
+            )
+        if allow_skip:
+            choices.append(SKIP_DECISION_SCHEMA)
+            instructions.append(
+                '如果当前弹幕无需口播回复（如刷屏或应保持沉默），可选 {"skip":true,"reason":"简短原因"}。'
+            )
         extra_tools = []
         for item in plugin_tools or ():
             if isinstance(item, dict) and isinstance(item.get("schema"), dict):
@@ -139,12 +199,20 @@ class LiveLookup:
             "status" in request
             or "weather" in request
             or "web_fetch" in request
+            or ("recall_session" in request and callable(session_recall_reader))
             or any(
                 tool.get("key") and tool["key"] in request
                 for tool in extra_tools
             )
         ):
-            result = await self._dispatch_tool(options, request, status_reader=status_reader, plugin_tools=extra_tools)
+            result = await self._dispatch_tool(
+                options,
+                request,
+                status_reader=status_reader,
+                plugin_tools=extra_tools,
+                session_recall_reader=session_recall_reader,
+            )
+            second_schema = {"type": "object", "oneOf": [schema, SKIP_DECISION_SCHEMA]} if allow_skip else schema
             request = await generate(
                 [*messages, {
                     "role": "user",
@@ -153,15 +221,25 @@ class LiveLookup:
                     + "（回复台词用于语音朗读：时间、数字与插件名称请使用自然中文口语表达，"
                     + "避免直接输出如 23:30 冒号时刻、百分比符号或英文插件 ID。）",
                 }],
-                schema,
+                second_schema,
                 max_tokens=maximum,
             )
-        reply = Reply.model_validate(request)
+        if allow_skip and isinstance(request, dict) and request.get("skip") is True:
+            return LiveSkipDecision.model_validate(request)
+        reply = reply_model.model_validate(request)
         if any(reference != event_id for reference in reply.reply_to):
             raise ValueError("模型引用了其他事件")
         return reply
 
-    async def _dispatch_tool(self, options, request, *, status_reader=None, plugin_tools=()):
+    async def _dispatch_tool(
+        self,
+        options,
+        request,
+        *,
+        status_reader=None,
+        plugin_tools=(),
+        session_recall_reader=None,
+    ):
         if "status" in request:
             raw_section = request["status"]
             section = "all" if raw_section is True else str(raw_section)
@@ -174,6 +252,18 @@ class LiveLookup:
                 except Exception:
                     return {"状态": "读取直播间状态失败"}
             return {"状态": "当前未挂载直播间状态读取器"}
+        if "recall_session" in request:
+            query = str(request.get("recall_session") or "").strip()
+            if callable(session_recall_reader) and query:
+                try:
+                    async with asyncio.timeout(LOOKUP_TIMEOUT):
+                        res = session_recall_reader(query)
+                        if inspect.isawaitable(res):
+                            res = await res
+                        return res
+                except Exception:
+                    return {"状态": "检索本场历史失败"}
+            return {"状态": "当前无本场历史可检索"}
         if "weather" in request or "web_fetch" in request:
             return await self.read(options, request)
         for tool in plugin_tools:

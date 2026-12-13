@@ -121,7 +121,7 @@ class Store:
             self.db.execute("ALTER TABLE jobs ADD COLUMN media TEXT")
         self.db.execute(
             "UPDATE jobs SET status='cancelled',error='服务重启，取消遗留任务' "
-            "WHERE status NOT IN ('completed','failed','cancelled','expired')"
+            "WHERE status NOT IN ('completed','failed','cancelled','expired','skipped')"
         )
         self.db.execute("UPDATE events SET status='cancelled',reason='服务重启' WHERE status='queued'")
         self.db.execute(

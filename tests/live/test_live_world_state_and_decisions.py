@@ -1,0 +1,500 @@
+"""Tests for M3 live world-state projection, bounded windows, recall, decisions, and narrative summary."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+from tuber_studio.core.live_plugins import (
+    GiftResolution,
+    LiveSessionHost,
+    PluginActionSpec,
+    PluginEventOutcome,
+    PluginManifest,
+)
+from tuber_studio.core.models import Event, LivePluginIntent, LiveReply, Reply
+from tuber_studio.live.options import LiveOptions
+from tuber_studio.live.scene import LiveScene
+from tuber_studio.persona.context import compaction as compaction_mod
+
+
+class _Overlay:
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+
+    async def send_json(self, message: dict[str, Any]) -> None:
+        self.messages.append(message)
+
+
+async def _wait_for(predicate, *, timeout: float = 3.0):
+    async with asyncio.timeout(timeout):
+        while not (result := predicate()):
+            await asyncio.sleep(0.01)
+        return result
+
+
+class _DemoDecisionPlugin:
+    """Character-agnostic live plugin exercising supports_live, requires_confirmation, and scene sync."""
+
+    manifest = PluginManifest(
+        id="demo_board",
+        name="互动题板",
+        category="capability",
+        exclusive_slots=["none"],
+        can_rotate=False,
+        graceful_boundary="immediate",
+        default_enabled=True,
+        actions=[
+            PluginActionSpec(
+                action="ping_board",
+                label="更新题板",
+                supports_live=True,
+                requires_confirmation=False,
+            ),
+            PluginActionSpec(
+                action="danger_reset",
+                label="高危重置",
+                supports_live=True,
+                requires_confirmation=True,
+            ),
+            PluginActionSpec(
+                action="offline_only",
+                label="仅后台动作",
+                supports_live=False,
+                requires_confirmation=False,
+            ),
+        ],
+    )
+
+    def __init__(self, *, fail_on_exec: bool = False, flip_layout_on_exec: bool = False) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.fail_on_exec = fail_on_exec
+        self.flip_layout_on_exec = flip_layout_on_exec
+
+    def status(self, host: LiveSessionHost) -> dict[str, Any]:
+        return {"calls": len(self.calls)}
+
+    def is_active(self, host: LiveSessionHost) -> bool:
+        return bool(self.calls)
+
+    def has_blocking_task(self, host: LiveSessionHost) -> bool:
+        return False
+
+    async def on_activate(self, host: LiveSessionHost) -> dict[str, Any]:
+        return {"ok": True}
+
+    async def on_deactivate(self, host: LiveSessionHost, *, graceful: bool = True) -> dict[str, Any]:
+        return {"ok": True}
+
+    async def on_event(
+        self,
+        host: LiveSessionHost,
+        event: Any,
+        gift_resolution: GiftResolution | None = None,
+    ) -> PluginEventOutcome | None:
+        return None
+
+    async def on_tick(self, host: LiveSessionHost, *, now: float | None = None) -> dict[str, Any] | None:
+        return None
+
+    async def execute_action(
+        self,
+        host: LiveSessionHost,
+        action: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if self.fail_on_exec:
+            raise RuntimeError("plugin execution failed")
+        payload = dict(params or {})
+        self.calls.append((action, payload))
+        if self.flip_layout_on_exec:
+            host.media.set_layout(layout="game")
+        return {"action": action, "params": payload}
+
+    def prompt_context(self, host: LiveSessionHost, event: Any = None) -> dict[str, Any] | None:
+        if not self.calls:
+            return None
+        return {"last_action": self.calls[-1][0]}
+
+
+async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_recall(
+    runtime, store, monkeypatch
+):
+    async def forbidden_prepare(*args, **kwargs):
+        raise AssertionError("ContextManager.prepare must not run for live:<session_id>")
+
+    async def forbidden_compact(*args, **kwargs):
+        raise AssertionError("compact_history must never run for live:<session_id>")
+
+    monkeypatch.setattr(runtime.context, "prepare", forbidden_prepare)
+    monkeypatch.setattr(compaction_mod, "compact_history", forbidden_compact)
+
+    captured_frames: list[list[dict[str, Any]]] = []
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        captured_frames.append(messages)
+        user_msg = next(m for m in messages if m["content"].startswith("当前观众消息："))
+        ev = json.loads(user_msg["content"].split("：", 1)[1])
+        if ev["event_id"] == "turn-0":
+            return Reply(
+                spoken_text="我去了珊瑚铺，店主小壳送我三份海苔饭团。",
+                reply_to=[event_id],
+            )
+        return Reply(spoken_text=f"收到{ev['display_name']}的弹幕啦。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+
+    await runtime.control("start")
+    overlay = _Overlay()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    # Start milestone recorded on start
+    assert any(m["kind"] == "session_start" for m in runtime.live.session_milestones)
+
+    # recent_spoken must remain empty until overlay ended ACK
+    first_res = await runtime.live.submit(
+        Event(event_id="turn-0", platform="bilibili", platform_user_id="1001", display_name="阿哲", text="刚才去了哪里？")
+    )
+    first_play = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == first_res["job_id"]), None)
+    )
+    ack0 = {"job_id": first_play["job_id"], "playback_token": first_play["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack0 | {"type": "started"})
+    assert len(runtime.live.recent_spoken) == 0
+
+    assert await runtime.live.acknowledge(owner, ack0 | {"type": "ended"})
+    assert len(runtime.live.recent_spoken) == 1
+    assert runtime.live.recent_spoken[0]["event_id"] == "turn-0"
+    assert runtime.live._completed_spoken_turns == 1
+
+    # Run 31 more live turns (total 32 turns)
+    for idx in range(1, 32):
+        res = await runtime.live.submit(
+            Event(
+                event_id=f"turn-{idx}",
+                platform="bilibili",
+                platform_user_id=f"u-{idx}",
+                display_name=f"观众{idx}",
+                text=f"第{idx}轮日常闲聊话题",
+            )
+        )
+        play = await _wait_for(
+            lambda jid=res["job_id"]: next(
+                (m for m in overlay.messages if m["type"] == "play" and m["job_id"] == jid), None
+            )
+        )
+        ack = {"job_id": play["job_id"], "playback_token": play["playback_token"]}
+        assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+        assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+        await _wait_for(lambda: not runtime.live.busy)
+
+    # Bounded at 8 and early turn slid out of recent_spoken
+    assert len(runtime.live.recent_spoken) == 8
+    assert all(entry["event_id"] != "turn-0" for entry in runtime.live.recent_spoken)
+    assert runtime.live._completed_spoken_turns == 32
+
+    # context_windows.history never written for live:<session_id>
+    live_windows = store.all("SELECT * FROM context_windows WHERE mode LIKE 'live:%'")
+    assert live_windows == []
+
+    # GroundedMemory + recall_session_history still recall turn-0 after sliding out
+    recalled = runtime.live.recall_session_history("珊瑚铺 海苔饭团", limit=4)
+    assert any(item["event_id"] == "turn-0" for item in recalled["memory_evidence"])
+    assert any(item["event_id"] == "turn-0" for item in recalled["turns"])
+
+    # LiveLookup uses recall_session tool cleanly while keeping final_messages[:-1] == initial_messages[:-1]
+    lookup_calls: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+
+    async def fake_live_json(messages, schema, *, max_tokens):
+        lookup_calls.append((messages, schema))
+        if len(lookup_calls) == 1:
+            return {"recall_session": "珊瑚铺 海苔饭团"}
+        return {"spoken_text": "刚刚在珊瑚铺收到三份海苔饭团呀！", "reply_to": ["ask-recall"]}
+
+    runtime.llm.generate_live_json = fake_live_json
+    runtime.live.set_options(LiveOptions(web_fetch=False, weather=None))
+    reply, _ = await runtime.generate_reply(
+        "live:" + runtime.live.session_id,
+        runtime.character,
+        Event(event_id="ask-recall", text="还记得你刚去哪买饭团了吗？").model_dump(mode="json"),
+    )
+    assert "珊瑚铺" in reply.spoken_text
+    assert len(lookup_calls) == 2
+    assert any("recall_session" in branch.get("properties", {}) for branch in lookup_calls[0][1]["oneOf"])
+    assert "珊瑚铺" in lookup_calls[1][0][-1]["content"]
+    assert lookup_calls[1][0][:-1] == lookup_calls[0][0][:-1]
+
+    # stop clears bounded live state
+    await runtime.control("stop")
+    assert len(runtime.live.recent_spoken) == 0
+    assert len(runtime.live.session_milestones) == 0
+    assert runtime.live._completed_spoken_turns == 0
+
+
+async def test_project_world_state_is_read_only_and_live_scene_enforces_5s_window(runtime, monkeypatch):
+    current_scene: LiveScene | None = None
+
+    def scene_provider(session_id, event):
+        return current_scene
+
+    runtime.live.live_scene = scene_provider
+    await runtime.control("start")
+
+    # <5s scene projected
+    current_scene = LiveScene(
+        session_id=runtime.live.session_id,
+        observed_at=time.monotonic() - 1.0,
+        state="角色正在调试音频设备",
+    )
+    projected = runtime.live.project_world_state({"event_id": "e1", "text": "在干嘛"}, scene=current_scene)
+    assert projected["visual_scene"] == "角色正在调试音频设备"
+    # Read-only copy: mutating projected dict cannot mutate internal state
+    projected["recent_spoken"].append({"event_id": "tamper"})
+    projected["session_milestones"].append({"kind": "tamper"})
+    assert len(runtime.live.recent_spoken) == 0
+    assert all(m["kind"] != "tamper" for m in runtime.live.session_milestones)
+
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        seen_messages.append(messages)
+        return Reply(spoken_text="正在调设备呀。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+    ev = Event(event_id="e1", text="画面在干嘛？").model_dump(mode="json")
+    await runtime.generate_reply("live:" + runtime.live.session_id, runtime.character, ev)
+    assert any("调试音频设备" in m["content"] for m in seen_messages[0])
+
+    # >5s stale scene dropped
+    current_scene = LiveScene(
+        session_id=runtime.live.session_id,
+        observed_at=time.monotonic() - 10.0,
+        state="过期的旧画面描述",
+    )
+    stale_projected = runtime.live.project_world_state(ev, scene=current_scene)
+    assert stale_projected["visual_scene"] is None
+    await runtime.generate_reply("live:" + runtime.live.session_id, runtime.character, ev)
+    assert not any("过期的旧画面描述" in m["content"] for m in seen_messages[1])
+
+
+async def test_skip_decision_marks_job_and_event_skipped_with_zero_tts(runtime, store, monkeypatch):
+    tts_calls = 0
+
+    async def fail_if_tts(*args, **kwargs):
+        nonlocal tts_calls
+        tts_calls += 1
+        raise AssertionError("TTS must not run when model chooses skip")
+
+    async def fake_live_json(messages, schema, *, max_tokens):
+        assert any("skip" in branch.get("properties", {}) for branch in schema["oneOf"])
+        return {"skip": True, "reason": "重复刷屏无需口播"}
+
+    monkeypatch.setattr(runtime.voices, "synthesize_live", fail_if_tts)
+    runtime.llm.generate_live_json = fake_live_json
+
+    await runtime.control("start")
+    res = await runtime.live.submit(
+        Event(event_id="ev-skip-1", platform="bilibili", platform_user_id="2001", display_name="路人", text="666777")
+    )
+    assert res["status"] == "queued"
+
+    await _wait_for(lambda: not runtime.live.busy)
+
+    job = store.job(res["job_id"])
+    ev_row = store.event(job["event_id"])
+    assert job["status"] == "skipped"
+    assert job["error"] == "重复刷屏无需口播"
+    assert ev_row["status"] == "skipped"
+    assert ev_row["reason"] == "重复刷屏无需口播"
+    assert tts_calls == 0
+
+
+async def test_plugin_intent_executes_filters_confirmation_enforces_cooldown_and_blocks_wind_down(
+    runtime, monkeypatch
+):
+    plugin = _DemoDecisionPlugin(flip_layout_on_exec=True)
+    runtime.live.plugin_registry.register(plugin)
+    await runtime.control("start")
+    overlay = _Overlay()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    captured_schemas: list[dict[str, Any]] = []
+    intents_to_emit: list[dict[str, Any] | None] = [
+        {"plugin_id": "demo_board", "action": "ping_board", "params": {"note": "hi"}},
+        {"plugin_id": "demo_board", "action": "ping_board", "params": {"note": "cooldown"}},
+        {"plugin_id": "demo_board", "action": "danger_reset", "params": {}},
+    ]
+
+    async def fake_live_json(messages, schema, *, max_tokens):
+        captured_schemas.append(schema)
+        intent = intents_to_emit.pop(0)
+        user_msg = next(m for m in messages if m["content"].startswith("当前观众消息："))
+        ev = json.loads(user_msg["content"].split("：", 1)[1])
+        payload: dict[str, Any] = {
+            "spoken_text": f"回应：{ev['text']}",
+            "reply_to": [ev["event_id"]],
+        }
+        if intent is not None:
+            payload["plugin_intent"] = intent
+        return payload
+
+    runtime.llm.generate_live_json = fake_live_json
+
+    # Turn 1: allowed plugin_intent executes + syncs overlay scene + records milestone
+    res1 = await runtime.live.submit(
+        Event(event_id="pi-1", platform="bilibili", platform_user_id="3001", display_name="甲", text="更新下题板")
+    )
+    play1 = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res1["job_id"]), None)
+    )
+    ack1 = {"job_id": play1["job_id"], "playback_token": play1["playback_token"]}
+    await runtime.live.acknowledge(owner, ack1 | {"type": "started"})
+    await runtime.live.acknowledge(owner, ack1 | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+    assert plugin.calls == [("ping_board", {"note": "hi"})]
+    assert any(m["kind"] == "plugin_action" for m in runtime.live.session_milestones)
+    assert any(m["type"] == "scene" for m in overlay.messages)
+
+    # Candidate schema exposed ping_board, excluded requires_confirmation=True & supports_live=False
+    reply_branch = captured_schemas[0]["oneOf"][0]
+    intent_props = reply_branch["$defs"]["LivePluginIntent"]["properties"]
+    assert "ping_board" in intent_props["action"]["enum"]
+    assert "danger_reset" not in intent_props["action"]["enum"]
+    assert "offline_only" not in intent_props["action"]["enum"]
+
+    # Turn 2: same (plugin_id, action) within 90s is skipped by cooldown, speech still plays
+    res2 = await runtime.live.submit(
+        Event(event_id="pi-2", platform="bilibili", platform_user_id="3002", display_name="乙", text="再更新一次")
+    )
+    play2 = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res2["job_id"]), None)
+    )
+    ack2 = {"job_id": play2["job_id"], "playback_token": play2["playback_token"]}
+    await runtime.live.acknowledge(owner, ack2 | {"type": "started"})
+    await runtime.live.acknowledge(owner, ack2 | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+    assert len(plugin.calls) == 1
+
+    # Turn 3: even if model emits requires_confirmation=True action directly, runner blocks it without breaking speech
+    res3 = await runtime.live.submit(
+        Event(event_id="pi-3", platform="bilibili", platform_user_id="3003", display_name="丙", text="试试重置")
+    )
+    play3 = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res3["job_id"]), None)
+    )
+    ack3 = {"job_id": play3["job_id"], "playback_token": play3["playback_token"]}
+    await runtime.live.acknowledge(owner, ack3 | {"type": "started"})
+    await runtime.live.acknowledge(owner, ack3 | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+    assert len(plugin.calls) == 1
+
+    # Reset cooldown and verify winding_down blocks plugin_intent
+    runtime.live._plugin_intent_cooldowns.clear()
+    await runtime.control("wind_down")
+    await runtime.live._execute_live_plugin_intent(
+        LivePluginIntent(plugin_id="demo_board", action="ping_board", params={})
+    )
+    assert len(plugin.calls) == 1
+
+    # Plugin execution error never breaks speech
+    await runtime.control("stop")
+    fail_plugin = _DemoDecisionPlugin(fail_on_exec=True)
+    runtime.live.plugin_registry.register(fail_plugin, replace=True)
+    await runtime.control("start")
+
+    async def fake_reply_with_failing_intent(messages, character, event_id, source_text=None):
+        return LiveReply(
+            spoken_text="照常继续说话没问题。",
+            reply_to=[event_id],
+            plugin_intent=LivePluginIntent(plugin_id="demo_board", action="ping_board", params={}),
+        )
+
+    monkeypatch.delattr(runtime.llm, "generate_live_json", raising=False)
+    monkeypatch.setattr(runtime.llm, "generate", fake_reply_with_failing_intent)
+    res4 = await runtime.live.submit(
+        Event(event_id="pi-4", platform="bilibili", platform_user_id="3004", display_name="丁", text="试试故障")
+    )
+    play4 = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res4["job_id"]), None)
+    )
+    assert play4["text"] == "照常继续说话没问题。"
+    ack4 = {"job_id": play4["job_id"], "playback_token": play4["playback_token"]}
+    await runtime.live.acknowledge(owner, ack4 | {"type": "started"})
+    await runtime.live.acknowledge(owner, ack4 | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+
+async def test_narrative_summary_scheduling_preconditions_and_silent_degradation(runtime, monkeypatch):
+    await runtime.control("start")
+    live = runtime.live
+    live.recent_spoken.append(
+        {
+            "event_id": "e1",
+            "speaker": "观众",
+            "speaker_tier": "stranger",
+            "user_text": "今晚气氛好热闹",
+            "spoken_text": "大家聊得很开心呀！",
+            "at": time.time(),
+        }
+    )
+    live._completed_spoken_turns = 10
+
+    # Blocked when queue non-empty
+    live.queue.append("fake-job")
+    assert live.maybe_schedule_narrative_summary() is None
+    live.queue.clear()
+
+    # Blocked when generation_lock is locked
+    async with runtime.generation_lock:
+        assert live.maybe_schedule_narrative_summary() is None
+
+    # Blocked when state != live
+    await runtime.control("pause")
+    assert live.maybe_schedule_narrative_summary() is None
+    await runtime.control("resume")
+
+    # Runs non-blocking and caps at <=180 chars
+    async def long_summarize(messages, *, max_tokens=None):
+        return "开播后弹幕一直在聊夜间美食和点歌，" * 20
+
+    monkeypatch.setattr(runtime.llm, "summarize", long_summarize)
+    task = live.maybe_schedule_narrative_summary()
+    assert task is not None
+    await task
+    assert 0 < len(live.narrative_summary["text"]) <= 180
+    assert live.narrative_summary["covered_turns"] == 10
+
+    # Narrative summary appears with non-factual label in slow-changing user block
+    seen_frames: list[list[dict[str, Any]]] = []
+
+    async def capture_generate(messages, character, event_id, source_text=None):
+        seen_frames.append(messages)
+        return Reply(spoken_text="是呀。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", capture_generate)
+    await runtime.generate_reply(
+        "live:" + live.session_id,
+        runtime.character,
+        Event(event_id="ev-summary-check", text="气氛真好").model_dump(mode="json"),
+    )
+    assert any(
+        m["role"] == "user" and "【本场气氛小结·仅供叙事连贯参考，非事实依据】" in m["content"]
+        for m in seen_frames[0]
+    )
+
+    # Timeout / error degrades silently without breaking state or setting runtime.error
+    previous_summary = dict(live.narrative_summary)
+    live._completed_spoken_turns = 20
+
+    async def failing_summarize(messages, *, max_tokens=None):
+        raise TimeoutError("simulated timeout")
+
+    monkeypatch.setattr(runtime.llm, "summarize", failing_summarize)
+    task2 = live.maybe_schedule_narrative_summary()
+    assert task2 is not None
+    await task2
+    assert live.narrative_summary == previous_summary
+    assert runtime.error is None

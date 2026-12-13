@@ -484,6 +484,9 @@ class LivePluginRegistry:
                 self.store.set(self.STORE_KEY, base.model_copy(update={"active_slot_plugins": updated_slots}).model_dump())
 
         activation_result = await _maybe_await(plugin.on_activate(host))
+        record_milestone = getattr(host, "record_milestone", None)
+        if callable(record_milestone):
+            record_milestone("plugin_switch", f"切换舞台插件为 {plugin.manifest.name}")
         return {
             "switched": True,
             "slot": slot,
