@@ -4,21 +4,32 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
+
+from pydantic import ValidationError
 
 from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics, validate_operation_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID
 from ....persona.context.temporal import (
-    build_activity_recency_hint,
     build_volatile_tail,
     format_relative_elapsed,
     format_volatile_clock,
 )
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.recall import (
+    RecallHistoryArgs,
+    RecallQuery,
+    canonical_id,
+    originals,
+    recall_history,
+    search_public,
+)
+from ...kernel.feedback import coordinator_for
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
     ContextNode,
@@ -30,11 +41,11 @@ from ...kernel.l2_bridge import (
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import bind_mentions, detect_plain_mentions
-from .materials import source_links
+from .materials import dynamic_model_material, recalled_source_ids, source_links
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
-DYNAMIC_TOOL_NAMES = ("search_web", "save_memory", "recall_history", "skip_reply")
+DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
 
 
 def should_use_native_dynamic_turns(service: Any) -> bool:
@@ -157,6 +168,11 @@ def _format_dynamic_sources(
             title_label = f"《{title}》 " if title else ""
             lines.append(f"- [观看素材 {resource}{age_suffix}] {title_label}{owner_label}，视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
+        elif stype == "closeout_event":
+            _, author = _source_author(src)
+            text = str(src.get("text") or "")
+            note = f"（来自 {author}）" if author else ""
+            lines.append(f"- {text}{note}{age_suffix}")
         else:
             text = src.get("text") or src.get("quote") or src.get("summary") or ""
             if text:
@@ -221,6 +237,7 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
     """Bind real source_ids & link_source_ids deterministically; standalone thoughts stay []."""
     matched_ids: list[str] = []
     link_ids: list[str] = []
+    attached_links: set[str] = set()
     illustration = "none"
     lowered = content.casefold()
 
@@ -234,7 +251,9 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
         stype = src.get("type") or src.get("kind") or ""
         bvid = _source_bvid(src)
         discussion = (stype in {"published_reply", "public_incident", "public_comment"}
-                      and src.get("original_material_kind") != "subtitle")
+                      and src.get("original_material_kind") != "subtitle") or (
+            stype == "closeout_event" and src.get("event_kind") in {"public_reply", "public_comment"}
+        )
         links = source_links(src)
         title = str(src.get("title") or (src.get("video") or {}).get("title") or "").strip()
         if not title and stype in {"watched_video", "video_watch"} and " · " in str(src.get("text") or ""):
@@ -251,7 +270,8 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
             (not discussion and bvid and bvid.casefold() in lowered)
             or any(re.search(re.escape(link) + r"(?![0-9A-Za-z_/#])", content) for link in links)
             or (author and f"@{author}" in content)
-            or (not discussion and len(title) >= 6 and title.casefold() in lowered)
+                or (not discussion and len(title) >= (2 if stype == "closeout_event" else 6)
+                    and (f"《{title}》" in content or len(title) >= 6 and title.casefold() in lowered))
             or _has_distinctive_author_ref(content, author)
             or _has_fragment_match(content, quote)
             or _has_fragment_match(content, src.get("reply") or "")
@@ -261,8 +281,9 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
             matched_ids.append(sid)
             if discussion:
                 illustration = "comment_card"
-            if links and len(link_ids) < 2:
+            if set(links) - attached_links and len(link_ids) < 2:
                 link_ids.append(sid)
+                attached_links.update(links)
 
     return matched_ids, link_ids[:2], illustration
 
@@ -306,6 +327,12 @@ async def evaluate_native_dynamic(
     manual: bool = False,
     default_interval: int = 1800,
     guard=None,
+    tool_guard=None,
+    evaluation_id: str | None = None,
+    task_context: dict | None = None,
+    resume_binding: dict | None = None,
+    history_allowed: bool = True,
+    editorial_intent: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Run native multi-turn dynamic post drafting supporting grounded & standalone posts."""
     runtime = service.runtime
@@ -316,7 +343,7 @@ async def evaluate_native_dynamic(
         or "Asia/Taipei"
     )
     activity_summary = ""
-    if always_on_activity_enabled(service.store):
+    if not resume_binding and always_on_activity_enabled(service.store):
         activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
         activity_summary = activity_svc.prompt_summary(
             char["id"],
@@ -324,54 +351,47 @@ async def evaluate_native_dynamic(
             account_id=str(evaluation_account or ""),
             tz_name=tz_name,
         )
-    local_clock = format_volatile_clock(tz_name=tz_name)
-    activity_recency = build_activity_recency_hint(
-        service.store,
-        account_id=str(evaluation_account or ""),
-        character_id=str(char.get("id") or ""),
-        tz_name=tz_name,
-    )
-    base = build_base_node(
+    now = datetime.fromisoformat(current_time)
+    local_clock = format_volatile_clock(tz_name=tz_name, now=now)
+    base = ContextNode(
+        node_id=f"base:dynamic_post:{uuid4().hex[:12]}",
+        channel="dynamic_post",
+        messages=tuple(resume_binding["packet"]),
+    ) if resume_binding else build_base_node(
         char,
         channel="dynamic_post",
         self_actor=snapshot,
         operating_account=snapshot,
-        memories=[item.get("content") or "" for item in unified_public],
         memory_scope="public",
         activity_state=activity_summary,
-        memories_in_user=True,
     )
     tree = create_context_tree(base)
-
-    recent_lines: list[str] = []
-    for p in recent_posts[:6]:
-        body = str(p.get("content") or "").strip()
-        if not body:
-            continue
-        age = format_relative_elapsed(p.get("published_at"), tz_name=tz_name)
-        recent_lines.append(f"- [{age}] {body}" if age else f"- {body}")
-    recent_block = "\n".join(recent_lines)
+    del unified_public  # Dynamic generation uses the canonical, source-bound public material pool.
     parts = []
-    if recent_block:
-        parts.append("近期带发布回执的动态正文（供去重与对照时间间隔）：\n" + recent_block)
+    if recent_posts and (age := format_relative_elapsed(recent_posts[0].get("published_at"), tz_name=tz_name, now=now)):
+        parts.append("上一条动态发布于" + age + "。")
     if related_posts:
         history = [
-            {"status": "平台已确认" if post["status"] == "shared" else "未确认发布", "content": post["content"]}
+            {"状态": "已分享" if post["status"] == "shared" else "有待发稿",
+             "距今": format_relative_elapsed(post.get("occurred_at"), tz_name=tz_name, now=now),
+             "来源链接": post.get("resources", [])}
             for post in related_posts
         ]
-        parts.append("相关的动态记录（供去重或跟进进展）：\n" + json.dumps(history, ensure_ascii=False))
+        parts.append("这些来源已有分享记录。看到新的变化再接着聊。\n" + json.dumps(history, ensure_ascii=False))
     if topic:
         parts.append(f"本次指定分享主题：{topic}")
+    if editorial_intent:
+        parts.append(editorial_intent)
     parts.append(
         "可用公开经历与互动参考：\n"
         + _format_dynamic_sources(public_sources, self_uid=str(evaluation_account or ""), tz_name=tz_name)
     )
     parts.append(
-        "请用自己的自然口吻直接写出一条要发的 B 站动态正文（不需要 JSON 包裹，也不要写内部编号）。\n"
-        "- 可以围绕上面某段看过的视频或评论互动，把起因和来龙去脉讲清楚，让没看过原楼的关注者也能看懂（程序会自动关联真实链接与 @）；\n"
-        "- 引用按来源记录的作者和评论编号归属，说明在哪个视频或动态看见了谁的发言；\n"
-        "- 也可以纯分享独立思考、心情随感或日常观察（不必强行牵扯视频）；\n"
-        "- 如果觉得当下不适合发或会撞车，请调用 skip_reply。"
+        "挑一件此刻想和关注你的人聊的事，直接写出 B 站动态正文。"
+        "用自己的视角讲出触发感想的那一个细节和你的反应。"
+        "也可以单独聊兴趣、日常发现、角色小故事或一个随想。"
+        "提到别人的话时说明是谁在什么地方说的，链接由工坊关联。"
+        "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
     )
     branch = tree.add_node(
         ContextNode(
@@ -383,13 +403,54 @@ async def evaluate_native_dynamic(
             title="公开动态分支",
         )
     )
-    branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(parts)})
-    if tail := build_volatile_tail(
-        local_clock=local_clock,
-        activity_recency=activity_recency,
-        include_rule_anchor=True,
-    ):
-        branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
+    if not resume_binding:
+        branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(parts)})
+        if tail := build_volatile_tail(local_clock=local_clock, include_rule_anchor=False):
+            branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
+
+    recalled: dict[str, dict] = {}
+    recalled_materials: dict[str, dict] = {}
+
+    def recall(args, previous):
+        if guard:
+            guard()
+        try:
+            request = RecallHistoryArgs.model_validate(args)
+            query = RecallQuery(
+                topic=request.query, resource=request.resource, root_id=request.root_id,
+                start_day=(now - timedelta(days=request.days)).date(),
+            )
+        except ValidationError:
+            return {"ok": False, "reason": "invalid_recall_query", "items": []}
+        if previous is None:
+            direct = search_public(service, query, timezone=tz_name)["items"]
+            history = recall_history(
+                service.store, query=request.query, scope="public", character_id=char["id"],
+                account_id=str(evaluation_account or ""), days=request.days, limit=request.limit,
+                resource=request.resource, root_id=request.root_id, include_chat=False, private_owner=False,
+            )
+            ids = [identifier for hit in history["items"] for identifier in recalled_source_ids(hit)]
+            found = {}
+            for source in service._sources(bound_ids=ids) if ids else ():
+                found[source["id"]] = source
+                found.setdefault(canonical_id(source), source)
+            sources = list({
+                canonical_id(source): source
+                for source in [*direct, *(found[key] for key in ids if key in found)]
+            }.values())[:request.limit]
+        else:
+            ids = [item["id"] for item in previous["items"]]
+            current = {item["id"]: item for item in service._sources(bound_ids=ids)}
+            if any(item not in current for item in ids):
+                raise ValueError("回查过的公开来源已失效")
+            sources = [current[item] for item in ids]
+        quotes = originals(sources)
+        items = [dynamic_model_material(source, comment_texts=quotes) for source in sources]
+        if previous is not None and items != previous["items"]:
+            raise ValueError("回查过的公开来源已变化")
+        recalled.update({source["id"]: source for source in sources})
+        recalled_materials.update({item["id"]: item for item in items})
+        return {"ok": True, "scope": "public", "items": items, "count": len(items)}
 
     tool_session = OperationToolSession(
         channel="dynamic_post",
@@ -400,28 +461,38 @@ async def evaluate_native_dynamic(
         settings=service.settings,
         self_uid=str(evaluation_account or "") or None,
         web_search_allowed=True,
+        recall_fn=recall if history_allowed else None,
     )
 
     maximum = service.settings.data["omni"].get("operations_max_tokens", 8192)
     rendered = render_openai_messages(tree, branch.node_id)
-    binding = {
+    binding = resume_binding or {
         "task": "generation.dynamics",
         "character": {"id": char["id"], "version": char["version"]},
         "source_sha256": content_hash(public_sources),
         "self_identity": snapshot,
         "topic": topic,
         "manual": manual,
+        "packet": rendered,
+        "context": task_context or {},
+        "evaluation_id": evaluation_id or uuid4().hex,
     }
+    identity = binding["evaluation_id"]
+    coordinator = coordinator_for(runtime, runtime.store, runtime.operations)
 
     async def invoke(_packet, *, web_fetch=None):
+        row = coordinator.find("generation.dynamics", identity)
         res = await run_tool_session(
             runtime,
             tree,
             branch.node_id,
             tool_session,
-            tool_names=DYNAMIC_TOOL_NAMES,
+            tool_names=DYNAMIC_TOOL_NAMES if history_allowed else ("search_web", "skip_reply"),
             spoken_kind="dynamic",
             max_output_tokens=maximum,
+            checkpoint=coordinator.native_checkpoint(row["id"]),
+            save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
+            guard=tool_guard or guard,
         )
         return {
             "action": res.action,
@@ -429,6 +500,8 @@ async def evaluate_native_dynamic(
             "skip_reason": res.skip_reason,
             "skip_explanation": res.skip_explanation,
             "tool_calls": res.tool_calls,
+            "read_sources": list(recalled.values()),
+            "read_materials": list(recalled_materials.values()),
         }
 
     def validate(payload: dict[str, Any]) -> dict[str, Any]:
@@ -448,19 +521,22 @@ async def evaluate_native_dynamic(
                 "search_queries": [],
             }
         text = validate_operation_text(sanitize_spoken_text(payload.get("text") or ""), label="动态正文")
-        source_ids, link_ids, illustration = _match_grounded_sources(text, public_sources, topic=topic)
-        mentions = _detect_dynamic_mentions(text, public_sources, source_ids)
+        candidates = {item["id"]: item for item in public_sources}
+        candidates.update({item["id"]: item for item in payload.get("read_materials", ())})
+        source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
+        mentions = _detect_dynamic_mentions(text, list(candidates.values()), source_ids)
         return {
             "action": "post",
             "reason": "分享近期经历与互动" if source_ids else "分享当下随想与观察",
             "content": text,
             "source_ids": source_ids,
-            "points": [{"summary": text[:60], "source_ids": source_ids}] if source_ids else [],
+            "points": [],
             "link_source_ids": link_ids,
             "mentions": mentions,
             "illustration": illustration,
             "next_evaluation_seconds": default_interval,
             "search_queries": [],
+            "read_sources": payload.get("read_sources", []),
         }
 
     def diagnose(decision: dict[str, Any]) -> str | None:
@@ -475,7 +551,7 @@ async def evaluate_native_dynamic(
     return await generate_with_recovery(
         runtime,
         channel="generation.dynamics",
-        identity=content_hash(binding),
+        identity=identity,
         binding=binding,
         character=char,
         messages=rendered,
@@ -485,6 +561,7 @@ async def evaluate_native_dynamic(
         max_tokens=maximum,
         guard=guard or (lambda: None),
         context_data={"public_sources": public_sources},
+        reuse_completed=True,
         allow_web_fetch=False,
     )
 

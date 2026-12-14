@@ -182,7 +182,7 @@ def test_context_tree_video_pubdate_and_volatile_tail_recency():
     assert tail.index("[当前时间]") < tail.index(recency) < tail.index(VOLATILE_RULE_ANCHOR)
 
 
-async def test_evaluate_native_dynamic_injects_source_ages_and_recency_tail(browsing):
+async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_previous_copy(browsing):
     now = time.time()
     char = dict(browsing.store.character())
     char.update({
@@ -286,7 +286,9 @@ async def test_evaluate_native_dynamic_injects_source_ages_and_recency_tail(brow
         rendered_input = json.dumps(captured[0], ensure_ascii=False)
         assert "15天前" in rendered_input
         assert "观看素材 BV1fresh1234 · 刚刚" in rendered_input
-        assert "[近期活跃时间线]" in rendered_input
-        assert VOLATILE_RULE_ANCHOR in rendered_input
+        assert "[当前时间]" in rendered_input
+        assert "[近期活跃时间线]" not in rendered_input
+        assert VOLATILE_RULE_ANCHOR not in rendered_input
+        assert "上回发过的动态" not in rendered_input
     finally:
         await client.client.aclose()

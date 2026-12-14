@@ -9,8 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...core.errors import PlatformRejected, PublishUncertain
+from ...core.models import content_hash
 from ...core.text import detect_reasoning_leak, validate_comment_body, validate_operation_text
 from ...infra.web_client.search import search_public_web
+from ...persona.memory.unified import propose_public_memory
 from .control import canonical_intent
 from .follow_drafts import create_follow_draft
 from .l2_bridge import (
@@ -340,6 +342,7 @@ class OperationToolSession:
     follow_draft_enabled: bool | None = None
     search_fn: Callable[[str], Awaitable[Any]] | None = None
     inspect_frames_fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    recall_fn: Callable[[dict[str, Any], dict[str, Any] | None], dict[str, Any]] | None = None
     provenance: list[str] = field(default_factory=list)
     read_segments: list[dict[str, Any]] = field(default_factory=list)
     inspected_frames: list[dict[str, Any]] = field(default_factory=list)
@@ -363,6 +366,18 @@ class OperationToolSession:
         result = await self._dispatch(name, args)
         self.tool_events.append({"name": name, "arguments": args, "ok": bool(result.get("ok", True))})
         return result
+
+    def restore_result(self, name: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        if result.get("ok", True):
+            if name == "skip_reply":
+                self._skip_reply(args)
+            elif name == "recall_history" and self.recall_fn:
+                self.recall_fn(args, result)
+            elif name == "search_web":
+                for item in result.get("results", ()):
+                    if item.get("url"):
+                        self.add_provenance("web:" + item["url"])
+        self.tool_events.append({"name": name, "arguments": args, "ok": bool(result.get("ok", True))})
 
     async def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_web":
@@ -472,6 +487,16 @@ class OperationToolSession:
                     "error": reason,
                     "message": reason,
                 }
+        if self.channel == "dynamic_post" and not self.unified_memory.find_duplicate(
+            content, scope="public", character_id=self._character_id(),
+        ):
+            try:
+                return propose_public_memory(
+                    self.unified_memory, args, character_id=self._character_id(),
+                    memory_id="dynamic-proposal:" + content_hash([self.account_id, self._character_id(), content.strip()]),
+                )
+            except ValueError as error:
+                return {"ok": False, "action": "rejected", "error": str(error)}
         # Hard Python isolation: operations tools may ONLY ever write PUBLIC scope.
         return execute_saved_memory_tool(
             self.unified_memory,
@@ -484,6 +509,8 @@ class OperationToolSession:
         )
 
     def _recall_history(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.recall_fn:
+            return self.recall_fn(args, None)
         if self.store is None:
             return {"ok": True, "scope": str(MemoryScope.PUBLIC), "items": [], "count": 0}
         # Hard Python isolation: never read OWNER scope or operator chat turns from operations tools.

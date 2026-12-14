@@ -5,6 +5,7 @@ import re
 
 from ....core.models import content_hash
 from ....infra.platforms.bilibili.urls import comment_href
+from ....persona.memory.fts_index import iter_verified_episodic_records
 from ....persona.memory.recall import MaterialFilter, model_material
 
 __all__ = [
@@ -98,9 +99,71 @@ def public_reads(store, account, character, bound_ids, query=None):
 
 def dynamic_model_material(source, *, comment_texts=()):
     return model_material(source, comment_texts=comment_texts) | {
-        key: source[key] for key in ("video", "original_author", "original_material_kind", "reply_account_uid")
+        key: source[key] for key in ("video", "title", "original_author", "original_material_kind", "reply_account_uid")
         if key in source
     }
+
+
+_EPISODIC_DYNAMIC_KINDS = {
+    "dynamic_post": "published_dynamic",
+    "live_spoken_episode": "live_spoken_episode",
+    "game_milestone": "game_milestone",
+}
+
+
+def recalled_source_ids(hit):
+    origin = hit["origin"]
+    if origin == "watched_video":
+        return (f"video:{hit['resource']}",)
+    if origin == "published_reply":
+        return (f"reply:{hit['receipt_id']}",)
+    if origin == "public_comment":
+        return (f"comment:{hit['resource']}:{hit['root_id']}:{hit['comment_id']}",)
+    if origin == "daily_highlight":
+        local_id = hit["id"].removeprefix("highlight:")
+        return (f"incident:{local_id}", f"experience:{local_id}")
+    if origin in _EPISODIC_DYNAMIC_KINDS:
+        return (f"episodic:{_EPISODIC_DYNAMIC_KINDS[origin]}:{hit['id']}",)
+    return ()
+
+
+def bound_episodes(store, character_id, account_id, ids, *, verify_dynamic):
+    """Resolve explicit historical selections against authoritative public receipts."""
+    wanted = {key for key in ids if key.startswith("episodic:")}
+    kinds = {key.split(":", 2)[1] for key in wanted} & set(_EPISODIC_DYNAMIC_KINDS.values())
+    if not kinds or not account_id:
+        return []
+    records = iter_verified_episodic_records(
+        store, source_kinds=kinds, scope="public", character_id=character_id, account_id=account_id,
+    )
+    result = []
+    for record in records:
+        kind = record["source_kind"]
+        identifier = f"episodic:{kind}:{record['entry_id']}"
+        if identifier not in wanted or record["account_id"] not in {"", account_id}:
+            continue
+        href = None
+        text = record["content"]
+        if kind == "published_dynamic":
+            if not verify_dynamic(record["source_key"]):
+                continue
+            href = comment_href(record["resource"])
+            text = "这个话题曾在动态中分享过。"
+        result.append({
+            "id": identifier,
+            "type": "public_episode",
+            "text": text,
+            "fictional": False,
+            "source_url": href,
+            "observed_at": record["occurred_at"],
+            "reference": {
+                "resource": record["resource"],
+                "author_uid": record["author_uid"],
+                "author_name": record["author_name"],
+                "created_at": record["occurred_at"],
+            },
+        })
+    return result
 
 
 def published_reply_resource(source):
@@ -112,6 +175,8 @@ def published_reply_resource(source):
 
 
 def source_links(source):
+    if source.get("closeout_id"):
+        return [item["source_url"] for item in source["references"]]
     if source.get("type") == "public_incident":
         links = [comment_href(ref.get("bvid"), ref.get("comment_id")) for ref in source.get("public_sources", [])]
         if any(links):

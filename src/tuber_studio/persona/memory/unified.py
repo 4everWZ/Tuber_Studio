@@ -260,6 +260,7 @@ class UnifiedMemoryStore:
         memory_id: str | None = None,
         source_key: str = "",
         enforce_limit: bool = False,
+        active: bool = True,
     ) -> dict:
         scope_str = str(parse_memory_scope(scope))
         text = self._validate_content(content)
@@ -268,7 +269,7 @@ class UnifiedMemoryStore:
         ident = str(memory_id or uuid4())
         effective_source_key = str(source_key or "").strip() or (ident if ident.startswith("mig:") else "")
 
-        if decoded := self.find_duplicate(text, scope=scope_str, character_id=char):
+        if active and (decoded := self.find_duplicate(text, scope=scope_str, character_id=char)):
             merged_tags = self._clean_tags([*decoded["tags"], *cleaned_tags])
             now = time.time()
             need_source_key = bool(effective_source_key and not decoded.get("source_key"))
@@ -291,7 +292,7 @@ class UnifiedMemoryStore:
         now = time.time()
         self.store.execute(
             "INSERT OR IGNORE INTO memories(id,scope,character_id,content,source,source_key,tags,created_at,updated_at,active) "
-            "VALUES(?,?,?,?,?,?,?,?,?,1)",
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
                 ident,
                 scope_str,
@@ -302,6 +303,7 @@ class UnifiedMemoryStore:
                 json.dumps(cleaned_tags, ensure_ascii=False),
                 now,
                 now,
+                int(active),
             ),
         )
         return self.get(ident)
@@ -427,6 +429,26 @@ class SaveMemoryArgs(StrictModel):
         max_length=10,
         description="可选简短标签。",
     )
+
+
+def propose_public_memory(unified: UnifiedMemoryStore, args: dict, *, character_id: str, memory_id: str) -> dict:
+    """Store a draft-stage memory for explicit review, outside all active recall."""
+    request = SaveMemoryArgs.model_validate(args)
+    source = "dynamic_memory_proposal"
+    if existing := unified.get(memory_id):
+        return {"ok": True, "action": "already_recorded", "memory_id": existing["id"]}
+    pending = unified.store.one(
+        "SELECT COUNT(*) AS total FROM memories WHERE scope='public' AND character_id=? AND source=? AND active=0",
+        (character_id, source),
+    )
+    if pending["total"] >= unified.limit:
+        return {"ok": False, "action": "limit_reached", "reason": "待审核记忆数量达到上限"}
+    item = unified.add_memory(
+        request.content, scope="public", character_id=character_id, source=source, tags=request.tags,
+        memory_id=memory_id, active=False,
+    )
+    return {"ok": True, "action": "awaiting_review", "memory_id": item["id"],
+            "message": "已保留为停用的记忆候选，启用后才进入回忆。"}
 
 
 class UpdateMemoryArgs(StrictModel):

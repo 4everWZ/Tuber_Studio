@@ -6,6 +6,7 @@ import json
 import time
 from contextlib import AsyncExitStack
 from datetime import datetime
+from uuid import uuid4
 
 from ....core.config import operation_profile
 from ....core.errors import SendLimitReached
@@ -18,10 +19,6 @@ from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme
 from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.delivery import memory_source_allowed
-from ....persona.context.temporal import (
-    VOLATILE_RULE_ANCHOR,
-    build_activity_recency_hint,
-)
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory import recall as recall_memory
 from ....persona.memory.activity_state import AlwaysOnActivityService
@@ -29,7 +26,14 @@ from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
 from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, mention_requests
-from .materials import MaterialFilter, dynamic_model_material, public_reads, reflections, source_links
+from .materials import (
+    MaterialFilter,
+    bound_episodes,
+    dynamic_model_material,
+    public_reads,
+    reflections,
+    source_links,
+)
 from .repository import (
     MAX_SAFE_INTEGER,
     _content_hash,
@@ -53,7 +57,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
                 "动态适合轻量单点分享、心情随想或视频预告；遇到多幕前后对比、系统架构图解或界面实操演示等高信息密度专题，动态里只做简短预热，完整展开留给视频成片。"
                 "看过的视频、读到的公开评论和自己的心情都能单独分享，也可以自然地一起聊。"
                 "几条素材在讲同一件事时可以合成一条。points 记录这次聊到的各个要点和对应的 source_ids。"
-                "参考相关待发稿和已分享记录。后来只换说法重复同一个点就先等，有新发现或进展可以接着分享。"
+                "相关记录的来源和状态用于判断是否有后续。有新发现或进展可以接着分享。"
                 "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
                 "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
                 + MENTION_INSTRUCTION +
@@ -67,7 +71,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
                 {
                     "character": expressive_persona(operation_character(character)),
                     "current_time": current_time,
-                    "recent_public_posts": recent_posts,
+                    "recent_public_posts": [{"published_at": post.get("published_at")} for post in recent_posts],
                     "public_sources": public_sources,
                 }
             ),
@@ -173,7 +177,7 @@ class DynamicsEvaluatorMixin:
                     )
                 }
                 | {
-                    "fictional": True,
+                    "fictional": False,
                     "public": bool(mark and mark["fingerprint"] == self._memory_fingerprint(row)),
                 }
             )
@@ -345,7 +349,24 @@ class DynamicsEvaluatorMixin:
                         **({"memory_preference_revision": preference["revision"]} if preference["revision"] else {}),
                     }
                 )
+        result.extend(bound_episodes(
+            self.store, char["id"], account_id, bound_ids,
+            verify_dynamic=lambda identity: self._dynamic_receipt_eligible(identity, char, account_id),
+        ))
         return [source for _, source in sorted(material, key=lambda item: -item[0])] + result
+
+    def _dynamic_receipt_eligible(self, post_id, character, account):
+        raw = self.store.one(
+            "SELECT * FROM dynamic_posts WHERE id=? AND status='published' AND account_id=? AND character_id=?",
+            (post_id, account, character["id"]),
+        )
+        if not raw:
+            return False
+        post = self._decode(raw)
+        return bool(
+            COMMENT_ID.fullmatch(str((post["receipt"] or {}).get("dynamic_id")))
+            and not _has_legacy_chat_lineage(post)
+        )
 
     @staticmethod
     def _limit(value, maximum=100):
@@ -362,7 +383,7 @@ class DynamicsEvaluatorMixin:
             (self._source_account(), character["id"], character["version"]),
         )
         return [
-            {"content": post["content"], "published_at": post["published_at"]}
+            {"published_at": post["published_at"]}
             for post in map(self._decode, candidates)
             if COMMENT_ID.fullmatch(str((post.get("receipt") or {}).get("dynamic_id")))
             and not _has_legacy_chat_lineage(post)
@@ -406,8 +427,10 @@ class DynamicsEvaluatorMixin:
                 if not self._valid_sources(row | {"character_version": character["version"]}):
                     continue
                 history.append({
-                    "status": "shared" if shared else "pending", "content": row["content"][:600],
-                    "source_ids": row["source_ids"], "points": (row.get("presentation") or {}).get("points", [])[:8],
+                    "status": "shared" if shared else "pending",
+                    "occurred_at": row["published_at"] if shared else row["created_at"],
+                    "source_ids": row["source_ids"],
+                    "resources": sorted({link for source in row["sources"] for link in source_links(source)}),
                 })
                 found += 1
                 if found == 4:
@@ -493,14 +516,16 @@ class DynamicsEvaluatorMixin:
 
     def _save_decision(
         self, char, manual, data, sources, error=None, *, generation_identity=None, schedule=True, account_id=None,
-        decide_image=True
+        decide_image=True, decision_id=None, continuation_id=None, decision_status=None,
     ):
         now = time.time()
         selected = [s for s in sources if s["id"] in data["source_ids"]]
         selected_ids = {s["id"] for s in selected}
+        recalled_ids = {source["id"] for source in data.get("read_sources", ())}
         memory_dependencies = [
             s for s in sources if s["id"] not in selected_ids
-            and (s.get("memory_version") or s["id"].startswith(("memory:", "experience:", "incident:")))
+            and (s["id"] in recalled_ids or s.get("memory_version")
+                 or s["id"].startswith(("memory:", "experience:", "incident:")))
         ]
         if selected and memory_dependencies:
             selected[0] = selected[0] | {"memory_dependencies": memory_dependencies}
@@ -515,26 +540,26 @@ class DynamicsEvaluatorMixin:
             presentation = (presentation or {}) | {"image_choice": "shared"}
         card_selected = shared_choice or presentation is None or data.get("illustration") == "comment_card"
         with self.store.db:
-            decision_id = self.store.db.execute(
-                "INSERT INTO dynamic_decisions(character_id,character_version,model,manual,action,reason,content,"
-                "source_ids,sources,next_evaluation_at,created_at,status,error,points) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    char["id"],
-                    char["version"],
-                    model,
-                    int(manual),
-                    data["action"],
-                    data["reason"],
-                    data["content"],
-                    _json(data["source_ids"]),
-                    _json(selected),
-                    next_at,
-                    now,
-                    data["action"],
-                    error,
-                    _json(presentation["points"]) if presentation is not None and "points" in presentation else None,
-                ),
-            ).lastrowid
+            generated_fields = (
+                data["action"], data["reason"], data["content"], _json(data["source_ids"]), _json(selected),
+                next_at, decision_status or data["action"], error,
+                _json(presentation["points"]) if presentation is not None and "points" in presentation else None,
+                continuation_id,
+            )
+            if decision_id is None:
+                decision_id = self.store.db.execute(
+                    "INSERT INTO dynamic_decisions(character_id,character_version,model,manual,created_at,action,reason,"
+                    "content,source_ids,sources,next_evaluation_at,status,error,points,generation_continuation_id) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (char["id"], char["version"], model, int(manual), now, *generated_fields),
+                ).lastrowid
+            elif self.store.db.execute(
+                "UPDATE dynamic_decisions SET action=?,reason=?,content=?,source_ids=?,sources=?,"
+                "next_evaluation_at=?,status=?,error=?,points=?,generation_continuation_id=? "
+                "WHERE id=? AND post_id IS NULL AND generation_continuation_id=?",
+                (*generated_fields, decision_id, continuation_id),
+            ).rowcount != 1:
+                raise ValueError("原动态评估已完成或来源绑定已变化")
             if "evaluation_account_id" in data:
                 self.store.db.execute("UPDATE dynamic_decisions SET evaluation_account_id=? WHERE id=?",
                                       (data["evaluation_account_id"], decision_id))
@@ -572,21 +597,44 @@ class DynamicsEvaluatorMixin:
             self._post(post_id)
         if schedule:
             self._schedule(data["next_evaluation_seconds"], error)
-        return next(d for d in self.list_decisions(100) if d["id"] == decision_id)
+        return self._decision(decision_id)
 
-    async def evaluate(self, manual=False, *, topic=""):
+    async def evaluate(self, manual=False, *, topic="", _resume=None):
         async with self.evaluation_lock, AsyncExitStack() as reservations:
             policy = self.policy()
+            resume_binding = _resume["binding"] if _resume else None
+            evaluation_id = resume_binding["evaluation_id"] if resume_binding else uuid4().hex
+            saved_context = resume_binding["context"] if resume_binding else {}
+            decision_id = _resume["decision_id"] if _resume else None
             if not manual and (
                 not policy["enabled"]
-                or max(policy["next_evaluation_at"] or 0, policy["backoff_until"] or 0) > time.time()
+                or (not _resume and max(policy["next_evaluation_at"] or 0, policy["backoff_until"] or 0) > time.time())
             ):
+                if _resume:
+                    raise ValueError("原自动评估的授权已停止")
                 return {"status": "skipped", "reason": "运营已关闭或尚未到评估时间"}
             char = self._character()
             generation_identity = runtime_identity(self.runtime, char)
             evaluation_account = self._source_account()
             tasks = getattr(self.runtime, "tasks", None)
             evaluation_scope = tasks.scope() if tasks else None
+            authorization = {
+                "account": evaluation_account,
+                "epoch": self.operations.policy()["epoch"],
+                "auto_publish": bool(not manual and policy["auto_publish"]),
+                "memory_preference": self._memory_preference(),
+                "model": self._summary_model(),
+                "task_scope": evaluation_scope,
+                "native": should_use_native_dynamic_turns(self),
+                "max_output_tokens": self.settings.data["omni"].get("operations_max_tokens", 8192),
+            }
+            if resume_binding and (
+                content_hash(authorization) != content_hash(saved_context["authorization"])
+                or char["id"] != resume_binding["character"]["id"]
+                or char["version"] != resume_binding["character"]["version"]
+                or generation_identity["identity_version"] != resume_binding["self_identity"]["identity_version"]
+            ):
+                raise ValueError("原动态评估的账号、角色、配置或授权已变化")
             base = {
                 "action": "wait",
                 "reason": "暂缓动态评估",
@@ -596,6 +644,8 @@ class DynamicsEvaluatorMixin:
                 "evaluation_account_id": evaluation_account,
             }
             if not manual and self._live_busy():
+                if _resume:
+                    raise ValueError("直播队列繁忙，原动态检查点已保留")
                 base["reason"] = "直播队列繁忙，延后动态评估"
                 return self._save_decision(char, manual, base, [])
             if not manual:
@@ -615,10 +665,12 @@ class DynamicsEvaluatorMixin:
                     if shared and (not blocked or shared.next_at > blocked.next_at):
                         blocked = shared
                 if blocked:
+                    if _resume:
+                        raise blocked
                     base.update(reason=str(blocked), next_evaluation_seconds=max(1, blocked.next_at - time.time()))
                     return self._save_decision(char, manual, base, [])
-            current_time = datetime.now().astimezone().isoformat()
-            memory_preference = self._memory_preference()
+            current_time = saved_context.get("current_time") or datetime.now().astimezone().isoformat()
+            memory_preference = authorization["memory_preference"]
             messages = dynamic_decision_messages(
                 char,
                 self._recent_public_posts(char),
@@ -628,22 +680,26 @@ class DynamicsEvaluatorMixin:
             messages = identity_messages(messages, generation_identity)
             selected, selection_failed = None, False
             try:
-                sources = recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
+                sources = saved_context["sources"] if _resume else recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
                 async with self.runtime.offline_generation("background"):
                     if not manual and self._live_busy():
+                        if _resume:
+                            raise ValueError("直播队列繁忙，原动态检查点已保留")
                         base["reason"] = "直播队列繁忙，延后动态评估"
                         return self._save_decision(char, manual, base, [])
                     if not manual and not self.policy()["enabled"]:
+                        if _resume:
+                            raise ValueError("原自动评估的授权已停止")
                         base["reason"] = "运营已停止，取消动态评估"
                         return self._save_decision(char, manual, base, [])
                     if not self._valid_sources(
                         {"character_id": char["id"], "character_version": char["version"], "sources": sources}
                     ):
+                        if _resume:
+                            raise ValueError("原动态评估的公开取材已变化")
                         base["reason"] = "人物版本或公开来源已变化，取消动态评估"
                         return self._save_decision(char, manual, base, [])
-                    model_identity = self._summary_model()
-
-                    recall = None
+                    model_identity = authorization["model"]
 
                     def authorized(*, include_enabled=True):
                         return (
@@ -652,30 +708,49 @@ class DynamicsEvaluatorMixin:
                             and self._source_account() == evaluation_account
                             and (not tasks or tasks.scope() == evaluation_scope)
                             and self._valid_sources({"character_id": char["id"], "character_version": char["version"],
-                                                     "sources": list(recall.sources.values()) if recall else sources})
+                                                     "sources": sources})
                             and self._memory_preference() == memory_preference
                             and self._summary_model() == model_identity
                             and runtime_identity(self.runtime, self._character())["identity_version"]
                             == generation_identity["identity_version"]
-                            and (not include_enabled or manual or self.policy()["enabled"])
+                            and (not include_enabled or (
+                                self.operations.policy()["epoch"] == authorization["epoch"]
+                                and (manual or self.policy()["enabled"]
+                                     and self.policy()["auto_publish"] == authorization["auto_publish"])
+                            ))
                         )
 
                     def guard():
                         if not authorized(include_enabled=False):
                             raise ValueError("动态取材来源或授权已变化")
 
-                    if topic:
+                    def tool_guard():
+                        if not authorized():
+                            raise ValueError("动态取材来源或授权已变化")
+
+                    if topic and not _resume:
                         topic_sources = recall_memory.search_public(self, recall_memory.RecallQuery(topic=topic))["items"]
                         if topic_sources:
                             sources = topic_sources
                     originals = recall_memory.originals(sources)
                     public_sources = [dynamic_model_material(source, comment_texts=originals) for source in sources]
-                    if not manual and self._live_busy():
-                        base["reason"] = "直播队列繁忙，延后动态评估"
-                        return self._save_decision(char, manual, base, [])
                     if not authorized():
                         raise ValueError("运营记忆来源或授权已变化")
-                    if should_use_native_dynamic_turns(self):
+                    task_context = saved_context or {
+                        "sources": sources, "current_time": current_time, "authorization": authorization,
+                        "default_interval": policy["evaluate_interval_seconds"],
+                    }
+                    if _resume:
+                        original = self.store.one(
+                            "SELECT generation_continuation_id,post_id FROM dynamic_decisions WHERE id=?", (decision_id,)
+                        )
+                        if (not original or original["post_id"]
+                                or original["generation_continuation_id"] != _resume["id"]):
+                            raise ValueError("原动态评估已完成或检查点不匹配")
+                        continued = self.runtime.continuations.get(_resume["id"])
+                        if continued["state"] != "completed":
+                            self.runtime.continuations.resume(_resume["id"], binding=resume_binding)
+                    if authorization["native"]:
                         data, generation_continuation = await evaluate_native_dynamic(
                             self,
                             char=char,
@@ -683,23 +758,25 @@ class DynamicsEvaluatorMixin:
                             recent_posts=self._recent_public_posts(char),
                             related_posts=self._related_posts(char, evaluation_account, sources),
                             public_sources=public_sources,
-                            unified_public=list(
-                                getattr(self.runtime, "unified_memory", None).for_prompt("public", character_id=char["id"], limit=15)
-                                if getattr(self.runtime, "unified_memory", None) is not None
-                                else ()
-                            ),
+                            unified_public=[],
                             current_time=current_time,
                             topic=topic,
                             manual=manual,
-                            default_interval=policy["evaluate_interval_seconds"],
+                            default_interval=task_context["default_interval"],
                             guard=guard,
+                            tool_guard=tool_guard,
+                            evaluation_id=evaluation_id,
+                            task_context=task_context,
+                            resume_binding=resume_binding,
                         )
+                        recalled = data.get("read_sources", ())
+                        sources = list({source["id"]: source for source in [*sources, *recalled]}.values())
+                        public_sources = [
+                            dynamic_model_material(source, comment_texts=recall_memory.originals(sources))
+                            for source in sources
+                        ]
                     else:
                         payload = json.loads(messages[1]["content"])
-                        unified_store = getattr(self.runtime, "unified_memory", None)
-                        unified_public = unified_store.for_prompt("public", character_id=char["id"], limit=15) if unified_store is not None else []
-                        if unified_public:
-                            payload["unified_public_memories"] = [item["content"] for item in unified_public]
                         browsing = getattr(self.runtime, "browsing", None)
                         tz_name = str(
                             (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
@@ -714,30 +791,21 @@ class DynamicsEvaluatorMixin:
                                 tz_name=tz_name,
                             ):
                                 payload["activity_state"] = activity_summary
-                        if activity_recency := build_activity_recency_hint(
-                            self.store,
-                            account_id=str(evaluation_account or ""),
-                            character_id=str(char.get("id") or ""),
-                            tz_name=tz_name,
-                        ):
-                            payload["activity_recency"] = activity_recency
-                        payload["rule_anchor"] = VOLATILE_RULE_ANCHOR
                         payload["public_sources"] = public_sources
                         account = getattr(self.account, "display_account_id", lambda: "")()
                         payload["related_posts"] = self._related_posts(char, account, sources)
-                        for post in payload["related_posts"] + payload["recent_public_posts"]:
-                            post["content"] = recall_memory.trim_repeated_quotes(post["content"], originals)
-                            for point in post.get("points", []):
-                                point["text"] = recall_memory.trim_repeated_quotes(point["text"], originals)
                         messages[1]["content"] = _json(payload)
                         maximum = self.settings.data["omni"].get("operations_max_tokens", 8192)
-                        binding = {
+                        binding = resume_binding or {
                             "task": "generation",
                             "character": {"id": char["id"], "version": char["version"]},
                             "source_sha256": content_hash(public_sources),
                             "self_identity": generation_identity,
-                            "evaluation_slot": current_time if manual else policy["next_evaluation_at"],
-                            "epoch": self.operations.policy()["epoch"],
+                            "evaluation_id": evaluation_id,
+                            "context": task_context,
+                            "packet": messages,
+                            "topic": topic,
+                            "manual": manual,
                         }
 
                         async def invoke_model(packet, schema):
@@ -760,16 +828,17 @@ class DynamicsEvaluatorMixin:
                         data, generation_continuation = await generate_with_recovery(
                             self.runtime,
                             channel="generation.dynamics",
-                            identity=content_hash(binding),
+                            identity=evaluation_id,
                             binding=binding,
                             character=char,
-                            messages=messages,
+                            messages=binding["packet"],
                             generate=invoke,
                             validate=lambda value: self._parse(value, public_sources),
                             max_tokens=maximum,
                             guard=guard,
                             diagnose=diagnose,
                             context_data={"public_sources": sources},
+                            reuse_completed=True,
                             allow_web_fetch=True,
                         )
                     data["presentation"] = await self._presentation(data, public_sources)
@@ -811,13 +880,11 @@ class DynamicsEvaluatorMixin:
                     sources,
                     "长正文含大量重复段落，保留原文待审" if output_review else None,
                     generation_identity=generation_identity,
+                    account_id=evaluation_account or None,
                     decide_image=not selected and not selection_failed,
+                    decision_id=decision_id,
+                    continuation_id=generation_continuation["id"] if generation_continuation else None,
                 )
-                if generation_continuation:
-                    self.store.execute(
-                        "UPDATE dynamic_decisions SET generation_continuation_id=? WHERE id=?",
-                        (generation_continuation["id"], decision["id"]),
-                    )
                 if output_review and decision["post_id"]:
                     self.store.execute(
                         "UPDATE dynamic_posts SET error=? WHERE id=?",
@@ -836,7 +903,7 @@ class DynamicsEvaluatorMixin:
                     self.store.execute(
                         "UPDATE dynamic_decisions SET error=? WHERE id=?", (error, decision["id"])
                     )
-                decision = next(d for d in self.list_decisions(100) if d["id"] == decision["id"])
+                decision = self._decision(decision["id"])
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -847,17 +914,19 @@ class DynamicsEvaluatorMixin:
                         reason="本次运营生成已保留检查点",
                         next_evaluation_seconds=policy["evaluate_interval_seconds"],
                     )
-                    saved = self._save_decision(char, manual, base, [], str(error))
-                    self.store.execute(
-                        "UPDATE dynamic_decisions SET status=?,generation_continuation_id=? WHERE id=?",
-                        (error.continuation["state"], error.continuation["id"], saved["id"]),
+                    return self._save_decision(
+                        char, manual, base, [], str(error), decision_id=decision_id,
+                        continuation_id=continuation["id"], decision_status=continuation["state"],
                     )
-                    return next(item for item in self.list_decisions(100) if item["id"] == saved["id"])
+                if _resume:
+                    raise
                 base.update(action="error", reason="模型评估未返回合法完整决定", next_evaluation_seconds=3600)
                 return self._save_decision(char, manual, base, [], "模型评估失败，请检查模型服务与输出格式")
             if (
                 not manual
                 and decision["post_id"]
+                and authorization["auto_publish"]
+                and self.operations.policy()["epoch"] == authorization["epoch"]
                 and self.policy()["enabled"]
                 and self.policy()["auto_publish"]
                 and not selection_failed
@@ -874,7 +943,7 @@ class DynamicsEvaluatorMixin:
                     pass  # Durable post status/schedule is the actionable outcome.
                 finally:
                     self._automatic_post_id = None
-                decision = next(d for d in self.list_decisions(100) if d["id"] == decision["id"])
+                decision = self._decision(decision["id"])
             return decision
 
     def _schedule(self, seconds, error=None):

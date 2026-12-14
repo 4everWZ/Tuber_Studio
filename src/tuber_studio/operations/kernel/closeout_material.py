@@ -211,6 +211,32 @@ def _dynamic_item(store, scope, row, receipt):
     return result if published else None
 
 
+def closeout_dynamic_sources(brief):
+    """Project the concrete public events available for the scheduled dynamic."""
+    sources = []
+    for item in brief.get("editorial_items") or ():
+        if item.get("status") not in {"watched", "public_visible", "confirmed"} or not item.get("url"):
+            continue
+        title = item.get("title") or ""
+        excerpt = item.get("excerpt") or item.get("target_excerpt") or ""
+        if item.get("kind") == "public_dynamic" and title == "有发布回执的动态" and not excerpt:
+            continue
+        material = {
+            "id": item["source_id"],
+            "type": "closeout_event",
+            "title": title,
+            "text": "\n".join(part for part in (title, excerpt) if part),
+            "source_url": item["url"],
+            "observed_at": item["occurred_at"],
+            "fictional": False,
+            "event_kind": item["kind"],
+            "reference": {"resource": item.get("bvid"), "author_name": item.get("target_author") or item.get("creator")},
+        }
+        if material["text"]:
+            sources.append(material)
+    return sources
+
+
 def _select(items, run_start, day_start):
     groups = defaultdict(list)
     for item in items:

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.support.operations_helpers import ControlledPlatform
+from tests.support.operations_helpers import ControlledPlatform, public_memory
+from tests.support.operations_helpers import service as service
 from tuber_studio.app import create_app
 from tuber_studio.core.errors import platform_rejection
 from tuber_studio.core.models import content_hash
 from tuber_studio.core.text import detect_reasoning_leak, operation_output_diagnostics
+from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.operations.channels.dynamics import Dynamics
 from tuber_studio.operations.channels.dynamics import comment_card as comment_card_module
 from tuber_studio.operations.channels.dynamics import drafter as drafter_module
@@ -34,6 +38,8 @@ from tuber_studio.operations.kernel.tools import (
     sanitize_spoken_text,
     validate_spoken_output,
 )
+from tuber_studio.persona.memory.fts_index import EpisodicFtsIndex
+from tuber_studio.persona.memory.unified import UnifiedMemoryStore
 
 POST21_LEAKED_DRAFT = (
     '. [doge]"\n\n'
@@ -45,6 +51,150 @@ POST21_LEAKED_DRAFT = (
     "Final text:\n\n"
     "自从那句「十袋米也就我一天的量吧」传出去，评论区已经快变成食品稽查现场了。"
 )
+
+
+@pytest.mark.parametrize("initial_state", ["deferred", "invalid", "awaiting_review", "completed"])
+async def test_new_dynamic_evaluation_has_its_own_generation_episode(service, initial_state):
+    calls = []
+
+    async def respond(inputs, **_):
+        calls.append(inputs)
+        if len(calls) > 1:
+            return ResponseTurn("fresh-draft", (), "我还是第一次看到夜潮把一整片礁石照得这么亮。", {})
+        if initial_state == "deferred":
+            return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "等涨潮"}),), "", {})
+        text = {
+            "invalid": "Draft: 现在看潮水很有趣。",
+            "awaiting_review": "潮水慢慢退下，" * 30,
+            "completed": "这会儿潮水有点凉，倒很像刚拆开的薄荷糖。",
+        }[initial_state]
+        return ResponseTurn("first-result", (), text, {})
+
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    first = await service.evaluate(manual=True, topic="潮水")
+    second = await service.evaluate(manual=True, topic="潮水")
+    assert first["continuation"]["state"] == initial_state
+    assert first["id"] != second["id"]
+    assert first["continuation"]["id"] != second["continuation"]["id"]
+    assert second["content"] == "我还是第一次看到夜潮把一整片礁石照得这么亮。"
+    assert len(calls) == 2 and not service.sent
+
+
+async def test_dynamic_resume_reuses_tool_result_and_updates_only_original_decision(service, monkeypatch):
+    searches = []
+    requests = []
+
+    async def search(_settings, query):
+        searches.append(query)
+        return [{"title": "潮汐表", "url": "https://example.org/tides", "snippet": "夜潮比平时来得早。"}]
+
+    async def respond(inputs, **_):
+        requests.append(inputs)
+        if len(requests) == 1:
+            return ResponseTurn("lookup", (FunctionCall("tide-call", "search_web", {"query": "本地潮汐"}),), "", {})
+        if len(requests) == 2:
+            raise httpx.ConnectError("mock interruption")
+        return ResponseTurn("final", (), "夜潮比想象中来得早，鞋底都来不及提前退场。", {})
+
+    monkeypatch.setattr("tuber_studio.operations.kernel.tools.search_public_web", search)
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    original = await service.evaluate(manual=True, topic="想说说夜潮")
+    assert original["continuation"]["state"] == "checkpoint"
+    resumed = await service.resume_continuation(f"generation:{original['id']}", original["continuation"]["id"])
+    assert resumed["decision"]["id"] == original["id"]
+    assert resumed["decision"]["action"] == "post"
+    assert requests[1] == requests[2]
+    assert any(item.get("call_id") == "tide-call" for item in requests[2])
+    assert searches == ["本地潮汐"]
+    assert len(service.list_decisions()) == len(service.list_posts()) == 1 and not service.sent
+
+
+async def test_dynamic_resume_stops_when_original_public_material_is_revoked(service):
+    memory_id = public_memory(service)
+    attempts = []
+
+    async def respond(inputs, **_):
+        attempts.append(inputs)
+        raise httpx.ConnectError("mock interruption")
+
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    original = await service.evaluate(manual=True, topic="聊聊我的厨房")
+    assert original["continuation"]["state"] == "checkpoint"
+    service.mark_memory(memory_id, False)
+    with pytest.raises(ValueError, match="原动态评估的公开取材已变化"):
+        await service.resume_continuation(f"generation:{original['id']}", original["continuation"]["id"])
+    assert len(attempts) == len(service.list_decisions()) == 1 and not service.list_posts()
+
+
+async def test_dynamic_legacy_memory_call_is_inactive_until_explicitly_enabled(service):
+    service.runtime.unified_memory = memories = UnifiedMemoryStore(service.store)
+    char = service._character()
+    held_text = "大家读到了我刚提过在夜潮里的新计划。"
+    trusted = "我喜欢少糖的薄荷糖。"
+    memories.add_memory(trusted, scope="public", character_id=char["id"], source="manual")
+    rounds = 0
+
+    async def respond(inputs, **_):
+        nonlocal rounds
+        rounds += 1
+        if rounds == 1:
+            return ResponseTurn("remember", (
+                FunctionCall("unproven", "save_memory", {"content": held_text, "tags": ["潮汐"]}),
+                FunctionCall("confirmed", "save_memory", {"content": trusted, "tags": ["偏好"]}),
+            ), "", {})
+        results = {
+            item["call_id"]: json.loads(item["output"])
+            for item in inputs if item.get("type") == "function_call_output"
+        }
+        assert results["unproven"]["action"] == "awaiting_review"
+        assert results["confirmed"]["action"] == "deduplicated"
+        return ResponseTurn("freshline", (), "薄荷糖凉一下就化了，今天正适合。", {})
+
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    result = await service.evaluate(manual=True)
+    assert result["action"] == "post"
+    held = service.store.one("SELECT id,active FROM memories WHERE content=?", (held_text,))
+    assert held and not held["active"]
+    assert [memory["content"] for memory in memories.for_prompt("public", character_id=char["id"])] == [trusted]
+    memories.update_memory(held["id"], active=True)
+    assert held_text in memories.prompt_lines("public", character_id=char["id"])
+
+
+async def test_dynamic_fts_receipt_is_bound_without_old_caption_and_checks_revocation(service):
+    service.account.display_account_id = lambda: "100"
+    char = service._character()
+    now = time.time()
+    old_caption = "蓝色海灯照过玄武岩的那一刻我印象很深。"
+    service.store.execute(
+        "INSERT INTO dynamic_posts(id,character_id,character_version,content,status,account_id,receipt,"
+        "published_at,created_at,updated_at,source_ids,sources) VALUES(15,?,?,?,'published','100',?,?,?,?, '[]','[]')",
+        (char["id"], char["version"], old_caption, json.dumps({"dynamic_id": "800215"}), now, now, now),
+    )
+    index = EpisodicFtsIndex(service.store)
+    index.rebuild_from_store()
+    link = "https://t.bilibili.com/800215"
+    rounds = 0
+
+    async def respond(inputs, **_):
+        nonlocal rounds
+        rounds += 1
+        assert old_caption not in json.dumps(inputs, ensure_ascii=False)
+        if rounds == 1:
+            return ResponseTurn("recall", (
+                FunctionCall("old-topic", "recall_history", {"query": "玄武岩"}),
+            ), "", {})
+        assert link in json.dumps(inputs, ensure_ascii=False)
+        return ResponseTurn("draft", (), f"玄武岩旁边又冒出一丛新芽。我想起以前在这里聊过。{link}", {})
+
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    generated = await service.evaluate(manual=True)
+    post = service._post(generated["post_id"])
+    assert post["sources"][0]["source_url"] == link and service._valid_sources(post)
+    index.delete_by_source("published_dynamic", "15", tombstone=True)
+    assert not service._valid_sources(service._post(post["id"]))
+    with pytest.raises(ValueError, match="来源"):
+        service.review(post["id"], "approve")
+    assert not service.sent
 
 
 def test_reasoning_leak_detector_blocks_cot_and_allows_normal_bilingual_text():

@@ -135,7 +135,8 @@ async def test_shared_update_history_includes_pending_confirmed_and_new_comment(
     ], via="comment_visit")
     update = [source for source in service._sources() if source["id"].endswith(":43")]
     history, = service._related_posts(character, "900", update)
-    assert history["status"] == "pending" and history["points"][0]["source_ids"] == ids
+    assert history["status"] == "pending" and history["source_ids"] == ids
+    assert "content" not in history and "points" not in history
     service._status(post["post_id"], "published", receipt={"dynamic_id": "133"})
     history, = service._related_posts(character, "900", update)
     assert history["status"] == "shared"

@@ -12,7 +12,7 @@ from ....core.meter import budgeted_json
 from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import read_dynamic_caption, validate_text
-from ...kernel.closeout_editorial import editorial_dynamic_body
+from ...kernel.closeout_material import closeout_dynamic_sources, public_period_brief
 from ...kernel.feedback import FeedbackPublication
 from ...kernel.generation import generate_with_recovery
 from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, bind_mentions, rebase_mentions
@@ -46,11 +46,21 @@ class DynamicsDrafterMixin:
             or sources[0].get("type") == "operations_closeout"
         ):
             decision = self.store.one("SELECT sources FROM dynamic_decisions WHERE id=?", (row["decision_id"],))
-            return (
+            matched = (
                 (row["character_id"], row["character_version"]) == (char["id"], char["version"])
                 and decision is not None
                 and json.loads(decision["sources"]) == sources
             )
+            if not matched:
+                return False
+            source = sources[0]
+            if not source.get("closeout_id"):
+                return True
+            run = self.store.one("SELECT * FROM operation_schedule_closeouts WHERE id=?", (source["closeout_id"],))
+            if not run or run["cancelled"] or run["account_id"] != row.get("account_id", self._source_account()):
+                return False
+            current = {item["id"]: item for item in closeout_dynamic_sources(public_period_brief(self.store, run))}
+            return all(current.get(item["id"]) == item for item in source["events"])
         dependencies = [item for source in sources for item in source.get("memory_dependencies", [])]
         dependencies.extend(json.loads(row.get("context_sources") or "[]"))
         originals = [{key: value for key, value in source.items() if key != "memory_dependencies"} for source in sources]
@@ -76,68 +86,68 @@ class DynamicsDrafterMixin:
             and all(unchanged(source) for source in originals + dependencies)
         )
 
-    def prepare_schedule_closeout(self, run, brief, character):
+    async def prepare_schedule_closeout(self, run, brief, character, *, guard):
         source_id = f"operations-closeout:{run['id']}"
-        existing = self.store.one(
-            "SELECT id FROM dynamic_posts WHERE account_id=? AND character_id=? AND source_ids=?",
-            (run["account_id"], character["id"], _json([source_id])),
-        )
-        if existing:
-            return self._post(existing["id"])
-        if "editorial" in brief:
-            body = editorial_dynamic_body(brief)
-            editorial = brief["editorial"]
-            items_by_id = {item["source_id"]: item for item in brief.get("editorial_items") or ()}
-            selected = set(editorial.get("dynamic_source_ids") or ())
-            if not selected:
-                selected = {
-                    p["source_id"]
-                    for p in editorial.get("passages", ())
-                    if items_by_id.get(p["source_id"], {}).get("status") != "pending_review"
-                }
-            refs = [
-                source for source in brief.get("sources", ())
-                if source["source_id"] in selected
-                and items_by_id.get(source["source_id"], {}).get("status") != "pending_review"
-            ][:2]
-        else:
-            watched = int(brief.get("watched_videos") or 0)
-            public_comments = int(brief.get("public_comments") or 0)
-            public_dynamics = int(brief.get("public_dynamics") or 0)
-            confirmed_likes = int(brief.get("confirmed_likes") or 0)
-            if watched == 0 and public_comments == 0 and public_dynamics == 0 and confirmed_likes == 0:
-                raise ValueError("本轮没有可分享的公开观看或互动记录")
-            bits = []
-            if watched:
-                bits.append(f"刷了 {watched} 个投稿")
-            if public_comments:
-                bits.append(f"在评论区聊了 {public_comments} 条")
-            if public_dynamics:
-                bits.append(f"发了 {public_dynamics} 条动态")
-            if confirmed_likes and not bits:
-                bits.append(f"顺手点了 {confirmed_likes} 个赞")
-            body = f"这轮逛完 B 站回来啦，{'，'.join(bits)}。记一下这阵子看到的东西，继续低功耗保鲜。"
-            items_by_id = {item["source_id"]: item for item in brief.get("editorial_items") or ()}
-            refs = [
-                source for source in brief.get("sources", ())
-                if items_by_id.get(source["source_id"], {}).get("status") != "pending_review"
-                and source.get("url")
-            ][:2]
-            for source in refs:
-                body += f"\n《{source['title']}》 {source['url']}"
-        snapshot = {"id": source_id, "type": "operations_closeout", "text": body, "references": refs}
-        decision = self._save_decision(
-            character, False, {"action": "post", "content": validate_text(body), "reason": "定时运营收尾",
-                              "source_ids": [source_id], "next_evaluation_seconds": 1,
-                              "presentation": {"image_choice": "text_only", "link_source_ids": []}},
-            [snapshot], schedule=False, account_id=run["account_id"], decide_image=False,
-        )
-        return self._post(decision["post_id"])
+        async with self.evaluation_lock:
+            existing = self.store.one(
+                "SELECT id FROM dynamic_posts WHERE account_id=? AND character_id=? AND source_ids=?",
+                (run["account_id"], character["id"], _json([source_id])),
+            )
+            if existing:
+                return self._post(existing["id"])
+            sources = closeout_dynamic_sources(brief)
+            if not sources:
+                return None
+            guard()
+            current = {item["id"]: item for item in closeout_dynamic_sources(public_period_brief(self.store, run))}
+            sources = [item for item in sources if current.get(item["id"]) == item]
+            if not sources:
+                return None
+            coordinator = getattr(self.runtime, "continuations", None)
+            previous = coordinator.find("generation.dynamics", source_id) if coordinator else None
+            binding = previous["binding"] if previous else None
+            if binding and binding["source_sha256"] != content_hash(sources):
+                raise ValueError("收尾动态原取材已变化")
+            async with self.runtime.offline_generation("background"):
+                data, audit = await evaluate_native_dynamic(
+                    self, char=character, evaluation_account=run["account_id"], recent_posts=[], related_posts=[],
+                    public_sources=sources, unified_public=[], current_time=datetime.now().astimezone().isoformat(),
+                    evaluation_id=source_id, history_allowed=False, guard=guard,
+                    resume_binding=binding,
+                    editorial_intent="从这段时间真实发生的一件事里，挑一个你还想和关注者聊的细节。",
+                )
+            guard()
+            if data["action"] != "post":
+                return None
+            source_ids = set(data["source_ids"])
+            events = [source for source in sources if source["id"] in source_ids]
+            if not events:
+                return None
+            link_ids = set(data["link_source_ids"])
+            snapshot = {
+                "id": source_id,
+                "type": "operations_closeout",
+                "text": data["content"],
+                "closeout_id": run["id"],
+                "events": events,
+                "references": [item for item in events if item["id"] in link_ids],
+            }
+            data["source_ids"] = [source_id]
+            data["presentation"] = {"image_choice": "text_only", "link_source_ids": [source_id]}
+            decision = self._save_decision(
+                character, False, data, [snapshot], schedule=False, account_id=run["account_id"], decide_image=False,
+                continuation_id=audit["id"] if audit else None,
+            )
+            if audit and audit["state"] == "awaiting_review":
+                self._status(decision["post_id"], "pending_review", "正文诊断尚待审核")
+            return self._post(decision["post_id"])
 
     async def publish_schedule_closeout(self, draft, scheduled_guard):
         character = scheduled_guard()
         if len(draft["sources"]) != 1 or draft["content"] != draft["sources"][0].get("text"):
             raise ValueError("收尾正文已编辑，请人工确认后发布")
+        if not draft["sources"][0].get("closeout_id") or operation_output_diagnostics(draft["content"])["needs_review"]:
+            return draft
         binding = self._publication_binding(draft, draft["account_id"], character)
         payload = self._outgoing(draft, character)
 
@@ -178,6 +188,12 @@ class DynamicsDrafterMixin:
                 raise ValueError("账号已切换，请重新交接动态素材")
             identity = runtime_identity(self.runtime, character, account or None)
             if should_use_native_dynamic_turns(self):
+                evaluation_id = f"operator-topic:{request_id}"
+                coordinator = getattr(self.runtime, "continuations", None)
+                previous = coordinator.find("generation.dynamics", evaluation_id) if coordinator else None
+                binding = previous["binding"] if previous else None
+                if binding and (binding["source_sha256"] != content_hash(sources) or binding["self_identity"] != identity):
+                    raise ValueError("请求的角色、账号或动态素材已变化")
                 async with self.runtime.offline_generation("background"):
                     data, _ = await evaluate_native_dynamic(
                         self,
@@ -190,6 +206,9 @@ class DynamicsDrafterMixin:
                         current_time=datetime.now().astimezone().isoformat(),
                         topic=topic or "选一个你自己想分享的话题",
                         manual=True,
+                        evaluation_id=evaluation_id,
+                        resume_binding=binding,
+                        history_allowed=False,
                     )
                 current = self._character()
                 if (current["id"], current["version"]) != (character["id"], character["version"]) or (
@@ -591,10 +610,13 @@ class DynamicsDrafterMixin:
             if not decision or decision.get("generation_continuation_id") != continuation_id:
                 raise ValueError("生成恢复任务与运营决定不匹配")
             row = self.runtime.continuations.get(continuation_id)
-            if row["binding"]["character"] != {key: self._character()[key] for key in ("id", "version")}:
-                raise ValueError("生成恢复任务的角色已变化")
-            self.runtime.continuations.resume(row["id"], binding=row["binding"])
-            result = await self.evaluate(manual=True)
+            binding = row["binding"]
+            if row["channel"] != "generation.dynamics" or not {"evaluation_id", "context", "packet"} <= binding.keys():
+                raise ValueError("此旧动态评估缺少可核对的原始取材，请重新评估")
+            result = await self.evaluate(
+                manual=binding["manual"], topic=binding["topic"],
+                _resume={"id": continuation_id, "binding": binding, "decision_id": int(identity)},
+            )
             return {
                 "status": result["status"],
                 "decision": result,

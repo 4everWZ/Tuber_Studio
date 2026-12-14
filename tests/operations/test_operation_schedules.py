@@ -15,6 +15,7 @@ from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.app import create_app
 from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import dump
+from tuber_studio.infra.inference.responses_provider import ResponseTurn
 from tuber_studio.operations.channels.dynamics import publisher
 from tuber_studio.operations.kernel import closeout_editorial
 
@@ -227,6 +228,7 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     sent = []
     clips = []
     editorial_inputs = []
+    dynamic_inputs = []
     limit_until = _at(22, 3)
     quotas = []
     plan_attempts = []
@@ -278,9 +280,12 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
             ],
             "closing": "其实日常做小实验最怕把顺序弄混，哪怕只差一步，出来的结果都会完全走样。你们平时自己动手的时候，是按步骤一步步试，还是喜欢先把变量一次拉满？评论区聊聊看。",
             "description": "从一个盐水实验翻进评论区，顺手把周初看过的沉浮对比也串了起来。",
-            "dynamic_post": "刚又翻完一个盐水浮鸡蛋的小实验，结果评论区里大家为了加盐顺序能聊出两套完全不同的流派，连带着我想起周初看的那场沉浮对照。果然动手细节才是最容易让人上头的地方呀。",
-            "dynamic_source_ids": [items["watched_video"]["source_id"], f"watch:{earlier_id}"],
         }
+
+    async def draft_closeout(input, **_):
+        dynamic_inputs.append(input)
+        draft = "刷到《盐水实验》时，我一下想起了《本周较早的沉浮实验》。液面上那点轻轻晃动的光让我看得舍不得走。"
+        return ResponseTurn("closeout-post", (), draft, {})
 
     async def dynamic_text(_, text, *, before_send):
         before_send()
@@ -318,6 +323,7 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     monkeypatch.setattr(publisher, "publish_text", dynamic_text)
     monkeypatch.setattr(browsing.dynamics, "_quota", check_quota)
     monkeypatch.setattr(closeout_editorial, "budgeted_json", editorial_reply)
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=draft_closeout), raising=False)
     browsing.runtime.remotion_skill = SimpleNamespace(
         status=dict, get_job=lambda _: job, plan_operations_recap=plan, generate_remotion_project=generate,
         render_remotion_video=render, stage_or_publish_bilibili_video=publish, refresh_video_publication=refresh,
@@ -378,6 +384,9 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     await _tick_with_closeout(browsing, _at(21, 0))
     run = browsing.schedules.closeouts.list(schedule["id"])[0]
     assert run["dynamic_status"] == "pending", run["last_error"]
+    assert len(dynamic_inputs) == 1 and not editorial_inputs
+    assert "pending_review" not in dump(dynamic_inputs) and "尚未发出的原稿" not in dump(dynamic_inputs)
+    assert "watched_videos" not in dump(dynamic_inputs)
     dynamic_id = run["dynamic_id"]
     assert dynamic_id and browsing.schedules.closeouts._row(run["id"])["dynamic_retry_at"] == limit_until
     assert run["video_status"] == "scheduled"
@@ -416,7 +425,7 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     await _tick_with_closeout(browsing, limit_until)
     run = browsing.schedules.closeouts.list(schedule["id"])[0]
     assert run["dynamic_status"] == "published", run["last_error"]
-    assert run["dynamic_id"] == dynamic_id and len(editorial_inputs) == 1
+    assert run["dynamic_id"] == dynamic_id and len(editorial_inputs) == len(dynamic_inputs) == 1
     assert sent
     assert "待审" not in sent[0]
     assert "收到回执" not in sent[0] and "公开页读回" not in sent[0] and "运营收尾" not in sent[0]
@@ -459,6 +468,7 @@ async def test_empty_closeout_skips_dynamic_and_rejects_pending_or_receipt_copy(
 
     monkeypatch.setattr(closeout_editorial, "budgeted_json", fail_if_called)
     monkeypatch.setattr(publisher, "publish_text", fail_if_called)
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=fail_if_called), raising=False)
 
     schedule = await browsing.schedules.create({
         "kind": "duration", "duration_minutes": 30, "scope_discovery": False,
@@ -492,27 +502,13 @@ async def test_empty_closeout_skips_dynamic_and_rejects_pending_or_receipt_copy(
     assert run2["dynamic_id"] is None
     assert not called
 
-    # CloseoutEditorial rejects banned receipt/pending phrases and fallback drafter rejects empty runs.
-    with pytest.raises(ValueError, match="内部审核或回执"):
-        closeout_editorial.CloseoutEditorial.model_validate({
-            "title": "标题",
-            "opening": "这是一个足够长的开场白用来验证文案约束。",
-            "passages": [
-                {"source_id": "s1", "section": "deep_dive", "chapter_title": "第一章", "narration": "这里展开第一段足够长的深聊口播内容，确保满足单段最小字数要求并能顺利通过基础校验。" * 2},
-                {"source_id": "s2", "section": "deep_dive", "chapter_title": "第二章", "narration": "这里展开第二段足够长的深聊口播内容，确保满足单段最小字数要求并能顺利通过基础校验。" * 2},
-                {"source_id": "s3", "section": "side_cut", "chapter_title": "切片", "narration": "这里是一段足够长的本周切片口播内容，用于凑齐整期复盘所需的字数下限与段落结构要求。" * 2},
-            ],
-            "closing": "最后留个问题给大家，欢迎在评论区一起慢慢讨论吧。",
-            "description": "第一人称简介。",
-            "dynamic_post": "待审 · 这条动态今天收到回执啦。",
-            "dynamic_source_ids": ["s1"],
-        })
-    with pytest.raises(ValueError, match="没有可分享"):
-        browsing.dynamics.prepare_schedule_closeout(
-            {"id": "empty-run", "account_id": browsing.account},
-            {"period_label": "11月27日", "watched_videos": 0, "public_comments": 0, "public_dynamics": 0, "sources": []},
-            char,
-        )
+    # Legacy counts and video copy alone cannot produce a public dynamic.
+    assert await browsing.dynamics.prepare_schedule_closeout(
+        {"id": "historical-run", "account_id": browsing.account},
+        {"public_dynamics": 1, "editorial": {"opening": "片头旧文", "closing": "片尾旧文"}},
+        char,
+        guard=lambda: None,
+    ) is None
 
 
 def test_operation_schedule_rest_routes_crud(settings):

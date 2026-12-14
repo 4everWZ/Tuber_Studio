@@ -15,7 +15,7 @@ from ...core.models import StrictModel
 from ...core.store import dump
 from ...infra.inference.providers import public_error
 from .closeout_editorial import compose_closeout
-from .closeout_material import public_period_brief
+from .closeout_material import closeout_dynamic_sources, public_period_brief
 
 _CLOCK = r"^(?:[01]\d|2[0-3]):[0-5]\d$"
 _VIDEO_WAITING = ("scheduled", "preparing", "submitted", "publish_uncertain")
@@ -232,13 +232,13 @@ class OperationCloseouts:
             await account.account_id()
         return self._guard(row)
 
-    async def _brief(self, row, character):
+    async def _brief(self, row, character, *, for_video=False):
         if row["brief"]:
             brief = json.loads(row["brief"])
         else:
             brief = public_period_brief(self.store, row)
             self._save(row["id"], brief=dump(brief))
-        if brief.get("editorial_items") and "editorial" not in brief and has_shareable_closeout_material(brief):
+        if for_video and brief.get("editorial_items") and "editorial" not in brief and has_shareable_closeout_material(brief):
             brief["editorial"] = await compose_closeout(self.service.runtime, character, brief)
             self._save(row["id"], brief=dump(brief))
         return brief
@@ -262,10 +262,13 @@ class OperationCloseouts:
             character = await self._verified_character(row)
             brief = await self._brief(row, character)
             self._guard(row)
-            if not has_shareable_closeout_material(brief):
+            if not closeout_dynamic_sources(brief):
                 self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
                 return
-            draft = dynamics.prepare_schedule_closeout(row, brief, character)
+            draft = await dynamics.prepare_schedule_closeout(row, brief, character, guard=lambda: self._guard(row))
+            if draft is None:
+                self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
+                return
             self._save(row["id"], dynamic_id=draft["id"])
             if config.dynamic_mode == "automatic" and draft["status"] in {"pending_review", "approved"}:
                 draft = await dynamics.publish_schedule_closeout(draft, lambda: self._guard(row, writing=True))
@@ -317,7 +320,7 @@ class OperationCloseouts:
                 self._save_video_publication(row["id"], await skill.refresh_video_publication(job_id), clock())
                 return
             if job is None:
-                brief = await self._brief(row, character)
+                brief = await self._brief(row, character, for_video=True)
                 self._guard(row)
                 job_id = skill.plan_operations_recap(brief, job_key=row["id"])["job_id"]
                 self._save(row["id"], video_job_id=job_id)

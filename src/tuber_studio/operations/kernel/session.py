@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -228,6 +229,9 @@ async def run_tool_session(
     max_text_length: int | None = None,
     thinking: bool = True,
     responses_client: Any = None,
+    checkpoint: dict | None = None,
+    save_checkpoint: Callable[[dict], None] | None = None,
+    guard: Callable[[], None] | None = None,
 ) -> OperationTurnResult:
     """Run native multi-turn tool-calling session until plain-text speech or terminal tool."""
     started = time.perf_counter()
@@ -239,30 +243,62 @@ async def run_tool_session(
     )
     total_usage: dict[str, int] = {}
     transport_used = "responses"
+    rounds = list((checkpoint or {}).get("rounds", ()))
+
+    def save_round() -> None:
+        if save_checkpoint is not None:
+            save_checkpoint({"rounds": rounds})
 
     for round_index in range(max_rounds):
+        if guard is not None:
+            guard()
         allow_tools = round_index < max_rounds - 1
-        turn, transport_used = await _call_single_turn(
-            runtime,
-            tree,
-            branch_id,
-            tools if allow_tools else [],
-            tool_choice="auto" if allow_tools else "none",
-            max_output_tokens=effective_max_output_tokens,
-            thinking=thinking,
-            responses_client=responses_client,
-        )
-        raw_usage = (turn.raw or {}).get("usage") if isinstance(turn.raw, dict) else None
+        if round_index < len(rounds):
+            recorded = rounds[round_index]
+            calls = _normalize_calls(recorded["calls"])
+            raw_text, raw_usage, transport_used = recorded["text"], recorded["usage"], recorded["transport"]
+        else:
+            turn, transport_used = await _call_single_turn(
+                runtime,
+                tree,
+                branch_id,
+                tools if allow_tools else [],
+                tool_choice="auto" if allow_tools else "none",
+                max_output_tokens=effective_max_output_tokens,
+                thinking=thinking,
+                responses_client=responses_client,
+            )
+            raw_text = turn.text or ""
+            raw_usage = (turn.raw or {}).get("usage") if isinstance(turn.raw, dict) else None
+            calls = _normalize_calls(turn.calls)
+            recorded = {
+                "text": raw_text,
+                "usage": raw_usage,
+                "transport": transport_used,
+                "calls": [{"call_id": call.call_id, "name": call.name, "arguments": call.arguments} for call in calls],
+                "results": {},
+            }
+            if save_checkpoint is not None:
+                rounds.append(recorded)
+                save_round()
         if isinstance(raw_usage, dict):
             for k in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens"):
                 if isinstance(raw_usage.get(k), int):
                     total_usage[k] = total_usage.get(k, 0) + int(raw_usage[k])
 
-        calls = _normalize_calls(turn.calls)
         if calls:
-            append_assistant_tool_calls(tree, branch_id, calls, content=turn.text)
+            append_assistant_tool_calls(tree, branch_id, calls, content=raw_text)
             for call in calls:
-                result = await tool_session.execute(call.name, call.arguments)
+                if guard is not None:
+                    guard()
+                if call.call_id in recorded["results"]:
+                    result = recorded["results"][call.call_id]
+                    tool_session.restore_result(call.name, call.arguments, result)
+                else:
+                    result = await tool_session.execute(call.name, call.arguments)
+                    if save_checkpoint is not None:
+                        recorded["results"][call.call_id] = result
+                        save_round()
                 append_tool_result(tree, branch_id, tool_call_id=call.call_id, name=call.name, result=result)
             if tool_session.handoff_queued is not None:
                 return OperationTurnResult(
@@ -293,7 +329,6 @@ async def run_tool_session(
                 )
             continue
 
-        raw_text = turn.text or ""
         try:
             clean_text = validate_spoken_output(raw_text, kind=spoken_kind, max_length=max_text_length)
         except ValueError as error:

@@ -249,15 +249,25 @@ class DynamicsRepositoryMixin:
             "LEFT JOIN dynamic_posts p ON p.id=d.post_id ORDER BY d.id DESC LIMIT ?",
             (limit,),
         )
-        for row in rows:
-            row["status"] = row.pop("current_status")
-            if row.get("post_id"):
-                row.update(continuation_view(self.runtime, "dynamics", row, row["post_id"]))
-            if not row.get("continuation"):
-                row["continuation"] = generation_view(
-                    self.runtime, row.get("generation_continuation_id"), "dynamics", row["id"]
-                )
-        return [self._decode(r) for r in rows]
+        return [self._decision_view(row) for row in rows]
+
+    def _decision(self, decision_id):
+        row = self.store.one(
+            "SELECT d.*,p.meme_id,COALESCE(p.status,d.status) AS current_status FROM dynamic_decisions d "
+            "LEFT JOIN dynamic_posts p ON p.id=d.post_id WHERE d.id=?",
+            (decision_id,),
+        )
+        return self._decision_view(row)
+
+    def _decision_view(self, row):
+        row["status"] = row.pop("current_status")
+        if row.get("post_id"):
+            row.update(continuation_view(self.runtime, "dynamics", row, row["post_id"]))
+        if not row.get("continuation"):
+            row["continuation"] = generation_view(
+                self.runtime, row.get("generation_continuation_id"), "dynamics", row["id"]
+            )
+        return self._decode(row)
 
     def latest_materials(self):
         char = self._character()

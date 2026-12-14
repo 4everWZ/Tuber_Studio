@@ -1093,10 +1093,10 @@ async def test_operational_prompt_contains_timezone_and_only_published_history(s
     assert payload["current_time"][-6] in {"+", "-"}
     assert payload["recent_public_posts"] == [
         {
-            "content": "已经发布的虚构故事",
             "published_at": service._post(first["post_id"])["published_at"],
         }
     ]
+    assert "已经发布的虚构故事" not in json.dumps(payload, ensure_ascii=False)
 
 
 async def test_receipt_persistence_failure_is_uncertain_even_for_value_error(service, monkeypatch):

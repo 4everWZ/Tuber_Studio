@@ -481,6 +481,31 @@ class ContinuationCoordinator:
                 step["output"] = json.loads(step["output"])
         return {step["phase"]: step for step in steps}
 
+    def native_checkpoint(self, identity):
+        row = self.store.one(
+            "SELECT resume_value FROM operation_continuation_steps WHERE continuation_id=? "
+            "AND phase='native_tools' AND resume_value IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (identity,),
+        )
+        return json.loads(row["resume_value"]) if row else None
+
+    def save_native_checkpoint(self, identity, checkpoint):
+        row = self.get(identity)
+        rounds = checkpoint["rounds"]
+        tail = rounds[-1]
+        context = {
+            "rounds": len(rounds),
+            "tool_calls": [{"name": call["name"], "id": call["call_id"],
+                            "settled": call["call_id"] in tail["results"]} for call in tail["calls"]],
+        }
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE operation_continuation_steps SET resume_value=NULL "
+                "WHERE continuation_id=? AND phase='native_tools' AND resume_value IS NOT NULL",
+                (identity,),
+            )
+            self._step(row, "native_tools", "checkpoint", context=context, resume_value=checkpoint)
+
     def _claim(self, identity, owner):
         with self.store.db:
             self.store.db.execute("BEGIN IMMEDIATE")

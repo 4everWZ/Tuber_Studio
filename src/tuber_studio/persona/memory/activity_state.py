@@ -404,8 +404,8 @@ class AlwaysOnActivityService:
             lines.append(f"- 最近完整观看：《{w['title']}》({w['bvid']}){when}")
         if dynamics:
             d = dynamics[0]
-            when = f"（{d['elapsed']}）" if d.get("elapsed") else ""
-            lines.append(f"- 最近发布动态：{d['content']}{when}")
+            if d.get("elapsed"):
+                lines.append(f"- 最近发布动态：{d['elapsed']}")
         if live_sessions:
             lv = live_sessions[0]
             when = lv.get("elapsed") or ""
