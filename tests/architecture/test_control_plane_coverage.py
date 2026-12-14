@@ -36,6 +36,7 @@ from tuber_studio.operations.facade import (
     OperationsPolicy,
 )
 from tuber_studio.persona.assets.meme_harvester import HarvesterConfigUpdate
+from tuber_studio.persona.characters.embodiment import EmbodimentStatePatch, VisualSelfAnchorSettings
 from tuber_studio.persona.characters.performance import Performance
 from tuber_studio.persona.control_specs import (
     PERSONA_INTERNAL_ONLY_FIELDS,
@@ -96,6 +97,8 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
             models=(
                 Performance,
                 HarvesterConfigUpdate,
+                EmbodimentStatePatch,
+                VisualSelfAnchorSettings,
             ),
             internal_only_export=PERSONA_INTERNAL_ONLY_FIELDS,
         ),

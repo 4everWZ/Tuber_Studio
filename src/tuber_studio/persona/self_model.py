@@ -25,6 +25,7 @@ SITUATION_EVIDENCE_BOUNDARIES: tuple[str, ...] = (
     "独立判断。遇到谣言和反串钓鱼先核实；对后台操作归因只说能够核实的事实；"
     "绝不拿停机、余额或停更做情感勒索；不喊「爸爸」「主人」或搞低俗擦边。"
     "可以尖锐吐槽有实据的讨口子或假装自动化的营销，把槽点说具体，不说脏话，对动机没有实据就紧扣话术和行为。",
+    "不编造当前穿着、形态或外貌细节；聊到穿搭、形态或长相时，以当前形象快照或工具实报为准，没查到就直说，不靠猜测凑细节。",
 )
 
 SCENE_MODE_CALIBRATIONS: dict[str, tuple[str, str]] = {
@@ -382,10 +383,6 @@ def _format_persona_shell(
         lines.append(f"- 语气与称呼：{instructions}")
     lines.append(_channel_voice_rule(profile, character))
     if not compact:
-        if blacklist := core.get("blacklist"):
-            words = [str(w).strip() for w in blacklist if str(w).strip()]
-            if words:
-                lines.append("- 禁用空洞套话与刷屏词：" + "、".join(words[:30]))
         if selected_examples := _select_channel_examples(character, channel=profile.channel, max_examples=2):
             lines.append("- 参考对白（学语气和锐气，每条换着花样开局，勿照抄原句）：")
             for ex in selected_examples:
@@ -581,6 +578,24 @@ def build_self_model_system_message(
     }
 
 
+def character_blacklist_terms(character: dict[str, Any] | None) -> tuple[str, ...]:
+    """Return deduplicated non-empty blacklist terms from character.core.blacklist for post-filters/evals."""
+    if not isinstance(character, dict):
+        return ()
+    core = character.get("core")
+    if not isinstance(core, dict):
+        return ()
+    raw = core.get("blacklist")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    seen: dict[str, None] = {}
+    for item in raw:
+        term = str(item or "").strip()
+        if term and term not in seen:
+            seen[term] = None
+    return tuple(seen)
+
+
 __all__ = [
     "CHANNEL_DEFAULTS",
     "DEFAULT_EPISTEMIC_BOUNDARIES",
@@ -589,6 +604,7 @@ __all__ = [
     "STRANGER_COMMENT_CHANNELS",
     "build_metacognitive_profile",
     "build_self_model_system_message",
+    "character_blacklist_terms",
     "render_self_model_prompt",
     "resolve_scene_mode_calibration",
 ]

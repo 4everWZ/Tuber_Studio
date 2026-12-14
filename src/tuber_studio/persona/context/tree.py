@@ -80,6 +80,23 @@ def estimate_messages_tokens(
         content = msg.get("content")
         if isinstance(content, str):
             total += counter(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, str):
+                    total += counter(part)
+                    continue
+                if not isinstance(part, dict):
+                    total += counter(json.dumps(part, ensure_ascii=False))
+                    continue
+                part_type = str(part.get("type") or "").strip().lower()
+                if part_type in {"image_url", "input_image"} or "image_url" in part or "input_image" in part:
+                    total += 256
+                elif part_type in {"text", "input_text"} or isinstance(part.get("text"), str):
+                    text = str(part.get("text") or "")
+                    if text:
+                        total += counter(text)
+                else:
+                    total += counter(json.dumps(part, ensure_ascii=False))
         elif content is not None:
             total += counter(json.dumps(content, ensure_ascii=False))
         if msg.get("tool_calls"):
@@ -539,6 +556,7 @@ def build_base_node(
     video_material: dict[str, Any] | None = None,
     first_impression: str = "",
     extra_base_blocks: Sequence[str] = (),
+    visual_anchor_blocks: Sequence[dict[str, Any]] = (),
     max_video_tokens: int = DEFAULT_VIDEO_BASE_TOKEN_LIMIT,
     token_counter: Callable[[str], int] | None = None,
     node_id: str | None = None,
@@ -593,6 +611,10 @@ def build_base_node(
         messages.append({"role": "user", "content": anecdote_block})
     if activity_state and str(activity_state).strip():
         messages.append({"role": "user", "content": str(activity_state).strip()})
+    if channel in {"owner_chat", "operator_chat"} and visual_anchor_blocks:
+        anchor_parts = [deepcopy(dict(part)) for part in visual_anchor_blocks if isinstance(part, dict)]
+        if anchor_parts:
+            messages.append({"role": "user", "content": anchor_parts})
     degraded = False
     meta = dict(metadata or {})
 

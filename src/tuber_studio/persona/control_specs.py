@@ -27,6 +27,15 @@ from ..core.control_plane import (
 from ..core.models import StrictModel, canonical_voice_id
 from ..core.store import dump, editable_character
 from .assets.meme_harvester import HARVESTER_CONFIG_KEY, HarvesterConfigUpdate
+from .characters.embodiment import (
+    DEFAULT_VISUAL_SELF_ANCHOR_ENABLED,
+    PERSONA_VISUAL_SELF_ANCHOR_KEY,
+    EmbodimentService,
+    EmbodimentStatePatch,
+    VisualSelfAnchorSettings,
+    save_visual_self_anchor_enabled,
+    visual_self_anchor_enabled,
+)
 from .characters.performance import Performance, performance, save_performance
 from .memory.daily.models import contains_memory_credential
 from .memory.unified import UnifiedMemoryStore, delete_memory, save_memory, update_memory
@@ -56,7 +65,9 @@ PERSONA_INTERNAL_ONLY_FIELDS: dict[str, str] = {
 }
 
 _ACTIVE_OVERRIDE_ROW_ID = "active"
-_ALLOWED_SESSION_OVERRIDE_KEYS = frozenset({"scene_mode", "pets.enabled"})
+_ALLOWED_SESSION_OVERRIDE_KEYS = frozenset(
+    {"scene_mode", "pets.enabled", "embodiment.active_form", "embodiment.active_outfit_id"}
+)
 _PERSISTENT_ONLY: list[ControlScope] = ["persistent"]
 _PERSISTENT_AND_SESSION: list[ControlScope] = ["persistent", "session"]
 _SESSION_ONLY: list[ControlScope] = ["session"]
@@ -249,6 +260,22 @@ def _validate_session_override_patch(patch: dict[str, Any]) -> dict[str, Any]:
             if type(value) is not bool:
                 raise ValueError("pets.enabled 必须为布尔值")
             cleaned[key] = value
+        elif key == "embodiment.active_form":
+            try:
+                parsed = EmbodimentStatePatch(active_form=value)
+            except ValidationError as exc:
+                raise ValueError("embodiment.active_form 仅支持 q 或 mature") from exc
+            if parsed.active_form is None:
+                raise ValueError("embodiment.active_form 不能为空")
+            cleaned[key] = parsed.active_form
+        elif key == "embodiment.active_outfit_id":
+            try:
+                parsed = EmbodimentStatePatch(active_outfit_id=value)
+            except ValidationError as exc:
+                raise ValueError("embodiment.active_outfit_id 须为 1–64 字符的服装造型 ID") from exc
+            if parsed.active_outfit_id is None:
+                raise ValueError("embodiment.active_outfit_id 不能为空")
+            cleaned[key] = parsed.active_outfit_id
     return cleaned
 
 
@@ -331,6 +358,76 @@ async def _maybe_await(value: Any) -> Any:
 
 def _runtime_store(runtime: Any) -> Any:
     return getattr(runtime, "store", None)
+
+
+def _embodiment_service(runtime: Any) -> EmbodimentService | None:
+    svc = getattr(runtime, "embodiment", None)
+    if svc is not None:
+        return svc
+    store = _runtime_store(runtime)
+    if store is None or getattr(store, "db", None) is None:
+        return None
+    return EmbodimentService(getattr(runtime, "settings", None), store)
+
+
+def effective_embodiment_state(
+    store: Any,
+    *,
+    settings: Any = None,
+    character_id: str | None = None,
+    embodiment: EmbodimentService | None = None,
+) -> dict[str, Any] | None:
+    """Return embodiment state merged with active SQLite persona session overrides."""
+    svc = embodiment
+    if svc is None and store is not None and getattr(store, "db", None) is not None:
+        svc = EmbodimentService(settings, store)
+    if svc is None:
+        return None
+    char_id = str(
+        character_id
+        or (store.get("active_character") if store is not None and callable(getattr(store, "get", None)) else "")
+        or ""
+    ).strip()
+    if not char_id:
+        return None
+    state = svc.get_state(char_id)
+    row = _read_active_override_row(store)
+    if row is None:
+        return state
+    flat = row["flat_overrides"]
+    ov_form = flat.get("embodiment.active_form")
+    ov_outfit_id = flat.get("embodiment.active_outfit_id")
+    if ov_form is None and ov_outfit_id is None:
+        return state
+
+    outfits = list(state.get("outfits") or [])
+    by_id = {item["outfit_id"]: item for item in outfits}
+    next_form = str(ov_form if ov_form in ("q", "mature") else state["active_form"])
+    next_outfit = by_id.get(str(ov_outfit_id)) if ov_outfit_id is not None else by_id.get(state["active_outfit_id"])
+
+    if ov_outfit_id is not None and next_outfit is not None:
+        if ov_form is None and next_outfit["form_variant"] in ("q", "mature"):
+            next_form = next_outfit["form_variant"]
+    elif next_outfit is None or (
+        next_outfit["form_variant"] in ("q", "mature") and next_outfit["form_variant"] != next_form
+    ):
+        next_outfit = next(
+            (item for item in outfits if item["is_builtin"] and item["form_variant"] == next_form),
+            None,
+        ) or next(
+            (item for item in outfits if item["form_variant"] in (next_form, "both")),
+            state["active_outfit"],
+        )
+
+    if next_outfit is None:
+        next_outfit = state["active_outfit"]
+
+    return {
+        **state,
+        "active_form": next_form,
+        "active_outfit_id": next_outfit["outfit_id"],
+        "active_outfit": next_outfit,
+    }
 
 
 def _active_character(runtime: Any) -> dict[str, Any]:
@@ -560,6 +657,33 @@ def _build_specs() -> list[ControlFieldSpec]:
             risk_tier="T0", allowed_scopes=_PERSISTENT_ONLY,
             model_binding="FictionalLifeSettings.enabled"),
         _custom_spec(
+            "embodiment.active_form",
+            "角色形态",
+            {"type": "string", "enum": ["q", "mature"]},
+            description="切换当前角色的形态版本（q Q版 / mature 成女）",
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_AND_SESSION,
+            model_binding="EmbodimentStatePatch.active_form",
+        ),
+        _custom_spec(
+            "embodiment.active_outfit_id",
+            "角色服装造型",
+            {"type": "string", "minLength": 1, "maxLength": 64},
+            description="切换当前角色的服装造型 ID",
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_AND_SESSION,
+            model_binding="EmbodimentStatePatch.active_outfit_id",
+        ),
+        _custom_spec(
+            "visual_self_anchor_enabled",
+            "视觉自身形象锚点开关",
+            {"type": "boolean"},
+            description="开启或关闭私聊基座中的自身当前形象参考图视觉锚点注入",
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_ONLY,
+            model_binding="VisualSelfAnchorSettings.enabled",
+        ),
+        _custom_spec(
             "voice.profile",
             "角色音色方案",
             {"type": "string", "minLength": 1, "maxLength": 100},
@@ -674,10 +798,36 @@ def _validate_target_value(target: str, value: Any) -> Any:
         if mode not in VALID_SCENE_MODES:
             raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
         return mode
-    if target in {"always_on_activity_enabled", "memory_dreaming_enabled", "fictional_life_enabled"}:
+    if target == "visual_self_anchor_enabled":
+        try:
+            parsed_anchor = VisualSelfAnchorSettings(enabled=value)
+        except ValidationError as exc:
+            raise ValueError("visual_self_anchor_enabled 必须为布尔值") from exc
+        return bool(parsed_anchor.enabled)
+    if target in {
+        "always_on_activity_enabled",
+        "memory_dreaming_enabled",
+        "fictional_life_enabled",
+    }:
         if type(value) is not bool:
             raise ValueError(f"{target} 必须为布尔值")
         return value
+    if target == "embodiment.active_form":
+        try:
+            parsed = EmbodimentStatePatch(active_form=value)
+        except ValidationError as exc:
+            raise ValueError("embodiment.active_form 仅支持 q 或 mature") from exc
+        if parsed.active_form is None:
+            raise ValueError("embodiment.active_form 不能为空")
+        return parsed.active_form
+    if target == "embodiment.active_outfit_id":
+        try:
+            parsed = EmbodimentStatePatch(active_outfit_id=value)
+        except ValidationError as exc:
+            raise ValueError("embodiment.active_outfit_id 须为 1–64 字符的服装造型 ID") from exc
+        if parsed.active_outfit_id is None:
+            raise ValueError("embodiment.active_outfit_id 不能为空")
+        return parsed.active_outfit_id
     if target == "pets.enabled":
         if type(value) is not bool:
             raise ValueError("pets.enabled 必须为布尔值")
@@ -775,11 +925,32 @@ class PersonaControlProvider:
             with contextlib.suppress(Exception):
                 selected_asset_id = pets.state(char_id).get("selected_asset_id")
         harvester_cfg = _harvester_config(runtime)
+        emb_form: str | None = None
+        emb_outfit_id: str | None = None
+        emb = _embodiment_service(runtime)
+        if emb is not None and char_id:
+            with contextlib.suppress(Exception):
+                emb_state = emb.get_state(char_id)
+                emb_form = emb_state["active_form"]
+                emb_outfit_id = emb_state["active_outfit_id"]
+        if scope != "persistent":
+            row = _read_active_override_row(store)
+            if row is not None:
+                flat = row["flat_overrides"]
+                if "embodiment.active_form" in flat:
+                    emb_form = flat["embodiment.active_form"]
+                if "embodiment.active_outfit_id" in flat:
+                    emb_outfit_id = flat["embodiment.active_outfit_id"]
         return {
             "scene_mode": scene_mode,
             "always_on_activity_enabled": always_on_activity_enabled(store),
             "memory_dreaming_enabled": memory_dreaming_enabled(store),
             "fictional_life_enabled": fictional_life_enabled(store),
+            "visual_self_anchor_enabled": visual_self_anchor_enabled(store),
+            "embodiment": {
+                "active_form": emb_form,
+                "active_outfit_id": emb_outfit_id,
+            },
             "voice": {
                 "profile": canonical_voice_id(str(char.get("voice_profile") or "")),
             },
@@ -1002,6 +1173,45 @@ class PersonaControlProvider:
             store.set(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, bool(val))
             return bool(val)
 
+        if op.target == "visual_self_anchor_enabled":
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            save_visual_self_anchor_enabled(store, bool(val))
+            return bool(val)
+
+        if op.target in {"embodiment.active_form", "embodiment.active_outfit_id"}:
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            if not char_id:
+                raise ValueError("当前没有激活的角色卡")
+            emb = _embodiment_service(runtime)
+            if emb is None:
+                raise ValueError("当前运行时未挂载角色形象服务")
+            if scope == "session":
+                state = emb.get_state(char_id)
+                if op.target == "embodiment.active_outfit_id":
+                    target_outfit = next(
+                        (item for item in state["outfits"] if item["outfit_id"] == val), None
+                    )
+                    if target_outfit is None:
+                        raise ValueError("服装造型不存在")
+                    row = _read_active_override_row(store)
+                    if row is not None and "embodiment.active_form" in row["flat_overrides"]:
+                        eff_form = row["flat_overrides"]["embodiment.active_form"]
+                        if (
+                            target_outfit["form_variant"] in ("q", "mature")
+                            and target_outfit["form_variant"] != eff_form
+                        ):
+                            raise ValueError("所选服装造型不支持当前会话形态")
+                return _write_session_override(store, {op.target: val})
+            patch = (
+                EmbodimentStatePatch(active_form=val)
+                if op.target == "embodiment.active_form"
+                else EmbodimentStatePatch(active_outfit_id=val)
+            )
+            updated = emb.update_state(char_id, patch)
+            return updated["active_form"] if op.target == "embodiment.active_form" else updated["active_outfit_id"]
+
         if op.target == "voice.profile":
             if store is None:
                 raise ValueError("当前运行时未挂载存储")
@@ -1057,10 +1267,12 @@ __all__ = [
     "DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED",
     "DEFAULT_MEMORY_DREAMING_ENABLED",
     "DEFAULT_SCENE_MODE",
+    "DEFAULT_VISUAL_SELF_ANCHOR_ENABLED",
     "PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY",
     "PERSONA_INTERNAL_ONLY_FIELDS",
     "PERSONA_MEMORY_DREAMING_ENABLED_KEY",
     "PERSONA_SCENE_MODE_KEY",
+    "PERSONA_VISUAL_SELF_ANCHOR_KEY",
     "PersonaControlProvider",
     "SCENE_MODE_LABELS",
     "SceneMode",
@@ -1069,8 +1281,10 @@ __all__ = [
     "always_on_activity_enabled",
     "base_scene_mode",
     "clear_persona_overrides",
+    "effective_embodiment_state",
     "effective_performance",
     "effective_scene_mode",
     "memory_dreaming_enabled",
     "sanitize_public_memory_text",
+    "visual_self_anchor_enabled",
 ]

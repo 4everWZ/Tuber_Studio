@@ -36,8 +36,11 @@ def gateway(settings):
     return api_client({"base_url": base, "timeout_seconds": 45}, settings.provider_key("omni"))
 
 
-def image_payload(brief, data, *, character_id):
-    if character_id == "whale" and brief.variant == "mature":
+def image_payload(brief, data, *, character_id, outfit_guidance: str | None = None):
+    cleaned_guidance = outfit_guidance.strip() if isinstance(outfit_guidance, str) else ""
+    if cleaned_guidance:
+        guidance = cleaned_guidance
+    elif character_id == "whale" and brief.variant == "mature":
         guidance = (
             "Use the mature reference: each view depicts the same woman. Match her face, proportions, "
             "outfit and fin ears. When showing her lower body, draw two human legs, each ending in its "
