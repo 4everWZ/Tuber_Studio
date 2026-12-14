@@ -617,15 +617,17 @@ class ContextManager:
             else None
         )
         config = self.effective_llm_config()
-        configured = config["context_tokens"]
-        native = config.get("native_context_tokens", 131072)
+        configured = config.get("context_tokens")
+        native = config.get("native_context_tokens")
         server = getattr(self.provider, "server_tokens", None)
         return {
             "configured_tokens": configured,
             "server_tokens": server,
             "native_tokens": native,
             "verified": bool(
-                server
+                type(server) is int
+                and type(configured) is int
+                and type(native) is int
                 and server >= configured >= 4096
                 and native >= configured
                 and not getattr(self.provider, "profile_error", None)

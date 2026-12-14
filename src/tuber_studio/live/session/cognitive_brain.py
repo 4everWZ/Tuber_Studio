@@ -666,7 +666,7 @@ class LiveCognitiveBrain:
         self._refresh_task = None
 
     def status(self) -> dict[str, Any]:
-        """Return CognitiveBrief plus 131K window occupancy %, compaction count, and diagnostics."""
+        """Return the brief, reported window occupancy, compaction count, and diagnostics."""
         self._sync_context_provider()
         char = self.character or self.store.character()
         win = self.context_manager.status(self.scope, char)
@@ -677,10 +677,10 @@ class LiveCognitiveBrain:
             "brief": self.brief.model_dump(),
             "revision": self.brief.revision,
             "updated_at": self.brief.updated_at,
-            "occupancy_percent": win.get("occupancy_percent") or 0.0,
+            "occupancy_percent": win["occupancy_percent"],
             "compact_count": win.get("compact_count") or 0,
             "active_tokens": win.get("active_tokens") or 0,
-            "configured_tokens": win.get("configured_tokens") or 0,
+            "configured_tokens": win["configured_tokens"],
             "secondary_threshold_percent": win.get(
                 "secondary_threshold_percent", SECOND_PASS_OCCUPANCY_PERCENT
             ),

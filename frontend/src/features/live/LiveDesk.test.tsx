@@ -1235,8 +1235,8 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
             cognitive_brain: {
               occupancy_percent: 42.5,
               compact_count: 1,
-              active_tokens: 55705,
-              configured_tokens: 131072,
+              active_tokens: 41779,
+              configured_tokens: 98304,
               refresh_count: 6,
               pending_events: 1,
               refresh_in_flight: false,
@@ -1290,6 +1290,7 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
     // Expand panel and inspect CognitiveBrief + Game Executor
     fireEvent.click(document.getElementById("live-brain-toggle") as HTMLButtonElement);
     expect(document.getElementById("live-brain-details")).not.toBeNull();
+    expect(document.querySelector('[data-brain-section="slow"]')?.textContent).toContain("41779 / 98304");
     expect(document.querySelector("[data-brief-goal]")?.textContent).toBe("和观众一起完成春季播种");
     expect(document.querySelector("[data-brief-stance]")?.textContent).toBe("cheerful");
     expect(document.querySelector("[data-brief-narrative]")?.textContent).toContain("整理农田");

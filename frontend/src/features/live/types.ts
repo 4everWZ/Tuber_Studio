@@ -322,10 +322,10 @@ export interface LiveCognitiveBrainState {
   brief?: CognitiveBriefData;
   revision?: number;
   updated_at?: number;
-  occupancy_percent?: number;
+  occupancy_percent?: number | null;
   compact_count?: number;
   active_tokens?: number;
-  configured_tokens?: number;
+  configured_tokens?: number | null;
   secondary_threshold_percent?: number;
   pending_events?: number;
   pending_reasons?: string[];

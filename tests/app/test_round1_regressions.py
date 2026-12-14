@@ -6,6 +6,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tuber_studio.app import create_app
@@ -92,6 +93,7 @@ def test_stale_262144_stripped_in_model_card_mode_and_system_settings_surfaces_v
 
     class _ModelCardChat(OfflineChat):
         uses_model_card = True
+        profile_error = None
         capacity_source = "model_card"
         server_tokens = 131072
         capacity_window = 131072
@@ -108,6 +110,37 @@ def test_stale_262144_stripped_in_model_card_mode_and_system_settings_surfaces_v
         assert omni["context_tokens"] == 131072
         assert omni["native_context_tokens"] == 131072
         assert "auto_compact_token_limit" not in omni
+        window = client.get("/api/v1/system/status", headers=headers).raise_for_status().json()["context"]
+        assert window["verified"] and window["configured_tokens"] == 131072
+
+
+@pytest.mark.parametrize("awaiting_model_card", [False, True])
+def test_context_status_and_settings_when_no_gateway_window_has_been_reported(tmp_path, monkeypatch, awaiting_model_card):
+    from tests.support.fake_providers import OfflineChat
+    from tuber_studio.app import runtime as runtime_module
+
+    monkeypatch.setenv("TUBER_CONFIG", str(tmp_path / "studio.json"))
+    settings = Settings(runtime=tmp_path)
+
+    class UnreportedChat(OfflineChat):
+        config = {}
+        uses_model_card = awaiting_model_card
+        server_tokens = None
+
+    for name in ("create_llm", "create_chat_llm", "create_operation_llm"):
+        monkeypatch.setattr(runtime_module, name, lambda current: UnreportedChat())
+
+    with TestClient(create_app(settings)) as client:
+        headers = {"Authorization": "Bearer " + settings.admin_token}
+        system = client.get("/api/v1/system/settings", headers=headers).raise_for_status().json()
+        assert "context_tokens" not in system["omni"] and "native_context_tokens" not in system["omni"]
+        status = client.get("/api/v1/system/status", headers=headers).raise_for_status().json()
+        window = status["context"]
+        assert not window["verified"]
+        for field in ("configured_tokens", "server_tokens", "native_tokens", "retained_user_token_budget", "occupancy_percent"):
+            assert window[field] is None
+        brain = client.get("/api/v1/live/brain", headers=headers).raise_for_status().json()["cognitive_brain"]
+        assert brain["configured_tokens"] is None and brain["occupancy_percent"] is None
 
 
 def test_artwork_references_concurrent_thumbnails_never_return_400_and_owner_alt_uids_roundtrip(

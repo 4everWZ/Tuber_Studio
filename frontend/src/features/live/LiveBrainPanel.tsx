@@ -11,8 +11,8 @@ export interface LiveBrainPanelProps {
   onToggleVoiceBridge: (start: boolean) => Promise<void>;
 }
 
-function formatOccupancy(value: number | undefined): string {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "0.0%";
+function formatOccupancy(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   return `${value.toFixed(1)}%`;
 }
 
@@ -29,7 +29,7 @@ export function LiveBrainPanel({
   const generation = brain?.generation ?? brain?.arbiter?.generation ?? 0;
   const interruptCount = brain?.interrupt_count ?? brain?.arbiter?.interrupt_count ?? 0;
   const slow = brain?.cognitive_brain;
-  const occupancyPct = slow?.occupancy_percent ?? 0;
+  const occupancyPct = slow?.occupancy_percent;
   const compactCount = slow?.compact_count ?? 0;
   const brief = brain?.brief ?? slow?.brief;
   const arbiter = brain?.arbiter;
@@ -75,7 +75,7 @@ export function LiveBrainPanel({
             快脑 gen {generation} · 打断 {interruptCount}
           </span>
           <span className={styles.statusPill} data-brain-slow-summary>
-            慢脑 131K {formatOccupancy(occupancyPct)} · 压缩 {compactCount}
+            慢脑 {formatOccupancy(occupancyPct)} · 压缩 {compactCount}
           </span>
           <span className={styles.statusPill} data-brain-game-summary>
             🎮 {gameName} · {gameOwner}
@@ -144,7 +144,7 @@ export function LiveBrainPanel({
           </article>
 
           <article className={styles.brainCard} data-brain-section="slow">
-            <h3>慢脑 131K 窗口（Slow Brain）</h3>
+            <h3>慢脑上下文窗口</h3>
             <dl className={styles.brainMetrics}>
               <div>
                 <dt>窗口占用率</dt>
@@ -157,7 +157,7 @@ export function LiveBrainPanel({
               <div>
                 <dt>Token 用量</dt>
                 <dd>
-                  {slow?.active_tokens ?? 0} / {slow?.configured_tokens ?? 131072}
+                  {slow?.active_tokens ?? 0} / {slow?.configured_tokens ?? "—"}
                 </dd>
               </div>
               <div>
