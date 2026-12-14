@@ -90,6 +90,7 @@ class AlwaysOnGoalRunner:
         self.default_account_id = default_account_id
         self.default_character_id = default_character_id
         self._in_flight: set[str] = set()
+        self.task_controls = asyncio.Lock()
         self._events: deque[dict[str, Any]] = deque(maxlen=max(10, int(max_event_history)))
 
     @staticmethod
@@ -233,6 +234,7 @@ class AlwaysOnGoalRunner:
         account_id: str | None = None,
         character_id: str | None = None,
         now: float | None = None,
+        control_task: bool = False,
     ) -> AlwaysOnGoal:
         """Pause an active, waiting_approval, or already paused goal while preserving approval gates."""
         current_now = float(self._clock()) if now is None else float(now)
@@ -255,7 +257,7 @@ class AlwaysOnGoalRunner:
         )
         updated = self.store.patch_goal(
             goal_id,
-            GoalPatch(status="paused", checkpoint=checkpoint),
+            GoalPatch(status="paused", checkpoint=checkpoint, pending_task_control="pause" if control_task else None),
             account_id=account_id,
             character_id=character_id,
             now=current_now,
@@ -272,6 +274,7 @@ class AlwaysOnGoalRunner:
         account_id: str | None = None,
         character_id: str | None = None,
         now: float | None = None,
+        control_task: bool = False,
     ) -> AlwaysOnGoal:
         """Resume a paused or failed goal without ever bypassing `waiting_approval`."""
         current_now = float(self._clock()) if now is None else float(now)
@@ -325,6 +328,7 @@ class AlwaysOnGoalRunner:
                 status="active",
                 checkpoint=checkpoint,
                 clear_last_error=existing.status == "failed",
+                pending_task_control="resume" if control_task else None,
             )
         else:
             patch = GoalPatch(
@@ -332,6 +336,7 @@ class AlwaysOnGoalRunner:
                 checkpoint=checkpoint,
                 next_run_at=due_at,
                 clear_last_error=existing.status == "failed",
+                pending_task_control="resume" if control_task else None,
             )
         updated = self.store.patch_goal(
             goal_id,
@@ -356,6 +361,7 @@ class AlwaysOnGoalRunner:
         account_id: str | None = None,
         character_id: str | None = None,
         now: float | None = None,
+        control_task: bool = False,
     ) -> AlwaysOnGoal:
         """Approve or reject a `waiting_approval` goal step and record an immutable receipt."""
         current_now = float(self._clock()) if now is None else float(now)
@@ -446,6 +452,8 @@ class AlwaysOnGoalRunner:
         }
         if resume:
             patch_kwargs["next_run_at"] = current_now
+            if control_task:
+                patch_kwargs["pending_task_control"] = "resume"
         else:
             patch_kwargs["clear_next_run_at"] = True
         updated = self.store.patch_goal(
@@ -473,6 +481,7 @@ class AlwaysOnGoalRunner:
         account_id: str | None = None,
         character_id: str | None = None,
         now: float | None = None,
+        control_task: bool = False,
     ) -> AlwaysOnGoal:
         """Cancel an open goal and clear pending run schedule and approvals."""
         current_now = float(self._clock()) if now is None else float(now)
@@ -497,6 +506,7 @@ class AlwaysOnGoalRunner:
                 clear_next_run_at=True,
                 clear_approval_payload=True,
                 checkpoint=checkpoint,
+                pending_task_control="cancel" if control_task else None,
             ),
             account_id=account_id,
             character_id=character_id,
@@ -728,6 +738,9 @@ class AlwaysOnGoalRunner:
         for goal in due_goals:
             if goal.id in self._in_flight:
                 continue
+            current = self.store.get_goal(goal.id)
+            if current is None or current.status != "active" or current.pending_task_control or current.updated_at != goal.updated_at:
+                continue
             outcomes.append(await self._step_single_goal(goal, current_now))
         return outcomes
 
@@ -765,7 +778,7 @@ class AlwaysOnGoalRunner:
                 result = normalize_execution_result(raw_result)
             except Exception as exc:
                 current = self.store.get_goal(goal.id)
-                if current is None or current.status != "active":
+                if current is None or current.status != "active" or current.pending_task_control or current.updated_at != goal.updated_at:
                     return {"goal_id": goal.id, "status": current.status if current else "missing"}
                 updated = self._record_step_failure(
                     goal, step_id=step_id, action=gate_action,
@@ -774,7 +787,7 @@ class AlwaysOnGoalRunner:
                 return {"goal_id": updated.id, "status": updated.status, "step_id": step_id, "error": updated.last_error}
 
             current = self.store.get_goal(goal.id)
-            if current is None or current.status != "active":
+            if current is None or current.status != "active" or current.pending_task_control or current.updated_at != goal.updated_at:
                 return {"goal_id": goal.id, "status": current.status if current else "missing"}
 
             # Merge checkpoint updates safely while keeping depth <= 1 and tracking consumed approvals.

@@ -215,7 +215,7 @@ class TaskRuntime:
 
     def view(self, task):
         result = {key: task[key] for key in ("id", "goal", "revision", "status", "steps", "message", "due", "updated")}
-        if self.store.get(f"agent_pause:{task['id']}") == task["revision"]:
+        if self._pause_request(task) is not None:
             result["pause_requested"] = True
         try:
             self._validate_reads(task["steps"], task["plan"])
@@ -348,9 +348,21 @@ class TaskRuntime:
                 and (item["tool"] not in self.tools or self.tools[item["tool"]].stop
                      or (self.tools[item["tool"]].checkpoint_submission and item.get("checkpoint")))]
 
+    def _pause_request(self, task):
+        saved = self.store.get(f"agent_pause:{task['id']}")
+        if isinstance(saved, dict):
+            return saved if saved.get("revision") == task["revision"] else None
+        return {"revision": saved} if saved == task["revision"] else None
+
+    def pause_owner(self, task):
+        if task["status"] == "paused" and task["pending_control"]:
+            return json.loads(task["pending_control"]).get("pause_owner")
+        return (self._pause_request(task) or {}).get("pause_owner")
+
     def _settle_pause(self, task):
         key = f"agent_pause:{task['id']}"
-        if self.store.get(key) != task["revision"]:
+        request = self._pause_request(task)
+        if request is None:
             return False
         if task["pending_control"] or task["status"] in {"completed", "failed", "cancelled"}:
             self.store.execute("DELETE FROM kv WHERE key=?", (key,))
@@ -362,6 +374,8 @@ class TaskRuntime:
                for s in self._current_steps(task)):
             return False
         previous = {"resume_status": task["status"], "resume_message": task["message"]}
+        if owner := request.get("pause_owner"):
+            previous["pause_owner"] = owner
         applied = self._persist(task, {"status": "paused", "message": "任务已暂停。",
                                        "pending_control": dump(previous)})
         if applied:
@@ -369,13 +383,13 @@ class TaskRuntime:
         return applied
 
     async def control(self, identity, revision, action, goal=None, step_id=None, *, video_selection=None, replace_goal=False,
-                      delegation=None, selected_ids=None):
+                      delegation=None, selected_ids=None, pause_owner=None):
         async with self.controls:
             return await self._control(identity, revision, action, goal, step_id, video_selection, replace_goal, delegation,
-                                       selected_ids)
+                                       selected_ids, pause_owner)
 
     async def _control(self, identity, revision, action, goal, step_id, video_selection=None, replace_goal=False,
-                       delegation=None, selected_ids=None):
+                       delegation=None, selected_ids=None, pause_owner=None):
         task = self.current(identity)
         if not task:
             raise LookupError(identity)
@@ -389,6 +403,10 @@ class TaskRuntime:
         paused = json.loads(task["pending_control"]) if status == "paused" and task["pending_control"] else None
         if task["pending_control"] and not paused:
             raise ValueError("关联操作的停止结果待核对")
+        request = self._pause_request(task)
+        owner = self.pause_owner(task)
+        if owner != pause_owner and (action == "resume" or owner is not None and action in {"steer", "approve"}):
+            raise ValueError("此任务由其长期目标暂停，请从原目标恢复")
         if video_selection is not None and action != "steer":
             raise ValueError("只有改口可以更换视频范围")
         if replace_goal and (action != "steer" or not goal):
@@ -396,7 +414,9 @@ class TaskRuntime:
         if action in {"pause", "resume"}:
             key = f"agent_pause:{identity}"
             if action == "pause" and status in {"queued", "scheduled", "running", "waiting", "needs_input", "awaiting_approval"}:
-                self.store.set(key, revision)
+                if request is not None and request.get("pause_owner") != pause_owner:
+                    raise ValueError("任务已有其他来源的暂停请求")
+                self.store.set(key, {"revision": revision, "pause_owner": pause_owner} if pause_owner else revision)
                 if identity not in self.active:
                     self._settle_pause(task)
             elif action == "resume" and paused:
@@ -405,7 +425,7 @@ class TaskRuntime:
                     restored = "queued"
                 if not self._save(task, status=restored, message=paused["resume_message"], pending_control=None):
                     raise ValueError("任务已更新，请刷新后重试")
-            elif action == "resume" and self.store.get(key) == revision:
+            elif action == "resume" and request is not None:
                 self.store.execute("DELETE FROM kv WHERE key=?", (key,))
             else:
                 raise ValueError("任务当前无法执行此操作")

@@ -121,6 +121,7 @@ class AlwaysOnGoalStore:
                     last_error TEXT,
                     checkpoint_json TEXT NOT NULL DEFAULT '{}',
                     approval_payload TEXT,
+                    pending_task_control TEXT,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     dedup_key TEXT,
                     created_at REAL NOT NULL DEFAULT 0.0,
@@ -150,6 +151,9 @@ class AlwaysOnGoalStore:
                     ON always_on_goal_steps(goal_id, step_index, created_at);
                 """
             )
+            columns = {column[1] for column in self._db.execute("PRAGMA table_info(always_on_goals)")}
+            if "pending_task_control" not in columns:
+                self._db.execute("ALTER TABLE always_on_goals ADD COLUMN pending_task_control TEXT")
 
     @staticmethod
     def _decode_goal(row: dict[str, Any]) -> AlwaysOnGoal:
@@ -180,6 +184,7 @@ class AlwaysOnGoalStore:
             last_error=row.get("last_error"),
             checkpoint=GoalCheckpoint.model_validate(checkpoint_raw),
             approval_payload=_loads_optional_dict(row.get("approval_payload")),
+            pending_task_control=row.get("pending_task_control"),
             metadata=_loads_dict(row.get("metadata_json")),
             dedup_key=row.get("dedup_key"),
             created_at=float(row["created_at"]),
@@ -345,7 +350,7 @@ class AlwaysOnGoalStore:
         limit: int = 10,
     ) -> list[AlwaysOnGoal]:
         """Return active goals whose `next_run_at <= now`, prioritized deterministically."""
-        clauses = ["status='active'", "next_run_at IS NOT NULL", "next_run_at <= ?"]
+        clauses = ["status='active'", "pending_task_control IS NULL", "next_run_at IS NOT NULL", "next_run_at <= ?"]
         args: list[Any] = [float(now)]
         if account_id is not None:
             clauses.append("account_id=?")
@@ -358,6 +363,14 @@ class AlwaysOnGoalStore:
             f"SELECT * FROM always_on_goals WHERE {' AND '.join(clauses)} "
             "ORDER BY priority DESC, next_run_at ASC, created_at ASC LIMIT ?",
             (*args, bounded_limit),
+        )
+        return [self._decode_goal(row) for row in rows]
+
+    def pending_task_controls(self, account_id: str, character_id: str) -> list[AlwaysOnGoal]:
+        rows = self._query_all(
+            "SELECT * FROM always_on_goals WHERE account_id=? AND character_id=? AND pending_task_control IS NOT NULL "
+            "ORDER BY updated_at,id",
+            (account_id, character_id),
         )
         return [self._decode_goal(row) for row in rows]
 
@@ -450,6 +463,11 @@ class AlwaysOnGoalStore:
             elif data.approval_payload is not None:
                 assignments.append("approval_payload=?")
                 values.append(dump(data.approval_payload))
+            if data.clear_pending_task_control:
+                assignments.append("pending_task_control=NULL")
+            elif data.pending_task_control is not None:
+                assignments.append("pending_task_control=?")
+                values.append(data.pending_task_control)
             if data.metadata is not None:
                 assignments.append("metadata_json=?")
                 values.append(dump(data.metadata))

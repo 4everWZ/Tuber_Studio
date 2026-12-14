@@ -147,6 +147,8 @@ class GoalPatch(StrictModel):
     checkpoint: GoalCheckpoint | None = None
     approval_payload: dict[str, Any] | None = None
     clear_approval_payload: bool = False
+    pending_task_control: Literal["pause", "resume", "cancel"] | None = None
+    clear_pending_task_control: bool = False
     metadata: dict[str, Any] | None = None
 
     @field_validator("title")
@@ -198,6 +200,7 @@ class AlwaysOnGoal(StrictModel):
     last_error: str | None = None
     checkpoint: GoalCheckpoint = Field(default_factory=GoalCheckpoint)
     approval_payload: dict[str, Any] | None = None
+    pending_task_control: Literal["pause", "resume", "cancel"] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     dedup_key: str | None = None
     created_at: float

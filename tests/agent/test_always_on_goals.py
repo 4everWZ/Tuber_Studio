@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
+from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.agent.goals import (
     AlwaysOnGoalRunner,
     AlwaysOnGoalStore,
@@ -14,8 +16,10 @@ from tuber_studio.agent.goals import (
     GoalCreate,
     GoalDepthError,
 )
+from tuber_studio.agent.goals.execution import GoalTaskControls
 from tuber_studio.agent.tasks.identity import TaskIdentity
 from tuber_studio.agent.tasks.runtime import ACTIVE_TASK_EXECUTION, TaskRuntime
+from tuber_studio.app import create_app
 from tuber_studio.core.store import Store
 
 
@@ -51,6 +55,121 @@ async def test_production_research_failure_is_not_success(runtime, monkeypatch):
         domain="research", title="查证", metadata={"query": "topic"}, max_retries=0))
     await runtime.goals.step_due_goals()
     assert runtime.goals.get_goal(goal.id).status == "failed"
+
+
+async def _goal_and_task(runtime, scope):
+    tasks = runtime.tasks = TaskRuntime(runtime.store, lambda: scope, lambda *args: None)
+    goal = runtime.goals.create_goal(GoalCreate(
+        account_id=scope[0], character_id=scope[1], domain="creative", title="整理纸鲸手稿",
+    ))
+    await runtime.goals.step_due_goals()
+    goal = runtime.goals.get_goal(goal.id)
+    return goal, tasks, goal.checkpoint.state["task_id"]
+
+
+async def test_goal_route_retries_a_stale_task_revision_and_preserves_pause_ownership(settings, monkeypatch):
+    app = create_app(settings, adapter=ControlledPlatform())
+    runtime = app.state.runtime
+    scope = ["acct", runtime.character["id"], runtime.character["version"], None]
+    goal, tasks, task_id = await _goal_and_task(runtime, scope)
+    control = tasks.control
+    attempts = []
+
+    async def concurrent(identity, revision, action, **kwargs):
+        attempts.append((identity, revision, action))
+        if len(attempts) == 1:
+            runtime.store.execute("UPDATE agent_tasks SET revision=revision+1 WHERE id=?", (identity,))
+        return await control(identity, revision, action, **kwargs)
+
+    monkeypatch.setattr(tasks, "control", concurrent)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {settings.admin_token}"},
+    ) as client:
+        response = await client.post(f"/api/v1/agent/goals/{goal.id}/pause")
+        assert response.status_code == 200
+        saved = response.json()["goal"]
+        assert saved["status"] == "paused" and saved["pending_task_control"] is None
+        assert attempts == [(task_id, 1, "pause"), (task_id, 2, "pause")]
+        child = tasks.executable(task_id)
+        assert child["status"] == "paused" and tasks.pause_owner(child) == f"always_on_goal:{goal.id}"
+        with pytest.raises(ValueError, match="从原目标恢复"):
+            await tasks.control(task_id, 2, "resume")
+
+        response = await client.post(f"/api/v1/agent/goals/{goal.id}/resume")
+        assert response.status_code == 200
+        assert response.json()["goal"]["status"] == "active" and tasks.executable(task_id)["status"] == "queued"
+        assert runtime.store.one("SELECT COUNT(*) AS total FROM agent_tasks")["total"] == 1
+
+
+async def test_goal_cancel_recovers_after_restart_and_never_resumes_a_cancelled_child(runtime, monkeypatch):
+    scope = ["acct", runtime.character["id"], runtime.character["version"], None]
+    goal, tasks, task_id = await _goal_and_task(runtime, scope)
+    controls = GoalTaskControls(runtime)
+    paused = await controls.apply(goal.id, "pause")
+    assert paused.status == "paused" and tasks.executable(task_id)["status"] == "paused"
+
+    async def temporarily_unavailable(*args, **kwargs):
+        raise ValueError("原任务正在提交检查点")
+
+    monkeypatch.setattr(tasks, "control", temporarily_unavailable)
+    cancelled = await controls.apply(goal.id, "cancel")
+    assert cancelled.status == "cancelled" and cancelled.pending_task_control == "cancel"
+    with pytest.raises(ValueError, match="无法恢复"):
+        await controls.apply(goal.id, "resume")
+    assert tasks.executable(task_id)["status"] == "paused"
+
+    runtime.goals = AlwaysOnGoalRunner(runtime.store)
+    runtime.tasks = TaskRuntime(runtime.store, lambda: scope, lambda *args: None)
+    scope[0] = "other"
+    await runtime.reconcile_goal_task_controls("other", scope[1])
+    assert runtime.goals.get_goal(goal.id).pending_task_control == "cancel"
+    scope[0] = "acct"
+    await runtime.reconcile_goal_task_controls(*scope[:2])
+    assert runtime.goals.get_goal(goal.id).pending_task_control is None
+    assert runtime.tasks.executable(task_id)["status"] == "cancelled"
+
+
+async def test_goal_resume_keeps_independently_paused_task_and_original_approval_gate(runtime):
+    scope = ["acct", runtime.character["id"], runtime.character["version"], None]
+    goal, tasks, task_id = await _goal_and_task(runtime, scope)
+    controls = GoalTaskControls(runtime)
+    child = tasks.executable(task_id)
+    await tasks.control(task_id, child["revision"], "pause")
+    await controls.apply(goal.id, "pause")
+    await controls.apply(goal.id, "resume")
+    assert tasks.executable(task_id)["status"] == "paused"
+    assert tasks.pause_owner(tasks.executable(task_id)) is None
+
+    gated = runtime.goals.create_goal(GoalCreate(
+        account_id=scope[0], character_id=scope[1], domain="creative", risk_tier="T1", title="等待号主审批",
+    ))
+    await runtime.goals.step_due_goals()
+    await controls.apply(gated.id, "pause")
+    resumed = await controls.apply(gated.id, "resume")
+    assert resumed.status == "waiting_approval" and resumed.approval_payload
+    assert resumed.pending_task_control is None
+
+
+async def test_goal_checks_task_ownership_again_after_conflicting_revision(runtime, monkeypatch):
+    scope = ["acct", runtime.character["id"], runtime.character["version"], None]
+    goal, tasks, task_id = await _goal_and_task(runtime, scope)
+    control = tasks.control
+    attempts = []
+
+    async def changed_binding(identity, revision, action, **kwargs):
+        attempts.append(action)
+        runtime.store.execute(
+            "UPDATE agent_tasks SET revision=revision+1,source_key=? WHERE id=?", ('["unrelated-task"]', identity),
+        )
+        return await control(identity, revision, action, **kwargs)
+
+    monkeypatch.setattr(tasks, "control", changed_binding)
+    cancelled = await GoalTaskControls(runtime).apply(goal.id, "cancel")
+    assert cancelled.pending_task_control == "cancel" and attempts == ["cancel"]
+    assert tasks.executable(task_id)["status"] == "queued"
+    await runtime.reconcile_goal_task_controls(*scope[:2])
+    assert attempts == ["cancel"] and tasks.executable(task_id)["status"] == "queued"
 
 
 def _make_store(tmp_path, name: str = "goals.db") -> Store:

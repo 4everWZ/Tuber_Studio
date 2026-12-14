@@ -747,6 +747,8 @@ async def run_always_on_maintenance(
 ) -> tuple[dict[str, Any], float | None]:
     """Run low-priority MemoryDreamingService and AlwaysOnGoalRunner ticks when idle."""
     summary: dict[str, Any] = {"dreaming": [], "goals": []}
+    if reconcile := getattr(runtime, "reconcile_goal_task_controls", None):
+        await reconcile(account_id, char_id)
     if callable(getattr(runtime, "generation_active", None)) and runtime.generation_active():
         summary["skipped"] = "generation_active"
         return summary, last_dreaming_at

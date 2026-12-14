@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 import psutil
 
 from ..agent.goals import AlwaysOnGoalRunner
-from ..agent.goals.execution import GoalExecutionService
+from ..agent.goals.execution import GoalExecutionService, GoalTaskControls
 from ..agent.heartbeat import HeartbeatService
 from ..agent.memory_organizer import MemoryOrganizer
 from ..agent.skills import RemotionVideoSkill
@@ -259,6 +259,9 @@ class Runtime:
 
     async def _execute_always_on_goal(self, goal, checkpoint, approval=None):
         return await GoalExecutionService(self).execute(goal, checkpoint, approval)
+
+    async def reconcile_goal_task_controls(self, account_id, character_id):
+        await GoalTaskControls(self).reconcile(account_id, character_id)
 
     def _protected_music_ids(self):
         live = self.live
