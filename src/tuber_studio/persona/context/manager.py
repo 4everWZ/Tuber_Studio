@@ -532,7 +532,7 @@ class ContextManager:
         config = self.effective_llm_config()
         configured = config["context_tokens"]
         native = config.get("native_context_tokens", 131072)
-        server = self.provider.server_tokens
+        server = getattr(self.provider, "server_tokens", None)
         return {
             "configured_tokens": configured,
             "server_tokens": server,
@@ -541,7 +541,7 @@ class ContextManager:
                 server
                 and server >= configured >= 4096
                 and native >= configured
-                and not self.provider.profile_error
+                and not getattr(self.provider, "profile_error", None)
                 and getattr(self.provider, "uses_model_card", False)
             ),
             "capacity_source": getattr(
@@ -557,7 +557,7 @@ class ContextManager:
             "secondary_threshold_percent": SECOND_PASS_OCCUPANCY_PERCENT,
             "summary_budgets_last": json.loads(row["last_budgets"] or "[]") if row else [],
             "occupancy_percent": round((row["input_tokens"] if row else 0) * 100 / configured, 2) if configured else None,
-            "profile_error": self.provider.profile_error,
+            "profile_error": getattr(self.provider, "profile_error", None),
             "scope": row["mode"] if row else scope,
             "oldest_source_at": row["oldest_source_at"] if row else None,
             "is_sleeping": getattr(self.provider, "is_sleeping", None),

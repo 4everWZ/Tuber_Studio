@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import time
 from collections import deque
@@ -170,6 +171,8 @@ class LiveSessionState:
         )
         self.voice_bridge = LiveOwnerVoiceBridge(self)
         self.arbiter = DuplexArbiter(self)
+        self.game_livestream.set_on_delta(self._handle_game_delta_event)
+        self.arbiter.set_game_executor_hook(self._dispatch_game_from_arbiter)
 
     def _register_builtin_plugins(self) -> None:
         for plugin in (
@@ -217,6 +220,107 @@ class LiveSessionState:
         value = self.interrupted_spoken
         self.interrupted_spoken = None
         return value
+
+    def _handle_game_delta_event(self, event: Any) -> None:
+        """Route GameDeltaEvent into DuplexArbiter perception and EpisodicFtsIndex."""
+        ev = event.model_dump() if hasattr(event, "model_dump") else dict(event or {})
+        urgency = str(ev.get("urgency") or "normal")
+        summary = str(ev.get("proactive_cue") or ev.get("summary") or "").strip()
+        if hasattr(self, "arbiter"):
+            if urgency == "critical":
+                self.arbiter.push_perception(
+                    {
+                        "kind": "p0_interrupt",
+                        "reason": str(ev.get("kind") or "game_critical_delta"),
+                        "text": summary,
+                        "speaker_name": "游戏急报",
+                        "event_id": ev.get("event_id"),
+                        "metadata": {
+                            "_duplex_priority": "P0_INTERRUPT",
+                            "_is_owner": False,
+                            "_actor_tier": "system",
+                            "_game_delta": ev,
+                        },
+                    }
+                )
+            else:
+                notable = bool(ev.get("proactive_cue") or ev.get("milestone") or urgency == "high")
+                self.arbiter.push_game_delta(ev, notable=notable, summary=summary)
+
+        if ev.get("milestone") and str(ev.get("summary") or "").strip():
+            fts = getattr(self.runtime, "episodic_fts", None)
+            if fts is not None:
+                try:
+                    char_fn = getattr(self.runtime, "character", None)
+                    char = char_fn if isinstance(char_fn, dict) else {}
+                    game_id = str(ev.get("game_id") or "")
+                    source_key = str(ev.get("event_id") or f"{game_id or 'game'}:{int(time.time() * 1000)}")
+                    fts.index_entry(
+                        source_kind="game_milestone",
+                        source_key=source_key,
+                        scope="public",
+                        character_id=str(char.get("id") or ""),
+                        title=game_id,
+                        content=str(ev.get("summary") or "").strip(),
+                        metadata={
+                            "origin": "game_milestone",
+                            "game_id": game_id,
+                            "kind": str(ev.get("kind") or "milestone"),
+                            "epoch": ev.get("epoch"),
+                            **dict(ev.get("delta") or {}),
+                        },
+                        occurred_at=float(ev.get("created_at") or time.time()),
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug("Failed to index game_milestone in FTS5", exc_info=True)
+
+    async def _dispatch_game_from_arbiter(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Execute CognitiveBrief game_directives or step planner when dispatched by DuplexArbiter."""
+        if not self.game_livestream.is_active() and not payload.get("force"):
+            return {"skipped": True, "reason": "game_inactive"}
+        runtime_llm = getattr(self.runtime, "llm", None)
+        if self.game_livestream.llm is None and runtime_llm is not None:
+            self.game_livestream.attach_llm(runtime_llm)
+
+        kind = str(payload.get("kind") or "brief_directives")
+        if kind == "step_planner":
+            return await self.game_livestream.step_planner_once(
+                llm=runtime_llm,
+                execute=bool(payload.get("execute", True)),
+            )
+
+        directives = list(payload.get("directives") or [])
+        adapter = self.game_livestream.get_active_adapter()
+        adapter_actions = getattr(adapter, "actions", frozenset())
+        results: list[dict[str, Any]] = []
+        for idx, item in enumerate(directives):
+            if isinstance(item, dict):
+                res = await self.game_livestream.enqueue_or_execute(
+                    item,
+                    execute_now=bool(payload.get("execute_now", True)),
+                    session_id=self.session_id or "",
+                )
+                results.append(res)
+            elif isinstance(item, str) and item.strip():
+                raw = item.strip()
+                action_name = raw.split(":", 1)[0].strip()
+                if action_name in adapter_actions:
+                    rev = payload.get("revision", 0)
+                    res = await self.game_livestream.enqueue_or_execute(
+                        {
+                            "action_id": f"brief:{rev}:{idx}:{action_name}",
+                            "game_id": self.game_livestream.active_game_id,
+                            "action": action_name,
+                            "epoch": self.game_livestream.control_version,
+                            "reason": str(payload.get("active_goal") or raw)[:300],
+                        },
+                        execute_now=bool(payload.get("execute_now", True)),
+                        session_id=self.session_id or "",
+                    )
+                    results.append(res)
+        if not results:
+            return await self.game_livestream.step_planner_once(llm=runtime_llm, execute=True)
+        return {"dispatched": len(results), "results": results}
 
     def brain_status(self) -> dict[str, Any]:
         """Return current CognitiveBrief, 131K window metrics, duplex counters, and voice bridge state."""
@@ -290,7 +394,7 @@ class LiveSessionState:
         visual_scene = None
         if isinstance(scene, LiveScene) and self.session_id and scene.current(self.session_id):
             visual_scene = scene.state
-        return {
+        projected = {
             "session_id": self.session_id,
             "state": self.state,
             "muted": bool(self.muted),
@@ -303,6 +407,16 @@ class LiveSessionState:
             "session_milestones": milestones,
             "visual_scene": visual_scene,
         }
+        if self.game_livestream.is_active():
+            game_snap = self.game_livestream.planner.get_snapshot(self.game_livestream.active_game_id)
+            if (
+                "game_livestream" in (plugins_snap.get("enabled_plugins") or ())
+                or self.game_livestream.executor.pending_count() > 0
+                or self.game_livestream.executor.recent_deltas(limit=1)
+                or (game_snap is not None and game_snap.active_goal)
+            ):
+                projected["game_state"] = self.game_livestream.snapshot_for_world_state()
+        return projected
 
     def recall_session_history(self, query: str, *, limit: int = 4) -> dict[str, Any]:
         """Zero-network recall combining GroundedMemory and completed session jobs/events."""

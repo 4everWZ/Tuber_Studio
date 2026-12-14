@@ -210,7 +210,7 @@ class LiveCognitiveBrain:
         self._pending_events = 0
         self._pending_reasons.clear()
         self._last_refresh_error = None
-        self.context_manager.window(self.scope, character)
+        self.context_manager.existing(self.scope, character)
         row = self.store.one(
             "SELECT brief_json FROM live_cognitive_briefs "
             "WHERE scope=? AND character_id=? AND character_version=?",

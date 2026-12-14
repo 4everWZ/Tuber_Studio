@@ -124,6 +124,37 @@ class GameMilestoneStore:
                     ON game_milestones(game_id, save_key, kind, updated_at);
                 """
             )
+            cols = {
+                str(row[1]): str(row[2] or "").upper()
+                for row in self.db.execute("PRAGMA table_info(game_milestones)").fetchall()
+            }
+            extra_columns: tuple[tuple[str, str], ...] = (
+                ("save_key", "TEXT NOT NULL DEFAULT 'default'"),
+                ("milestone_key", "TEXT NOT NULL DEFAULT ''"),
+                ("kind", "TEXT NOT NULL DEFAULT 'milestone'"),
+                ("day", "INTEGER"),
+                ("season", "TEXT"),
+                ("wave", "INTEGER"),
+                ("round_num", "INTEGER"),
+                ("active_goal", "TEXT NOT NULL DEFAULT ''"),
+                ("plan_steps_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("updated_at", "REAL NOT NULL DEFAULT 0.0"),
+                ("account_id", "TEXT NOT NULL DEFAULT ''"),
+                ("character_id", "TEXT NOT NULL DEFAULT ''"),
+                ("session_id", "TEXT NOT NULL DEFAULT ''"),
+                ("scope", "TEXT NOT NULL DEFAULT 'public'"),
+                ("milestone_kind", "TEXT NOT NULL DEFAULT 'milestone'"),
+                ("title", "TEXT NOT NULL DEFAULT ''"),
+                ("occurred_at", "REAL NOT NULL DEFAULT 0.0"),
+            )
+            for col_name, col_def in extra_columns:
+                if col_name not in cols:
+                    self.db.execute(f"ALTER TABLE game_milestones ADD COLUMN {col_name} {col_def}")
+            self._id_is_text = "INT" not in cols.get("id", "INTEGER")
+            self.db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_game_milestones_unique_key "
+                "ON game_milestones(game_id, save_key, milestone_key)"
+            )
 
     def close(self) -> None:
         if self._owns_db:
@@ -179,18 +210,47 @@ class GameMilestoneStore:
                 (game_id, save_key, milestone_key),
             ).fetchone()
             created_at = float(existing["created_at"]) if existing else now
-            self.db.execute(
-                """
-                INSERT OR REPLACE INTO game_milestones(
-                    game_id, save_key, milestone_key, kind, day, season, wave, round_num,
-                    active_goal, plan_steps_json, status, summary, metadata_json, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    game_id, save_key, milestone_key, kind, day, season, wave, round_num,
-                    active_goal, dump(plan_steps), status, summary, dump(metadata), created_at, now,
-                ),
-            )
+            if getattr(self, "_id_is_text", False):
+                row_id = f"{game_id}:{save_key}:{milestone_key}"
+                self.db.execute(
+                    """
+                    INSERT INTO game_milestones(
+                        id, game_id, save_key, milestone_key, kind, milestone_kind, day, season, wave, round_num,
+                        active_goal, plan_steps_json, status, summary, metadata_json, occurred_at, created_at, updated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(game_id, save_key, milestone_key) DO UPDATE SET
+                        kind=excluded.kind,
+                        milestone_kind=excluded.milestone_kind,
+                        day=excluded.day,
+                        season=excluded.season,
+                        wave=excluded.wave,
+                        round_num=excluded.round_num,
+                        active_goal=excluded.active_goal,
+                        plan_steps_json=excluded.plan_steps_json,
+                        status=excluded.status,
+                        summary=excluded.summary,
+                        metadata_json=excluded.metadata_json,
+                        occurred_at=excluded.occurred_at,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        row_id, game_id, save_key, milestone_key, kind, kind, day, season, wave, round_num,
+                        active_goal, dump(plan_steps), status, summary, dump(metadata), now, created_at, now,
+                    ),
+                )
+            else:
+                self.db.execute(
+                    """
+                    INSERT OR REPLACE INTO game_milestones(
+                        game_id, save_key, milestone_key, kind, milestone_kind, day, season, wave, round_num,
+                        active_goal, plan_steps_json, status, summary, metadata_json, occurred_at, created_at, updated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        game_id, save_key, milestone_key, kind, kind, day, season, wave, round_num,
+                        active_goal, dump(plan_steps), status, summary, dump(metadata), now, created_at, now,
+                    ),
+                )
             row = self.db.execute(
                 "SELECT * FROM game_milestones WHERE game_id=? AND save_key=? AND milestone_key=?",
                 (game_id, save_key, milestone_key),

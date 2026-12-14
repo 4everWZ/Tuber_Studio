@@ -106,16 +106,23 @@ class GameCognitivePlanner:
         *,
         llm: Any = None,
         roi_inspector: Callable[..., Any] | None = None,
+        on_event: Callable[[GameDeltaEvent], Any] | None = None,
     ) -> None:
         self.milestone_store = milestone_store
         self.llm = llm
         self.roi_inspector = roi_inspector
+        self.on_event = on_event
         self.snapshots: dict[str, GamePlanSnapshot] = {}
         self._last_status: dict[str, dict[str, Any]] = {}
         self._pending_events: deque[GameDeltaEvent] = deque(maxlen=64)
 
     def _emit(self, event: GameDeltaEvent) -> GameDeltaEvent:
         self._pending_events.append(event)
+        if callable(self.on_event):
+            try:
+                self.on_event(event)
+            except Exception:
+                logger.exception("GameCognitivePlanner on_event callback failed")
         return event
 
     def drain_events(self) -> list[GameDeltaEvent]:

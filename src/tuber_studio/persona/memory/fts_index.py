@@ -258,14 +258,41 @@ def record_game_milestone(
         meta.setdefault("session_id", sid)
     meta.setdefault("milestone_kind", milestone_kind)
 
+    cols = _table_columns(store.db, "game_milestones")
     with store.db:
-        store.db.execute(
-            "INSERT OR REPLACE INTO game_milestones("
-            "id, account_id, character_id, game_id, session_id, scope, milestone_kind, title, summary, status, metadata_json, occurred_at, created_at"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (key, acct, char, gid, sid, scope_str, milestone_kind, title, text, status, dump(meta), ts, now),
-        )
-    if index and status in {"confirmed", "completed", "active", "published"}:
+        if "milestone_key" in cols and "save_key" in cols:
+            store.db.execute(
+                "INSERT OR REPLACE INTO game_milestones("
+                "account_id, character_id, game_id, session_id, scope, milestone_kind, title, summary, "
+                "status, metadata_json, occurred_at, created_at, save_key, milestone_key, kind, updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    acct,
+                    char,
+                    gid,
+                    sid,
+                    scope_str,
+                    milestone_kind,
+                    title,
+                    text,
+                    status,
+                    dump(meta),
+                    ts,
+                    now,
+                    "default",
+                    key,
+                    milestone_kind,
+                    ts,
+                ),
+            )
+        else:
+            store.db.execute(
+                "INSERT OR REPLACE INTO game_milestones("
+                "id, account_id, character_id, game_id, session_id, scope, milestone_kind, title, summary, status, metadata_json, occurred_at, created_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (key, acct, char, gid, sid, scope_str, milestone_kind, title, text, status, dump(meta), ts, now),
+            )
+    if index and status in {"achieved", "confirmed", "completed", "active", "published"}:
         EpisodicFtsIndex(store).index_entry(
             source_kind="game_milestone",
             source_key=key,
@@ -552,7 +579,15 @@ def iter_verified_episodic_records(
         seen_game_keys: set[str] = set()
         if _table_exists(db, "game_milestones"):
             cols = _table_columns(db, "game_milestones")
-            status_clause = "status IN ('confirmed','completed','active','published')" if "status" in cols else "1=1"
+            status_clause = (
+                "status IN ('achieved','confirmed','completed','active','published')"
+                if "status" in cols
+                else "1=1"
+            )
+            if "milestone_key" in cols:
+                status_clause += " AND milestone_key != '__active_goal__'"
+            if "kind" in cols:
+                status_clause += " AND kind != 'goal'"
             scope_expr = "scope" if "scope" in cols else "'public' AS scope"
             acct_expr = "account_id" if "account_id" in cols else "'' AS account_id"
             char_expr = "character_id" if "character_id" in cols else "'' AS character_id"
@@ -561,9 +596,11 @@ def iter_verified_episodic_records(
             title_expr = "title" if "title" in cols else "'' AS title"
             kind_expr = "milestone_kind" if "milestone_kind" in cols else "'milestone' AS milestone_kind"
             meta_expr = "metadata_json" if "metadata_json" in cols else "'{}' AS metadata_json"
-            ts_expr = "occurred_at" if "occurred_at" in cols else ("created_at AS occurred_at" if "created_at" in cols else "0.0 AS occurred_at")
+            mkey_expr = "milestone_key" if "milestone_key" in cols else "'' AS milestone_key"
+            ts_parts = [c for c in ("NULLIF(occurred_at, 0.0)", "updated_at", "created_at") if c.split("(")[-1].split(",")[0] in cols]
+            ts_expr = f"COALESCE({', '.join(ts_parts)}, 0.0) AS occurred_at" if ts_parts else "0.0 AS occurred_at"
             sql = (
-                f"SELECT id, {acct_expr}, {char_expr}, {game_expr}, {sess_expr}, {scope_expr}, "
+                f"SELECT id, {mkey_expr}, {acct_expr}, {char_expr}, {game_expr}, {sess_expr}, {scope_expr}, "
                 f"{kind_expr}, {title_expr}, summary, {meta_expr}, {ts_expr} "
                 f"FROM game_milestones WHERE {status_clause}"
             )
@@ -573,7 +610,8 @@ def iter_verified_episodic_records(
                 params.append(char)
             sql += " ORDER BY occurred_at ASC, id ASC"
             for row in store.all(sql, tuple(params)):
-                skey = str(row["id"])
+                raw_mkey = str(row.get("milestone_key") or "").strip() if "milestone_key" in cols else ""
+                skey = raw_mkey or str(row["id"])
                 seen_game_keys.add(skey)
                 if ("game_milestone", skey) in tombstones:
                     continue

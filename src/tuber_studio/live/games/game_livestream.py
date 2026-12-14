@@ -496,6 +496,7 @@ class GameLivestreamService:
         llm: Any = None,
         roi_inspector: Callable[..., Any] | None = None,
         planner_enabled: bool = True,
+        on_delta: Callable[[GameDeltaEvent], Any] | None = None,
     ):
         self.rules_service = interactive_rules
         self.store = store
@@ -512,18 +513,29 @@ class GameLivestreamService:
         self.llm: Any = llm
         self.roi_inspector: Callable[..., Any] | None = roi_inspector
         self.planner_enabled: bool = bool(planner_enabled)
+        self.on_delta: Callable[[GameDeltaEvent], Any] | None = on_delta
         self.milestone_store = GameMilestoneStore(store=store)
         self.planner = GameCognitivePlanner(
-            self.milestone_store, llm=llm, roi_inspector=roi_inspector
+            self.milestone_store, llm=llm, roi_inspector=roi_inspector, on_event=self._emit_delta
         )
         self.executor = GameExecutor(
-            self.milestone_store, stardew_device=stardew_device, on_executed=self._save
+            self.milestone_store,
+            stardew_device=stardew_device,
+            on_delta=self._emit_delta,
+            on_executed=self._save,
         )
         self._last_adapter_status: dict[str, dict[str, Any]] = {}
         if store and (saved := store.get("simulation_save")):
             self._restore(saved)
         self.executor.sync_context(epoch=self.control_version, owner=self.owner)
         self.planner.resume_from_store(self.active_game_id, epoch=self.control_version)
+
+    def _emit_delta(self, event: GameDeltaEvent) -> None:
+        if callable(self.on_delta):
+            self.on_delta(event)
+
+    def set_on_delta(self, callback: Callable[[GameDeltaEvent], Any] | None) -> None:
+        self.on_delta = callback
 
     def attach_stardew_device(self, device: StardewDevice | None) -> StardewDevice | None:
         self.stardew_device = device

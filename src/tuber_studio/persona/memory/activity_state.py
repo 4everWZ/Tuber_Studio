@@ -229,6 +229,7 @@ class AlwaysOnActivityService:
         self,
         character_id: str,
         *,
+        scope: str = "public",
         account_id: str,
         tz_name: str,
         now_ts: float,
@@ -239,11 +240,19 @@ class AlwaysOnActivityService:
         cols = _table_columns(self.store, "game_milestones")
         clauses: list[str] = []
         params: list[Any] = []
+        if scope == "public" and "scope" in cols:
+            clauses.append("(scope = 'public' OR scope = '')")
+        if "milestone_key" in cols:
+            clauses.append("milestone_key != '__active_goal__'")
+        if "kind" in cols:
+            clauses.append("kind != 'goal'")
+        if "status" in cols:
+            clauses.append("status IN ('achieved','confirmed','completed','active','published')")
         if character_id and "character_id" in cols:
-            clauses.append("character_id = ?")
+            clauses.append("(character_id = ? OR character_id = '')")
             params.append(character_id)
         if account_id and "account_id" in cols:
-            clauses.append("account_id = ?")
+            clauses.append("(account_id = ? OR account_id = '')")
             params.append(account_id)
         where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         ts_col = next((c for c in ("updated_at", "created_at", "recorded_at", "at") if c in cols), "rowid")
@@ -369,7 +378,12 @@ class AlwaysOnActivityService:
         )
         game_milestones = (
             self._recent_game_milestones(
-                character_id, account_id=account_id, tz_name=resolved_tz, now_ts=now_ts, limit=limit
+                character_id,
+                scope=resolved_scope,
+                account_id=account_id,
+                tz_name=resolved_tz,
+                now_ts=now_ts,
+                limit=limit,
             )
             if self.store is not None
             else []
