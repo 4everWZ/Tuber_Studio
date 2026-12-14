@@ -363,7 +363,7 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
                 input = await runtime.operation_context.prepare_responses(
                     scope, runtime.character, client, input, options, validate=validate,
                 )
-            return await client.create(input, **options)
+            return await client.create(input, defer_queue_busy=False, **options)
 
     respond._requires_omni_key = True
     respond._accepts_studio_task = True

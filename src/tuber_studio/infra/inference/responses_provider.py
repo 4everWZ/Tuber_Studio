@@ -220,7 +220,7 @@ class ResponsesClient:
         self._last_token_count = payload, count
         return count
 
-    async def create(self, input, **options):
+    async def create(self, input, *, defer_queue_busy=True, **options):
         payload, names = self._request_payload(input, **options)
         budget = payload["max_output_tokens"]
         await prepare_model_request()
@@ -231,7 +231,7 @@ class ResponsesClient:
         try:
             data = await response_json(self.client, "POST", "responses", payload=payload)
         except InferenceQueueBusy as error:
-            if not await defer_background_request(error.retry_after):
+            if not defer_queue_busy or not await defer_background_request(error.retry_after):
                 raise
             mark_model_request()
             data = await response_json(self.client, "POST", "responses", payload=payload)

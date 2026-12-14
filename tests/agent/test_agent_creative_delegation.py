@@ -93,10 +93,14 @@ def gateway(settings, monkeypatch, reply):
     requests = []
 
     def handle(request):
-        assert request.method == "POST" and request.url.path == "/llm/v1/responses"
         assert request.headers["authorization"] == "Bearer mock-responses-key"
+        if request.method == "GET" and request.url.path == "/llm/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "text-worker", "max_model_len": 131072}]})
         payload = json.loads(request.content)
         assert payload["model"] == "text-worker" and payload["max_output_tokens"] == 1300
+        if request.method == "POST" and request.url.path == "/llm/v1/responses/prompt_tokens":
+            return httpx.Response(200, json={"count": max(1, len(request.content) // 4)})
+        assert request.method == "POST" and request.url.path == "/llm/v1/responses"
         requests.append(payload)
         output = reply(payload)
         if isinstance(output, httpx.Response):
