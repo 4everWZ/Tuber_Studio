@@ -7,13 +7,16 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.agent.voice import origin as voice_origin
 from tuber_studio.agent.voice import private_call
 from tuber_studio.agent.voice import work as private_call_work
 from tuber_studio.app import create_app
 from tuber_studio.core.identity import operating_account_facts, private_participant_instructions
 from tuber_studio.core.store import editable_character
+from tuber_studio.live.session import voice_bridge
 from tuber_studio.persona.characters.front_persona import persona_instructions
 
 
@@ -46,6 +49,54 @@ def test_public_mount_keeps_the_shell_assets_auth_and_call_tickets_together(sett
             "wss://studio.example/v1/realtime")
         with browser.websocket_connect("wss://studio.example/dafeiyu/ws/admin",
                                        headers={"Origin": "https://studio.example"}) as socket:
+            assert socket.receive_json()["type"] == "status"
+
+
+def test_workstation_https_port_is_preserved_by_auth_and_realtime_tickets(settings, monkeypatch):
+    origin = "https://192.0.2.1:18443"
+    ws_origin = "wss://192.0.2.1:18443"
+    old_origin = "https://192.0.2.1"
+    gateway = "http://omni-gateway:8000"
+    key = "fixture-gateway-key"
+    monkeypatch.setenv("TUBER_WEB_PREFIX", "/dafeiyu")
+    monkeypatch.setenv("TUBER_PRIVATE_REALTIME_PUBLIC_ORIGIN", origin)
+    monkeypatch.setenv("OMNI_GATEWAY_URL", gateway)
+    monkeypatch.setitem(settings.data["omni"], "base_url", gateway + "/v1")
+    monkeypatch.setattr(settings, "provider_key", lambda name: key if name == "omni" else None)
+
+    async def mint(gateway_origin, token, *, path="/v1/realtime"):
+        assert (gateway_origin, token, path) == (gateway, key, "/v1/realtime")
+        return "fixture-scoped-ticket"
+
+    monkeypatch.setattr(private_call, "mint_ticket", mint)
+    monkeypatch.setattr(voice_bridge, "mint_ticket", mint)
+    app = create_app(settings, adapter=ControlledPlatform())
+    with TestClient(app, base_url=origin, headers={"Origin": origin}) as browser:
+        login_path = "/dafeiyu/api/v1/system/auth/login"
+        credentials = {"token": settings.admin_token}
+        stale_login = browser.post(login_path, json=credentials, headers={"Origin": old_origin})
+        assert stale_login.status_code == 403
+        login = browser.post(login_path, json=credentials)
+        assert login.status_code == 200
+        assert "Secure" in login.headers["set-cookie"]
+        assert browser.get("/dafeiyu/api/v1/system/settings").json()["overlay_url"].startswith(
+            f"{origin}/dafeiyu/overlay#"
+        )
+
+        call = browser.post("/dafeiyu/api/v1/agent/private-call/ticket").raise_for_status().json()
+        assert call["socket"] == f"{ws_origin}/dafeiyu/v1/realtime"
+        assert call["voice_context"] == voice_origin.ticket_context(key, call["ticket"], app.state.runtime.tasks.scope())
+
+        browser.post("/dafeiyu/api/v1/live/start").raise_for_status()
+        bridge = browser.post("/dafeiyu/api/v1/live/voice-bridge/start").raise_for_status().json()
+        assert bridge["socket"] == f"{ws_origin}/dafeiyu/v1/realtime?duplex=1"
+
+        admin_ws = f"{ws_origin}/dafeiyu/ws/admin"
+        with pytest.raises(WebSocketDisconnect) as disconnected:
+            with browser.websocket_connect(admin_ws, headers={"Origin": old_origin}):
+                pytest.fail("The old HTTPS origin must not authenticate the new admin socket")
+        assert disconnected.value.code == 1008
+        with browser.websocket_connect(admin_ws) as socket:
             assert socket.receive_json()["type"] == "status"
 
 
