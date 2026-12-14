@@ -385,3 +385,56 @@ async def test_always_on_activity_control_specs_and_routes(settings, store):
 
         retired = await client.get(f"/api/v1/persona/daily-routine?character_id={char['id']}", headers=headers)
         assert retired.status_code == 404
+
+        # PUT /api/v1/persona/activity-state/settings applies T0 toggles via PersonaControlProvider
+        updated_settings = (
+            (
+                await client.put(
+                    "/api/v1/persona/activity-state/settings",
+                    json={"always_on_activity_enabled": True, "memory_dreaming_enabled": False},
+                    headers=headers,
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert updated_settings == {
+            "always_on_activity_enabled": True,
+            "memory_dreaming_enabled": False,
+        }
+        assert always_on_activity_enabled(runtime.store) is True
+        assert memory_dreaming_enabled(runtime.store) is False
+
+        partial = (
+            (
+                await client.put(
+                    "/api/v1/persona/activity-state/settings",
+                    json={"memory_dreaming_enabled": True},
+                    headers=headers,
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert partial == {
+            "always_on_activity_enabled": True,
+            "memory_dreaming_enabled": True,
+        }
+        current_ctrl = provider.read_snapshot(runtime)
+        assert current_ctrl["always_on_activity_enabled"] is True
+        assert current_ctrl["memory_dreaming_enabled"] is True
+
+        refreshed = (
+            (await client.get(f"/api/v1/persona/activity-state?character_id={char['id']}&scope=public", headers=headers))
+            .raise_for_status()
+            .json()
+        )
+        assert refreshed["enabled"] is True
+        assert refreshed["memory_dreaming_enabled"] is True
+
+        invalid = await client.put(
+            "/api/v1/persona/activity-state/settings",
+            json={"always_on_activity_enabled": "yes"},
+            headers=headers,
+        )
+        assert invalid.status_code == 422

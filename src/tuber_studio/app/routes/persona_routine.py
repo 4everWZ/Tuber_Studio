@@ -5,13 +5,25 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import Body, HTTPException, Query
-from pydantic import Field
+from pydantic import Field, StrictBool
 
+from ...core.control_plane import ControlOp
 from ...core.models import StrictModel
 from ...operations.facade import business_timezone
-from ...persona.control_specs import always_on_activity_enabled, memory_dreaming_enabled
+from ...persona.control_specs import (
+    PersonaControlProvider,
+    always_on_activity_enabled,
+    memory_dreaming_enabled,
+)
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.memory.dreaming import MemoryDreamingService
+
+
+class ActivityStateSettingsUpdate(StrictModel):
+    """T0 toggle payload for always-on activity injection and background memory dreaming."""
+
+    always_on_activity_enabled: StrictBool | None = None
+    memory_dreaming_enabled: StrictBool | None = None
 
 
 class MemoryDreamingRunRequest(StrictModel):
@@ -62,6 +74,24 @@ def register_persona_routine_routes(app, prefix: str, deps, runtime, store, sett
         )
         return snap | {
             "enabled": always_on_activity_enabled(store),
+            "memory_dreaming_enabled": memory_dreaming_enabled(store),
+        }
+
+    @app.put(prefix + "/activity-state/settings", dependencies=deps, responses=error_responses, tags=["persona"])
+    async def update_activity_state_settings(body: ActivityStateSettingsUpdate):
+        provider = PersonaControlProvider()
+        for target, val in (
+            ("always_on_activity_enabled", body.always_on_activity_enabled),
+            ("memory_dreaming_enabled", body.memory_dreaming_enabled),
+        ):
+            if val is not None:
+                await provider.apply_op(
+                    runtime,
+                    ControlOp(domain="persona", target=target, value=val),
+                    scope="persistent",
+                )
+        return {
+            "always_on_activity_enabled": always_on_activity_enabled(store),
             "memory_dreaming_enabled": memory_dreaming_enabled(store),
         }
 
