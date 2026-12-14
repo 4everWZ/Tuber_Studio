@@ -34,6 +34,13 @@ def private_live_memory_ids(store) -> set[str]:
         f"AND {private_live_job_sql('memories.source_key')}"
     )
     excluded = {row["id"] for row in rows}
+    if has_table(store.db, "grounded_memory"):
+        rows = store.all(
+            "SELECT memories.id FROM memories JOIN grounded_memory g ON memories.source_key=('mig:gm:' || g.id) "
+            "WHERE memories.scope='public' AND memories.source='legacy_grounded_memory' "
+            f"AND ({private_live_grounded_sql('g.scope', 'g.event_id')})"
+        )
+        excluded.update(row["id"] for row in rows)
     if has_table(store.db, "memory_dreaming_runs"):
         source_key = "json_extract(op.value, '$.source_key')"
         rows = store.all(

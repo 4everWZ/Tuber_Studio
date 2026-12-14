@@ -18,7 +18,6 @@ from ...core.models import StrictModel
 from ...core.store import dump
 from .daily.models import contains_memory_credential
 from .fts_index import EpisodicFtsIndex, iter_verified_episodic_records
-from .live_receipts import private_live_memory_ids
 from .unified import DEFAULT_MEMORY_LIMIT, UnifiedMemoryStore
 
 PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
@@ -690,9 +689,6 @@ class MemoryDreamingService:
             raise ValueError("MemoryDreamingService.run_once 需要提供有效的 llm 实例")
 
         existing = self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit)
-        if scope_str == "public":
-            excluded = private_live_memory_ids(self.store)
-            existing = [memory for memory in existing if memory["id"] not in excluded]
         messages = self._build_dreaming_messages(
             scope_str=scope_str,
             character_id=char,

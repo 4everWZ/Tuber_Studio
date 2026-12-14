@@ -13,6 +13,7 @@ from pydantic import Field, StringConstraints, ValidationError
 from ...core.agent_types import VALID_MEMORY_SCOPES, MemoryItem, MemoryScope, parse_memory_scope
 from ...core.models import StrictModel, tool_function
 from .daily.models import contains_memory_credential
+from .live_receipts import private_live_grounded_sql, private_live_memory_ids
 
 DEFAULT_MEMORY_LIMIT = 100
 VALID_SCOPES = VALID_MEMORY_SCOPES
@@ -397,11 +398,18 @@ class UnifiedMemoryStore:
         """Return active memories strictly confined to `scope` (`owner` or `public`)."""
         scope_str = str(parse_memory_scope(scope))
         char = str(character_id or "").strip()
+        excluded = private_live_memory_ids(self.store) if scope_str == "public" else set()
+        private_source_filter = "AND id NOT IN (SELECT value FROM json_each(?)) " if excluded else ""
+        params = [scope_str, char]
+        if excluded:
+            params.append(json.dumps(sorted(excluded)))
+        params.append(max(1, min(int(limit), self.limit)))
         rows = self.store.all(
             "SELECT * FROM memories WHERE scope=? AND active=1 "
             "AND (character_id=? OR character_id='') "
+            + private_source_filter +
             "ORDER BY updated_at DESC, rowid DESC LIMIT ?",
-            (scope_str, char, max(1, min(int(limit), self.limit))),
+            tuple(params),
         )
         return [self._decode(row) for row in rows]
 
@@ -967,9 +975,12 @@ def migrate_legacy_memories(store, *, unified: UnifiedMemoryStore | None = None)
             except ValueError:
                 continue
     if _table_exists(store.db, "grounded_memory"):
+        private_source_filter = ""
+        if _table_exists(store.db, "events"):
+            private_source_filter = f" AND NOT ({private_live_grounded_sql('scope', 'event_id')}) "
         rows = store.all(
             "SELECT id, scope, character_id, text, kind, fictional "
-            "FROM grounded_memory WHERE fictional=0 ORDER BY id"
+            "FROM grounded_memory WHERE fictional=0" + private_source_filter + " ORDER BY id"
         )
         for row in rows:
             raw_text = (row.get("text") or "").strip()
