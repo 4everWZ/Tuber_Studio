@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from typing import Any
-from uuid import uuid4
 
 from pydantic import Field
 
@@ -64,6 +63,7 @@ class LiveOwnerVoiceBridge:
         self.utterance_count: int = 0
         self.last_utterance_at: float | None = None
         self._topic: str = ""
+        self._temporary = False
         self._seen_captures: list[str] = []
 
     def _scope_token(self) -> tuple[str, str, int]:
@@ -113,12 +113,14 @@ class LiveOwnerVoiceBridge:
         voice_context = build_ticket_context(token, ticket, scope)
         socket_origin = browser_socket_origin(origin)
         socket_prefix = root_path.rstrip("/") if request_origin and socket_origin == request_origin else ""
+        self._topic = "" if opts.temporary else opts.topic.strip()
+        self._temporary = opts.temporary
         context_payload = self.build_context_payload()
         character = self.session.runtime.character
         instructions = "\n".join(
             [
                 persona_instructions(character),
-                "当前场景：直播间号主实时连麦与同游指挥通道。保持自然简洁口语配合，禁止将号主私密设定写入公开记忆。",
+                "当前场景：号主的私有实时导播与同游通话。保持自然简洁口语配合。",
                 "实时直播态势：" + dump(context_payload),
             ]
         )
@@ -129,7 +131,6 @@ class LiveOwnerVoiceBridge:
         self.call_scope = content_hash(scope)
         self.started_at = time.time()
         self.stopped_at = None
-        self._topic = "" if opts.temporary else opts.topic.strip()
         self._seen_captures.clear()
 
         return {
@@ -143,14 +144,18 @@ class LiveOwnerVoiceBridge:
             "status": self.status(),
         }
 
-    async def stop(self) -> dict[str, Any]:
-        """Detach the live owner voice bridge and clear active ticket state."""
+    def detach(self):
         self.active = False
         self.stopped_at = time.time()
         self.ticket_hash = None
         self.call_scope = None
         self._topic = ""
+        self._temporary = False
         self._seen_captures.clear()
+
+    async def stop(self) -> dict[str, Any]:
+        """Detach the live owner voice bridge and clear active ticket state."""
+        self.detach()
         return self.status()
 
     async def ingest_utterance(
@@ -201,34 +206,11 @@ class LiveOwnerVoiceBridge:
         self.utterance_count += 1
         self.last_utterance_at = time.time()
 
-        event_id = f"voice:{origin.capture_id}:{uuid4().hex[:8]}"
-        brain = getattr(self.session, "cognitive_brain", None)
-        if brain is not None:
-            brain.record_owner_directive(
-                origin.machine_text,
-                character=self.session.runtime.character,
-                event_id=event_id,
-            )
-            brain.schedule_refresh(
-                reason="owner_message",
-                character=self.session.runtime.character,
-            )
-
-        arbiter = getattr(self.session, "arbiter", None)
-        if arbiter is not None:
-            interrupt_res = await arbiter.trigger_p0_interrupt(
-                reason="号主实时语音指挥",
-                text=origin.machine_text,
-                speaker_name=speaker_name,
-                event_id=event_id,
-                metadata={
-                    "_is_owner": True,
-                    "_actor_tier": "bound_owner",
-                    "voice_capture_id": origin.capture_id,
-                },
-            )
-        else:
-            interrupt_res = {"preempted": False, "job_id": None}
+        if not self._temporary:
+            self.session.arbiter.push_cognitive_event({"kind": "owner_voice_activity"})
+        interrupt_res = {"preempted": False, "job_id": None}
+        if self.session.options().duplex_barge_in_enabled and self.session.state in {"live", "paused"}:
+            interrupt_res = await self.session.arbiter.trigger_p0_interrupt(reason="号主实时语音指挥")
 
         return {
             "accepted": True,

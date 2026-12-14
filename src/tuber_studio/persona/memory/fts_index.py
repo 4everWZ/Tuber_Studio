@@ -13,6 +13,7 @@ from ...core.agent_types import MemoryScope, parse_memory_scope
 from ...core.store import dump
 from ...infra.platforms.bilibili.urls import comment_href
 from .daily.models import contains_memory_credential
+from .live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, private_live_job_sql
 
 VALID_SOURCE_KINDS: tuple[str, ...] = (
     "owner_chat_turn",
@@ -470,7 +471,7 @@ def iter_verified_episodic_records(
                     continue
                 payload = _parse_json_dict(row.get("payload"))
                 ev_type = str(payload.get("type") or "chat")
-                if ev_type == "song":
+                if ev_type == "song" or payload.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
                     continue
                 spoken = str(row.get("spoken_text") or "").strip()
                 if not spoken:
@@ -523,6 +524,8 @@ def iter_verified_episodic_records(
                 )
         if _table_exists(db, "conversations"):
             sql = "SELECT id, session_id, character_id, event_text, reply_text, job_id, created_at FROM conversations WHERE 1=1"
+            if _table_exists(db, "jobs") and _table_exists(db, "events"):
+                sql += f" AND NOT {private_live_job_sql('conversations.job_id')}"
             params = []
             if char:
                 sql += " AND character_id=?"
@@ -1138,6 +1141,9 @@ class EpisodicFtsIndex:
             raise ValueError("owner_chat_turn 只能写入 owner 作用域")
         if scope_str == "public" and contains_memory_credential(body):
             raise ValueError("公开情景索引不能包含凭据或密钥")
+        if kind == "live_spoken_episode" and _table_exists(self.store.db, "jobs") and _table_exists(self.store.db, "events"):
+            if self.store.one(f"SELECT 1 WHERE {private_live_job_sql('?')}", (key,)):
+                raise ValueError("号主导播记录不可进入情景索引")
 
         eid = str(entry_id or _canonical_entry_id(kind, key)).strip()
         char = str(character_id or "").strip()
@@ -1357,6 +1363,12 @@ class EpisodicFtsIndex:
             placeholders = ",".join("?" for _ in kind_list)
             clauses.append(f"e.source_kind IN ({placeholders})")
             params.extend(kind_list)
+        if _table_exists(self.store.db, "jobs") and _table_exists(self.store.db, "events"):
+            clauses.append(f"(e.source_kind!='live_spoken_episode' OR NOT {private_live_job_sql('e.source_key')})")
+        clauses.append(
+            "(e.source_kind!='live_spoken_episode' OR "
+            "COALESCE(json_extract(e.metadata_json, '$.event_id'), '') NOT GLOB 'voice:*')"
+        )
 
         filter_sql = " AND ".join(clauses) if clauses else "1=1"
         cleaned_query = (query or "").strip()

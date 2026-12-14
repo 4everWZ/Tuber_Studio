@@ -297,17 +297,7 @@ class LiveFacade:
 
     # Settings & Scene/Music Controls
     def live_options(self) -> dict:
-        opts = self._session.options().model_dump()
-        live_ov = self._session.overrides.effective_dict().get("live")
-        if isinstance(live_ov, dict):
-            for key in (
-                "duplex_barge_in_enabled",
-                "game_planner_enabled",
-                "proactive_commentary_cooldown_seconds",
-            ):
-                if key in live_ov:
-                    opts[key] = live_ov[key]
-        return opts
+        return self._session.options().model_dump()
 
     def update_live_options(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
         use_ov = self._use_override(scope)

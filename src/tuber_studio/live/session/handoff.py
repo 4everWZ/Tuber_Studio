@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ...core.models import Event
 from ...core.store import dump
+from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..media import inspect_wav
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
@@ -231,7 +232,7 @@ class LiveSessionHandoffMixin:
                 media = json.loads(job["media"]) if job.get("media") else {}
                 title = (media.get("song") or {}).get("title") or event.get("text") or "歌曲"
                 self.record_milestone("song_complete", f"播放完成《{title}》")
-            elif event["type"] != "idle" and event["platform"] != HANDOFF_PLATFORM:
+            elif event["type"] != "idle" and event["platform"] not in {HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM}:
                 if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
                 self._completed_spoken_turns += 1
@@ -304,28 +305,12 @@ class LiveSessionHandoffMixin:
                         spoken,
                         kind=check.get("memory_kind") or "role_story",
                     )
-                if hasattr(self, "arbiter") and event.get("platform") != "voice_bridge":
-                    self.arbiter.push_cognitive_event(
-                        {
-                            "kind": "spoken_receipt",
-                            "event_id": event["event_id"],
-                            "speaker": event.get("display_name") or "观众",
-                            "user_text": str(event.get("text") or ""),
-                            "spoken_text": spoken,
-                            "event_type": event.get("type") or "chat",
-                            "is_owner": bool(meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner"),
-                            "high_value": bool(
-                                event.get("type") == "gift"
-                                and (
-                                    meta.get("paid_support") is True
-                                    or (meta.get("gift_context") or {}).get("executed")
-                                )
-                            ),
-                            "metadata": {"session_id": job["session_id"]},
-                        }
-                    )
+                if job["session_id"] == self.session_id and self.record_spoken_observation(
+                    job["id"], event, spoken, character,
+                ):
+                    self.arbiter.push_cognitive_event({"kind": "refresh"})
                 fts = getattr(self.runtime, "episodic_fts", None)
-                if fts is not None and spoken and spoken.strip() and event.get("platform") != "voice_bridge":
+                if fts is not None and spoken and spoken.strip():
                     try:
                         speaker = str(event.get("display_name") or "").strip()
                         user_text = str(event.get("text") or "").strip()

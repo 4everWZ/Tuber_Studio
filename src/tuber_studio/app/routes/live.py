@@ -39,6 +39,7 @@ from ...live.session import VoiceBridgeStartOptions, VoiceBridgeUtterance
 from ...live.session.schedules import LiveScheduleCreate, LiveScheduleUpdate
 from ...live.studio import room_feed
 from ...persona.characters.performance import performance
+from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, private_live_event_sql
 from .system import ERROR_RESPONSES
 
 
@@ -92,6 +93,8 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
         for identity in runtime.live.queue:
             job = store.job(identity)
             event = store.event(job["event_id"])["payload"]
+            if event.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
+                continue
             snapshot = json.loads(job["media"]) if job.get("media") else None
             if not operator and snapshot is None:
                 continue
@@ -118,6 +121,7 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             "json_extract(payload,'$.display_name') AS display_name, "
             "json_extract(payload,'$.text') AS text "
             "FROM events WHERE session_id=? AND status NOT IN ('filtered','expired','dropped') "
+            f"AND NOT ({private_live_event_sql('payload')}) "
             "AND json_extract(payload,'$.type') IN ('chat','gift') ORDER BY id DESC LIMIT 20",
             (runtime.live.session_id,),
         )

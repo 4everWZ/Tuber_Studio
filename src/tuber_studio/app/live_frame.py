@@ -16,6 +16,7 @@ from ..persona.characters.background import front_background
 from ..persona.characters.front_persona import expressive_persona
 from ..persona.context.message_builder import SYSTEM_RULES
 from ..persona.context.temporal import build_volatile_tail, format_volatile_clock
+from ..persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..persona.self_model import situation_evidence_boundaries
 
 
@@ -37,6 +38,8 @@ def build_live_world_state_messages(
     interrupted_spoken: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build compact stateless World-State prompt messages without ContextManager history."""
+    if event.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
+        raise ValueError("号主导播原文不可用于公开直播推理")
     system_content = SYSTEM_RULES + json.dumps(expressive_persona(character), ensure_ascii=False)
     scene_rules = [
         "当前交流场景：直播弹幕",

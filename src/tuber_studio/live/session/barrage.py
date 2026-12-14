@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ...core.identity import resolve_actor_identity
 from ...core.models import LiveReply, LiveSkipDecision, Reply
+from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..activity_filter import ActivitySummary, LiveActivityFilter
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
@@ -33,6 +34,8 @@ class LiveSessionBarrageMixin:
     async def submit(self, event, *, online_snapshot=None, verified_account_id=None):
         if event.platform == HANDOFF_PLATFORM:
             raise ValueError("直播交接须从号主对话发起")
+        if event.platform == PRIVATE_LIVE_VOICE_PLATFORM:
+            raise ValueError("号主语音桥须通过认证导播通道接入")
         key = (event.platform, event.room_id, event.event_id)
         while key in self.submissions:
             await asyncio.shield(self.submissions[key])
@@ -49,6 +52,8 @@ class LiveSessionBarrageMixin:
             finished.set_result(None)
 
     async def _submit(self, event, *, online_snapshot=None, verified_account_id=None, internal=False, handoff_account=None):
+        if event.platform == PRIVATE_LIVE_VOICE_PLATFORM:
+            raise ValueError("号主语音桥须通过认证导播通道接入")
         session_id = self.session_id
         now = datetime.now(UTC)
         age = (now - event.timestamp).total_seconds()
@@ -122,7 +127,7 @@ class LiveSessionBarrageMixin:
                 return {"id": None, "status": "duplicate" if duplicate else "recorded", "reason": "活动摘要"}
             filtered = (
                 None
-                if event.platform in {HANDOFF_PLATFORM, "voice_bridge", "game_delta"}
+                if event.platform in {HANDOFF_PLATFORM, "live_interrupt", "game_delta"}
                 else self.activity_filter.check_event(event)
             )
             if filtered:

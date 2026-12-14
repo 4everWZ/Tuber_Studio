@@ -14,12 +14,14 @@ from uuid import uuid4
 from ...core.control_plane import merge_effective_dict
 from ...core.store import character_card
 from ...persona.characters.performance import performance
+from ...persona.memory.live_receipts import private_live_event_sql, private_live_grounded_sql
 
 try:
     from ...persona.control_specs import clear_persona_overrides as _clear_persona_overrides
 except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
     _clear_persona_overrides = None
 from ..activity_filter import LiveActivityFilter
+from ..control_specs import live_runtime_overrides
 from ..games.draw_and_guess import DrawAndGuessService
 from ..games.game_livestream import GameLivestreamService
 from ..games.interactive_rules import InteractiveRulesService
@@ -54,6 +56,7 @@ from .voice_bridge import LiveOwnerVoiceBridge
 
 TERMINAL = {"completed", "failed", "cancelled", "expired", "skipped"}
 HANDOFF_PLATFORM = "operator_handoff"
+ACTIVE_LIVE_SESSION_KEY = "live_active_context_session_v2"
 IDLE_AFTER = 90
 IDLE_COOLDOWN = 180
 IDLE_WINDOW = 600
@@ -203,6 +206,7 @@ class LiveSessionState:
         self.last_owner_seen_at = None
         self._runner_live_decisions = False
         self.interrupted_spoken = None
+        self.cognitive_brain.invalidate()
         if hasattr(self, "arbiter"):
             self.arbiter.clear_pending()
 
@@ -347,13 +351,15 @@ class LiveSessionState:
         if not self.session_id:
             return False
         if self.store.one(
-            "SELECT 1 FROM jobs WHERE session_id=? AND status='completed' LIMIT 1",
+            "SELECT 1 FROM jobs j JOIN events e ON e.id=j.event_id "
+            f"WHERE j.session_id=? AND j.status='completed' AND NOT ({private_live_event_sql('e.payload')}) LIMIT 1",
             (self.session_id,),
         ):
             return True
         return bool(
             self.store.one(
-                "SELECT 1 FROM grounded_memory WHERE scope=? LIMIT 1",
+                "SELECT 1 FROM grounded_memory WHERE scope=? "
+                f"AND NOT ({private_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) LIMIT 1",
                 ("live:" + self.session_id,),
             )
         )
@@ -432,13 +438,15 @@ class LiveSessionState:
                 terms.add(run)
             else:
                 terms.update(run[i : i + 2] for i in range(len(run) - 1))
+        character = self.runtime.character
         rows = self.store.all(
             "SELECT j.id AS job_id, j.text AS spoken_text, j.updated_at AS completed_at, "
             "e.event_id AS event_id, e.payload AS payload "
             "FROM jobs j JOIN events e ON e.id = j.event_id "
-            "WHERE j.session_id = ? AND j.status = 'completed' "
-            "ORDER BY j.updated_at DESC LIMIT 200",
-            (self.session_id,),
+            "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
+            f"AND NOT ({private_live_event_sql('e.payload')}) "
+            "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song')",
+            (self.session_id, character["id"], character["version"]),
         )
         scored: list[tuple[int, float, dict[str, Any]]] = []
         q_lower = cleaned_query.lower()
@@ -446,8 +454,6 @@ class LiveSessionState:
             try:
                 payload = json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"] or {})
             except (TypeError, ValueError):
-                continue
-            if payload.get("type") == "idle":
                 continue
             user_text = str(payload.get("text") or "")
             speaker = str(payload.get("display_name") or "观众")
@@ -481,7 +487,7 @@ class LiveSessionState:
             "turns": [item[2] for item in scored[:bounded_limit]],
         }
 
-    def new_session(self):
+    def new_session(self, *, recover=False):
         self._clear_session_world_state()
         self.online_songs.choices.clear()
         self.reset_poll()
@@ -498,20 +504,56 @@ class LiveSessionState:
         self.utterance_generation = 0
         self.interrupt_count = 0
         self.interrupted_spoken = None
-        self.voice_bridge.active = False
-        self.voice_bridge.ticket_hash = None
-        self.voice_bridge.call_scope = None
+        self.voice_bridge.detach()
         self.plugin_registry.clear_runtime_slots()
         self.cold_director.reset()
         self.runtime.relationships.clear_live()
         self.last_activity = time.monotonic()
-        self.session_id = str(uuid4())
         character = self.runtime.character
-        self.store.execute(
-            "INSERT INTO sessions VALUES(?,?,?,?,?)",
-            (self.session_id, character["id"], character["version"], time.time(), ""),
+        saved = self.store.get(ACTIVE_LIVE_SESSION_KEY, None) if recover else None
+        resumed = saved and self.store.one(
+            "SELECT id FROM sessions WHERE id=? AND character_id=? AND character_version=?",
+            (saved, character["id"], character["version"]),
         )
+        self.session_id = resumed["id"] if resumed else str(uuid4())
+        if not resumed:
+            self.store.execute(
+                "INSERT INTO sessions VALUES(?,?,?,?,?)",
+                (self.session_id, character["id"], character["version"], time.time(), ""),
+            )
+        self.store.set(ACTIVE_LIVE_SESSION_KEY, self.session_id)
         self.cognitive_brain.bind_scope(self.session_id, character, session_id=self.session_id)
+        if resumed:
+            receipts = self.store.all(
+                "SELECT j.id, j.text, e.payload FROM jobs j JOIN events e ON e.id=j.event_id "
+                "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
+                f"AND NOT ({private_live_event_sql('e.payload')}) "
+                "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song') "
+                "AND COALESCE(json_extract(e.payload, '$.platform'), '')!=? ORDER BY j.updated_at, j.id",
+                (self.session_id, character["id"], character["version"], HANDOFF_PLATFORM),
+            )
+            for receipt in receipts:
+                self.record_spoken_observation(receipt["id"], json.loads(receipt["payload"]), receipt["text"] or "", character)
+            if self.cognitive_brain.has_pending_observations:
+                self.arbiter.push_cognitive_event({"kind": "refresh", "reason": "force"})
+
+    def record_spoken_observation(self, job_id, event, spoken, character):
+        meta = event.get("metadata") or {}
+        owner = bool(meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner")
+        high_value = event.get("type") == "gift" and bool(
+            meta.get("paid_support") or (meta.get("gift_context") or {}).get("executed")
+        )
+        return self.cognitive_brain.record_spoken_receipt(
+            event_id=f"spoken:{job_id}",
+            speaker=event.get("display_name") or "观众",
+            user_text=str(event.get("text") or ""),
+            spoken_text=spoken,
+            character=character,
+            event_type=event.get("type") or "chat",
+            is_owner=owner,
+            high_value=high_value,
+            metadata={"session_id": self.session_id, "event_id": event.get("event_id"), "job_id": job_id},
+        )
 
     def blocking_tasks(self) -> list[dict[str, Any]]:
         """Return currently running/queued non-idle tasks and active plugin boundaries."""
@@ -616,7 +658,7 @@ class LiveSessionState:
         elif action == "start":
             was_stopped = self.state == "stopped"
             if was_stopped:
-                self.new_session()
+                self.new_session(recover=self.session_id is None)
             self._wind_down = None
             self.state = "live"
             self.runtime.error = None
@@ -642,6 +684,7 @@ class LiveSessionState:
                 self.rundown.resume()
         elif action == "stop":
             self.state = "stopped"
+            self.store.set(ACTIVE_LIVE_SESSION_KEY, None)
             self._wind_down = None
             self._clear_session_world_state()
             self.online_songs.choices.clear()
@@ -694,6 +737,7 @@ class LiveSessionState:
     async def activate(self, character_id, version=None):
         self.settings.voice(self.store.managed_character(character_id, version)["voice_profile"])
         previous_state = self.state
+        self.cognitive_brain.invalidate()
         if previous_state == "live":
             self.state = "paused"
         try:
@@ -706,7 +750,7 @@ class LiveSessionState:
         if self.state != "stopped":
             self.new_session()
         else:
-            self.cognitive_brain.character = result
+            self.cognitive_brain.bind_scope(None, result)
         await self.send_overlay(
             {"type": "character", **self.overlay_character(result)}
         )
@@ -718,11 +762,13 @@ class LiveSessionState:
 
     def options(self):
         base = self.base_options()
-        opts_ov = self.overrides.effective_dict().get("options")
-        if not isinstance(opts_ov, dict) or not opts_ov:
+        overrides = self.overrides.effective_dict()
+        opts_ov = overrides.get("options")
+        runtime_opts = live_runtime_overrides(overrides)
+        if not opts_ov and not runtime_opts:
             return base
         try:
-            return LiveOptions.model_validate(merge_effective_dict(base.model_dump(), opts_ov))
+            return LiveOptions.model_validate(merge_effective_dict(base.model_dump(), opts_ov or {}) | runtime_opts)
         except Exception:
             return base
 

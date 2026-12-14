@@ -20,6 +20,7 @@ from tuber_studio.live.session.cognitive_brain import CognitiveBrief, LiveCognit
 from tuber_studio.live.session.duplex_arbiter import P0_INTERRUPT, P1_HIGH, P2_NORMAL, P3_PROACTIVE
 from tuber_studio.persona.control_specs import PersonaControlProvider
 from tuber_studio.persona.memory.fts_index import record_game_milestone
+from tuber_studio.persona.memory.recall import recall_history
 
 
 class _Overlay:
@@ -111,7 +112,7 @@ async def test_cognitive_brain_persistence_131k_compaction_and_silent_degradatio
     provider = _BrainProvider()
     brain = LiveCognitiveBrain(settings, store, provider, timeout_seconds=2.0)
     brain.bind_scope("game:stardew-1", char, session_id="sess-1")
-    assert brain.scope == "live_brain:game:stardew-1"
+    assert brain.scope == "live_brain:public:v2:game:stardew-1"
 
     for i in range(6):
         brain.record_spoken_receipt(
@@ -130,7 +131,7 @@ async def test_cognitive_brain_persistence_131k_compaction_and_silent_degradatio
     assert compacted_calls
 
     status = brain.status()
-    assert status["scope"] == "live_brain:game:stardew-1"
+    assert status["scope"] == "live_brain:public:v2:game:stardew-1"
     assert status["compact_count"] >= 1
     assert status["occupancy_percent"] is not None
     assert status["brief"]["revision"] == 1
@@ -329,6 +330,154 @@ async def test_duplex_arbiter_p0_preemption_single_shot_interrupted_spoken_and_g
     assert not hasattr(runtime.live, "recent_spoken")
 
 
+async def test_live_brain_rejects_stale_scope_and_keeps_receipts_during_generation(settings, store):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    prompts = []
+
+    class BlockingProvider:
+        config = settings.data["omni"]
+
+        async def count_tokens(self, messages):
+            return 200
+
+        async def generate_json(self, messages, schema, *, max_tokens):
+            prompts.append(messages)
+            entered.set()
+            await release.wait()
+            return {"active_goal": "当前节目目标"}
+
+    char = store.character()
+    brain = LiveCognitiveBrain(settings, store, BlockingProvider())
+    brain.bind_scope("show-a", char)
+    brain.record_spoken_receipt(
+        event_id="played-a", speaker="观众", user_text="初次提问", spoken_text="第一条已播回执",
+    )
+    first = asyncio.create_task(brain.maybe_refresh(force=True))
+    await asyncio.wait_for(entered.wait(), 1)
+    brain.record_spoken_receipt(
+        event_id="played-inflight", speaker="观众", user_text="接着问", spoken_text="模型在途时播完",
+    )
+    release.set()
+    assert (await first).revision == 1
+    window = brain.context_manager.existing(brain.scope, char)
+    assert [item["source_event_id"] for item in json.loads(window["history"])] == [
+        "played-a", "brief:r1", "played-inflight",
+    ]
+    assert brain.has_pending_observations
+
+    entered.clear()
+    release.clear()
+    late = asyncio.create_task(brain.maybe_refresh(force=True))
+    await asyncio.wait_for(entered.wait(), 1)
+    assert "模型在途时播完" in json.dumps(prompts[-1], ensure_ascii=False)
+    brain.bind_scope("show-b", char)
+    release.set()
+    assert (await late).revision == 0
+    assert brain.brief.revision == 0
+    assert store.one("SELECT revision FROM live_cognitive_briefs WHERE scope=?", ("live_brain:public:v2:show-b",)) is None
+    assert brain.bind_scope("show-a", char).revision == 1
+    assert brain.has_pending_observations
+
+
+async def test_live_restart_recovers_public_session_and_replays_only_missing_receipts(runtime):
+    from tuber_studio.live.session import LiveSession
+
+    await runtime.live.control("start")
+    previous = runtime.live
+    char = runtime.character
+    session_id = previous.session_id
+    event = Event(type="chat", platform="bilibili", event_id="last-before-restart", text="仍需续接的公开问题")
+    event_pk, _ = runtime.store.add_event(event, session_id, "completed")
+    now = time.time()
+    runtime.store.execute(
+        "INSERT INTO jobs(id,event_id,session_id,character_id,character_version,status,text,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,'completed',?,?,?)",
+        ("recover-this-job", event_pk, session_id, char["id"], char["version"], "进程中断前播报已完成", now, now),
+    )
+    runtime.store.execute(
+        "INSERT INTO live_cognitive_briefs(scope,character_id,character_version,session_id,brief_json) VALUES(?,?,?,?,?)",
+        ("live_brain:" + session_id, char["id"], char["version"], session_id,
+         CognitiveBrief(running_narrative="旧版曾混入私有资料", revision=8).model_dump_json()),
+    )
+
+    restarted = LiveSession(runtime)
+    await restarted.control("start")
+    assert restarted.session_id == session_id
+    assert restarted.cognitive_brain.brief.revision == 0
+    history = restarted.cognitive_brain.context_manager.existing(restarted.cognitive_brain.scope, char)["history"]
+    assert "进程中断前播报已完成" in history
+    assert "旧版曾混入私有资料" not in history
+
+    restarted_again = LiveSession(runtime)
+    await restarted_again.control("start")
+    history = restarted_again.cognitive_brain.context_manager.existing(restarted_again.cognitive_brain.scope, char)["history"]
+    assert [m["source_event_id"] for m in json.loads(history)] == ["spoken:recover-this-job"]
+    await restarted_again.control("stop")
+    await restarted_again.control("start")
+    assert restarted_again.session_id != session_id
+
+
+async def test_legacy_voice_receipt_is_excluded_from_live_and_episodic_recall(runtime):
+    live = runtime.live
+    await live.control("start")
+    char = runtime.character
+    marker = "蓝桐籽导播备忘"
+    query = "蓝桐籽"
+    store = runtime.store
+    old = Event(platform="bilibili", event_id="old-director-signed", text=marker)
+    old_id, _ = store.add_event(old, live.session_id, "completed")
+    now = time.time()
+    store.execute(
+        "INSERT INTO jobs(id,event_id,session_id,character_id,character_version,status,text,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,'completed',?,?,?)",
+        ("old-private-job", old_id, live.session_id, char["id"], char["version"], "私下确认安排", now, now),
+    )
+    runtime.episodic_fts.index_entry(
+        source_kind="live_spoken_episode", source_key="old-private-job", character_id=char["id"],
+        scope="public", content=marker, occurred_at=now,
+    )
+    runtime.context.memory.record("live:" + live.session_id, char, old.event_id, "user", marker)
+    # Simulate the index and grounded rows left by the pre-isolation release.
+    private = old.model_copy(update={"platform": "voice_bridge"})
+    store.execute("UPDATE events SET payload=? WHERE id=?", (private.model_dump_json(), old_id))
+
+    with pytest.raises(ValueError, match="认证导播"):
+        await live.submit(private.model_copy(update={"event_id": "untrusted-director-repost"}))
+    with pytest.raises(ValueError, match="不可进入情景索引"):
+        runtime.episodic_fts.index_entry(
+            source_kind="live_spoken_episode", source_key="old-private-job", character_id=char["id"],
+            scope="public", content=marker,
+        )
+    assert not live.recall_session_history(query)["turns"]
+    grounded = runtime.context.memory.retrieve("live:" + live.session_id, char, query, event_id=old.event_id)
+    assert grounded["evidence"] == []
+    assert runtime.episodic_fts.search(query, scope="public", character_id=char["id"]) == []
+    assert not recall_history(store, query=query, scope="public", character_id=char["id"])["items"]
+    assert runtime.episodic_fts.rebuild_from_store()["live_spoken_episode"] == 0
+    dream = await runtime.memory_dreaming.run_once(scope="public", character_id=char["id"], llm=runtime.operation_llm)
+    assert dream["events_scanned"] == 0
+
+    event = Event(platform="bilibili", event_id="old-public", text="请看梨木画框")
+    event_pk, _ = store.add_event(event, live.session_id, "completed")
+    sql = (
+        "INSERT INTO jobs(id,event_id,session_id,character_id,character_version,status,text,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,'completed',?,?,?)"
+    )
+    store.execute(sql, ("public-original", event_pk, live.session_id, char["id"], char["version"], "已经看到了。", now, now))
+    with store.db:
+        for index in range(205):
+            other_event = Event(platform="bilibili", event_id=f"later-{index}", text="今天有点热")
+            other_pk = store.db.execute(
+                "INSERT INTO events(event_key,event_id,session_id,payload,status,created_at) VALUES(?,?,?,?,'completed',?)",
+                (other_event.event_id, other_event.event_id, live.session_id, other_event.model_dump_json(), now + index + 1),
+            ).lastrowid
+            store.db.execute(
+                sql, (f"later-job-{index}", other_pk, live.session_id, char["id"], char["version"], "调低空调。", now + index + 1, now + index + 1),
+            )
+    assert [turn["event_id"] for turn in live.recall_session_history("梨木画框")["turns"]] == ["old-public"]
+
+
 async def test_voice_bridge_origin_verification_owner_isolation_and_routes(settings, monkeypatch):
     gateway_key = "duplex-bridge-secret"
     app = create_app(settings, adapter=ControlledPlatform())
@@ -382,7 +531,7 @@ async def test_voice_bridge_origin_verification_owner_isolation_and_routes(setti
         char = runtime.character
         scope = (runtime.live.session_id, char["id"], int(char.get("version") or 1))
         ticket_ctx = build_ticket_context(gateway_key, "bridge-ticket-1234567890", scope)
-        secret_directive = "私钥口令不要说出去：今晚下播后记得帮我整理私密备忘录。"
+        secret_directive = "晚饭以后悄悄整理蓝桐籽的备忘录。"
         fields = [ticket_ctx["ticket_hash"], "cap-1", 32000, secret_directive]
         valid_origin = {
             **ticket_ctx,
@@ -412,13 +561,41 @@ async def test_voice_bridge_origin_verification_owner_isolation_and_routes(setti
 
         # Private directive text routed into Slow Brain must NEVER leak into public memory or public FTS/unified.
         assert runtime.unified_memory.for_prompt("public", character_id=char["id"]) == []
-        assert runtime.live.cognitive_brain.tail_turns(limit=5, include_owner=False) == []
-        assert runtime.store.all("SELECT * FROM grounded_memory WHERE scope='public'") == []
+        assert accepted["job_id"] is None
+        assert runtime.live.interrupt_count == 1
+        assert runtime.store.all("SELECT * FROM events") == []
+        assert runtime.store.all("SELECT * FROM grounded_memory") == []
+
+        runtime.live.set_options(runtime.live.options().model_copy(update={"duplex_barge_in_enabled": False}))
+        second_fields = [ticket_ctx["ticket_hash"], "cap-2", 32000, secret_directive]
+        second = await client.post(
+            "/api/v1/live/voice-bridge/utterances",
+            headers=headers,
+            json={"origin": {
+                **valid_origin,
+                "capture_id": "cap-2",
+                "receipt": sign_voice_fields(gateway_key, ["omni.mic.v1", *second_fields]),
+                "transcript_receipt": sign_voice_fields(gateway_key, ["omni.asr.v1", *second_fields]),
+            }},
+        )
+        assert second.raise_for_status().json()["job_id"] is None
+        assert runtime.live.interrupt_count == 1
+
+        runtime.store.add_event(
+            Event(platform="voice_bridge", event_id="legacy-director", text=secret_directive),
+            runtime.live.session_id,
+            "completed",
+        )
+        for endpoint in ("view", "studio"):
+            live_view = await client.get(f"/api/v1/live/{endpoint}", headers=headers)
+            assert secret_directive not in live_view.raise_for_status().text
+        audit = await client.get("/api/v1/live/events", headers=headers)
+        assert audit.raise_for_status().json()[0]["payload"]["text"] == secret_directive
 
         # Inspect /api/v1/live/brain endpoint.
         brain_resp = (await client.get("/api/v1/live/brain", headers=headers)).raise_for_status().json()
         assert brain_resp["voice_bridge"]["active"] is True
-        assert brain_resp["voice_bridge"]["utterance_count"] == 1
+        assert brain_resp["voice_bridge"]["utterance_count"] == 2
         assert "brief" in brain_resp
         assert "cognitive_brain" in brain_resp
         assert "arbiter" in brain_resp

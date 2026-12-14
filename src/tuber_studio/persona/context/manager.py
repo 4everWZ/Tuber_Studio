@@ -345,7 +345,10 @@ class ContextManager:
         )
         return messages
 
-    async def _compact(self, row, prefix, initial, pending=None, suffix=None, *, output_tokens=None):
+    async def _compact(
+        self, row, prefix, initial, pending=None, suffix=None, *,
+        output_tokens=None, commit_guard=None, preserve_appended=False,
+    ):
         passes = 0
         budgets = []
         try:
@@ -401,6 +404,15 @@ class ContextManager:
                     self.render(prefix, initial, replacement, suffix=suffix)
                 )
             )
+            if commit_guard is not None and not commit_guard():
+                return
+            if preserve_appended:
+                original = json.loads(row["history"])
+                current = self.store.one("SELECT history FROM context_windows WHERE key=?", (row["key"],))
+                latest = json.loads(current["history"]) if current else []
+                if latest[:len(original)] != original:
+                    return
+                replacement.extend(latest[len(original):])
             # Both rounds are one atomic install. A second-round failure never
             # leaves a half-completed history replacement in persistent state.
             if row["mode"].startswith(DELIVERY_SCOPES):
@@ -425,6 +437,8 @@ class ContextManager:
                 ),
             )
         except BaseException as error:
+            if commit_guard is not None and not commit_guard():
+                raise
             self.store.execute(
                 "UPDATE context_windows SET last_error=?,last_passes=?,last_budgets=?,last_warning=NULL,updated_at=? WHERE key=?",
                 (public_error(error), passes, json.dumps(budgets), time.time(), row["key"]),

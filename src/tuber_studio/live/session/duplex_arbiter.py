@@ -42,10 +42,10 @@ class DuplexArbiter:
         self,
         session,
         *,
-        proactive_cooldown_seconds: float = 8.0,
+        proactive_cooldown_seconds: float | None = None,
     ) -> None:
         self.session = session
-        self.proactive_cooldown_seconds = max(0.0, float(proactive_cooldown_seconds))
+        self.proactive_cooldown_seconds = proactive_cooldown_seconds
         self.job_priorities: dict[str, int] = {}
         self._perception_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
         self._cognitive_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
@@ -54,10 +54,15 @@ class DuplexArbiter:
         self._tasks: dict[str, asyncio.Task] = {}
         self._running = False
         self._last_proactive_at: float = 0.0
-        self._last_brief_revision_dispatched: int = 0
         self._proactive_count: int = 0
         self._game_dispatches_executed: int = 0
         self._game_dispatch_errors: int = 0
+
+    def _proactive_cooldown(self) -> float:
+        seconds = self.proactive_cooldown_seconds
+        if seconds is None:
+            seconds = self.session.options().proactive_commentary_cooldown_seconds
+        return max(0.0, float(seconds))
 
     def classify_priority(self, event_or_payload: Any) -> int:
         """Classify an incoming live event or perception signal into P0..P3."""
@@ -142,7 +147,7 @@ class DuplexArbiter:
 
     def enqueue_game_dispatch(self, payload: dict[str, Any]) -> bool:
         """Queue a game execution payload for the Game Executor Dispatch loop."""
-        return self._put_nonblocking(self._game_queue, dict(payload))
+        return self._put_nonblocking(self._game_queue, self._bound_signal(payload))
 
     @staticmethod
     def _put_nonblocking(q: asyncio.Queue[dict[str, Any]], item: dict[str, Any]) -> bool:
@@ -168,12 +173,16 @@ class DuplexArbiter:
                     break
 
     def push_perception(self, signal: dict[str, Any]) -> bool:
-        """Enqueue a perception event (barrage, gift, voice transcript, scene, or game delta)."""
-        return self._put_nonblocking(self._perception_queue, dict(signal))
+        """Enqueue a public perception event or a structured director signal."""
+        return self._put_nonblocking(self._perception_queue, self._bound_signal(signal))
 
     def push_cognitive_event(self, item: dict[str, Any]) -> bool:
-        """Feed a verified receipt, owner directive, or delta to the Slow Cognitive Loop."""
-        return self._put_nonblocking(self._cognitive_queue, dict(item))
+        """Feed a public receipt, director activity, or delta to the Slow Cognitive Loop."""
+        return self._put_nonblocking(self._cognitive_queue, self._bound_signal(item))
+
+    def _bound_signal(self, signal: dict[str, Any]) -> dict[str, Any]:
+        brain = self.session.cognitive_brain
+        return {"brain_binding": brain.binding, **signal}
 
     def push_game_delta(
         self,
@@ -211,7 +220,7 @@ class DuplexArbiter:
             meta.setdefault("_is_owner", True)
             meta.setdefault("_actor_tier", "bound_owner")
             event = Event(
-                platform="voice_bridge",
+                platform="live_interrupt",
                 room_id=self.session.session_id or "live",
                 event_id=event_id or f"p0:{uuid4().hex[:12]}",
                 display_name=speaker_name,
@@ -261,7 +270,7 @@ class DuplexArbiter:
         ):
             return
         now = time.monotonic()
-        if (now - self._last_proactive_at) < self.proactive_cooldown_seconds:
+        if (now - self._last_proactive_at) < self._proactive_cooldown():
             return
         summary = str(signal.get("summary") or "").strip()
         delta = signal.get("delta")
@@ -294,12 +303,14 @@ class DuplexArbiter:
                     signal = None
 
                 if signal is not None:
+                    if signal["brain_binding"] != self.session.cognitive_brain.binding:
+                        continue
                     kind = str(signal.get("kind") or "")
                     if kind == "game_delta":
                         self.push_cognitive_event(signal)
                         if signal.get("notable"):
                             await self._maybe_trigger_proactive_commentary(signal)
-                    elif kind in {"spoken_receipt", "owner_message", "high_value_gift", "scene"}:
+                    elif kind in {"spoken_receipt", "owner_voice_activity", "high_value_gift", "scene"}:
                         self.push_cognitive_event(signal)
                     elif kind == "p0_interrupt":
                         await self.trigger_p0_interrupt(
@@ -374,11 +385,11 @@ class DuplexArbiter:
             try:
                 item = await self._cognitive_queue.get()
                 brain = getattr(self.session, "cognitive_brain", None)
-                if brain is None or self.session.state == "stopped":
+                if brain is None or self.session.state == "stopped" or item["brain_binding"] != brain.binding:
                     continue
                 char = self.session.runtime.character
                 kind = str(item.get("kind") or "")
-                reason = "auto"
+                reason = str(item.get("reason") or "auto")
                 if kind == "spoken_receipt":
                     brain.record_spoken_receipt(
                         event_id=str(item.get("event_id") or ""),
@@ -388,6 +399,7 @@ class DuplexArbiter:
                         character=char,
                         event_type=str(item.get("event_type") or "chat"),
                         is_owner=bool(item.get("is_owner")),
+                        high_value=bool(item.get("high_value")),
                         metadata=item.get("metadata"),
                     )
                     reason = (
@@ -395,11 +407,12 @@ class DuplexArbiter:
                         if item.get("is_owner")
                         else ("high_value_gift" if item.get("high_value") else "spoken_receipt")
                     )
-                elif kind == "owner_message":
-                    brain.record_owner_directive(
-                        str(item.get("text") or ""),
+                elif kind == "owner_voice_activity":
+                    brain.record_event(
+                        "director_activity",
+                        "owner_present",
                         character=char,
-                        event_id=str(item.get("event_id") or ""),
+                        reason="owner_message",
                     )
                     reason = "owner_message"
                 elif kind == "high_value_gift":
@@ -428,19 +441,21 @@ class DuplexArbiter:
                         reason="spoken_receipt",
                     )
 
+                previous_revision = brain.brief.revision
                 brief = await brain.maybe_refresh(reason=reason, character=char)
                 if (
-                    brief.game_directives
-                    and brief.revision > self._last_brief_revision_dispatched
+                    item["brain_binding"] == brain.binding
+                    and brief.game_directives
+                    and brief.revision > previous_revision
                     and self.session.state == "live"
                 ):
-                    self._last_brief_revision_dispatched = brief.revision
                     self.enqueue_game_dispatch(
                         {
                             "kind": "brief_directives",
                             "revision": brief.revision,
                             "directives": list(brief.game_directives),
                             "active_goal": brief.active_goal,
+                            "brain_binding": brain.binding,
                         }
                     )
             except asyncio.CancelledError:
@@ -453,7 +468,10 @@ class DuplexArbiter:
             try:
                 payload = await self._game_queue.get()
                 hook = self._game_executor_hook
-                if hook is None or self.session.state != "live" or self.session.muted:
+                if (
+                    hook is None or self.session.state != "live" or self.session.muted
+                    or payload["brain_binding"] != self.session.cognitive_brain.binding
+                ):
                     continue
                 res = hook(payload)
                 if inspect.isawaitable(res):
@@ -481,7 +499,7 @@ class DuplexArbiter:
             "generation": self.session.utterance_generation,
             "interrupt_count": self.session.interrupt_count,
             "interrupted_spoken_pending": self.session.interrupted_spoken is not None,
-            "proactive_cooldown_seconds": self.proactive_cooldown_seconds,
+            "proactive_cooldown_seconds": self._proactive_cooldown(),
             "proactive_count": self._proactive_count,
             "perception_queue_depth": self._perception_queue.qsize(),
             "cognitive_queue_depth": self._cognitive_queue.qsize(),

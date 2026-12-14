@@ -1,5 +1,7 @@
 """Operator-only views of the current room and its playback history."""
 
+from ..persona.memory.live_receipts import private_live_event_sql
+
 
 def room_feed(live):
     store = live.store
@@ -9,6 +11,7 @@ def room_feed(live):
         "coalesce(json_extract(payload,'$.metadata._live_input.text'), json_extract(payload,'$.text')) AS text, "
         "status, reason, created_at AS received_at FROM events WHERE session_id=? "
         f"AND {input_type} IN ('chat','gift') "
+        f"AND NOT ({private_live_event_sql('payload')}) "
         "ORDER BY id DESC LIMIT 50",
         (live.session_id,),
     )
@@ -19,6 +22,7 @@ def room_feed(live):
         "json_extract(j.media,'$.song.title') AS song_title, "
         "CASE WHEN j.status IN ('failed','cancelled','expired') THEN j.error END AS error, j.created_at "
         "FROM jobs j JOIN events e ON j.event_id=e.id WHERE j.session_id=? "
+        f"AND NOT ({private_live_event_sql('e.payload')}) "
     )
     dialogue = store.all(
         projection + "AND (json_extract(e.payload,'$.type') <> 'song' OR j.status='failed') "

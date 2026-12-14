@@ -20,6 +20,7 @@ from ...core.store import dump
 from ...persona.context.compaction import approx_token_count, limits, needs_compaction
 from ...persona.context.manager import SECOND_PASS_OCCUPANCY_PERCENT, ContextManager
 from ...persona.memory.daily.models import contains_memory_credential
+from ...persona.memory.sources import memory_transaction
 
 LOGGER = logging.getLogger(__name__)
 
@@ -122,11 +123,11 @@ class CognitiveBrief(CognitiveBriefProposal):
 
 
 def resolve_brain_scope(session_id: str | None = None, *, game_scope: str | None = None) -> str:
-    """Build canonical `live_brain:<game_or_session_scope>` context window key."""
+    """Build a live window key for the public-only context generation."""
     target = str(game_scope or session_id or "default").strip() or "default"
-    if target.startswith("live_brain:"):
+    if target.startswith("live_brain:public:v2:"):
         return target
-    return f"live_brain:{target}"
+    return "live_brain:public:v2:" + target.removeprefix("live_brain:")
 
 
 class LiveCognitiveBrain:
@@ -152,7 +153,7 @@ class LiveCognitiveBrain:
 
         provider = self._resolve_provider()
         self.context_manager = context_manager or ContextManager(settings, store, provider)
-        self.scope: str = "live_brain:default"
+        self.scope: str = resolve_brain_scope()
         self.session_id: str = ""
         self.character: dict[str, Any] | None = None
         self.brief: CognitiveBrief = CognitiveBrief()
@@ -161,6 +162,7 @@ class LiveCognitiveBrain:
         self._refresh_task: asyncio.Task | None = None
         self._pending_events: int = 0
         self._pending_reasons: set[str] = set()
+        self.binding = 0
         self._last_refresh_at: float = 0.0
         self._refresh_count: int = 0
         self._refresh_failures: int = 0
@@ -194,6 +196,17 @@ class LiveCognitiveBrain:
                 )
                 """
             )
+            self.store.db.execute(
+                "CREATE TABLE IF NOT EXISTS live_cognitive_observation_keys("
+                "window_key TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(window_key, event_id))"
+            )
+
+    def invalidate(self) -> None:
+        self.binding += 1
+
+    @property
+    def has_pending_observations(self) -> bool:
+        return self._pending_events > 0
 
     def bind_scope(
         self,
@@ -203,14 +216,23 @@ class LiveCognitiveBrain:
         game_scope: str | None = None,
         session_id: str | None = None,
     ) -> CognitiveBrief:
-        """Bind to `live_brain:<game_or_session_scope>` and resume persisted window & brief."""
+        """Bind the public context and resume its window and brief."""
+        self.binding += 1
         self.scope = resolve_brain_scope(scope_or_session, game_scope=game_scope)
         self.session_id = str(session_id or scope_or_session or "")
         self.character = character
         self._pending_events = 0
         self._pending_reasons.clear()
         self._last_refresh_error = None
-        self.context_manager.existing(self.scope, character)
+        row = self.context_manager.existing(self.scope, character)
+        if row and row.get("history"):
+            history = json.loads(row["history"])
+            last_brief = next(
+                (index for index in range(len(history) - 1, -1, -1)
+                 if str(history[index].get("source_event_id", "")).startswith("brief:")),
+                -1,
+            )
+            self._pending_events = sum(item.get("role") == "user" for item in history[last_brief + 1:])
         row = self.store.one(
             "SELECT brief_json FROM live_cognitive_briefs "
             "WHERE scope=? AND character_id=? AND character_version=?",
@@ -226,24 +248,23 @@ class LiveCognitiveBrain:
         return self.brief
 
     def _persist_brief(self, character: dict[str, Any], brief: CognitiveBrief) -> None:
-        with self.store.db:
-            self.store.db.execute(
-                "INSERT INTO live_cognitive_briefs("
-                "scope, character_id, character_version, session_id, brief_json, revision, updated_at"
-                ") VALUES(?,?,?,?,?,?,?) "
-                "ON CONFLICT(scope, character_id, character_version) DO UPDATE SET "
-                "session_id=excluded.session_id, brief_json=excluded.brief_json, "
-                "revision=excluded.revision, updated_at=excluded.updated_at",
-                (
-                    self.scope,
-                    character["id"],
-                    int(character.get("version") or 1),
-                    self.session_id,
-                    brief.model_dump_json(),
-                    brief.revision,
-                    brief.updated_at,
-                ),
-            )
+        self.store.db.execute(
+            "INSERT INTO live_cognitive_briefs("
+            "scope, character_id, character_version, session_id, brief_json, revision, updated_at"
+            ") VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(scope, character_id, character_version) DO UPDATE SET "
+            "session_id=excluded.session_id, brief_json=excluded.brief_json, "
+            "revision=excluded.revision, updated_at=excluded.updated_at",
+            (
+                self.scope,
+                character["id"],
+                int(character.get("version") or 1),
+                self.session_id,
+                brief.model_dump_json(),
+                brief.revision,
+                brief.updated_at,
+            ),
+        )
 
     def _require_character(self, character: dict[str, Any] | None) -> dict[str, Any]:
         char = character or self.character
@@ -262,27 +283,23 @@ class LiveCognitiveBrain:
         event_id: str = "",
         speaker: str = "",
         metadata: dict[str, Any] | None = None,
-        scope: str = "public",
         reason: str = "spoken_receipt",
     ) -> bool:
         """Append a verified observation into the 131K SQLite window without polluting public memory."""
         char = self._require_character(character)
         cleaned = _clean_line(content, max_len=1200)
-        if not cleaned or contains_memory_credential(cleaned):
-            return False
-        row = self.context_manager.window(self.scope, char)
-        history = json.loads(row["history"])
-        eid = event_id or f"brain:{kind}:{uuid4().hex[:12]}"
-        if any(
-            item.get("role") == "user" and item.get("source_event_id") == eid
-            for item in history
+        if (
+            not cleaned
+            or contains_memory_credential(cleaned)
+            or self.context_manager.key(self.scope, char) != self.context_manager.key(self.scope, self.character)
         ):
             return False
+        row = self.context_manager.window(self.scope, char)
+        eid = event_id or f"brain:{kind}:{uuid4().hex[:12]}"
 
         now = time.time()
         entry_payload: dict[str, Any] = {
             "kind": kind,
-            "scope": "owner" if scope == "owner" else "public",
             "speaker": _clean_line(speaker, max_len=60),
             "text": cleaned,
         }
@@ -294,21 +311,28 @@ class LiveCognitiveBrain:
             }
             if safe_meta:
                 entry_payload["metadata"] = safe_meta
-        history.append(
-            {
-                "role": "user",
-                "kind": "viewer",
-                "content": f"[{kind}] {dump(entry_payload)}",
-                "source_event_id": eid,
-                "source_complete": True,
-                "memory_scope": "owner" if scope == "owner" else "public",
-                "event_kind": kind,
-                "created_at": now,
-            }
-        )
-        oldest = row["oldest_source_at"]
-        oldest = min(oldest, now) if oldest is not None else now
-        with self.store.db:
+        with memory_transaction(self.store.db):
+            claimed = self.store.db.execute(
+                "INSERT OR IGNORE INTO live_cognitive_observation_keys(window_key,event_id) VALUES(?,?)",
+                (row["key"], eid),
+            )
+            if not claimed.rowcount:
+                return False
+            current = self.context_manager.existing(self.scope, char)
+            history = json.loads(current["history"])
+            history.append(
+                {
+                    "role": "user",
+                    "kind": "viewer",
+                    "content": f"[{kind}] {dump(entry_payload)}",
+                    "source_event_id": eid,
+                    "source_complete": True,
+                    "event_kind": kind,
+                    "created_at": now,
+                }
+            )
+            oldest = current["oldest_source_at"]
+            oldest = min(oldest, now) if oldest is not None else now
             self.store.db.execute(
                 "UPDATE context_windows SET history=?,updated_at=?,oldest_source_at=? WHERE key=?",
                 (json.dumps(history, ensure_ascii=False), now, oldest, row["key"]),
@@ -327,6 +351,7 @@ class LiveCognitiveBrain:
         character: dict[str, Any] | None = None,
         event_type: str = "chat",
         is_owner: bool = False,
+        high_value: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> bool:
         """Record a confirmed overlay-ended turn into the Slow Brain window."""
@@ -335,7 +360,7 @@ class LiveCognitiveBrain:
         if not clean_spoken and not clean_user:
             return False
         summary_text = f"观众({speaker or '观众'})：{clean_user} -> 我回应：{clean_spoken}"
-        reason = "owner_message" if is_owner else ("high_value_gift" if event_type == "gift" else "spoken_receipt")
+        reason = "owner_message" if is_owner else ("high_value_gift" if high_value else "spoken_receipt")
         return self.record_event(
             f"live_{event_type}",
             summary_text,
@@ -343,26 +368,7 @@ class LiveCognitiveBrain:
             event_id=event_id,
             speaker=speaker,
             metadata=metadata,
-            scope="public",
             reason=reason,
-        )
-
-    def record_owner_directive(
-        self,
-        text: str,
-        *,
-        character: dict[str, Any] | None = None,
-        event_id: str = "",
-    ) -> bool:
-        """Record an owner voice/director instruction in Slow Brain (never written to public memory)."""
-        return self.record_event(
-            "owner_directive",
-            text,
-            character=character,
-            event_id=event_id or f"owner_dir:{uuid4().hex[:12]}",
-            speaker="号主",
-            scope="owner",
-            reason="owner_message",
         )
 
     def record_game_delta(
@@ -380,7 +386,6 @@ class LiveCognitiveBrain:
             character=character,
             event_id=event_id or f"game_delta:{uuid4().hex[:12]}",
             speaker="游戏状态",
-            scope="public",
             reason="game_delta",
         )
 
@@ -404,7 +409,7 @@ class LiveCognitiveBrain:
                 "role": "system",
                 "content": (
                     f"你是{char_name}直播间的后台慢脑（Slow Cognitive Brain），负责持续维护直播长程意图、叙事线与策略简报。\n"
-                    "只根据已发生的实况观察、已确认播报回执、游戏状态变化与号主实时指引更新 CognitiveBrief JSON：\n"
+                    "根据已发生的公开实况、已确认播报回执、游戏状态变化与导播状态更新 CognitiveBrief JSON：\n"
                     "- active_goal: 当前阶段的核心目标；\n"
                     "- plan_steps: 接下来 1-6 条清晰可执行计划；\n"
                     "- running_narrative: 连续剧情/直播脉络概括；\n"
@@ -412,7 +417,7 @@ class LiveCognitiveBrain:
                     "- emotional_stance: 当前情绪基调；\n"
                     "- speaking_hints: 给快脑的自然接话节奏或注意要点（严禁出现模板禁用词表或否定指令）；\n"
                     "- game_directives: 给游戏执行器或互动配合的简洁动作指引。\n"
-                    "严格约束：禁止编造未发生的观众/礼物/数值；严禁把任何号主私密信息、密钥或场外隐私写入公开简报字段。"
+                    "仅使用已确认的观众、礼物和现场数值。"
                 ),
             }
         ]
@@ -443,26 +448,33 @@ class LiveCognitiveBrain:
         return prefix, initial, pending, suffix
 
     async def _prepare_messages(
-        self, character: dict[str, Any], trigger_reason: str
-    ) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+        self, character: dict[str, Any], trigger_reason: str, is_current
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
         provider = self._sync_context_provider()
         row = self.context_manager.window(self.scope, character)
         history = json.loads(row["history"])
         prefix, initial, pending, suffix = self._build_frames(character, trigger_reason)
         messages = self.context_manager.render(prefix, initial, history, pending, suffix)
         count = await self._count_tokens(provider, messages)
+        if not is_current():
+            return None
         config = self.context_manager.effective_llm_config()
         output_tokens = int(config.get("compaction_max_tokens", 1024))
         total = count + output_tokens
         if config.get("context_tokens"):
             if needs_compaction(total, config, row["carried_prefix_tokens"]) and history:
                 await self.context_manager._compact(
-                    row, prefix, initial, pending, suffix, output_tokens=output_tokens
+                    row, prefix, initial, pending, suffix, output_tokens=output_tokens,
+                    commit_guard=is_current, preserve_appended=True,
                 )
+                if not is_current():
+                    return None
                 row = self.context_manager.window(self.scope, character)
                 history = json.loads(row["history"])
                 messages = self.context_manager.render(prefix, initial, history, pending, suffix)
                 count = await self._count_tokens(provider, messages)
+                if not is_current():
+                    return None
             if count + output_tokens > limits(config)[1]:
                 raise ContextWindowExceeded("Slow Brain 131K 窗口超限，保留原简报")
         with self.store.db:
@@ -470,7 +482,7 @@ class LiveCognitiveBrain:
                 "UPDATE context_windows SET input_tokens=?,updated_at=? WHERE key=?",
                 (count, time.time(), row["key"]),
             )
-        return messages, count, row
+        return messages, row
 
     async def _invoke_llm(
         self,
@@ -540,18 +552,28 @@ class LiveCognitiveBrain:
         provider = self._resolve_provider()
         if provider is None:
             return self.brief
+        binding = self.binding
+
+        def is_current():
+            return self.binding == binding and self._resolve_provider() is provider
 
         async with self._refresh_lock:
-            if not self._should_refresh(force=force, reason=reason):
+            if not is_current() or not self._should_refresh(force=force, reason=reason):
                 return self.brief
             try:
+                pending_at_start = self._pending_events
                 effective_reason = reason if reason != "auto" else (
                     ",".join(sorted(self._pending_reasons)) or "manual"
                 )
                 async with asyncio.timeout(self.timeout_seconds):
-                    messages, _, row = await self._prepare_messages(char, effective_reason)
+                    prepared = await self._prepare_messages(char, effective_reason, is_current)
+                    if prepared is None:
+                        return self.brief
+                    messages, row = prepared
                     with without_model_identity():
                         proposal = await self._invoke_llm(provider, messages, char)
+                if not is_current():
+                    return self.brief
                 combined_text = json.dumps(proposal.model_dump(), ensure_ascii=False)
                 if contains_memory_credential(combined_text):
                     raise ValueError("Slow Brain 输出包含敏感凭据，已拒绝采用")
@@ -560,27 +582,32 @@ class LiveCognitiveBrain:
                     updated_at=time.time(),
                     **proposal.model_dump(),
                 )
-                self._persist_brief(char, next_brief)
-                # Append Slow Brain's real turn into context_windows so history stays continuous.
-                history = json.loads(row["history"])
-                history.append(
-                    {
-                        "role": "assistant",
-                        "kind": "reply",
-                        "content": next_brief.model_dump_json(),
-                        "source_event_id": f"brief:r{next_brief.revision}",
-                        "source_complete": True,
-                        "created_at": next_brief.updated_at,
-                    }
-                )
-                with self.store.db:
+                seen = json.loads(row["history"])
+                with memory_transaction(self.store.db):
+                    current = self.context_manager.existing(self.scope, char)
+                    history = json.loads(current["history"]) if current else []
+                    if history[:len(seen)] != seen:
+                        return self.brief
+                    history.insert(
+                        len(seen),
+                        {
+                            "role": "assistant",
+                            "kind": "reply",
+                            "content": next_brief.model_dump_json(),
+                            "source_event_id": f"brief:r{next_brief.revision}",
+                            "source_complete": True,
+                            "created_at": next_brief.updated_at,
+                        },
+                    )
+                    self._persist_brief(char, next_brief)
                     self.store.db.execute(
                         "UPDATE context_windows SET history=?,updated_at=? WHERE key=?",
                         (json.dumps(history, ensure_ascii=False), next_brief.updated_at, row["key"]),
                     )
                 self.brief = next_brief
-                self._pending_events = 0
-                self._pending_reasons.clear()
+                self._pending_events = max(0, self._pending_events - pending_at_start)
+                if not self._pending_events:
+                    self._pending_reasons.clear()
                 self._last_refresh_at = time.monotonic()
                 self._refresh_count += 1
                 self._last_refresh_error = None
@@ -588,6 +615,8 @@ class LiveCognitiveBrain:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if not is_current():
+                    return self.brief
                 self._refresh_failures += 1
                 self._last_refresh_error = f"{type(exc).__name__}: {exc}"[:240]
                 LOGGER.debug("Slow CognitiveBrain refresh failed cleanly: %s", self._last_refresh_error)
@@ -625,33 +654,6 @@ class LiveCognitiveBrain:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self._refresh_task = None
-
-    def tail_turns(self, limit: int = 2, *, include_owner: bool = False) -> list[dict[str, str]]:
-        """Return the clean tail of Slow Brain's real recorded turns (never a legacy fixed deque)."""
-        if limit <= 0 or self.character is None:
-            return []
-        row = self.context_manager.existing(self.scope, self.character)
-        if not row:
-            return []
-        try:
-            history = json.loads(row["history"])
-        except (TypeError, ValueError):
-            return []
-        turns: list[dict[str, str]] = []
-        for item in history:
-            if item.get("kind") == "summary":
-                continue
-            if str(item.get("source_event_id") or "").startswith("brief:"):
-                continue
-            if not include_owner and item.get("memory_scope") == "owner":
-                continue
-            role = str(item.get("role") or "")
-            if role not in {"user", "assistant"}:
-                continue
-            content = _clean_line(item.get("content") or "", max_len=240)
-            if content and not contains_memory_credential(content):
-                turns.append({"role": role, "content": content})
-        return turns[-limit:]
 
     def status(self) -> dict[str, Any]:
         """Return CognitiveBrief plus 131K window occupancy %, compaction count, and diagnostics."""

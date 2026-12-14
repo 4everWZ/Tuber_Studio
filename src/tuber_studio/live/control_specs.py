@@ -87,6 +87,13 @@ _LIVE_RUNTIME_OPTION_FIELDS: tuple[str, ...] = (
     "game_planner_enabled",
     "proactive_commentary_cooldown_seconds",
 )
+
+
+def live_runtime_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
+    section = overrides.get("live")
+    return {key: section[key] for key in _LIVE_RUNTIME_OPTION_FIELDS if key in section} if isinstance(section, dict) else {}
+
+
 _RUNDOWN_PRESET_IDS: tuple[str, ...] = (
     "multi_game_chat",
     "device_and_shows",

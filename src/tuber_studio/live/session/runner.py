@@ -12,7 +12,9 @@ from ...core.models import Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
 from ...persona.memory.daily import MemoryChanged
+from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from .state import (
+    ACTIVE_LIVE_SESSION_KEY,
     HANDOFF_PLATFORM,
     IDLE_AFTER,
     IDLE_COOLDOWN,
@@ -317,6 +319,8 @@ class LiveSessionRunnerMixin:
 
     async def _finalize_wind_down(self) -> None:
         self.state = "stopped"
+        self.store.set(ACTIVE_LIVE_SESSION_KEY, None)
+        self.cognitive_brain.invalidate()
         self._wind_down = None
         self.online_songs.choices.clear()
         self.reset_poll()
@@ -352,6 +356,11 @@ class LiveSessionRunnerMixin:
             job = self.store.job(job_id)
             row = self.store.event(job["event_id"])
             event = row["payload"]
+            if event.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
+                reason = "历史导播记录仅供来源审计"
+                self.store.update_job(job_id, status="cancelled", error=reason)
+                self.store.execute("UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, row["id"]))
+                return
             account_id = event["metadata"].get("_live_account")
             if account_id:
                 event["account_id"] = account_id
