@@ -26,11 +26,18 @@ import type {
   SceneLayoutState,
 } from "./consoleTypes";
 import { ContextualMockRail, type MockEventType } from "./ContextualMockRail";
+import { LiveBrainPanel } from "./LiveBrainPanel";
 import { liveActionDisabled, moveSongInQueue, type LiveControlAction } from "./liveControls";
 import styles from "./LiveWorkbench.module.css";
 import { ShowDock, type DockTabId } from "./ShowDock";
 import { StageMonitor } from "./StageMonitor";
-import type { GameStatusData, LiveStudioData } from "./types";
+import type {
+  GameStatusData,
+  LiveBrainStatusData,
+  LiveStudioData,
+  LiveVoiceBridgeState,
+  VoiceBridgeStartResponse,
+} from "./types";
 
 function isAcceptedMockResult(
   result: { status?: string; reason?: string | null },
@@ -67,6 +74,7 @@ export function LiveDesk({
   const [view, setView] = useState<LiveStudioData | null>(null);
   const [shows, setShows] = useState<ExtendedLiveShowsStatusData | null>(null);
   const [gameStatus, setGameStatus] = useState<GameStatusData | null>(null);
+  const [brainStatus, setBrainStatus] = useState<LiveBrainStatusData | null>(null);
   const [rundownStatus, setRundownStatus] = useState<RundownStatusResponse | null>(null);
   const [pluginsList, setPluginsList] = useState<LivePluginEntry[]>([]);
 
@@ -109,12 +117,13 @@ export function LiveDesk({
   }, [visible]);
 
   const load = useCallback(async () => {
-    const [studioRes, showsRes, gamesRes, rundownRes, pluginsRes] = await Promise.allSettled([
+    const [studioRes, showsRes, gamesRes, rundownRes, pluginsRes, brainRes] = await Promise.allSettled([
       apiGet<"/api/v1/live/studio", LiveStudioData>("/api/v1/live/studio"),
       apiRequest<ExtendedLiveShowsStatusData>("/api/v1/live/shows/status", { method: "GET" }),
       apiGet<"/api/v1/live/games/status", GameStatusData>("/api/v1/live/games/status"),
       apiRequest<RundownStatusResponse>("/api/v1/live/rundown", { method: "GET" }),
       apiRequest<Partial<LivePluginsResponse>>("/api/v1/live/plugins", { method: "GET" }),
+      apiGet<"/api/v1/live/brain", LiveBrainStatusData>("/api/v1/live/brain"),
     ]);
 
     if (studioRes.status === "fulfilled" && studioRes.value && typeof studioRes.value === "object") {
@@ -177,6 +186,17 @@ export function LiveDesk({
       Array.isArray(showsRes.value?.plugins)
     ) {
       setPluginsList(showsRes.value.plugins);
+    }
+
+    if (
+      brainRes.status === "fulfilled" &&
+      isNonEmptyObject(brainRes.value) &&
+      ("cognitive_brain" in brainRes.value ||
+        "brief" in brainRes.value ||
+        "arbiter" in brainRes.value ||
+        "voice_bridge" in brainRes.value)
+    ) {
+      setBrainStatus(brainRes.value);
     }
   }, [onCharacterName]);
 
@@ -340,6 +360,31 @@ export function LiveDesk({
     );
   };
 
+  const handleToggleVoiceBridge = async (start: boolean) => {
+    await runAction(
+      async () => {
+        if (start) {
+          const res = await apiPost<"/api/v1/live/voice-bridge/start", VoiceBridgeStartResponse>(
+            "/api/v1/live/voice-bridge/start",
+            { body: { temporary: false, topic: "" } }
+          );
+          if (res?.status) {
+            setBrainStatus((prev) => ({ ...(prev || {}), voice_bridge: res.status }));
+          }
+          return "号主语音连麦桥已开启。";
+        }
+        const stopped = await apiPost<"/api/v1/live/voice-bridge/stop", LiveVoiceBridgeState>(
+          "/api/v1/live/voice-bridge/stop"
+        );
+        if (stopped && typeof stopped === "object" && "active" in stopped) {
+          setBrainStatus((prev) => ({ ...(prev || {}), voice_bridge: stopped }));
+        }
+        return "号主语音连麦桥已断开。";
+      },
+      { successFallback: start ? "号主语音连麦桥已开启。" : "号主语音连麦桥已断开。" }
+    );
+  };
+
   const handleInjectMock = async (payload: {
     type: MockEventType;
     display_name: string;
@@ -471,6 +516,15 @@ export function LiveDesk({
       />
 
       <SessionOverrideBanner domain="live" onCleared={() => void refresh()} />
+
+      <LiveBrainPanel
+        brain={brainStatus}
+        gameStatus={gameStatus}
+        liveState={view?.state}
+        canAct={canAct}
+        busy={pending}
+        onToggleVoiceBridge={handleToggleVoiceBridge}
+      />
 
       <div className={styles.deskNotices}>
         <p data-desk-feature className={styles.deskHint} role="status">

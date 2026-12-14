@@ -225,25 +225,102 @@ export interface RecentEventsResponse {
   items: RecentEventItem[];
 }
 
-export interface DailyRoutineSchedule {
-  morning?: string;
-  afternoon?: string;
-  evening?: string;
-  night?: string;
-  [key: string]: string | undefined;
+export interface ActivityStateWatchItem {
+  bvid: string;
+  title: string;
+  owner?: string;
+  updated_at?: number;
+  elapsed?: string;
 }
 
-export interface DailyRoutineResponse {
+export interface ActivityStateDynamicItem {
+  id?: string | number;
+  dynamic_id?: string;
+  content: string;
+  published_at?: number;
+  elapsed?: string;
+}
+
+export interface ActivityStateLiveSessionItem {
+  session_id: string;
+  started_at?: number;
+  last_activity_at?: number;
+  completed_turns?: number;
+  summary?: string;
+  elapsed?: string;
+}
+
+export interface ActivityStateGameMilestoneItem {
+  game?: string;
+  summary: string;
+  recorded_at?: number;
+  elapsed?: string;
+}
+
+export interface ActivityStateGoalItem {
+  id: string;
+  title: string;
+  domain: string;
+  status: string;
+  updated_at?: number;
+  elapsed?: string;
+}
+
+export interface ActivityStateResponse {
   character_id: string;
-  day_key: string;
+  account_id: string;
+  scope: "owner" | "public" | string;
   timezone: string;
   period: string;
-  beat_key: string;
-  beat_text: string;
+  recent_watches: ActivityStateWatchItem[];
+  recent_dynamics: ActivityStateDynamicItem[];
+  recent_live_sessions: ActivityStateLiveSessionItem[];
+  game_milestones: ActivityStateGameMilestoneItem[];
+  active_goals: ActivityStateGoalItem[];
   summary: string;
-  routine: DailyRoutineSchedule;
-  created_at: number;
+  generated_at?: number;
   enabled: boolean;
+  memory_dreaming_enabled?: boolean;
+}
+
+export interface ActivityStateSettingsResponse {
+  always_on_activity_enabled: boolean;
+  memory_dreaming_enabled: boolean;
+}
+
+export interface MemoryDreamingCursor {
+  scope: string;
+  character_id: string;
+  source_kind: string;
+  last_ts: number;
+  last_source_key: string;
+  updated_at: number;
+}
+
+export interface MemoryDreamingRun {
+  id: string;
+  scope: string;
+  character_id: string;
+  status: string;
+  events_scanned: number;
+  actions_applied: number;
+  actions_skipped: number;
+  actions_rejected: number;
+  source_keys?: string[];
+  details?: Record<string, unknown>;
+  error?: string | null;
+  created_at: number;
+}
+
+export interface MemoryDreamingStatusResponse {
+  enabled: boolean;
+  scope?: string | null;
+  character_id: string;
+  cursors: MemoryDreamingCursor[];
+  recent_runs: MemoryDreamingRun[];
+  last_run?: MemoryDreamingRun | null;
+  memory_count: number;
+  memory_limit: number;
 }
 
 export interface PersonaContextStatus {

@@ -313,6 +313,47 @@ export interface AutomationControlStatus extends OperationCapabilityStatus {
   } | null;
 }
 
+export type AlwaysOnGoalStatus =
+  | "active"
+  | "waiting_approval"
+  | "paused"
+  | "completed"
+  | "cancelled"
+  | "failed"
+  | (string & {});
+
+export interface AlwaysOnGoalItem {
+  id: string;
+  account_id?: string;
+  character_id?: string;
+  scope?: "owner" | "public" | string;
+  domain?: "research" | "bilibili" | "game" | "creative" | "general" | (string & {});
+  title: string;
+  description?: string;
+  trigger?: string;
+  status: AlwaysOnGoalStatus;
+  priority?: number;
+  risk_tier?: string;
+  requires_approval?: boolean;
+  next_run_at?: number | null;
+  last_run_at?: number | null;
+  last_error?: string | null;
+  checkpoint?: {
+    step_index?: number;
+    last_step_id?: string | null;
+    pending_action?: Record<string, unknown> | null;
+    notes?: string;
+  };
+  approval_payload?: Record<string, unknown> | null;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface AlwaysOnGoalsListResponse {
+  goals: AlwaysOnGoalItem[];
+  active_summary?: string;
+}
+
 export interface CallOrigin {
   ticket_hash: string;
   scope_signature: string;

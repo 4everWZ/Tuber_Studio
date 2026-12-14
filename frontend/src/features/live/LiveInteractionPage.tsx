@@ -1093,6 +1093,9 @@ export function LiveInteractionPage({
         weather: null,
         idle: false,
         idle_text: "",
+        duplex_barge_in_enabled: true,
+        game_planner_enabled: true,
+        proactive_commentary_cooldown_seconds: 30,
       };
       const body = {
         timezone: baseOptions.timezone ?? null,
@@ -1101,6 +1104,10 @@ export function LiveInteractionPage({
         idle: baseOptions.idle,
         idle_text: baseOptions.idle_text,
         wind_down_timeout_minutes: parsed,
+        duplex_barge_in_enabled: baseOptions.duplex_barge_in_enabled ?? true,
+        game_planner_enabled: baseOptions.game_planner_enabled ?? true,
+        proactive_commentary_cooldown_seconds:
+          baseOptions.proactive_commentary_cooldown_seconds ?? 30,
       };
       const saved = await apiPut<"/api/v1/live/options", LiveOptionsData>("/api/v1/live/options", {
         body,

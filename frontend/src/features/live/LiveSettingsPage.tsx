@@ -25,6 +25,9 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
   const [weatherLat, setWeatherLat] = useState("");
   const [weatherLon, setWeatherLon] = useState("");
   const [windDownTimeoutMinutes, setWindDownTimeoutMinutes] = useState("0");
+  const [duplexBargeInEnabled, setDuplexBargeInEnabled] = useState(true);
+  const [gamePlannerEnabled, setGamePlannerEnabled] = useState(true);
+  const [proactiveCooldownSeconds, setProactiveCooldownSeconds] = useState("30");
   const [optionsDirty, setOptionsDirty] = useState(false);
   const [savingOptions, setSavingOptions] = useState(false);
 
@@ -48,6 +51,9 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
     setWeatherLat(options.weather?.latitude != null ? String(options.weather.latitude) : "");
     setWeatherLon(options.weather?.longitude != null ? String(options.weather.longitude) : "");
     setWindDownTimeoutMinutes(String(options.wind_down_timeout_minutes ?? 0));
+    setDuplexBargeInEnabled(options.duplex_barge_in_enabled ?? true);
+    setGamePlannerEnabled(options.game_planner_enabled ?? true);
+    setProactiveCooldownSeconds(String(options.proactive_commentary_cooldown_seconds ?? 30));
     setOptionsDirty(false);
   }, []);
 
@@ -106,6 +112,7 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
           }
         : null;
       const parsedWindDownTimeout = Number.parseInt(windDownTimeoutMinutes || "0", 10);
+      const parsedProactiveCooldown = Number.parseFloat(proactiveCooldownSeconds || "30");
       const saved = await apiPut<"/api/v1/live/options", LiveOptionsData>("/api/v1/live/options", {
         body: {
           timezone: timezone.trim() || null,
@@ -116,6 +123,11 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
           wind_down_timeout_minutes: Number.isNaN(parsedWindDownTimeout)
             ? 0
             : Math.max(0, Math.min(240, parsedWindDownTimeout)),
+          duplex_barge_in_enabled: duplexBargeInEnabled,
+          game_planner_enabled: gamePlannerEnabled,
+          proactive_commentary_cooldown_seconds: Number.isFinite(parsedProactiveCooldown)
+            ? Math.max(0, Math.min(3600, parsedProactiveCooldown))
+            : 30,
         },
       });
       applyOptions(saved);
@@ -297,6 +309,36 @@ export function LiveSettingsPage({ visible = true, onFeedback }: LiveSettingsPag
                 max={240}
                 value={windDownTimeoutMinutes}
                 onChange={(e) => setWindDownTimeoutMinutes(e.target.value)}
+              />
+            </label>
+            <label className="check-field">
+              <input
+                id="live-duplex-barge-in"
+                type="checkbox"
+                checked={duplexBargeInEnabled}
+                onChange={(e) => setDuplexBargeInEnabled(e.target.checked)}
+              />
+              启用双脑实时语音打断（P0 Barge-In）
+            </label>
+            <label className="check-field">
+              <input
+                id="live-game-planner"
+                type="checkbox"
+                checked={gamePlannerEnabled}
+                onChange={(e) => setGamePlannerEnabled(e.target.checked)}
+              />
+              启用游戏认知规划器（Slow Brain Game Planner）
+            </label>
+            <label>
+              主动解说冷却时间（秒，0–3600）
+              <input
+                id="live-proactive-cooldown"
+                type="number"
+                min={0}
+                max={3600}
+                step="any"
+                value={proactiveCooldownSeconds}
+                onChange={(e) => setProactiveCooldownSeconds(e.target.value)}
               />
             </label>
             <button type="submit" disabled={savingOptions}>

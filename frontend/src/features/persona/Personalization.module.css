@@ -682,6 +682,75 @@ input[type="checkbox"].switchInput:disabled {
   font-weight: 600;
 }
 
+.sourceBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--win-bg);
+  color: var(--ink);
+  border: 1px solid var(--win-border-light);
+  font-size: 0.74rem;
+  font-weight: 560;
+}
+
+.sourceBadgeDreaming {
+  background: #f3e8ff;
+  color: #6b21a8;
+  border-color: #e9d5ff;
+}
+
+.sourceBadgeCorrection {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fde68a;
+}
+
+.sourceBadgeBrowsing {
+  background: #ecfeff;
+  color: #0e7490;
+  border-color: #cffafe;
+}
+
+.activityGrid {
+  padding: 12px 20px 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.activityGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--win-bg);
+  font-size: 0.88rem;
+}
+
+.activityGroupTitle {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.activityList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.activityListItem {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+
 .memoryMeta {
   font-size: 0.78rem;
   color: var(--muted);

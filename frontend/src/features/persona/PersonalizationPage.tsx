@@ -13,8 +13,11 @@ import {
   editableCard,
   MEMORIES_CHANGED_EVENT,
   OPEN_MANAGE_MEMORIES_EVENT,
+  type ActivityStateResponse,
+  type ActivityStateSettingsResponse,
   type CharacterCard,
-  type DailyRoutineResponse,
+  type MemoryDreamingRun,
+  type MemoryDreamingStatusResponse,
   type MemoryPreferenceState,
   type PersonaContextStatus,
   type RecentEventItem,
@@ -23,12 +26,16 @@ import {
 } from "./types";
 
 const DEFAULT_MEMORY_LIMIT = 100;
-const ROUTINE_BEAT_LABELS: ReadonlyArray<readonly [string, string]> = [
-  ["morning", "清晨"],
-  ["afternoon", "下午"],
-  ["evening", "傍晚"],
-  ["night", "深夜"],
-];
+
+function formatTimestamp(seconds: number | undefined): string {
+  if (!seconds || !Number.isFinite(seconds)) return "未记录";
+  return new Date(seconds * 1000).toLocaleString("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 function instructionsTextFromCard(card: CharacterCard): string {
   const raw = card.style?.instructions;
@@ -61,10 +68,16 @@ export function PersonalizationPage() {
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [instructionsStatus, setInstructionsStatus] = useState("");
 
-  // Daily routine card state
-  const [dailyRoutine, setDailyRoutine] = useState<DailyRoutineResponse | null>(null);
-  const [dailyRoutineError, setDailyRoutineError] = useState("");
-  const [regeneratingRoutine, setRegeneratingRoutine] = useState(false);
+  // Always-on activity state & background memory dreaming
+  const [activityState, setActivityState] = useState<ActivityStateResponse | null>(null);
+  const [activityScope, setActivityScope] = useState<"owner" | "public">("owner");
+  const [activityError, setActivityError] = useState("");
+  const [dreamingStatus, setDreamingStatus] = useState<MemoryDreamingStatusResponse | null>(null);
+  const [dreamingError, setDreamingError] = useState("");
+  const [dreamingRunScope, setDreamingRunScope] = useState<"owner" | "public">("owner");
+  const [runningDreaming, setRunningDreaming] = useState(false);
+  const [dreamingRunFeedback, setDreamingRunFeedback] = useState("");
+  const [savingRoutineSettings, setSavingRoutineSettings] = useState(false);
 
   // Collapsed legacy / advanced context & memory tools
   const [statement, setStatement] = useState("");
@@ -91,7 +104,8 @@ export function PersonalizationPage() {
   const statementRef = useRef("");
   const scopeVersionRef = useRef(0);
   const cardReqSeqRef = useRef(0);
-  const routineReqSeqRef = useRef(0);
+  const activityReqSeqRef = useRef(0);
+  const dreamingReqSeqRef = useRef(0);
 
   const manageOpenerRef = useRef<HTMLButtonElement | null>(null);
   const summaryOpenerRef = useRef<HTMLButtonElement | null>(null);
@@ -219,45 +233,130 @@ export function PersonalizationPage() {
     }
   }, []);
 
-  const loadDailyRoutine = useCallback(async (charId: string) => {
-    const seq = ++routineReqSeqRef.current;
+  const loadActivityState = useCallback(
+    async (charId: string, scope: "owner" | "public" = activityScope) => {
+      const seq = ++activityReqSeqRef.current;
+      try {
+        const next = await apiGet<"/api/v1/persona/activity-state", ActivityStateResponse>(
+          "/api/v1/persona/activity-state",
+          {
+            query: {
+              scope,
+              ...(charId ? { character_id: charId } : {}),
+            },
+          }
+        );
+        if (seq !== activityReqSeqRef.current) return;
+        if (next && typeof next === "object" && typeof next.period === "string") {
+          setActivityState(next);
+          setActivityError("");
+        } else {
+          setActivityState(null);
+        }
+      } catch (error) {
+        if (seq === activityReqSeqRef.current) {
+          setActivityError(`读取在途生活态失败：${errorMessage(error)}`);
+        }
+      }
+    },
+    [activityScope]
+  );
+
+  const loadMemoryDreaming = useCallback(async (charId: string) => {
+    const seq = ++dreamingReqSeqRef.current;
     try {
-      const next = await apiGet<"/api/v1/persona/daily-routine", DailyRoutineResponse>(
-        "/api/v1/persona/daily-routine",
-        charId ? { query: { character_id: charId } } : undefined
+      const next = await apiGet<"/api/v1/persona/memory-dreaming", MemoryDreamingStatusResponse>(
+        "/api/v1/persona/memory-dreaming",
+        {
+          query: {
+            limit: 10,
+            ...(charId ? { character_id: charId } : {}),
+          },
+        }
       );
-      if (seq !== routineReqSeqRef.current) return;
-      if (next && typeof next === "object" && typeof next.day_key === "string") {
-        setDailyRoutine(next);
-        setDailyRoutineError("");
+      if (seq !== dreamingReqSeqRef.current) return;
+      if (next && typeof next === "object" && Array.isArray(next.cursors)) {
+        setDreamingStatus(next);
+        setDreamingError("");
       } else {
-        setDailyRoutine(null);
+        setDreamingStatus(null);
       }
     } catch (error) {
-      if (seq === routineReqSeqRef.current) {
-        setDailyRoutineError(`读取今日作息失败：${errorMessage(error)}`);
+      if (seq === dreamingReqSeqRef.current) {
+        setDreamingError(`读取后台记忆整理状态失败：${errorMessage(error)}`);
       }
     }
   }, []);
 
-  const handleRegenerateRoutine = useCallback(async () => {
-    if (regeneratingRoutine) return;
-    setRegeneratingRoutine(true);
-    setDailyRoutineError("");
-    try {
-      const next = await apiPost<"/api/v1/persona/daily-routine/regenerate", DailyRoutineResponse>(
-        "/api/v1/persona/daily-routine/regenerate",
-        activeCharacterId ? { query: { character_id: activeCharacterId } } : undefined
-      );
-      if (next && typeof next === "object" && typeof next.day_key === "string") {
-        setDailyRoutine(next);
+  const handleToggleActivitySettings = useCallback(
+    async (patch: {
+      always_on_activity_enabled?: boolean;
+      memory_dreaming_enabled?: boolean;
+    }) => {
+      if (savingRoutineSettings) return;
+      setSavingRoutineSettings(true);
+      try {
+        const updated = await apiPut<
+          "/api/v1/persona/activity-state/settings",
+          ActivityStateSettingsResponse
+        >("/api/v1/persona/activity-state/settings", {
+          body: patch,
+        });
+        if (typeof updated?.always_on_activity_enabled === "boolean") {
+          setActivityState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  enabled: updated.always_on_activity_enabled,
+                  memory_dreaming_enabled: updated.memory_dreaming_enabled,
+                }
+              : prev
+          );
+        }
+        if (typeof updated?.memory_dreaming_enabled === "boolean") {
+          setDreamingStatus((prev) =>
+            prev ? { ...prev, enabled: updated.memory_dreaming_enabled } : prev
+          );
+        }
+        setActivityError("");
+        setDreamingError("");
+      } catch (error) {
+        const msg = `保存开关失败：${errorMessage(error)}`;
+        if (patch.always_on_activity_enabled !== undefined) setActivityError(msg);
+        if (patch.memory_dreaming_enabled !== undefined) setDreamingError(msg);
+      } finally {
+        setSavingRoutineSettings(false);
       }
+    },
+    [savingRoutineSettings]
+  );
+
+  const handleRunMemoryDreaming = useCallback(async () => {
+    if (runningDreaming) return;
+    setRunningDreaming(true);
+    setDreamingError("");
+    setDreamingRunFeedback("");
+    try {
+      const result = await apiPost<"/api/v1/persona/memory-dreaming/run", MemoryDreamingRun>(
+        "/api/v1/persona/memory-dreaming/run",
+        {
+          body: {
+            scope: dreamingRunScope,
+            character_id: activeCharacterId || null,
+            max_tokens: 1024,
+          },
+        }
+      );
+      setDreamingRunFeedback(
+        `已完成整理：扫描 ${result?.events_scanned ?? 0} 条记录，应用 ${result?.actions_applied ?? 0} 项记忆变更。`
+      );
+      await Promise.all([loadMemoryDreaming(activeCharacterId), loadMemoryStats()]);
     } catch (error) {
-      setDailyRoutineError(`刷新作息失败：${errorMessage(error)}`);
+      setDreamingError(`运行后台记忆整理失败：${errorMessage(error)}`);
     } finally {
-      setRegeneratingRoutine(false);
+      setRunningDreaming(false);
     }
-  }, [activeCharacterId, regeneratingRoutine]);
+  }, [activeCharacterId, dreamingRunScope, loadMemoryDreaming, loadMemoryStats, runningDreaming]);
 
   const loadRecent = useCallback(
     async ({ background = false }: { background?: boolean } = {}) => {
@@ -303,8 +402,16 @@ export function PersonalizationPage() {
 
   useEffect(() => {
     void loadCharacterPreferences(activeCharacterId);
-    void loadDailyRoutine(activeCharacterId);
-  }, [activeCharacterId, scopeVersion, loadCharacterPreferences, loadDailyRoutine]);
+    void loadActivityState(activeCharacterId, activityScope);
+    void loadMemoryDreaming(activeCharacterId);
+  }, [
+    activeCharacterId,
+    activityScope,
+    scopeVersion,
+    loadCharacterPreferences,
+    loadActivityState,
+    loadMemoryDreaming,
+  ]);
 
   // 15s background polling
   useEffect(() => {
@@ -641,61 +748,289 @@ export function PersonalizationPage() {
           重新读取记忆设置
         </button>
 
-        {/* Daily Routine Card */}
-        {(dailyRoutine || dailyRoutineError) && (
-          <section className={styles.rowsCard} id="daily-routine-card" aria-label="今日作息">
+        {/* Real Always-On Activity State Card */}
+        {(activityState || activityError) && (
+          <section className={styles.rowsCard} id="activity-state-card" aria-label="真实在途生活态">
             <div className={styles.cardHeader}>
               <h2 className={styles.cardTitle}>
-                今日作息 · {characterCard?.display_name || characterCard?.name || status?.character?.display_name || "当前角色"}
+                真实在途生活态 ·{" "}
+                {characterCard?.display_name ||
+                  characterCard?.name ||
+                  status?.character?.display_name ||
+                  "当前角色"}
               </h2>
               <div className={styles.entryActions}>
-                {dailyRoutine && (
-                  <span className="hint">
-                    {dailyRoutine.day_key} · 当前时段：{dailyRoutine.period}
-                    {dailyRoutine.enabled === false ? "（未启用注入）" : ""}
+                {activityState && (
+                  <span className="hint" data-activity-period>
+                    当前时段：{activityState.period}（{activityState.timezone}）
                   </span>
                 )}
+                <select
+                  aria-label="在途生活态作用域"
+                  className={styles.scopeSelect}
+                  value={activityScope}
+                  onChange={(event) =>
+                    setActivityScope(event.target.value === "public" ? "public" : "owner")
+                  }
+                >
+                  <option value="owner">仅号主视角</option>
+                  <option value="public">公开视角</option>
+                </select>
                 <button
                   type="button"
-                  id="regenerate-daily-routine"
+                  id="refresh-activity-state"
                   className={styles.pillButton}
-                  disabled={regeneratingRoutine}
-                  onClick={() => void handleRegenerateRoutine()}
+                  onClick={() => void loadActivityState(activeCharacterId, activityScope)}
                 >
-                  {regeneratingRoutine ? "生成中…" : "重新生成"}
+                  刷新
                 </button>
               </div>
             </div>
-            {dailyRoutineError ? (
+
+            <label className={`personalization-row ${styles.row}`} htmlFor="always-on-activity-enabled">
+              <span>
+                <strong id="always-on-activity-label">全天候活动状态注入</strong>
+                <small id="always-on-activity-desc">
+                  基于已核实的 SQLite 观看、动态、直播与游戏进度记录生成近期真实状态。
+                </small>
+              </span>
+              <input
+                id="always-on-activity-enabled"
+                type="checkbox"
+                role="switch"
+                className={styles.switchInput}
+                aria-labelledby="always-on-activity-label"
+                aria-describedby="always-on-activity-desc"
+                disabled={!activityState || savingRoutineSettings}
+                checked={Boolean(activityState?.enabled)}
+                onChange={(event) => {
+                  void handleToggleActivitySettings({
+                    always_on_activity_enabled: event.target.checked,
+                  });
+                }}
+              />
+            </label>
+
+            {activityError ? (
               <p className="hint" style={{ padding: "12px 20px" }} role="status">
-                {dailyRoutineError}
+                {activityError}
               </p>
-            ) : dailyRoutine ? (
-              <div className={styles.routineBody}>
-                {dailyRoutine.beat_text && (
-                  <p className={styles.routineCurrentBeat}>{dailyRoutine.summary}</p>
-                )}
-                <dl className={styles.routineBeats}>
-                  {ROUTINE_BEAT_LABELS.map(([key, label]) => {
-                    const text = dailyRoutine.routine?.[key];
-                    if (!text) return null;
-                    const isCurrent = dailyRoutine.beat_key === key;
-                    return (
-                      <div
-                        key={key}
-                        className={`${styles.routineBeatRow} ${isCurrent ? styles.routineBeatActive : ""}`}
-                      >
-                        <dt>
-                          {label}
-                          {isCurrent ? "（当前）" : ""}
-                        </dt>
-                        <dd>{text}</dd>
+            ) : activityState ? (
+              <div className={styles.activityGrid}>
+                {activityState.recent_watches.length === 0 &&
+                activityState.recent_dynamics.length === 0 &&
+                activityState.recent_live_sessions.length === 0 &&
+                activityState.game_milestones.length === 0 &&
+                activityState.active_goals.length === 0 ? (
+                  <p className="hint" style={{ margin: 0 }}>
+                    暂无近期已核实活动记录。
+                  </p>
+                ) : (
+                  <>
+                    {activityState.recent_watches.length > 0 && (
+                      <div className={styles.activityGroup} data-activity-group="watches">
+                        <h3 className={styles.activityGroupTitle}>最近完整观看</h3>
+                        <ul className={styles.activityList}>
+                          {activityState.recent_watches.map((item, idx) => (
+                            <li key={`${item.bvid}-${idx}`} className={styles.activityListItem}>
+                              <span>
+                                《{item.title}》({item.bvid})
+                              </span>
+                              <span className="hint">{item.elapsed || ""}</span>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
-                    );
-                  })}
-                </dl>
+                    )}
+                    {activityState.recent_dynamics.length > 0 && (
+                      <div className={styles.activityGroup} data-activity-group="dynamics">
+                        <h3 className={styles.activityGroupTitle}>最近发布动态</h3>
+                        <ul className={styles.activityList}>
+                          {activityState.recent_dynamics.map((item, idx) => (
+                            <li
+                              key={`${item.dynamic_id || item.id || idx}`}
+                              className={styles.activityListItem}
+                            >
+                              <span>{item.content}</span>
+                              <span className="hint">{item.elapsed || ""}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {activityState.recent_live_sessions.length > 0 && (
+                      <div className={styles.activityGroup} data-activity-group="live">
+                        <h3 className={styles.activityGroupTitle}>最近直播场次</h3>
+                        <ul className={styles.activityList}>
+                          {activityState.recent_live_sessions.map((item) => (
+                            <li key={item.session_id} className={styles.activityListItem}>
+                              <span>
+                                {item.completed_turns
+                                  ? `已播 ${item.completed_turns} 轮`
+                                  : "已记录开播"}
+                                {item.summary ? ` · ${item.summary}` : ""}
+                              </span>
+                              <span className="hint">{item.elapsed || ""}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {activityState.game_milestones.length > 0 && (
+                      <div className={styles.activityGroup} data-activity-group="games">
+                        <h3 className={styles.activityGroupTitle}>最近游戏进度</h3>
+                        <ul className={styles.activityList}>
+                          {activityState.game_milestones.map((item, idx) => (
+                            <li key={`${item.game || "game"}-${idx}`} className={styles.activityListItem}>
+                              <span>
+                                {item.game ? `[${item.game}] ` : ""}
+                                {item.summary}
+                              </span>
+                              <span className="hint">{item.elapsed || ""}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {activityState.active_goals.length > 0 && (
+                      <div className={styles.activityGroup} data-activity-group="goals">
+                        <h3 className={styles.activityGroupTitle}>当前持续目标</h3>
+                        <ul className={styles.activityList}>
+                          {activityState.active_goals.map((goal) => (
+                            <li key={goal.id} className={styles.activityListItem}>
+                              <span>
+                                [{goal.status}] {goal.title}
+                              </span>
+                              <span className="hint">{goal.elapsed || goal.domain}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ) : null}
+          </section>
+        )}
+
+        {/* Background Memory Dreaming Card */}
+        {(dreamingStatus || dreamingError) && (
+          <section className={styles.rowsCard} id="memory-dreaming-card" aria-label="后台记忆整理">
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>后台记忆整理 (Memory Dreaming)</h2>
+              <div className={styles.entryActions}>
+                <select
+                  aria-label="记忆整理作用域"
+                  className={styles.scopeSelect}
+                  value={dreamingRunScope}
+                  disabled={runningDreaming}
+                  onChange={(event) =>
+                    setDreamingRunScope(event.target.value === "public" ? "public" : "owner")
+                  }
+                >
+                  <option value="owner">仅号主 (owner)</option>
+                  <option value="public">公开互动 (public)</option>
+                </select>
+                <button
+                  type="button"
+                  id="run-memory-dreaming"
+                  className={styles.pillButton}
+                  disabled={runningDreaming}
+                  onClick={() => void handleRunMemoryDreaming()}
+                >
+                  {runningDreaming ? "整理中…" : "立即整理一次"}
+                </button>
+              </div>
+            </div>
+
+            <label className={`personalization-row ${styles.row}`} htmlFor="memory-dreaming-enabled">
+              <span>
+                <strong id="memory-dreaming-label">启用后台记忆整理 (Dreaming)</strong>
+                <small id="memory-dreaming-desc">
+                  定时从已核实的对话、观看与回执事件中蒸馏长期记忆并维护游标进度。
+                </small>
+              </span>
+              <input
+                id="memory-dreaming-enabled"
+                type="checkbox"
+                role="switch"
+                className={styles.switchInput}
+                aria-labelledby="memory-dreaming-label"
+                aria-describedby="memory-dreaming-desc"
+                disabled={!dreamingStatus || savingRoutineSettings}
+                checked={Boolean(dreamingStatus?.enabled)}
+                onChange={(event) => {
+                  void handleToggleActivitySettings({
+                    memory_dreaming_enabled: event.target.checked,
+                  });
+                }}
+              />
+            </label>
+
+            {dreamingRunFeedback && (
+              <p className="hint" style={{ padding: "8px 20px 0", margin: 0 }} role="status">
+                {dreamingRunFeedback}
+              </p>
+            )}
+            {dreamingError && (
+              <p className="error-text" style={{ padding: "8px 20px 0", margin: 0 }} role="alert">
+                {dreamingError}
+              </p>
+            )}
+
+            {dreamingStatus && (
+              <div className={styles.activityGrid}>
+                <div className={styles.activityGroup} data-dreaming-cursors>
+                  <h3 className={styles.activityGroupTitle}>
+                    游标进度（{dreamingStatus.cursors.length} 项）
+                  </h3>
+                  {dreamingStatus.cursors.length === 0 ? (
+                    <p className="hint" style={{ margin: 0 }}>
+                      尚未建立整理游标，触发整理后将记录各来源增量位点。
+                    </p>
+                  ) : (
+                    <ul className={styles.activityList}>
+                      {dreamingStatus.cursors.map((cursor) => (
+                        <li
+                          key={`${cursor.scope}:${cursor.source_kind}`}
+                          className={styles.activityListItem}
+                        >
+                          <span>
+                            [{cursor.scope}] {cursor.source_kind} · {cursor.last_source_key || "—"}
+                          </span>
+                          <span className="hint">{formatTimestamp(cursor.updated_at)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className={styles.activityGroup} data-dreaming-runs>
+                  <h3 className={styles.activityGroupTitle}>
+                    最近整理运行（{dreamingStatus.recent_runs.length} 次）
+                  </h3>
+                  {dreamingStatus.recent_runs.length === 0 ? (
+                    <p className="hint" style={{ margin: 0 }}>
+                      暂无后台整理运行记录。
+                    </p>
+                  ) : (
+                    <ul className={styles.activityList}>
+                      {dreamingStatus.recent_runs.map((run) => (
+                        <li key={run.id} className={styles.activityListItem}>
+                          <span>
+                            [{run.scope}] {run.status} · 扫描 {run.events_scanned} · 应用{" "}
+                            {run.actions_applied} · 跳过 {run.actions_skipped}
+                            {run.error ? ` · 异常：${run.error}` : ""}
+                          </span>
+                          <span className="hint">{formatTimestamp(run.created_at)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
         )}
 

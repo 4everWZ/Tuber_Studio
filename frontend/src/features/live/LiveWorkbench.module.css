@@ -1378,6 +1378,83 @@
   font-size: 12px;
 }
 
+.brainPanel {
+  padding: 10px 14px;
+  border-radius: 9px;
+  margin-bottom: 10px;
+}
+
+.brainHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.brainGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ocean-line);
+}
+
+.brainCard {
+  background: #f7fbfa;
+  border: 1px solid var(--ocean-line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.brainCard h3 {
+  margin: 0;
+  font-size: 13px;
+  color: #245c64;
+}
+
+.brainMetrics {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.brainMetrics > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.brainMetrics dt {
+  color: #49676e;
+  flex-shrink: 0;
+}
+
+.brainMetrics dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.brainSubList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.brainBriefList {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+}
+
 @media (max-width: 1024px) {
   .cockpitGrid {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);

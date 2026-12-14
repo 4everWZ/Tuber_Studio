@@ -31,6 +31,13 @@ const DEFAULT_LIMIT = 100;
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: "手动添加",
+  dreaming: "后台整理 (Dreaming)",
+  owner_correction: "号主更正",
+  video_browsing: "视频阅读",
+  browsing: "视频阅读",
+  live_spoken_episode: "直播经历",
+  game_milestone: "游戏进度",
+  control_plane: "控制面板",
   tool: "对话记住",
   chat: "对话记住",
   operator_chat: "对话记住",
@@ -41,6 +48,18 @@ const SOURCE_LABELS: Record<string, string> = {
   legacy_daily_highlights: "历史迁移",
   legacy_grounded_memory: "历史迁移",
 };
+
+function resolveSourceLabel(item: UnifiedMemoryItem): string {
+  if (isMigratedRecord(item)) return "历史迁移";
+  return SOURCE_LABELS[item.source] || item.source || "未知来源";
+}
+
+function sourceBadgeStyle(source: string): string {
+  if (source === "dreaming") return styles.sourceBadgeDreaming;
+  if (source === "owner_correction") return styles.sourceBadgeCorrection;
+  if (source === "video_browsing" || source === "browsing") return styles.sourceBadgeBrowsing;
+  return "";
+}
 
 function normalizeScopeFilter(value: string | null | undefined): MemoryScopeFilter {
   if (value === "owner" || value === "public") return value;
@@ -244,7 +263,10 @@ export function ManageMemoriesModal({
       if (scopeTab !== "all" && item.scope !== scopeTab) return false;
       if (!needle) return true;
       const tagMatch = (item.tags || []).some((tag) => tag.toLowerCase().includes(needle));
-      return item.content.toLowerCase().includes(needle) || tagMatch;
+      const sourceMatch =
+        (item.source || "").toLowerCase().includes(needle) ||
+        resolveSourceLabel(item).toLowerCase().includes(needle);
+      return item.content.toLowerCase().includes(needle) || tagMatch || sourceMatch;
     });
   }, [items, scopeTab, searchQuery]);
 
@@ -509,7 +531,7 @@ export function ManageMemoriesModal({
             type="search"
             className={styles.searchInput}
             aria-label="搜索记忆"
-            placeholder="搜索记忆内容或标签…"
+            placeholder="搜索记忆内容、标签或来源…"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
           />
@@ -576,18 +598,14 @@ export function ManageMemoriesModal({
             {filteredItems.map((item) => {
               const isEditing = editingId === item.id;
               const isHighlighted = activeHighlightId === item.id;
-              const migrated = isMigratedRecord(item);
-              const metaLabel = [
-                migrated ? "历史迁移" : SOURCE_LABELS[item.source] || item.source,
-                formatMemoryTime(item.updated_at),
-              ]
-                .filter(Boolean)
-                .join(" · ");
+              const sourceLabel = resolveSourceLabel(item);
+              const timeLabel = formatMemoryTime(item.updated_at);
 
               return (
                 <li
                   key={item.id}
                   data-memory-id={item.id}
+                  data-memory-source={item.source || "unknown"}
                   data-highlighted={isHighlighted ? "true" : undefined}
                   className={[
                     styles.memoryItem,
@@ -606,8 +624,14 @@ export function ManageMemoriesModal({
                       >
                         {item.scope === "owner" ? "仅号主" : "公开互动"}
                       </span>
+                      <span
+                        className={`${styles.sourceBadge} ${sourceBadgeStyle(item.source)}`.trim()}
+                        data-provenance-badge
+                      >
+                        {sourceLabel}
+                      </span>
                       {isHighlighted && <span className={styles.recentBadge}>刚更新</span>}
-                      {metaLabel && <span className={styles.memoryMeta}>{metaLabel}</span>}
+                      {timeLabel && <span className={styles.memoryMeta}>{timeLabel}</span>}
                     </div>
 
                     {isEditing ? (

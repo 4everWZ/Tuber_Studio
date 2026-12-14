@@ -18,6 +18,8 @@ import {
   type AgentTask,
   type AgentTaskActivityResponse,
   type AgentTaskStep,
+  type AlwaysOnGoalItem,
+  type AlwaysOnGoalsListResponse,
   type CreativeEdition,
   type DynamicPublicationApprovalData,
   type OpenedArtifactRef,
@@ -77,10 +79,27 @@ const TOOL_LABELS: Record<string, string> = {
   stage_or_publish_bilibili_video: "视频暂存审阅与投稿",
 };
 
+const GOAL_STATUS_LABELS: Record<string, string> = {
+  active: "进行中",
+  waiting_approval: "待审批",
+  paused: "已暂停",
+  completed: "已完成",
+  cancelled: "已取消",
+  failed: "未完成",
+};
+
+const GOAL_DOMAIN_LABELS: Record<string, string> = {
+  research: "调研",
+  bilibili: "B 站运营",
+  game: "游戏同游",
+  creative: "创作",
+  general: "通用",
+};
+
 function drawerStatusTone(status: string): StatusPillTone {
   if (status === "completed") return "good";
-  if (["running", "queued", "waiting", "scheduled"].includes(status)) return "blue";
-  if (["failed", "awaiting_approval", "needs_input"].includes(status)) return "amber";
+  if (["running", "queued", "waiting", "scheduled", "active"].includes(status)) return "blue";
+  if (["failed", "awaiting_approval", "waiting_approval", "needs_input"].includes(status)) return "amber";
   return "neutral";
 }
 
@@ -353,6 +372,8 @@ export function TaskActivityDrawer({
   onChatChanged,
 }: TaskActivityDrawerProps) {
   const [activityData, setActivityData] = useState<AgentTaskActivityResponse | null>(null);
+  const [alwaysOnGoals, setAlwaysOnGoals] = useState<AlwaysOnGoalItem[]>([]);
+  const [goalBusyId, setGoalBusyId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<AgentTask | null>(null);
   const [automationStatus, setAutomationStatus] = useState<OperationCapabilityStatus | null>(null);
   const [accountInfo, setAccountInfo] = useState<BilibiliAccountInfo | null>(null);
@@ -426,12 +447,22 @@ export function TaskActivityDrawer({
           onAttentionChanged();
         }
       } else {
-        const list = await apiGet<"/api/v1/agent/tasks", AgentTaskActivityResponse>(
-          "/api/v1/agent/tasks",
-          { signal: controller.signal }
-        );
+        const [tasksRes, goalsRes] = await Promise.allSettled([
+          apiGet<"/api/v1/agent/tasks", AgentTaskActivityResponse>("/api/v1/agent/tasks", {
+            signal: controller.signal,
+          }),
+          apiGet<"/api/v1/agent/goals", AlwaysOnGoalsListResponse>("/api/v1/agent/goals", {
+            signal: controller.signal,
+          }),
+        ]);
         if (currentVersion !== versionRef.current || controller.signal.aborted) return;
-        setActivityData(list);
+        if (tasksRes.status === "rejected") {
+          throw tasksRes.reason;
+        }
+        setActivityData(tasksRes.value);
+        if (goalsRes.status === "fulfilled" && Array.isArray(goalsRes.value?.goals)) {
+          setAlwaysOnGoals(goalsRes.value.goals);
+        }
         setTaskDetail(null);
         setStatusText("");
       }
@@ -511,6 +542,62 @@ export function TaskActivityDrawer({
     document.addEventListener("operator-chat-changed", handler);
     return () => document.removeEventListener("operator-chat-changed", handler);
   }, [open, loadData]);
+
+  async function applyAlwaysOnGoalAction(
+    goal: AlwaysOnGoalItem,
+    action: "pause" | "resume" | "approve" | "cancel"
+  ) {
+    if (goalBusyId) return;
+    setGoalBusyId(goal.id);
+    setStatusText("");
+    try {
+      let updatedGoal: AlwaysOnGoalItem | undefined;
+      if (action === "pause") {
+        const res = await apiPost<"/api/v1/agent/goals/{goal_id}/pause", { goal?: AlwaysOnGoalItem }>(
+          "/api/v1/agent/goals/{goal_id}/pause",
+          { pathParams: { goal_id: goal.id }, body: { reason: "人工暂停" } }
+        );
+        updatedGoal = res?.goal;
+      } else if (action === "resume") {
+        const res = await apiPost<"/api/v1/agent/goals/{goal_id}/resume", { goal?: AlwaysOnGoalItem }>(
+          "/api/v1/agent/goals/{goal_id}/resume",
+          { pathParams: { goal_id: goal.id }, body: {} }
+        );
+        updatedGoal = res?.goal;
+      } else if (action === "approve") {
+        const res = await apiPost<"/api/v1/agent/goals/{goal_id}/approve", { goal?: AlwaysOnGoalItem }>(
+          "/api/v1/agent/goals/{goal_id}/approve",
+          {
+            pathParams: { goal_id: goal.id },
+            body: {
+              step_id: goal.checkpoint?.last_step_id ?? null,
+              approved: true,
+              approved_by: "owner",
+              decision_note: "",
+              resume: true,
+            },
+          }
+        );
+        updatedGoal = res?.goal;
+      } else {
+        const res = await apiPost<"/api/v1/agent/goals/{goal_id}/cancel", { goal?: AlwaysOnGoalItem }>(
+          "/api/v1/agent/goals/{goal_id}/cancel",
+          { pathParams: { goal_id: goal.id }, body: { reason: "人工取消" } }
+        );
+        updatedGoal = res?.goal;
+      }
+      if (updatedGoal) {
+        setAlwaysOnGoals((prev) =>
+          prev.map((item) => (item.id === updatedGoal!.id ? updatedGoal! : item))
+        );
+      }
+      void loadData();
+    } catch (error) {
+      setStatusText(errorMessage(error));
+    } finally {
+      setGoalBusyId(null);
+    }
+  }
 
   async function applyTaskControl(
     task: AgentTask,
@@ -898,6 +985,90 @@ export function TaskActivityDrawer({
               {goal.title + (goal.closed ? " · 已结束" : "")}
             </button>
           ))}
+
+          {alwaysOnGoals.length > 0 && (
+            <section id="chat-always-on-goals" aria-label="持续目标">
+              <h3 className="chat-activity-group">持续目标</h3>
+              <ul className="chat-activity-list">
+                {alwaysOnGoals.map((goal) => {
+                  const busyGoal = goalBusyId === goal.id;
+                  const statusLabel = GOAL_STATUS_LABELS[goal.status] || goal.status;
+                  const domainLabel = GOAL_DOMAIN_LABELS[goal.domain || "general"] || goal.domain;
+                  const isActive = goal.status === "active";
+                  const isWaitingApproval = goal.status === "waiting_approval";
+                  const isPaused = goal.status === "paused";
+                  const canCancel = isActive || isWaitingApproval || isPaused;
+
+                  return (
+                    <li
+                      key={goal.id}
+                      className="chat-goal-card"
+                      data-always-on-goal-id={goal.id}
+                      data-goal-status={goal.status}
+                    >
+                      <div className="chat-goal-header">
+                        <strong>{goal.title}</strong>
+                        <StatusPill
+                          label={statusLabel}
+                          tone={drawerStatusTone(goal.status)}
+                          role="status"
+                        />
+                      </div>
+                      <small className="hint">
+                        {[domainLabel, goal.risk_tier].filter(Boolean).join(" · ")}
+                        {goal.checkpoint?.notes ? ` · ${calmChatMessage(goal.checkpoint.notes)}` : ""}
+                        {goal.last_error ? ` · ${calmChatMessage(goal.last_error)}` : ""}
+                      </small>
+                      {(isActive || isWaitingApproval || isPaused || canCancel) && (
+                        <div className="chat-goal-actions">
+                          {isWaitingApproval && (
+                            <button
+                              type="button"
+                              data-goal-action="approve"
+                              disabled={busyGoal}
+                              onClick={() => void applyAlwaysOnGoalAction(goal, "approve")}
+                            >
+                              批准执行
+                            </button>
+                          )}
+                          {(isActive || isWaitingApproval) && (
+                            <button
+                              type="button"
+                              data-goal-action="pause"
+                              disabled={busyGoal}
+                              onClick={() => void applyAlwaysOnGoalAction(goal, "pause")}
+                            >
+                              暂停
+                            </button>
+                          )}
+                          {isPaused && (
+                            <button
+                              type="button"
+                              data-goal-action="resume"
+                              disabled={busyGoal}
+                              onClick={() => void applyAlwaysOnGoalAction(goal, "resume")}
+                            >
+                              恢复
+                            </button>
+                          )}
+                          {canCancel && (
+                            <button
+                              type="button"
+                              data-goal-action="cancel"
+                              disabled={busyGoal}
+                              onClick={() => void applyAlwaysOnGoalAction(goal, "cancel")}
+                            >
+                              取消
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
 
           {groups.map(([heading, group]) => {
             if (!group.length) return null;
@@ -1455,3 +1626,5 @@ export function TaskActivityDrawer({
     </aside>
   );
 }
+
+export const ChatActivityDrawer = TaskActivityDrawer;

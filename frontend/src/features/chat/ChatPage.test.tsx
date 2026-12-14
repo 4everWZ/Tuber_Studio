@@ -1154,4 +1154,154 @@ describe("ChatPage", () => {
     const siblingStatus = container.querySelector<HTMLElement>("#chat-activity-status")!;
     expect(siblingStatus.hidden).toBe(true);
   });
+
+  it("displays Always-On Goals (active/waiting_approval/paused/completed) in #chat-activity and wires pause/resume/approve/cancel", async () => {
+    const goalCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    let goalsStore = [
+      {
+        id: "g-active",
+        title: "追踪星露谷春季任务",
+        domain: "game",
+        status: "active",
+        risk_tier: "T0",
+        checkpoint: { step_index: 1 },
+      },
+      {
+        id: "g-wait",
+        title: "准备发布科普动态",
+        domain: "bilibili",
+        status: "waiting_approval",
+        risk_tier: "T2",
+        checkpoint: { step_index: 2, last_step_id: "step-pub-1" },
+      },
+      {
+        id: "g-paused",
+        title: "整理评论区关键词",
+        domain: "research",
+        status: "paused",
+        risk_tier: "T0",
+      },
+      {
+        id: "g-done",
+        title: "昨日热评汇总",
+        domain: "general",
+        status: "completed",
+        risk_tier: "T0",
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        goalCalls.push({ url, method, body });
+
+        if (url.startsWith("/api/v1/agent/chat?limit=")) {
+          return Response.json({ character: "Aqua", character_id: "whale", turns: [] });
+        }
+        if (url === "/api/v1/agent/attention") {
+          return Response.json({ count: 0 });
+        }
+        if (url === "/api/v1/agent/private-call") {
+          return Response.json({ configured: false });
+        }
+        if (url === "/api/v1/agent/chat/events") {
+          return Response.json({}, { status: 404 });
+        }
+        if (url === "/api/v1/agent/tasks") {
+          return Response.json({ tasks: [], goals: [], attention: [] });
+        }
+        if (url === "/api/v1/agent/goals" && method === "GET") {
+          return Response.json({ goals: goalsStore, active_summary: "active=1" });
+        }
+        if (url === "/api/v1/operations/account/bilibili") {
+          return Response.json({ state: "logged_in", profile: { name: "主人" } });
+        }
+        const actionMatch = /^\/api\/v1\/agent\/goals\/([^/]+)\/(pause|resume|approve|cancel)$/.exec(url);
+        if (actionMatch && method === "POST") {
+          const [, goalId, act] = actionMatch;
+          const nextStatus =
+            act === "pause"
+              ? "paused"
+              : act === "resume" || act === "approve"
+                ? "active"
+                : "cancelled";
+          goalsStore = goalsStore.map((g) => (g.id === goalId ? { ...g, status: nextStatus } : g));
+          return Response.json({ goal: goalsStore.find((g) => g.id === goalId) });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      })
+    );
+
+    const { container } = render(
+      <AppSessionProvider value={makeSession()}>
+        <ChatPage />
+      </AppSessionProvider>
+    );
+
+    fireEvent.click(container.querySelector("#chat-activity-toggle")!);
+
+    await waitFor(() => {
+      const goalsBox = container.querySelector("#chat-always-on-goals");
+      expect(goalsBox).not.toBeNull();
+      expect(goalsBox?.textContent).toContain("追踪星露谷春季任务");
+      expect(goalsBox?.textContent).toContain("准备发布科普动态");
+      expect(goalsBox?.textContent).toContain("整理评论区关键词");
+      expect(goalsBox?.textContent).toContain("昨日热评汇总");
+    });
+
+    // Pause active goal
+    const activeCard = container.querySelector('[data-always-on-goal-id="g-active"]')!;
+    fireEvent.click(activeCard.querySelector('[data-goal-action="pause"]')!);
+    await waitFor(() => {
+      expect(
+        goalCalls.some((c) => c.url === "/api/v1/agent/goals/g-active/pause" && c.method === "POST")
+      ).toBe(true);
+      expect(container.querySelector('[data-always-on-goal-id="g-active"]')?.getAttribute("data-goal-status")).toBe("paused");
+    });
+
+    // Approve waiting_approval goal
+    const waitCard = container.querySelector('[data-always-on-goal-id="g-wait"]')!;
+    fireEvent.click(waitCard.querySelector('[data-goal-action="approve"]')!);
+    await waitFor(() => {
+      const approveCall = goalCalls.find(
+        (c) => c.url === "/api/v1/agent/goals/g-wait/approve" && c.method === "POST"
+      );
+      expect(approveCall).toBeDefined();
+      expect(approveCall?.body).toMatchObject({
+        step_id: "step-pub-1",
+        approved: true,
+        resume: true,
+      });
+    });
+
+    // Resume paused goal
+    const pausedCard = container.querySelector('[data-always-on-goal-id="g-paused"]')!;
+    fireEvent.click(pausedCard.querySelector('[data-goal-action="resume"]')!);
+    await waitFor(() => {
+      expect(
+        goalCalls.some((c) => c.url === "/api/v1/agent/goals/g-paused/resume" && c.method === "POST")
+      ).toBe(true);
+      expect(container.querySelector('[data-always-on-goal-id="g-paused"]')?.getAttribute("data-goal-status")).toBe("active");
+    });
+
+    // Cancel resumed goal
+    const resumedCard = container.querySelector('[data-always-on-goal-id="g-paused"]')!;
+    fireEvent.click(resumedCard.querySelector('[data-goal-action="cancel"]')!);
+    await waitFor(() => {
+      expect(
+        goalCalls.some((c) => c.url === "/api/v1/agent/goals/g-paused/cancel" && c.method === "POST")
+      ).toBe(true);
+      expect(container.querySelector('[data-always-on-goal-id="g-paused"]')?.getAttribute("data-goal-status")).toBe("cancelled");
+    });
+
+    // Completed goal renders read-only without action buttons
+    const doneCard = container.querySelector('[data-always-on-goal-id="g-done"]')!;
+    expect(doneCard.querySelectorAll("[data-goal-action]")).toHaveLength(0);
+  });
 });

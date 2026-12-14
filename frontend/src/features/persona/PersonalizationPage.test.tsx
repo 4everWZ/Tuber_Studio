@@ -104,42 +104,109 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
         if (url.endsWith("/api/v1/persona/characters/aqua") && method === "PUT") {
           return Response.json({ ...characterCard, ...body });
         }
-        if (url.includes("/api/v1/persona/daily-routine/regenerate") && method === "POST") {
+        if (url.includes("/api/v1/persona/activity-state/settings") && method === "PUT") {
           return Response.json({
-            character_id: "aqua",
-            day_key: "2026-12-14",
-            timezone: "Asia/Taipei",
-            period: "深夜",
-            beat_key: "night",
-            beat_text: "重新梳理后的深夜休息节奏",
-            summary: "当前时段：深夜｜今日作息参考：重新梳理后的深夜休息节奏",
-            routine: {
-              morning: "起床喝水看私信",
-              afternoon: "剪辑整理素材",
-              evening: "准备晚上聊天话题",
-              night: "重新梳理后的深夜休息节奏",
-            },
-            created_at: 1700000100,
-            enabled: true,
+            always_on_activity_enabled: body?.always_on_activity_enabled ?? true,
+            memory_dreaming_enabled: body?.memory_dreaming_enabled ?? true,
           });
         }
-        if (url.includes("/api/v1/persona/daily-routine") && method === "GET") {
+        if (url.includes("/api/v1/persona/activity-state") && method === "GET") {
           return Response.json({
             character_id: "aqua",
-            day_key: "2026-12-14",
+            account_id: "acct-1",
+            scope: "owner",
             timezone: "Asia/Taipei",
             period: "深夜",
-            beat_key: "night",
-            beat_text: "睡前听听电台整理心情",
-            summary: "当前时段：深夜｜今日作息参考：睡前听听电台整理心情",
-            routine: {
-              morning: "起床喝水看私信",
-              afternoon: "剪辑整理素材",
-              evening: "准备晚上聊天话题",
-              night: "睡前听听电台整理心情",
-            },
-            created_at: 1700000000,
+            recent_watches: [
+              {
+                bvid: "BV1xx411c7mD",
+                title: "深海鲸鸣与声学记录",
+                owner: "科普君",
+                updated_at: 1700000000,
+                elapsed: "2小时前",
+              },
+            ],
+            recent_dynamics: [
+              {
+                id: 1,
+                dynamic_id: "dyn-1",
+                content: "今天看了深海声学视频，顺便整理了直播歌单。",
+                published_at: 1700000050,
+                elapsed: "1小时前",
+              },
+            ],
+            recent_live_sessions: [
+              {
+                session_id: "live-1",
+                completed_turns: 18,
+                summary: "和大家聊了海洋科普与点歌",
+                elapsed: "昨晚",
+              },
+            ],
+            game_milestones: [
+              {
+                game: "星露谷物语",
+                summary: "完成春季防风草收获",
+                elapsed: "3小时前",
+              },
+            ],
+            active_goals: [
+              {
+                id: "goal-1",
+                title: "整理评论区海洋冷知识合集",
+                domain: "research",
+                status: "active",
+                elapsed: "进行中",
+              },
+            ],
+            summary: "[近期真实活动状态（深夜）]",
             enabled: true,
+            memory_dreaming_enabled: true,
+          });
+        }
+        if (url.includes("/api/v1/persona/memory-dreaming/run") && method === "POST") {
+          return Response.json({
+            id: "run-2",
+            scope: String(body?.scope || "owner"),
+            character_id: "aqua",
+            status: "completed",
+            events_scanned: 5,
+            actions_applied: 2,
+            actions_skipped: 1,
+            actions_rejected: 0,
+            created_at: 1700000200,
+          });
+        }
+        if (url.includes("/api/v1/persona/memory-dreaming") && method === "GET") {
+          return Response.json({
+            enabled: true,
+            scope: null,
+            character_id: "aqua",
+            cursors: [
+              {
+                scope: "owner",
+                character_id: "aqua",
+                source_kind: "owner_chat_turn",
+                last_ts: 1700000000,
+                last_source_key: "turn-99",
+                updated_at: 1700000000,
+              },
+            ],
+            recent_runs: [
+              {
+                id: "run-1",
+                scope: "owner",
+                character_id: "aqua",
+                status: "completed",
+                events_scanned: 3,
+                actions_applied: 1,
+                actions_skipped: 0,
+                actions_rejected: 0,
+                created_at: 1700000000,
+              },
+            ],
+            memory_count: 14,
+            memory_limit: 100,
           });
         }
         return Response.json({});
@@ -215,20 +282,61 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
     expect(hostSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(OPEN_MANAGE_MEMORIES_EVENT, hostSpy);
 
-    // Daily routine card is rendered with all 4 coarse beats, active night highlight, and regenerate support
-    const routineCard = document.getElementById("daily-routine-card")!;
-    expect(routineCard).toBeTruthy();
-    expect(routineCard.textContent).toContain("2026-12-14");
-    expect(routineCard.textContent).toContain("睡前听听电台整理心情");
-    const beatTerms = Array.from(routineCard.querySelectorAll("dl dt")).map((el) => el.textContent);
-    expect(beatTerms).toEqual(["清晨", "下午", "傍晚", "深夜（当前）"]);
-    const activeBeatRow = screen.getByText("深夜（当前）").closest("div");
-    expect(activeBeatRow?.className).toContain("routineBeatActive");
-    expect(activeBeatRow?.textContent).toContain("睡前听听电台整理心情");
+    // Real Always-On Activity State card replaces retired daily-routine card
+    expect(document.getElementById("daily-routine-card")).toBeNull();
+    expect(calls.some((c) => c.url.includes("daily-routine"))).toBe(false);
 
-    await user.click(document.getElementById("regenerate-daily-routine")!);
-    expect((await screen.findAllByText(/重新梳理后的深夜休息节奏/)).length).toBeGreaterThanOrEqual(1);
-    const regenTerms = Array.from(routineCard.querySelectorAll("dl dt")).map((el) => el.textContent);
-    expect(regenTerms).toEqual(["清晨", "下午", "傍晚", "深夜（当前）"]);
+    const activityCard = document.getElementById("activity-state-card")!;
+    expect(activityCard).toBeTruthy();
+    expect(activityCard.textContent).toContain("深海鲸鸣与声学记录");
+    expect(activityCard.textContent).toContain("完成春季防风草收获");
+    expect(activityCard.textContent).toContain("整理评论区海洋冷知识合集");
+
+    const activitySwitch = screen.getByRole("switch", {
+      name: /全天候活动状态注入/,
+    }) as HTMLInputElement;
+    expect(activitySwitch.checked).toBe(true);
+    await user.click(activitySwitch);
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.url.endsWith("/api/v1/persona/activity-state/settings") &&
+            c.method === "PUT" &&
+            c.body?.always_on_activity_enabled === false
+        )
+      ).toBe(true);
+    });
+
+    // Background Memory Dreaming card: cursors, recent runs, T0 toggle, and manual trigger
+    const dreamingCard = document.getElementById("memory-dreaming-card")!;
+    expect(dreamingCard).toBeTruthy();
+    expect(dreamingCard.textContent).toContain("owner_chat_turn");
+    expect(dreamingCard.textContent).toContain("turn-99");
+    expect(dreamingCard.textContent).toContain("扫描 3");
+
+    const dreamingSwitch = screen.getByRole("switch", {
+      name: /启用后台记忆整理/,
+    }) as HTMLInputElement;
+    expect(dreamingSwitch.checked).toBe(true);
+    await user.click(dreamingSwitch);
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.url.endsWith("/api/v1/persona/activity-state/settings") &&
+            c.method === "PUT" &&
+            c.body?.memory_dreaming_enabled === false
+        )
+      ).toBe(true);
+    });
+
+    await user.click(document.getElementById("run-memory-dreaming")!);
+    await screen.findByText(/已完成整理：扫描 5 条记录，应用 2 项记忆变更/);
+    expect(
+      calls.some(
+        (c) => c.url.endsWith("/api/v1/persona/memory-dreaming/run") && c.method === "POST"
+      )
+    ).toBe(true);
   });
 });

@@ -551,6 +551,98 @@ describe("OverlayPlayerApp", () => {
       expect(document.querySelector('[data-stage-zone="caption-lower-third"]')).toBeNull();
     });
   });
+
+  it("handles preempt protocol: stops playback immediately, clears subtitle, reports played-progress ACK, and drops stale generations", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/live/view")) {
+          return Response.json(buildViewPayload());
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<OverlayPlayerApp />);
+    await waitFor(() => {
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
+
+    const ws = MockWebSocket.instances[0];
+    await act(async () => {
+      ws.triggerOpen();
+      ws.triggerMessage({ type: "hello" });
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      ws.triggerMessage({
+        type: "play",
+        job_id: "job-preempt-1",
+        generation: 3,
+        playback_token: "pt-preempt-1",
+        audio_ref: "/media/audio/line-preempt.wav",
+        duration: 2.0,
+        text: "你好世界测试",
+      });
+      await Promise.resolve();
+    });
+
+    const audio = MockAudio.instances[0];
+    expect(audio.paused).toBe(false);
+    expect(document.querySelector('[data-stage-zone="caption-lower-third"]')?.textContent).toContain(
+      "你好世界测试"
+    );
+
+    // Advance playback to halfway (1.0s / 2.0s => 3 of 6 chars: "你好世")
+    audio.currentTime = 1.0;
+
+    await act(async () => {
+      ws.triggerMessage({
+        type: "preempt",
+        job_id: "job-preempt-1",
+        generation: 4,
+      });
+      await Promise.resolve();
+    });
+
+    expect(audio.paused).toBe(true);
+    expect(audio.src).toBe("");
+    expect(document.querySelector('[data-stage-zone="caption-lower-third"]')).toBeNull();
+
+    const ack = ws.sent.at(-1);
+    expect(ack).toMatchObject({
+      type: "progress",
+      job_id: "job-preempt-1",
+      playback_token: "pt-preempt-1",
+      position: 1.0,
+      paused: true,
+      mouth: 0,
+      played_chars: 3,
+      played_text: "你好世",
+      preempted: true,
+      generation: 4,
+    });
+
+    // Stale play from older generation (<= 3 < 4) must be ignored
+    const prevAudioCount = MockAudio.instances.length;
+    await act(async () => {
+      ws.triggerMessage({
+        type: "play",
+        job_id: "job-stale",
+        generation: 3,
+        playback_token: "pt-stale",
+        audio_ref: "/media/audio/stale.wav",
+        duration: 1.0,
+        text: "旧代次播报",
+      });
+      await Promise.resolve();
+    });
+    expect(MockAudio.instances.length).toBe(prevAudioCount);
+    expect(audio.paused).toBe(true);
+    expect(document.querySelector('[data-stage-zone="caption-lower-third"]')).toBeNull();
+  });
 });
 
 describe("Live2DAvatarCanvas", () => {

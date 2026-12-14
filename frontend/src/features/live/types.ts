@@ -298,6 +298,96 @@ export interface LiveOptionsData {
   idle: boolean;
   idle_text: string;
   wind_down_timeout_minutes?: number;
+  duplex_barge_in_enabled?: boolean;
+  game_planner_enabled?: boolean;
+  proactive_commentary_cooldown_seconds?: number;
+}
+
+export interface CognitiveBriefData {
+  active_goal?: string;
+  plan_steps?: string[];
+  running_narrative?: string;
+  callback_jokes?: string[];
+  emotional_stance?: string;
+  speaking_hints?: string[];
+  game_directives?: string[];
+  revision?: number;
+  updated_at?: number;
+}
+
+export interface LiveCognitiveBrainState {
+  scope?: string;
+  session_id?: string | null;
+  character_id?: string;
+  brief?: CognitiveBriefData;
+  revision?: number;
+  updated_at?: number;
+  occupancy_percent?: number;
+  compact_count?: number;
+  active_tokens?: number;
+  configured_tokens?: number;
+  secondary_threshold_percent?: number;
+  pending_events?: number;
+  pending_reasons?: string[];
+  refresh_in_flight?: boolean;
+  refresh_count?: number;
+  refresh_failures?: number;
+  last_refresh_error?: string | null;
+}
+
+export interface LiveDuplexArbiterState {
+  running?: boolean;
+  loops?: {
+    perception?: boolean;
+    fast_speech?: boolean;
+    slow_cognitive?: boolean;
+    game_dispatch?: boolean;
+  };
+  generation?: number;
+  interrupt_count?: number;
+  interrupted_spoken_pending?: boolean;
+  proactive_cooldown_seconds?: number;
+  proactive_count?: number;
+  perception_queue_depth?: number;
+  cognitive_queue_depth?: number;
+  game_queue_depth?: number;
+  game_executor_hook_attached?: boolean;
+  game_dispatches_executed?: number;
+  game_dispatch_errors?: number;
+}
+
+export interface LiveVoiceBridgeState {
+  active: boolean;
+  configured: boolean;
+  session_id?: string | null;
+  started_at?: number | null;
+  stopped_at?: number | null;
+  utterance_count?: number;
+  last_utterance_at?: number | null;
+  has_ticket?: boolean;
+  call_scope?: string | null;
+  duplex_path?: string;
+  origin_protocol?: string;
+}
+
+export interface LiveBrainStatusData {
+  session_id?: string | null;
+  state?: string;
+  brief?: CognitiveBriefData;
+  cognitive_brain?: LiveCognitiveBrainState;
+  arbiter?: LiveDuplexArbiterState;
+  generation?: number;
+  interrupt_count?: number;
+  interrupted_spoken?: string | null;
+  voice_bridge?: LiveVoiceBridgeState;
+}
+
+export interface VoiceBridgeStartResponse {
+  active: boolean;
+  socket?: string;
+  ticket?: string;
+  call_scope?: string;
+  status?: LiveVoiceBridgeState;
 }
 
 export interface CacheCategoryStats {
@@ -346,7 +436,10 @@ export interface InteractiveRulesData {
 
 export interface GameStatusData {
   active_game_id?: string;
+  is_active?: boolean;
   owner?: "operator" | "studio" | string;
+  control_version?: number;
+  planner_enabled?: boolean;
   active_status?: {
     display_name?: string;
     summary?: string;
@@ -686,6 +779,7 @@ export interface StardewActionReceipt {
 export interface OverlayPlayMessage {
   type: "play";
   job_id: string;
+  generation?: number;
   playback_token: string;
   audio_ref?: string;
   volume?: number;
@@ -705,6 +799,7 @@ export type OverlayWsMessage =
   | { type: "standby"; reason?: string }
   | OverlayPlayMessage
   | { type: "stop"; job_id?: string }
+  | { type: "preempt"; job_id?: string | null; generation?: number }
   | { type: "character" }
   | { type: "media-control"; job_id: string; paused: boolean };
 

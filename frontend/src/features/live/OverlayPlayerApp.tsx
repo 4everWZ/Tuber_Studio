@@ -39,6 +39,28 @@ function computeMouth(job: OverlayActiveJob | null, audio: HTMLAudioElement): nu
   return activity.envelope[Math.floor(audio.currentTime / activity.step)] || 0;
 }
 
+function computePlayedProgress(
+  job: OverlayActiveJob,
+  audio: HTMLAudioElement
+): { position: number; playedChars: number; playedText: string } {
+  const position = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+  const duration = typeof job.duration === "number" && job.duration > 0 ? job.duration : 0;
+  const fullText = job.text ?? "";
+  let playedChars = 0;
+  let playedText = "";
+  if (job.started && fullText) {
+    if (duration > 0) {
+      const ratio = Math.min(1, Math.max(0, position / duration));
+      playedChars = Math.min(fullText.length, Math.max(0, Math.round(fullText.length * ratio)));
+      playedText = fullText.slice(0, playedChars).slice(0, 240);
+    } else if (position > 0) {
+      playedText = fullText.slice(0, 240);
+      playedChars = playedText.length;
+    }
+  }
+  return { position, playedChars, playedText };
+}
+
 function buildProjectionPlayback(
   job: OverlayActiveJob | null,
   audio: HTMLAudioElement
@@ -71,6 +93,7 @@ export function OverlayPlayerApp() {
   const activeRef = useRef<OverlayActiveJob | null>(null);
   const knownOwnerRef = useRef(false);
   const generationRef = useRef(0);
+  const coreGenerationRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewRef = useRef<LiveViewData | null>(null);
   const loadingRef = useRef(false);
@@ -125,13 +148,16 @@ export function OverlayPlayerApp() {
     const job = activeRef.current;
     if (!job?.started || !knownOwnerRef.current) return;
     const audio = getAudio();
+    const { position, playedChars, playedText } = computePlayedProgress(job, audio);
     sendWs({
       type: "progress",
       job_id: job.job_id,
       playback_token: job.playback_token,
-      position: audio.currentTime,
+      position,
       paused: audio.paused,
       mouth: computeMouth(job, audio),
+      played_chars: playedChars,
+      played_text: playedText,
     });
   }, [getAudio, sendWs]);
 
@@ -301,12 +327,48 @@ export function OverlayPlayerApp() {
         });
         void sync();
       } else if (message.type === "play" && knownOwnerRef.current) {
+        if (typeof message.generation === "number") {
+          if (message.generation < coreGenerationRef.current) {
+            return;
+          }
+          coreGenerationRef.current = message.generation;
+        }
         const current = activeRef.current;
         if (
           current?.job_id !== message.job_id ||
           current?.playback_token !== message.playback_token
         ) {
           void playJob(message);
+        }
+      } else if (message.type === "preempt") {
+        if (typeof message.generation === "number") {
+          if (message.generation < coreGenerationRef.current) {
+            return;
+          }
+          coreGenerationRef.current = message.generation;
+        }
+        const current = activeRef.current;
+        if (!message.job_id || !current || current.job_id === message.job_id) {
+          if (current && knownOwnerRef.current && current.started) {
+            const audio = getAudio();
+            const { position, playedChars, playedText } = computePlayedProgress(current, audio);
+            sendWs({
+              type: "progress",
+              job_id: current.job_id,
+              playback_token: current.playback_token,
+              position,
+              paused: true,
+              mouth: 0,
+              played_chars: playedChars,
+              played_text: playedText,
+              preempted: true,
+              ...(typeof message.generation === "number"
+                ? { generation: message.generation }
+                : {}),
+            });
+          }
+          stopPlayback();
+          setConnectionStatus({ text: "", error: false });
         }
       } else if (message.type === "stop") {
         const current = activeRef.current;
@@ -366,7 +428,7 @@ export function OverlayPlayerApp() {
         connect();
       }, 3000);
     };
-  }, [sync, stopPlayback, playJob, getAudio, report, draw, failPlayback]);
+  }, [sync, stopPlayback, playJob, getAudio, report, draw, failPlayback, sendWs]);
 
   useEffect(() => {
     unmountedRef.current = false;

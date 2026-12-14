@@ -1192,4 +1192,192 @@ describe("LiveMusicPage and LiveSettingsPage", () => {
       expect(document.querySelector('[data-live-page="live-interaction"]')).not.toBeNull();
     });
   });
+
+  it("renders collapsible LiveBrainPanel from /api/v1/live/brain and toggles voice bridge start/stop", async () => {
+    let bridgeActive = false;
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, method, body });
+
+        if (url.endsWith("/api/v1/live/studio")) {
+          return Response.json(makeStudioView({ state: "live" }));
+        }
+        if (url.endsWith("/api/v1/live/games/status")) {
+          return Response.json({
+            active_game_id: "stardew_valley",
+            owner: "operator",
+            planner_enabled: true,
+            control_version: 3,
+            active_status: { display_name: "星露谷物语" },
+          });
+        }
+        if (url.endsWith("/api/v1/live/brain")) {
+          return Response.json({
+            session_id: "sess-1",
+            state: "live",
+            generation: 7,
+            interrupt_count: 2,
+            interrupted_spoken: "刚想说今天天气",
+            brief: {
+              active_goal: "和观众一起完成春季播种",
+              plan_steps: ["浇水", "种防风草"],
+              running_narrative: "号主接管手柄，正在整理农田。",
+              callback_jokes: ["白饭忘带水壶"],
+              emotional_stance: "cheerful",
+              revision: 4,
+            },
+            cognitive_brain: {
+              occupancy_percent: 42.5,
+              compact_count: 1,
+              active_tokens: 55705,
+              configured_tokens: 131072,
+              refresh_count: 6,
+              pending_events: 1,
+              refresh_in_flight: false,
+            },
+            arbiter: {
+              running: true,
+              generation: 7,
+              interrupt_count: 2,
+              proactive_cooldown_seconds: 30,
+              proactive_count: 3,
+              game_executor_hook_attached: true,
+              game_queue_depth: 1,
+              game_dispatches_executed: 5,
+              game_dispatch_errors: 0,
+            },
+            voice_bridge: {
+              active: bridgeActive,
+              configured: true,
+              utterance_count: bridgeActive ? 4 : 0,
+            },
+          });
+        }
+        if (url.endsWith("/api/v1/live/voice-bridge/start") && method === "POST") {
+          bridgeActive = true;
+          return Response.json({
+            active: true,
+            status: { active: true, configured: true, utterance_count: 0 },
+          });
+        }
+        if (url.endsWith("/api/v1/live/voice-bridge/stop") && method === "POST") {
+          bridgeActive = false;
+          return Response.json({ active: false, configured: true, utterance_count: 4 });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<LiveDesk settings={{ local_access: true }} />);
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-brain-fast-summary]")?.textContent).toContain("gen 7");
+      expect(document.querySelector("[data-brain-fast-summary]")?.textContent).toContain("打断 2");
+      expect(document.querySelector("[data-brain-slow-summary]")?.textContent).toContain("42.5%");
+      expect(document.querySelector("[data-brain-slow-summary]")?.textContent).toContain("压缩 1");
+      expect(document.querySelector("[data-brain-game-summary]")?.textContent).toContain("号主接管 (operator)");
+    });
+
+    // Details start collapsed
+    expect(document.getElementById("live-brain-details")).toBeNull();
+
+    // Expand panel and inspect CognitiveBrief + Game Executor
+    fireEvent.click(document.getElementById("live-brain-toggle") as HTMLButtonElement);
+    expect(document.getElementById("live-brain-details")).not.toBeNull();
+    expect(document.querySelector("[data-brief-goal]")?.textContent).toBe("和观众一起完成春季播种");
+    expect(document.querySelector("[data-brief-stance]")?.textContent).toBe("cheerful");
+    expect(document.querySelector("[data-brief-narrative]")?.textContent).toContain("整理农田");
+    expect(document.querySelector("[data-brief-steps]")?.textContent).toContain("浇水");
+    expect(document.querySelector("[data-brief-callbacks]")?.textContent).toContain("白饭忘带水壶");
+    expect(document.querySelector("[data-game-owner]")?.textContent).toBe("号主接管 (operator)");
+
+    // Toggle voice bridge start -> stop
+    const bridgeBtn = document.getElementById("live-voice-bridge-toggle") as HTMLButtonElement;
+    expect(bridgeBtn.textContent).toBe("开启语音连麦桥");
+    fireEvent.click(bridgeBtn);
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/api/v1/live/voice-bridge/start") && c.method === "POST")).toBe(true);
+      expect(document.querySelector("[data-voice-bridge-badge]")?.textContent).toContain("连麦桥运行中");
+    });
+
+    fireEvent.click(document.getElementById("live-voice-bridge-toggle") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/api/v1/live/voice-bridge/stop") && c.method === "POST")).toBe(true);
+      expect(document.querySelector("[data-voice-bridge-badge]")?.textContent).toContain("连麦桥未开启");
+    });
+  });
+
+  it("exposes and saves duplex_barge_in_enabled, game_planner_enabled, and proactive_commentary_cooldown_seconds in LiveSettingsPage", async () => {
+    const savedBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        if (url.endsWith("/api/v1/live/options") && method === "GET") {
+          return Response.json({
+            timezone: "Asia/Shanghai",
+            web_fetch: false,
+            weather: null,
+            idle: false,
+            idle_text: "",
+            wind_down_timeout_minutes: 0,
+            duplex_barge_in_enabled: true,
+            game_planner_enabled: false,
+            proactive_commentary_cooldown_seconds: 45,
+          });
+        }
+        if (url.endsWith("/api/v1/live/options") && method === "PUT") {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          savedBodies.push(body);
+          return Response.json(body);
+        }
+        if (url.endsWith("/api/v1/live/view")) {
+          return Response.json({
+            scene: { width: 1920, height: 1080, title: "live", background: "ocean", items: [] },
+            queue: [],
+            events: [],
+            state: "stopped",
+            live2d: null,
+          });
+        }
+        if (url.endsWith("/api/v1/system/settings/performance")) {
+          return Response.json({ pets_enabled: true, avatar_enabled: false });
+        }
+        return Response.json({});
+      })
+    );
+
+    render(<LiveSettingsPage visible />);
+
+    const bargeIn = (await waitFor(() => document.getElementById("live-duplex-barge-in"))) as HTMLInputElement;
+    const gamePlanner = document.getElementById("live-game-planner") as HTMLInputElement;
+    const cooldown = document.getElementById("live-proactive-cooldown") as HTMLInputElement;
+
+    await waitFor(() => {
+      expect(bargeIn.checked).toBe(true);
+      expect(gamePlanner.checked).toBe(false);
+      expect(cooldown.value).toBe("45");
+    });
+
+    fireEvent.click(bargeIn);
+    fireEvent.click(gamePlanner);
+    fireEvent.change(cooldown, { target: { value: "12" } });
+    fireEvent.submit(document.getElementById("live-options-form") as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(savedBodies).toHaveLength(1);
+      expect(savedBodies[0]).toMatchObject({
+        duplex_barge_in_enabled: false,
+        game_planner_enabled: true,
+        proactive_commentary_cooldown_seconds: 12,
+      });
+    });
+  });
 });

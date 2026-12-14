@@ -270,4 +270,59 @@ describe("ManageMemoriesModal", () => {
     const ownerEl = await screen.findByText("私聊记住用户喜欢咖啡");
     expect(ownerEl.closest("li")?.getAttribute("data-highlighted")).toBe("true");
   });
+
+  it("renders provenance badges for dreaming/owner_correction/video_browsing and filters by keyword or source", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          character_id: "aqua",
+          items: [
+            makeMemory("m-dream", {
+              scope: "owner",
+              source: "dreaming",
+              content: "睡前习惯听白噪音",
+              tags: ["睡眠"],
+            }),
+            makeMemory("m-corr", {
+              scope: "owner",
+              source: "owner_correction",
+              content: "咖啡只喝冰美式",
+              tags: ["饮品"],
+            }),
+            makeMemory("m-browse", {
+              scope: "public",
+              source: "video_browsing",
+              content: "深海发光生物纪录片",
+              tags: ["科普"],
+            }),
+          ],
+          count: 3,
+          total_count: 3,
+          limit: 100,
+          over_limit: false,
+          legacy_migrated_count: 0,
+        })
+      )
+    );
+
+    render(<ManageMemoriesModal open onClose={vi.fn()} />);
+
+    await screen.findByText("睡前习惯听白噪音");
+    expect(screen.getByText("后台整理 (Dreaming)")).toBeTruthy();
+    expect(screen.getByText("号主更正")).toBeTruthy();
+    expect(screen.getByText("视频阅读")).toBeTruthy();
+
+    const searchInput = screen.getByLabelText("搜索记忆");
+    await user.type(searchInput, "dreaming");
+    expect(screen.getByText("睡前习惯听白噪音")).toBeTruthy();
+    expect(screen.queryByText("咖啡只喝冰美式")).toBeNull();
+    expect(screen.queryByText("深海发光生物纪录片")).toBeNull();
+
+    await user.clear(searchInput);
+    await user.type(searchInput, "号主更正");
+    expect(screen.getByText("咖啡只喝冰美式")).toBeTruthy();
+    expect(screen.queryByText("睡前习惯听白噪音")).toBeNull();
+  });
 });
