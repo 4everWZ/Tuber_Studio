@@ -20,12 +20,14 @@ from tuber_studio.persona.characters.references import Reference
 @pytest.mark.parametrize(("character_id", "variant", "whale_anatomy"), [
     ("whale", "mature", True), ("whale", "q", False), ("another", "mature", False),
 ])
-def test_scene_and_character_guidance_fit_gateway_budget(character_id, variant, whale_anatomy):
-    scene = "画" * 3400
-    payload = image_payload(ImageBrief(variant=variant, prompt=scene), b"ref", character_id=character_id)
-    assert scene in payload["prompt"]
+@pytest.mark.parametrize("kind", ["scene", "reaction"])
+def test_scene_and_reaction_guidance_fit_gateway_budget(character_id, variant, whale_anatomy, kind):
+    description = "画" * 3400
+    payload = image_payload(ImageBrief(variant=variant, kind=kind, prompt=description), b"ref", character_id=character_id)
+    assert description in payload["prompt"]
     assert len(payload["prompt"]) <= 4096
     assert ("human legs" in payload["prompt"]) is whale_anatomy
+    assert ("single reaction sticker" in payload["prompt"]) is (kind == "reaction")
 
 
 async def test_chooser_offers_only_available_images_and_binds_gallery_digest(monkeypatch):
@@ -35,7 +37,7 @@ async def test_chooser_offers_only_available_images_and_binds_gallery_digest(mon
     selection = {"choice": "gallery-1", "prompt": ""}
 
     async def create(messages, *, tools, **kwargs):
-        assert tools[0]["parameters"]["properties"]["choice"]["enum"] == ["text_only", "q", "gallery-1"]
+        assert tools[0]["parameters"]["properties"]["choice"]["enum"] == ["text_only", "q", "reaction:q", "gallery-1"]
         shown, = json.loads(messages[0]["content"])["gallery"]
         assert shown == {key: entry[key] for key in ("asset_id", "title", "emotions")}
         return SimpleNamespace(calls=[SimpleNamespace(name="choose_illustration", arguments=selection)])
@@ -46,6 +48,10 @@ async def test_chooser_offers_only_available_images_and_binds_gallery_digest(mon
 
     monkeypatch.setattr(ops.ResponsesClient, "from_settings", client)
     assert await ops.choose(settings, material) == ops.GalleryImage(asset_id="gallery-1", sha256=entry["sha256"])
+    selection.update(choice="reaction:q", prompt="鼓起腮帮子，举起一根手指")
+    assert await ops.choose(settings, material) == ImageBrief(
+        kind="reaction", variant="q", prompt="鼓起腮帮子，举起一根手指",
+    )
     selection.update(choice="mature", prompt="海边")
     with pytest.raises(ValueError, match="本轮可用"):
         await ops.choose(settings, material)
@@ -99,7 +105,7 @@ def fixture(settings, store, monkeypatch):
     Image.new("RGB", (1024, 1024), "blue").save(image, format="PNG")
     png = image.getvalue()
     digest = hashlib.sha256(png).hexdigest()
-    monitor = {"selection": Reference(png, digest, "upload"), "posts": []}
+    monitor = {"selection": Reference(png, digest, "upload"), "posts": [], "kind": "scene"}
     scope = ops.ImageScope(account_id="owner", character_id="whale", channel="direct_message", source_id="thread")
     service = ops.OperationImages(settings, store)
 
@@ -110,7 +116,7 @@ def fixture(settings, store, monkeypatch):
         return monitor["selection"]
 
     async def choose(settings, material):
-        return ops.ImageBrief(variant="q", prompt="A lighthouse at sunset")
+        return ops.ImageBrief(variant="q", kind=monitor["kind"], prompt="A lighthouse at sunset")
 
     def remote(request):
         if request.method == "POST":
@@ -153,6 +159,77 @@ async def test_durable_scoped_png_and_snapshot(fixture, store):
             service.read(foreign, status["artifact_id"])
         with pytest.raises(LookupError):
             service.status(foreign, job["job_id"])
+
+
+@pytest.mark.parametrize("channel", ["comment", "direct_message", "dynamic"])
+async def test_reaction_uses_scoped_role_reference_and_shared_artifact_queue(fixture, store, channel):
+    service, scope, monitor = fixture
+    service.catalog = MemeCatalog(service.settings, store)
+    monitor["kind"] = "reaction"
+    source = json.dumps([1, "video", "BV1d8pU6xEZX", "300", "0", "0", ""]) if channel == "comment" else "draft"
+    scope = scope.model_copy(update={"channel": channel, "source_id": source})
+    job = service.decide(scope, request_key="reaction", context={"brief": "在灯塔碰到巨浪"}, draft="吓我一跳！")
+    char = dict(store.character())
+    char.update(id="another", name="另一个角色")
+    store.save_character(char)
+    monitor["selection"] = Reference(b"new", hashlib.sha256(b"new").hexdigest(), "default")
+    await service._process(store.one("SELECT * FROM operation_image_jobs WHERE job_id=?", (job["job_id"],)))
+    status = service.status(scope, job["job_id"])
+    assert status["status"] == "ready" and status["kind"] == "reaction"
+    artifact = service.read(scope, status["artifact_id"])
+    assert artifact["kind"] == "reaction" and artifact["character_version"] == 1
+    assert "single reaction sticker" in monitor["posts"][0]["prompt"]
+    assert monitor["posts"][0]["reference_image_base64"] == base64.b64encode(artifact["content"]).decode("ascii")
+    with pytest.raises(LookupError):
+        service.read(scope.model_copy(update={"character_id": "another"}), status["artifact_id"])
+    assert not service.catalog.list("whale", include_disabled=True)
+
+
+async def test_comment_image_revocation_before_remote_submission_keeps_body(fixture, store, monkeypatch):
+    service, scope, monitor = fixture
+    source = json.dumps([1, "video", "BV1d8pU6xEZX", "300", "0", "0", ""])
+    scope = scope.model_copy(update={"channel": "comment", "source_id": source})
+    with pytest.raises(ValueError, match="视频一级评论"):
+        service.decide(scope.model_copy(update={"source_id": source.replace('"0"', '"73"')}),
+                       request_key="thread", context={}, draft="晚安。")
+
+    async def choose_and_revoke(*_):
+        store.set("bilibili_comment_capabilities:owner", {"image_allowed": False})
+        return ImageBrief(variant="q", kind="reaction", prompt="张开眼睛")
+
+    monkeypatch.setattr(ops, "choose", choose_and_revoke)
+    job = service.decide(scope, request_key="top", context={}, draft="吓我一跳！")
+    await service._process(store.one("SELECT * FROM operation_image_jobs WHERE job_id=?", (job["job_id"],)))
+    assert service.status(scope, job["job_id"])["status"] == "awaiting_choice"
+    assert service.material(scope, job["job_id"])["draft"] == "吓我一跳！"
+    assert not monitor["posts"]
+
+
+async def test_reselection_preserves_failed_remote_receipt_and_recovers_known_poll(fixture, store):
+    service, scope, monitor = fixture
+    args = {"request_key": "draft", "context": {"event": "咸水飞到眼睛里"}, "draft": "这阵海风好大的劲儿。"}
+    first = service.decide(scope, **args)
+    job_id = first["job_id"]
+    brief = ImageBrief(variant="q", kind="reaction", prompt="张开眼睛").model_dump_json()
+    store.execute(
+        "UPDATE operation_image_jobs SET status='failed',brief=?,endpoint=?,remote_id=?,error=? WHERE job_id=?",
+        (brief, "http://gateway/v1", "e" * 32, "工作站图片任务终止", job_id),
+    )
+    store.execute("INSERT INTO operation_image_gateway_receipts VALUES(?,'failed',NULL,NULL)", (job_id,))
+    retry = service.reselect(scope, job_id)
+    assert retry["job_id"] != job_id and service.reselect(scope, job_id)["job_id"] == retry["job_id"]
+    assert service.status(scope, job_id)["remote_state"] == "failed"
+    assert service.material(scope, retry["job_id"])["draft"] == args["draft"]
+    assert not monitor["posts"]
+
+    store.execute(
+        "UPDATE operation_image_jobs SET status='failed',brief=?,endpoint=?,remote_id=?,error=? WHERE job_id=?",
+        (brief, "http://gateway/v1", "e" * 32, "读取后台响应失败", retry["job_id"]),
+    )
+    same = service.reselect(scope, retry["job_id"])
+    assert same["job_id"] == retry["job_id"] and same["status"] == "running"
+    await service._process(store.one("SELECT * FROM operation_image_jobs WHERE job_id=?", (same["job_id"],)))
+    assert service.status(scope, same["job_id"])["status"] == "ready" and not monitor["posts"]
 
 
 async def test_restart_never_resubmits_uncertain_image(fixture, store):

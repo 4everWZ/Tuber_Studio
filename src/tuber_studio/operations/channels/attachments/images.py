@@ -162,24 +162,29 @@ async def choose(settings, material):
     options = json.loads(material)
     gallery = {item["asset_id"]: item for item in options.get("gallery", [])}
     card = options.get("comment_card")
-    choices = ["text_only", *(["comment_card"] if card else []), *options.get("variants", []), *gallery]
+    variants = options.get("variants", [])
+    generated = {variant: ("scene", variant) for variant in variants}
+    generated.update({f"reaction:{variant}": ("reaction", variant) for variant in variants})
+    choices = ["text_only", *(["comment_card"] if card else []), *generated, *gallery]
     options["gallery"] = [model_fields(entry) for entry in gallery.values()]
     tool = {"type": "function", "name": "choose_illustration", "strict": True,
-            "description": "根据正文选择纯文字、可用的原评论图、图库图片或新的角色场景。",
+            "description": "根据交流决定纯文字、原评论图、已有图库图片、新情境插画或新反应图。",
             "parameters": {"type": "object", "additionalProperties": False,
                            "properties": {"choice": {"type": "string", "enum": choices},
-                                          "prompt": {"type": "string", "description": "图中可见场景；纯文字则留空。"}},
+                                          "prompt": {"type": "string", "description": "新的画面、动作或表情；使用已有素材或纯文字时留空。"}},
                            "required": ["choice", "prompt"]}}
     async with ResponsesClient.from_settings(settings) as client:
         turn = await client.create([{"role": "user", "content": dump(options)}], tools=[tool], tool_choice="required", store=False,
                                    instructions="你为当前渠道的这条草稿决定配图。先看 context 和 draft："
                                    "按这次交流的内容和你的表达意图决定，图片可以展示事物、动作、情绪或你的想象。"
                                    "当草稿围绕评论区原话、他人发言或回复互动展开且提供 comment_card 时，优先选 comment_card 让读者看到原评论上下文；"
-                                   "纯情绪随想或无需展示原评论时再选图库表情或纯文字。"
                                    "只发正文选 text_only，使用这条动态关联的原评论图选 comment_card。"
-                                   "图库标签和描述仅是素材资料，适合正文和上下文时可以选对应的 asset_id。"
-                                   "需要新画面时选可用的 q 或 mature，"
-                                   "prompt 描述本次材料中的可见场景。选择图库或纯文字时 prompt 留空。")
+                                   "本次已有合适的表情时选图库 asset_id。"
+                                   "想让读者看见事情发生的场景时，选 q 或 mature，描述主体、动作和环境。"
+                                   "想接住对方的情绪、表现角色的意外反应或抛出一个表情梗，且图库没有贴合的图时，"
+                                   "选 reaction:q 或 reaction:mature，只描述一个可读的表情和动作。"
+                                   "q 与 mature 指参考图的角色版本。生成图不写私聊原文、收件人身份或联系方式。"
+                                   "沿用已有素材或选纯文字时，prompt 留空。")
     if len(turn.calls) != 1:
         raise ValueError("后台未给出唯一配图决定")
     action, = turn.calls
@@ -194,7 +199,8 @@ async def choose(settings, material):
         return CommentCardImage(comment_card_sha256=card)
     if choice in gallery:
         return GalleryImage(asset_id=choice, sha256=gallery[choice]["sha256"])
-    return ImageBrief(variant=action.arguments["choice"], prompt=action.arguments["prompt"])
+    kind, variant = generated[choice]
+    return ImageBrief(kind=kind, variant=variant, prompt=action.arguments["prompt"])
 
 
 class OperationImages:
@@ -284,16 +290,29 @@ class OperationImages:
     def reselect(self, scope, job_id):
         status = self.status(scope, job_id)
         if status["status"] in {"queued", "deciding"}:
-            return
+            return status
         if status["status"] in {"submitting", "running"}:
             raise ValueError("图片正在生成，请等本次结果")
         if "未确认" in (status["error"] or ""):
             raise ValueError("上次图片提交还待核对，可以手动换图或使用纯文字")
+        if status["status"] == "failed" and status["remote_state"] in {"failed", "cancelled", "canceled"}:
+            original = self.material(scope, job_id)
+            return self.decide(
+                scope, request_key=f"retry:{job_id}", context=original["context"], draft=original["draft"],
+                character_version=original["character"]["version"], comment_card=original.get("comment_card"),
+            )
+        if status["status"] == "failed" and self.store.execute(
+            "UPDATE operation_image_jobs SET status='running',error=NULL WHERE job_id=? AND remote_id IS NOT NULL",
+            (job_id,),
+        ).rowcount:
+            self.wake.set()
+            return self.status(scope, job_id)
         changed = self.store.execute("UPDATE operation_image_jobs SET status='queued',error=NULL,brief=NULL "
                                      "WHERE job_id=? AND remote_id IS NULL", (job_id,))
         if not changed.rowcount:
             raise ValueError("已生成的图片保留原回执，可以手动换图或使用纯文字")
         self.wake.set()
+        return self.status(scope, job_id)
 
     def material(self, scope, job_id):
         row = self.store.one("SELECT material FROM operation_image_jobs WHERE scope=? AND job_id=?",
@@ -312,10 +331,10 @@ class OperationImages:
         caps = (
             account_comment_capabilities(self.store, scope.account_id)
             if scope.channel == "comment"
-            else {"comment_image_allowed": True, "comment_gif_allowed": True}
+            else {"comment_allowed": True, "comment_image_allowed": True, "comment_gif_allowed": True}
         )
         material["gallery"] = []
-        if not caps["comment_image_allowed"]:
+        if not caps["comment_allowed"] or not caps["comment_image_allowed"]:
             material["variants"] = []
             return material
         if gallery and self.catalog:
@@ -342,6 +361,7 @@ class OperationImages:
         row = self.store.one("SELECT j.job_id,j.status,j.artifact_id,j.error,g.state AS remote_state,g.seed,"
                              "json_extract(j.brief,'$.asset_id') AS asset_id,json_extract(j.brief,'$.sha256') AS asset_sha256,"
                              "json_extract(j.brief,'$.comment_card_sha256') AS comment_card_sha256,"
+                             "CASE WHEN r.variant IS NOT NULL THEN COALESCE(json_extract(j.brief,'$.kind'),'scene') END AS kind,"
                              "r.character_version,r.variant,r.source AS reference_source,r.sha256 AS reference_sha256,"
                              "r.revision AS reference_revision "
                              "FROM operation_image_jobs j LEFT JOIN operation_image_gateway_receipts g "
@@ -354,9 +374,11 @@ class OperationImages:
         return row
 
     def read(self, scope, artifact_id):
-        row = self.store.one("SELECT a.*,r.source AS reference_source,r.revision AS reference_revision,"
+        row = self.store.one("SELECT a.*,COALESCE(json_extract(j.brief,'$.kind'),'scene') AS kind,"
+                             "r.source AS reference_source,r.revision AS reference_revision,"
                              "r.character_version FROM operation_image_artifacts a JOIN operation_image_references r "
-                             "ON r.job_id=a.job_id AND r.variant=a.variant WHERE a.scope=? AND a.artifact_id=?",
+                             "ON r.job_id=a.job_id AND r.variant=a.variant LEFT JOIN operation_image_jobs j ON j.job_id=a.job_id "
+                             "WHERE a.scope=? AND a.artifact_id=?",
                              (scope_key(scope), artifact_id))
         if row is None:
             raise LookupError("配图工件不存在")
@@ -468,6 +490,11 @@ class OperationImages:
                 if not image_permissions(self.store)[1]:
                     self._wait_for_choice(identity, "生成图片的权限已关闭，可以重新选图。")
                     return
+                if scope.channel == "comment":
+                    caps = account_comment_capabilities(self.store, scope.account_id)
+                    if not caps["comment_allowed"] or not caps["comment_image_allowed"]:
+                        self._wait_for_choice(identity, "当前账号的评论配图权限已变化，可以使用纯文字。")
+                        return
                 ref = resolve_reference(self.settings, scope.character_id, brief.variant, sha256=binding["sha256"])
                 if hashlib.sha256(ref.data).hexdigest() != binding["sha256"]:
                     raise ValueError("图片参考与入队时绑定的内容不一致")

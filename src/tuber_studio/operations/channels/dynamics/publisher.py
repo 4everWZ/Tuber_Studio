@@ -101,14 +101,16 @@ class Dynamics(
             candidate = row.get("source_comment_card") or row["comment_card"] or self._comment_card(
                 row["sources"], json.loads(row.get("generation_identity") or "null"),
             )
-            ref = self._queue_image(row, candidate)
+            ref = row.get("image_ref")
+            if not ref or "job_id" not in ref:
+                ref = self._queue_image(row, candidate)
             if not ref:
                 raise ValueError("配图服务未连接，正文已保留")
-            self.runtime.operation_images.reselect(image_scope("dynamics", row), ref["job_id"])
+            renewed = self.runtime.operation_images.reselect(image_scope("dynamics", row), ref["job_id"])
             presentation = (row.get("presentation") or {}) | {"image_choice": "shared"}
             self.store.execute("UPDATE dynamic_posts SET status='pending_review',meme_id=NULL,image_ref=?,"
                                "comment_card_snapshot=?,presentation=?,error=NULL,updated_at=? WHERE id=?",
-                               (_json(ref), _json(candidate), _json(presentation), time.time(), post_id))
+                               (_json({"job_id": renewed["job_id"]}), _json(candidate), _json(presentation), time.time(), post_id))
             if self.memes:
                 self.memes.release(f"dynamic-draft:{post_id}")
             if browsing := getattr(self.runtime, "browsing", None):

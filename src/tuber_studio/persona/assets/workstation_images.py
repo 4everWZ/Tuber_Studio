@@ -6,7 +6,7 @@ import re
 from typing import Literal
 
 from PIL import Image
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ...core.models import StrictModel
 from ...infra.inference.http_api import api_client
@@ -14,7 +14,15 @@ from ...infra.inference.http_api import api_client
 
 class ImageBrief(StrictModel):
     variant: Literal["q", "mature"]
+    kind: Literal["scene", "reaction"] = "scene"
     prompt: str = Field(min_length=1, max_length=3400)
+
+    @field_validator("prompt")
+    @classmethod
+    def visual_description(cls, prompt):
+        if not prompt.strip():
+            raise ValueError("需要描述可见的画面或表情动作")
+        return prompt.strip()
 
 
 def gateway_base(settings):
@@ -46,9 +54,15 @@ def image_payload(brief, data, *, character_id):
             "in the detail views. Compose the requested action as one coherent scene without sheet "
             "panels, labels or duplicate views."
         )
+    if brief.kind == "reaction":
+        framing = (
+            "Draw a single reaction sticker: center one clear expression and gesture with a bold silhouette, "
+            "plain background, and no lettering. "
+        )
+    else:
+        framing = "Draw one finished illustration of this character in the following scene: "
     return {
-        "prompt": "Draw one finished illustration of this character in the following scene: " + brief.prompt
-                  + "\n" + guidance,
+        "prompt": framing + brief.prompt + "\n" + guidance,
         "reference_image_base64": base64.b64encode(data).decode("ascii"),
     }
 

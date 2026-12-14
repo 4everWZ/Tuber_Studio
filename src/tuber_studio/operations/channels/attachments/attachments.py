@@ -172,9 +172,13 @@ def rebind_image(runtime, channel, row, text, *, retry=False):
         return raw
     scope = image_scope(channel, row)
     material = runtime.operation_images.material(scope, raw["job_id"])
-    result = queue_image(runtime, channel, row, material["context"], text, require_choice=True)
-    if retry and result == raw:
-        runtime.operation_images.reselect(scope, raw["job_id"])
+    if retry and material["draft"] == text:
+        job = runtime.operation_images.reselect(scope, raw["job_id"])
+        return {"job_id": job["job_id"]}
+    result = queue_image(
+        runtime, channel, row, material["context"], text,
+        comment_card=material.get("comment_card"), require_choice=True,
+    )
     return result or raw
 
 

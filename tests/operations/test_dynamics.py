@@ -264,9 +264,13 @@ async def test_legacy_public_dynamic_reselects_from_saved_actor_and_text(service
         assert scope["account_id"] == "100" and job_id == "legacy-reselected"
         return {"job_id": job_id, "status": "queued"}
 
+    def reselect(scope, job_id):
+        received.append(job_id)
+        return status(scope, job_id)
+
     monkeypatch.setattr(attachments_module, "queue_image", queue)
     monkeypatch.setattr(service.runtime, "operation_images", SimpleNamespace(
-        status=status, reselect=lambda scope, job_id: received.append(job_id),
+        status=status, reselect=reselect,
     ), raising=False)
     saved = service.review(legacy["id"], "reselect_image", review_key=legacy["review_key"])
     assert received == ["legacy-reselected"] and saved["illustration_choice"] == "awaiting_choice"
