@@ -54,17 +54,26 @@ EXPOSE 9020
 USER 65532:65532
 CMD ["python", "/opt/tuber/core_entrypoint.py"]
 
-FROM core AS reading-worker
+FROM core AS reader-runtime
 USER root
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
-    TUBER_READING_BROWSER_CHANNEL=chromium-headless-shell \
-    HOME=/tmp
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 65532 -g 65532 -m 0700 /run/tuber-reading
 COPY deploy/omni/reading-worker/server.py /opt/tuber/reading_server.py
+
+FROM reader-runtime AS reading-worker
+ENV TUBER_READING_BROWSER_CHANNEL=chromium-headless-shell HOME=/tmp
 USER 65532:65532
 CMD ["python", "/opt/tuber/reading_server.py"]
+
+# Core, TLS edge, and the offline reader select their own commands from this image.
+FROM reader-runtime AS workstation
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nginx-light \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/omni/workstation.nginx.template deploy/omni/workstation_edge.py ./
+USER 65532:65532
 
 # The default target remains the workbench used by app-compose.yml.
 FROM core AS workbench

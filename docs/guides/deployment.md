@@ -35,11 +35,11 @@ GitHub Actions 工作流（`.github/workflows/ci.yml`）按 `song-component`、`
 
 ## 业务部署与服务接入
 
-大肥鱼工坊的正式入口部署在工作站。Core（`src/tuber_studio/app/__init__.py`）在同一进程提供打包后的 React 前端（`src/tuber_studio/web_dist/`）、静态资源与 `/api/v1/*` 业务 API，工作站同时承载数据库、推理与 Avatar。笔电浏览器打开工作站 HTTPS 地址下的 `/dafeiyu/`。麦克风需要浏览器信任该 IP 对应的服务器证书。[工作站 IP 部署](../../deploy/omni/README.md#工作站-ip-入口)
+大肥鱼工坊的正式入口部署在工作站。Core（`src/tuber_studio/app/__init__.py`）在同一进程提供打包后的 React 前端（`src/tuber_studio/web_dist/`）、静态资源与 `/api/v1/*` 业务 API，工作站同时承载数据库、推理与 Avatar。笔电浏览器打开如 `https://192.0.2.10:18443/dafeiyu/` 的带端口 HTTPS 地址。端口由 `TUBER_WORKSTATION_HTTPS_PORT` 控制，麦克风需要信任该 IP 对应的服务器证书。切换后同步更新书签和 OBS 浏览器源。 [工作站 IP 部署](../../deploy/omni/README.md#工作站-ip-入口)
 
 工作站生产构造遵循统一代码目录与运行时隔离约定：
 
-- **统一代码与 Compose 构建根目录：** 直接在统一 Git 检出目录 `<code-root>/Tuber_Studio`（与 `<code-root>/omni-avatar-api` 同级）执行 `docker compose build/up`，不再向 `<state-root>/releases/<sha>` 解压旧式版本包；`deploy/omni/Dockerfile` 的 `web-build` 阶段（`node:24-bookworm-slim` + `pnpm@10.28.1`）自动在容器内构建 `src/tuber_studio/web_dist` 并拷贝入 `core` 镜像。
+- **统一代码与镜像：** 在 `<code-root>/Tuber_Studio`（与 `<code-root>/omni-avatar-api` 同级）用 Compose 工作站覆盖文件构建一次 `tuber-core`。同一版本镜像供 Core、TLS 代理和离线阅读进程使用。React 资源在镜像构建期间生成。
 - **状态、密钥与备份分离：** 业务 SQLite 与运行状态持久化挂载在 `/data/business`；网关令牌、环境配置与正式备份目录保留在 `<state-root>/{secrets,backups}`，严格脱离代码树与 Git 仓库。
 - **切换前清理清单：** 正式上线切换前，在 `<code-root>/` 保留好回滚归档包再退役旧解包发布目录，并提前停止占用失效本地路径与未使用端口的旧静态文件进程。
 

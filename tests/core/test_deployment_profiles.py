@@ -3,9 +3,37 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from deploy.omni.workstation_edge import render_config
 from tuber_studio.app import create_app
 from tuber_studio.core.authority import BusinessAuthorityError, acquire_business_writer
 from tuber_studio.core.config import RETIRED_SECTIONS, Settings
+
+
+def test_workstation_edge_renders_https_only_with_original_request_origin_and_scoped_socket_routes():
+    config = render_config("/studio-test", "http://omni-gateway:8000/", "18443")
+    assert "listen 8443 ssl;" in config and config.count("listen ") == 1
+    assert "include /etc/nginx/mime.types;" in config
+    assert "location ~ ^/studio-test(?:/|$)" in config
+    assert 'set $gateway "http://omni-gateway:8000";' in config
+    assert "proxy_set_header Host $http_host;" in config
+    assert "proxy_set_header X-Forwarded-Proto https;" in config
+    assert "proxy_buffering off;" in config
+    assert "/v1/(?:realtime|avatar/sessions/[A-Za-z0-9_-]+/events)" in config
+    assert "proxy_pass $gateway$studio_gateway_path$is_args$args;" in config
+    assert 'proxy_set_header Cookie "";' in config and 'proxy_set_header Authorization "";' in config
+    assert "${STUDIO_" not in config
+
+
+@pytest.mark.parametrize(("prefix", "gateway", "port"), [
+    ("/nested/path", "http://omni-gateway:8000", "18443"),
+    ("/studio", 'http://omni-gateway:8000"; include /tmp/another.conf;', "18443"),
+    ("/studio", "http://omni-gateway:8000", "80"),
+    ("/studio", "http://omni-gateway:8000", "443"),
+    ("/studio", "http://omni-gateway:8000", "65536"),
+])
+def test_workstation_edge_rejects_invalid_port_or_nginx_template_values(prefix, gateway, port):
+    with pytest.raises(ValueError):
+        render_config(prefix, gateway, port)
 
 
 def test_first_authoritative_start_rewrites_the_old_connection(tmp_path):

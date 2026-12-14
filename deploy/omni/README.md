@@ -32,19 +32,21 @@ curl --fail http://127.0.0.1:9020/healthz
 
 ### 工作站 IP 入口
 
-将 Core、TLS 代理、业务卷和独立推理服务部署到同一台工作站。笔电只需要浏览器。将 `TUBER_WORKSTATION_IP` 设为浏览器可达的工作站 IPv4，另以 `TUBER_WORKSTATION_CERT` 和 `TUBER_WORKSTATION_KEY` 指定含该 IP SAN 的服务器证书和私钥路径。浏览器须信任证书。工作站保管私钥和普通应用凭据。
+将 Core、TLS 代理、离线阅读进程、业务卷和独立推理服务部署到同一台工作站。三个工坊进程共用同一个 `workstation` 目标镜像。部署时为 `TUBER_CORE_IMAGE` 指定与本次源码对应的版本标签。将 `TUBER_WORKSTATION_IP` 设为浏览器可达的 IPv4，使用 `TUBER_WORKSTATION_CERT` 和 `TUBER_WORKSTATION_KEY` 指定该 IP SAN 的服务器证书和私钥。浏览器须信任证书。工作站保管私钥和普通应用凭据。
+
+工作站只在该 IPv4 发布 HTTPS，`TUBER_WORKSTATION_HTTPS_PORT` 默认为 `18443`。需要改端口时选用空闲的高位 TCP 端口（1024–65535）。旧 `TUBER_CORE_PORT` 属于独立 Core 示例。工作站覆盖文件已经内置离线阅读进程，升级时从 Compose 文件列表移除 `reading-worker.compose.yml`，避免重复声明阅读服务。已有正式业务卷继续追加 `app-business-data.compose.yml`，继续使用原 Compose 项目名、运行配置和业务卷。 [阅读进程部署](reading-worker/README.md)
 
 ```sh
-docker compose -f deploy/omni/app-compose.yml -f deploy/omni/workstation.compose.yml up -d --build --wait tuber-core studio-edge
+docker compose -f deploy/omni/app-compose.yml -f deploy/omni/workstation.compose.yml config --quiet
+docker compose -f deploy/omni/app-compose.yml -f deploy/omni/workstation.compose.yml build tuber-core
+docker compose -f deploy/omni/app-compose.yml -f deploy/omni/workstation.compose.yml up -d --no-build --wait tuber-core studio-edge reading-worker
 ```
 
-升级或回滚时，如果命令重建了 `tuber-core`，同一次操作还要让 `studio-edge` 接入新容器的网络。只选择 Core 并使用 `--no-deps` 时，Core 健康后用同一组 Compose 文件执行 `up -d --no-deps --force-recreate --wait studio-edge`。最后从浏览器所在网络打开实际 HTTPS 工作台入口，确认页面加载。
-
-已有业务卷的部署再叠加 `app-business-data.compose.yml`。正式工坊同时启用可接管的网页阅读，在该文件后追加 `-f deploy/omni/reading-worker.compose.yml`，Compose 会先启动独立阅读 worker。[阅读进程部署](reading-worker/README.md)
+切换前保留原 Compose 文件、环境和镜像标签，按业务备份流程留存快照。上线和回退使用对应版本的整组 Compose 文件同时更新三个容器，使 TLS 代理接入当前 Core 网络。以浏览器所在网络核对 HTTPS、登录、SSE、带票据 WebSocket 及离线阅读后再清理。按名称和引用关系核对退役容器、镜像及旧发布目录。保留当前及回退镜像、业务卷、证书和备份。
 
 当号主允许使用已有视频原件取材时，可以在相应工坊追加 `-f deploy/omni/private-source.compose.yml`。`TUBER_PRIVATE_SOURCE_DIR` 填工作站上含 `manifest.json` 和原始片段的目录，`TUBER_PRIVATE_SOURCE_URL` 填清单对应的原投稿分 P 完整网址。Core 的 UID 65532 须能读取该目录。只有 Core 获得只读挂载。任务工具在对应分 P 的取材授权内使用原件，来源回执注明归档。
 
-在浏览器打开工作站 HTTPS 地址下的 `/dafeiyu/`。可用 `TUBER_WEB_PREFIX` 设置另一段项目路径。该路径下的 HTTP 请求会转到 HTTPS，直接访问 IP 根路径返回 404。工作台页面、素材、SSE、直播播放器和私有通话 WebSocket 都使用项目路径。工作站覆盖文件将电话签票代理到同一网关，复用 Core 的普通应用凭据。浏览器在当前 HTTPS 入口持短时票据连接。WHEP 音视频遵循协商得到的 ICE 路径。验证实际收帧、冻结和音画同步时使用号主浏览器所在网络。
+在浏览器打开带端口的工作台地址，例如 `https://192.0.2.10:18443/dafeiyu/`。可用 `TUBER_WEB_PREFIX` 设置另一段项目路径。更新原书签和 OBS 浏览器源中的地址，旧 HTTP 地址已停止提供跳转，HTTPS 根路径返回 404。工作台页面、素材、SSE、直播播放器和私有通话 WebSocket 都使用同一个带端口的项目入口。工作站覆盖文件将电话带票据的 WebSocket 代理到同一网关。WHEP 音视频遵循协商得到的 ICE 路径。验证实际收帧、冻结和音画同步时使用号主浏览器所在网络。
 
 Core 提供工作台、静态素材、管理 API、SSE 和 WebSocket。浏览器连接实际业务主机，任务和 SQLite 由该 Core 实例持有。使用独立候选卷时，管理令牌、聊天和平台登录按该卷读取。
 

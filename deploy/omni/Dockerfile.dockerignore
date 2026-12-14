@@ -34,6 +34,8 @@ remotion-studio/out
 !deploy/omni
 !deploy/omni/core_entrypoint.py
 !deploy/omni/check_batch.py
+!deploy/omni/workstation.nginx.template
+!deploy/omni/workstation_edge.py
 !deploy/omni/reading-worker
 !deploy/omni/reading-worker/server.py
 **/__pycache__

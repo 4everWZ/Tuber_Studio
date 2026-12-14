@@ -1,6 +1,6 @@
 # 工作站阅读进程
 
-统一部署时，在现有 Core、工作站 edge 和正式业务卷的 Compose 文件后追加 `-f deploy/omni/reading-worker.compose.yml`，用同一源码构建 `tuber-core` 和 `reading-worker`。Core 的默认 Dockerfile 目标提供工作台，`reading-worker` 目标安装项目锁定的 Playwright Chromium Headless Shell 及系统依赖。更新已有部署时，为新版 Core 指定新的 `TUBER_CORE_IMAGE` 标签。
+工作站覆盖文件已启用阅读进程。Core、TLS 代理和阅读进程共用 `workstation` 目标构建的 `TUBER_CORE_IMAGE`，阅读进程以独立命令启动项目锁定的 Playwright Chromium Headless Shell。升级旧工作站时移除原先追加的 `reading-worker.compose.yml`，使用新版镜像标签。独立 Core 部署仍可追加该文件，以原 `reading-worker` 目标单独构建阅读镜像。
 
 Core 核验账号、任务授权和公开来源，匿名获取文档，通过只读挂载的 Unix socket 与 worker 交换页面操作和视口。worker 使用 UID/GID 65532、独立 PID 和 IPC、无网络、只读根目录以及私有临时空间。worker 只挂载 socket 卷；正式业务卷及密钥由 Core 持有。worker 冷启动健康检查检测 socket 是否接受连接，页面验收需实际打开来源、读回正文与截图。
 

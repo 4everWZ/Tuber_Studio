@@ -1,16 +1,27 @@
-# Same workstation as the Omni gateway. Publish only the HTTPS edge and its
-# HTTP redirect on the selected workstation IP. Core serves its bundled UI.
+# Publish a single HTTPS listener on the selected workstation IP.
 services:
   tuber-core:
+    image: ${TUBER_CORE_IMAGE:-tuber-studio-core:workstation}
+    build:
+      target: workstation
     environment:
-      TUBER_PRIVATE_REALTIME_PUBLIC_ORIGIN: https://${TUBER_WORKSTATION_IP:?set the browser-reachable workstation IP}
+      TUBER_PRIVATE_REALTIME_PUBLIC_ORIGIN: https://${TUBER_WORKSTATION_IP:?set the browser-reachable workstation IP}:${TUBER_WORKSTATION_HTTPS_PORT:-18443}
       TUBER_WEB_PREFIX: ${TUBER_WEB_PREFIX:-/dafeiyu}
+      TUBER_READING_WORKER_SOCKET: /run/tuber-reading/reader.sock
+    volumes:
+      - reading-socket:/run/tuber-reading:ro
+    depends_on:
+      reading-worker:
+        condition: service_healthy
     ports: !override
-      - "${TUBER_WORKSTATION_IP}:80:8081"
-      - "${TUBER_WORKSTATION_IP}:443:8443"
+      - "${TUBER_WORKSTATION_IP}:${TUBER_WORKSTATION_HTTPS_PORT:-18443}:8443"
 
   studio-edge:
-    image: nginx:stable-alpine
+    image: ${TUBER_CORE_IMAGE:-tuber-studio-core:workstation}
+    pull_policy: never
+    command: ["python", "/opt/tuber/workstation_edge.py"]
+    init: true
+    user: "0:0"
     restart: unless-stopped
     network_mode: service:tuber-core
     depends_on:
@@ -18,11 +29,39 @@ services:
         condition: service_healthy
         restart: true
     environment:
-      NGINX_ENVSUBST_FILTER: ^STUDIO_
-      STUDIO_PUBLIC_ORIGIN: https://${TUBER_WORKSTATION_IP}
+      STUDIO_HTTPS_PORT: ${TUBER_WORKSTATION_HTTPS_PORT:-18443}
       STUDIO_WEB_PREFIX: ${TUBER_WEB_PREFIX:-/dafeiyu}
       STUDIO_GATEWAY: ${OMNI_GATEWAY_URL:-http://omni-gateway:8000}
     volumes:
-      - ./workstation.nginx.template:/etc/nginx/templates/default.conf.template:ro
-      - ${TUBER_WORKSTATION_CERT:?specify the IP certificate}:/etc/studio/ip.crt:ro
-      - ${TUBER_WORKSTATION_KEY:?specify its private key}:/etc/studio/ip.key:ro
+      - type: bind
+        source: ${TUBER_WORKSTATION_CERT:?specify the IP certificate}
+        target: /etc/studio/ip.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TUBER_WORKSTATION_KEY:?specify its private key}
+        target: /etc/studio/ip.key
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "from workstation_edge import check_health; check_health()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  reading-worker:
+    extends:
+      file: reading-worker.compose.yml
+      service: reading-worker
+    build: !reset null
+    image: ${TUBER_CORE_IMAGE:-tuber-studio-core:workstation}
+    pull_policy: never
+    command: ["python", "/opt/tuber/reading_server.py"]
+    environment:
+      HOME: /tmp
+      TUBER_READING_BROWSER_CHANNEL: chromium-headless-shell
+
+volumes:
+  reading-socket:
