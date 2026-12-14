@@ -24,14 +24,23 @@ from evaluations.memory.creative_memory_receipt import check_citations, title_ch
         "https://192.0.2.1",
         "https://192.0.2.1:443",
         "https://192.0.2.1:9443",
+        "https://192.0.2.1:18443",
         "http://192.0.2.1:9444",
         "https://127.0.0.1:9444",
     ],
 )
-def test_browser_excludes_migration_preflight_and_local_origins(origin):
+def test_browser_excludes_reserved_workstation_and_local_origins(origin):
     with pytest.raises(Mismatch):
         runner.workstation_origin(origin)
     assert runner.workstation_origin("https://192.0.2.1:9444/") == "https://192.0.2.1:9444"
+
+
+@pytest.mark.parametrize("port", [443, 9443, 18443])
+def test_workstation_host_rejects_reserved_port_before_creating_a_run(tmp_path, port):
+    runtime = tmp_path / "isolated-run"
+    with pytest.raises(Mismatch, match="须使用隔离服务端口"):
+        runner.serve(SimpleNamespace(runtime=runtime, port=port))
+    assert not runtime.exists()
 
 
 def test_workstation_checkpoint_requires_fresh_directory_session_and_no_platform_posts(tmp_path, monkeypatch):

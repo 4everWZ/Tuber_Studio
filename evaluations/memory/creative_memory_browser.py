@@ -29,6 +29,7 @@ from tuber_studio.core.auth import COOKIE_NAME
 from tuber_studio.core.models import content_hash
 
 CHECKPOINT = "/api/evaluation/p2-memory"
+RESERVED_WORKSTATION_PORTS = {443, 9443, 18443}
 
 
 def workstation_voice_source(db, key):
@@ -57,7 +58,7 @@ def workstation_voice_source(db, key):
 
 
 def serve(args):
-    require(args.port not in {443, 9443}, "须使用隔离服务端口")
+    require(args.port not in RESERVED_WORKSTATION_PORTS, "须使用隔离服务端口")
     env = dict(os.environ)
     if not (env.get("OMNI_STUDIO_TOKEN") or env.get("OMNI_CORE_TOKEN_FILE")):
         env["OMNI_CORE_TOKEN_FILE"] = env.get("OMNI_GATEWAY_TOKEN_FILE")
@@ -388,7 +389,7 @@ def workstation_origin(value):
     require(
         url.scheme == "https"
         and url.port
-        and url.port not in {443, 9443}
+        and url.port not in RESERVED_WORKSTATION_PORTS
         and not any(
             (
                 url.username,
