@@ -38,6 +38,7 @@ from tuber_studio.core.store import Store  # noqa: E402
 from tuber_studio.core.text import detect_cliche_tic  # noqa: E402
 from tuber_studio.core.validation import endpoint  # noqa: E402
 from tuber_studio.infra.inference.api_providers import APIProvider  # noqa: E402
+from tuber_studio.infra.inference.http_api import InferenceBudgetExceeded  # noqa: E402
 from tuber_studio.infra.inference.responses_provider import (  # noqa: E402
     EmptyResponseTurn,
     IncompleteResponseOutput,
@@ -137,6 +138,7 @@ class ModelTurnResult:
     mirror_tool_called: bool
     skipped: bool = False
     transport_used: str = "offline_mock"
+    diagnostic: str = ""
 
 
 def _synthetic_png_bytes(color: str, size: tuple[int, int] = (256, 256)) -> bytes:
@@ -505,7 +507,10 @@ async def _live_gateway_turn(
     llm_base_url: str,
     model: str,
     api_key: str | None,
+    max_output_tokens: int = 2048,
 ) -> ModelTurnResult:
+    if type(max_output_tokens) is not int or max_output_tokens < 128:
+        raise ValueError("max_output_tokens must be an integer >= 128")
     started = time.perf_counter()
     has_images = messages_have_images(messages)
     tools: list[dict[str, Any]] = []
@@ -523,22 +528,27 @@ async def _live_gateway_turn(
                 "model": model,
                 "context_source": "model_card",
                 "structured_output": "structural_tag",
-                "prompt_token_endpoint": False,
+                "prompt_token_endpoint": True,
                 "enable_thinking": False,
-                "max_tokens": 512,
+                "max_tokens": max_output_tokens,
                 "temperature": 0.3,
                 "prefill_timeout_seconds": 120,
             },
             api_key=api_key,
         )
+        diagnostic = ""
         try:
-            text = await provider.generate_text(
-                messages,
-                max_tokens=512,
-                temperature=0.3,
-                enable_thinking=False,
-            )
-            prompt_tokens = int(provider.last_tokens or estimate_messages_tokens(messages))
+            try:
+                text = await provider.generate_text(
+                    messages,
+                    max_tokens=max_output_tokens,
+                    temperature=0.3,
+                    enable_thinking=False,
+                )
+            except InferenceBudgetExceeded as exc:
+                text = (getattr(provider, "last_content", None) or "").strip()
+                diagnostic = f"chat_budget_exceeded:{type(exc).__name__}"
+            prompt_tokens = int(getattr(provider, "last_tokens", None) or estimate_messages_tokens(messages))
         finally:
             await provider.close()
         return ModelTurnResult(
@@ -547,13 +557,14 @@ async def _live_gateway_turn(
             latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
             mirror_tool_called=False,
             transport_used="chat_completions",
+            diagnostic=diagnostic,
         )
 
     client = ResponsesClient(
         {
             "base_url": llm_base_url,
             "model": model,
-            "max_output_tokens": 512,
+            "max_output_tokens": max_output_tokens,
             "timeout_seconds": 120.0,
             "parallel_reads": 1,
         },
@@ -564,6 +575,7 @@ async def _live_gateway_turn(
     skipped = False
     prompt_tokens = 0
     final_text = ""
+    diagnostic = ""
     try:
         for round_idx in range(3):
             turn_tools = tools if round_idx < 2 else ()
@@ -574,15 +586,17 @@ async def _live_gateway_turn(
                     tool_choice="auto" if turn_tools else None,
                     store=False,
                     thinking=False,
-                    max_output_tokens=512,
+                    max_output_tokens=max_output_tokens,
                     temperature=0.3,
                 )
             except EmptyResponseTurn:
+                diagnostic = "responses_empty_turn"
                 break
             except IncompleteResponseOutput as incomplete:
                 final_text = (incomplete.visible_output or "").strip()
                 usage = incomplete.usage or {}
                 prompt_tokens = int(usage.get("input_tokens") or estimate_messages_tokens(messages))
+                diagnostic = "responses_incomplete_output"
                 break
 
             usage = turn.raw.get("usage") if isinstance(turn.raw.get("usage"), dict) else {}
@@ -662,6 +676,7 @@ async def _live_gateway_turn(
         mirror_tool_called=mirror_called,
         skipped=skipped,
         transport_used="responses",
+        diagnostic=diagnostic,
     )
 
 
@@ -709,6 +724,7 @@ def evaluate_mode(
     llm_base_url: str | None = None,
     model: str = "llm-default",
     api_key: str | None = None,
+    max_output_tokens: int = 2048,
 ) -> dict[str, Any]:
     whale_card = next(item for item in seeds if item.get("id") == suite.get("character_id", "whale"))
     blacklist = character_blacklist_terms(whale_card)
@@ -749,6 +765,7 @@ def evaluate_mode(
                                 llm_base_url=llm_base_url,
                                 model=model,
                                 api_key=api_key,
+                                max_output_tokens=max_output_tokens,
                             )
                         )
                     else:
@@ -795,6 +812,7 @@ def evaluate_mode(
                             "unsolicited_appearance": unsolicited_appearance,
                             "outfit_grounded": outfit_grounded,
                             "anti_crosstalk_ok": anti_crosstalk_ok,
+                            **({"diagnostic": turn.diagnostic} if turn.diagnostic else {}),
                             "output": turn.text,
                         }
                     )
@@ -922,10 +940,13 @@ def run_evaluation(
     model: str = "llm-default",
     api_key: str | None = None,
     token_file: Path | None = None,
+    max_output_tokens: int = 2048,
     out_md: Path | None = None,
     out_json: Path | None = None,
     privacy_check: bool = True,
 ) -> dict[str, Any]:
+    if type(max_output_tokens) is not int or max_output_tokens < 128:
+        raise ValueError("--max-output-tokens must be an integer >= 128")
     suite = load_cases_suite(cases_path)
     seeds = json.loads((ROOT / "config/characters.json").read_text(encoding="utf-8"))
 
@@ -962,6 +983,7 @@ def run_evaluation(
                 llm_base_url=llm_url,
                 model=model,
                 api_key=token,
+                max_output_tokens=max_output_tokens,
             )
     finally:
         if set_gateway_env:
@@ -1014,6 +1036,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="llm-default", help="Gateway text/vision model alias")
     parser.add_argument("--token-file", type=Path, help="Path to bearer token file (or OMNI_GATEWAY_TOKEN_FILE)")
     parser.add_argument("--api-key", help="Bearer token (or OMNI_GATEWAY_TOKEN)")
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=2048,
+        help="Per-turn output token budget for live gateway calls (integer >= 128, default 2048)",
+    )
     parser.add_argument("--out-md", type=Path, help="Optional path to write scrubbed Markdown report")
     parser.add_argument("--out-json", type=Path, help="Optional path to write scrubbed JSON report")
     parser.add_argument(
@@ -1030,6 +1058,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.live_gateway and not args.base_url:
         parser.error("--base-url is required when --live-gateway is set")
+    if args.max_output_tokens < 128:
+        parser.error("--max-output-tokens must be >= 128")
     report = run_evaluation(
         cases_path=args.cases,
         live_gateway=bool(args.live_gateway),
@@ -1037,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         api_key=args.api_key,
         token_file=args.token_file,
+        max_output_tokens=int(args.max_output_tokens),
         out_md=args.out_md,
         out_json=args.out_json,
         privacy_check=bool(args.privacy_check),

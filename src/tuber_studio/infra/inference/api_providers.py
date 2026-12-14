@@ -245,7 +245,8 @@ class APIProvider:
         await self.ensure_capacity()
         normalized = single_system_messages(provider_identity_messages(self, messages))
         has_images = _has_image_parts(normalized)
-        if self.background and not (has_images and self.uses_model_card) and any(
+        has_prompt_token_endpoint = bool(self.config.get("prompt_token_endpoint"))
+        if self.background and not (has_images and self.uses_model_card and has_prompt_token_endpoint) and any(
             not isinstance(message.get("content"), str) for message in normalized
         ):
             raise ValueError("后台 Chat 仅计量文本，图像须使用后台 Responses")
@@ -256,9 +257,9 @@ class APIProvider:
             if digest in self.counts:
                 self.counts.move_to_end(digest)
                 return self.counts[digest]
-            if has_images and self.uses_model_card:
+            if has_images and self.uses_model_card and has_prompt_token_endpoint:
                 count = await count_image_prompt_tokens(self.client, self.config["model"], normalized)
-            elif self.config.get("prompt_token_endpoint") and all(isinstance(message.get("content"), str) for message in normalized):
+            elif has_prompt_token_endpoint and all(isinstance(message.get("content"), str) for message in normalized):
                 result = await response_json(
                     self.client, "POST", "chat/prompt_tokens", payload=self.chat_payload(normalized), timeout=10,
                 )

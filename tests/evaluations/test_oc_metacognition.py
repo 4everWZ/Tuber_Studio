@@ -25,6 +25,7 @@ from tools.check_release_privacy import TAILNET_FIXTURE
 from tools.check_release_privacy import categories as privacy_categories
 from tuber_studio.core.config import ROOT, Settings
 from tuber_studio.core.store import Store
+from tuber_studio.infra.inference.http_api import InferenceBudgetExceeded
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.persona.characters.embodiment import EmbodimentService, EmbodimentStatePatch
 
@@ -256,7 +257,34 @@ async def test_live_gateway_routing_chat_vs_responses_and_mirror_tool(tmp_path, 
         )
         assert r0.transport_used == "chat_completions"
         assert len(chat_calls) == 1
+        assert chat_calls[0][2]["max_tokens"] == 2048
         assert r0.mirror_tool_called is False
+
+        # Budget-exceeded fallback preserves partial last_content and records diagnostic
+        class BudgetFakeAPIProvider(FakeAPIProvider):
+            def __init__(self, config, api_key=None):
+                super().__init__(config, api_key)
+                self.last_content = "被截断的部分回复"
+
+            async def generate_text(self, messages, **kwargs):
+                assert self.config["prompt_token_endpoint"] is True
+                assert self.config["max_tokens"] == 1024
+                raise InferenceBudgetExceeded("length")
+
+        monkeypatch.setattr(eval_mod, "APIProvider", BudgetFakeAPIProvider)
+        r0_budget = await _live_gateway_turn(
+            mode="M0_baseline",
+            case=cue_case,
+            messages=m0_msgs,
+            embodiment=emb,
+            llm_base_url="http://localhost:8000/llm/v1",
+            model="llm-default",
+            api_key="tok",
+            max_output_tokens=1024,
+        )
+        assert r0_budget.text == "被截断的部分回复"
+        assert r0_budget.diagnostic == "chat_budget_exceeded:InferenceBudgetExceeded"
+        monkeypatch.setattr(eval_mod, "APIProvider", FakeAPIProvider)
 
         m1_msgs = build_case_messages(
             mode="M1_embodied_mirror", case=cue_case, character=whale, embodiment=emb, store=store
