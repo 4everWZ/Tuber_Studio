@@ -16,6 +16,7 @@ from ...persona.memory.unified import propose_public_memory
 from .control import canonical_intent
 from .follow_drafts import create_follow_draft
 from .l2_bridge import (
+    EmbodimentService,
     MemoryScope,
     execute_saved_memory_tool,
     recall_history,
@@ -29,6 +30,7 @@ ALL_OPERATION_TOOL_NAMES = (
     "search_web",
     "inspect_video_frames",
     "read_video_segment",
+    "inspect_self_appearance",
     "save_memory",
     "recall_history",
     "like_video",
@@ -192,6 +194,31 @@ def operation_tool_definitions(
                 },
             )
         )
+    if "inspect_self_appearance" in allowed:
+        tools.append(
+            _response_tool(
+                "inspect_self_appearance",
+                "仅当视频、评论、动态或私信话题实际提及你的外观、穿搭、形态（Q版/成女）或配图构思时调用，查看当前穿戴造型与参考外观；普通日常话题切勿调用。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "include_image": {
+                            "type": "boolean",
+                            "default": True,
+                            "description": "是否附带当前造型参考图以供视觉核对，默认 true。",
+                        },
+                        "form": {
+                            "type": "string",
+                            "enum": ["active", "q", "mature"],
+                            "default": "active",
+                            "description": "要查看的形态：active（当前形态）、q（Q版）或 mature（成女）。",
+                        },
+                    },
+                    "required": [],
+                    "additionalProperties": False,
+                },
+            )
+        )
     if "save_memory" in allowed:
         for schema in saved_memory_tool_schemas(format="responses", allow_save=True, allow_update=False, allow_delete=False):
             if schema.get("name") == "save_memory":
@@ -331,6 +358,7 @@ class OperationToolSession:
     web_search_allowed: bool = True
     handoff_eligibility: dict[str, Any] = field(default_factory=dict)
     account_stats: Any = None
+    embodiment_service: Any = None
     browsing: Any = None
     adapter: Any = None
     operations: Any = None
@@ -352,6 +380,7 @@ class OperationToolSession:
     skipped: dict[str, str] | None = None
     handoff_queued: dict[str, Any] | None = None
     tool_events: list[dict[str, Any]] = field(default_factory=list)
+    _pending_visual_observations: list[list[dict[str, Any]]] = field(default_factory=list, repr=False)
 
     def add_provenance(self, identifier: str) -> None:
         item = str(identifier or "").strip()
@@ -360,6 +389,47 @@ class OperationToolSession:
 
     def _character_id(self) -> str:
         return str((self.character or {}).get("id") or "")
+
+    def _embodiment(self) -> Any:
+        if self.embodiment_service is not None:
+            return self.embodiment_service
+        if self.browsing is not None:
+            runtime = getattr(self.browsing, "runtime", None)
+            svc = getattr(runtime, "embodiment", None) if runtime is not None else None
+            if svc is not None:
+                self.embodiment_service = svc
+                return svc
+        if (
+            self.store is not None
+            and getattr(self.store, "db", None) is not None
+            and callable(getattr(self.store, "character", None))
+        ):
+            self.embodiment_service = EmbodimentService(self.settings, self.store)
+            return self.embodiment_service
+        return None
+
+    def queue_visual_observation(
+        self,
+        image_uri: str,
+        *,
+        caption: str = "[照镜子参考图：仅供核对当前外观与穿搭，勿复读设定]",
+    ) -> None:
+        uri = str(image_uri or "").strip()
+        if not uri:
+            return
+        self._pending_visual_observations.append(
+            [
+                {"type": "text", "text": caption},
+                {"type": "image_url", "image_url": {"url": uri}},
+            ]
+        )
+
+    def pop_visual_observations(self) -> list[list[dict[str, Any]]]:
+        if not self._pending_visual_observations:
+            return []
+        observations = list(self._pending_visual_observations)
+        self._pending_visual_observations.clear()
+        return observations
 
     async def execute(self, name: str, raw_arguments: dict[str, Any] | str) -> dict[str, Any]:
         args = json.loads(raw_arguments) if isinstance(raw_arguments, str) else dict(raw_arguments or {})
@@ -377,6 +447,17 @@ class OperationToolSession:
                 for item in result.get("results", ()):
                     if item.get("url"):
                         self.add_provenance("web:" + item["url"])
+            elif name == "inspect_self_appearance" and result.get("image_attached"):
+                svc = self._embodiment()
+                character_id = self._character_id()
+                form = str((args or {}).get("form") or "active").strip().lower()
+                if svc is not None and character_id and form in ("active", "q", "mature"):
+                    try:
+                        snapshot = svc.build_mirror_snapshot(character_id, form=form, include_image=True)
+                    except (ValueError, LookupError):
+                        snapshot = {}
+                    if uri := snapshot.get("image_data_uri"):
+                        self.queue_visual_observation(str(uri))
         self.tool_events.append({"name": name, "arguments": args, "ok": bool(result.get("ok", True))})
 
     async def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -386,6 +467,8 @@ class OperationToolSession:
             return await self._inspect_video_frames(args)
         if name == "read_video_segment":
             return self._read_video_segment(args)
+        if name == "inspect_self_appearance":
+            return self._inspect_self_appearance(args)
         if name == "save_memory":
             return self._save_memory(args)
         if name == "recall_history":
@@ -472,6 +555,40 @@ class OperationToolSession:
             "has_more": bool(res.get("has_more")),
             "next_start_seconds": res.get("next_start_seconds"),
         }
+
+    def _inspect_self_appearance(self, args: dict[str, Any]) -> dict[str, Any]:
+        character_id = self._character_id()
+        if not character_id:
+            return {"ok": False, "reason": "missing_character", "message": "当前角色标识缺失。"}
+        form = str(args.get("form") or "active").strip().lower()
+        if form not in ("active", "q", "mature"):
+            return {"ok": False, "reason": "invalid_form", "message": "形态参数仅支持 active、q 或 mature。"}
+        raw_include = args.get("include_image")
+        include_image = True if raw_include is None else bool(raw_include)
+        svc = self._embodiment()
+        if svc is None:
+            return {
+                "ok": False,
+                "reason": "embodiment_unavailable",
+                "message": "当前无法访问角色形象服务。",
+            }
+        try:
+            snapshot = svc.build_mirror_snapshot(
+                character_id,
+                form=form,
+                include_image=include_image,
+            )
+        except (ValueError, LookupError) as error:
+            return {"ok": False, "reason": "mirror_unavailable", "message": str(error)}
+        out = dict(snapshot)
+        image_uri = out.pop("image_data_uri", None)
+        if image_uri:
+            self.queue_visual_observation(str(image_uri))
+        out["ok"] = True
+        out["image_attached"] = bool(image_uri)
+        if include_image and not image_uri:
+            out["image_unavailable_reason"] = "当前造型暂无可用参考图，已仅返回文字外观与穿搭信息。"
+        return out
 
     def _save_memory(self, args: dict[str, Any]) -> dict[str, Any]:
         if self.unified_memory is None:

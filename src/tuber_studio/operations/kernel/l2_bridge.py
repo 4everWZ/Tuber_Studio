@@ -18,6 +18,7 @@ from typing import Any
 
 from ...core.identity import owner_address_label
 from ...core.models import Character, content_hash
+from ...persona.characters.embodiment import EmbodimentService
 from ...persona.context.subtitles import timestamp as subtitle_timestamp
 from .l2_memory_bridge import (
     DEFAULT_MEMORY_LIMIT,
@@ -277,7 +278,9 @@ try:
         format_video_base_text,
         render_openai_messages,
         slice_video_segments,
-        to_responses_input,
+    )
+    from ...persona.context.tree import (
+        to_responses_input as _l2_to_responses_input,
     )
 except ImportError:
 
@@ -837,7 +840,7 @@ except ImportError:
     def render_openai_messages(tree: ContextTree, node_id: str | None = None) -> list[dict[str, Any]]:
         return tree.render_messages(node_id)
 
-    def to_responses_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _l2_to_responses_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         for message in messages:
             role = message.get("role")
@@ -872,11 +875,44 @@ except ImportError:
         return items
 
 
+def _normalize_responses_user_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    converted: list[dict[str, Any]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        part_type = part.get("type")
+        if part_type == "text":
+            converted.append({"type": "input_text", "text": str(part.get("text") or "")})
+        elif part_type == "image_url":
+            raw_img = part.get("image_url")
+            url = raw_img.get("url") if isinstance(raw_img, dict) else raw_img
+            detail = (raw_img.get("detail") if isinstance(raw_img, dict) else None) or part.get("detail") or "auto"
+            if url:
+                converted.append({"type": "input_image", "image_url": str(url), "detail": str(detail)})
+        else:
+            converted.append(dict(part))
+    return converted
+
+
+def to_responses_input(messages: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
+    items = _l2_to_responses_input(messages)
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        if item.get("role") == "user" and isinstance(item.get("content"), list):
+            normalized.append({**item, "content": _normalize_responses_user_content(item["content"])})
+        else:
+            normalized.append(item)
+    return normalized
+
+
 __all__ = [
     "ContextNode",
     "ContextTree",
     "DEFAULT_MEMORY_LIMIT",
     "DEFAULT_VIDEO_BASE_TOKEN_LIMIT",
+    "EmbodimentService",
     "MemoryItem",
     "MemoryScope",
     "MetacognitiveProfile",

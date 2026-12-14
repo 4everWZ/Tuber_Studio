@@ -334,6 +334,10 @@ async def run_tool_session(
                         recorded["results"][call.call_id] = result
                         save_round()
                 append_tool_result(tree, branch_id, tool_call_id=call.call_id, name=call.name, result=result)
+            pop_observations = getattr(tool_session, "pop_visual_observations", None)
+            if callable(pop_observations):
+                for obs_content in pop_observations():
+                    append_branch_turn(tree, branch_id, {"role": "user", "content": obs_content})
             if tool_session.handoff_queued is not None:
                 return OperationTurnResult(
                     action="handoff_private",

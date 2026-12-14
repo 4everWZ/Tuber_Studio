@@ -3,7 +3,7 @@ import asyncio
 import hashlib
 import json
 import time
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -23,9 +23,12 @@ from ....persona.assets.workstation_images import (
     result_png,
     submit,
 )
+from ....persona.characters.embodiment import EmbodimentService
 from ....persona.characters.references import resolve_reference
 from ...kernel.overrides import effective_illustration_policy
 from .capabilities import comment_attachment_allowed, is_animated_image, video_top_level_images
+
+_DEFAULT_RESOLVE_REFERENCE = resolve_reference
 
 MAX_IMAGE_MATERIAL_BYTES = 256 * 1024
 
@@ -229,6 +232,16 @@ class OperationImages:
                 state TEXT NOT NULL, seed INTEGER, timing TEXT);
         """)
 
+    def _embodiment(self) -> EmbodimentService | None:
+        if (
+            self.settings is None
+            or self.store is None
+            or getattr(self.store, "db", None) is None
+            or not callable(getattr(self.store, "character", None))
+        ):
+            return None
+        return EmbodimentService(self.settings, self.store)
+
     def decide(self, scope, *, request_key, context, draft, character_version=None, comment_card=None):
         scope = ImageScope.model_validate(scope)
         if not scope.permits_decision():
@@ -254,18 +267,50 @@ class OperationImages:
             return self.status(scope, row["job_id"])
         card = self.store.character(scope.character_id, character_version)
         _, generate = image_permissions(self.store)
+        embodiment = self._embodiment()
+        embodiment_state: dict[str, Any] | None = None
+        if embodiment is not None:
+            try:
+                embodiment_state = embodiment.get_state(scope.character_id)
+            except (KeyError, LookupError, ValueError):
+                embodiment_state = None
+        active_form = embodiment_state["active_form"] if embodiment_state else None
+        active_outfit_id = embodiment_state["active_outfit_id"] if embodiment_state else None
+        active_outfit = (embodiment_state.get("active_outfit") or {}) if embodiment_state else {}
+        custom_ref_fn = resolve_reference is not _DEFAULT_RESOLVE_REFERENCE
         identity = uuid4().hex
         bindings = []
         for variant in (("q", "mature") if generate else ()):
-            try:
-                ref = resolve_reference(self.settings, scope.character_id, variant)
-            except (FileNotFoundError, LookupError, ValueError):
-                continue
+            ref = None
+            is_active_variant = bool(embodiment is not None and active_outfit_id and variant == active_form)
+            if is_active_variant and (not custom_ref_fn or active_outfit.get("reference_source") == "wardrobe"):
+                try:
+                    ref = embodiment.resolve_outfit_reference(
+                        scope.character_id,
+                        outfit_id=active_outfit_id,
+                        form=variant,
+                    )
+                except (FileNotFoundError, LookupError, ValueError):
+                    ref = None
+            if ref is None:
+                try:
+                    ref = resolve_reference(self.settings, scope.character_id, variant)
+                except (FileNotFoundError, LookupError, ValueError):
+                    continue
             bindings.append((identity, variant, card["version"], ref.source,
                              str(getattr(ref, "revision", ref.sha256)), ref.sha256))
         packet = {"character": {k: card.get(k) for k in ("name", "core", "style", "version")},
                   "channel": scope.channel, "context": context, "draft": draft,
                   "variants": [binding[1] for binding in bindings], "gallery": []}
+        if embodiment_state is not None:
+            packet["embodiment"] = {
+                "active_form": active_form,
+                "active_outfit_id": active_outfit_id,
+                "active_outfit_name": str(active_outfit.get("name") or ""),
+                "active_outfit_description": str(active_outfit.get("description") or ""),
+                "visual_guidance": str(active_outfit.get("visual_guidance") or ""),
+                "form_variant": str(active_outfit.get("form_variant") or active_form or ""),
+            }
         if comment_card:
             packet["comment_card"] = comment_card
         material = dump(packet)
@@ -481,7 +526,7 @@ class OperationImages:
             brief = ImageBrief.model_validate_json(job["brief"])
         if gateway_base(self.settings) != job["endpoint"]:
             raise ValueError("任务绑定的图片网关已变更")
-        binding = self.store.one("SELECT sha256 FROM operation_image_references WHERE job_id=? AND variant=?",
+        binding = self.store.one("SELECT sha256, source FROM operation_image_references WHERE job_id=? AND variant=?",
                                  (identity, brief.variant))
         if not binding:
             raise ValueError("入队时此角色版本没有可用的所选参考")
@@ -495,10 +540,46 @@ class OperationImages:
                     if not caps["comment_allowed"] or not caps["comment_image_allowed"]:
                         self._wait_for_choice(identity, "当前账号的评论配图权限已变化，可以使用纯文字。")
                         return
-                ref = resolve_reference(self.settings, scope.character_id, brief.variant, sha256=binding["sha256"])
+                material_data = json.loads(job["material"])
+                embodiment_meta = (
+                    material_data.get("embodiment")
+                    if isinstance(material_data.get("embodiment"), dict)
+                    else {}
+                )
+                pinned_form = embodiment_meta.get("active_form")
+                pinned_outfit_id = embodiment_meta.get("active_outfit_id")
+                is_pinned_active = bool(pinned_outfit_id and brief.variant == pinned_form)
+                embodiment = self._embodiment()
+                ref = None
+                if embodiment is not None and is_pinned_active and (
+                    binding["source"] == "wardrobe" or resolve_reference is _DEFAULT_RESOLVE_REFERENCE
+                ):
+                    try:
+                        ref = embodiment.resolve_outfit_reference(
+                            scope.character_id,
+                            outfit_id=pinned_outfit_id,
+                            form=brief.variant,
+                            sha256=binding["sha256"],
+                        )
+                    except (FileNotFoundError, LookupError):
+                        ref = None
+                if ref is None:
+                    ref = resolve_reference(
+                        self.settings, scope.character_id, brief.variant, sha256=binding["sha256"]
+                    )
                 if hashlib.sha256(ref.data).hexdigest() != binding["sha256"]:
                     raise ValueError("图片参考与入队时绑定的内容不一致")
-                payload = image_payload(brief, ref.data, character_id=scope.character_id)
+                outfit_guidance = (
+                    str(embodiment_meta.get("visual_guidance") or "").strip() or None
+                    if is_pinned_active
+                    else None
+                )
+                payload = image_payload(
+                    brief,
+                    ref.data,
+                    character_id=scope.character_id,
+                    outfit_guidance=outfit_guidance,
+                )
                 self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
                 job["remote_id"] = await submit(client, payload)
                 self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",

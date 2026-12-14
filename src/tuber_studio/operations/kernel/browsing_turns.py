@@ -512,6 +512,7 @@ async def run_native_browsing_response(
         web_search_allowed=True,
         handoff_eligibility=handoff_elig,
         account_stats=getattr(engine.browsing.runtime, "account_stats", None),
+        embodiment_service=getattr(engine.browsing.runtime, "embodiment", None),
         browsing=engine.browsing,
         policy=dict(row.get("config") or {}),
         search_fn=web_search_cb,
