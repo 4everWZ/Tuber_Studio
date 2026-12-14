@@ -454,16 +454,17 @@ class LiveCognitiveBrain:
         config = self.context_manager.effective_llm_config()
         output_tokens = int(config.get("compaction_max_tokens", 1024))
         total = count + output_tokens
-        if needs_compaction(total, config, row["carried_prefix_tokens"]) and history:
-            await self.context_manager._compact(
-                row, prefix, initial, pending, suffix, output_tokens=output_tokens
-            )
-            row = self.context_manager.window(self.scope, character)
-            history = json.loads(row["history"])
-            messages = self.context_manager.render(prefix, initial, history, pending, suffix)
-            count = await self._count_tokens(provider, messages)
-        if count + output_tokens > limits(config)[1]:
-            raise ContextWindowExceeded("Slow Brain 131K 窗口超限，保留原简报")
+        if config.get("context_tokens"):
+            if needs_compaction(total, config, row["carried_prefix_tokens"]) and history:
+                await self.context_manager._compact(
+                    row, prefix, initial, pending, suffix, output_tokens=output_tokens
+                )
+                row = self.context_manager.window(self.scope, character)
+                history = json.loads(row["history"])
+                messages = self.context_manager.render(prefix, initial, history, pending, suffix)
+                count = await self._count_tokens(provider, messages)
+            if count + output_tokens > limits(config)[1]:
+                raise ContextWindowExceeded("Slow Brain 131K 窗口超限，保留原简报")
         with self.store.db:
             self.store.db.execute(
                 "UPDATE context_windows SET input_tokens=?,updated_at=? WHERE key=?",
@@ -478,7 +479,7 @@ class LiveCognitiveBrain:
         character: dict[str, Any],
     ) -> CognitiveBriefProposal:
         schema = CognitiveBriefProposal.model_json_schema()
-        max_tokens = min(1024, int((getattr(provider, "config", None) or {}).get("max_tokens", 1024)))
+        max_tokens = min(2048, int((getattr(provider, "config", None) or {}).get("max_tokens", 2048)))
         provider_dict = getattr(provider, "__dict__", {})
         gen_json = provider_dict.get("generate_json") or getattr(provider, "generate_json", None)
         gen_live_json = provider_dict.get("generate_live_json") or getattr(provider, "generate_live_json", None)

@@ -348,7 +348,12 @@ class GameCognitivePlanner:
 
     async def _call_llm(self, llm: Any, messages: list[dict[str, Any]]) -> dict[str, Any]:
         if hasattr(llm, "generate_json") and callable(llm.generate_json):
-            raw = await llm.generate_json(messages, _PLANNER_RESPONSE_SCHEMA, max_tokens=800)
+            cfg_max = int((getattr(llm, "config", None) or {}).get("max_tokens", 2048) or 2048)
+            raw = await llm.generate_json(
+                messages,
+                _PLANNER_RESPONSE_SCHEMA,
+                max_tokens=max(1024, min(4096, cfg_max)),
+            )
         elif callable(llm):
             raw = llm(messages, _PLANNER_RESPONSE_SCHEMA)
             if inspect.isawaitable(raw):
