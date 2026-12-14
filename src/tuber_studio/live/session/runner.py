@@ -8,7 +8,6 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ...core.identity import without_model_identity
 from ...core.models import Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
@@ -25,8 +24,6 @@ from .state import (
 
 LOGGER = logging.getLogger(__name__)
 PLUGIN_INTENT_COOLDOWN_SECONDS = 90.0
-NARRATIVE_SUMMARY_TIMEOUT_SECONDS = 5.0
-NARRATIVE_SUMMARY_MAX_CHARS = 180
 
 
 def _bounded_spoken(text: str, limit: int = 120) -> str:
@@ -42,11 +39,6 @@ class LiveSessionRunnerMixin:
 
     async def stop_worker(self):
         self.reset_poll()
-        narrative_task = getattr(self, "_narrative_task", None)
-        if narrative_task and not narrative_task.done():
-            narrative_task.cancel()
-            await asyncio.gather(narrative_task, return_exceptions=True)
-        self._narrative_task = None
         await self.cognitive_brain.cancel_pending()
         await self.arbiter.stop()
         self.worker = None
@@ -286,159 +278,6 @@ class LiveSessionRunnerMixin:
         if self._wind_down.get("farewell_done"):
             await self._finalize_wind_down()
 
-    def _needs_narrative_summary(self) -> bool:
-        new_turns = self._completed_spoken_turns - int(self.narrative_summary.get("covered_turns") or 0)
-        if new_turns >= 10:
-            return True
-        if new_turns >= 4:
-            updated_at = float(self.narrative_summary.get("updated_at") or 0.0)
-            baseline = (
-                updated_at if updated_at > 0 else float(getattr(self, "_session_started_at", 0.0) or 0.0)
-            )
-            if baseline > 0 and (time.time() - baseline) >= 600.0:
-                return True
-        return False
-
-    def maybe_schedule_narrative_summary(self, *, force: bool = False) -> asyncio.Task | None:
-        if (
-            self.state != "live"
-            or self.queue
-            or self.runtime.generation_lock.locked()
-            or not self.session_id
-        ):
-            return None
-        if self._narrative_task is not None and not self._narrative_task.done():
-            return self._narrative_task
-        if not force and not self._needs_narrative_summary():
-            return None
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return None
-        self._narrative_task = loop.create_task(self._refresh_narrative_summary())
-        return self._narrative_task
-
-    async def _refresh_narrative_summary(self) -> None:
-        target_session = self.session_id
-        target_turns = self._completed_spoken_turns
-        current_task = asyncio.current_task()
-        try:
-            if (
-                self.state != "live"
-                or self.queue
-                or self.runtime.generation_lock.locked()
-                or not target_session
-            ):
-                return
-            recent_rows = self.store.all(
-                "SELECT j.text AS spoken_text, j.updated_at AS at, e.payload AS payload "
-                "FROM jobs j JOIN events e ON e.id = j.event_id "
-                "WHERE j.session_id = ? AND j.status = 'completed' "
-                "ORDER BY j.updated_at DESC LIMIT 8",
-                (target_session,),
-            )
-            recent_turns: list[dict[str, Any]] = []
-            for row in reversed(recent_rows):
-                raw_payload = row["payload"]
-                try:
-                    ev = json.loads(raw_payload) if isinstance(raw_payload, str) else (raw_payload or {})
-                except (TypeError, ValueError):
-                    ev = {}
-                if ev.get("type") == "idle":
-                    continue
-                recent_turns.append(
-                    {
-                        "speaker": ev.get("display_name") or "观众",
-                        "user_text": str(ev.get("text") or "")[:160],
-                        "spoken_text": str(row["spoken_text"] or "")[:160],
-                        "at": float(row["at"] or 0.0),
-                    }
-                )
-            if not recent_turns and not self.session_milestones:
-                return
-            llm = getattr(self.runtime, "llm", None)
-            if llm is None:
-                return
-            payload = {
-                "previous_summary": str(self.narrative_summary.get("text") or "")[:NARRATIVE_SUMMARY_MAX_CHARS],
-                "recent_turns": recent_turns,
-                "milestones": [dict(item) for item in self.session_milestones],
-            }
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        f"请把以下本场直播的近期氛围与事件片段压缩成不超过{NARRATIVE_SUMMARY_MAX_CHARS}字的一段中文小结，"
-                        "仅作叙事连贯与气氛参考，禁止编造未出现的人名、礼物、数值或承诺。"
-                    ),
-                },
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ]
-            llm_dict = getattr(llm, "__dict__", {})
-            raw_text = None
-            async with asyncio.timeout(NARRATIVE_SUMMARY_TIMEOUT_SECONDS):
-                with without_model_identity():
-                    if "summarize" in llm_dict and callable(llm_dict["summarize"]):
-                        raw_text = await llm_dict["summarize"](messages, max_tokens=220)
-                    elif "generate_text" in llm_dict and callable(llm_dict["generate_text"]):
-                        raw_text = await llm_dict["generate_text"](messages, max_tokens=220)
-                    elif "generate_json" in llm_dict and callable(llm_dict["generate_json"]):
-                        res = await llm_dict["generate_json"](
-                            messages,
-                            {
-                                "type": "object",
-                                "properties": {"summary": {"type": "string", "minLength": 1}},
-                                "required": ["summary"],
-                                "additionalProperties": False,
-                            },
-                            max_tokens=220,
-                        )
-                        raw_text = res.get("summary") if isinstance(res, dict) else res
-                    elif "generate" in llm_dict and callable(llm_dict["generate"]):
-                        res = await llm_dict["generate"](
-                            messages, self.runtime.character, "narrative_summary", ""
-                        )
-                        raw_text = getattr(res, "spoken_text", res)
-                    elif callable(getattr(llm, "summarize", None)):
-                        raw_text = await llm.summarize(messages, max_tokens=220)
-                    elif callable(getattr(llm, "generate_text", None)):
-                        raw_text = await llm.generate_text(messages, max_tokens=220)
-                    elif callable(getattr(llm, "generate_json", None)):
-                        res = await llm.generate_json(
-                            messages,
-                            {
-                                "type": "object",
-                                "properties": {"summary": {"type": "string", "minLength": 1}},
-                                "required": ["summary"],
-                                "additionalProperties": False,
-                            },
-                            max_tokens=220,
-                        )
-                        raw_text = res.get("summary") if isinstance(res, dict) else res
-                    elif callable(getattr(llm, "generate", None)):
-                        res = await llm.generate(
-                            messages, self.runtime.character, "narrative_summary", ""
-                        )
-                        raw_text = getattr(res, "spoken_text", res)
-            clean = " ".join(str(raw_text or "").split()).strip()
-            if not clean:
-                return
-            if len(clean) > NARRATIVE_SUMMARY_MAX_CHARS:
-                clean = clean[: NARRATIVE_SUMMARY_MAX_CHARS - 1].rstrip() + "…"
-            if self.state == "live" and self.session_id == target_session:
-                self.narrative_summary = {
-                    "text": clean,
-                    "updated_at": time.time(),
-                    "covered_turns": target_turns,
-                }
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            LOGGER.debug("直播叙事小结刷新静默降级", exc_info=True)
-        finally:
-            if self._narrative_task is current_task:
-                self._narrative_task = None
-
     async def _execute_live_plugin_intent(self, intent) -> None:
         plugin_id = str(getattr(intent, "plugin_id", "") or "").strip()
         action = str(getattr(intent, "action", "") or "").strip()
@@ -479,10 +318,6 @@ class LiveSessionRunnerMixin:
     async def _finalize_wind_down(self) -> None:
         self.state = "stopped"
         self._wind_down = None
-        narrative_task = getattr(self, "_narrative_task", None)
-        if narrative_task and not narrative_task.done():
-            narrative_task.cancel()
-        self._narrative_task = None
         self.online_songs.choices.clear()
         self.reset_poll()
         if self.overtime_theater.active:

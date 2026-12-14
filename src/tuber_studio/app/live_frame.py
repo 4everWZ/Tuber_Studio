@@ -34,7 +34,6 @@ def build_live_world_state_messages(
     activity_state: str = "",
     local_clock: str = "",
     cognitive_brief: dict[str, Any] | Any = None,
-    cognitive_tail: list[dict[str, Any]] | None = None,
     interrupted_spoken: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build compact stateless World-State prompt messages without ContextManager history."""
@@ -104,16 +103,6 @@ def build_live_world_state_messages(
     )
     if has_brief_content:
         slow_sections.append("【慢脑实时简报·CognitiveBrief】\n" + dump(brief_payload))
-    else:
-        narrative = getattr(live, "narrative_summary", None) or {}
-        narrative_text = str(narrative.get("text") or "").strip()
-        if narrative_text:
-            slow_sections.append("【本场气氛小结·仅供叙事连贯参考，非事实依据】\n" + narrative_text)
-    tail_turns = cognitive_tail
-    if tail_turns is None and brain is not None and callable(getattr(brain, "tail_turns", None)):
-        tail_turns = brain.tail_turns(limit=2, include_owner=False)
-    if tail_turns:
-        slow_sections.append("【近期实况对话片段】\n" + dump(tail_turns))
     if activity_state and str(activity_state).strip():
         slow_sections.append(str(activity_state).strip())
     if slow_sections:

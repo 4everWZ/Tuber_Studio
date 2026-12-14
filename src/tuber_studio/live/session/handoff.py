@@ -304,16 +304,6 @@ class LiveSessionHandoffMixin:
                         spoken,
                         kind=check.get("memory_kind") or "role_story",
                     )
-                new_turns = self._completed_spoken_turns - int(self.narrative_summary.get("covered_turns") or 0)
-                updated_at = float(self.narrative_summary.get("updated_at") or 0.0)
-                baseline = (
-                    updated_at if updated_at > 0 else float(getattr(self, "_session_started_at", 0.0) or 0.0)
-                )
-                elapsed = (time.time() - baseline) if baseline > 0 else 0.0
-                if (new_turns >= 10 or (elapsed >= 600.0 and new_turns >= 4)) and hasattr(
-                    self, "maybe_schedule_narrative_summary"
-                ):
-                    self.maybe_schedule_narrative_summary()
                 if hasattr(self, "arbiter") and event.get("platform") != "voice_bridge":
                     self.arbiter.push_cognitive_event(
                         {

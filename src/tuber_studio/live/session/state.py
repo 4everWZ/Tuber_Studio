@@ -147,13 +147,10 @@ class LiveSessionState:
         self.recent_activities = deque(maxlen=8)
         self.recent_gifts = deque(maxlen=12)
         self.session_milestones: deque[dict[str, Any]] = deque(maxlen=12)
-        self.narrative_summary: dict[str, Any] = {"text": "", "updated_at": 0.0, "covered_turns": 0}
         self._completed_spoken_turns: int = 0
-        self._narrative_task: asyncio.Task | None = None
         self._plugin_intent_cooldowns: dict[tuple[str, str], float] = {}
         self._owner_arrived: bool = False
         self.last_owner_seen_at: float | None = None
-        self._session_started_at: float = time.time()
         self._runner_live_decisions: bool = False
         self.lookup = LiveLookup()
         self.last_activity = time.monotonic()
@@ -199,17 +196,11 @@ class LiveSessionState:
         }
 
     def _clear_session_world_state(self) -> None:
-        task = self._narrative_task
-        if task is not None and not task.done():
-            task.cancel()
-        self._narrative_task = None
         self.session_milestones.clear()
-        self.narrative_summary = {"text": "", "updated_at": 0.0, "covered_turns": 0}
         self._completed_spoken_turns = 0
         self._plugin_intent_cooldowns.clear()
         self._owner_arrived = False
         self.last_owner_seen_at = None
-        self._session_started_at = time.time()
         self._runner_live_decisions = False
         self.interrupted_spoken = None
         if hasattr(self, "arbiter"):

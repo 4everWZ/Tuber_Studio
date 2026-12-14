@@ -699,7 +699,6 @@ class Runtime:
                 activity_state=activity_summary,
                 local_clock=local_clock,
                 cognitive_brief=getattr(brain, "brief", None),
-                cognitive_tail=brain.tail_turns(limit=2, include_owner=False) if brain is not None else None,
                 interrupted_spoken=interrupted_spoken,
             )
         else:

@@ -366,12 +366,6 @@ class DuplexArbiter:
                     self.session.current_id, self.session.task = None, None
                     self.session.playback = None
                     self.session.online_songs.sync()
-            if (
-                self.session.state == "live"
-                and not self.session.queue
-                and not self.session.runtime.generation_lock.locked()
-            ):
-                self.session.maybe_schedule_narrative_summary()
             if self.session.state == "winding_down":
                 await self.session._advance_wind_down()
 
@@ -435,12 +429,6 @@ class DuplexArbiter:
                     )
 
                 brief = await brain.maybe_refresh(reason=reason, character=char)
-                if brief.running_narrative:
-                    self.session.narrative_summary = {
-                        "text": _bounded_text(brief.running_narrative, limit=180),
-                        "updated_at": brief.updated_at or time.time(),
-                        "covered_turns": self.session._completed_spoken_turns,
-                    }
                 if (
                     brief.game_directives
                     and brief.revision > self._last_brief_revision_dispatched

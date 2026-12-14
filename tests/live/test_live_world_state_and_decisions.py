@@ -435,70 +435,6 @@ async def test_plugin_intent_executes_filters_confirmation_enforces_cooldown_and
     await _wait_for(lambda: not runtime.live.busy)
 
 
-async def test_narrative_summary_scheduling_preconditions_and_silent_degradation(runtime, monkeypatch):
-    await runtime.control("start")
-    live = runtime.live
-    live.record_milestone("chat", "今晚气氛好热闹")
-    live._completed_spoken_turns = 10
-
-    # Blocked when queue non-empty
-    live.queue.append("fake-job")
-    assert live.maybe_schedule_narrative_summary() is None
-    live.queue.clear()
-
-    # Blocked when generation_lock is locked
-    async with runtime.generation_lock:
-        assert live.maybe_schedule_narrative_summary() is None
-
-    # Blocked when state != live
-    await runtime.control("pause")
-    assert live.maybe_schedule_narrative_summary() is None
-    await runtime.control("resume")
-
-    # Runs non-blocking and caps at <=180 chars
-    async def long_summarize(messages, *, max_tokens=None):
-        return "开播后弹幕一直在聊夜间美食和点歌，" * 20
-
-    monkeypatch.setattr(runtime.llm, "summarize", long_summarize)
-    task = live.maybe_schedule_narrative_summary()
-    assert task is not None
-    await task
-    assert 0 < len(live.narrative_summary["text"]) <= 180
-    assert live.narrative_summary["covered_turns"] == 10
-
-    # Narrative summary appears with non-factual label in slow-changing user block
-    seen_frames: list[list[dict[str, Any]]] = []
-
-    async def capture_generate(messages, character, event_id, source_text=None):
-        seen_frames.append(messages)
-        return Reply(spoken_text="是呀。", reply_to=[event_id])
-
-    monkeypatch.setattr(runtime.llm, "generate", capture_generate)
-    await runtime.generate_reply(
-        "live:" + live.session_id,
-        runtime.character,
-        Event(event_id="ev-summary-check", text="气氛真好").model_dump(mode="json"),
-    )
-    assert any(
-        m["role"] == "user" and "【本场气氛小结·仅供叙事连贯参考，非事实依据】" in m["content"]
-        for m in seen_frames[0]
-    )
-
-    # Timeout / error degrades silently without breaking state or setting runtime.error
-    previous_summary = dict(live.narrative_summary)
-    live._completed_spoken_turns = 20
-
-    async def failing_summarize(messages, *, max_tokens=None):
-        raise TimeoutError("simulated timeout")
-
-    monkeypatch.setattr(runtime.llm, "summarize", failing_summarize)
-    task2 = live.maybe_schedule_narrative_summary()
-    assert task2 is not None
-    await task2
-    assert live.narrative_summary == previous_summary
-    assert runtime.error is None
-
-
 def _assert_no_defs_or_refs(node: Any) -> None:
     if isinstance(node, list):
         for item in node:
@@ -604,6 +540,12 @@ async def test_live_frame_injects_cognitive_brief_public_activity_and_single_sho
         speaking_hints=["保持轻松节奏"],
         game_directives=["visit_town"],
     )
+    runtime.live.cognitive_brain.record_spoken_receipt(
+        event_id="another-viewer",
+        speaker="另一位观众",
+        user_text="观众提问蓝桐籽",
+        spoken_text="与当前问题无关的旧回答",
+    )
     runtime.live.interrupted_spoken = "我刚想说今天镇上"
 
     captured_frames: list[list[dict[str, Any]]] = []
@@ -627,7 +569,8 @@ async def test_live_frame_injects_cognitive_brief_public_activity_and_single_sho
     assert "陪观众一起逛像素镇" in joined1
     assert "防风草大丰收" in joined1
     assert "不能在直播间泄露" not in joined1
-    assert "recent_spoken" not in joined1
+    assert "观众提问蓝桐籽" not in joined1
+    assert "与当前问题无关的旧回答" not in joined1
     snap1 = json.loads(
         next(m["content"] for m in frame1 if str(m.get("content") or "").startswith("直播间状态快照：")).split("：", 1)[1]
     )
