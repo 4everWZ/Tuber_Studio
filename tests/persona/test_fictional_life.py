@@ -125,3 +125,15 @@ async def test_public_memory_withdrawal_hides_dependent_story(runtime):
     runtime.store.execute("UPDATE memories SET active=0 WHERE id=?", (memory["id"],))
     assert service.public_sources(runtime.character["id"], 1, account_id="") == []
     assert service.snapshot(account_id="", character_id=runtime.character["id"], public=True)["next_intent"] == ""
+
+
+def test_bound_old_event_is_not_lost_to_recent_limit(store):
+    service = FictionalLifeService(store)
+    with store.db as db:
+        db.executemany("INSERT INTO fictional_life_events VALUES(?,?,?,?,?,?,?,?,0,1)", [
+            (str(index), "a", "whale", 1, f"故事{index}", float(index), '{"sources":[],"parents":[]}', 1)
+            for index in range(110)
+        ])
+    assert len(service.public_sources("whale", 1, account_id="a")) == 100
+    old = service.public_sources("whale", 1, account_id="a", bound_ids=("fictional_life:0",))
+    assert [row["text"] for row in old] == ["故事0"]

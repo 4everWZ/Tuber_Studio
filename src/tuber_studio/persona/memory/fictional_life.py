@@ -236,10 +236,19 @@ class FictionalLifeService:
     def public_sources(self, character_id: str, character_version: int, *, account_id: str,
                        bound_ids=(), material_query=None) -> list[dict[str, Any]]:
         del character_version  # Edits to a card do not erase that character's earlier stories.
-        rows = self.store.all("SELECT * FROM fictional_life_events WHERE account_id=? AND character_id=? "
-                              "AND public_allowed=1 AND archived=0 ORDER BY observed_at DESC LIMIT 100",
-                              (account_id, character_id))
         ids = set(bound_ids)
+        bound_event_ids = [str(value).removeprefix("fictional_life:") for value in ids
+                           if isinstance(value, str) and value.startswith("fictional_life:")]
+        if ids and not bound_event_ids:
+            return []
+        where = ""
+        params: tuple[Any, ...] = (account_id, character_id)
+        if ids:
+            where = " AND id IN (" + ",".join("?" for _ in bound_event_ids) + ")"
+            params += tuple(bound_event_ids)
+        rows = self.store.all("SELECT * FROM fictional_life_events WHERE account_id=? AND character_id=? "
+                              "AND public_allowed=1 AND archived=0" + where +
+                              " ORDER BY observed_at DESC" + ("" if ids else " LIMIT 100"), params)
         query = str(material_query or "").strip()
         result = []
         for row in rows:
