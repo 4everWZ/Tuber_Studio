@@ -40,7 +40,12 @@ from .repository import (
     _has_legacy_chat_lineage,
     _json,
 )
-from .turns import check_story_generation, dynamic_decision_messages, evaluate_native_dynamic, should_use_native_dynamic_turns
+from .turns import (
+    check_story_generation,
+    dynamic_decision_messages,
+    evaluate_native_dynamic,
+    should_use_native_dynamic_turns,
+)
 
 
 class DynamicsEvaluatorMixin:

@@ -8,7 +8,7 @@ from typing import Any
 from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.models import content_hash
 from ...core.store import dump
-from .compaction import SUMMARY_PREFIX, SUMMARIZATION_PROMPT
+from .compaction import SUMMARIZATION_PROMPT, SUMMARY_PREFIX
 
 WireItem = dict[str, Any]
 Turn = Sequence[WireItem]

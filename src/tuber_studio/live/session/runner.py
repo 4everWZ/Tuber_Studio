@@ -6,7 +6,6 @@ import json
 import logging
 import time
 from datetime import datetime
-from typing import Any
 
 from ...core.models import Event, Reply
 from ...infra.inference.omni_speech import sentences

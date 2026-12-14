@@ -19,7 +19,12 @@ from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, bind_mentions, reb
 from .evaluator import dynamic_decision_messages
 from .materials import source_links
 from .repository import _content_hash, _has_legacy_chat_lineage, _json
-from .turns import check_story_generation, evaluate_native_dynamic, revise_native_dynamic_caption, should_use_native_dynamic_turns
+from .turns import (
+    check_story_generation,
+    evaluate_native_dynamic,
+    revise_native_dynamic_caption,
+    should_use_native_dynamic_turns,
+)
 
 
 def _safe_rebase_mentions(text: str, mentions: list[dict]) -> list[dict]:

@@ -6,8 +6,19 @@ from dataclasses import dataclass
 
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
-from ...core.turns import check_model_request, defer_background_request, mark_model_request, prepare_model_request
-from .http_api import InferenceBudgetExceeded, InferenceQueueBusy, api_client, inference_model_card, response_json
+from ...core.turns import (
+    check_model_request,
+    defer_background_request,
+    mark_model_request,
+    prepare_model_request,
+)
+from .http_api import (
+    InferenceBudgetExceeded,
+    InferenceQueueBusy,
+    api_client,
+    inference_model_card,
+    response_json,
+)
 from .providers import parse_json_object
 
 
