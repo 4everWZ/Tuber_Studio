@@ -332,6 +332,7 @@ export interface AlwaysOnGoalItem {
   description?: string;
   trigger?: string;
   status: AlwaysOnGoalStatus;
+  pending_task_control?: "pause" | "resume" | "cancel" | null;
   priority?: number;
   risk_tier?: string;
   requires_approval?: boolean;

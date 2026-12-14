@@ -88,6 +88,12 @@ const GOAL_STATUS_LABELS: Record<string, string> = {
   failed: "未完成",
 };
 
+const GOAL_TASK_CONTROL_LABELS = {
+  pause: "等待原任务暂停",
+  resume: "等待原任务恢复",
+  cancel: "等待原任务取消",
+};
+
 const GOAL_DOMAIN_LABELS: Record<string, string> = {
   research: "调研",
   bilibili: "B 站运营",
@@ -992,7 +998,10 @@ export function TaskActivityDrawer({
               <ul className="chat-activity-list">
                 {alwaysOnGoals.map((goal) => {
                   const busyGoal = goalBusyId === goal.id;
-                  const statusLabel = GOAL_STATUS_LABELS[goal.status] || goal.status;
+                  const pendingControl = goal.pending_task_control;
+                  const statusLabel = pendingControl
+                    ? GOAL_TASK_CONTROL_LABELS[pendingControl]
+                    : GOAL_STATUS_LABELS[goal.status] || goal.status;
                   const domainLabel = GOAL_DOMAIN_LABELS[goal.domain || "general"] || goal.domain;
                   const isActive = goal.status === "active";
                   const isWaitingApproval = goal.status === "waiting_approval";
@@ -1010,7 +1019,7 @@ export function TaskActivityDrawer({
                         <strong>{goal.title}</strong>
                         <StatusPill
                           label={statusLabel}
-                          tone={drawerStatusTone(goal.status)}
+                          tone={drawerStatusTone(pendingControl ? "waiting" : goal.status)}
                           role="status"
                         />
                       </div>
@@ -1025,7 +1034,7 @@ export function TaskActivityDrawer({
                             <button
                               type="button"
                               data-goal-action="approve"
-                              disabled={busyGoal}
+                              disabled={busyGoal || Boolean(pendingControl)}
                               onClick={() => void applyAlwaysOnGoalAction(goal, "approve")}
                             >
                               批准执行
@@ -1035,7 +1044,7 @@ export function TaskActivityDrawer({
                             <button
                               type="button"
                               data-goal-action="pause"
-                              disabled={busyGoal}
+                              disabled={busyGoal || Boolean(pendingControl)}
                               onClick={() => void applyAlwaysOnGoalAction(goal, "pause")}
                             >
                               暂停
@@ -1045,7 +1054,7 @@ export function TaskActivityDrawer({
                             <button
                               type="button"
                               data-goal-action="resume"
-                              disabled={busyGoal}
+                              disabled={busyGoal || Boolean(pendingControl)}
                               onClick={() => void applyAlwaysOnGoalAction(goal, "resume")}
                             >
                               恢复

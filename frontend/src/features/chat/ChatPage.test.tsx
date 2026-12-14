@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { characterDisplayStore } from "@/shared/hooks/useCharacterDisplay";
 import { ChatPage } from "./ChatPage";
+import { type AlwaysOnGoalItem } from "./types";
 
 function sseResponse(frames: string[]): Response {
   const encoder = new TextEncoder();
@@ -1157,7 +1158,8 @@ describe("ChatPage", () => {
 
   it("displays Always-On Goals (active/waiting_approval/paused/completed) in #chat-activity and wires pause/resume/approve/cancel", async () => {
     const goalCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
-    let goalsStore = [
+    let rejectNextPause = true;
+    let goalsStore: AlwaysOnGoalItem[] = [
       {
         id: "g-active",
         title: "追踪星露谷春季任务",
@@ -1225,13 +1227,19 @@ describe("ChatPage", () => {
         const actionMatch = /^\/api\/v1\/agent\/goals\/([^/]+)\/(pause|resume|approve|cancel)$/.exec(url);
         if (actionMatch && method === "POST") {
           const [, goalId, act] = actionMatch;
+          if (act === "pause" && rejectNextPause) {
+            rejectNextPause = false;
+            return Response.json({ detail: "目标已更新，请再试" }, { status: 409 });
+          }
           const nextStatus =
             act === "pause"
               ? "paused"
               : act === "resume" || act === "approve"
                 ? "active"
                 : "cancelled";
-          goalsStore = goalsStore.map((g) => (g.id === goalId ? { ...g, status: nextStatus } : g));
+          goalsStore = goalsStore.map((g) => g.id === goalId
+            ? { ...g, status: nextStatus, pending_task_control: act === "pause" ? "pause" : null }
+            : g);
           return Response.json({ goal: goalsStore.find((g) => g.id === goalId) });
         }
         throw new Error(`Unexpected request: ${url}`);
@@ -1255,14 +1263,27 @@ describe("ChatPage", () => {
       expect(goalsBox?.textContent).toContain("昨日热评汇总");
     });
 
-    // Pause active goal
     const activeCard = container.querySelector('[data-always-on-goal-id="g-active"]')!;
-    fireEvent.click(activeCard.querySelector('[data-goal-action="pause"]')!);
+    const pause = activeCard.querySelector<HTMLButtonElement>('[data-goal-action="pause"]')!;
+    fireEvent.click(pause);
     await waitFor(() => {
-      expect(
-        goalCalls.some((c) => c.url === "/api/v1/agent/goals/g-active/pause" && c.method === "POST")
-      ).toBe(true);
-      expect(container.querySelector('[data-always-on-goal-id="g-active"]')?.getAttribute("data-goal-status")).toBe("paused");
+      expect(container.querySelector("#chat-activity-status")?.textContent).toContain("目标已更新，请再试");
+      expect(activeCard.getAttribute("data-goal-status")).toBe("active");
+      expect(pause.disabled).toBe(false);
+    });
+    fireEvent.click(pause);
+    await waitFor(() => {
+      expect(activeCard.textContent).toContain("等待原任务暂停");
+      expect(activeCard.querySelector<HTMLButtonElement>('[data-goal-action="resume"]')?.disabled).toBe(true);
+    });
+    // The server preserves this status across reads and eventually settles the bound task.
+    await act(async () => { document.dispatchEvent(new Event("operator-chat-changed")); });
+    expect(activeCard.textContent).toContain("等待原任务暂停");
+    goalsStore = goalsStore.map((goal) => goal.id === "g-active" ? { ...goal, pending_task_control: null } : goal);
+    await act(async () => { document.dispatchEvent(new Event("operator-chat-changed")); });
+    await waitFor(() => {
+      expect(activeCard.textContent).toContain("已暂停");
+      expect(activeCard.querySelector<HTMLButtonElement>('[data-goal-action="resume"]')?.disabled).toBe(false);
     });
 
     // Approve waiting_approval goal
