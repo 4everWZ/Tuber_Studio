@@ -12,8 +12,14 @@ from pydantic import ValidationError
 
 from ....core.identity import runtime_identity
 from ....core.models import content_hash
-from ....core.text import detect_reasoning_leak, operation_output_diagnostics, validate_operation_text
+from ....core.text import (
+    detect_reasoning_leak,
+    operation_character,
+    operation_output_diagnostics,
+    validate_operation_text,
+)
 from ....infra.platforms.bilibili.urls import COMMENT_ID
+from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.temporal import (
     build_volatile_tail,
     format_relative_elapsed,
@@ -40,12 +46,46 @@ from ...kernel.l2_bridge import (
 )
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
-from ..mentions import bind_mentions, detect_plain_mentions
+from ..mentions import MENTION_INSTRUCTION, bind_mentions, detect_plain_mentions
 from .materials import dynamic_model_material, recalled_source_ids, source_links
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
 DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
+
+
+def dynamic_decision_messages(character, recent_posts, public_sources, *, current_time):
+    """Build the structured compatibility prompt used by older operation providers."""
+    payload = {
+        "character": expressive_persona(operation_character(character)),
+        "current_time": current_time,
+        "recent_public_posts": [{"published_at": post.get("published_at")} for post in recent_posts],
+        "public_sources": public_sources,
+    }
+    return [
+        {
+            "role": "system",
+            "content": (
+                "用自己的口吻和关注你的人分享。今天想聊什么、想聊多长，由你决定。"
+                "public_incident是公开经历和原评论。published_reply 的 text 是带回执的回复，"
+                "original_comment 是来评，original_author 对应来评作者，reply_account_uid 对应回复账号。"
+                "public_comment 是读到的评论，watched_video 是读到的视频内容。"
+                "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
+                "有虚构标记的角色故事沿设定表达。"
+                "随想、创作、兴趣、日常观察、角色小故事或公开互动都可以独立成稿，篇幅随话题。"
+                "动态适合轻量单点分享、心情随想或视频预告；遇到多幕前后对比、系统架构图解或界面实操演示等高信息密度专题，动态里只做简短预热，完整展开留给视频成片。"
+                "看过的视频、读到的公开评论和自己的心情都能单独分享，也可以自然地一起聊。"
+                "几条素材在讲同一件事时可以合成一条。points 记录这次聊到的各个要点和对应的 source_ids。"
+                "相关记录的来源和状态用于判断是否有后续。有新发现或进展可以接着分享。"
+                "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
+                "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
+                + MENTION_INSTRUCTION +
+                "分享时选post，content写动态正文。暂缓时选wait，content留空。"
+                "reason说明决定，next_evaluation_seconds是下次评估间隔。"
+            ),
+        },
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, sort_keys=True)},
+    ]
 
 
 def should_use_native_dynamic_turns(service: Any) -> bool:
@@ -173,6 +213,8 @@ def _format_dynamic_sources(
             text = str(src.get("text") or "")
             note = f"（来自 {author}）" if author else ""
             lines.append(f"- {text}{note}{age_suffix}")
+        elif stype == "fictional_life_event":
+            lines.append(f"- [角色故事 · 虚构{age_suffix}] {src['text']}")
         else:
             text = src.get("text") or src.get("quote") or src.get("summary") or ""
             if text:

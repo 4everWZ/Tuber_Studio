@@ -13,19 +13,19 @@ from ....core.errors import SendLimitReached
 from ....core.identity import identity_messages, runtime_identity
 from ....core.meter import budgeted_json
 from ....core.models import content_hash
-from ....core.text import MAX_OPERATION_TEXT_BYTES, operation_character, operation_output_diagnostics
+from ....core.text import MAX_OPERATION_TEXT_BYTES, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme
-from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.delivery import memory_source_allowed
-from ....persona.control_specs import always_on_activity_enabled
+from ....persona.control_specs import always_on_activity_enabled, fictional_life_enabled
 from ....persona.memory import recall as recall_memory
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.fictional_life import FictionalLifeService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
-from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, mention_requests
+from ..mentions import MENTION_REQUESTS, mention_requests
 from .materials import (
     MaterialFilter,
     bound_episodes,
@@ -40,43 +40,7 @@ from .repository import (
     _has_legacy_chat_lineage,
     _json,
 )
-from .turns import evaluate_native_dynamic, should_use_native_dynamic_turns
-
-
-def dynamic_decision_messages(character, recent_posts, public_sources, *, current_time):
-    return [
-        {
-            "role": "system",
-            "content": (
-                "用自己的口吻和关注你的人分享。今天想聊什么、想聊多长，由你决定。"
-                "public_incident是公开经历和原评论。published_reply 的 text 是带回执的回复，"
-                "original_comment 是来评，original_author 对应来评作者，reply_account_uid 对应回复账号。"
-                "public_comment 是读到的评论，watched_video 是读到的视频内容。"
-                "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
-                "随想、创作、兴趣、日常观察、角色小故事或公开互动都可以独立成稿，篇幅随话题。"
-                "动态适合轻量单点分享、心情随想或视频预告；遇到多幕前后对比、系统架构图解或界面实操演示等高信息密度专题，动态里只做简短预热，完整展开留给视频成片。"
-                "看过的视频、读到的公开评论和自己的心情都能单独分享，也可以自然地一起聊。"
-                "几条素材在讲同一件事时可以合成一条。points 记录这次聊到的各个要点和对应的 source_ids。"
-                "相关记录的来源和状态用于判断是否有后续。有新发现或进展可以接着分享。"
-                "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
-                "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
-                + MENTION_INSTRUCTION +
-                "分享时选post，content写动态正文。暂缓时选wait，content留空。"
-                "reason说明决定，next_evaluation_seconds是下次评估间隔。"
-            ),
-        },
-        {
-            "role": "user",
-            "content": _json(
-                {
-                    "character": expressive_persona(operation_character(character)),
-                    "current_time": current_time,
-                    "recent_public_posts": [{"published_at": post.get("published_at")} for post in recent_posts],
-                    "public_sources": public_sources,
-                }
-            ),
-        },
-    ]
+from .turns import dynamic_decision_messages, evaluate_native_dynamic, should_use_native_dynamic_turns
 
 
 class DynamicsEvaluatorMixin:
@@ -217,8 +181,8 @@ class DynamicsEvaluatorMixin:
         scope, preference = self._memory_preference()
         result = []
         if preference["enabled"]:
-            result = self.daily_memory.public_incident_sources(char["id"], char["version"],
-                                                                material_query=query, bound_ids=bound_ids)
+            result.extend(self.daily_memory.public_incident_sources(char["id"], char["version"],
+                                                                  material_query=query, bound_ids=bound_ids))
             result.extend(self.daily_memory.public_experience_sources(char["id"], char["version"],
                                                                      material_query=query, bound_ids=bound_ids))
         if scope and preference["enabled"]:
@@ -248,6 +212,12 @@ class DynamicsEvaluatorMixin:
         if preference["revision"]:
             for source in result:
                 source["memory_preference_revision"] = preference["revision"]
+        story_ids = [identifier for identifier in bound_ids if identifier.startswith("fictional_life:")]
+        if account_id and (story_ids or not bound_ids and not query.resource and fictional_life_enabled(self.store)):
+            life = getattr(self.runtime, "fictional_life", None)
+            if life is None:
+                life = self.runtime.fictional_life = FictionalLifeService(self.store)
+            result.extend(life.public_sources(char["id"], char["version"], account_id=account_id, bound_ids=story_ids))
         has_account = any(row[1] == "account_id" for row in self.store.db.execute("PRAGMA table_info(drafts)"))
         scoped = bool(account_id and has_account)
         account_column = "d.account_id" if has_account else "NULL AS account_id"
@@ -524,7 +494,7 @@ class DynamicsEvaluatorMixin:
         recalled_ids = {source["id"] for source in data.get("read_sources", ())}
         memory_dependencies = [
             s for s in sources if s["id"] not in selected_ids
-            and (s["id"] in recalled_ids or s.get("memory_version")
+            and (s["id"] in recalled_ids or s.get("memory_version") or s.get("type") == "fictional_life_event"
                  or s["id"].startswith(("memory:", "experience:", "incident:")))
         ]
         if selected and memory_dependencies:
