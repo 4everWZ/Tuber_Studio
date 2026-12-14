@@ -99,8 +99,7 @@ def build_owner_chat_context(
     history: tuple | list = (),
     extra_context=None,
     memory_notes: tuple | list = (),
-    daily_routine: str = "",
-    anti_template_hint: str = "",
+    activity_state: str = "",
     local_clock: str = "",
 ) -> list[dict[str, str]]:
     """Assemble owner-chat prompt messages via L2 ContextTree when available."""
@@ -115,7 +114,7 @@ def build_owner_chat_context(
             operating_account=account_facts,
             memories=list(memories),
             memory_scope="owner",
-            daily_routine=daily_routine,
+            activity_state=activity_state,
             memories_in_user=True,
         )
         tree = create_tree(base)
@@ -124,7 +123,6 @@ def build_owner_chat_context(
             history=list(history),
             current_message=str(event.get("text") or ""),
             extra_context=extra_context,
-            anti_template_hint=anti_template_hint,
             local_clock=local_clock,
             include_rule_anchor=False,
         )
@@ -142,8 +140,7 @@ def build_owner_chat_context(
         "operator_chat",
         history=list(history),
         operating_account=account_facts,
-        daily_routine=daily_routine,
-        anti_template_hint=anti_template_hint,
+        activity_state=activity_state,
         local_clock=local_clock,
         include_rule_anchor=False,
     )

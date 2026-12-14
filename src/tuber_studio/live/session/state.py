@@ -142,13 +142,13 @@ class LiveSessionState:
         self.recent_barrage = deque(maxlen=20)
         self.recent_activities = deque(maxlen=8)
         self.recent_gifts = deque(maxlen=12)
-        self.recent_spoken: deque[dict[str, Any]] = deque(maxlen=8)
         self.session_milestones: deque[dict[str, Any]] = deque(maxlen=12)
         self.narrative_summary: dict[str, Any] = {"text": "", "updated_at": 0.0, "covered_turns": 0}
         self._completed_spoken_turns: int = 0
         self._narrative_task: asyncio.Task | None = None
         self._plugin_intent_cooldowns: dict[tuple[str, str], float] = {}
         self._owner_arrived: bool = False
+        self.last_owner_seen_at: float | None = None
         self._session_started_at: float = time.time()
         self._runner_live_decisions: bool = False
         self.lookup = LiveLookup()
@@ -187,12 +187,12 @@ class LiveSessionState:
         if task is not None and not task.done():
             task.cancel()
         self._narrative_task = None
-        self.recent_spoken.clear()
         self.session_milestones.clear()
         self.narrative_summary = {"text": "", "updated_at": 0.0, "covered_turns": 0}
         self._completed_spoken_turns = 0
         self._plugin_intent_cooldowns.clear()
         self._owner_arrived = False
+        self.last_owner_seen_at = None
         self._session_started_at = time.time()
         self._runner_live_decisions = False
 
@@ -208,7 +208,7 @@ class LiveSessionState:
         return entry
 
     def _has_session_history(self) -> bool:
-        if self._completed_spoken_turns > 0 or self.recent_spoken:
+        if self._completed_spoken_turns > 0:
             return True
         if not self.session_id:
             return False
@@ -237,14 +237,16 @@ class LiveSessionState:
         ).get("schedule", {})
         room_ctx = self.room_context(event)
         plugin_contexts = self.plugin_registry.collect_prompt_contexts(self, event)
-        recent_spoken = [dict(item) for item in self.recent_spoken]
         milestones = [dict(item) for item in self.session_milestones]
         meta = (event.get("metadata") or {}) if isinstance(event, dict) else {}
+        owner_recently_present = (
+            self.last_owner_seen_at is not None
+            and (time.monotonic() - self.last_owner_seen_at) <= 600.0
+        )
         owner_present = bool(
-            self._owner_arrived
+            owner_recently_present
             or meta.get("_is_owner")
             or meta.get("_actor_tier") == "bound_owner"
-            or any(item.get("speaker_tier") == "bound_owner" for item in recent_spoken)
         )
         visual_scene = None
         if isinstance(scene, LiveScene) and self.session_id and scene.current(self.session_id):
@@ -259,7 +261,6 @@ class LiveSessionState:
             "schedule": schedule_snap,
             "room_context": room_ctx,
             "plugin_contexts": plugin_contexts,
-            "recent_spoken": recent_spoken,
             "session_milestones": milestones,
             "visual_scene": visual_scene,
         }

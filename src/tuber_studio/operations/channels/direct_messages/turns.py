@@ -7,13 +7,12 @@ from typing import Any
 from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
-from ....persona.context.anti_template import (
+from ....persona.context.temporal import (
     build_activity_recency_hint,
-    build_anti_template_hint,
     format_volatile_clock,
 )
-from ....persona.control_specs import daily_routine_enabled
-from ....persona.memory.daily import DailyRoutineService
+from ....persona.control_specs import always_on_activity_enabled
+from ....persona.memory.activity_state import AlwaysOnActivityService
 from ...kernel.control import resolve_operation_actor
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
@@ -95,21 +94,15 @@ async def generate_native_dm_reply(
         getattr(getattr(service, "operations", None), "policy", lambda: {})().get("business_timezone")
         or "Asia/Taipei"
     )
-    routine_summary = ""
-    if daily_routine_enabled(service.store):
-        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(service.store)
-        routine_summary = routine_svc.current_period_summary(
+    activity_summary = ""
+    if always_on_activity_enabled(service.store):
+        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
+        activity_summary = activity_svc.prompt_summary(
             character["id"],
+            scope="public",
+            account_id=str(draft.get("account_id") or ""),
             tz_name=tz_name,
-            character=character,
         )
-    anti_template_hint = build_anti_template_hint(
-        service.store,
-        account_id=str(draft.get("account_id") or ""),
-        character_id=str(character.get("id") or ""),
-        channel="direct_message",
-        character=character,
-    )
     local_clock = format_volatile_clock(tz_name=tz_name)
     activity_recency = build_activity_recency_hint(
         service.store,
@@ -125,7 +118,7 @@ async def generate_native_dm_reply(
         operating_account=snapshot,
         memories=unified_public,
         memory_scope="public",
-        daily_routine=routine_summary,
+        activity_state=activity_summary,
         memories_in_user=True,
         speaker={"uid": peer_uid, "name": peer_name, "relationship": relationship, "actor_identity": peer_identity},
         actor_identity=peer_identity,
@@ -146,7 +139,6 @@ async def generate_native_dm_reply(
         owner_address=owner_address_label(character),
         peer_identity=peer_identity,
         objective=objective,
-        anti_template_hint=anti_template_hint,
         local_clock=local_clock,
         activity_recency=activity_recency,
         unreadable_media=bool(event.get("media_unreadable")),

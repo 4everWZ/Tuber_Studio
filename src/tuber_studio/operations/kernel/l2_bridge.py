@@ -459,7 +459,7 @@ except ImportError:
         node_id: str = "base",
         title: str = "Base",
         anecdotes: tuple | list = (),
-        daily_routine: str = "",
+        activity_state: str = "",
         memories_in_user: bool = False,
         **_extra: Any,
     ) -> ContextNode:
@@ -490,6 +490,8 @@ except ImportError:
                 mem_lines.append(f"- {item.strip()}")
         if mem_lines:
             user_sections.append("公开可见的长期记忆：\n" + "\n".join(mem_lines))
+        if activity_state and str(activity_state).strip():
+            user_sections.append(str(activity_state).strip())
         degraded = False
         if video_material:
             vtext, degraded, _ = format_video_base_text(
@@ -566,8 +568,6 @@ except ImportError:
         objective: str = "",
         extra_context: dict[str, Any] | None = None,
         branch_id: str | None = None,
-        daily_routine: str = "",
-        anti_template_hint: str = "",
         local_clock: str = "",
         unreadable_media: bool = False,
         include_rule_anchor: bool = True,
@@ -626,8 +626,6 @@ except ImportError:
         extra_context: dict[str, Any] | None = None,
         addressing: dict[str, Any] | None = None,
         video_author: dict[str, Any] | None = None,
-        daily_routine: str = "",
-        anti_template_hint: str = "",
         local_clock: str = "",
         unreadable_media: bool = False,
         include_rule_anchor: bool = True,
@@ -735,8 +733,6 @@ except ImportError:
         parent_id: str | None = None,
         branch_id: str | None = None,
         objective: str = "",
-        daily_routine: str = "",
-        anti_template_hint: str = "",
         local_clock: str = "",
         unreadable_media: bool = False,
         include_rule_anchor: bool = True,

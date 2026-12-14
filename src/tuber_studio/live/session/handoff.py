@@ -225,23 +225,15 @@ class LiveSessionHandoffMixin:
             elif event["type"] != "idle" and event["platform"] != HANDOFF_PLATFORM:
                 if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
-                self.recent_spoken.append(
-                    {
-                        "event_id": event["event_id"],
-                        "speaker": event.get("display_name") or "观众",
-                        "speaker_tier": meta.get("_actor_tier") or "stranger",
-                        "user_text": str(event.get("text") or "")[:160],
-                        "spoken_text": spoken[:160],
-                        "at": time.time(),
-                    }
-                )
                 self._completed_spoken_turns += 1
-                if (meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner") and not self._owner_arrived:
-                    self._owner_arrived = True
-                    self.record_milestone(
-                        "owner_arrival",
-                        f"号主 {event.get('display_name') or '号主'} 到场互动",
-                    )
+                if meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner":
+                    self.last_owner_seen_at = time.monotonic()
+                    if not self._owner_arrived:
+                        self._owner_arrived = True
+                        self.record_milestone(
+                            "owner_arrival",
+                            f"号主 {event.get('display_name') or '号主'} 到场互动",
+                        )
                 if event["type"] == "gift":
                     gift_ctx = meta.get("gift_context") if isinstance(meta.get("gift_context"), dict) else {}
                     coins = int(

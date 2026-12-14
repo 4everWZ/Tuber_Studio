@@ -47,6 +47,8 @@ def test_persona_specs_and_model_field_coverage():
     targets = {spec.target for spec in specs}
     assert {
         "scene_mode",
+        "always_on_activity_enabled",
+        "memory_dreaming_enabled",
         "voice.profile",
         "pets.enabled",
         "pets.selected_asset_id",

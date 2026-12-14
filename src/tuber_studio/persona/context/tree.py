@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from ...core.agent_types import ContextNode, ContextTree, MemoryItem, MemoryScope, parse_memory_scope
 from ..self_model import build_metacognitive_profile, render_self_model_prompt
-from .anti_template import build_volatile_tail, format_relative_elapsed
 from .subtitles import timestamp
+from .temporal import build_volatile_tail, format_relative_elapsed
 
 DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000
 DEFAULT_SEGMENT_SLICE_MAX_CHARS = 6_000
@@ -534,7 +534,7 @@ def build_base_node(
     memories: Iterable[MemoryItem | dict[str, Any] | str] = (),
     memory_scope: str | MemoryScope = MemoryScope.PUBLIC,
     anecdotes: Sequence[Any] = (),
-    daily_routine: str = "",
+    activity_state: str = "",
     memories_in_user: bool = False,
     video_material: dict[str, Any] | None = None,
     first_impression: str = "",
@@ -591,8 +591,8 @@ def build_base_node(
             messages.append({"role": "user", "content": "\n\n".join(slow_user_parts)})
     elif anecdote_block := _format_anecdotes_block(anecdotes):
         messages.append({"role": "user", "content": anecdote_block})
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
+    if activity_state and str(activity_state).strip():
+        messages.append({"role": "user", "content": str(activity_state).strip()})
     degraded = False
     meta = dict(metadata or {})
 
@@ -682,8 +682,6 @@ def fork_top_level_comment_branch(
     objective: str = "",
     extra_context: dict[str, Any] | None = None,
     branch_id: str | None = None,
-    daily_routine: str = "",
-    anti_template_hint: str = "",
     local_clock: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
@@ -691,8 +689,6 @@ def fork_top_level_comment_branch(
 ) -> ContextNode:
     """Fork a top-level video comment/reaction branch sharing the immutable Video Base."""
     messages: list[dict[str, Any]] = []
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
     lines = ["【当前分支：视频评论区主评】"]
     if existing_hot_comments:
         lines.append("当前评论区已有部分热门/近期评论（避免跟风复读相同内容）：")
@@ -713,7 +709,6 @@ def fork_top_level_comment_branch(
     )
     messages.append({"role": "user", "content": "\n".join(lines)})
     if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
         unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
         local_clock=local_clock,
         activity_recency=activity_recency,
@@ -811,8 +806,6 @@ def fork_comment_floor_branch(
     extra_context: dict[str, Any] | None = None,
     addressing: dict[str, Any] | None = None,
     video_author: dict[str, Any] | None = None,
-    daily_routine: str = "",
-    anti_template_hint: str = "",
     local_clock: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
@@ -834,8 +827,6 @@ def fork_comment_floor_branch(
     by_id = {item["comment_id"]: item for item in normalized_items if item["comment_id"]}
 
     messages: list[dict[str, Any]] = []
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
     header = [f"【当前分支：评论楼内对话 (root_id={root_str})】"]
     is_self_channel = bool(video_author and video_author.get("is_self"))
     if video_author:
@@ -962,7 +953,6 @@ def fork_comment_floor_branch(
     )
     messages.append({"role": "user", "content": "\n".join(cue_lines)})
     if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
         unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
         local_clock=local_clock,
         activity_recency=activity_recency,
@@ -996,8 +986,6 @@ def fork_dm_session_branch(
     parent_id: str | None = None,
     branch_id: str | None = None,
     objective: str = "",
-    daily_routine: str = "",
-    anti_template_hint: str = "",
     local_clock: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
@@ -1036,8 +1024,6 @@ def fork_dm_session_branch(
             "外部私信严禁泄露号主私有信息或后台控制面。"
         )
     messages: list[dict[str, Any]] = []
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
     messages.append(
         {
             "role": "user",
@@ -1100,7 +1086,6 @@ def fork_dm_session_branch(
         or _detect_unreadable_dm_media(open_messages)
     )
     if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
         unreadable_media=detected_unreadable,
         local_clock=local_clock,
         activity_recency=activity_recency,
@@ -1131,16 +1116,12 @@ def fork_owner_chat_branch(
     extra_context: dict[str, Any] | None = None,
     parent_id: str | None = None,
     branch_id: str | None = None,
-    daily_routine: str = "",
-    anti_template_hint: str = "",
     local_clock: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = False,
 ) -> ContextNode:
     """Fork an owner chat branch from a Base node while keeping Base prefix byte-identical."""
     messages: list[dict[str, Any]] = []
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
     for item in history:
         role = str(item.get("role") or "").strip()
         if role not in {"user", "assistant", "tool"}:
@@ -1157,7 +1138,6 @@ def fork_owner_chat_branch(
     if current_message:
         messages.append({"role": "user", "content": current_message})
     if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
         unreadable_media=unreadable_media,
         local_clock=local_clock,
         include_rule_anchor=include_rule_anchor,

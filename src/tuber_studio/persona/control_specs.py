@@ -32,8 +32,10 @@ from .memory.daily.models import contains_memory_credential
 from .memory.unified import UnifiedMemoryStore, delete_memory, save_memory, update_memory
 
 PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
-PERSONA_DAILY_ROUTINE_ENABLED_KEY = "persona_daily_routine_enabled"
-DEFAULT_DAILY_ROUTINE_ENABLED = True
+PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY = "persona_always_on_activity_enabled"
+DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED = True
+PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
+DEFAULT_MEMORY_DREAMING_ENABLED = True
 VALID_SCENE_MODES: tuple[str, ...] = ("daily", "radio", "gaming", "casual")
 SceneMode = Literal["daily", "radio", "gaming", "casual"]
 DEFAULT_SCENE_MODE: SceneMode = "daily"
@@ -284,12 +286,20 @@ def effective_scene_mode(store: Any) -> SceneMode:
     return base_scene_mode(store)
 
 
-def daily_routine_enabled(store: Any) -> bool:
-    """Return persistent daily_routine_enabled flag from store, defaulting to True."""
+def always_on_activity_enabled(store: Any) -> bool:
+    """Return persistent always_on_activity_enabled flag from store, defaulting to True."""
     if store is None or not callable(getattr(store, "get", None)):
-        return DEFAULT_DAILY_ROUTINE_ENABLED
-    raw = store.get(PERSONA_DAILY_ROUTINE_ENABLED_KEY, DEFAULT_DAILY_ROUTINE_ENABLED)
-    return bool(raw) if isinstance(raw, bool) else DEFAULT_DAILY_ROUTINE_ENABLED
+        return DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED
+    raw = store.get(PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY, DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED)
+    return bool(raw) if isinstance(raw, bool) else DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED
+
+
+def memory_dreaming_enabled(store: Any) -> bool:
+    """Return persistent memory_dreaming_enabled flag from store, defaulting to True."""
+    if store is None or not callable(getattr(store, "get", None)):
+        return DEFAULT_MEMORY_DREAMING_ENABLED
+    raw = store.get(PERSONA_MEMORY_DREAMING_ENABLED_KEY, DEFAULT_MEMORY_DREAMING_ENABLED)
+    return bool(raw) if isinstance(raw, bool) else DEFAULT_MEMORY_DREAMING_ENABLED
 
 
 def effective_performance(store: Any) -> dict[str, Any]:
@@ -520,10 +530,18 @@ def _build_specs() -> list[ControlFieldSpec]:
             allowed_scopes=_PERSISTENT_AND_SESSION,
         ),
         _custom_spec(
-            "daily_routine_enabled",
-            "每日作息日程开关",
+            "always_on_activity_enabled",
+            "全天候活动状态注入开关",
             {"type": "boolean"},
-            description="开启或关闭跨渠道每日作息日程生成与上下文注入",
+            description="开启或关闭基于真实 SQLite 记录的近期活动状态快照与上下文注入",
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_ONLY,
+        ),
+        _custom_spec(
+            "memory_dreaming_enabled",
+            "后台记忆整理（Dreaming）开关",
+            {"type": "boolean"},
+            description="开启或关闭基于已核实回执的后台长期记忆蒸馏整理",
             risk_tier="T0",
             allowed_scopes=_PERSISTENT_ONLY,
         ),
@@ -642,9 +660,9 @@ def _validate_target_value(target: str, value: Any) -> Any:
         if mode not in VALID_SCENE_MODES:
             raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
         return mode
-    if target == "daily_routine_enabled":
+    if target in {"always_on_activity_enabled", "memory_dreaming_enabled"}:
         if type(value) is not bool:
-            raise ValueError("daily_routine_enabled 必须为布尔值")
+            raise ValueError(f"{target} 必须为布尔值")
         return value
     if target == "pets.enabled":
         if type(value) is not bool:
@@ -745,7 +763,8 @@ class PersonaControlProvider:
         harvester_cfg = _harvester_config(runtime)
         return {
             "scene_mode": scene_mode,
-            "daily_routine_enabled": daily_routine_enabled(store),
+            "always_on_activity_enabled": always_on_activity_enabled(store),
+            "memory_dreaming_enabled": memory_dreaming_enabled(store),
             "voice": {
                 "profile": canonical_voice_id(str(char.get("voice_profile") or "")),
             },
@@ -950,10 +969,16 @@ class PersonaControlProvider:
             store.set(PERSONA_SCENE_MODE_KEY, val)
             return val
 
-        if op.target == "daily_routine_enabled":
+        if op.target == "always_on_activity_enabled":
             if store is None:
                 raise ValueError("当前运行时未挂载存储")
-            store.set(PERSONA_DAILY_ROUTINE_ENABLED_KEY, bool(val))
+            store.set(PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY, bool(val))
+            return bool(val)
+
+        if op.target == "memory_dreaming_enabled":
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            store.set(PERSONA_MEMORY_DREAMING_ENABLED_KEY, bool(val))
             return bool(val)
 
         if op.target == "voice.profile":
@@ -1008,20 +1033,23 @@ class PersonaControlProvider:
 
 
 __all__ = [
-    "DEFAULT_DAILY_ROUTINE_ENABLED",
+    "DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED",
+    "DEFAULT_MEMORY_DREAMING_ENABLED",
     "DEFAULT_SCENE_MODE",
-    "PERSONA_DAILY_ROUTINE_ENABLED_KEY",
+    "PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY",
     "PERSONA_INTERNAL_ONLY_FIELDS",
+    "PERSONA_MEMORY_DREAMING_ENABLED_KEY",
     "PERSONA_SCENE_MODE_KEY",
     "PersonaControlProvider",
     "SCENE_MODE_LABELS",
     "SceneMode",
     "VALID_SCENE_MODES",
     "active_persona_overrides",
+    "always_on_activity_enabled",
     "base_scene_mode",
     "clear_persona_overrides",
-    "daily_routine_enabled",
     "effective_performance",
     "effective_scene_mode",
+    "memory_dreaming_enabled",
     "sanitize_public_memory_text",
 ]

@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from datetime import datetime
+from typing import Any
 
 from ...core.identity import without_model_identity
 from ...core.models import Event, Reply
@@ -341,14 +342,38 @@ class LiveSessionRunnerMixin:
                 or not target_session
             ):
                 return
-            if not self.recent_spoken and not self.session_milestones:
+            recent_rows = self.store.all(
+                "SELECT j.text AS spoken_text, j.updated_at AS at, e.payload AS payload "
+                "FROM jobs j JOIN events e ON e.id = j.event_id "
+                "WHERE j.session_id = ? AND j.status = 'completed' "
+                "ORDER BY j.updated_at DESC LIMIT 8",
+                (target_session,),
+            )
+            recent_turns: list[dict[str, Any]] = []
+            for row in reversed(recent_rows):
+                raw_payload = row["payload"]
+                try:
+                    ev = json.loads(raw_payload) if isinstance(raw_payload, str) else (raw_payload or {})
+                except (TypeError, ValueError):
+                    ev = {}
+                if ev.get("type") == "idle":
+                    continue
+                recent_turns.append(
+                    {
+                        "speaker": ev.get("display_name") or "观众",
+                        "user_text": str(ev.get("text") or "")[:160],
+                        "spoken_text": str(row["spoken_text"] or "")[:160],
+                        "at": float(row["at"] or 0.0),
+                    }
+                )
+            if not recent_turns and not self.session_milestones:
                 return
             llm = getattr(self.runtime, "llm", None)
             if llm is None:
                 return
             payload = {
                 "previous_summary": str(self.narrative_summary.get("text") or "")[:NARRATIVE_SUMMARY_MAX_CHARS],
-                "recent_spoken": [dict(item) for item in self.recent_spoken],
+                "recent_turns": recent_turns,
                 "milestones": [dict(item) for item in self.session_milestones],
             }
             messages = [

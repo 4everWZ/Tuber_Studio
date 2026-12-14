@@ -228,8 +228,7 @@ class ContextManager:
         history=(),
         operating_account=None,
         actor_formatter=None,
-        daily_routine="",
-        anti_template_hint="",
+        activity_state="",
         local_clock="",
         unreadable_media=False,
         include_rule_anchor=True,
@@ -242,8 +241,7 @@ class ContextManager:
             history=history,
             operating_account=operating_account,
             actor_formatter=actor_formatter,
-            daily_routine=daily_routine,
-            anti_template_hint=anti_template_hint,
+            activity_state=activity_state,
             local_clock=local_clock,
             unreadable_media=unreadable_media,
             include_rule_anchor=include_rule_anchor,
@@ -272,7 +270,7 @@ class ContextManager:
     async def prepare(
         self, scope, character, event, relationship=None, mode="live", *, evidence=None, output_tokens=None,
         extra=(), daily_memory_enabled=True, on_memory=None, operating_account=None,
-        daily_routine="", anti_template_hint="", local_clock="", unreadable_media=False,
+        activity_state="", local_clock="", unreadable_media=False,
         include_rule_anchor=True,
     ):
         row = self.window(scope, character)
@@ -285,8 +283,7 @@ class ContextManager:
             history=history,
             operating_account=operating_account,
             actor_formatter=self.actor_formatter,
-            daily_routine=daily_routine,
-            anti_template_hint=anti_template_hint,
+            activity_state=activity_state,
             local_clock=local_clock,
             unreadable_media=unreadable_media,
             include_rule_anchor=include_rule_anchor,

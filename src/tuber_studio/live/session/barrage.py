@@ -123,6 +123,10 @@ class LiveSessionBarrageMixin:
             if filtered:
                 status, reason = filtered
                 return {"id": None, "status": status, "reason": reason}
+            if event.platform != HANDOFF_PLATFORM and (
+                event.metadata.get("_is_owner") or event.metadata.get("_actor_tier") == "bound_owner"
+            ):
+                self.last_owner_seen_at = time.monotonic()
             if event.type == "chat" and event.platform != HANDOFF_PLATFORM and (text := clean_barrage(event.text)):
                 self.recent_barrage.append({
                     "platform": event.platform,

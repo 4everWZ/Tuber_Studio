@@ -15,7 +15,7 @@ from tuber_studio.operations.channels.dynamics.turns import (
     _format_dynamic_sources,
     evaluate_native_dynamic,
 )
-from tuber_studio.persona.context.anti_template import (
+from tuber_studio.persona.context.temporal import (
     VOLATILE_RULE_ANCHOR,
     build_activity_recency_hint,
     build_volatile_tail,

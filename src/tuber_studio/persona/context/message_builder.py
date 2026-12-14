@@ -13,7 +13,7 @@ from ...core.text import operation_character
 from ..characters.background import front_background
 from ..characters.front_persona import expressive_persona, persona_instructions
 from ..self_model import situation_evidence_boundaries
-from .anti_template import build_volatile_tail
+from .temporal import build_volatile_tail
 
 SYSTEM_RULES = (
     "以当前角色的第一人称接话，语气随说话对象和话题变化。角色设定："
@@ -37,8 +37,7 @@ def build_messages(
     operating_account=None,
     actor_formatter=None,
     actor_identity=None,
-    daily_routine="",
-    anti_template_hint="",
+    activity_state="",
     local_clock="",
     unreadable_media=False,
     include_rule_anchor=True,
@@ -60,8 +59,7 @@ def build_messages(
         messages[1]["content"] += "\n" + "\n".join(situation_evidence_boundaries(character))
         if mode == "comment_draft":
             messages[1]["content"] += (
-                "\n公屏评论像真实 B 站观众一样写 1-2 句有活人感的短评或回复，每条换着用不同句式开局，"
-                "避开模板化重复起手式与角色禁用词，绝不说脏话或写八股总结。"
+                "\n公屏评论写 1-2 句简短自然的口语短评或回复，不虚构未发生的事实，绝不说脏话或写八股总结。"
             )
     else:
         messages[1]["content"] += (
@@ -158,13 +156,10 @@ def build_messages(
                 resolved_identity["is_owner"] = bool(live_meta.get("_is_owner")) or verified_tier == "bound_owner"
         if isinstance(resolved_identity, dict) and resolved_identity:
             optional["actor_identity"] = resolved_identity
-    if daily_routine and str(daily_routine).strip():
-        optional["daily_routine"] = str(daily_routine).strip()
-    if operator_chat:
-        if anti_template_hint and str(anti_template_hint).strip():
-            optional["anti_template_hint"] = str(anti_template_hint).strip()
-        if local_clock and str(local_clock).strip():
-            optional["local_clock"] = str(local_clock).strip()
+    if activity_state and str(activity_state).strip():
+        optional["activity_state"] = str(activity_state).strip()
+    if operator_chat and local_clock and str(local_clock).strip():
+        optional["local_clock"] = str(local_clock).strip()
     if actors:
         optional.update(
             self_actor=actors["self_actor"],
@@ -187,7 +182,6 @@ def build_messages(
     )
     if not operator_chat and (
         tail := build_volatile_tail(
-            anti_template_hint=anti_template_hint,
             unreadable_media=resolved_unreadable,
             local_clock=local_clock,
             include_rule_anchor=include_rule_anchor,

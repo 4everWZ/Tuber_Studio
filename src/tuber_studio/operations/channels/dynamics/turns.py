@@ -11,15 +11,14 @@ from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics, validate_operation_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID
-from ....persona.context.anti_template import (
+from ....persona.context.temporal import (
     build_activity_recency_hint,
-    build_anti_template_hint,
     build_volatile_tail,
     format_relative_elapsed,
     format_volatile_clock,
 )
-from ....persona.control_specs import daily_routine_enabled
-from ....persona.memory.daily import DailyRoutineService
+from ....persona.control_specs import always_on_activity_enabled
+from ....persona.memory.activity_state import AlwaysOnActivityService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
     ContextNode,
@@ -316,21 +315,15 @@ async def evaluate_native_dynamic(
         (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
         or "Asia/Taipei"
     )
-    routine_summary = ""
-    if daily_routine_enabled(service.store):
-        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(service.store)
-        routine_summary = routine_svc.current_period_summary(
+    activity_summary = ""
+    if always_on_activity_enabled(service.store):
+        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
+        activity_summary = activity_svc.prompt_summary(
             char["id"],
+            scope="public",
+            account_id=str(evaluation_account or ""),
             tz_name=tz_name,
-            character=char,
         )
-    anti_template_hint = build_anti_template_hint(
-        service.store,
-        account_id=str(evaluation_account or ""),
-        character_id=str(char.get("id") or ""),
-        channel="dynamic",
-        character=char,
-    )
     local_clock = format_volatile_clock(tz_name=tz_name)
     activity_recency = build_activity_recency_hint(
         service.store,
@@ -345,7 +338,7 @@ async def evaluate_native_dynamic(
         operating_account=snapshot,
         memories=[item.get("content") or "" for item in unified_public],
         memory_scope="public",
-        daily_routine=routine_summary,
+        activity_state=activity_summary,
         memories_in_user=True,
     )
     tree = create_context_tree(base)
@@ -392,7 +385,6 @@ async def evaluate_native_dynamic(
     )
     branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(parts)})
     if tail := build_volatile_tail(
-        anti_template_hint=anti_template_hint,
         local_clock=local_clock,
         activity_recency=activity_recency,
         include_rule_anchor=True,

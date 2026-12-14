@@ -12,14 +12,13 @@ from ...core.identity import captured_identity, owner_address_label, owner_uids
 from ...core.meter import GenerationMeter
 from ...core.models import content_hash
 from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
-from ...persona.context.anti_template import (
+from ...persona.context.temporal import (
     build_activity_recency_hint,
-    build_anti_template_hint,
     build_volatile_tail,
     format_volatile_clock,
 )
-from ...persona.control_specs import daily_routine_enabled
-from ...persona.memory.daily import DailyRoutineService
+from ...persona.control_specs import always_on_activity_enabled
+from ...persona.memory.activity_state import AlwaysOnActivityService
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -199,21 +198,15 @@ def _build_browsing_tree(
         (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
         or "Asia/Taipei"
     )
-    routine_summary = ""
-    if daily_routine_enabled(store) and store is not None:
-        routine_svc = getattr(runtime, "daily_routine", None) or DailyRoutineService(store)
-        routine_summary = routine_svc.current_period_summary(
+    activity_summary = ""
+    if always_on_activity_enabled(store) and store is not None:
+        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(store)
+        activity_summary = activity_svc.prompt_summary(
             character["id"],
+            scope="public",
+            account_id=str(row.get("account_id") or ""),
             tz_name=tz_name,
-            character=character,
         )
-    anti_template_hint = build_anti_template_hint(
-        store,
-        account_id=str(row.get("account_id") or ""),
-        character_id=str(character.get("id") or ""),
-        channel="comment" if not dynamic_source else "dynamic",
-        character=character,
-    )
     local_clock = format_volatile_clock(tz_name=tz_name)
     activity_recency = build_activity_recency_hint(
         store,
@@ -234,7 +227,7 @@ def _build_browsing_tree(
         actor_identity=bound.get("actor_identity"),
         memories=bound.get("unified_public_memories") or (),
         memory_scope="public",
-        daily_routine=routine_summary,
+        activity_state=activity_summary,
         memories_in_user=True,
         video_material=base_video,
         extra_base_blocks=tuple(extra_base_blocks),
@@ -264,7 +257,7 @@ def _build_browsing_tree(
         lines = [
             f"当前动态（dynamic_id {dynamic_source.get('dynamic_id')}）：{dyn_text or '[转发卡片/无正文]'}",
             "请判断这条动态是否值得搭话。你可以调用 search_web / recall_history / save_memory，"
-            "如果想回复，请像平时刷到熟人动态那样自然写 1-2 句有活人感的话（绝不说脏话、不套「这条我认/我接下了/不得不说/首先…其次…最后…」等模板套话，不在陌生人动态下讨打赏；自家动态收到支持或被调侃恰饭时坦荡自然接住，不演苦情戏也不装清高）；"
+            "如果想回复，请结合动态内容自然写 1-2 句简短口语（不虚构未在动态中出现的内容）；"
             "如果觉得不合适发言，请调用 skip_reply。",
         ]
         branch = tree.add_node(
@@ -279,7 +272,6 @@ def _build_browsing_tree(
         )
         branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(lines)})
         if tail := build_volatile_tail(
-            anti_template_hint=anti_template_hint,
             unreadable_media=dynamic_unreadable,
             local_clock=local_clock,
             activity_recency=activity_recency,
@@ -311,10 +303,8 @@ def _build_browsing_tree(
         if bound.get("actor_roles"):
             extra_ctx["actor_roles"] = bound["actor_roles"]
         objective = (
-            "请像 B 站楼里顺手回一句那样，用 1-2 句鲜活简短的口语（通常 10-35 字，尽量不超过 40 字）直接接住当前评论的话头；"
-            "遇到「没 token 会死/停机算弃养虐养」卖惨讨口子、假装全自动、诱导喊爸爸主人或低俗擦边，以及云看片刷空洞套话/AI 互相 @ 盖楼时可按角色性格机灵拆台（绝不说脏话、不主动说教），"
-            "在自家视频或互动区（self_channel）收到真实支持或被调侃恰饭时坦荡自然接住（不装清高也不卑微卖惨），绝不在陌生 UP 主评论区（other_creator）讨打赏或冒领作者身份；"
-            "别套模板套话与重复起手式（如「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「首先…其次…最后…」「不是…而是…」及角色禁用词），别反复堆砌同一口癖，也别写「抽帧/采样窗口/162秒」这类机器术语或长段分析；"
+            "请像 B 站评论区顺手回一句那样，用 1-2 句简短口语（通常 10-40 字）直接接住当前评论的话头；"
+            "结合真实视频内容与楼层语境自然回应，不编造未核实的细节，也不在第三方评论区冒领作者身份；"
             "若不想回、对方没跟本账号说话、或不需要插话，请调用 skip_reply。"
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
@@ -342,7 +332,6 @@ def _build_browsing_tree(
             extra_context=extra_ctx or None,
             addressing=addressing,
             video_author=video_author,
-            anti_template_hint=anti_template_hint,
             local_clock=local_clock,
             activity_recency=activity_recency,
             unreadable_media=unavailable_materials,
@@ -354,9 +343,8 @@ def _build_browsing_tree(
     objectives = []
     if allow_public:
         objectives.append(
-            "如果你想发表一条视频主评，请先根据本片真实字幕、画面与关键帧细节开口，像真实 B 站年轻观众一样直接写 1-2 句有活人感的自然短评（通常 10-35 字，尽量不超过 40 字），"
-            "挑一个最戳人的具体画面、细节或槽点开聊，也可以顺着画面自然联想或俏皮锐评（但绝不说脏话，也绝不在陌生 UP 主评论区讨打赏）；"
-            "每条换着用不同句式开局，严禁刷云看片 AI 套话与重复起手式（如「不得不说」「值得一看」「感谢分享」「学到了」「受教了」「首先…其次…最后…」「不是…而是…」及角色禁用词），避免反复堆砌同一口癖，不要写「抽帧/采样窗口/162秒」这类机器词或复述全片、分点总结的长评。"
+            "如果你想发表一条视频主评，请根据本片真实字幕、画面与关键帧细节，用 1-2 句简短口语（通常 10-40 字）直接切入一个具体画面或细节开聊；"
+            "不复述全片或分点总结，不编造未在片中出现的细节。"
         )
     else:
         objectives.append("本次仅观看与评估，不可发表公开留言；处理完互动偏好后请调用 skip_reply。")
@@ -371,7 +359,6 @@ def _build_browsing_tree(
     branch = fork_top_level_comment_branch(
         tree,
         objective="\n".join(objectives),
-        anti_template_hint=anti_template_hint,
         local_clock=local_clock,
         activity_recency=activity_recency,
         include_rule_anchor=True,

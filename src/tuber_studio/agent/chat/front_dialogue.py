@@ -11,8 +11,9 @@ from fastapi import HTTPException
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
 from ...core.store import dump
-from ...persona.context.anti_template import build_anti_template_hint, format_volatile_clock
-from ...persona.control_specs import daily_routine_enabled
+from ...persona.context.temporal import format_volatile_clock
+from ...persona.control_specs import always_on_activity_enabled
+from ...persona.memory.activity_state import AlwaysOnActivityService
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
 from ..tasks.history import history_preference
 from .assistant_output import AssistantTextStream, assistant_markdown, clock_readout, workbench_fields
@@ -78,7 +79,7 @@ async def _generate_plain_text(provider, messages, *, max_tokens, on_content=Non
 
 def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memories=(), task_summaries=(),
                           account_facts=None, temporary=False, history_enabled=True, clock_hint="",
-                          daily_routine="", anti_template_hint="", local_clock=""):
+                          activity_state="", local_clock=""):
     owner = owner_address_label(char)
     ref = owner if owner != "你" else "对方"
     role = build_owner_system_prefix(char, request_id, user_text, account_facts=account_facts)
@@ -112,15 +113,13 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
                 for entry in notes
             ]),
         })
-    if daily_routine and str(daily_routine).strip():
-        messages.append({"role": "user", "content": str(daily_routine).strip()})
+    if activity_state and str(activity_state).strip():
+        messages.append({"role": "user", "content": str(activity_state).strip()})
     if task_summaries:
         messages.append({
             "role": "user",
             "content": "当前活跃或近期交办摘要（仅供参考，禁止虚构未交付成果）：" + dump(task_summaries[:3]),
         })
-    if anti_template_hint and str(anti_template_hint).strip():
-        messages.append({"role": "user", "content": str(anti_template_hint).strip()})
     if clock_hint:
         messages.append({"role": "user", "content": clock_hint})
     elif local_clock and str(local_clock).strip():
@@ -165,24 +164,16 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
     else:
         tz_info = getattr(local, "tzinfo", None)
         tz_name = str(getattr(tz_info, "key", None) or tz_info or "Asia/Taipei")
-    routine_summary = ""
+    activity_summary = ""
     store = getattr(runtime, "store", None)
-    if daily_routine_enabled(store) and hasattr(runtime, "daily_routine"):
-        routine_summary = runtime.daily_routine.current_period_summary(
+    if not data.temporary and always_on_activity_enabled(store) and store is not None:
+        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(store)
+        activity_summary = activity_svc.prompt_summary(
             char["id"],
+            scope="owner",
+            account_id=str((account_facts or {}).get("uid") or ""),
             tz_name=tz_name,
-            character=char,
         )
-    anti_template_hint = (
-        ""
-        if data.temporary
-        else build_anti_template_hint(
-            store,
-            character_id=str(char.get("id") or ""),
-            channel="operator_chat",
-            character=char,
-        )
-    )
     local_clock = "" if data.temporary else format_volatile_clock(tz_name=tz_name)
     prefix = _thin_system_messages(
         char,
@@ -195,8 +186,7 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         temporary=data.temporary,
         history_enabled=history_preference(runtime)["history_enabled"],
         clock_hint=clock_hint,
-        daily_routine=routine_summary,
-        anti_template_hint=anti_template_hint,
+        activity_state=activity_summary,
         local_clock=local_clock,
     )
     if discussed_facts is not None:

@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..memory.daily.routine import coarse_period_for_hour
+from .temporal import coarse_period_for_hour
 
 LOGGER = logging.getLogger(__name__)
 

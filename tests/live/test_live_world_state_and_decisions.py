@@ -119,7 +119,7 @@ class _DemoDecisionPlugin:
         return {"last_action": self.calls[-1][0]}
 
 
-async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_recall(
+async def test_30_live_turns_skip_context_windows_and_track_owner_presence_and_recall(
     runtime, store, monkeypatch
 ):
     async def forbidden_prepare(*args, **kwargs):
@@ -153,7 +153,11 @@ async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_re
     # Start milestone recorded on start
     assert any(m["kind"] == "session_start" for m in runtime.live.session_milestones)
 
-    # recent_spoken must remain empty until overlay ended ACK
+    # recent_spoken is completely retired; owner_present uses monotonic last_owner_seen_at
+    assert not hasattr(runtime.live, "recent_spoken")
+    assert runtime.live.last_owner_seen_at is None
+    assert "recent_spoken" not in runtime.live.project_world_state()
+
     first_res = await runtime.live.submit(
         Event(event_id="turn-0", platform="bilibili", platform_user_id="1001", display_name="阿哲", text="刚才去了哪里？")
     )
@@ -162,11 +166,9 @@ async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_re
     )
     ack0 = {"job_id": first_play["job_id"], "playback_token": first_play["playback_token"]}
     assert await runtime.live.acknowledge(owner, ack0 | {"type": "started"})
-    assert len(runtime.live.recent_spoken) == 0
+    assert runtime.live._completed_spoken_turns == 0
 
     assert await runtime.live.acknowledge(owner, ack0 | {"type": "ended"})
-    assert len(runtime.live.recent_spoken) == 1
-    assert runtime.live.recent_spoken[0]["event_id"] == "turn-0"
     assert runtime.live._completed_spoken_turns == 1
 
     # Run 31 more live turns (total 32 turns)
@@ -190,9 +192,6 @@ async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_re
         assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
         await _wait_for(lambda: not runtime.live.busy)
 
-    # Bounded at 8 and early turn slid out of recent_spoken
-    assert len(runtime.live.recent_spoken) == 8
-    assert all(entry["event_id"] != "turn-0" for entry in runtime.live.recent_spoken)
     assert runtime.live._completed_spoken_turns == 32
 
     # context_windows.history never written for live:<session_id>
@@ -228,7 +227,7 @@ async def test_30_live_turns_skip_context_windows_and_bound_recent_spoken_and_re
 
     # stop clears bounded live state
     await runtime.control("stop")
-    assert len(runtime.live.recent_spoken) == 0
+    assert runtime.live.last_owner_seen_at is None
     assert len(runtime.live.session_milestones) == 0
     assert runtime.live._completed_spoken_turns == 0
 
@@ -250,11 +249,18 @@ async def test_project_world_state_is_read_only_and_live_scene_enforces_5s_windo
     )
     projected = runtime.live.project_world_state({"event_id": "e1", "text": "在干嘛"}, scene=current_scene)
     assert projected["visual_scene"] == "角色正在调试音频设备"
-    # Read-only copy: mutating projected dict cannot mutate internal state
-    projected["recent_spoken"].append({"event_id": "tamper"})
+    # Read-only copy: mutating projected dict cannot mutate internal state, and recent_spoken is absent
+    assert "recent_spoken" not in projected
+    assert projected["owner_present"] is False
     projected["session_milestones"].append({"kind": "tamper"})
-    assert len(runtime.live.recent_spoken) == 0
     assert all(m["kind"] != "tamper" for m in runtime.live.session_milestones)
+
+    # Monotonic last_owner_seen_at governs owner_present within 600s window
+    runtime.live.last_owner_seen_at = time.monotonic() - 10.0
+    assert runtime.live.project_world_state({"event_id": "e1", "text": "在干嘛"})["owner_present"] is True
+    runtime.live.last_owner_seen_at = time.monotonic() - 700.0
+    assert runtime.live.project_world_state({"event_id": "e1", "text": "在干嘛"})["owner_present"] is False
+    runtime.live.last_owner_seen_at = None
 
     seen_messages: list[list[dict[str, Any]]] = []
 
@@ -432,16 +438,7 @@ async def test_plugin_intent_executes_filters_confirmation_enforces_cooldown_and
 async def test_narrative_summary_scheduling_preconditions_and_silent_degradation(runtime, monkeypatch):
     await runtime.control("start")
     live = runtime.live
-    live.recent_spoken.append(
-        {
-            "event_id": "e1",
-            "speaker": "观众",
-            "speaker_tier": "stranger",
-            "user_text": "今晚气氛好热闹",
-            "spoken_text": "大家聊得很开心呀！",
-            "at": time.time(),
-        }
-    )
+    live.record_milestone("chat", "今晚气氛好热闹")
     live._completed_spoken_turns = 10
 
     # Blocked when queue non-empty

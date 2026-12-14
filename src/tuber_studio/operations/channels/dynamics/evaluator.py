@@ -17,15 +17,14 @@ from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme
 from ....persona.characters.front_persona import expressive_persona
-from ....persona.context.anti_template import (
+from ....persona.context.delivery import memory_source_allowed
+from ....persona.context.temporal import (
     VOLATILE_RULE_ANCHOR,
     build_activity_recency_hint,
-    build_anti_template_hint,
 )
-from ....persona.context.delivery import memory_source_allowed
-from ....persona.control_specs import daily_routine_enabled
+from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory import recall as recall_memory
-from ....persona.memory.daily import DailyRoutineService
+from ....persona.memory.activity_state import AlwaysOnActivityService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
@@ -706,21 +705,15 @@ class DynamicsEvaluatorMixin:
                             (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
                             or "Asia/Taipei"
                         )
-                        if daily_routine_enabled(self.store):
-                            routine_svc = getattr(self.runtime, "daily_routine", None) or DailyRoutineService(self.store)
-                            payload["daily_routine"] = routine_svc.current_period_summary(
+                        if always_on_activity_enabled(self.store):
+                            activity_svc = getattr(self.runtime, "activity_state", None) or AlwaysOnActivityService(self.store)
+                            if activity_summary := activity_svc.prompt_summary(
                                 char["id"],
+                                scope="public",
+                                account_id=str(evaluation_account or ""),
                                 tz_name=tz_name,
-                                character=char,
-                            )
-                        if anti_hint := build_anti_template_hint(
-                            self.store,
-                            account_id=str(evaluation_account or ""),
-                            character_id=str(char.get("id") or ""),
-                            channel="dynamic",
-                            character=char,
-                        ):
-                            payload["anti_template_hint"] = anti_hint
+                            ):
+                                payload["activity_state"] = activity_summary
                         if activity_recency := build_activity_recency_hint(
                             self.store,
                             account_id=str(evaluation_account or ""),
