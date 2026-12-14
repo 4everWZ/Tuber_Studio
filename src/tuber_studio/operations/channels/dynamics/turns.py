@@ -25,7 +25,7 @@ from ....persona.context.temporal import (
     format_relative_elapsed,
     format_volatile_clock,
 )
-from ....persona.control_specs import always_on_activity_enabled
+from ....persona.control_specs import always_on_activity_enabled, fictional_life_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
 from ....persona.memory.recall import (
     RecallHistoryArgs,
@@ -35,6 +35,7 @@ from ....persona.memory.recall import (
     recall_history,
     search_public,
 )
+from ...kernel.continuations import ContinuationCheckpoint
 from ...kernel.feedback import coordinator_for
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
@@ -355,6 +356,14 @@ def _detect_dynamic_mentions(content: str, public_sources: list[dict[str, Any]],
     return detect_plain_mentions(content, candidates)
 
 
+def check_story_generation(store, sources):
+    if any(
+        source.get("type") == "fictional_life_event" or str(source.get("id", "")).startswith("fictional_life:")
+        for source in sources
+    ) and not fictional_life_enabled(store):
+        raise ContinuationCheckpoint("角色虚构日常已关闭，依赖故事的生成可在重新开启后继续")
+
+
 async def evaluate_native_dynamic(
     service: Any,
     *,
@@ -453,9 +462,22 @@ async def evaluate_native_dynamic(
     recalled: dict[str, dict] = {}
     recalled_materials: dict[str, dict] = {}
 
-    def recall(args, previous):
+    def story_guard():
+        check_story_generation(service.store, public_sources)
+        check_story_generation(service.store, recalled.values())
+
+    def checked_guard():
+        story_guard()
         if guard:
             guard()
+
+    def checked_tool_guard():
+        story_guard()
+        if tool_guard or guard:
+            (tool_guard or guard)()
+
+    def recall(args, previous):
+        checked_tool_guard()
         try:
             request = RecallHistoryArgs.model_validate(args)
             query = RecallQuery(
@@ -481,11 +503,13 @@ async def evaluate_native_dynamic(
                 for source in [*direct, *(found[key] for key in ids if key in found)]
             }.values())[:request.limit]
         else:
+            check_story_generation(service.store, previous["items"])
             ids = [item["id"] for item in previous["items"]]
             current = {item["id"]: item for item in service._sources(bound_ids=ids)}
             if any(item not in current for item in ids):
                 raise ValueError("回查过的公开来源已失效")
             sources = [current[item] for item in ids]
+        check_story_generation(service.store, sources)
         quotes = originals(sources)
         items = [dynamic_model_material(source, comment_texts=quotes) for source in sources]
         if previous is not None and items != previous["items"]:
@@ -534,7 +558,7 @@ async def evaluate_native_dynamic(
             max_output_tokens=maximum,
             checkpoint=coordinator.native_checkpoint(row["id"]),
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
-            guard=tool_guard or guard,
+            guard=checked_tool_guard,
         )
         return {
             "action": res.action,
@@ -601,7 +625,7 @@ async def evaluate_native_dynamic(
         validate=validate,
         diagnose=diagnose,
         max_tokens=maximum,
-        guard=guard or (lambda: None),
+        guard=checked_guard,
         context_data={"public_sources": public_sources},
         reuse_completed=True,
         allow_web_fetch=False,
@@ -627,6 +651,7 @@ async def revise_native_dynamic_caption(
     )
     tree = create_context_tree(base)
     sources = row.get("sources") or []
+    check_story_generation(service.store, sources)
     source_block = _format_dynamic_sources(sources, self_uid=str(row.get("account_id") or "")) if sources else ""
     if not source_block:
         card = row.get("source_comment_card") or row.get("comment_card") or {}
@@ -671,7 +696,9 @@ async def revise_native_dynamic_caption(
         tool_names=("search_web", "save_memory", "recall_history"),
         spoken_kind="dynamic",
         max_output_tokens=1024,
+        guard=lambda: check_story_generation(service.store, sources),
     )
+    check_story_generation(service.store, sources)
     caption = validate_operation_text(sanitize_spoken_text(res.text), label="动态正文")
     participants = original.get("mentions") or []
     mentioned = detect_plain_mentions(caption, participants)

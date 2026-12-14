@@ -40,7 +40,7 @@ from .repository import (
     _has_legacy_chat_lineage,
     _json,
 )
-from .turns import dynamic_decision_messages, evaluate_native_dynamic, should_use_native_dynamic_turns
+from .turns import check_story_generation, dynamic_decision_messages, evaluate_native_dynamic, should_use_native_dynamic_turns
 
 
 class DynamicsEvaluatorMixin:
@@ -652,6 +652,7 @@ class DynamicsEvaluatorMixin:
             try:
                 sources = saved_context["sources"] if _resume else recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
                 async with self.runtime.offline_generation("background"):
+                    check_story_generation(self.store, sources)
                     if not manual and self._live_busy():
                         if _resume:
                             raise ValueError("直播队列繁忙，原动态检查点已保留")
@@ -691,10 +692,12 @@ class DynamicsEvaluatorMixin:
                         )
 
                     def guard():
+                        check_story_generation(self.store, sources)
                         if not authorized(include_enabled=False):
                             raise ValueError("动态取材来源或授权已变化")
 
                     def tool_guard():
+                        check_story_generation(self.store, sources)
                         if not authorized():
                             raise ValueError("动态取材来源或授权已变化")
 
@@ -702,6 +705,7 @@ class DynamicsEvaluatorMixin:
                         topic_sources = recall_memory.search_public(self, recall_memory.RecallQuery(topic=topic))["items"]
                         if topic_sources:
                             sources = topic_sources
+                    check_story_generation(self.store, sources)
                     originals = recall_memory.originals(sources)
                     public_sources = [dynamic_model_material(source, comment_texts=originals) for source in sources]
                     if not authorized():
@@ -741,6 +745,7 @@ class DynamicsEvaluatorMixin:
                         )
                         recalled = data.get("read_sources", ())
                         sources = list({source["id"]: source for source in [*sources, *recalled]}.values())
+                        check_story_generation(self.store, sources)
                         public_sources = [
                             dynamic_model_material(source, comment_texts=recall_memory.originals(sources))
                             for source in sources

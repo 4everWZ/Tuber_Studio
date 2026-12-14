@@ -19,7 +19,7 @@ from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, bind_mentions, reb
 from .evaluator import dynamic_decision_messages
 from .materials import source_links
 from .repository import _content_hash, _has_legacy_chat_lineage, _json
-from .turns import evaluate_native_dynamic, revise_native_dynamic_caption, should_use_native_dynamic_turns
+from .turns import check_story_generation, evaluate_native_dynamic, revise_native_dynamic_caption, should_use_native_dynamic_turns
 
 
 def _safe_rebase_mentions(text: str, mentions: list[dict]) -> list[dict]:
@@ -279,6 +279,7 @@ class DynamicsDrafterMixin:
                 mentions = rebase_mentions(caption, original.get("mentions", []))
         else:
             async with self.runtime.offline_generation("background"):
+                check_story_generation(self.store, row["sources"])
                 result = await budgeted_json(self.runtime.operation_llm, [
                     {"role": "system", "content": (
                         "按号主的要求改写一条已经发布的动态。只输出可直接使用的正文。"
@@ -307,6 +308,7 @@ class DynamicsDrafterMixin:
                     raise ValueError("请在编辑要求中提供要 @ 的 B 站 UID 和当前昵称")
             else:
                 mentions = rebase_mentions(caption, original.get("mentions", []))
+        check_story_generation(self.store, row["sources"])
         if adapter is not self.account.adapter or self._post(row["id"]) != row:
             raise ValueError("核对提及期间账号或动态已变化")
         self.store.execute(
@@ -477,6 +479,7 @@ class DynamicsDrafterMixin:
 
         def guard():
             fresh = self._post(post_id)
+            check_story_generation(self.store, fresh["sources"])
             if any(fresh.get(key) != value for key, value in original.items()) or not self._valid_sources(
                 fresh
             ):
