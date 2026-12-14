@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 import psutil
 
+from ..agent.goals import AlwaysOnGoalRunner, GoalExecutionResult
 from ..agent.heartbeat import HeartbeatService
 from ..agent.memory_organizer import MemoryOrganizer
 from ..agent.skills import RemotionVideoSkill
@@ -44,6 +45,8 @@ from ..persona.control_specs import always_on_activity_enabled
 from ..persona.memory.activity_state import AlwaysOnActivityService
 from ..persona.memory.core_memory import missing_slots
 from ..persona.memory.daily import DailyMemoryService, MemoryChanged
+from ..persona.memory.dreaming import MemoryDreamingService
+from ..persona.memory.fts_index import EpisodicFtsIndex
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
 from .live_frame import build_live_world_state_messages
@@ -95,6 +98,11 @@ class Runtime:
         self.daily_memory = DailyMemoryService(store)
         self.activity_state = AlwaysOnActivityService(store)
         self.unified_memory = UnifiedMemoryStore(store)
+        self.episodic_fts = EpisodicFtsIndex(store)
+        self.memory_dreaming = MemoryDreamingService(
+            store, unified=self.unified_memory, fts_index=self.episodic_fts
+        )
+        self.goals = AlwaysOnGoalRunner(store, task_executor=self._execute_always_on_goal)
         # Startup auto-migration of legacy daily_highlights/grounded_memory rows is disabled
         # so Layer 1 Saved Memories stay distilled and legacy tables are queried via Layer 2 recall.
         self.memory_organizer = MemoryOrganizer(self)
@@ -207,6 +215,8 @@ class Runtime:
     def foreground_chat_llm(self):
         patched = (
             "generate",
+            "generate_live",
+            "generate_live_json",
             "generate_json",
             "generate_assistant_json",
             "generate_operator_json",
@@ -243,6 +253,27 @@ class Runtime:
         provider.identity_resolver = self.identity_snapshot
         if hasattr(self, "operation_context"):
             self.operation_context.provider = provider
+
+    async def _execute_always_on_goal(self, goal, checkpoint, approval=None):
+        del approval
+        if goal.domain == "research" and goal.metadata.get("query") and hasattr(self, "heartbeat"):
+            res = await self.heartbeat.research_topic(
+                str(goal.metadata["query"]),
+                character_id=goal.character_id or None,
+                account_id=goal.account_id or None,
+            )
+            return GoalExecutionResult(
+                status="completed",
+                action="research_topic",
+                summary=res.get("summary") or f"已完成调研：{goal.title}",
+                output={"sources": res.get("sources") or [], "ok": bool(res.get("ok"))},
+            )
+        return GoalExecutionResult(
+            status="completed",
+            action="execute",
+            summary=f"已推进目标：{goal.title}",
+            output={"goal_id": goal.id, "domain": goal.domain, "step_index": checkpoint.step_index},
+        )
 
     def _protected_music_ids(self):
         live = self.live
@@ -555,6 +586,7 @@ class Runtime:
             "automation": automation,
             "heartbeat": self.heartbeat.status(),
             "video_production": self.remotion_skill.status(),
+            "live_brain": self.live.brain_status(),
         }
 
     async def generate_reply(
@@ -631,14 +663,28 @@ class Runtime:
         activity_summary = ""
         activity_scope = "owner" if mode == "operator_chat" else "public"
         if always_on_activity_enabled(self.store) and hasattr(self, "activity_state"):
-            activity_summary = self.activity_state.prompt_summary(
-                character["id"],
-                scope=activity_scope,
-                account_id=str(event.get("account_id") or ""),
-                tz_name=tz_name,
-            )
+            if mode == "live":
+                activity_summary = self.activity_state.snapshot(
+                    character["id"],
+                    scope="public",
+                    account_id=str(event.get("account_id") or ""),
+                    tz_name=tz_name,
+                )["summary"]
+            else:
+                activity_summary = self.activity_state.prompt_summary(
+                    character["id"],
+                    scope=activity_scope,
+                    account_id=str(event.get("account_id") or ""),
+                    tz_name=tz_name,
+                )
         local_clock = format_volatile_clock(tz_name=tz_name)
         if is_live_world_state:
+            brain = getattr(self.live, "cognitive_brain", None)
+            interrupted_spoken = (
+                self.live.consume_interrupted_spoken()
+                if callable(getattr(self.live, "consume_interrupted_spoken", None))
+                else None
+            )
             messages = build_live_world_state_messages(
                 self.live,
                 self.daily_memory,
@@ -652,6 +698,9 @@ class Runtime:
                 scene=scene,
                 activity_state=activity_summary,
                 local_clock=local_clock,
+                cognitive_brief=getattr(brain, "brief", None),
+                cognitive_tail=brain.tail_turns(limit=2, include_owner=False) if brain is not None else None,
+                interrupted_spoken=interrupted_spoken,
             )
         else:
             extra = []
@@ -691,7 +740,11 @@ class Runtime:
         generation_identity = self.identity_snapshot(character, event.get("account_id"))
         if mode != "operator_chat":
             messages = identity_messages(messages, generation_identity)
-        generate = getattr(provider, "generate_operation", provider.generate) if operation else provider.generate
+        generate = (
+            getattr(provider, "generate_operation", getattr(provider, "generate", None))
+            if operation
+            else getattr(provider, "generate", None)
+        )
         continuation = None
         if operation:
             maximum = self.settings.data["omni"].get("operations_max_tokens", 8192)

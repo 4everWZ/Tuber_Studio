@@ -32,6 +32,7 @@ from .state import (
     evaluate_snapshot,
     is_in_quiet_hours,
     pending_summary_from_snapshot,
+    run_always_on_maintenance,
     sanitize_pulse_text,
     validate_hhmm,
 )
@@ -140,6 +141,7 @@ class HeartbeatService:
         self._tick_lock = asyncio.Lock()
         self._closed = False
         self._last_tick_at: float | None = None
+        self._last_dreaming_at: float | None = None
         self._last_snapshot: dict[str, Any] | None = None
         self._last_snapshot_synthetic = False
         self._install_storage()
@@ -655,6 +657,21 @@ class HeartbeatService:
             char = self._current_character()
             char_id = str(char.get("id") or "")
             account_id = str(snap.get("account_id") or "")
+            result = await self._execute_tick_body(
+                policy=policy, now=now, snap=snap, char=char, char_id=char_id,
+                account_id=account_id, force_brief=force_brief, bypass_cooldown=bypass_cooldown,
+            )
+            _, self._last_dreaming_at = await run_always_on_maintenance(
+                self.runtime, self.store, char_id=char_id, account_id=account_id,
+                now=now, last_dreaming_at=self._last_dreaming_at,
+            )
+            return result
+
+    async def _execute_tick_body(
+        self, *, policy: HeartbeatPolicy, now: float, snap: dict[str, Any],
+        char: dict[str, Any], char_id: str, account_id: str,
+        force_brief: bool, bypass_cooldown: bool,
+    ) -> dict[str, Any]:
             persisted_state = self.state_store.load_state(char_id, account_id)
 
             eval_res = evaluate_snapshot(

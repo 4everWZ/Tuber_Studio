@@ -123,8 +123,8 @@ class AlwaysOnGoalStore:
                     approval_payload TEXT,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     dedup_key TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
+                    created_at REAL NOT NULL DEFAULT 0.0,
+                    updated_at REAL NOT NULL DEFAULT 0.0
                 );
                 CREATE INDEX IF NOT EXISTS idx_always_on_goals_scope_status_due
                     ON always_on_goals(account_id, character_id, status, next_run_at);
@@ -143,8 +143,8 @@ class AlwaysOnGoalStore:
                     approval_payload TEXT,
                     approval_receipt TEXT,
                     error TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
+                    created_at REAL NOT NULL DEFAULT 0.0,
+                    updated_at REAL NOT NULL DEFAULT 0.0
                 );
                 CREATE INDEX IF NOT EXISTS idx_always_on_goal_steps_goal
                     ON always_on_goal_steps(goal_id, step_index, created_at);

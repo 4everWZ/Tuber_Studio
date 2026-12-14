@@ -35,6 +35,7 @@ from ...live.media import (
 from ...live.music.online_songs import SongRequestSettings
 from ...live.oc_avatar import LiveOcAvatar
 from ...live.options import LiveOptions
+from ...live.session import VoiceBridgeStartOptions, VoiceBridgeUtterance
 from ...live.session.schedules import LiveScheduleCreate, LiveScheduleUpdate
 from ...live.studio import room_feed
 from ...persona.characters.performance import performance
@@ -178,6 +179,41 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
     @app.get(prefix + "/status", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def live_status():
         return facade.status() | {"active_overrides": _overrides_payload()}
+
+    @app.get(prefix + "/brain", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def live_brain_status():
+        return facade.brain_status()
+
+    @app.post(prefix + "/voice-bridge/start", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def start_voice_bridge(
+        request: Request,
+        options: VoiceBridgeStartOptions = Body(default_factory=VoiceBridgeStartOptions),
+    ):
+        request_origin = f"{'wss' if request.url.scheme == 'https' else 'ws'}://{request.url.netloc}"
+        root_path = request.scope.get("root_path", "")
+        try:
+            return await facade.start_voice_bridge(
+                request_origin=request_origin, root_path=root_path, options=options
+            )
+        except LookupError as exc:
+            raise HTTPException(503, str(exc)) from None
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post(prefix + "/voice-bridge/stop", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def stop_voice_bridge():
+        return await facade.stop_voice_bridge()
+
+    @app.post(prefix + "/voice-bridge/utterances", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["live"])
+    async def ingest_voice_bridge_utterance(body: VoiceBridgeUtterance):
+        try:
+            return await facade.ingest_voice_bridge_utterance(
+                body.origin, speaker_name=body.speaker_name
+            )
+        except LookupError as exc:
+            raise HTTPException(503, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.get(prefix + "/view", dependencies=view_dep, responses=ERROR_RESPONSES, tags=["live"])
     async def live_view(request: Request, layout: ObsLayoutId | None = Query(default=None)):

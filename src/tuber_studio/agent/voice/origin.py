@@ -1,13 +1,14 @@
 """Verify the machine transcript independently of an owner's editable confirmation."""
 
-import hashlib
-import hmac
-import json
-
 from fastapi import HTTPException
 from pydantic import Field
 
-from ...core.models import content_hash
+from ...infra.inference.realtime_voice import (
+    VoiceOriginError,
+    build_ticket_context,
+    sign_voice_fields,
+    verify_voice_origin,
+)
 from ..chat.models import CallOrigin as CallOrigin
 from ..chat.models import verify_call as verify_call
 
@@ -21,24 +22,30 @@ class VoiceOrigin(CallOrigin):
 
 
 def sign(key, fields):
-    encoded = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
-    return hmac.digest(key.encode(), encoded, "sha256").hex()
+    return sign_voice_fields(key, fields)
 
 
 def ticket_context(key, ticket, scope):
-    digest = hashlib.sha256(ticket.encode()).hexdigest()
-    return {"ticket_hash": digest, "scope_signature": sign(key, ["studio.mic.v1", digest, content_hash(scope)])}
-
+    return build_ticket_context(key, ticket, scope)
 
 
 def verify_origin(origin, key, scope, *, for_routing=False):
     verify_call(origin, key, scope)
-    fields = [origin.ticket_hash, origin.capture_id, origin.samples, origin.machine_text]
-    expected = sign(key, ["omni.mic.v1", *fields])
-    if not hmac.compare_digest(expected, origin.receipt):
-        raise HTTPException(409, "无法核实通话录音来源或当前号主、角色已变化")
-    if for_routing and not hmac.compare_digest(sign(key, ["omni.asr.v1", *fields]), origin.transcript_receipt or ""):
-        raise HTTPException(409, "这段转写可在通话里确认后交办。")
+    try:
+        verify_voice_origin(
+            ticket_hash=origin.ticket_hash,
+            scope_signature=origin.scope_signature,
+            capture_id=origin.capture_id,
+            samples=origin.samples,
+            machine_text=origin.machine_text,
+            receipt=origin.receipt,
+            transcript_receipt=origin.transcript_receipt,
+            key=key,
+            scope=scope,
+            for_routing=for_routing,
+        )
+    except VoiceOriginError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 def install(db):

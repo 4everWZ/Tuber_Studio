@@ -575,3 +575,75 @@ async def test_live_lookup_inlines_defs_in_first_and_second_turn_schemas():
         assert intent_branch["properties"]["action"]["enum"] == ["ping_board"]
         assert intent_branch["properties"]["params"]["type"] == "object"
         assert intent_branch["properties"]["params"]["additionalProperties"] is True
+
+
+async def test_live_frame_injects_cognitive_brief_public_activity_and_single_shot_interrupted_spoken(
+    runtime, store, monkeypatch
+):
+    from tuber_studio.live.session.cognitive_brain import CognitiveBrief
+
+    await runtime.control("start")
+    char = runtime.character
+    runtime.goals.create_goal(
+        {
+            "character_id": char["id"],
+            "scope": "owner",
+            "domain": "research",
+            "title": "号主保密调研目标：不能在直播间泄露",
+        }
+    )
+
+    runtime.live.cognitive_brain.brief = CognitiveBrief(
+        revision=3,
+        updated_at=time.time(),
+        active_goal="陪观众一起逛像素镇",
+        plan_steps=["聊下刚买的新种子"],
+        running_narrative="刚把春季农田浇完水",
+        callback_jokes=["防风草大丰收"],
+        emotional_stance="cheerful",
+        speaking_hints=["保持轻松节奏"],
+        game_directives=["visit_town"],
+    )
+    runtime.live.interrupted_spoken = "我刚想说今天镇上"
+
+    captured_frames: list[list[dict[str, Any]]] = []
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        captured_frames.append(messages)
+        return Reply(spoken_text="对呀，刚刚正说到镇上的广场呢。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+
+    await runtime.generate_reply(
+        "live:" + runtime.live.session_id,
+        char,
+        Event(event_id="ev-brief-1", text="刚说到哪啦？").model_dump(mode="json"),
+    )
+    assert runtime.live.interrupted_spoken is None
+
+    frame1 = captured_frames[0]
+    joined1 = "\n".join(str(m.get("content") or "") for m in frame1)
+    assert "【慢脑实时简报·CognitiveBrief】" in joined1
+    assert "陪观众一起逛像素镇" in joined1
+    assert "防风草大丰收" in joined1
+    assert "不能在直播间泄露" not in joined1
+    assert "recent_spoken" not in joined1
+    snap1 = json.loads(
+        next(m["content"] for m in frame1 if str(m.get("content") or "").startswith("直播间状态快照：")).split("：", 1)[1]
+    )
+    assert snap1["interrupted_spoken"] == "我刚想说今天镇上"
+
+    # Second turn must NOT see the already-consumed interrupted_spoken.
+    await runtime.generate_reply(
+        "live:" + runtime.live.session_id,
+        char,
+        Event(event_id="ev-brief-2", text="接下来去哪？").model_dump(mode="json"),
+    )
+    snap2 = json.loads(
+        next(
+            m["content"]
+            for m in captured_frames[1]
+            if str(m.get("content") or "").startswith("直播间状态快照：")
+        ).split("：", 1)[1]
+    )
+    assert "interrupted_spoken" not in snap2

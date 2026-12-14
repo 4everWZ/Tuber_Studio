@@ -1,6 +1,7 @@
 """Barrage ingestion, interactive filters, polls and text reply generation."""
 
 import asyncio
+import inspect
 import json
 import time
 from datetime import UTC, datetime
@@ -119,7 +120,11 @@ class LiveSessionBarrageMixin:
                 if not duplicate:
                     self.recent_activities.append(item)
                 return {"id": None, "status": "duplicate" if duplicate else "recorded", "reason": "活动摘要"}
-            filtered = None if event.platform == HANDOFF_PLATFORM else self.activity_filter.check_event(event)
+            filtered = (
+                None
+                if event.platform in {HANDOFF_PLATFORM, "voice_bridge", "game_delta"}
+                else self.activity_filter.check_event(event)
+            )
             if filtered:
                 status, reason = filtered
                 return {"id": None, "status": status, "reason": reason}
@@ -127,7 +132,11 @@ class LiveSessionBarrageMixin:
                 event.metadata.get("_is_owner") or event.metadata.get("_actor_tier") == "bound_owner"
             ):
                 self.last_owner_seen_at = time.monotonic()
-            if event.type == "chat" and event.platform != HANDOFF_PLATFORM and (text := clean_barrage(event.text)):
+            if (
+                event.type == "chat"
+                and event.platform not in {HANDOFF_PLATFORM, "game_delta"}
+                and (text := clean_barrage(event.text))
+            ):
                 self.recent_barrage.append({
                     "platform": event.platform,
                     "room_id": event.room_id,
@@ -328,6 +337,18 @@ class LiveSessionBarrageMixin:
         if event.type == "song":
             self.store.update_job(job_id, media=media)
         self.queue.append(job_id)
+        if hasattr(self, "arbiter"):
+            prio = self.arbiter.register_job_priority(job_id, event)
+            if event.type == "gift" and prio == 1:
+                self.arbiter.push_perception(
+                    {
+                        "kind": "high_value_gift",
+                        "event_id": event.event_id,
+                        "speaker": event.display_name,
+                        "text": f"{event.display_name} 送出高价值礼物：{event.text}",
+                        "metadata": {"gift_context": event.metadata.get("gift_context")},
+                    }
+                )
         if event.type != "idle" and self.idle_unplayed():
             await self.cancel_current("观众互动优先")
         if online_snapshot:
@@ -391,7 +412,8 @@ class LiveSessionBarrageMixin:
         options = self.options()
         if options.weather and self.settings.data.get("commercial_mode"):
             options = options.model_copy(update={"weather": None})
-        provider = self.runtime.llm
+        provider_fn = getattr(self.runtime, "foreground_chat_llm", None)
+        provider = provider_fn() if callable(provider_fn) else self.runtime.llm
         if _supports_lookup_json(provider):
             session_recall_reader = (
                 (lambda query, limit=4: self.recall_session_history(query, limit=limit))
@@ -419,7 +441,13 @@ class LiveSessionBarrageMixin:
                 allow_plugin_intent=allow_plugin_intent and self.state == "live",
             )
         generate_live = getattr(provider, "generate_live", generate)
-        raw = await generate_live(messages, character, event["event_id"], event["text"])
+        gen_kwargs = {}
+        try:
+            if "enable_thinking" in inspect.signature(generate_live).parameters:
+                gen_kwargs["enable_thinking"] = False
+        except (TypeError, ValueError):
+            pass
+        raw = await generate_live(messages, character, event["event_id"], event["text"], **gen_kwargs)
         if isinstance(raw, dict):
             if allow_skip and raw.get("skip") is True:
                 return LiveSkipDecision.model_validate(raw)

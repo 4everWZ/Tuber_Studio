@@ -10,7 +10,8 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...core.models import content_hash
-from ...core.store import dump
+from ...core.store import Store, dump
+from ...persona.control_specs import always_on_activity_enabled, memory_dreaming_enabled
 from .bus import HeartbeatEvent
 
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -728,3 +729,57 @@ def evaluate_snapshot(
         "hot_events": hot_events,
         "suppressions": suppressions,
     }
+
+
+async def run_always_on_maintenance(
+    runtime: Any,
+    store: Store,
+    *,
+    char_id: str,
+    account_id: str,
+    now: float,
+    last_dreaming_at: float | None,
+    dreaming_interval_seconds: float = 900.0,
+) -> tuple[dict[str, Any], float | None]:
+    """Run low-priority MemoryDreamingService and AlwaysOnGoalRunner ticks when idle."""
+    summary: dict[str, Any] = {"dreaming": [], "goals": []}
+    if callable(getattr(runtime, "generation_active", None)) and runtime.generation_active():
+        summary["skipped"] = "generation_active"
+        return summary, last_dreaming_at
+    live = getattr(runtime, "live", None)
+    if live is not None and getattr(live, "busy", False):
+        summary["skipped"] = "live_busy"
+        return summary, last_dreaming_at
+
+    next_dreaming_at = last_dreaming_at
+    if memory_dreaming_enabled(store):
+        dreaming = getattr(runtime, "memory_dreaming", None)
+        llm = getattr(runtime, "operation_llm", None) or getattr(runtime, "llm", None)
+        if dreaming is not None and llm is not None and (
+            last_dreaming_at is None or (now - last_dreaming_at) >= dreaming_interval_seconds
+        ):
+            for scope_name in ("owner", "public"):
+                try:
+                    res = await dreaming.run_once(
+                        scope=scope_name,
+                        character_id=char_id,
+                        account_id=account_id,
+                        llm=llm,
+                    )
+                    summary["dreaming"].append(res)
+                except Exception:
+                    pass
+            next_dreaming_at = now
+
+    if always_on_activity_enabled(store):
+        goals = getattr(runtime, "goals", None)
+        if goals is not None and callable(getattr(goals, "step_due_goals", None)):
+            try:
+                summary["goals"] = await goals.step_due_goals(
+                    now=now,
+                    account_id=account_id or None,
+                    character_id=char_id or None,
+                )
+            except Exception:
+                pass
+    return summary, next_dreaming_at

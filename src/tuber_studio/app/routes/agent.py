@@ -9,8 +9,9 @@ from secrets import token_urlsafe
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import Field
 
 from ...agent.api.owner_memory import (
     Confirmation,
@@ -22,6 +23,15 @@ from ...agent.chat import OperatorChat
 from ...agent.chat.dispatcher.control_handlers import cancel_control_batch as _cancel_control_batch
 from ...agent.chat.lookup.reply_operations import ReplySelection, attach_reply_operations
 from ...agent.chat.models import ChatTurn, ControlConfirmation
+from ...agent.goals import (
+    AlwaysOnGoalRunner,
+    GoalCreate,
+    GoalDepthError,
+    GoalDomain,
+    GoalScope,
+    GoalStatus,
+    GoalTrigger,
+)
 from ...agent.memory_organizer import MemorySuggestion
 from ...agent.memory_organizer.owner_memory import (
     MemoryUse,
@@ -37,6 +47,7 @@ from ...agent.voice import origin as voice_origin
 from ...agent.voice import private_call as voice_private_call
 from ...agent.voice import work as voice_work
 from ...agent.voice.guard import MAX_ACTIVE_CALL_GUARDS, CallGuard, CallUse, check_call_use
+from ...core.models import StrictModel
 from ...core.store import dump
 from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.sources import memory_transaction
@@ -44,6 +55,28 @@ from .agent_tasks import register_task_routes
 from .system import ERROR_RESPONSES
 
 __all__ = ["register_agent_routes", "register_task_routes"]
+
+
+class GoalControlReason(StrictModel):
+    reason: str = Field(default="", max_length=500)
+
+
+class GoalResumeBody(StrictModel):
+    next_run_at: float | None = Field(default=None, ge=0.0)
+
+
+class GoalApproveBody(StrictModel):
+    step_id: str | None = Field(default=None, max_length=120)
+    approved: bool = True
+    approved_by: str = Field(default="owner", max_length=80)
+    decision_note: str = Field(default="", max_length=300)
+    resume: bool = True
+
+
+class GoalStepBody(StrictModel):
+    limit: int | None = Field(default=None, ge=1, le=20)
+    account_id: str | None = Field(default=None, max_length=100)
+    character_id: str | None = Field(default=None, max_length=100)
 
 
 def register_agent_routes(
@@ -392,5 +425,137 @@ def register_agent_routes(
         if not deleted.rowcount:
             raise HTTPException(404, "找不到这份选择")
         return {"revoked": True}
+
+    # --- Always-On Background Goals (7) ---
+    goals_prefix = prefix + "/goals"
+
+    def _goal_runner() -> AlwaysOnGoalRunner:
+        runner = getattr(runtime, "goals", None)
+        if runner is None:
+            runner = AlwaysOnGoalRunner(store)
+            runtime.goals = runner
+        return runner
+
+    @app.get(goals_prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def list_always_on_goals(
+        scope: GoalScope | None = None,
+        domain: GoalDomain | None = None,
+        status: GoalStatus | None = None,
+        trigger: GoalTrigger | None = None,
+        character_id: str | None = None,
+        account_id: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+    ):
+        runner = _goal_runner()
+        statuses = (status,) if status is not None else None
+        goals = runner.list_goals(
+            account_id=account_id,
+            character_id=character_id,
+            scope=scope,
+            domain=domain,
+            statuses=statuses,
+            trigger=trigger,
+            limit=limit,
+        )
+        return {
+            "goals": [goal.model_dump() for goal in goals],
+            "active_summary": runner.active_summary_for_activity(
+                account_id=account_id,
+                character_id=character_id,
+                scope=scope or "owner",
+            ),
+        }
+
+    @app.post(goals_prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def create_always_on_goal(body: GoalCreate):
+        runner = _goal_runner()
+        default_acct = str(getattr(getattr(runtime, "account", None), "display_account_id", lambda: "")() or "")
+        payload = body.model_copy(
+            update={
+                "character_id": body.character_id or str(runtime.character["id"]),
+                "account_id": body.account_id or default_acct,
+            }
+        )
+        try:
+            goal = runner.create_goal(payload)
+        except (GoalDepthError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"goal": goal.model_dump()}
+
+    @app.post(goals_prefix + "/step", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def step_always_on_goals(body: GoalStepBody = Body(default_factory=GoalStepBody)):
+        runner = _goal_runner()
+        try:
+            outcomes = await runner.step_due_goals(
+                account_id=body.account_id,
+                character_id=body.character_id,
+                limit=body.limit,
+            )
+        except (GoalDepthError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"outcomes": outcomes}
+
+    @app.post(goals_prefix + "/{goal_id}/pause", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def pause_always_on_goal(
+        goal_id: str,
+        body: GoalControlReason = Body(default_factory=GoalControlReason),
+    ):
+        runner = _goal_runner()
+        try:
+            goal = runner.pause_goal(goal_id, reason=body.reason)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"goal": goal.model_dump()}
+
+    @app.post(goals_prefix + "/{goal_id}/resume", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def resume_always_on_goal(
+        goal_id: str,
+        body: GoalResumeBody = Body(default_factory=GoalResumeBody),
+    ):
+        runner = _goal_runner()
+        try:
+            goal = runner.resume_goal(goal_id, next_run_at=body.next_run_at)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"goal": goal.model_dump()}
+
+    @app.post(goals_prefix + "/{goal_id}/approve", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def approve_always_on_goal(
+        goal_id: str,
+        body: GoalApproveBody = Body(default_factory=GoalApproveBody),
+    ):
+        runner = _goal_runner()
+        try:
+            goal = runner.approve_goal_step(
+                goal_id,
+                step_id=body.step_id,
+                approved=body.approved,
+                approved_by=body.approved_by,
+                decision_note=body.decision_note,
+                resume=body.resume,
+            )
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"goal": goal.model_dump()}
+
+    @app.post(goals_prefix + "/{goal_id}/cancel", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def cancel_always_on_goal(
+        goal_id: str,
+        body: GoalControlReason = Body(default_factory=GoalControlReason),
+    ):
+        runner = _goal_runner()
+        try:
+            goal = runner.cancel_goal(goal_id, reason=body.reason)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"goal": goal.model_dump()}
 
     return operator_chat

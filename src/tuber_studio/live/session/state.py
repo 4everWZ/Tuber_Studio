@@ -42,11 +42,14 @@ from ..plugins import (
     build_live_room_status,
 )
 from ..scene import LiveScene
+from .cognitive_brain import LiveCognitiveBrain
 from .cold_director import ColdRoomDirector
+from .duplex_arbiter import DuplexArbiter
 from .overrides import LiveOverrideLayer
 from .overtime_theater import OvertimeTheater
 from .rundown import DrawAndGuessFineSettings, RundownManager, TurtleSoupFineSettings
 from .schedules import LiveSchedules
+from .voice_bridge import LiveOwnerVoiceBridge
 
 TERMINAL = {"completed", "failed", "cancelled", "expired", "skipped"}
 HANDOFF_PLATFORM = "operator_handoff"
@@ -157,6 +160,16 @@ class LiveSessionState:
         self.idle_prompt_index = 0
         self._wind_down: dict[str, Any] | None = None
         self._last_farewell_text: str | None = None
+        self.utterance_generation: int = 0
+        self.interrupt_count: int = 0
+        self.interrupted_spoken: str | None = None
+        self.cognitive_brain = LiveCognitiveBrain(
+            self.settings,
+            self.store,
+            lambda: getattr(self.runtime, "llm", None),
+        )
+        self.voice_bridge = LiveOwnerVoiceBridge(self)
+        self.arbiter = DuplexArbiter(self)
 
     def _register_builtin_plugins(self) -> None:
         for plugin in (
@@ -195,6 +208,32 @@ class LiveSessionState:
         self.last_owner_seen_at = None
         self._session_started_at = time.time()
         self._runner_live_decisions = False
+        self.interrupted_spoken = None
+        if hasattr(self, "arbiter"):
+            self.arbiter.clear_pending()
+
+    def consume_interrupted_spoken(self) -> str | None:
+        """Return and clear single-shot interrupted partial spoken text after P0_INTERRUPT."""
+        value = self.interrupted_spoken
+        self.interrupted_spoken = None
+        return value
+
+    def brain_status(self) -> dict[str, Any]:
+        """Return current CognitiveBrief, 131K window metrics, duplex counters, and voice bridge state."""
+        brain = self.cognitive_brain.status()
+        arbiter = self.arbiter.status()
+        bridge = self.voice_bridge.status()
+        return {
+            "session_id": self.session_id,
+            "state": self.state,
+            "brief": brain["brief"],
+            "cognitive_brain": brain,
+            "arbiter": arbiter,
+            "generation": self.utterance_generation,
+            "interrupt_count": self.interrupt_count,
+            "interrupted_spoken": self.interrupted_spoken,
+            "voice_bridge": bridge,
+        }
 
     def record_milestone(self, kind: str, summary: str, *, at: float | None = None) -> dict[str, Any]:
         clean_kind = str(kind or "event").strip()[:48] or "event"
@@ -351,6 +390,12 @@ class LiveSessionState:
         self.idle_prompt_index = 0
         self._wind_down = None
         self._last_farewell_text = None
+        self.utterance_generation = 0
+        self.interrupt_count = 0
+        self.interrupted_spoken = None
+        self.voice_bridge.active = False
+        self.voice_bridge.ticket_hash = None
+        self.voice_bridge.call_scope = None
         self.plugin_registry.clear_runtime_slots()
         self.cold_director.reset()
         self.runtime.relationships.clear_live()
@@ -361,6 +406,7 @@ class LiveSessionState:
             "INSERT INTO sessions VALUES(?,?,?,?,?)",
             (self.session_id, character["id"], character["version"], time.time(), ""),
         )
+        self.cognitive_brain.bind_scope(self.session_id, character, session_id=self.session_id)
 
     def blocking_tasks(self) -> list[dict[str, Any]]:
         """Return currently running/queued non-idle tasks and active plugin boundaries."""
@@ -460,6 +506,7 @@ class LiveSessionState:
         if action == "resume" and self.state == "winding_down":
             raise ValueError("直播正在收尾下播，无法恢复")
         if action == "wind_down":
+            self.arbiter.clear_pending()
             await self.request_wind_down(reason="人工触发收尾下播", source="manual")
         elif action == "start":
             was_stopped = self.state == "stopped"
@@ -516,11 +563,15 @@ class LiveSessionState:
             self.overrides.clear()
             if callable(_clear_persona_overrides):
                 _clear_persona_overrides(self.store)
+            await self.voice_bridge.stop()
+            await self.cognitive_brain.cancel_pending()
+            self.arbiter.clear_pending()
             await self.send_overlay({"type": "scene"})
             self.clear_queue()
             await self.cancel_current("停止会话")
         elif action == "mute":
             self.muted = True
+            self.arbiter.clear_pending()
             await self.cancel_current("紧急静音")
         elif action == "unmute":
             self.muted = False
@@ -549,6 +600,8 @@ class LiveSessionState:
             self.state = previous_state
         if self.state != "stopped":
             self.new_session()
+        else:
+            self.cognitive_brain.character = result
         await self.send_overlay(
             {"type": "character", **self.overlay_character(result)}
         )

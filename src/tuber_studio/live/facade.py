@@ -44,7 +44,19 @@ from .music.song_component import SongComponent
 from .music.song_download import public_address
 from .options import LiveLookup, LiveOptions, WeatherLocation
 from .scene import LiveScene
-from .session import HANDOFF_PLATFORM, IDLE_AFTER, LiveSession, clean_barrage
+from .session import (
+    HANDOFF_PLATFORM,
+    IDLE_AFTER,
+    CognitiveBrief,
+    DuplexArbiter,
+    LiveCognitiveBrain,
+    LiveOwnerVoiceBridge,
+    LiveSession,
+    VoiceBridgeOrigin,
+    VoiceBridgeStartOptions,
+    VoiceBridgeUtterance,
+    clean_barrage,
+)
 from .session.cold_director import ColdRoomDirector
 from .session.overrides import LIVE_SESSION_PRESETS, LiveOverrideLayer, preset_patch
 from .session.overtime_theater import OvertimeTheater
@@ -63,10 +75,12 @@ from .studio import room_feed
 
 __all__ = [
     "ChatEntryConfig",
+    "CognitiveBrief",
     "ColdRoomDirector",
     "DeviceCommand",
     "DrawAndGuessRule",
     "DrawAndGuessService",
+    "DuplexArbiter",
     "GameActionRecord",
     "GameConfig",
     "GameLivestreamRule",
@@ -80,18 +94,23 @@ __all__ = [
     "LIVE_SESSION_PRESETS",
     "LiveActivityFilter",
     "LiveAvatar",
+    "LiveCognitiveBrain",
     "LiveControlProvider",
     "LiveFacade",
     "LiveLookup",
     "LiveMedia",
     "LiveOptions",
     "LiveOverrideLayer",
+    "LiveOwnerVoiceBridge",
     "LivePoll",
     "LiveScheduleCreate",
     "LiveScheduleUpdate",
     "LiveSchedules",
     "LiveScene",
     "LiveSession",
+    "VoiceBridgeOrigin",
+    "VoiceBridgeStartOptions",
+    "VoiceBridgeUtterance",
     "MAX_UPLOAD",
     "MEDIA_TYPES",
     "MusicSettings",
@@ -227,6 +246,26 @@ class LiveFacade:
 
     async def detach_overlay(self, owner):
         return await self._session.detach_overlay(owner)
+
+    def brain_status(self) -> dict:
+        return self._session.brain_status()
+
+    async def start_voice_bridge(self, *, request_origin: str = "", root_path: str = "", options=None) -> dict:
+        return await self._session.voice_bridge.start(
+            request_origin=request_origin, root_path=root_path, options=options
+        )
+
+    async def stop_voice_bridge(self) -> dict:
+        return await self._session.voice_bridge.stop()
+
+    async def ingest_voice_bridge_utterance(self, origin_payload, *, speaker_name: str = "号主") -> dict:
+        return await self._session.voice_bridge.ingest_utterance(origin_payload, speaker_name=speaker_name)
+
+    def set_game_executor_hook(self, hook) -> None:
+        self._session.arbiter.set_game_executor_hook(hook)
+
+    def push_game_delta(self, delta, *, notable: bool = True, summary: str = "") -> bool:
+        return self._session.arbiter.push_game_delta(delta, notable=notable, summary=summary)
 
     def _use_override(self, scope: ControlScope | None) -> bool:
         if scope == "persistent":

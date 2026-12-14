@@ -38,7 +38,7 @@ def _bounded_spoken(text: str, limit: int = 120) -> str:
 
 class LiveSessionRunnerMixin:
     def start_worker(self):
-        self.worker = asyncio.create_task(self._loop())
+        self.worker = self.arbiter.start()
 
     async def stop_worker(self):
         self.reset_poll()
@@ -47,9 +47,65 @@ class LiveSessionRunnerMixin:
             narrative_task.cancel()
             await asyncio.gather(narrative_task, return_exceptions=True)
         self._narrative_task = None
-        if self.worker:
-            self.worker.cancel()
-            await asyncio.gather(self.worker, return_exceptions=True)
+        await self.cognitive_brain.cancel_pending()
+        await self.arbiter.stop()
+        self.worker = None
+
+    async def preempt_current(self, reason="P0_INTERRUPT"):
+        """Preempt live playback/synthesis on P0_INTERRUPT and capture partial played text."""
+        self.utterance_generation += 1
+        self.interrupt_count += 1
+        generation = self.utterance_generation
+        job_id = self.current_id
+
+        partial_spoken = None
+        pb = self.playback
+        if pb:
+            played_text = str(pb.get("played_text") or "").strip()
+            full_text = str(pb.get("text") or "")
+            prefix_parts = "".join(self.spoken_parts)
+            if played_text:
+                partial_spoken = (prefix_parts + played_text).strip()[:240]
+            elif pb.get("played_chars"):
+                chars = max(0, int(pb["played_chars"]))
+                if chars > 0:
+                    partial_spoken = (prefix_parts + full_text[:chars]).strip()[:240]
+            elif (pb.get("position") or 0) > 0 and (pb.get("duration") or 0) > 0 and full_text:
+                ratio = min(1.0, max(0.0, float(pb["position"]) / float(pb["duration"])))
+                cut = max(1, round(len(full_text) * ratio))
+                partial_spoken = (prefix_parts + full_text[:cut]).strip()[:240]
+            elif pb.get("started") and prefix_parts:
+                partial_spoken = prefix_parts.strip()[:240]
+        if partial_spoken:
+            self.interrupted_spoken = partial_spoken
+
+        if job_id:
+            job = self.store.job(job_id)
+            if job and job["status"] not in TERMINAL:
+                update_kwargs = {"status": "cancelled", "error": reason}
+                if partial_spoken:
+                    update_kwargs["text"] = partial_spoken
+                self.store.update_job(job_id, **update_kwargs)
+                self.store.execute(
+                    "UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, job["event_id"])
+                )
+
+        task = self.task
+        if task and not task.done():
+            task.cancel()
+        self.playback_done.set()
+        self.playback = None
+        self.media_changed.set()
+        self.online_songs.sync()
+        await self.send_overlay({"type": "preempt", "job_id": job_id, "generation": generation})
+        if task:
+            await asyncio.gather(task, return_exceptions=True)
+        return {
+            "preempted": bool(job_id),
+            "preempted_job_id": job_id,
+            "generation": generation,
+            "interrupted_spoken": self.interrupted_spoken,
+        }
 
     async def cancel_current(self, reason="人工取消"):
         job_id = self.current_id
@@ -120,104 +176,36 @@ class LiveSessionRunnerMixin:
         )
 
     def pick(self):
-        # Prioritize queued bound_owner events first, while keeping gift/chat alternation for others.
-        selected = None
-        for i, job_id in enumerate(self.queue):
-            payload = self.store.event(self.store.job(job_id)["event_id"])["payload"]
-            meta = payload.get("metadata") or {}
-            if meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner":
-                selected = i
-                break
-        if selected is None:
-            selected = 0
-            if not self.last_gift:
-                for i, job_id in enumerate(self.queue):
-                    if self.store.event(self.store.job(job_id)["event_id"])["payload"]["type"] == "gift":
-                        selected = i
-                        break
-        job_id = self.queue.pop(selected)
-        self.last_gift = self.store.event(self.store.job(job_id)["event_id"])["payload"]["type"] == "gift"
-        return job_id
+        return self.arbiter.pop_next_job()
 
-    async def _loop(self):
-        while True:
-            deadline = self.idle_deadline()
-            delay = max(0.001, deadline - time.monotonic()) if deadline is not None else None
-            if self.rundown.active and not self.rundown.paused and self.state == "live":
-                rundown_delay = self.rundown.next_wake_delay()
-                if rundown_delay is not None:
-                    delay = rundown_delay if delay is None else min(delay, rundown_delay)
-            if self.state == "winding_down":
-                delay = 0.05 if delay is None else min(delay, 0.05)
-            if not self.queue or self.state not in {"live", "winding_down"} or self.muted:
-                try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=delay)
-                except TimeoutError:
-                    pass
-            self.wake.clear()
-            if self.state == "live":
-                if self.overtime_theater.active:
-                    ot_cue = self.overtime_theater.tick()
-                    if ot_cue and ot_cue.get("kind") == "window_ended":
-                        await self.request_wind_down(
-                            reason="加班小剧场已到结束时间", source="overtime"
-                        )
-                if self.state == "live" and self.rundown.active and not self.rundown.paused:
-                    transition = await self.rundown.tick()
-                    if transition and transition.get("scene_changed"):
-                        await self.send_overlay({"type": "scene", "scene": self.media.scene()})
-                if self.state == "live":
-                    await self.plugin_registry.tick_plugins(self)
-            idle_at = self.idle_deadline()
-            if not self.queue and idle_at is not None and time.monotonic() >= idle_at:
-                if self.runtime.generation_lock.locked():
-                    self.last_activity = time.monotonic()
-                else:
-                    now_mono = time.monotonic()
-                    if self.last_activity < self.cold_director.last_viewer_activity:
-                        self.cold_director.last_viewer_activity = self.last_activity
-                    if (
-                        self.cold_director.last_action_at is not None
-                        and self.idle_attempts
-                        and self.idle_attempts[-1] < self.cold_director.last_action_at
-                    ):
-                        self.cold_director.last_action_at = None
-                    self.idle_attempts.append(now_mono)
-                    custom_line = self.options().idle_text.strip()
-                    if custom_line:
-                        line = custom_line
-                    else:
-                        due = self.cold_director.next_action_due(now_mono)
-                        director_now = max(now_mono, due) if due is not None else now_mono
-                        segment = await self.cold_director.next_segment(
-                            now=director_now,
-                            llm=self.runtime.llm,
-                            draw_and_guess=self.draw_and_guess,
-                            turtle_soup=self.turtle_soup,
-                            roast_radio=self.roast_radio,
-                            store=self.store,
-                            options=self.options(),
-                        )
-                        line = (segment or {}).get("spoken_text") or "想聊的话，随时在弹幕里说。"
-                    await self._submit(Event(type="idle", text=_bounded_spoken(line)), internal=True)
-            while self.queue and self.state in {"live", "winding_down"} and not self.muted:
-                self.current_id = self.pick()
-                self.online_songs.sync()
-                self.task = asyncio.create_task(self._process(self.current_id))
-                try:
-                    await self.task
-                except asyncio.CancelledError:
-                    # A control command cancels only the child. Shutdown cancels this worker too.
-                    if asyncio.current_task().cancelling():
-                        raise
-                finally:
-                    self.current_id, self.task = None, None
-                    self.playback = None
-                    self.online_songs.sync()
-            if self.state == "live" and not self.queue and not self.runtime.generation_lock.locked():
-                self.maybe_schedule_narrative_summary()
-            if self.state == "winding_down":
-                await self._advance_wind_down()
+    async def _submit_idle_segment(self):
+        now_mono = time.monotonic()
+        if self.last_activity < self.cold_director.last_viewer_activity:
+            self.cold_director.last_viewer_activity = self.last_activity
+        if (
+            self.cold_director.last_action_at is not None
+            and self.idle_attempts
+            and self.idle_attempts[-1] < self.cold_director.last_action_at
+        ):
+            self.cold_director.last_action_at = None
+        self.idle_attempts.append(now_mono)
+        custom_line = self.options().idle_text.strip()
+        if custom_line:
+            line = custom_line
+        else:
+            due = self.cold_director.next_action_due(now_mono)
+            director_now = max(now_mono, due) if due is not None else now_mono
+            segment = await self.cold_director.next_segment(
+                now=director_now,
+                llm=self.runtime.llm,
+                draw_and_guess=self.draw_and_guess,
+                turtle_soup=self.turtle_soup,
+                roast_radio=self.roast_radio,
+                store=self.store,
+                options=self.options(),
+            )
+            line = (segment or {}).get("spoken_text") or "想聊的话，随时在弹幕里说。"
+        await self._submit(Event(type="idle", text=_bounded_spoken(line)), internal=True)
 
     async def _generate_headless_farewell(self) -> str:
         fallback = "今天的直播就到这里啦，感谢大家的陪伴，我们下次见！"
@@ -512,6 +500,9 @@ class LiveSessionRunnerMixin:
         self.overrides.clear()
         if callable(_clear_persona_overrides):
             _clear_persona_overrides(self.store)
+        await self.voice_bridge.stop()
+        await self.cognitive_brain.cancel_pending()
+        self.arbiter.clear_pending()
         self.clear_queue("收尾下播清理")
         await self.send_overlay({"type": "scene"})
         self.online_songs.sync()
@@ -519,6 +510,7 @@ class LiveSessionRunnerMixin:
 
     async def _process(self, job_id):
         try:
+            self.utterance_generation += 1
             answer_check = None
             self.timings = dict.fromkeys(self.timings)
             self.spoken_parts.clear()

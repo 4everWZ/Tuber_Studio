@@ -3,22 +3,19 @@
 import asyncio
 import hashlib
 import json
-import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from ...core.config import omni_base
 from ...core.identity import operating_account_facts, private_participant_instructions
 from ...core.models import content_hash
 from ...core.store import dump
-from ...core.validation import endpoint
+from ...infra.inference import realtime_voice as _realtime_voice
 from ...persona.characters.front_persona import persona_instructions
 from ...persona.characters.performance import performance
 from ...persona.memory.daily import contains_memory_credential
@@ -77,17 +74,7 @@ def inherited_topic(runtime, turn_id):
 
 
 def browser_socket_origin(service_origin):
-    public = os.environ.get("TUBER_PRIVATE_REALTIME_PUBLIC_ORIGIN")
-    deployed = os.environ.get("OMNI_GATEWAY_URL")
-    if public and deployed and omni_base(deployed) == service_origin + "/v1":
-        public = endpoint(public)
-        if urlsplit(public).scheme != "https" or urlsplit(public).path:
-            raise ValueError("私聊浏览器入口须为 HTTPS 源")
-        return public.replace("https", "wss", 1)
-    parsed = urlsplit(service_origin)
-    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise ValueError("私聊浏览器入口须为 HTTPS 或回环源")
-    return service_origin.replace("http", "ws", 1)
+    return _realtime_voice.browser_socket_origin(service_origin)
 
 
 def private_service(settings):
@@ -103,17 +90,7 @@ def private_service(settings):
 
 
 async def mint_ticket(origin, token):
-    async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
-        response = await client.post(
-            origin + "/v1/browser-tickets", headers={"Authorization": "Bearer " + token},
-            json={"path": "/v1/realtime"},
-        )
-        response.raise_for_status()
-        data = response.json()
-    ticket = data.get("ticket") if isinstance(data, dict) else None
-    if not isinstance(ticket, str) or ticket == token or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", ticket):
-        raise ValueError("invalid ticket")
-    return ticket
+    return await _realtime_voice.mint_ticket(origin, token, path="/v1/realtime")
 
 
 def call_avatar(settings, character):

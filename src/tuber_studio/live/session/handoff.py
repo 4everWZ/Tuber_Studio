@@ -94,6 +94,7 @@ class LiveSessionHandoffMixin:
         self.playback_done.clear()
         self.playback = {
             "job_id": job_id,
+            "generation": getattr(self, "utterance_generation", 0),
             "song": media,
             "text": audio.text,
             "animation_id": animation,
@@ -105,6 +106,8 @@ class LiveSessionHandoffMixin:
             "final_segment": final_segment,
             "reported_at": time.time(),
             "mouth": 0,
+            "played_text": "",
+            "played_chars": 0,
             "visual_warning": (
                 "缺少独立人声，口型保持待机"
                 if media and not activity
@@ -120,6 +123,7 @@ class LiveSessionHandoffMixin:
             {
                 "type": "play",
                 "job_id": job_id,
+                "generation": getattr(self, "utterance_generation", 0),
                 "playback_token": token,
                 "text": audio.text,
                 "emotion": emotion,
@@ -193,6 +197,10 @@ class LiveSessionHandoffMixin:
             self.playback.update(
                 position=position, paused=data["paused"], mouth=mouth, reported_at=time.time()
             )
+            if isinstance(data.get("played_text"), str):
+                self.playback["played_text"] = data["played_text"][:240]
+            if type(data.get("played_chars")) is int and data["played_chars"] >= 0:
+                self.playback["played_chars"] = data["played_chars"]
             self.media_changed.set()
             return True
         if data.get("type") == "started" and job["status"] == "ready_to_play":
@@ -305,7 +313,27 @@ class LiveSessionHandoffMixin:
                     self, "maybe_schedule_narrative_summary"
                 ):
                     self.maybe_schedule_narrative_summary()
-            if event["type"] == "chat" and event["platform"] != HANDOFF_PLATFORM:
+                if hasattr(self, "arbiter") and event.get("platform") != "voice_bridge":
+                    self.arbiter.push_cognitive_event(
+                        {
+                            "kind": "spoken_receipt",
+                            "event_id": event["event_id"],
+                            "speaker": event.get("display_name") or "观众",
+                            "user_text": str(event.get("text") or ""),
+                            "spoken_text": spoken,
+                            "event_type": event.get("type") or "chat",
+                            "is_owner": bool(meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner"),
+                            "high_value": bool(
+                                event.get("type") == "gift"
+                                and (
+                                    meta.get("paid_support") is True
+                                    or (meta.get("gift_context") or {}).get("executed")
+                                )
+                            ),
+                            "metadata": {"session_id": job["session_id"]},
+                        }
+                    )
+            if event["type"] == "chat" and event["platform"] not in {HANDOFF_PLATFORM, "voice_bridge", "game_delta"}:
                 self.observe_relationship(character, event)
             self.last_played = self.store.job(job["id"])
             self.last_activity = time.monotonic()

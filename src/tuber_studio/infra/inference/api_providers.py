@@ -274,7 +274,7 @@ class APIProvider:
         settle_generation(reservation, self.last_usage)
         return content
 
-    async def generate(self, messages, character, event_id, source_text=None):
+    async def generate(self, messages, character, event_id, source_text=None, *, enable_thinking: bool | None = None):
         budget = self.config.get("max_tokens", 1024)
         count = await self.count_tokens(messages)
         if count + budget > self.capacity_window:
@@ -282,7 +282,9 @@ class APIProvider:
         reservation = self._reserve_counted(count, budget)
         schema = Reply.model_json_schema()
         schema["properties"]["reply_to"] |= {"items": {"type": "string", "enum": [event_id]}, "maxItems": 1}
-        content, _ = await self._complete(messages, budget=budget, structured=True, schema=schema)
+        content, _ = await self._complete(
+            messages, budget=budget, structured=True, schema=schema, enable_thinking=enable_thinking
+        )
         reply = validate_reply(content, character, event_id, source_text)
         settle_generation(reservation, self.last_usage)
         return reply
@@ -341,7 +343,7 @@ class APIProvider:
         return single_system_messages(provider_identity_messages(self, messages))
 
     async def generate_json(self, messages, schema, *, max_tokens, on_content=None, use_remaining_window=False,
-                            temperature=None):
+                            temperature=None, enable_thinking: bool | None = None):
         self.last_content = None
         self.last_finish_reason = None
         self.last_usage = {}
@@ -372,7 +374,8 @@ class APIProvider:
                                         f"有效窗口 {self.capacity_window} tokens。")
         reservation = self._reserve_counted(count, max_tokens)
         content, actual = await self._complete(messages, budget=max_tokens, structured=True, schema=schema,
-                                               on_content=on_content, temperature=temperature)
+                                               on_content=on_content, temperature=temperature,
+                                               enable_thinking=enable_thinking)
         if actual + max_tokens > self.capacity_window:
             raise ContextWindowExceeded(f"结构化实际输入 {actual} tokens，分配输出 {max_tokens} tokens，"
                                         f"有效窗口 {self.capacity_window} tokens。")

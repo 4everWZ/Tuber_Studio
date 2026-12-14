@@ -33,6 +33,9 @@ def build_live_world_state_messages(
     scene: Any,
     activity_state: str = "",
     local_clock: str = "",
+    cognitive_brief: dict[str, Any] | Any = None,
+    cognitive_tail: list[dict[str, Any]] | None = None,
+    interrupted_spoken: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build compact stateless World-State prompt messages without ContextManager history."""
     system_content = SYSTEM_RULES + json.dumps(expressive_persona(character), ensure_ascii=False)
@@ -75,10 +78,42 @@ def build_live_world_state_messages(
         slow_sections.append(
             "与当前话题相关的记忆：" + dump([{"note": row["anecdote"]} for row in organized])
         )
-    narrative = getattr(live, "narrative_summary", None) or {}
-    narrative_text = str(narrative.get("text") or "").strip()
-    if narrative_text:
-        slow_sections.append("【本场气氛小结·仅供叙事连贯参考，非事实依据】\n" + narrative_text)
+    brain = getattr(live, "cognitive_brain", None)
+    brief_payload: dict[str, Any] = {}
+    raw_brief = cognitive_brief if cognitive_brief is not None else getattr(brain, "brief", None)
+    if raw_brief is not None:
+        if hasattr(raw_brief, "to_prompt_payload"):
+            brief_payload = raw_brief.to_prompt_payload()
+        elif hasattr(raw_brief, "model_dump"):
+            brief_payload = raw_brief.model_dump()
+        elif isinstance(raw_brief, dict):
+            brief_payload = dict(raw_brief)
+    has_brief_content = bool(
+        brief_payload
+        and any(
+            brief_payload.get(k)
+            for k in (
+                "active_goal",
+                "plan_steps",
+                "running_narrative",
+                "callback_jokes",
+                "speaking_hints",
+                "game_directives",
+            )
+        )
+    )
+    if has_brief_content:
+        slow_sections.append("【慢脑实时简报·CognitiveBrief】\n" + dump(brief_payload))
+    else:
+        narrative = getattr(live, "narrative_summary", None) or {}
+        narrative_text = str(narrative.get("text") or "").strip()
+        if narrative_text:
+            slow_sections.append("【本场气氛小结·仅供叙事连贯参考，非事实依据】\n" + narrative_text)
+    tail_turns = cognitive_tail
+    if tail_turns is None and brain is not None and callable(getattr(brain, "tail_turns", None)):
+        tail_turns = brain.tail_turns(limit=2, include_owner=False)
+    if tail_turns:
+        slow_sections.append("【近期实况对话片段】\n" + dump(tail_turns))
     if activity_state and str(activity_state).strip():
         slow_sections.append(str(activity_state).strip())
     if slow_sections:
@@ -92,6 +127,11 @@ def build_live_world_state_messages(
         "world_state": world_state,
         "confirmed_relationship": relationship or {},
     }
+    consumed_interrupted = interrupted_spoken
+    if consumed_interrupted is None and callable(getattr(live, "consume_interrupted_spoken", None)):
+        consumed_interrupted = live.consume_interrupted_spoken()
+    if isinstance(consumed_interrupted, str) and consumed_interrupted.strip():
+        snapshot["interrupted_spoken"] = consumed_interrupted.strip()
     if isinstance(gift_context, dict) and gift_context:
         gift_summary = {
             key: gift_context[key]
