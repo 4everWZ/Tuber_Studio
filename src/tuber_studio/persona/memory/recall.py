@@ -17,6 +17,7 @@ from ...core.time import day_bounds
 from ...infra.platforms.bilibili.urls import comment_href
 from .daily.models import contains_memory_credential
 from .daily.organizer_bridge import DailyMemoryOrganizerBridge
+from .fts_index import EpisodicFtsIndex, iter_verified_episodic_records, tokenize_cjk_for_fts
 
 NAME = "recall_memory"
 DESCRIPTION = "回查获准记忆、实际观看片段、读到的原评和确认送达的回复。可以用话题和日期找，再用来源 ID 读回。"
@@ -430,6 +431,160 @@ def _score_recall_text(text: str, *, needle: str, terms: tuple[str, ...]) -> int
     return score
 
 
+def _hybrid_fallback_score(
+    text: str,
+    *,
+    ts: float,
+    now: float,
+    needle: str,
+    terms: tuple[str, ...],
+    resource: str = "",
+) -> float:
+    """Compute hybrid lexical + exact entity/bvid + recency score aligned with FTS5 ranking."""
+    haystack = (text or "").casefold()
+    if needle or terms:
+        raw = _score_recall_text(text, needle=needle, terms=terms)
+        if raw <= 0:
+            return 0.0
+        lexical = min(12.0, raw * 0.35)
+    else:
+        lexical = 1.0
+    exact_boost = 0.0
+    if needle:
+        if needle in haystack:
+            exact_boost += 4.0 + min(len(needle), 24) * 0.25
+        if resource and resource.casefold() in needle:
+            exact_boost += 8.0
+    age_days = max(0.0, (now - float(ts or 0.0)) / 86400.0) if ts else 365.0
+    recency = 1.5 / (1.0 + age_days / 7.0)
+    return lexical + exact_boost + recency
+
+
+def _episodic_record_to_recall_item(
+    rec: dict[str, Any],
+    *,
+    account_id: str,
+    score: float,
+    retrieval: str,
+) -> dict[str, Any]:
+    """Normalize an FTS5 hit or verified episodic record into a `recall_history` item."""
+    kind = rec["source_kind"]
+    meta = rec.get("metadata") if isinstance(rec.get("metadata"), dict) else {}
+    ts = float(rec.get("occurred_at") or 0.0)
+    res = str(rec.get("resource") or "")
+    root = str(rec.get("root_id") or "")
+    author_uid = str(rec.get("author_uid") or "")
+    author_name = str(rec.get("author_name") or "")
+
+    if kind == "owner_chat_turn":
+        return {
+            "id": rec["entry_id"],
+            "origin": "operator_chat",
+            "layer": "episodic_history",
+            "scope": "owner",
+            "text": rec["content"],
+            "user_text": str(meta.get("user_text") or ""),
+            "reply_text": str(meta.get("reply_text") or ""),
+            "timestamp": ts,
+            "score": round(score, 6),
+            "retrieval": retrieval,
+        }
+    if kind == "public_comment_receipt":
+        origin = str(meta.get("origin") or "public_comment")
+        if origin == "published_reply":
+            return {
+                "id": rec["entry_id"],
+                "origin": "published_reply",
+                "layer": "episodic_history",
+                "scope": "public",
+                "resource": res,
+                "root_id": root,
+                "receipt_id": meta.get("receipt_id"),
+                "href": meta.get("href"),
+                "text": rec["content"],
+                "timestamp": ts,
+                "score": round(score, 6),
+                "retrieval": retrieval,
+            }
+        return {
+            "id": rec["entry_id"],
+            "origin": "public_comment",
+            "layer": "episodic_history",
+            "scope": "public",
+            "resource": res,
+            "root_id": root,
+            "comment_id": str(meta.get("comment_id") or ""),
+            "author_name": author_name or author_uid or "未知作者",
+            "author_uid": author_uid or None,
+            "account_relation": (
+                ("same_account" if author_uid == account_id else "other_account")
+                if author_uid and account_id
+                else "unknown"
+            ),
+            "text": rec["content"],
+            "timestamp": ts,
+            "score": round(score, 6),
+            "retrieval": retrieval,
+        }
+    if kind == "published_dynamic":
+        return {
+            "id": rec["entry_id"],
+            "origin": "dynamic_post",
+            "layer": "episodic_history",
+            "scope": "public",
+            "platform_id": str(meta.get("platform_id") or ""),
+            "author_uid": meta.get("author_uid") or rec.get("account_id") or None,
+            "text": rec["content"],
+            "timestamp": ts,
+            "score": round(score, 6),
+            "retrieval": retrieval,
+        }
+    if kind == "live_spoken_episode":
+        return {
+            "id": rec["entry_id"],
+            "origin": "live_spoken_episode",
+            "layer": "episodic_history",
+            "scope": "public",
+            "session_id": str(meta.get("session_id") or ""),
+            "speaker": str(meta.get("speaker") or author_name or "观众"),
+            "user_text": str(meta.get("user_text") or ""),
+            "spoken_text": str(meta.get("spoken_text") or ""),
+            "text": rec["content"],
+            "timestamp": ts,
+            "score": round(score, 6),
+            "retrieval": retrieval,
+        }
+    if kind == "game_milestone":
+        return {
+            "id": rec["entry_id"],
+            "origin": "game_milestone",
+            "layer": "episodic_history",
+            "scope": rec["scope"],
+            "game_id": str(meta.get("game_id") or ""),
+            "session_id": str(meta.get("session_id") or ""),
+            "milestone_kind": str(meta.get("milestone_kind") or "milestone"),
+            "title": str(rec.get("title") or ""),
+            "text": rec["content"],
+            "timestamp": ts,
+            "score": round(score, 6),
+            "retrieval": retrieval,
+        }
+    return {
+        "id": rec["entry_id"],
+        "origin": "watched_video",
+        "layer": "episodic_history",
+        "scope": "public",
+        "resource": res,
+        "title": str(rec.get("title") or ""),
+        "author_name": author_name,
+        "href": meta.get("href"),
+        "text": rec["content"],
+        "timestamp": ts,
+        "score": round(score, 6),
+        "retrieval": retrieval,
+    }
+
+
 def _public_highlight(row: dict[str, Any], proof: dict[str, Any]) -> dict[str, Any] | None:
     quote = row.get("quote") or ""
     if not quote.strip() or contains_memory_credential(quote):
@@ -477,71 +632,123 @@ def recall_history(
     include_highlights: bool = True,
     include_comments: bool = True,
     include_dynamics: bool = True,
+    include_live: bool = True,
+    include_games: bool = True,
+    include_videos: bool = True,
+    use_fts: bool = True,
 ) -> dict[str, Any]:
-    """Read-only Layer 2 episodic recall over historical chats, highlights, comments, and dynamics.
+    """Read-only Layer 2 episodic recall over historical chats, live/game episodes, highlights, comments, and dynamics.
 
     Strictly isolates `owner` vs `public` scopes and never writes back to Saved Memories.
     """
     scope_str = str(parse_memory_scope(scope))
     char = str(character_id or "").strip()
     acct = str(account_id or "").strip()
-    cutoff = time.time() - max(1, min(int(days), 365)) * 86400
+    now = time.time()
+    cutoff = now - max(1, min(int(days), 365)) * 86400
     max_items = max(1, min(int(limit), 20))
     needle = (query or "").strip().casefold()
     terms = _recall_terms(query)
-    candidates: list[tuple[int, float, dict[str, Any]]] = []
+    if not terms and needle:
+        terms = tuple(tokenize_cjk_for_fts(needle).split()[:24])
+    candidates_by_id: dict[str, tuple[float, float, dict[str, Any]]] = {}
 
-    def add_candidate(item: dict[str, Any], search_text: str, ts: float) -> None:
-        score = _score_recall_text(search_text, needle=needle, terms=terms)
-        if (needle or terms) and score <= 0:
+    def add_candidate(item: dict[str, Any], search_text: str, ts: float, *, precomputed_score: float | None = None) -> None:
+        if precomputed_score is None:
+            score = _hybrid_fallback_score(
+                search_text,
+                ts=ts,
+                now=now,
+                needle=needle,
+                terms=terms,
+                resource=str(item.get("resource") or ""),
+            )
+        else:
+            score = float(precomputed_score)
+        if (needle or terms) and score <= 0.0:
             return
-        candidates.append((score, float(ts or 0.0), item))
+        item_id = str(item["id"])
+        existing = candidates_by_id.get(item_id)
+        if existing is None or score > existing[0]:
+            candidates_by_id[item_id] = (score, float(ts or 0.0), item)
 
-    # 1. Owner-only chat turn archive (`operator_chat_turns`) — NEVER touched when scope == "public".
-    if (
-        scope_str == "owner"
-        and include_chat
-        and not resource
-        and not root_id
-        and _recall_table_exists(store, "operator_chat_turns")
-    ):
-        sql = "SELECT request_id, character_id, message, result, created_at FROM operator_chat_turns WHERE created_at>=?"
-        params: list[Any] = [cutoff]
-        if char:
-            sql += " AND character_id=?"
-            params.append(char)
-        if private_owner:
-            sql += " AND COALESCE(json_extract(result,'$.owner_source')=?, 1)"
-            params.append(private_owner)
-        if acct:
-            sql += " AND (COALESCE(json_extract(result,'$.account_id'),'')=? OR json_extract(result,'$.private_owner')=?)"
-            params.extend((acct, private_owner or acct))
-        sql += " ORDER BY created_at DESC, request_id DESC LIMIT 120"
-        for row in store.all(sql, tuple(params)):
-            try:
-                saved = json.loads(row.get("result") or "{}")
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(saved, dict) or saved.get("temporary"):
-                continue
-            reply = str(saved.get("reply_text") or "").strip()
-            user_msg = str(row.get("message") or "").strip()
-            if not reply and not user_msg:
-                continue
-            text = f"过往私聊：{user_msg[:220]}" + (f" -> 回复：{reply[:260]}" if reply else "")
-            item = {
-                "id": f"chat:{row['request_id']}",
-                "origin": "operator_chat",
-                "layer": "episodic_history",
-                "scope": "owner",
-                "text": text,
-                "user_text": user_msg[:400],
-                "reply_text": reply[:500],
-                "timestamp": float(row["created_at"]),
-            }
-            add_candidate(item, f"{user_msg} {reply}", float(row["created_at"]))
+    # Determine enabled episodic source kinds under caller-enforced scope & filters.
+    enabled_kinds: list[str] = []
+    if scope_str == "owner" and include_chat and not resource and not root_id:
+        enabled_kinds.append("owner_chat_turn")
+    if include_live and not resource and not root_id:
+        enabled_kinds.append("live_spoken_episode")
+    if include_games and not resource and not root_id:
+        enabled_kinds.append("game_milestone")
+    if include_videos and not root_id:
+        enabled_kinds.append("watched_video")
+    if include_comments:
+        enabled_kinds.append("public_comment_receipt")
+    if include_dynamics and not root_id:
+        enabled_kinds.append("published_dynamic")
 
-    # 2. Legacy daily highlights (isolated by scope: public sees ONLY explicit public incidents/experiences).
+    # 1. Try FTS5 + entity/time hybrid index first when populated; fall back cleanly if empty/unpopulated.
+    fts_hits: list[dict[str, Any]] = []
+    fts_populated = False
+    if use_fts and enabled_kinds and _recall_table_exists(store, "memory_episodic_entries"):
+        index = EpisodicFtsIndex(store)
+        fts_populated = index.count_entries() > 0
+        if fts_populated:
+            fts_hits = index.search(
+                query,
+                scope=scope_str,
+                character_id=char,
+                account_id=acct,
+                days=days,
+                start_ts=cutoff,
+                resource=resource,
+                root_id=root_id,
+                source_kinds=enabled_kinds,
+                private_owner=private_owner,
+                limit=max(max_items * 2, 16),
+            )
+            for hit in fts_hits:
+                item = _episodic_record_to_recall_item(
+                    hit,
+                    account_id=acct,
+                    score=float(hit["score"]),
+                    retrieval="fts5",
+                )
+                add_candidate(item, hit["content"], float(hit["occurred_at"]), precomputed_score=float(hit["score"]))
+
+    # 2. Clean SQL fallback over verified authoritative tables if FTS5 returned empty or is unpopulated.
+    if enabled_kinds and (not fts_populated or not fts_hits):
+        records = iter_verified_episodic_records(
+            store,
+            source_kinds=enabled_kinds,
+            scope=scope_str,
+            character_id=char,
+            account_id=acct,
+            private_owner=private_owner,
+        )
+        for rec in records:
+            ts = float(rec.get("occurred_at") or 0.0)
+            if ts < cutoff:
+                continue
+            if resource and rec.get("resource") != resource:
+                continue
+            if root_id and rec.get("root_id") != root_id:
+                continue
+            search_text = f"{rec.get('search_text') or rec['content']} {rec.get('title') or ''} {rec.get('resource') or ''}"
+            score = _hybrid_fallback_score(
+                search_text,
+                ts=ts,
+                now=now,
+                needle=needle,
+                terms=terms,
+                resource=str(rec.get("resource") or ""),
+            )
+            if (needle or terms) and score <= 0.0:
+                continue
+            item = _episodic_record_to_recall_item(rec, account_id=acct, score=score, retrieval="sql")
+            add_candidate(item, search_text, ts, precomputed_score=score)
+
+    # 3. Legacy daily highlights (isolated by scope: public sees ONLY explicit public incidents/experiences).
     if include_highlights and not resource and not root_id and _recall_table_exists(store, "daily_highlights"):
         cols = {col[1] for col in store.db.execute("PRAGMA table_info(daily_highlights)")}
         ev_col = "source_evidence" if "source_evidence" in cols else "NULL AS source_evidence"
@@ -550,7 +757,7 @@ def recall_history(
             f"SELECT id, character_id, highlight_date, category, headline, {ref_col}, quote, anecdote, {ev_col}, "
             "created_at, updated_at FROM daily_highlights WHERE status='active' AND updated_at>=?"
         )
-        params = [cutoff]
+        params: list[Any] = [cutoff]
         if char:
             sql += " AND character_id=?"
             params.append(char)
@@ -590,92 +797,8 @@ def recall_history(
                 search_text = f"{headline} {note} {row.get('quote') or ''}"
             add_candidate(item, search_text, float(row["updated_at"]))
 
-    # 3. Public comments read from the platform. A platform handle alone cannot identify who generated a reply.
-    if include_comments and _recall_table_exists(store, "browsing_comment_timeline"):
-        sql = (
-            "SELECT account_id, character_id, resource, root_id, comment_id, author_uid, author_name, text, created_at "
-            "FROM browsing_comment_timeline WHERE (created_at IS NULL OR created_at>=?)"
-        )
-        params = [cutoff]
-        if char:
-            sql += " AND character_id=?"
-            params.append(char)
-        if acct:
-            sql += " AND account_id=?"
-            params.append(acct)
-        if resource:
-            sql += " AND resource=?"
-            params.append(resource)
-        if root_id:
-            sql += " AND root_id=?"
-            params.append(root_id)
-        sql += " ORDER BY COALESCE(created_at, 0) DESC, comment_id DESC LIMIT 120"
-        for row in store.all(sql, tuple(params)):
-            body = str(row.get("text") or "").strip()
-            if not body:
-                continue
-            author_uid = str(row.get("author_uid") or "").strip()
-            author = str(row.get("author_name") or author_uid or "未知作者").strip()
-            ts = float(row["created_at"] or 0.0)
-            item = {
-                "id": f"comment:{row['resource']}:{row['comment_id']}",
-                "origin": "public_comment",
-                "layer": "episodic_history",
-                "scope": "public",
-                "resource": row["resource"],
-                "root_id": row["root_id"],
-                "comment_id": row["comment_id"],
-                "author_name": author,
-                "author_uid": author_uid or None,
-                "account_relation": (
-                    ("same_account" if author_uid == acct else "other_account")
-                    if author_uid and acct else "unknown"
-                ),
-                "text": f"{author}在{row['resource']}楼#{row['root_id']}的评论原文：{body}",
-                "timestamp": ts,
-            }
-            add_candidate(item, f"{author} {row['resource']} {body}", ts)
-
-    # 4. Published dynamic posts (`dynamic_posts`).
-    if include_dynamics and not root_id and _recall_table_exists(store, "dynamic_posts"):
-        sql = (
-            "SELECT id, account_id, character_id, content, published_at, updated_at, receipt "
-            "FROM dynamic_posts WHERE status='published' AND COALESCE(published_at, updated_at)>=?"
-        )
-        params = [cutoff]
-        if char:
-            sql += " AND character_id=?"
-            params.append(char)
-        if acct:
-            sql += " AND account_id=?"
-            params.append(acct)
-        sql += " ORDER BY COALESCE(published_at, updated_at) DESC, id DESC LIMIT 60"
-        for row in store.all(sql, tuple(params)):
-            try:
-                receipt = json.loads(row.get("receipt") or "{}")
-            except (TypeError, ValueError):
-                continue
-            dynamic_id = str(receipt.get("dynamic_id") or "") if isinstance(receipt, dict) else ""
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", dynamic_id):
-                continue
-            body = str(row.get("content") or "").strip()
-            if not body:
-                continue
-            ts = float(row.get("published_at") or row.get("updated_at") or 0.0)
-            item = {
-                "id": f"dynamic_post:{row['id']}",
-                "origin": "dynamic_post",
-                "layer": "episodic_history",
-                "scope": "public",
-                "platform_id": dynamic_id,
-                "author_uid": str(row.get("account_id") or "") or None,
-                "text": f"已发动态：{body[:400]}",
-                "timestamp": ts,
-            }
-            add_candidate(item, body, ts)
-
-    candidates.sort(key=lambda entry: (-entry[0], -entry[1], entry[2]["id"]))
-    selected = [entry[2] for entry in candidates[:max_items]]
+    ranked = sorted(candidates_by_id.values(), key=lambda entry: (-entry[0], -entry[1], entry[2]["id"]))
+    selected = [entry[2] for entry in ranked[:max_items]]
     return {
         "ok": True,
         "scope": scope_str,
