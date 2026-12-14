@@ -78,9 +78,15 @@ _PRESET_MACROS: dict[str, dict[str, Any]] = {
 }
 
 _ALL_CONFIG_SCOPES: list[ControlScope] = ["persistent", "session", "schedule"]
+_PERSISTENT_AND_SESSION: list[ControlScope] = ["persistent", "session"]
 _SESSION_AND_SCHEDULE: list[ControlScope] = ["session", "schedule"]
 _SESSION_ONLY: list[ControlScope] = ["session"]
 _SCHEDULE_ONLY: list[ControlScope] = ["schedule"]
+_LIVE_RUNTIME_OPTION_FIELDS: tuple[str, ...] = (
+    "duplex_barge_in_enabled",
+    "game_planner_enabled",
+    "proactive_commentary_cooldown_seconds",
+)
 _RUNDOWN_PRESET_IDS: tuple[str, ...] = (
     "multi_game_chat",
     "device_and_shows",
@@ -230,6 +236,21 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     ):
         add_model(f"options.{field_name}", title, LiveOptions, field_name)
 
+    for field_name, title, desc in (
+        ("duplex_barge_in_enabled", "双工语音打断开关", "开启或关闭直播原生双工实时打断能力"),
+        ("game_planner_enabled", "游戏认知规划器开关", "开启或关闭直播游戏双脑认知规划器（关闭时回退静态步进）"),
+        ("proactive_commentary_cooldown_seconds", "主动游戏解说冷却秒数", "游戏或事件变化触发主动解说之间的最小冷却时间（秒）"),
+    ):
+        add_model(
+            f"live.{field_name}",
+            title,
+            LiveOptions,
+            field_name,
+            description=desc,
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_AND_SESSION,
+        )
+
     for field_name, title in (
         ("enabled_plugins", "已启用直播插件列表"),
         ("active_slot_plugins", "互斥槽位当前激活插件"),
@@ -334,14 +355,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("hint_l3_ratio", "你画我猜三阶提示时间比例", {"type": "number", "minimum": 0.2, "maximum": 0.95}),
         ("default_theme", "你画我猜默认题库主题", {"type": "string", "maxLength": 60}),
     ):
-        specs.append(
-            _custom_spec(
-                f"fine_settings.draw_and_guess.{field_name}",
-                title,
-                schema,
-                model_binding=f"DrawAndGuessFineSettings.{field_name}",
-            )
-        )
+        specs.append(_custom_spec(f"fine_settings.draw_and_guess.{field_name}", title, schema, model_binding=f"DrawAndGuessFineSettings.{field_name}"))
 
     for field_name, title, schema in (
         ("use_llm", "海龟汤启用 LLM 裁判", {"type": "boolean"}),
@@ -349,14 +363,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("max_questions", "海龟汤最大提问轮数", {"type": "integer", "minimum": 5, "maximum": 100}),
         ("auto_hint_every_n_questions", "海龟汤自动提示间隔题数", {"type": "integer", "minimum": 0, "maximum": 30}),
     ):
-        specs.append(
-            _custom_spec(
-                f"fine_settings.turtle_soup.{field_name}",
-                title,
-                schema,
-                model_binding=f"TurtleSoupFineSettings.{field_name}",
-            )
-        )
+        specs.append(_custom_spec(f"fine_settings.turtle_soup.{field_name}", title, schema, model_binding=f"TurtleSoupFineSettings.{field_name}"))
 
     for key, title, schema in (
         ("tier1_delay_sec", "冷场一级介入延迟 (秒)", {"type": "number", "minimum": 10, "maximum": 7200}),
@@ -420,15 +427,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("rundown.jump_segment", "跳转至指定节目单环节", {"type": "string", "minLength": 1}),
         ("overrides.clear", "清除临时直播覆盖", {"type": "boolean"}),
     ):
-        specs.append(
-            _custom_spec(
-                target,
-                title,
-                schema,
-                allowed_scopes=_SESSION_ONLY,
-                kind="action",
-            )
-        )
+        specs.append(_custom_spec(target, title, schema, allowed_scopes=_SESSION_ONLY, kind="action"))
 
     specs.append(
         _custom_spec(
@@ -543,6 +542,8 @@ def _validate_target_value(target: str, value: Any) -> Any:
         if value not in _RUNDOWN_PRESET_IDS:
             raise ValueError(f"未知节目单预设: {value}")
         return value
+    if target == "live.proactive_commentary_cooldown_seconds" and type(value) is bool:
+        raise ValueError("live.proactive_commentary_cooldown_seconds 必须为数值")
     if target in _FIELD_VALIDATORS:
         try:
             validated = _FIELD_VALIDATORS[target].validate_python(value)
@@ -674,11 +675,18 @@ class LiveControlProvider:
             plugins_cfg = session.plugin_registry.base_config().model_dump()
             gifts_cfg = session.gift_catalog.base_catalog().model_dump()
             preset_id = None
+            live_section = {k: opts[k] for k in _LIVE_RUNTIME_OPTION_FIELDS}
         else:
             ls = session.media.layout_state()
             scene = session.media.scene()
             oc_var = session.oc_variant()
             opts = session.options().model_dump()
+            live_ov = session.overrides.effective_dict().get("live") or {}
+            live_section = {
+                k: live_ov[k] if (isinstance(live_ov, dict) and k in live_ov) else opts[k]
+                for k in _LIVE_RUNTIME_OPTION_FIELDS
+            }
+            opts = opts | live_section
             music_cfg = session.media.config()
             online_cfg = session.online_songs.config()
             rules = session.interactive_rules.get_rules().model_dump()
@@ -690,6 +698,7 @@ class LiveControlProvider:
 
         return {
             "preset": preset_id,
+            "live": live_section,
             "scene": {
                 "obs_layout": ls["active_layout"],
                 "layout_locked": ls["layout_locked"],
@@ -765,6 +774,13 @@ class LiveControlProvider:
             field = target.split(".", 1)[1]
             updated = LiveOptions.model_validate(session.base_options().model_dump() | {field: val})
             return session.set_options(updated).model_dump()
+        if target.startswith("live."):
+            field = target.split(".", 1)[1]
+            updated = LiveOptions.model_validate(session.base_options().model_dump() | {field: val})
+            saved_opts = session.set_options(updated).model_dump()
+            if field == "game_planner_enabled" and hasattr(session, "game_livestream"):
+                session.game_livestream.set_planner_enabled(bool(val))
+            return saved_opts
         if target == "music.enabled":
             cfg = session.online_songs.base_config()
             return await session.online_songs.configure(cfg | {"enabled": val})
@@ -929,6 +945,8 @@ class LiveControlProvider:
                 res = session.overrides.apply_session_patch({op.target: val})
             else:
                 res = session.overrides.apply_session_patch({op.target: val})
+                if op.target == "live.game_planner_enabled" and hasattr(session, "game_livestream"):
+                    session.game_livestream.set_planner_enabled(bool(val))
 
         if op.target == "preset" or op.target.startswith("scene."):
             await session.send_overlay({"type": "scene"})
@@ -947,6 +965,8 @@ class LiveControlProvider:
         summary = session.overrides.clear()
         if callable(_clear_persona_overrides):
             _clear_persona_overrides(session.store)
+        if hasattr(session, "game_livestream"):
+            session.game_livestream.set_planner_enabled(bool(session.options().game_planner_enabled))
         session.online_songs.sync()
         await session.send_overlay({"type": "scene"})
         return summary

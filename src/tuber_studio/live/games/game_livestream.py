@@ -3,6 +3,7 @@
 import logging
 import random
 import time
+from collections.abc import Callable
 from copy import deepcopy
 from hashlib import sha256
 from typing import Any
@@ -10,6 +11,16 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.store import dump
+from .cognitive_planner import (
+    GameCognitivePlanner,
+    GameDeltaEvent,
+    GameDirective,
+    GameExecutor,
+    GameMilestoneStore,
+    GamePlanSnapshot,
+    detect_game_state_deltas,
+)
+from .stardew_device import StardewDevice
 
 logger = logging.getLogger(__name__)
 
@@ -476,7 +487,16 @@ class PvZAdapter(BaseGameAdapter):
 
 
 class GameLivestreamService:
-    def __init__(self, interactive_rules=None, store=None):
+    def __init__(
+        self,
+        interactive_rules=None,
+        store=None,
+        *,
+        stardew_device: StardewDevice | None = None,
+        llm: Any = None,
+        roi_inspector: Callable[..., Any] | None = None,
+        planner_enabled: bool = True,
+    ):
         self.rules_service = interactive_rules
         self.store = store
         self.adapters: dict[str, BaseGameAdapter] = {
@@ -488,8 +508,38 @@ class GameLivestreamService:
         self.owner = "studio"
         self.control_version = 0
         self.last_handoff = None
+        self.stardew_device: StardewDevice | None = stardew_device
+        self.llm: Any = llm
+        self.roi_inspector: Callable[..., Any] | None = roi_inspector
+        self.planner_enabled: bool = bool(planner_enabled)
+        self.milestone_store = GameMilestoneStore(store=store)
+        self.planner = GameCognitivePlanner(
+            self.milestone_store, llm=llm, roi_inspector=roi_inspector
+        )
+        self.executor = GameExecutor(
+            self.milestone_store, stardew_device=stardew_device, on_executed=self._save
+        )
+        self._last_adapter_status: dict[str, dict[str, Any]] = {}
         if store and (saved := store.get("simulation_save")):
             self._restore(saved)
+        self.executor.sync_context(epoch=self.control_version, owner=self.owner)
+        self.planner.resume_from_store(self.active_game_id, epoch=self.control_version)
+
+    def attach_stardew_device(self, device: StardewDevice | None) -> StardewDevice | None:
+        self.stardew_device = device
+        self.executor.attach_stardew_device(device)
+        return device
+
+    def attach_llm(self, llm: Any, *, roi_inspector: Callable[..., Any] | None = None) -> None:
+        self.llm = llm
+        self.planner.llm = llm
+        if roi_inspector is not None:
+            self.roi_inspector = roi_inspector
+            self.planner.roi_inspector = roi_inspector
+
+    def set_planner_enabled(self, enabled: bool) -> bool:
+        self.planner_enabled = bool(enabled)
+        return self.planner_enabled
 
     def _restore(self, saved):
         self.active_game_id = saved["game"]
@@ -516,6 +566,7 @@ class GameLivestreamService:
     def status(self):
         return {"active_game_id": self.active_game_id, "is_active": self.is_active(),
                 "active_status": self.get_active_adapter().get_status(), "owner": self.owner,
+                "control_version": self.control_version, "planner_enabled": self.planner_enabled,
                 "available_games": [{"id": key, "display_name": adapter.display_name}
                                     for key, adapter in self.adapters.items()]}
 
@@ -524,7 +575,24 @@ class GameLivestreamService:
             raise ValueError("游戏控制权应为工作台或号主")
         if owner != self.owner:
             self.control_version += 1
-        self.owner = owner
+            self.owner = owner
+            reason = "control_owner_changed" if owner == "operator" else "control_released"
+            self.executor.invalidate_sync(
+                reason=reason, new_epoch=self.control_version, owner=self.owner
+            )
+            snap = self.planner.get_snapshot(self.active_game_id)
+            if snap is not None:
+                self.planner.snapshots[self.active_game_id] = snap.model_copy(
+                    update={
+                        "epoch": self.control_version,
+                        "paused_for_owner": owner == "operator",
+                        "pause_reason": reason if owner == "operator" else None,
+                        "game_directives": [] if owner == "operator" else snap.game_directives,
+                    }
+                )
+        else:
+            self.owner = owner
+            self.executor.sync_context(epoch=self.control_version, owner=self.owner)
         self._save()
         return self.status()
 
@@ -585,7 +653,11 @@ class GameLivestreamService:
         old_game = self.get_active_adapter().display_name
         if target_game_id != self.active_game_id:
             self.control_version += 1
+            self.executor.invalidate_sync(
+                reason="game_switched", new_epoch=self.control_version, owner=self.owner
+            )
         self.active_game_id = target_game_id
+        self.planner.resume_from_store(target_game_id, epoch=self.control_version)
         self._save()
         new_game = self.get_active_adapter().display_name
 
@@ -633,3 +705,279 @@ class GameLivestreamService:
         result = adapter.decide_and_step()
         self._save()
         return result
+
+    def snapshot_for_world_state(self) -> dict[str, Any]:
+        """Return a strictly read-only summary of planner, milestones, and active game state."""
+        game_id = self.active_game_id
+        snap = self.planner.get_snapshot(game_id)
+        if snap is None:
+            snap = self.planner.resume_from_store(game_id, epoch=self.control_version)
+        adapter_status = self.get_active_adapter().get_status()
+        return {
+            "active_game_id": game_id,
+            "is_active": self.is_active(),
+            "owner": self.owner,
+            "control_epoch": self.control_version,
+            "planner_enabled": self.planner_enabled,
+            "active_goal": snap.active_goal,
+            "plan_steps": list(snap.plan_steps),
+            "pending_directives": self.executor.pending_count(),
+            "proactive_cue": snap.proactive_cue,
+            "paused_for_owner": bool(snap.paused_for_owner),
+            "pause_reason": snap.pause_reason,
+            "roi_requested": deepcopy(snap.roi_requested),
+            "recent_deltas": [d.model_dump() for d in self.executor.recent_deltas(limit=5)],
+            "recent_milestones": self.milestone_store.list_milestones(game_id, limit=5),
+            "game_status": adapter_status,
+        }
+
+    def plan_status(self) -> dict[str, Any]:
+        """Return full cognitive planner, executor queue, and milestone store diagnostics."""
+        game_id = self.active_game_id
+        snap = self.planner.get_snapshot(game_id)
+        if snap is None:
+            snap = self.planner.resume_from_store(game_id, epoch=self.control_version)
+        out: dict[str, Any] = {
+            "active_game_id": game_id,
+            "owner": self.owner,
+            "epoch": self.control_version,
+            "planner_enabled": self.planner_enabled,
+            "snapshot": snap.model_dump(),
+            "pending_directives": [d.model_dump() for d in self.executor.pending_directives()],
+            "recent_deltas": [d.model_dump() for d in self.executor.recent_deltas(limit=10)],
+            "milestones": self.milestone_store.list_milestones(game_id, limit=10),
+            "action_logs": self.milestone_store.list_action_logs(game_id, limit=20),
+        }
+        if self.stardew_device is not None and self.stardew_device.directory is not None:
+            out["device_status"] = self.stardew_device.status()
+        return out
+
+    def drain_deltas(self) -> list[dict[str, Any]]:
+        """Drain emitted delta events from both planner and executor for Fast Brain / L2."""
+        events = [*self.planner.drain_events(), *self.executor.drain_deltas()]
+        return [ev.model_dump() for ev in events]
+
+    async def handle_human_takeover(
+        self,
+        *,
+        owner: str = "operator",
+        reason: str = "human_takeover",
+        new_epoch: int | None = None,
+    ) -> dict[str, Any]:
+        """Immediately (<1s) invalidate pending plans and flush actions upon owner takeover/disconnect."""
+        if owner not in {"studio", "operator"}:
+            raise ValueError("游戏控制权应为工作台或号主")
+        if new_epoch is not None and int(new_epoch) != self.control_version:
+            self.control_version = int(new_epoch)
+        else:
+            self.control_version += 1
+        self.owner = owner
+        inv = await self.executor.invalidate(
+            reason=reason,
+            new_epoch=self.control_version,
+            owner=self.owner,
+            cancel_in_flight=True,
+        )
+        snap = self.planner.get_snapshot(self.active_game_id) or self.planner.resume_from_store(
+            self.active_game_id, epoch=self.control_version
+        )
+        updated_snap = snap.model_copy(
+            update={
+                "epoch": self.control_version,
+                "paused_for_owner": owner == "operator",
+                "pause_reason": reason if owner == "operator" else None,
+                "game_directives": [],
+                "proactive_cue": (
+                    f"已由号主接管游戏控制权（{reason}）。" if owner == "operator" else snap.proactive_cue
+                ),
+                "updated_at": time.time(),
+            }
+        )
+        self.planner.snapshots[self.active_game_id] = updated_snap
+        self._save()
+        return inv | {
+            "status": "taken_over" if owner == "operator" else "released",
+            "snapshot": updated_snap.model_dump(),
+        }
+
+    async def enqueue_or_execute(
+        self,
+        directive: GameDirective | dict[str, Any],
+        *,
+        execute_now: bool = True,
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        """Enqueue or immediately execute a directive with idempotent action_id and epoch checks."""
+        if isinstance(directive, GameDirective):
+            dir_obj = directive
+        else:
+            raw = dict(directive)
+            raw.setdefault("game_id", self.active_game_id)
+            if "epoch" not in raw:
+                raw["epoch"] = self.control_version
+            dir_obj = GameDirective.model_validate(raw)
+
+        self.executor.sync_context(epoch=self.control_version, owner=self.owner)
+        if not execute_now:
+            queued = self.executor.enqueue([dir_obj], session_id=session_id)
+            return {
+                "status": queued[0]["status"] if queued else "enqueued",
+                "action_id": dir_obj.action_id,
+                "deduplicated": bool(queued and queued[0].get("deduplicated")),
+                "pending": self.executor.pending_count(),
+            }
+
+        adapter = self.adapters.get(dir_obj.game_id)
+        res = await self.executor.step_directive(
+            dir_obj,
+            adapter=adapter,
+            device=self.stardew_device,
+            session_id=session_id,
+        )
+        self._save()
+        return res
+
+    def _run_fallback_step(
+        self,
+        adapter: BaseGameAdapter,
+        *,
+        save_key: str = "default",
+        base_snapshot: GamePlanSnapshot | None = None,
+    ) -> dict[str, Any]:
+        game_id = adapter.name
+        before_status = adapter.get_status()
+        prev_status = self._last_adapter_status.get(game_id, before_status)
+        step_res = adapter.decide_and_step()
+        after_status = adapter.get_status()
+        self._last_adapter_status[game_id] = deepcopy(after_status)
+
+        delta, events = detect_game_state_deltas(
+            game_id, prev_status, after_status, epoch=self.control_version
+        )
+        for ev in events:
+            self.executor._emit_delta(ev)
+            if ev.milestone:
+                ms_key = (
+                    f"stardew:day:{after_status.get('season', '')}:{after_status.get('day')}"
+                    if ev.kind == "day_changed"
+                    else f"pvz:{after_status.get('level', '')}:wave:{after_status.get('wave')}"
+                )
+                self.milestone_store.record_milestone(
+                    game_id,
+                    ms_key,
+                    ev.summary,
+                    kind=ev.kind,
+                    day=after_status.get("day"),
+                    season=after_status.get("season"),
+                    wave=after_status.get("wave"),
+                    save_key=save_key,
+                    metadata=ev.delta,
+                )
+
+        resumed = self.milestone_store.resume_state(game_id, save_key=save_key)
+        cue = next((e.proactive_cue for e in events if e.proactive_cue), None)
+        if not cue and isinstance(step_res, dict):
+            msg = (step_res.get("result") or {}).get("message")
+            if msg:
+                cue = str(msg)
+        snap = (base_snapshot or GamePlanSnapshot(game_id=game_id)).model_copy(
+            update={
+                "active_goal": (base_snapshot.active_goal if base_snapshot and base_snapshot.active_goal else resumed["active_goal"]),
+                "plan_steps": (base_snapshot.plan_steps if base_snapshot and base_snapshot.plan_steps else resumed["plan_steps"]),
+                "game_directives": [],
+                "status_delta": delta | {"fallback_step": step_res},
+                "proactive_cue": cue,
+                "epoch": self.control_version,
+                "source": "fallback",
+                "updated_at": time.time(),
+            }
+        )
+        self.planner.snapshots[game_id] = snap
+        self._save()
+        return {
+            "mode": "fallback",
+            "status": "completed",
+            "executed": True,
+            "step": step_res,
+            "snapshot": snap.model_dump(),
+            "deltas": [ev.model_dump() for ev in events],
+        }
+
+    async def step_planner_once(
+        self,
+        *,
+        llm: Any = None,
+        roi_inspector: Callable[..., Any] | None = None,
+        frame: Any = None,
+        execute: bool = True,
+        planner_enabled: bool | None = None,
+        save_key: str = "default",
+    ) -> dict[str, Any]:
+        """Run one cognitive planning + sequential execution cycle with automatic fallback."""
+        if self.stardew_device is not None and self.stardew_device.directory is not None:
+            transition = await self.stardew_device.async_observe_transition()
+            if transition["invalidated"]:
+                inv = await self.handle_human_takeover(
+                    owner=transition.get("owner") or self.owner,
+                    reason=",".join(transition["reasons"]) or "device_invalidated",
+                    new_epoch=transition.get("epoch"),
+                )
+                return {
+                    "mode": "invalidated",
+                    "status": "invalidated",
+                    "executed": False,
+                    "invalidation": inv,
+                    "snapshot": inv["snapshot"],
+                }
+
+        if self.owner == "operator":
+            snap = self.planner.get_snapshot(self.active_game_id) or self.planner.resume_from_store(
+                self.active_game_id, epoch=self.control_version
+            )
+            return {
+                "mode": "paused",
+                "status": "paused_for_owner",
+                "owner": self.owner,
+                "executed": False,
+                "snapshot": snap.model_dump(),
+            }
+
+        use_planner = self.planner_enabled if planner_enabled is None else bool(planner_enabled)
+        effective_llm = llm if llm is not None else self.llm
+        adapter = self.get_active_adapter()
+        self.executor.sync_context(epoch=self.control_version, owner=self.owner)
+
+        if not use_planner or effective_llm is None:
+            return self._run_fallback_step(adapter, save_key=save_key)
+
+        snapshot = await self.planner.plan_once(
+            self.active_game_id, adapter.get_status(), adapter=adapter, llm=effective_llm,
+            roi_inspector=roi_inspector or self.roi_inspector, frame=frame,
+            epoch=self.control_version, save_key=save_key, run_fallback=False,
+        )
+        if snapshot.source == "fallback" and not snapshot.game_directives:
+            return self._run_fallback_step(adapter, save_key=save_key, base_snapshot=snapshot)
+        if snapshot.paused_for_owner:
+            self._save()
+            return {
+                "mode": "planner", "status": "paused_for_owner", "executed": False,
+                "snapshot": snapshot.model_dump(),
+                "deltas": [ev.model_dump() for ev in self.planner.drain_events()],
+            }
+
+        if snapshot.game_directives:
+            self.executor.enqueue(snapshot.game_directives)
+        exec_res: dict[str, Any] | None = None
+        if execute:
+            if self.executor.pending_count() > 0:
+                exec_res = await self.executor.step_once(adapter=adapter, device=self.stardew_device)
+            elif adapter.priority_tasks:
+                exec_res = adapter.decide_and_step()
+
+        self._save()
+        deltas: list[GameDeltaEvent] = [*self.planner.drain_events(), *self.executor.drain_deltas()]
+        return {
+            "mode": "planner", "status": (exec_res or {}).get("status", "planned"),
+            "executed": exec_res is not None, "snapshot": snapshot.model_dump(),
+            "execution": exec_res, "deltas": [ev.model_dump() for ev in deltas],
+        }

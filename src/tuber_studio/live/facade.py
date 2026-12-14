@@ -5,6 +5,14 @@ from ..core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig, Room
 from .activity_filter import LiveActivityFilter, LivePoll
 from .avatar import SDK, LiveAvatar, avatar_package, checked_file, load_object
 from .control_specs import LIVE_INTERNAL_ONLY_FIELDS, LiveControlProvider
+from .games.cognitive_planner import (
+    GameCognitivePlanner,
+    GameDeltaEvent,
+    GameDirective,
+    GameExecutor,
+    GameMilestoneStore,
+    GamePlanSnapshot,
+)
 from .games.draw_and_guess import WORD_BANK, DrawAndGuessService, normalize_guess
 from .games.game_livestream import (
     GameActionRecord,
@@ -82,9 +90,15 @@ __all__ = [
     "DrawAndGuessService",
     "DuplexArbiter",
     "GameActionRecord",
+    "GameCognitivePlanner",
     "GameConfig",
+    "GameDeltaEvent",
+    "GameDirective",
+    "GameExecutor",
     "GameLivestreamRule",
     "GameLivestreamService",
+    "GameMilestoneStore",
+    "GamePlanSnapshot",
     "GiftActionRule",
     "HANDOFF_PLATFORM",
     "IDLE_AFTER",
@@ -160,6 +174,8 @@ class LiveFacade:
     def __init__(self, session: LiveSession, *, stardew_device: StardewDevice | None = None):
         self._session = session
         self._stardew_device = stardew_device
+        if stardew_device is not None and hasattr(session, "game_livestream"):
+            session.game_livestream.attach_stardew_device(stardew_device)
 
     @property
     def session(self) -> LiveSession:
@@ -175,6 +191,8 @@ class LiveFacade:
 
     def attach_stardew_device(self, device: StardewDevice | None) -> StardewDevice | None:
         self._stardew_device = device
+        if hasattr(self._session, "game_livestream"):
+            self._session.game_livestream.attach_stardew_device(device)
         return device
 
     # Lifecycle & Status
@@ -279,7 +297,17 @@ class LiveFacade:
 
     # Settings & Scene/Music Controls
     def live_options(self) -> dict:
-        return self._session.options().model_dump()
+        opts = self._session.options().model_dump()
+        live_ov = self._session.overrides.effective_dict().get("live")
+        if isinstance(live_ov, dict):
+            for key in (
+                "duplex_barge_in_enabled",
+                "game_planner_enabled",
+                "proactive_commentary_cooldown_seconds",
+            ):
+                if key in live_ov:
+                    opts[key] = live_ov[key]
+        return opts
 
     def update_live_options(self, patch: dict, *, scope: ControlScope | None = None) -> dict:
         use_ov = self._use_override(scope)

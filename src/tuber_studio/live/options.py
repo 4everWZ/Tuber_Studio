@@ -99,6 +99,16 @@ class LiveOptions(StrictModel):
     idle: StrictBool = False
     idle_text: str = Field(default="", max_length=120)
     wind_down_timeout_minutes: int = Field(default=0, ge=0, le=240)
+    duplex_barge_in_enabled: StrictBool = True
+    game_planner_enabled: StrictBool = True
+    proactive_commentary_cooldown_seconds: float = Field(default=30.0, ge=0.0, le=3600.0)
+
+    @field_validator("proactive_commentary_cooldown_seconds", mode="before")
+    @classmethod
+    def validate_cooldown_numeric(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("主动解说冷却秒数必须为数值")
+        return value
 
     @field_validator("timezone")
     @classmethod
