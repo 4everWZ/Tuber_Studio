@@ -294,7 +294,7 @@ class LiveSessionHandoffMixin:
                         live_scope, character, event["event_id"], "user", event["text"]
                     )
                 suppress_assistant = bool(
-                    check.get("organized_memory") or "memory_preference_revision" in check
+                    check.get("organized_memory") or "memory_preference_revision" in check or check.get("fictional_life")
                 )
                 if not suppress_assistant and spoken and spoken.strip():
                     self.runtime.context.memory.record(
@@ -305,12 +305,12 @@ class LiveSessionHandoffMixin:
                         spoken,
                         kind=check.get("memory_kind") or "role_story",
                     )
-                if job["session_id"] == self.session_id and self.record_spoken_observation(
+                if not check.get("fictional_life") and job["session_id"] == self.session_id and self.record_spoken_observation(
                     job["id"], event, spoken, character,
                 ):
                     self.arbiter.push_cognitive_event({"kind": "refresh"})
                 fts = getattr(self.runtime, "episodic_fts", None)
-                if fts is not None and spoken and spoken.strip():
+                if fts is not None and spoken and spoken.strip() and not check.get("fictional_life"):
                     try:
                         speaker = str(event.get("display_name") or "").strip()
                         user_text = str(event.get("text") or "").strip()

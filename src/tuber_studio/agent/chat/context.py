@@ -23,7 +23,7 @@ from ...operations.facade import (
     history_scope,
 )
 from ...persona.characters.front_persona import character_names
-from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER
+from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged
 from ..memory_organizer import recall as recall_memory
 from ..memory_organizer.owner_memory import citation
 from ..tasks.history import TaskHistory, history_preference
@@ -214,6 +214,13 @@ class ChatContext:
                 continue
             if saved.get("clock_fields"):
                 continue
+            if fictional := saved.get("fictional_life"):
+                if fictional["account_id"] != account:
+                    continue
+                try:
+                    self.runtime.validate_memory_delivery({"fictional_life": fictional})
+                except MemoryChanged:
+                    continue
             readback = saved.get("assistant_read_scope") == read_scope
             if (not readback and (not saved.get("private") or saved.get("memory_intent", "chat") != "chat")
                     or saved.get("organized_memory") or saved.get("memory") or saved.get("task_reference")):
@@ -647,7 +654,7 @@ class ChatContext:
             key: value
             for key, value in result.items()
             if key not in {
-                "submission", "binding", "account_id", "memory", "confirmations", "organized_memory",
+                "submission", "binding", "account_id", "memory", "confirmations", "organized_memory", "fictional_life",
                 "memory_intent", "assistant_context", "clarification_request", "private_owner",
                 "owner_source", "execution_scope", "conversation_objects", "object_scope", "direct_context",
                 "publication_scope", "call_origin", "task_origin", "lookup_items", "lookup_candidates",

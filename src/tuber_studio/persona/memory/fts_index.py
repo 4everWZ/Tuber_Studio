@@ -415,7 +415,7 @@ def iter_verified_episodic_records(
             if acct and row_acct and row_acct != acct and saved.get("private_owner") != (private_owner or acct):
                 continue
             user_msg = str(row.get("message") or "").strip()
-            reply = str(saved.get("reply_text") or "").strip()
+            reply = "" if saved.get("fictional_life") else str(saved.get("reply_text") or "").strip()
             if not user_msg and not reply:
                 continue
             ts = float(row.get("created_at") or 0.0)
@@ -453,9 +453,10 @@ def iter_verified_episodic_records(
     if "live_spoken_episode" in kinds:
         seen_job_ids: set[str] = set()
         if _table_exists(db, "jobs") and _table_exists(db, "events"):
+            answer_check = "j.answer_check" if "answer_check" in _table_columns(db, "jobs") else "'{}'"
             sql = (
                 "SELECT j.id AS job_id, j.session_id, j.character_id, j.text AS spoken_text, "
-                "j.updated_at, j.created_at, e.event_id, e.payload "
+                f"j.updated_at, j.created_at, e.event_id, e.payload, {answer_check} AS answer_check "
                 "FROM jobs j JOIN events e ON e.id = j.event_id "
                 "WHERE j.status = 'completed'"
             )
@@ -471,7 +472,10 @@ def iter_verified_episodic_records(
                     continue
                 payload = _parse_json_dict(row.get("payload"))
                 ev_type = str(payload.get("type") or "chat")
-                if ev_type == "song" or payload.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
+                if (
+                    ev_type == "song" or payload.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM
+                    or _parse_json_dict(row.get("answer_check")).get("fictional_life")
+                ):
                     continue
                 spoken = str(row.get("spoken_text") or "").strip()
                 if not spoken:

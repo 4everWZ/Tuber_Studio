@@ -136,9 +136,14 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
     prepared_provider = chat_model_provider(runtime)
     uses_model_card = getattr(prepared_provider, "uses_model_card", False)
     history_use = history_preference(runtime) if history and not data.temporary else None
+    fictional_life = None
+    if not data.temporary and discussed_facts is None:
+        fictional_life, fictional_binding = runtime.fictional_context(char["id"], account)
+        if fictional_binding:
+            audit = (audit or {}) | {"fictional_life": fictional_binding}
     streamable = (
         emit is not None
-        and not (audit and "organized_memory" in audit)
+        and not (audit and ("organized_memory" in audit or "fictional_life" in audit))
         and not history_use
         and not clock_fields
         and (not discussed or not discussed.get("artifact"))
@@ -189,6 +194,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         activity_state=activity_summary,
         local_clock=local_clock,
     )
+    if fictional_life:
+        prefix.append({"role": "user", "content": "【角色故事里的虚构日常】\n" + dump(fictional_life)})
     if discussed_facts is not None:
         prefix.append({
             "role": "user",

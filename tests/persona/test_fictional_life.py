@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
+from uuid import uuid4
 
+import httpx
 import pytest
 
 from tuber_studio.persona.memory.fictional_life import (
@@ -137,3 +139,75 @@ def test_bound_old_event_is_not_lost_to_recent_limit(store):
     assert len(service.public_sources("whale", 1, account_id="a")) == 100
     old = service.public_sources("whale", 1, account_id="a", bound_ids=("fictional_life:0",))
     assert [row["text"] for row in old] == ["故事0"]
+
+
+async def test_story_visibility_at_owner_chat_and_live_delivery(settings, monkeypatch):
+    from tuber_studio.app import create_app
+    from tuber_studio.core.models import Event, Reply
+    from tuber_studio.persona.control_specs import PERSONA_FICTIONAL_LIFE_ENABLED_KEY
+    from tuber_studio.persona.memory.daily import MemoryChanged
+
+    app = create_app(settings)
+    runtime = app.state.runtime
+    runtime.store.set(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, True)
+    account = app.state.operator_chat.context.account()
+    character = runtime.character
+    role_id = character["id"]
+    life = runtime.fictional_life
+    public_line = "折了鲸鱼贺卡"
+    private_line = "给纸箱里的钟表画私人徽章"
+
+    async def public_story(_):
+        return {"event": public_line, "next_intent": "画窗边松树"}
+
+    async def private_story(_):
+        return {"event": private_line, "next_intent": "留给自己"}
+
+    arguments = {
+        "account_id": account, "character": character, "timezone": "Asia/Taipei", "still_authorized": lambda: True,
+    }
+    public = await life.advance(now=datetime(2026, 12, 24, 4, tzinfo=UTC), generator=public_story, **arguments)
+    await life.advance(
+        now=datetime(2026, 12, 25, 4, tzinfo=UTC), generator=private_story, **arguments,
+        sources=(LifeSource(id="owner:example", text="私有故事来源", scope="owner"),),
+    )
+    chat_frames = []
+    live_frames = []
+
+    async def chat(messages, schema, **kwargs):
+        if schema.get("title") == "TurnRoute":
+            return {"route": "chat", "action": "chat"}
+        chat_frames.append(str(messages))
+        return {"reply_markdown": "我有些故事想讲。"}
+
+    async def live(messages, character, event_id, source_text=None):
+        live_frames.append(str(messages))
+        if source_text == "开始前撤回故事":
+            life.set_visibility(public["event_id"], account_id=account, character_id=role_id, public_allowed=False)
+        return Reply(spoken_text="我刚在想一张贺卡。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate_assistant_json", chat, raising=False)
+    monkeypatch.setattr(runtime.llm, "generate", live)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
+            data = {"message": "最近故事里的你在忙什么？", "request_id": str(uuid4())}
+            (await client.post("/api/v1/agent/chat", json=data)).raise_for_status()
+            assert public_line in chat_frames[-1] and private_line in chat_frames[-1]
+            assert "角色故事里的虚构日常" in chat_frames[-1]
+            temporary = data | {"request_id": str(uuid4()), "temporary": True}
+            (await client.post("/api/v1/agent/chat", json=temporary)).raise_for_status()
+            assert public_line not in chat_frames[-1] and private_line not in chat_frames[-1]
+
+        await runtime.control("start")
+        scope = "live:" + runtime.live.session_id
+        event = Event(event_id="story-live", text="请讲一段故事里的日常").model_dump(mode="json") | {"account_id": account}
+        _, audit = await runtime.generate_reply(scope, character, event)
+        assert public_line in live_frames[-1] and private_line not in live_frames[-1]
+        assert audit["memory_kind"] == "derived_reply" and audit["fictional_life"]["public"] is True
+        with pytest.raises(MemoryChanged, match="可见性"):
+            await runtime.generate_reply(scope, character, event | {"text": "开始前撤回故事"})
+        await runtime.generate_reply(scope, character, event)
+        assert public_line not in live_frames[-1] and private_line not in live_frames[-1]
+    finally:
+        await app.state.bilibili_account.adapter.close()
+        app.state.store.close()

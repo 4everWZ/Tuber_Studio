@@ -42,11 +42,12 @@ from ..persona.context.delivery import comment_scope
 from ..persona.context.manager import ContextManager
 from ..persona.context.temporal import format_volatile_clock
 from ..persona.context.tools import build_default_tool_registry
-from ..persona.control_specs import always_on_activity_enabled
+from ..persona.control_specs import always_on_activity_enabled, fictional_life_enabled
 from ..persona.memory.activity_state import AlwaysOnActivityService
 from ..persona.memory.core_memory import missing_slots
 from ..persona.memory.daily import DailyMemoryService, MemoryChanged
 from ..persona.memory.dreaming import MemoryDreamingService
+from ..persona.memory.fictional_life import FictionalLifeService
 from ..persona.memory.fts_index import EpisodicFtsIndex
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
@@ -98,6 +99,7 @@ class Runtime:
         self.voices = VoiceService(settings)
         self.daily_memory = DailyMemoryService(store)
         self.activity_state = AlwaysOnActivityService(store)
+        self.fictional_life = FictionalLifeService(store)
         self.unified_memory = UnifiedMemoryStore(store)
         self.episodic_fts = EpisodicFtsIndex(store)
         self.memory_dreaming = MemoryDreamingService(
@@ -663,6 +665,12 @@ class Runtime:
         local_clock = format_volatile_clock(tz_name=tz_name)
         if is_live_world_state:
             brain = getattr(self.live, "cognitive_brain", None)
+            fictional_life, fictional_binding = self.fictional_context(
+                character["id"], str(event.get("account_id") or (event.get("metadata") or {}).get("_live_account") or ""),
+                public=True,
+            )
+            if fictional_binding:
+                memory_audit["fictional_life"] = fictional_binding
             interrupted_spoken = (
                 self.live.consume_interrupted_spoken()
                 if callable(getattr(self.live, "consume_interrupted_spoken", None))
@@ -682,6 +690,7 @@ class Runtime:
                 activity_state=activity_summary,
                 local_clock=local_clock,
                 cognitive_brief=getattr(brain, "brief", None),
+                fictional_life=fictional_life,
                 interrupted_spoken=interrupted_spoken,
             )
         else:
@@ -735,7 +744,7 @@ class Runtime:
             binding["self_identity"] = generation_identity
             if memory_refs:
                 binding["organized_memory"] = memory_refs
-            if "memory_preference_revision" in memory_audit:
+            if "memory_preference_revision" in memory_audit or "fictional_life" in memory_audit:
                 binding["memory_preference_revision"] = memory_audit["memory_preference_revision"]
             profile_revision = self.relationships.event_profile_revision(character["id"], event)
             if profile_revision is not None:
@@ -869,12 +878,12 @@ class Runtime:
             "missing": missing,
             "retried": False,
             "warning": None,
-            "memory_kind": "derived_reply" if evidence["evidence"] else "role_story",
+            "memory_kind": "derived_reply" if evidence["evidence"] or "fictional_life" in memory_audit else "role_story",
         }
         if missing:
             labels = {"location": "地点", "person": "人物", "item": "物品", "quantity": "数量"}
             audit["warning"] = "待核对：" + "、".join(labels.get(slot, slot) for slot in missing)
-        if "memory_preference_revision" in memory_audit:
+        if "memory_preference_revision" in memory_audit or "fictional_life" in memory_audit:
             audit.update(memory_audit)
         if operation:
             audit["output"] = operation_output_diagnostics(reply.spoken_text) | {
@@ -923,7 +932,32 @@ class Runtime:
         self.validate_memory_delivery(audit)
         return reply, audit
 
+    def fictional_context(self, character_id, account_id, *, public=False):
+        if not fictional_life_enabled(self.store):
+            return None, None
+        snapshot = self.fictional_life.snapshot(account_id=account_id, character_id=character_id, public=public)
+        projection = snapshot | {"events": snapshot["events"][:2]}
+        if not projection["events"] and not projection["next_intent"]:
+            return None, None
+        return projection, {
+            "account_id": account_id, "character_id": character_id, "public": public,
+            "events": {event["id"]: content_hash(event) for event in projection["events"]},
+            "intent": content_hash(projection["next_intent"]) if projection["next_intent"] else None,
+        }
+
     def validate_memory_delivery(self, audit, *, historical=False):
+        if audit and not historical and (fictional := audit.get("fictional_life")):
+            if not fictional_life_enabled(self.store):
+                raise MemoryChanged("角色故事当前已关闭，请重新生成")
+            latest = self.fictional_life.snapshot(
+                account_id=fictional["account_id"], character_id=fictional["character_id"], public=fictional["public"],
+            )
+            by_id = {event["id"]: content_hash(event) for event in latest["events"]}
+            intent = fictional["intent"]
+            if any(by_id.get(identifier) != stamp for identifier, stamp in fictional["events"].items()) or (
+                intent is not None and content_hash(latest["next_intent"]) != intent
+            ):
+                raise MemoryChanged("角色故事的可见性或来源已变化，请重新生成")
         if not audit or not (audit.get("organized_memory") or "memory_preference_revision" in audit or audit.get("handoff")):
             return
         scope = tuple(audit["memory_scope"])

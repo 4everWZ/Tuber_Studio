@@ -446,6 +446,7 @@ class LiveSessionState:
             "FROM jobs j JOIN events e ON e.id = j.event_id "
             "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
             f"AND NOT ({private_live_event_sql('e.payload')}) "
+            "AND json_extract(j.answer_check, '$.fictional_life') IS NULL "
             "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song')",
             (self.session_id, character["id"], character["version"]),
         )
@@ -529,6 +530,7 @@ class LiveSessionState:
                 "SELECT j.id, j.text, e.payload FROM jobs j JOIN events e ON e.id=j.event_id "
                 "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
                 f"AND NOT ({private_live_event_sql('e.payload')}) "
+                "AND json_extract(j.answer_check, '$.fictional_life') IS NULL "
                 "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song') "
                 "AND COALESCE(json_extract(e.payload, '$.platform'), '')!=? ORDER BY j.updated_at, j.id",
                 (self.session_id, character["id"], character["version"], HANDOFF_PLATFORM),

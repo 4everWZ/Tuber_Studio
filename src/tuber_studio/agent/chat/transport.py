@@ -608,7 +608,9 @@ class ChatTransport:
                         if ref_history:
                             result["task_artifact"] = ref_history["artifact"]
                     if chat_audit:
-                        if memory_audit := {k: v for k, v in chat_audit.items() if k != "task_history"}:
+                        if fictional := chat_audit.get("fictional_life"):
+                            result["fictional_life"] = fictional
+                        if memory_audit := {k: v for k, v in chat_audit.items() if k not in {"task_history", "fictional_life"}}:
                             result["organized_memory"] = memory_audit
                     audit = chat_audit
             else:

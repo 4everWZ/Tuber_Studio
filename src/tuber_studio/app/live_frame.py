@@ -35,6 +35,7 @@ def build_live_world_state_messages(
     activity_state: str = "",
     local_clock: str = "",
     cognitive_brief: dict[str, Any] | Any = None,
+    fictional_life: dict[str, Any] | None = None,
     interrupted_spoken: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build compact stateless World-State prompt messages without ContextManager history."""
@@ -108,6 +109,8 @@ def build_live_world_state_messages(
         slow_sections.append("【慢脑实时简报·CognitiveBrief】\n" + dump(brief_payload))
     if activity_state and str(activity_state).strip():
         slow_sections.append(str(activity_state).strip())
+    if fictional_life:
+        slow_sections.append("【角色故事里的虚构日常】\n" + dump(fictional_life))
     if slow_sections:
         messages.append({"role": "user", "content": "\n\n".join(slow_sections)})
 
