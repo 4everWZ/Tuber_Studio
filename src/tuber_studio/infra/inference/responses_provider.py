@@ -45,6 +45,16 @@ class EmptyResponseTurn(ValueError):
         self.response_id = response_id
 
 
+class IncompleteResponseOutput(InferenceBudgetExceeded):
+    """An output limit with private diagnostics and no executable result."""
+
+    def __init__(self, output_budget, visible_output, usage):
+        super().__init__(f"后台 Responses 已用完本轮思考和输出的 {output_budget} token 额度。")
+        self.visible_output = visible_output
+        self.usage = usage
+        self.reason = "max_output_tokens"
+
+
 def _turn(data, allowed, output_budget):
     identity, output = data.get("id"), data.get("output")
     if not isinstance(identity, str) or not identity.strip() or not isinstance(output, list):
@@ -54,13 +64,27 @@ def _turn(data, allowed, output_budget):
             and incomplete.get("reason") == "max_output_tokens"):
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         details = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), dict) else {}
+        reported_usage = {
+            key: usage[key] for key in ("input_tokens", "output_tokens", "total_tokens")
+            if type(usage.get(key)) is int and usage[key] >= 0
+        }
+        reasoning_tokens = details.get("reasoning_tokens")
+        if type(reasoning_tokens) is int and reasoning_tokens >= 0:
+            reported_usage["output_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+        visible_output = "".join(
+            part["text"]
+            for item in output if isinstance(item, dict) and item.get("type") == "message"
+            and item.get("role") in (None, "assistant") and isinstance(item.get("content"), list)
+            for part in item["content"] if isinstance(part, dict) and part.get("type") == "output_text"
+            and isinstance(part.get("text"), str)
+        )
         logging.getLogger(__name__).warning(
             "后台 Responses 触发输出预算上限: max_output_tokens=%s output_tokens=%s reasoning_tokens=%s",
             output_budget,
-            usage.get("output_tokens"),
-            details.get("reasoning_tokens"),
+            reported_usage.get("output_tokens"),
+            reported_usage.get("output_tokens_details", {}).get("reasoning_tokens"),
         )
-        raise InferenceBudgetExceeded(f"后台 Responses 已用完本轮思考和输出的 {output_budget} token 额度。")
+        raise IncompleteResponseOutput(output_budget, visible_output or None, reported_usage)
     if data.get("status") != "completed" or data.get("error"):
         raise ValueError("Responses 未完整结束；不得执行工具或交付结果")
     calls, text, seen = [], [], set()

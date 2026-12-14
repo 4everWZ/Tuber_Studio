@@ -30,6 +30,7 @@ from ...core.meter import (
 from ...core.models import StrictModel, content_hash
 from ...core.store import dump
 from ...infra.inference.http_api import InferenceBudgetExceeded
+from ...infra.inference.responses_provider import IncompleteResponseOutput
 
 continuation_context = ContextVar("operation_continuation_context", default=None)
 
@@ -732,7 +733,17 @@ class ContinuationCoordinator:
             )
             return ContinuationResult("checkpoint", continuation_id=identity)
         except InferenceBudgetExceeded as error:
-            self._state(identity, "checkpoint", feedback={"kind": "capacity", "message": str(error)}, owner=owner)
+            feedback = {"kind": "capacity", "message": str(error)}
+            if isinstance(error, IncompleteResponseOutput):
+                diagnostic = {"reason": error.reason, "usage": error.usage}
+                feedback.update(diagnostic)
+                current = self.get(identity)
+                if current["owner"] == owner:
+                    self._step(
+                        current, "generation_output_limit", "incomplete",
+                        output=error.visible_output, context=diagnostic,
+                    )
+            self._state(identity, "checkpoint", feedback=feedback, owner=owner)
             return ContinuationResult("checkpoint", continuation_id=identity)
         except Exception as error:
             feedback = {"kind": "interrupted", "error_type": type(error).__name__}

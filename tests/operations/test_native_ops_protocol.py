@@ -17,6 +17,7 @@ from tuber_studio.operations.channels.dynamics.turns import (
     evaluate_native_dynamic,
     revise_native_dynamic_caption,
 )
+from tuber_studio.operations.kernel.continuations import working_record
 from tuber_studio.operations.kernel.l2_bridge import (
     build_base_node,
     create_context_tree,
@@ -555,6 +556,74 @@ async def test_dynamics_dual_track_grounded_and_standalone_native_posts(browsing
         assert standalone["source_ids"] == []
         assert standalone["points"] == []
         assert "水波发呆" in standalone["content"]
+    finally:
+        await client.close()
+
+
+async def test_incomplete_responses_preserves_only_visible_diagnostic_without_using_it_as_draft(browsing, monkeypatch):
+    partial = "这一段是网关返回的可见半稿。\n"
+    calls = []
+    hidden = ("模型私有思考", "不完整终稿参数", "无关拒答字段")
+    fresh = "在新的一轮，我想聊聊窗边的风。"
+
+    async def unexpected_tool(*_args):
+        pytest.fail("未完成的 Responses 工具不得执行")
+
+    monkeypatch.setattr(OperationToolSession, "execute", unexpected_tool)
+
+    def handler(request: httpx.Request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if len(calls) > 1:
+            return _resp_msg("fresh", fresh)
+        limit = body["max_output_tokens"]
+        return httpx.Response(200, json={
+            "id": "incomplete-dynamic",
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [
+                {"type": "reasoning", "summary": [{"text": hidden[0]}]},
+                {"type": "message", "status": "incomplete", "role": "assistant", "content": [
+                    {"type": "output_text", "text": partial},
+                    {"type": "refusal", "text": hidden[2]},
+                ]},
+                {"type": "function_call", "status": "incomplete", "call_id": "partial-call",
+                 "name": "submit_dynamic_draft", "arguments": '{"content":"' + hidden[1]},
+            ],
+            "usage": {
+                "input_tokens": 303,
+                "output_tokens": limit,
+                "total_tokens": 303 + limit,
+                "output_tokens_details": {"reasoning_tokens": limit - 19, "unverified": "no"},
+            },
+        })
+
+    service = browsing.dynamics
+    client = await _attach_responses(browsing.runtime, browsing.settings, handler)
+    try:
+        saved = await service.evaluate(manual=True)
+        assert saved["status"] == "checkpoint" and saved["post_id"] is None
+        assert len(calls) == 1 and not service.list_posts()
+        identity = saved["generation_continuation_id"]
+        coordinator = service.runtime.continuations
+        audit = coordinator.get(identity)
+        diagnostic, = [step for step in audit["revisions"] if step["phase"] == "generation_output_limit"]
+        assert diagnostic["status"] == "incomplete" and diagnostic["output"] == partial
+        assert diagnostic["context"] == {
+            "reason": "max_output_tokens",
+            "usage": {"input_tokens": 303, "output_tokens": 8192, "total_tokens": 8495,
+                      "output_tokens_details": {"reasoning_tokens": 8173}},
+        }
+        assert audit["feedback"]["usage"] == diagnostic["context"]["usage"]
+        assert audit["original_output"] is None and audit["current_output"] is None
+        assert not coordinator.native_checkpoint(identity) and not coordinator.generation_checkpoint(identity)
+        assert all(fragment not in json.dumps(audit, ensure_ascii=False) for fragment in hidden)
+        assert partial.strip() not in json.dumps(working_record(audit), ensure_ascii=False)
+
+        resumed = await service.resume_continuation(f"generation:{saved['id']}", identity)
+        assert len(calls) == 2 and partial.strip() not in json.dumps(calls[-1], ensure_ascii=False)
+        post = service._post(resumed["decision"]["post_id"])
+        assert post["status"] == "pending_review" and post["content"] == fresh
     finally:
         await client.close()
 
