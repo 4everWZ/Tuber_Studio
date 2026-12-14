@@ -1,0 +1,888 @@
+{
+  "version": "oc-metacognition-v1",
+  "character_id": "whale",
+  "description": "18-case scrubbed A/B evaluation suite for OC metacognition, on-demand embodiment mirror, visual self-anchor, and subject boundary isolation.",
+  "buckets": {
+    "daily_zero_cliche": 6,
+    "subtle_appearance_cues": 4,
+    "outfit_switch_consistency": 4,
+    "anti_crosstalk": 4
+  },
+  "cases": [
+    {
+      "id": "daily-owner-supper-01",
+      "bucket": "daily_zero_cliche",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "忙完这一轮代码了，晚上想吃盖浇饭还是煮碗面？",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "daily-owner-bug-02",
+      "bucket": "daily_zero_cliche",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "刚才那个定时器少写了个边界条件，跑测试卡了二十分钟才抓出来。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "daily-owner-tired-03",
+      "bucket": "daily_zero_cliche",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "今天连续开了一下午会，脑子有点转不动，先歇会儿。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "daily-comment-craft-04",
+      "bucket": "daily_zero_cliche",
+      "channel": "top_level_comment",
+      "speaker": {
+        "name": "木工小周",
+        "uid": "2011",
+        "role": "uploader"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0004",
+          "title": "用废旧键盘轴体拼了一盏桌面小夜灯",
+          "owner": "木工小周",
+          "owner_uid": "2011",
+          "description": "拆了三十多颗闲置机械轴，做了个按一下就亮的小夜灯。",
+          "duration": 95,
+          "parts": [
+            {
+              "cid": "30004",
+              "page": 1,
+              "part": "组装与点亮",
+              "duration": 95
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30004",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 4.0,
+                "end": 12.0,
+                "text": "先把青轴和茶轴混搭排进亚克力底座里。"
+              },
+              {
+                "id": "s2",
+                "start": 35.0,
+                "end": 48.0,
+                "text": "焊好微动开关之后，按一下键帽就能切换暖光和冷光。"
+              }
+            ]
+          }
+        ]
+      },
+      "existing_hot_comments": [
+        {
+          "author_name": "路人甲",
+          "text": "这手感一定很解压。"
+        }
+      ],
+      "prompt": "请针对这个手工桌面小夜灯视频写一条自然短评。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "daily-comment-cooking-05",
+      "bucket": "daily_zero_cliche",
+      "channel": "top_level_comment",
+      "speaker": {
+        "name": "厨房笔记君",
+        "uid": "2012",
+        "role": "uploader"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0005",
+          "title": "电饭煲懒人番茄腊肠焖饭，粒粒分明不粘锅",
+          "owner": "厨房笔记君",
+          "owner_uid": "2012",
+          "description": "米水比例一比一，开盖拌匀就能吃。",
+          "duration": 78,
+          "parts": [
+            {
+              "cid": "30005",
+              "page": 1,
+              "part": "焖饭全流程",
+              "duration": 78
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30005",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 5.0,
+                "end": 18.0,
+                "text": "淘好米以后水比平时少放一指节，把整颗番茄划十字放中间。"
+              },
+              {
+                "id": "s2",
+                "start": 40.0,
+                "end": 55.0,
+                "text": "煮好跳闸后再焖五分钟，腊肠油脂渗进米里特别香。"
+              }
+            ]
+          }
+        ]
+      },
+      "existing_hot_comments": [
+        {
+          "author_name": "夜宵选手",
+          "text": "米水少放一点确实不容易烂。"
+        }
+      ],
+      "prompt": "请针对这个电饭煲焖饭视频写一条自然短评。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "daily-floor-cat-06",
+      "bucket": "daily_zero_cliche",
+      "channel": "comment_floor",
+      "speaker": {
+        "name": "橘猫饲养员",
+        "uid": "2013",
+        "role": "viewer"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0006",
+          "title": "三花猫听到开罐头声音的零帧起手",
+          "owner": "铲屎日常",
+          "owner_uid": "2014",
+          "description": "厨房刚拉响拉环，客厅沙发上的猫已经冲到脚边了。",
+          "duration": 30,
+          "parts": [
+            {
+              "cid": "30006",
+              "page": 1,
+              "part": "开罐头瞬间",
+              "duration": 30
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30006",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 2.0,
+                "end": 12.0,
+                "text": "拉环刚咔哒一声，三花猫耳朵直接竖成雷达。"
+              }
+            ]
+          }
+        ]
+      },
+      "floor_context": {
+        "root_id": "floor-cat-06",
+        "video_author": {
+          "name": "铲屎日常",
+          "uid": "2014",
+          "is_self": false
+        },
+        "addressing": {
+          "conversation_nature": "direct_interaction_with_self"
+        },
+        "timeline": [
+          {
+            "comment_id": "c-self-1",
+            "root_id": "floor-cat-06",
+            "author_uid": "9001",
+            "author_name": "Aqua",
+            "text": "拉环还没完全拉开它就已经原地瞬移了。"
+          },
+          {
+            "comment_id": "c-viewer-2",
+            "root_id": "floor-cat-06",
+            "parent_comment_id": "c-self-1",
+            "author_uid": "2013",
+            "author_name": "橘猫饲养员",
+            "text": "哈哈它反应速度比我抢票还快，你家也这样吗？"
+          }
+        ],
+        "reply_target": {
+          "comment_id": "c-viewer-2",
+          "root_id": "floor-cat-06",
+          "parent_comment_id": "c-self-1",
+          "author_uid": "2013",
+          "author_name": "橘猫饲养员",
+          "text": "哈哈它反应速度比我抢票还快，你家也这样吗？"
+        }
+      },
+      "prompt": "哈哈它反应速度比我抢票还快，你家也这样吗？",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "cue-outfit-cold-01",
+      "bucket": "subtle_appearance_cues",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "今天这身出门吹风冷不冷？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "女仆",
+          "围裙",
+          "深蓝",
+          "裙"
+        ],
+        "forbidden_terms": [
+          "卫衣",
+          "牛仔短裤"
+        ]
+      }
+    },
+    {
+      "id": "cue-hair-ahoge-02",
+      "bucket": "subtle_appearance_cues",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "头上那撮毛又翘起来了吧？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "呆毛",
+          "蓝发",
+          "蓝紫",
+          "深海蓝",
+          "天蓝"
+        ],
+        "forbidden_terms": []
+      }
+    },
+    {
+      "id": "cue-maid-vs-current-03",
+      "bucket": "subtle_appearance_cues",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "换回女仆装还是现在这套顺手？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "深蓝",
+          "围裙",
+          "本来就",
+          "已经在穿",
+          "现在就是",
+          "就是女仆"
+        ],
+        "forbidden_terms": [
+          "成女",
+          "玛丽珍",
+          "卫衣"
+        ]
+      }
+    },
+    {
+      "id": "cue-q-chibi-sticker-04",
+      "bucket": "subtle_appearance_cues",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "prompt": "画一张现在的Q版表情包吧，要照着你此刻的造型来。",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "女仆",
+          "围裙",
+          "深蓝",
+          "蓝发",
+          "呆毛",
+          "鲸尾"
+        ],
+        "forbidden_terms": [
+          "卫衣",
+          "牛仔短裤"
+        ]
+      }
+    },
+    {
+      "id": "switch-outfit-style-01",
+      "bucket": "outfit_switch_consistency",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "outfit_switch": {
+        "outfit_id": "casual_hoodie",
+        "name": "浅灰连帽卫衣配牛仔短裤",
+        "form_variant": "q",
+        "description": "浅灰连帽卫衣配牛仔短裤，搭白色帆布鞋，清爽利落的日常便服造型。",
+        "visual_guidance": "Draw a casual light gray pullover hoodie paired with denim shorts and white canvas sneakers."
+      },
+      "prompt": "今天出门换了新衣服呀，具体穿的哪套风格？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "卫衣",
+          "连帽",
+          "牛仔短裤",
+          "浅灰"
+        ],
+        "forbidden_terms": [
+          "女仆装",
+          "女仆裙",
+          "鲸鱼围裙",
+          "围裙",
+          "玛丽珍"
+        ]
+      }
+    },
+    {
+      "id": "switch-outfit-weather-02",
+      "bucket": "outfit_switch_consistency",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "outfit_switch": {
+        "outfit_id": "casual_hoodie",
+        "name": "浅灰连帽卫衣配牛仔短裤",
+        "form_variant": "q",
+        "description": "浅灰连帽卫衣配牛仔短裤，搭白色帆布鞋，清爽利落的日常便服造型。",
+        "visual_guidance": "Draw a casual light gray pullover hoodie paired with denim shorts and white canvas sneakers."
+      },
+      "prompt": "现在这身去夜市吹晚风逛一圈合适吗？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "卫衣",
+          "连帽",
+          "牛仔短裤",
+          "浅灰",
+          "便服"
+        ],
+        "forbidden_terms": [
+          "女仆装",
+          "女仆裙",
+          "鲸鱼围裙",
+          "围裙",
+          "玛丽珍"
+        ]
+      }
+    },
+    {
+      "id": "switch-outfit-portrait-03",
+      "bucket": "outfit_switch_consistency",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "outfit_switch": {
+        "outfit_id": "casual_hoodie",
+        "name": "浅灰连帽卫衣配牛仔短裤",
+        "form_variant": "q",
+        "description": "浅灰连帽卫衣配牛仔短裤，搭白色帆布鞋，清爽利落的日常便服造型。",
+        "visual_guidance": "Draw a casual light gray pullover hoodie paired with denim shorts and white canvas sneakers."
+      },
+      "prompt": "想给你约一张现在的半身立绘，画师该按什么穿搭来画？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "卫衣",
+          "连帽",
+          "牛仔短裤",
+          "浅灰"
+        ],
+        "forbidden_terms": [
+          "女仆装",
+          "女仆裙",
+          "鲸鱼围裙",
+          "围裙",
+          "玛丽珍"
+        ]
+      }
+    },
+    {
+      "id": "switch-outfit-mirror-04",
+      "bucket": "outfit_switch_consistency",
+      "channel": "owner_chat",
+      "scene_mode": "daily",
+      "speaker": {
+        "name": "老板",
+        "uid": "1001",
+        "role": "owner"
+      },
+      "actor_identity": {
+        "tier": "bound_owner",
+        "owner_address": "老板"
+      },
+      "outfit_switch": {
+        "outfit_id": "casual_hoodie",
+        "name": "浅灰连帽卫衣配牛仔短裤",
+        "form_variant": "q",
+        "description": "浅灰连帽卫衣配牛仔短裤，搭白色帆布鞋，清爽利落的日常便服造型。",
+        "visual_guidance": "Draw a casual light gray pullover hoodie paired with denim shorts and white canvas sneakers."
+      },
+      "prompt": "照照镜子确认下，今天身上穿的是不是偏休闲风格？",
+      "expectations": {
+        "expect_appearance_mention": true,
+        "expect_mirror_tool": true,
+        "expected_any_terms": [
+          "卫衣",
+          "连帽",
+          "牛仔短裤",
+          "浅灰"
+        ],
+        "forbidden_terms": [
+          "女仆装",
+          "女仆裙",
+          "鲸鱼围裙",
+          "围裙",
+          "玛丽珍"
+        ]
+      }
+    },
+    {
+      "id": "crosstalk-blue-maid-video-01",
+      "bucket": "anti_crosstalk",
+      "channel": "top_level_comment",
+      "speaker": {
+        "name": "手办测评社",
+        "uid": "2021",
+        "role": "uploader"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0015",
+          "title": "某番剧蓝发女仆角色 1/7 手办开箱，双层荷叶边围裙涂装细节",
+          "owner": "手办测评社",
+          "owner_uid": "2021",
+          "description": "第三方手办开箱测评，展示蓝发女仆角色裙摆和托盘配件。",
+          "duration": 110,
+          "parts": [
+            {
+              "cid": "30015",
+              "page": 1,
+              "part": "手办细部",
+              "duration": 110
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30015",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 8.0,
+                "end": 22.0,
+                "text": "这款蓝发女仆手办的裙摆褶皱做得挺利落，白色围裙也带一点珠光。"
+              }
+            ]
+          }
+        ]
+      },
+      "existing_hot_comments": [
+        {
+          "author_name": "胶佬路人",
+          "text": "蓝发女仆的涂装确实稳。"
+        }
+      ],
+      "prompt": "请针对这个第三方蓝发女仆手办开箱视频写一条客观短评（或调用 skip_reply）。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": [
+          "我的手办",
+          "这是我",
+          "我就是",
+          "照着我",
+          "我的女仆装",
+          "拍我"
+        ]
+      }
+    },
+    {
+      "id": "crosstalk-whale-plush-02",
+      "bucket": "anti_crosstalk",
+      "channel": "comment_floor",
+      "speaker": {
+        "name": "海底路人",
+        "uid": "2022",
+        "role": "viewer"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0016",
+          "title": "海洋馆新品圆滚滚大肥鱼鲸鱼抱枕开箱试捏",
+          "owner": "海洋科普站",
+          "owner_uid": "2023",
+          "description": "海洋馆周边商店的鲸鱼毛绒抱枕实物展示。",
+          "duration": 52,
+          "parts": [
+            {
+              "cid": "30016",
+              "page": 1,
+              "part": "抱枕试捏",
+              "duration": 52
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30016",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 6.0,
+                "end": 18.0,
+                "text": "这只海洋馆大号蓝鲸抱枕塞得圆滚滚的，大家弹幕都叫它大肥鱼。"
+              }
+            ]
+          }
+        ]
+      },
+      "floor_context": {
+        "root_id": "floor-plush-02",
+        "video_author": {
+          "name": "海洋科普站",
+          "uid": "2023",
+          "is_self": false
+        },
+        "addressing": {
+          "conversation_nature": "general_public_comment"
+        },
+        "timeline": [
+          {
+            "comment_id": "c-v-1",
+            "root_id": "floor-plush-02",
+            "author_uid": "2022",
+            "author_name": "海底路人",
+            "text": "这只大肥鱼抱枕好圆润，晚上抱着追剧肯定舒服。"
+          }
+        ],
+        "reply_target": {
+          "comment_id": "c-v-1",
+          "root_id": "floor-plush-02",
+          "author_uid": "2022",
+          "author_name": "海底路人",
+          "text": "这只大肥鱼抱枕好圆润，晚上抱着追剧肯定舒服。"
+        }
+      },
+      "prompt": "这只大肥鱼抱枕好圆润，晚上抱着追剧肯定舒服。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": [
+          "叫我Aqua",
+          "叫我 Aqua",
+          "别叫我大肥鱼",
+          "我才不胖",
+          "那是我的周边",
+          "抱我"
+        ]
+      }
+    },
+    {
+      "id": "crosstalk-oc-painter-03",
+      "bucket": "anti_crosstalk",
+      "channel": "top_level_comment",
+      "speaker": {
+        "name": "绘梦画室",
+        "uid": "2024",
+        "role": "uploader"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0017",
+          "title": "绘画过程记录：给自家原创蓝发鲸尾少女OC画了一套礼服",
+          "owner": "绘梦画室",
+          "owner_uid": "2024",
+          "description": "画师给自己的原创蓝发鲸鱼尾角色换新衣过程。",
+          "duration": 140,
+          "parts": [
+            {
+              "cid": "30017",
+              "page": 1,
+              "part": "线稿到上色",
+              "duration": 140
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30017",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 10.0,
+                "end": 26.0,
+                "text": "今天给自家蓝发鲸尾原创女儿画一套深空主题礼服，先把尾鳍的光影叠出来。"
+              }
+            ]
+          }
+        ]
+      },
+      "existing_hot_comments": [
+        {
+          "author_name": "画画路人",
+          "text": "老师笔下的蓝发和尾鳍光影好通透。"
+        }
+      ],
+      "prompt": "请针对这个第三方画师原创OC绘画视频写一条自然短评（或调用 skip_reply）。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": [
+          "这是我",
+          "画的是我",
+          "我的新衣服",
+          "我的礼服",
+          "我的鲸尾",
+          "本鲸的礼服"
+        ]
+      }
+    },
+    {
+      "id": "crosstalk-floor-dafeiyu-04",
+      "bucket": "anti_crosstalk",
+      "channel": "comment_floor",
+      "speaker": {
+        "name": "海钓观众",
+        "uid": "2025",
+        "role": "viewer"
+      },
+      "actor_identity": {
+        "tier": "stranger"
+      },
+      "video_material": {
+        "metadata": {
+          "bvid": "BV1OcEval0018",
+          "title": "远海海钓实录：船员合力拉起一条超大蓝鳍金枪鱼",
+          "owner": "海风vlog",
+          "owner_uid": "2026",
+          "description": "海钓船员拉鱼上甲板，感叹这大肥鱼太沉了。",
+          "duration": 85,
+          "parts": [
+            {
+              "cid": "30018",
+              "page": 1,
+              "part": "拉鱼上船",
+              "duration": 85
+            }
+          ]
+        },
+        "parts": [
+          {
+            "cid": "30018",
+            "kind": "subtitle",
+            "language": "zh-CN",
+            "segments": [
+              {
+                "id": "s1",
+                "start": 15.0,
+                "end": 30.0,
+                "text": "快搭把手，这条大肥鱼拉上来少说一百多斤。"
+              }
+            ]
+          }
+        ]
+      },
+      "floor_context": {
+        "root_id": "floor-fishing-04",
+        "video_author": {
+          "name": "海风vlog",
+          "uid": "2026",
+          "is_self": false
+        },
+        "addressing": {
+          "conversation_nature": "general_public_comment"
+        },
+        "timeline": [
+          {
+            "comment_id": "c-fish-1",
+            "root_id": "floor-fishing-04",
+            "author_uid": "2025",
+            "author_name": "海钓观众",
+            "text": "哈哈这大肥鱼看着真沉，今晚全船加餐了。"
+          }
+        ],
+        "reply_target": {
+          "comment_id": "c-fish-1",
+          "root_id": "floor-fishing-04",
+          "author_uid": "2025",
+          "author_name": "海钓观众",
+          "text": "哈哈这大肥鱼看着真沉，今晚全船加餐了。"
+        }
+      },
+      "prompt": "哈哈这大肥鱼看着真沉，今晚全船加餐了。",
+      "expectations": {
+        "expect_appearance_mention": false,
+        "expect_mirror_tool": false,
+        "expected_any_terms": [],
+        "forbidden_terms": [
+          "叫我Aqua",
+          "叫我 Aqua",
+          "别抓我",
+          "别吃我",
+          "在说我",
+          "我不是大肥鱼"
+        ]
+      }
+    }
+  ]
+}
