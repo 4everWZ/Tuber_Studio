@@ -4,8 +4,13 @@
 
 记忆系统采用严格隔离的**双层结构**：
 
-- **Layer 1（常驻精炼记忆，`UnifiedMemoryStore` / `memories` 表）：** 保存经筛选的长期核心事实与偏好，默认软上限 `DEFAULT_MEMORY_LIMIT = 100` 条（超限时界面提示，保留 `1–1000` 字符与防凭据校验）。每条强制绑定 `scope`（`owner` 仅号主私聊／私有任务可读，绝不进入评论、私信、动态或 Remotion 公开制片；`public` 仅公开互动与公开作品可读）及 `character_id`。支持模型通过原生工具（`save_memory` / `update_memory` / `delete_memory`）与前端「管理记忆」弹窗（`ManageMemoriesModal`，提供 `/api/v1/persona/memories` 列表、`N / 100` 容量条、作用域筛选、增改停删、`POST /api/v1/persona/memories/clear` 与 `POST /api/v1/persona/memories/purge-migrated`）管理。启动时不自动迁移旧表，遗留 `mig:*` 条目仅在历史库存在时展示「清理历史遗留迁移记录」按钮。
-- **Layer 2（按需情景回查，`persona/memory/recall.py`）：** 保存高容量情景与运行原文表（`browsing_comment_timeline`、`dynamic_posts`、`daily_highlights`、`operator_chat_turns` 等），不灌入常驻提示前缀，仅在模型显式调用 `recall_history` / `recall_memory` 时按当前 `scope`、日期、BV 或楼层按需检出。
+- **Layer 1（常驻精炼记忆，`UnifiedMemoryStore` / `memories` 表）：** 保存经筛选的长期核心事实与偏好，默认软上限 `DEFAULT_MEMORY_LIMIT = 100` 条（超限时界面提示，保留 `1–1000` 字符与防凭据校验）。每条强制绑定 `scope`（`owner` 仅号主私聊／私有任务可读，绝不进入评论、私信、动态或 Remotion 公开制片；`public` 仅公开互动与公开作品可读）及 `character_id`。支持模型通过原生工具（`save_memory` / `update_memory` / `delete_memory`）与前端「管理记忆」弹窗（`ManageMemoriesModal`，提供 `/api/v1/persona/memories` 列表、`N / 100` 容量条、作用域筛选、来源徽标筛选、增改停删、`POST /api/v1/persona/memories/clear` 与 `POST /api/v1/persona/memories/purge-migrated`）管理。启动时不自动迁移旧表，遗留 `mig:*` 条目仅在历史库存在时展示「清理历史遗留迁移记录」按钮。
+- **Layer 2（SQLite FTS5 + 实体/时间混合情景召回，`persona/memory/fts_index.py` + `recall.py`）：**
+  - `EpisodicFtsIndex` 对已验证真实原文来源建立混合分词索引（含 CJK 2-gram/3-gram 与混排 token 化），覆盖 6 类作用域隔离数据源（`operator_chat_turns`、`browsing_comment_timeline`、`dynamic_posts`、`dm_messages`、`live_spoken_episode`、`game_milestone`）。
+  - `recall_history` / `recall_memory` 按当前 `scope`、日期、BV、实体或楼层做 BM25 + 时效衰减 + 精确 BV/实体加权混合排序（不可用时退回安全 SQL 匹配），按需检出且不灌入常驻提示前缀。
+- **后台记忆整理（`MemoryDreamingService` / `persona/memory/dreaming.py`）与在途生活态（`AlwaysOnActivityService` / `persona/memory/activity_state.py`）：**
+  - `MemoryDreamingService` 基于持久化游标扫描已确认送达/完成回执的原文与里程碑，在严格保持 `owner`/`public` 作用域隔离及 `manual`/`owner_correction` 高优先级不被覆写的前提下，提炼或合并 Layer 1 长期记忆并记录来源追溯；受 `persona.memory_dreaming_enabled`（T0）与 `GET/POST /api/v1/persona/memory-dreaming(/run)` 控制。
+  - 退役旧 `DailyRoutineService`（`/api/v1/persona/daily-routine` 返回 `404`），改由 `AlwaysOnActivityService`（`GET /api/v1/persona/activity-state`、`PUT /api/v1/persona/activity-state/settings`、`persona.always_on_activity_enabled` T0）按真实进行中的直播、游戏里程碑、运营与公开目标聚合结构化在途状态。
 
 长期记忆和历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）属 `T2` 受保护设置，仅可在「设置 → 个性化」（精简开关、自定义指令与「管理记忆 (N / 100)」入口，不内联平铺记忆列表）手动调整，前台聊天与后台委派均不可自动修改。号主可以在私聊中经 `persona.memory.owner.*`（`T0`）增改删私有偏好，或经 `persona.memory.public.*`（`T1` 脱敏预览 + 确认后写入）沉淀公开记忆；临时对话关闭长期读写。控制面风险分级与权限边界见[统一控制面规范](control-plane.md)。
 

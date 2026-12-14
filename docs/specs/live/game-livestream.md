@@ -39,6 +39,12 @@ Agent决定目标、策略、停止／等待、调整、补观察或求助；执
 
 每个动作绑定唯一动作ID、会话、参数、状态前置条件与执行期限。执行前由程序检查控制权、坐标、资源、目标及允许操作状态；执行中重要局面变化通知Agent。动作完成依据状态或执行器结果，语音生成与行动分别调度。
 
+当前游戏直播由以下组件落实上述双工解耦闭环（`src/tuber_studio/live/games/`）：
+
+- **游戏里程碑与轨迹存储（`GameMilestoneStore` / `milestone_store.py`）：** 维护 `game_session_logs` 与 `game_milestones` 表，记录状态摘要、已完成目标与动作结果，并同步写入 `EpisodicFtsIndex`（`game_milestone`）供情景回忆。
+- **游戏认知规划器（`GameCognitivePlanner` / `cognitive_planner.py`）：** 根据当前游戏观测、活跃目标与里程碑生成 `GamePlanSnapshot`（暴露 5 项工具含按需局部看图 `request_screen_roi`），支持 LLM 规划及失败降级；向 `GameExecutor` 入队时对碰撞的 LLM 拟定 `action_id` 自动附加短随机后缀消歧，保持严格幂等语义。
+- **游戏执行器与控制权（`GameExecutor` + 异步 `StardewDevice`）：** 按 `(action_id, epoch)` 幂等执行动作队列；号主接管键鼠时在 `<1s` 内提升 `epoch` 使在途旧计划失效；重要局面变化通过 `GameDeltaEvent` 回调同时路由至 `DuplexArbiter`（`P0_INTERRUPT` / `push_game_delta`）与 `EpisodicFtsIndex`。受 `live.game_planner_enabled`（T0）控制面开关调节。
+
 动作记录至少区分已接收、执行中、成功、失败、取消、结果未知。同ID重提只返回原记录。超时未知先查记录或核对状态，购买、送礼、资源消耗等不能凭超时再执行一次。失败连同最新状态返回Agent继续规划；重复无进展暂停该任务并显示原因，预算可配置，保留恢复信息，不悄悄截断会话。
 
 可复用[共用任务续接](../operations/operation-continuations.md)的反馈、预算和检查点机制；游戏动作结果、控制权与状态版本由游戏适配器验证，平台发送回执不能直接当作游戏执行结果。

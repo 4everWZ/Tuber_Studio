@@ -114,6 +114,14 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
   - 待审动态与私信草稿按 ID 与时间戳对比只在新草稿到达时提示，存量无变化记为 `no_state_delta`，并把实时数量通过 `status()["pending_summary"]` 供界面角标展示。
   - 非紧急门控（勿扰、冷却、每日上限、未回脉冲上限）在 `research_topic` 联网搜索之前执行，未回计数以 `operator_chat_turns` 号主最近回复自动清零；策略与状态经 `GET/PUT /api/v1/system/heartbeat` 暴露并在工坊设置页配置。
 - **自然口语简报：** 通过 L2 `self_model` 以 `Aqua` 第一人称自然口吻生成 1–2 句简短脉冲，经 `sanitize_pulse_text` 过滤堆栈、凭据及退役标签「工坊号主」，落盘 `agent_heartbeat_pulses` 并经 `agent/chat/heartbeat_feed.py` 幂等写入聊天流及 `GET /api/v1/agent/chat/events`。
+- **后台维护与目标节拍：** `HeartbeatService` 周期驱动 `MemoryDreamingService.run_once` 与 `AlwaysOnGoalRunner.step_due_goals`，在不抢占前台直接互动的前提下推进后台记忆整理与到期长期目标。
+
+### Always-On 长期目标引擎（`agent/goals/`）
+
+`Runtime` 装配 `GoalStore` 与 `AlwaysOnGoalRunner`（`src/tuber_studio/agent/goals/{models,store,runner}.py`），支撑跨天/多步自主目标与审批门控：
+
+- **持久化状态机（`always_on_goals` & `always_on_goal_steps`）：** 记录目标作用域（`owner`/`public`）、预算、下一次到期时间（退避/暂停控制）与步骤轨迹；严格限定递归深度 `<= 1`（`ACTIVE_GOAL_EXECUTION` / `ACTIVE_TASK_EXECUTION` 上下文标记禁止目标步骤再次派生子目标）。
+- **审批门控（T1/T2 `waiting_approval`）：** 涉及对外发布或高风险变更的步骤停在 `waiting_approval`，须经 `/api/v1/agent/goals/{goal_id}/approve`（或前端 `#chat-activity` 抽屉 `#chat-always-on-goals`）写入不可变审批回执后方可执行下一步，拒绝或取消时记录状态并终止推进；支持 `GET/POST /api/v1/agent/goals*` 增查启停与单步/全量审批控制。
 
 ### Remotion 自动制片技能（`agent/skills/remotion_video.py`）
 

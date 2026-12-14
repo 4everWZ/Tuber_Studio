@@ -41,15 +41,15 @@ UC-02：礼物经统一礼物语义目录（`GiftSemanticsService`）按规则�
    - 维护于 SQLite `kv`（`live_gift_catalog`）与覆盖层，合并号主自定义 `GiftCatalogConfig.rules`（及兜底语义 `unmatched_default_meaning`）与已启用插件声明的 `default_gift_effects`。
    - 将礼物解析为语义解释（`meaning`）与确定性副作用（`effect_kind`：`sentiment` \| `overtime_extend` \| `overtime_energy` \| `plugin_action` \| `custom`），副作用执行受已启用插件与 `winding_down` 状态门控；解析结果 `gift_context` 与插件执行结果 `live_outcome` 作为结构化上下文交由 `runtime.generate_reply` 生成台词。
    - 停止对 `overtime_extended`、`game_switch`、`draw_guess_start`、`turtle_soup_start`、`roast_radio_debate` 等事件使用固定台词模板跳过 LLM；仅在 `needs_llm_reply=False` 或模型调用失败时回退中性 `fallback_text`。
-3. **事件驱动 World-State 无状态投影与单轮决策（M3 + M4）**：
-   - **脱离 `ContextManager` 历史拼接**：`live:<session_id>` 作用域不再向 `ContextManager` 写入或压缩线性多轮对话历史；`Runtime.generate_reply(..., mode="live")` 检测到 `live:` 作用域且存在有效 `session_id` 时，直接经 `build_live_world_state_messages`（`app/live_frame.py`）调用 `live.project_world_state(event, scene=scene)` 构造只读世界状态快照；同时保留播完回执写入 `GroundedMemory("live:<session_id>")` 与 `recent_spoken`。
-   - **有界窗口与异步非阻塞叙事小结**：`LiveSessionState` 维护有界滑动窗口 `recent_spoken`（`maxlen=8`，仅记录已完成播报的弹幕／礼物交互）与 `session_milestones`（`maxlen=12`，覆盖 `owner_arrival` / `gift` / `live_outcome` / `song_complete` / `plugin_action`）；当累计新轮次达到 10 轮或间隔满 600 秒且新增至少 4 轮时，`maybe_schedule_narrative_summary` 在空闲间隙（不阻塞播报与推理锁）异步调用摘要生成并更新不超过 180 字的 `narrative_summary`（`NARRATIVE_SUMMARY_TIMEOUT_SECONDS = 5.0`，全程在 `without_model_identity()` 下执行）。
-   - **前缀缓存（Prefix Cache）友好布局与反模板尾注**：直播提示词按「稳定系统规则与当前角色表达 → 慢变记忆、近期新鲜事、`narrative_summary` 与 `DailyRoutineService` 作息段 → `world_state` 快照 → 当前观众消息 → 尾部易变区（`local_clock`、基于 `recent_spoken` 构造的 `anti_template_hint` 与 `VOLATILE_RULE_ANCHOR`）」顺序组装，防止时钟或反模板提示破坏前段 KV 缓存命中。
-   - **单轮原生工具与控制动作（`LiveLookup.generate`）**：
+3. **双脑全双工仲裁与事件驱动快慢脑（`live/session/cognitive_brain.py`、`duplex_arbiter.py`、`voice_bridge.py`）：**
+   - **慢脑持久窗口（`LiveCognitiveBrain`）：** 在独立作用域 `live_brain:<game_or_session_scope>` 上通过 `ContextManager` 维护服务实报 `131072` 完整上下文与 90%→40% 两阶段压缩，周期性产出现场叙事简报 `CognitiveBrief`（经 `GET /api/v1/live/brain` 与 `#live` `LiveBrainPanel` 暴露状态、窗口占用率及号主语音连麦桥）。
+   - **快脑无历史组装（`build_live_world_state_messages`，`app/live_frame.py`）：** `live:<session_id>` 不再向 `ContextManager` 写入线性历史，也不再保留 `recent_spoken`、否定式 `anti_template_hint` 或旧 `DailyRoutineService` 作息段；提示词按「稳定系统规则与当前角色表达 → 慢变记忆、`CognitiveBrief` 与 `AlwaysOnActivityService` 在途生活态 → `world_state` 快照 → 当前观众消息与（仅限抢占后单次注入的）`interrupted_spoken` → 尾部客观时间锚点（`temporal.py`：`build_volatile_tail`、`VOLATILE_RULE_ANCHOR`）」组装，保留前缀 KV 缓存命中；`last_owner_seen_at` 采用 600s 单调节流更新。
+   - **四环路仲裁与实时抢占（`DuplexArbiter` & `/overlay` `preempt`）：** 仲裁器按 `P0_INTERRUPT`（号主语音连麦 `LiveOwnerVoiceBridge` / 紧急事件）→ `P1_INTERACTIVE`（观众互动）→ `P2_GAME_ACTION`（游戏决策路由至 `GameLivestreamService`）→ `P3_PROACTIVE`（受 `live.proactive_commentary_cooldown_seconds` 门控的主动插话）分环调度；打断信号支持向 `/overlay`（`OverlayPlayerApp`）发送 `preempt` 帧秒级中止当前音频并记录单次 `interrupted_spoken`；仅 `ended` 完成播报写入 `GroundedMemory("live:<session_id>")` 与 `EpisodicFtsIndex`（`live_spoken_episode`）。受 `live.duplex_barge_in_enabled`、`live.game_planner_enabled` 与 `live.proactive_commentary_cooldown_seconds`（T0）控制面调节。
+   - **单轮原生工具与控制动作（`LiveLookup.generate`）：**
      - 零轮询 `status` 短工具新增 `"account"` 分片（`{"status": "all" | "time" | "plugins" | "schedule" | "music" | "gifts" | "account"}`），`<1ms` 零网络读取 `AccountStatsService.cached()` 账号粉丝／播放／未读快照。
      - 新增零网络本场记忆检索工具 `{"recall_session": "关键词"}`（`RECALL_SESSION_TOOL_SCHEMA` → `recall_session_history`），联合检索 `GroundedMemory("live:<session_id>")` 与本场已完成 `jobs`/`events` 原文。
      - 面向普通 `chat` 弹幕支持单轮静默跳过 `{"skip": true, "reason": "..."}`（`SKIP_DECISION_SCHEMA`），由 `_process` 直接将 `job` 与 `event` 标为 `skipped` 而不送语音合成；在直播态可附带 `LiveReply.plugin_intent`（`plugin_id`、`action`、`params`），经 `LivePluginRegistry` 校验该插件已启用且动作声明 `supports_live=True` 与 `requires_confirmation=False` 后执行，同一 `(plugin_id, action)` 享有 90 秒冷却（`PLUGIN_INTENT_COOLDOWN_SECONDS = 90.0`）并自动记录里程碑与刷新 Overlay 场景。
-4. **角色无关（Character-agnostic）直播身份边界与号主优先调度**：
+4. **角色无关（Character-agnostic）直播身份边界与号主优先调度：**
    - 直播引擎与交互插件禁止硬编码任何单一角色名称、口癖或别名纠偏脚本；统一根据当前启用角色卡（`name`、`display_name`、`aliases`、性格与规则）结合直播间上下文由模型自然判断是否在回应自己并按人设接话。
    - 接入统一 6 级身份识别（`resolve_actor_identity`），在 `LiveSessionRunnerMixin.pick()` 中优先调度来自 `bound_owner` 的排队弹幕，其余观众保持礼物与普通弹幕交替及冷却防饿死。
 
