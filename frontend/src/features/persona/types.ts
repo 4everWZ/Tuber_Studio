@@ -53,6 +53,65 @@ export interface VoiceOption {
   license_status?: string | null;
 }
 
+export type EmbodimentForm = "q" | "mature";
+export type EmbodimentOutfitFormVariant = "q" | "mature" | "both";
+
+export interface EmbodimentOutfit {
+  outfit_id: string;
+  name: string;
+  form_variant: EmbodimentOutfitFormVariant;
+  description: string;
+  visual_guidance: string;
+  is_builtin: boolean;
+  reference_available: boolean;
+  reference_source: string | null;
+  reference_sha256: string | null;
+  preview_url: string | null;
+  thumbnail_url: string | null;
+}
+
+export interface EmbodimentDefaultReference {
+  available: boolean;
+  source: string | null;
+  sha256: string | null;
+  preview_url: string | null;
+}
+
+export interface EmbodimentStateResponse {
+  character_id: string;
+  physical_traits: Record<string, string>;
+  active_form: EmbodimentForm;
+  active_outfit_id: string;
+  active_outfit?: EmbodimentOutfit;
+  visual_self_anchor_enabled: boolean;
+  default_references?: Record<string, EmbodimentDefaultReference>;
+  outfits: EmbodimentOutfit[];
+}
+
+export interface EmbodimentStatePatch {
+  active_form?: EmbodimentForm;
+  active_outfit_id?: string;
+}
+
+export interface EmbodimentOutfitCreateInput {
+  name: string;
+  form_variant: EmbodimentOutfitFormVariant;
+  description: string;
+  visual_guidance?: string;
+  outfit_id?: string;
+}
+
+export interface EmbodimentOutfitUpdateInput {
+  name?: string;
+  form_variant?: EmbodimentOutfitFormVariant;
+  description?: string;
+  visual_guidance?: string;
+}
+
+export interface EmbodimentSettingsResponse {
+  enabled: boolean;
+}
+
 export interface VoicePreviewResponse {
   audio_ref: string;
   duration?: number | null;

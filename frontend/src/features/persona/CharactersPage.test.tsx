@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { clearDirtyRegistry, hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
 import { CharactersPage } from "./CharactersPage";
-import type { CharacterCard } from "./types";
+import type { CharacterCard, EmbodimentStateResponse } from "./types";
 
 const WHALE_FIXTURE: CharacterCard = {
   id: "whale",
@@ -106,6 +106,7 @@ describe("CharactersPage", () => {
     const personaTab = screen.getByRole("tab", { name: "核心人设与性格" });
     const styleTab = screen.getByRole("tab", { name: "说话风格与短句示范" });
     const assetsTab = screen.getByRole("tab", { name: "音色与形象绑定" });
+    const wardrobeTab = screen.getByRole("tab", { name: "形象与衣橱" });
     const jsonTab = screen.getByRole("tab", { name: "高级 JSON 源码" });
 
     personaTab.focus();
@@ -117,6 +118,10 @@ describe("CharactersPage", () => {
     await user.click(assetsTab);
     expect(assetsTab).toHaveAttribute("aria-selected", "true");
     expect(document.getElementById("tab-oc-assets")?.hidden).toBe(false);
+
+    await user.click(wardrobeTab);
+    expect(wardrobeTab).toHaveAttribute("aria-selected", "true");
+    expect(document.getElementById("tab-oc-wardrobe")?.hidden).toBe(false);
 
     await user.click(jsonTab);
     expect(jsonTab).toHaveAttribute("aria-selected", "true");
@@ -544,5 +549,103 @@ describe("CharactersPage", () => {
       );
       expect((screen.getByLabelText(/背景与生活细节/) as HTMLTextAreaElement).value).toBe("深海珊瑚礁");
     });
+  });
+
+  it("renders WardrobePanel inside the 形象与衣橱 tab and interacts with embodiment endpoints", async () => {
+    const user = userEvent.setup();
+    let embodimentState: EmbodimentStateResponse = {
+      character_id: "whale",
+      physical_traits: { hair: "蓝紫长发" },
+      active_form: "q",
+      active_outfit_id: "default_q_maid",
+      active_outfit: {
+        outfit_id: "default_q_maid",
+        name: "深蓝女仆装",
+        form_variant: "q" as const,
+        description: "深蓝女仆装搭配白色鲸鱼围裙。",
+        visual_guidance: "",
+        is_builtin: true,
+        reference_available: false,
+        reference_source: null,
+        reference_sha256: null,
+        preview_url: null,
+        thumbnail_url: null,
+      },
+      visual_self_anchor_enabled: false,
+      outfits: [
+        {
+          outfit_id: "default_q_maid",
+          name: "深蓝女仆装",
+          form_variant: "q" as const,
+          description: "深蓝女仆装搭配白色鲸鱼围裙。",
+          visual_guidance: "",
+          is_builtin: true,
+          reference_available: false,
+          reference_source: null,
+          reference_sha256: null,
+          preview_url: null,
+          thumbnail_url: null,
+        },
+        {
+          outfit_id: "default_mature_outfit",
+          name: "成女常服",
+          form_variant: "mature" as const,
+          description: "深蓝连衣裙与玛丽珍鞋。",
+          visual_guidance: "",
+          is_builtin: true,
+          reference_available: false,
+          reference_source: null,
+          reference_sha256: null,
+          preview_url: null,
+          thumbnail_url: null,
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || "GET";
+      if (url.endsWith("/api/v1/persona/characters")) return Response.json([WHALE_FIXTURE]);
+      if (url.endsWith("/api/v1/persona/characters/whale")) return Response.json(WHALE_FIXTURE);
+      if (url.endsWith("/api/v1/persona/voices")) return Response.json([]);
+      if (url.endsWith("/api/v1/persona/daily-memory/recent-events")) {
+        return Response.json({ scope: "s1", items: [] });
+      }
+      if (url.endsWith("/api/v1/persona/embodiment/whale") && method === "GET") {
+        return Response.json(embodimentState);
+      }
+      if (url.endsWith("/api/v1/persona/embodiment/whale/state") && method === "PATCH") {
+        embodimentState = {
+          ...embodimentState,
+          active_form: "mature",
+          active_outfit_id: "default_mature_outfit",
+          active_outfit: embodimentState.outfits[1],
+        };
+        return Response.json(embodimentState);
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <AppSessionProvider value={makeSession()}>
+        <CharactersPage />
+      </AppSessionProvider>
+    );
+
+    const wardrobeTab = await screen.findByRole("tab", { name: "形象与衣橱" });
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes("/api/v1/persona/embodiment/whale"))
+    ).toBe(false);
+
+    await user.click(wardrobeTab);
+    expect(wardrobeTab).toHaveAttribute("aria-selected", "true");
+    await screen.findAllByText("深蓝女仆装搭配白色鲸鱼围裙。");
+    expect(screen.getByText("蓝紫长发")).toBeInTheDocument();
+
+    const matureBtn = document.querySelector<HTMLButtonElement>('[data-embodiment-form="mature"]')!;
+    await user.click(matureBtn);
+    await waitFor(() => expect(matureBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getAllByText("深蓝连衣裙与玛丽珍鞋。").length).toBeGreaterThan(0);
   });
 });

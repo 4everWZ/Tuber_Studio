@@ -6,6 +6,7 @@ import { list } from "@/shared/lib/display";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import styles from "./CharactersPage.module.css";
 import { RecentEventsDialog, clipSummaryText } from "./RecentEventsDialog";
+import { WardrobePanel } from "./WardrobePanel";
 import {
   characterDisplayName,
   editableCard,
@@ -17,7 +18,7 @@ import {
   type VoiceOption,
 } from "./types";
 
-type OcTabId = "tab-oc-persona" | "tab-oc-style" | "tab-oc-assets" | "tab-oc-json";
+type OcTabId = "tab-oc-persona" | "tab-oc-style" | "tab-oc-assets" | "tab-oc-wardrobe" | "tab-oc-json";
 
 interface VisualFormState {
   name: string;
@@ -67,6 +68,7 @@ const OC_TABS: ReadonlyArray<{
   { tabId: "tab-oc-persona", buttonId: "oc-tab-persona", label: "核心人设与性格" },
   { tabId: "tab-oc-style", buttonId: "oc-tab-style", label: "说话风格与短句示范" },
   { tabId: "tab-oc-assets", buttonId: "oc-tab-assets", label: "音色与形象绑定" },
+  { tabId: "tab-oc-wardrobe", buttonId: "oc-tab-wardrobe", label: "形象与衣橱" },
   { tabId: "tab-oc-json", buttonId: "oc-tab-json", label: "高级 JSON 源码" },
 ];
 
@@ -1404,6 +1406,20 @@ export function CharactersPage() {
                 />
               </label>
             </div>
+          </div>
+
+          <div
+            className={`oc-tab-content ${styles.tabContent}${activeTab === "tab-oc-wardrobe" ? " active" : ""}`}
+            id="tab-oc-wardrobe"
+            role="tabpanel"
+            aria-labelledby="oc-tab-wardrobe"
+            hidden={activeTab !== "tab-oc-wardrobe"}
+          >
+            <WardrobePanel
+              characterId={characterId}
+              characterName={character ? characterDisplayName(character) : undefined}
+              active={activeTab === "tab-oc-wardrobe"}
+            />
           </div>
 
           <div
