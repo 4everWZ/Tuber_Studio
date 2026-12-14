@@ -844,16 +844,18 @@ class DynamicsEvaluatorMixin:
                 data["evaluation_account_id"] = evaluation_account
                 if self._character()["id"] != char["id"] or self._character()["version"] != char["version"]:
                     raise ValueError("人物版本已变化")
-                output_review = (
-                    data["action"] == "post"
-                    and operation_output_diagnostics(data["content"])["needs_review"]
-                )
+                output_review = data.get("source_review")
+                if data["action"] == "post" and operation_output_diagnostics(data["content"])["needs_review"]:
+                    repetition = "长正文含大量重复段落，保留原文待审"
+                    output_review = "；".join(filter(None, (output_review, repetition)))
+                if not output_review and generation_continuation and generation_continuation["state"] == "awaiting_review":
+                    output_review = generation_continuation["feedback"].get("message") or "正文诊断尚待审核"
                 decision = self._save_decision(
                     char,
                     manual,
                     data,
                     sources,
-                    "长正文含大量重复段落，保留原文待审" if output_review else None,
+                    output_review,
                     generation_identity=generation_identity,
                     account_id=evaluation_account or None,
                     decide_image=not selected and not selection_failed,
@@ -863,7 +865,7 @@ class DynamicsEvaluatorMixin:
                 if output_review and decision["post_id"]:
                     self.store.execute(
                         "UPDATE dynamic_posts SET error=? WHERE id=?",
-                        ("长正文含大量重复段落，保留原文待审", decision["post_id"]),
+                        (output_review, decision["post_id"]),
                     )
                 if selected and decision["post_id"]:
                     try:
@@ -871,7 +873,7 @@ class DynamicsEvaluatorMixin:
                     except ValueError:
                         selection_failed = True
                 if selection_failed and decision["post_id"]:
-                    error = "配图选择失败，正文已保存"
+                    error = "；".join(filter(None, ("配图选择失败，正文已保存", output_review)))
                     self.store.execute(
                         "UPDATE dynamic_posts SET error=? WHERE id=?", (error, decision["post_id"])
                     )

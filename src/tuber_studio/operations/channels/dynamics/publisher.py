@@ -721,6 +721,13 @@ class Dynamics(
             raise ValueError("未授权自动发布此动态")
         if row["status"] != "pending_review":
             raise ValueError("动态不能重复发布")
+        if coordinator := getattr(self.runtime, "continuations", None):
+            decision = self.store.one(
+                "SELECT generation_continuation_id FROM dynamic_decisions WHERE id=?", (row["decision_id"],)
+            )
+            if decision and (identity := decision["generation_continuation_id"]):
+                if coordinator.get(identity)["state"] == "awaiting_review":
+                    raise ValueError("正文诊断尚待审核，未自动发布")
         if operation_output_diagnostics(row["content"])["needs_review"]:
             raise ValueError("正文诊断尚待审核，未自动发布")
 

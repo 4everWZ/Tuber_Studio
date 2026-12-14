@@ -1,4 +1,4 @@
-"""Native ContextTree + multi-turn plain-text drafting for dynamics (grounded & standalone)."""
+"""Native multi-turn drafting with source receipts for public dynamics."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from ....core.identity import runtime_identity
-from ....core.models import content_hash
+from ....core.models import StrictModel, content_hash, tool_function
 from ....core.text import (
     detect_reasoning_leak,
     operation_character,
@@ -53,6 +53,25 @@ from .materials import dynamic_model_material, recalled_source_ids, source_links
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
 DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
+
+
+class DynamicSourceEvidence(StrictModel):
+    source_id: str = Field(min_length=1, max_length=280, description="已读取素材的 ID")
+    source_excerpt: str = Field(min_length=1, max_length=300, description="用于这次分享的原素材逐字段落")
+    caption_excerpt: str = Field(min_length=1, max_length=300, description="动态正文中对应的逐字段落，可转述素材")
+
+
+class DynamicDraftSubmission(StrictModel):
+    content: str = Field(min_length=1, description="准备分享的完整动态正文")
+    sources: list[DynamicSourceEvidence] = Field(max_length=12, description="真正用到的素材和对应片段，未使用素材时填空列表")
+
+
+DYNAMIC_DRAFT_TOOL = tool_function(
+    "submit_dynamic_draft",
+    "一次提交最终动态正文及实际用到的材料。逐字摘录原素材和正文中的对应片段，两个片段可因转述而不同。"
+    "不列未用候选。独立随想未取材时 sources 填 []。与取材或等待工具分开调用。",
+    DynamicDraftSubmission,
+)
 
 
 def dynamic_decision_messages(character, recent_posts, public_sources, *, current_time):
@@ -276,6 +295,44 @@ def _has_fragment_match(content: str, snippet: str) -> bool:
     return False
 
 
+def _is_public_interaction(source: dict[str, Any]) -> bool:
+    kind = source.get("type") or source.get("kind")
+    if kind in {"public_comment", "published_reply"}:
+        return True
+    if kind == "public_incident":
+        return source.get("original_material_kind") == "comment" or any(
+            isinstance(ref, dict) and ref.get("comment_id") for ref in source.get("public_sources", ())
+        )
+    return kind == "closeout_event" and source.get("event_kind") in {"public_reply", "public_comment"}
+
+
+def _source_evidence_text(source: dict[str, Any]) -> list[str]:
+    return [
+        piece for piece in (
+            source.get("text"), source.get("reply"), source.get("quote"), source.get("title"),
+            source.get("headline"), source.get("anecdote"),
+            (source.get("video") or {}).get("title"),
+            (source.get("original_comment") or {}).get("text"),
+            *(ref.get("quote") for ref in source.get("public_sources", ()) if isinstance(ref, dict)),
+        ) if isinstance(piece, str) and piece
+    ]
+
+
+def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict]) -> list[DynamicSourceEvidence]:
+    submitted = DynamicDraftSubmission.model_validate(arguments)
+    for claim in submitted.sources:
+        source = candidates.get(claim.source_id)
+        if (
+            source is None
+            or not _nontrivial_chars(claim.source_excerpt)
+            or not _nontrivial_chars(claim.caption_excerpt)
+            or claim.caption_excerpt not in text
+            or not any(claim.source_excerpt in original for original in _source_evidence_text(source))
+        ):
+            raise ValueError("动态原稿的来源片段未能核对")
+    return submitted.sources
+
+
 def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], *, topic: str = "") -> tuple[list[str], list[str], str]:
     """Bind real source_ids & link_source_ids deterministically; standalone thoughts stay []."""
     matched_ids: list[str] = []
@@ -384,6 +441,7 @@ async def evaluate_native_dynamic(
     resume_binding: dict | None = None,
     history_allowed: bool = True,
     editorial_intent: str = "",
+    source_binding: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Run native multi-turn dynamic post drafting supporting grounded & standalone posts."""
     runtime = service.runtime
@@ -433,10 +491,12 @@ async def evaluate_native_dynamic(
         parts.append(f"本次指定分享主题：{topic}")
     if editorial_intent:
         parts.append(editorial_intent)
-    parts.append(
-        "可用公开经历与互动参考：\n"
-        + _format_dynamic_sources(public_sources, self_uid=str(evaluation_account or ""), tz_name=tz_name)
+    source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name}
+    source_text = (
+        "\n".join(f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format) for item in public_sources)
+        if source_binding and public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
+    parts.append("可用公开经历与互动参考：\n" + source_text)
     parts.append(
         "挑一件此刻想和关注你的人聊的事，直接写出 B 站动态正文。"
         "用自己的视角讲出触发感想的那一个细节和你的反应。"
@@ -444,6 +504,11 @@ async def evaluate_native_dynamic(
         "提到别人的话时说明是谁在什么地方说的，链接由工坊关联。"
         "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
     )
+    if source_binding:
+        parts.append(
+            "采用公开互动作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
+            "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
+        )
     branch = tree.add_node(
         ContextNode(
             node_id=f"branch:dynamic_post:{uuid4().hex[:12]}",
@@ -465,6 +530,10 @@ async def evaluate_native_dynamic(
     def story_guard():
         check_story_generation(service.store, public_sources)
         check_story_generation(service.store, recalled.values())
+        if recalled and not service._valid_sources(
+            {"character_id": char["id"], "character_version": char["version"], "sources": list(recalled.values())}
+        ):
+            raise ValueError("回查过的公开来源已变化")
 
     def checked_guard():
         story_guard()
@@ -559,6 +628,10 @@ async def evaluate_native_dynamic(
             checkpoint=coordinator.native_checkpoint(row["id"]),
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
             guard=checked_tool_guard,
+            terminal_tool=DYNAMIC_DRAFT_TOOL if source_binding else None,
+            require_tool=lambda: any(
+                _is_public_interaction(source) for source in (*public_sources, *recalled_materials.values())
+            ) if source_binding else None,
         )
         return {
             "action": res.action,
@@ -566,6 +639,8 @@ async def evaluate_native_dynamic(
             "skip_reason": res.skip_reason,
             "skip_explanation": res.skip_explanation,
             "tool_calls": res.tool_calls,
+            "terminal_arguments": res.terminal_arguments,
+            "terminal_issue": res.terminal_issue,
             "read_sources": list(recalled.values()),
             "read_materials": list(recalled_materials.values()),
         }
@@ -589,20 +664,44 @@ async def evaluate_native_dynamic(
         text = validate_operation_text(sanitize_spoken_text(payload.get("text") or ""), label="动态正文")
         candidates = {item["id"]: item for item in public_sources}
         candidates.update({item["id"]: item for item in payload.get("read_materials", ())})
-        source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
-        mentions = _detect_dynamic_mentions(text, list(candidates.values()), source_ids)
+        review = payload.get("terminal_issue") or ""
+        evidence = []
+        if (arguments := payload.get("terminal_arguments")) is not None:
+            if not review:
+                try:
+                    evidence = _verify_draft_sources(arguments, text, candidates)
+                except ValueError:
+                    review = "动态素材的原文或正文片段未能核对，保留原文待审"
+            source_ids = list(dict.fromkeys(item.source_id for item in evidence))
+            if topic:
+                source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
+            link_ids = []
+            links = set()
+            for key in source_ids:
+                if (new_links := set(source_links(candidates[key]))) - links and len(link_ids) < 2:
+                    link_ids.append(key)
+                    links.update(new_links)
+            illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
+            mention_sources = [candidates[key] for key in source_ids]
+        else:
+            source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
+            if source_binding and any(_is_public_interaction(source) for source in candidates.values()):
+                review = "动态原稿没有结构化素材回执，保留原文待审"
+            mention_sources = list(candidates.values())
+        mentions = _detect_dynamic_mentions(text, mention_sources, source_ids)
         return {
             "action": "post",
             "reason": "分享近期经历与互动" if source_ids else "分享当下随想与观察",
             "content": text,
             "source_ids": source_ids,
-            "points": [],
+            "points": [{"text": item.caption_excerpt, "source_ids": [item.source_id]} for item in evidence],
             "link_source_ids": link_ids,
             "mentions": mentions,
             "illustration": illustration,
             "next_evaluation_seconds": default_interval,
             "search_queries": [],
             "read_sources": payload.get("read_sources", []),
+            "source_review": review,
         }
 
     def diagnose(decision: dict[str, Any]) -> str | None:
@@ -610,6 +709,8 @@ async def evaluate_native_dynamic(
         if decision.get("action") == "post" and content:
             if leak := detect_reasoning_leak(content):
                 return leak
+            if review := decision.get("source_review"):
+                return review
             if operation_output_diagnostics(content)["needs_review"]:
                 return "正文包含大量重复内容，保留原文待审"
         return None

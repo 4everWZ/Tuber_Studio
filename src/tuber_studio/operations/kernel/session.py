@@ -46,6 +46,8 @@ class OperationTurnResult:
     usage: dict[str, Any] = field(default_factory=dict)
     elapsed_ms: float = 0.0
     transport: str = "responses"
+    terminal_arguments: dict[str, Any] | None = None
+    terminal_issue: str = ""
 
     def model_dump(self) -> dict[str, Any]:
         return {
@@ -238,10 +240,15 @@ async def run_tool_session(
     checkpoint: dict | None = None,
     save_checkpoint: Callable[[dict], None] | None = None,
     guard: Callable[[], None] | None = None,
+    terminal_tool: dict[str, Any] | None = None,
+    require_tool: Callable[[], bool] | None = None,
 ) -> OperationTurnResult:
     """Run native multi-turn tool-calling session until plain-text speech or terminal tool."""
     started = time.perf_counter()
     tools = operation_tool_definitions(format="responses", include=tool_names)
+    terminal_name = terminal_tool["name"] if terminal_tool else None
+    opening_tools = [*tools, terminal_tool] if terminal_tool else tools
+    closing_tools = [terminal_tool, *(tool for tool in tools if tool["name"] == "skip_reply")] if terminal_tool else []
     effective_max_output_tokens = (
         max(1024, int(max_output_tokens))
         if thinking and max_output_tokens is not None
@@ -264,12 +271,16 @@ async def run_tool_session(
             calls = _normalize_calls(recorded["calls"])
             raw_text, raw_usage, transport_used = recorded["text"], recorded["usage"], recorded["transport"]
         else:
+            available_tools = opening_tools if allow_tools else closing_tools
+            tool_choice = "none"
+            if available_tools:
+                tool_choice = "required" if require_tool and require_tool() else "auto"
             turn, transport_used = await _call_single_turn(
                 runtime,
                 tree,
                 branch_id,
-                tools if allow_tools else [],
-                tool_choice="auto" if allow_tools else "none",
+                available_tools,
+                tool_choice=tool_choice,
                 max_output_tokens=effective_max_output_tokens,
                 thinking=thinking,
                 responses_client=responses_client,
@@ -294,7 +305,22 @@ async def run_tool_session(
                 if isinstance(raw_usage.get(k), int):
                     total_usage[k] = total_usage.get(k, 0) + int(raw_usage[k])
 
-        if calls:
+        terminal = next((call for call in calls if call.name == terminal_name), None)
+        terminal_issue = ""
+        if terminal:
+            if guard is not None:
+                guard()
+            if len(calls) != 1:
+                terminal_issue = "终稿提交与其他工具同轮返回，保留原文待审"
+            submitted_text = terminal.arguments.get("content")
+            raw_text = submitted_text if isinstance(submitted_text, str) else raw_text
+            receipt = {"ok": not terminal_issue, "status": "received" if not terminal_issue else "review"}
+            if terminal.call_id not in recorded["results"] and save_checkpoint is not None:
+                recorded["results"][terminal.call_id] = receipt
+                save_round()
+            append_assistant_tool_calls(tree, branch_id, (terminal,))
+            append_tool_result(tree, branch_id, tool_call_id=terminal.call_id, name=terminal.name, result=receipt)
+        elif calls:
             append_assistant_tool_calls(tree, branch_id, calls, content=raw_text)
             for call in calls:
                 if guard is not None:
@@ -344,7 +370,8 @@ async def run_tool_session(
                 public_error(error),
                 original_output=raw_text,
             ) from None
-        append_branch_turn(tree, branch_id, {"role": "assistant", "content": clean_text})
+        if terminal is None:
+            append_branch_turn(tree, branch_id, {"role": "assistant", "content": clean_text})
         return OperationTurnResult(
             action="speak",
             text=clean_text,
@@ -356,6 +383,8 @@ async def run_tool_session(
             usage=total_usage,
             elapsed_ms=(time.perf_counter() - started) * 1000,
             transport=transport_used,
+            terminal_arguments=terminal.arguments if terminal else None,
+            terminal_issue=terminal_issue,
         )
 
     raise GenerationFeedback("本轮多次工具调用后仍未完成自然发言或明确跳过")

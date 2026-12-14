@@ -115,6 +115,7 @@ class DynamicsDrafterMixin:
                     evaluation_id=source_id, history_allowed=False, guard=guard,
                     resume_binding=binding,
                     editorial_intent="从这段时间真实发生的一件事里，挑一个你还想和关注者聊的细节。",
+                    source_binding=False,
                 )
             guard()
             if data["action"] != "post":

@@ -330,6 +330,7 @@ def test_post22_english_meta_drafting_markers_and_cues_are_detected():
 
 async def test_native_dynamic_diagnose_reports_cot_leak_and_blocks_auto_publish(settings, store, monkeypatch):
     from tuber_studio.operations.channels.dynamics.turns import evaluate_native_dynamic
+    from tuber_studio.operations.kernel.session import OperationTurnResult
 
     leaked = (
         "No tool call needed. One more consideration: keep it dedup-safe.\n\n"
@@ -337,13 +338,7 @@ async def test_native_dynamic_diagnose_reports_cot_leak_and_blocks_auto_publish(
     )
 
     async def fake_run_tool_session(*args, **kwargs):
-        return SimpleNamespace(
-            action="speak",
-            text=leaked,
-            skip_reason="",
-            skip_explanation="",
-            tool_calls=[],
-        )
+        return OperationTurnResult(action="speak", text=leaked)
 
     monkeypatch.setattr(
         "tuber_studio.operations.channels.dynamics.turns.run_tool_session",
@@ -391,6 +386,7 @@ async def test_native_dynamic_diagnose_reports_cot_leak_and_blocks_auto_publish(
         schedule=False,
         account_id="100",
         decide_image=False,
+        continuation_id=cont["id"],
     )
     dynamics._automatic_post_id = saved["post_id"]
     with pytest.raises(ValueError, match="正文诊断尚待审核"):
