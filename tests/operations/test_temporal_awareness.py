@@ -233,7 +233,16 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
     captured = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured.append(json.loads(request.content))
+        path = request.url.path
+        if request.method == "GET" and path == "/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": browsing.settings.responses_config["model"], "max_model_len": 131072},
+            ]})
+        assert request.method == "POST"
+        captured.append((path, json.loads(request.content)))
+        if path == "/v1/responses/prompt_tokens":
+            return httpx.Response(200, json={"count": 64})
+        assert path == "/v1/responses"
         return httpx.Response(
             200,
             json={
@@ -283,7 +292,9 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
             current_time="2026-12-14T15:00:00+08:00",
         )
         assert decision["action"] == "post"
-        rendered_input = json.dumps(captured[0], ensure_ascii=False)
+        assert [path for path, _ in captured] == ["/v1/responses/prompt_tokens", "/v1/responses"]
+        assert captured[0][1]["input"] == captured[1][1]["input"]
+        rendered_input = json.dumps(captured[1][1], ensure_ascii=False)
         assert "15天前" in rendered_input
         assert "观看素材 BV1fresh1234 · 刚刚" in rendered_input
         assert "[当前时间]" in rendered_input

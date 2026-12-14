@@ -813,10 +813,19 @@ async def test_native_dm_owner_recognition_without_owner_scope_leak(browsing):
     )
     runtime.unified_memory.add_memory("公开记忆：最近喜欢听轻音乐", scope="public", character_id=card["id"])
 
-    captured: list[dict] = []
+    captured: list[tuple[str, dict]] = []
 
     def dm_handler(request: httpx.Request) -> httpx.Response:
-        captured.append(json.loads(request.content))
+        path = request.url.path
+        if request.method == "GET" and path == "/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": browsing.settings.responses_config["model"], "max_model_len": 131072},
+            ]})
+        assert request.method == "POST"
+        captured.append((path, json.loads(request.content)))
+        if path == "/v1/responses/prompt_tokens":
+            return httpx.Response(200, json={"count": 64})
+        assert path == "/v1/responses"
         return _resp_msg("dm_owner_1", "老板好呀，今天也在听轻音乐呢。")
 
     client = await _attach_responses(runtime, browsing.settings, dm_handler)
@@ -845,7 +854,9 @@ async def test_native_dm_owner_recognition_without_owner_scope_leak(browsing):
             {},
         )
         assert "老板" in reply.text
-        sent_payload = captured[0]
+        assert [path for path, _ in captured] == ["/v1/responses/prompt_tokens", "/v1/responses"]
+        _, sent_payload = captured[-1]
+        assert captured[0][1]["input"] == sent_payload["input"]
         all_text = "\n".join(str(item.get("content") or "") for item in sent_payload["input"])
         # Owner recognized via verified UID
         assert "已核验绑定号主" in all_text
