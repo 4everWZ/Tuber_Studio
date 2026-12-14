@@ -4,7 +4,7 @@
 
 ## 验收现状
 
-四域 `ControlFieldSpec` 注册表、`Base + Override` 覆盖层、确认／取消／防漂移 Undo 及前端 `ControlBatchCard` / `SessionOverrideBanner` 已全量合入并经 `tests/architecture/test_control_plane_coverage.py`（100% 核心 Pydantic 模型字段覆盖）与工作站真实浏览器验证通过。
+四域字段注册、覆盖生命周期和风险门控由 [架构覆盖测试](../../../tests/architecture/test_control_plane_coverage.py) 核对。跨设备状态同步和工作站行为按[当前验收计划](../../plans/current.md)跟进。
 
 ## 一、四层架构职责
 
@@ -15,7 +15,7 @@
 | **L0 原语层** | `src/tuber_studio/core/control_plane.py` | 定义零内部依赖的契约类型：`RiskTier`、`ControlScope`、`ControlDomain`（`live` \| `operations` \| `persona` \| `system`）、`ControlKind`、`ControlFieldSpec`、`ControlOp`、`ControlBatch`、`ControlDiffItem`、`BlockedT2Item`、`ControlPlanPreview`、`ControlExecutionReceipt`、`ControlUndoResult`、`DomainControlProvider` 协议，以及 `compute_scope_hash` / `merge_effective_dict`。 |
 | **L2/L3 领域声明与覆盖层** | 各域 `control_specs.py`（`live` / `operations` 经 `facade.py` 暴露；`persona` 位于 L2 `persona/control_specs.py`）与 `overrides.py` / `schedules.py` | 声明 `ControlFieldSpec`（含 `risk_tier`、`allowed_scopes`、`model_binding` 与 `settings_href`）及 `*_INTERNAL_ONLY_FIELDS` 说明；管理 Base + Override 叠加读取、预设宏展开、T1 预览脱敏与场次/排班自动清理。 |
 | **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | `ControlRegistry` 聚合全部 4 个域；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 单域及跨多域复合编译。 |
-| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona,agent}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/{control-confirm,control-cancel,refresh-confirmation}`、`/api/v1/persona/scene-mode`、`/api/v1/persona/daily-routine*` 及 `/api/v1/operations/messages/policy`（轻量私信策略读写）等路由；融合生效状态、`OperationsControl` ↔ `BrowsingPolicy` 配额单源同步与 `active_overrides`；前端渲染 `ControlBatchCard`、`SessionOverrideBanner`，通过 SSE `control_updated` + `tuber:control-sync` 同步各工作台，并保留仅本地展示的「界面显示时区」（独立于 B 站浏览器指纹）。 |
+| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona,agent}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/{control-confirm,control-cancel,refresh-confirmation}`、`/api/v1/persona/scene-mode`、`/api/v1/persona/activity-state/settings` 及 `/api/v1/operations/messages/policy` 等路由。各工作台从共享领域状态读生效配置，前端通过 SSE `control_updated` 和 `tuber:control-sync` 同步 `ControlBatchCard` 与 `SessionOverrideBanner`。界面显示时区独立于 B 站浏览器指纹。 |
 
 > **依赖边界提示：** `agent/` 仅通过 `live.facade`、`operations.facade`、`persona.control_specs`（L2）获取 `DomainControlProvider`，禁止直接跨导入其他 L3 域内部实现；L2 `persona` 严禁反向导入 `live`、`operations` 或 `agent`。
 
@@ -27,8 +27,10 @@
 | --- | --- | --- | --- |
 | **`live`** | `LiveControlProvider`（`live/control_specs.py`，`live_session_overrides` + `live_schedules`） | `preset`（`chat_only`/`karaoke`/`game`/`custom` 宏展开）、`scene.*`、`options.*`（含 `options.wind_down_timeout_minutes`）、`music.*`、`music.online.*`、`interactive_rules.*`、`fine_settings.*`、`rundown.*`、`plugins.*`（`enabled_plugins`、`active_slot_plugins`、`rotation_enabled`、`rotation_pool`、`rotation_trigger`、`rotation_interval_minutes`、`plugin_settings`、`switch_active`，绑定 `LivePluginSessionConfig`）、`gifts.*`（`rules`、`unmatched_default_meaning`，绑定 `GiftCatalogConfig`）、`session.start`（T1）、`session.wind_down`（T1，优雅收尾下播）、`schedule.create`（T1）、`overrides.clear`。 | `LIVE_INTERNAL_ONLY_FIELDS`（运行态缓存与内部媒体参数） |
 | **`operations`** | `OperationsControlProvider`（`operations/control_specs.py`，`operation_session_overrides` + `operation_schedules`） | `automation.enabled` / `automation.start`（T1） / `automation.stop`（T0）、`pipelines.*`、`quotas.*`（用户填 `0` 表示不限）、`channels.*`、`browsing.*`（含 `trusted_uids`、`social_graph_sync_enabled`、`activity_routing`、`video_coin_enabled`、`daily_coin_limit`、`follow_draft_enabled`、`like_feed_enabled`、`system_notice_enabled`、`follower_feed_enabled`、`follow_feed_enabled`、`work_milestone_enabled`、`audience_self_forget_enabled`）、`messages.*`、`dynamics.*`、`illustrations.*`、`schedules.create`（T1）、`schedules.cancel`（T0）、`overrides.clear`；所有 `*_auto_publish`（含 `browsing.video_coin_auto_publish`）与 `messages.auto_send` 固定标 T2 且仅限 `persistent` 作用域。 | `OPERATIONS_INTERNAL_ONLY_FIELDS`（急停联锁 `emergency`、单轮 token/时间预算、平台硬阈值） |
-| **`persona`** | `PersonaControlProvider`（`persona/control_specs.py`，`persona_session_overrides`） | `scene_mode`（`daily`/`radio`/`gaming`/`casual`，`persistent`/`session`）、`daily_routine_enabled`（T0 `persistent`，控制跨渠道 `DailyRoutineService` 与 `/api/v1/persona/daily-routine*`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
+| **`persona`** | `PersonaControlProvider`（`persona/control_specs.py`，`persona_session_overrides`） | `scene_mode`（`daily`/`radio`/`gaming`/`casual`，`persistent`/`session`）、`always_on_activity_enabled`、`memory_dreaming_enabled`、`fictional_life_enabled`（三项均为 T0 `persistent`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
 | **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`（T0 只读健康摘要：模型、网关连通与延迟、配额与可见性风险、活跃排班与多域覆盖，自动脱敏剔除凭据/私网地址/UID）及 7 项 T2 边界。 | 无 |
+
+角色活动状态和后台记忆整理默认启用，角色虚构日常默认关闭。这三项使用持久配置，可由控制面或角色活动状态设置接口更新。虚构日常的取材、公开资格和撤回沿[常驻 Agent 契约](agent-runtime.md)。
 
 ## 三、T0 / T1 / T2 风险分级
 

@@ -6,7 +6,7 @@
 
 私信是自主运营内的私密工作区，与评论、动态共用账号配置、当前角色卡、6 级身份识别（`resolve_actor_identity` / `resolve_operation_actor`、`owner_uids` 与 `owner_address`）和模型调度；不通过直播队列或TTS输出。真实平台的发送权限和送达以该账号的平台回执为准。
 
-当私信包含当前模型无法读取的图片、转发卡片或多媒体附件时（`media_unreadable` / `unreadable_media=True`），系统在分支提示中注入 `MEDIA_ANTI_HALLUCINATION_CUE`，禁止模型猜测或编造未见画面内容。同时私信共享 M4 前缀缓存友好 Prompt 结构（稳定角色与规则前缀 → `DailyRoutineService` 当前作息段 → 历史对话 → 尾部易变本地时钟、`build_anti_template_hint` 与 `VOLATILE_RULE_ANCHOR`）；若观众在公开核验互动中触发自助遗忘（`personalization_enabled=False`），仅停用个性化画像与好感注入，保留原有平台回执与审计记录。
+私信以当前角色、运营账号和实际收件人为前缀，读取同一会话已核验的来信、号主接管和角色已送达回复，可以按需查获准的公开历史。当图片、转发卡片或多媒体附件对模型不可读时（`media_unreadable` / `unreadable_media=True`），分支通过 `MEDIA_ANTI_HALLUCINATION_CUE` 明示不可见。真实活动、本地时间和受众身份来自运行记录。观众自助遗忘生效时（`personalization_enabled=False`），停用该观众的个性化画像与好感注入，平台回执与审计记录继续保留。
 
 处理来信时，大肥鱼可留下自己想公开表达的心情或创作方向，动态评估按运营账号和角色读取这份感想方向。原来信、收件人身份和私信草稿留在私信工作区。公开引用或点名仍沿对应素材的公开授权。
 

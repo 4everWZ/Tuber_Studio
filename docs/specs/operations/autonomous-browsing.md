@@ -94,7 +94,7 @@ review验收沿用生产的持久任务、模型行动与直接互动优先调�
 - **Web 消息中心与二维路由（`Event×Tier`）**：`ActivityFeedCollector` 只读采集 B 站 `like_received`（收到的赞）、`system_notice`（系统通知，不标已读）、`new_follower`（新增粉丝）、`follow_update`（关注动态／投稿更新）与 `work_milestone`（自有投稿播放／点赞里程碑），经 `/api/v1/operations/messages-center` 与前端「消息中心」分页展示。每条事件先经过 `resolve_activity_route(kind, actor_tier, policy)` 无 LLM 确定性路由（支持在 `browsing.activity_routing` 按「事件类型 × 关系层级」覆写）：`archive_only` 仅归档、 `pulse_only` 仅送 Heartbeat 脉冲、 `interact` 进入互动决策路径。
 - **账号统计快照与单轮查询**：`BilibiliAccountStatsService` 维护粉丝、关注、总播放、累计获赞、未读数及 24h / 7d 增量与增长最快作品快照（`/api/v1/account/stats`），同时暴露单轮 `instant_read(action="account_status")` 在聊天内直出结构化账号概览卡片。
 - **关注动态发现、视频投币与人工审批关注草稿**：`BrowsingPolicy.sources` 支持 `following` 来源；视频决策新增 `coin_video` 能力（受 `browsing.video_coin_enabled`、`browsing.daily_coin_limit` 与固定 **T2** 守卫 `browsing.video_coin_auto_publish` 约束，提交前事务预留日投币额度，遇 `PublishUncertain` 时先只读核对 `video_coin_status`）；模型提议关注 UP 主仅可生成只读待审 `follow_drafts`（`browsing.follow_draft_enabled`），必须经 `/api/v1/operations/follow-drafts/{draft_id}/{approve,reject}` 人工审批后单次发送，**绝不自动关注**。
-- **前缀缓存与每日作息（M4）**：运营与前台渠道共用「稳定角色设定与规则 → `DailyRoutineService` 跨渠道作息段落（受 T0 `persona.daily_routine_enabled` 控制，`/api/v1/persona/daily-routine*`）→ 上下文与历史 → 尾部易变时钟、`build_anti_template_hint` 反重复提示与 `VOLATILE_RULE_ANCHOR`」的前缀缓存友好布局；Heartbeat 新增 `liveness_stall_minutes` 调度卡死守望与按业务日幂等的 `daily_digest` 日报。
+- **上下文与心跳**：运营生成先装入稳定的当前角色、账号和场景规则，再装入本轮公开取材、已核验的活动与必要楼层。日期和活跃时间放在易变上下文。模型可按需查公开历史、字幕和画面，保留本轮工具结果。在真实模型窗口不够时按[上下文契约](../foundation/context-and-compaction.md)处理。Heartbeat 用 `liveness_stall_minutes` 检查调度长时间停滞，`daily_digest` 按业务日幂等保留。
 
 ## 模块职责
 
