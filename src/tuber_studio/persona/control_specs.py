@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import StrictBool, ValidationError
 
 from ..core.config import ROOT
 from ..core.control_plane import (
@@ -24,7 +24,7 @@ from ..core.control_plane import (
     expand_dotted_dict,
     flatten_dotted_dict,
 )
-from ..core.models import canonical_voice_id
+from ..core.models import StrictModel, canonical_voice_id
 from ..core.store import dump, editable_character
 from .assets.meme_harvester import HARVESTER_CONFIG_KEY, HarvesterConfigUpdate
 from .characters.performance import Performance, performance, save_performance
@@ -36,6 +36,11 @@ PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY = "persona_always_on_activity_enabled"
 DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED = True
 PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
 DEFAULT_MEMORY_DREAMING_ENABLED = True
+PERSONA_FICTIONAL_LIFE_ENABLED_KEY = "persona_fictional_life_enabled"
+
+
+class FictionalLifeSettings(StrictModel):
+    enabled: StrictBool = False
 VALID_SCENE_MODES: tuple[str, ...] = ("daily", "radio", "gaming", "casual")
 SceneMode = Literal["daily", "radio", "gaming", "casual"]
 DEFAULT_SCENE_MODE: SceneMode = "daily"
@@ -302,6 +307,11 @@ def memory_dreaming_enabled(store: Any) -> bool:
     return bool(raw) if isinstance(raw, bool) else DEFAULT_MEMORY_DREAMING_ENABLED
 
 
+def fictional_life_enabled(store: Any) -> bool:
+    raw = store.get(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, False) if store is not None else False
+    return raw if type(raw) is bool else False
+
+
 def effective_performance(store: Any) -> dict[str, Any]:
     """Return performance preferences merged with active persona session overrides."""
     base = performance(store) if store is not None else Performance().model_dump()
@@ -545,6 +555,10 @@ def _build_specs() -> list[ControlFieldSpec]:
             risk_tier="T0",
             allowed_scopes=_PERSISTENT_ONLY,
         ),
+        _custom_spec("fictional_life_enabled", "角色虚构日常",
+            {"type": "boolean"}, description="允许后台按时段生成角色虚构日常",
+            risk_tier="T0", allowed_scopes=_PERSISTENT_ONLY,
+            model_binding="FictionalLifeSettings.enabled"),
         _custom_spec(
             "voice.profile",
             "角色音色方案",
@@ -660,7 +674,7 @@ def _validate_target_value(target: str, value: Any) -> Any:
         if mode not in VALID_SCENE_MODES:
             raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
         return mode
-    if target in {"always_on_activity_enabled", "memory_dreaming_enabled"}:
+    if target in {"always_on_activity_enabled", "memory_dreaming_enabled", "fictional_life_enabled"}:
         if type(value) is not bool:
             raise ValueError(f"{target} 必须为布尔值")
         return value
@@ -765,6 +779,7 @@ class PersonaControlProvider:
             "scene_mode": scene_mode,
             "always_on_activity_enabled": always_on_activity_enabled(store),
             "memory_dreaming_enabled": memory_dreaming_enabled(store),
+            "fictional_life_enabled": fictional_life_enabled(store),
             "voice": {
                 "profile": canonical_voice_id(str(char.get("voice_profile") or "")),
             },
@@ -979,6 +994,12 @@ class PersonaControlProvider:
             if store is None:
                 raise ValueError("当前运行时未挂载存储")
             store.set(PERSONA_MEMORY_DREAMING_ENABLED_KEY, bool(val))
+            return bool(val)
+
+        if op.target == "fictional_life_enabled":
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            store.set(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, bool(val))
             return bool(val)
 
         if op.target == "voice.profile":

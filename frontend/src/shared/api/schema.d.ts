@@ -5360,6 +5360,8 @@ export interface components {
         ActivityStateSettingsUpdate: {
             /** Always On Activity Enabled */
             always_on_activity_enabled?: boolean | null;
+            /** Fictional Life Enabled */
+            fictional_life_enabled?: boolean | null;
             /** Memory Dreaming Enabled */
             memory_dreaming_enabled?: boolean | null;
         };

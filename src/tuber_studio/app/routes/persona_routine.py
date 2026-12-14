@@ -13,6 +13,7 @@ from ...operations.facade import business_timezone
 from ...persona.control_specs import (
     PersonaControlProvider,
     always_on_activity_enabled,
+    fictional_life_enabled,
     memory_dreaming_enabled,
 )
 from ...persona.memory.activity_state import AlwaysOnActivityService
@@ -24,6 +25,7 @@ class ActivityStateSettingsUpdate(StrictModel):
 
     always_on_activity_enabled: StrictBool | None = None
     memory_dreaming_enabled: StrictBool | None = None
+    fictional_life_enabled: StrictBool | None = None
 
 
 class MemoryDreamingRunRequest(StrictModel):
@@ -75,6 +77,7 @@ def register_persona_routine_routes(app, prefix: str, deps, runtime, store, sett
         return snap | {
             "enabled": always_on_activity_enabled(store),
             "memory_dreaming_enabled": memory_dreaming_enabled(store),
+            "fictional_life_enabled": fictional_life_enabled(store),
         }
 
     @app.put(prefix + "/activity-state/settings", dependencies=deps, responses=error_responses, tags=["persona"])
@@ -83,6 +86,7 @@ def register_persona_routine_routes(app, prefix: str, deps, runtime, store, sett
         for target, val in (
             ("always_on_activity_enabled", body.always_on_activity_enabled),
             ("memory_dreaming_enabled", body.memory_dreaming_enabled),
+            ("fictional_life_enabled", body.fictional_life_enabled),
         ):
             if val is not None:
                 await provider.apply_op(
@@ -93,6 +97,7 @@ def register_persona_routine_routes(app, prefix: str, deps, runtime, store, sett
         return {
             "always_on_activity_enabled": always_on_activity_enabled(store),
             "memory_dreaming_enabled": memory_dreaming_enabled(store),
+            "fictional_life_enabled": fictional_life_enabled(store),
         }
 
     @app.get(prefix + "/memory-dreaming", dependencies=deps, responses=error_responses, tags=["persona"])

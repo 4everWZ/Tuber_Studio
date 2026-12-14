@@ -11,7 +11,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...core.models import content_hash
 from ...core.store import Store, dump
-from ...persona.control_specs import always_on_activity_enabled, memory_dreaming_enabled
+from ...persona.control_specs import (
+    always_on_activity_enabled,
+    fictional_life_enabled,
+    memory_dreaming_enabled,
+)
 from .bus import HeartbeatEvent
 
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -782,4 +786,55 @@ async def run_always_on_maintenance(
                 )
             except Exception:
                 pass
+    if fictional_life_enabled(store):
+        from datetime import UTC, datetime
+
+        from ...persona.memory.fictional_life import FictionalLifeService, LifeProposal, LifeSource
+
+        character = dict(getattr(runtime, "character", {}) or {})
+        provider = getattr(runtime, "operation_llm", None)
+        service = getattr(runtime, "fictional_life", None)
+        if service is None:
+            service = runtime.fictional_life = FictionalLifeService(store)
+        if provider is not None and character.get("id") == char_id:
+            timezone = runtime.heartbeat._business_tz()
+            factual = runtime.activity_state.snapshot(char_id, scope="public", account_id=account_id,
+                                                      tz_name=timezone, now=now)
+            source_list = [LifeSource(id="watched_video:" + str(item["bvid"]),
+                                      text=json.dumps(item, ensure_ascii=False), scope="public")
+                           for item in factual.get("recent_watches", []) if item.get("bvid") and item.get("title")]
+            source_list.extend(LifeSource(id="dynamic:" + str(item["id"]),
+                                          text=json.dumps(item, ensure_ascii=False), scope="public")
+                               for item in factual.get("recent_dynamics", []) if item.get("id"))
+            source_list.extend(LifeSource(id="game:" + str(item["game"]) + ":" + str(item["recorded_at"]),
+                                          text=json.dumps(item, ensure_ascii=False), scope="public")
+                               for item in factual.get("game_milestones", []) if item.get("game"))
+            memory = getattr(runtime, "unified_memory", None)
+            if memory is not None:
+                source_list.extend(LifeSource(id="public_memory:" + str(item["id"]),
+                                              text=str(item["content"]), scope="public")
+                                   for item in memory.for_prompt("public", character_id=char_id, limit=10))
+            sources = tuple(source_list)
+
+            def authorized():
+                current = getattr(runtime, "character", {}) or {}
+                account = str(getattr(getattr(runtime, "account", None), "display_account_id", lambda: "")() or "")
+                return (fictional_life_enabled(store) and current.get("id") == char_id
+                        and current.get("version") == character.get("version") and account == account_id)
+
+            async def generate(material):
+                async with runtime.offline_generation("background"):
+                    return await provider.generate_json([
+                        {"role": "system", "content": "根据角色卡、真实来源和日历机会构思角色虚构日常。"
+                         "虚构故事不是已发送、已播报或真实平台操作；不要编造真实资料。"
+                         "可以选择无事发生，保留自然的跨日意图。返回 event 和 next_intent。"},
+                        {"role": "user", "content": json.dumps(material, ensure_ascii=False)},
+                    ], LifeProposal.model_json_schema(), max_tokens=1024)
+
+            try:
+                summary["fictional_life"] = await service.advance(account_id=account_id, character=character,
+                    now=datetime.fromtimestamp(now, UTC), timezone=timezone, generator=generate,
+                    still_authorized=authorized, sources=sources)
+            except Exception as exc:
+                summary["fictional_life"] = {"status": "failed", "reason": type(exc).__name__}
     return summary, next_dreaming_at

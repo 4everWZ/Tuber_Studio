@@ -401,6 +401,7 @@ async def test_always_on_activity_control_specs_and_routes(settings, store):
         assert updated_settings == {
             "always_on_activity_enabled": True,
             "memory_dreaming_enabled": False,
+            "fictional_life_enabled": False,
         }
         assert always_on_activity_enabled(runtime.store) is True
         assert memory_dreaming_enabled(runtime.store) is False
@@ -419,6 +420,7 @@ async def test_always_on_activity_control_specs_and_routes(settings, store):
         assert partial == {
             "always_on_activity_enabled": True,
             "memory_dreaming_enabled": True,
+            "fictional_life_enabled": False,
         }
         current_ctrl = provider.read_snapshot(runtime)
         assert current_ctrl["always_on_activity_enabled"] is True
