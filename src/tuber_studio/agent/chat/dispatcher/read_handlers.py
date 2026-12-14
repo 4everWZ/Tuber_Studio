@@ -14,6 +14,8 @@ from ....operations.facade import (
     history_scope,
     list_operation_schedules,
 )
+from ....persona.characters.embodiment import EmbodimentService
+from ....persona.control_specs import effective_embodiment_state
 from ...memory_organizer import recall as recall_memory
 from ...tasks.delivery import watch_answer
 from ..l2_bridge import recall_owner_history
@@ -488,6 +490,95 @@ async def dispatch_read_action(dispatcher, intent, char, request_id, data, event
                     "sources_total": sources_total,
                     "sources_enabled": sources_enabled,
                 },
+            },
+        }
+    if kind == "inspect_self_appearance":
+        embodiment = getattr(runtime, "embodiment", None)
+        if embodiment is None and getattr(runtime, "store", None) is not None and getattr(runtime.store, "db", None) is not None:
+            embodiment = EmbodimentService(getattr(runtime, "settings", None), runtime.store)
+        if embodiment is None:
+            return {
+                "reply_text": "当前还没有可用的角色形象与衣橱信息。",
+                "card": None,
+                "tool_receipt": {"action": "read", "group": "embodiment", "state": "unavailable"},
+            }
+        snapshot = embodiment.build_mirror_snapshot(char["id"], include_image=True)
+        effective = None
+        if callable(getattr(embodiment, "get_state", None)) and getattr(runtime, "store", None) is not None:
+            effective = effective_embodiment_state(
+                runtime.store,
+                settings=getattr(runtime, "settings", None),
+                character_id=char["id"],
+                embodiment=embodiment,
+            )
+        if effective and (
+            effective.get("active_form") != snapshot.get("active_form")
+            or (effective.get("active_outfit") or {}).get("outfit_id")
+            != (snapshot.get("active_outfit") or {}).get("outfit_id")
+        ):
+            eff_form = effective["active_form"]
+            eff_outfit = effective["active_outfit"]
+            snapshot["active_form"] = eff_form
+            snapshot["active_form_label"] = "成女形态" if eff_form == "mature" else "Q版形态"
+            snapshot["active_outfit"] = eff_outfit
+            try:
+                ref = embodiment.resolve_outfit_reference(
+                    char["id"], eff_outfit["outfit_id"], form=eff_form
+                )
+                snapshot["image_data_uri"] = embodiment._resized_png_data_uri(ref.data, ref.sha256, 512)
+            except FileNotFoundError:
+                snapshot["image_data_uri"] = None
+
+        image_data_uri = snapshot.pop("image_data_uri", None)
+        active_outfit = snapshot.get("active_outfit") or {}
+        outfits = snapshot.get("available_outfits") or []
+        outfit_summary = "、".join(
+            f"{item['name']}（{item['outfit_id']}）" for item in outfits
+        )
+        reply_text = (
+            f"我现在是{snapshot.get('active_form_label') or snapshot.get('active_form')}，"
+            f"穿着「{active_outfit.get('name', '')}」"
+            + (f"：{active_outfit.get('description', '')}" if active_outfit.get("description") else "。")
+        )
+        if outfit_summary:
+            reply_text += f"衣橱里现在有：{outfit_summary}。"
+        receipt_values = {
+            "character_id": snapshot.get("character_id"),
+            "character_name": snapshot.get("character_name"),
+            "physical_traits": snapshot.get("physical_traits") or {},
+            "active_form": snapshot.get("active_form"),
+            "active_form_label": snapshot.get("active_form_label"),
+            "active_outfit": {
+                key: active_outfit.get(key)
+                for key in (
+                    "outfit_id",
+                    "name",
+                    "form_variant",
+                    "description",
+                    "visual_guidance",
+                    "is_builtin",
+                    "reference_available",
+                )
+            },
+            "available_outfits": outfits,
+            "has_visual_image": bool(image_data_uri),
+        }
+        if image_data_uri:
+            pending = getattr(runtime, "_pending_mirror_images", None)
+            if not isinstance(pending, dict):
+                pending = {}
+                runtime._pending_mirror_images = pending
+            if len(pending) >= 16:
+                pending.pop(next(iter(pending)))
+            pending[str(request_id)] = image_data_uri
+        return {
+            "reply_text": reply_text,
+            "card": None,
+            "tool_receipt": {
+                "action": "read",
+                "group": "embodiment",
+                "state": "ok",
+                "values": receipt_values,
             },
         }
     if kind == "operation_status":

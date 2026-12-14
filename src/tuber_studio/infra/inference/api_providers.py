@@ -30,7 +30,23 @@ from .providers import (
     single_system_messages,
     validate_reply,
 )
-from .responses_provider import generate_image_json, thinking_budget
+from .responses_provider import (
+    count_image_prompt_tokens,
+    generate_image_json,
+    generate_image_text,
+    thinking_budget,
+)
+
+
+def _has_image_parts(messages) -> bool:
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        ):
+            return True
+    return False
 
 
 def create_llm(settings):
@@ -228,7 +244,10 @@ class APIProvider:
     async def count_tokens(self, messages):
         await self.ensure_capacity()
         normalized = single_system_messages(provider_identity_messages(self, messages))
-        if self.background and any(not isinstance(message.get("content"), str) for message in normalized):
+        has_images = _has_image_parts(normalized)
+        if self.background and not (has_images and self.uses_model_card) and any(
+            not isinstance(message.get("content"), str) for message in normalized
+        ):
             raise ValueError("后台 Chat 仅计量文本，图像须使用后台 Responses")
         digest = hashlib.sha256(
             json.dumps(normalized, ensure_ascii=False, sort_keys=True).encode()
@@ -237,7 +256,9 @@ class APIProvider:
             if digest in self.counts:
                 self.counts.move_to_end(digest)
                 return self.counts[digest]
-            if self.config.get("prompt_token_endpoint") and all(isinstance(message.get("content"), str) for message in normalized):
+            if has_images and self.uses_model_card:
+                count = await count_image_prompt_tokens(self.client, self.config["model"], normalized)
+            elif self.config.get("prompt_token_endpoint") and all(isinstance(message.get("content"), str) for message in normalized):
                 result = await response_json(
                     self.client, "POST", "chat/prompt_tokens", payload=self.chat_payload(normalized), timeout=10,
                 )
@@ -298,6 +319,44 @@ class APIProvider:
         self.last_content_characters = None
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("文本输出预算须为正整数")
+        normalized = single_system_messages(provider_identity_messages(self, messages))
+        if _has_image_parts(normalized) and self.uses_model_card:
+            count = await self.count_tokens(messages)
+            if use_remaining_window:
+                max_tokens = min(max_tokens, self.capacity_window - count)
+            if max_tokens < 1 or count + max_tokens > self.capacity_window:
+                raise ContextWindowExceeded("文本输入超出API窗口预算；禁止静默丢弃数据")
+            if on_stage:
+                on_stage("generating")
+            thinking = self.config.get("enable_thinking") if enable_thinking is None else enable_thinking
+            if thinking is None:
+                thinking = False
+            elif type(thinking) is not bool:
+                raise ValueError("思考设置须为布尔值或None")
+            resolved_temp = temperature if temperature is not None else self.config.get("temperature")
+            content, usage = await generate_image_text(
+                self.client,
+                self.config["model"],
+                normalized,
+                max_tokens,
+                enable_thinking=thinking,
+                thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
+                temperature=resolved_temp,
+            )
+            if not content.strip():
+                raise ValueError("API未返回可见文本")
+            actual_prompt = usage.get("prompt_tokens")
+            if type(actual_prompt) is int and actual_prompt + max_tokens > self.capacity_window:
+                raise ContextWindowExceeded("API文本实际计量超窗；未采用结果")
+            self.last_finish_reason = "stop"
+            self.last_content = content
+            self.last_content_characters = len(content)
+            self.last_usage = usage
+            if type(actual_prompt) is int and actual_prompt > 0:
+                self.last_tokens = actual_prompt
+            if on_content:
+                on_content(content)
+            return content
         count = await self.count_tokens(messages)
         if use_remaining_window:
             max_tokens = min(max_tokens, self.capacity_window - count)

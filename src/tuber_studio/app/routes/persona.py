@@ -15,16 +15,14 @@ from fastapi import Body, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import Response
 from pydantic import Field, ValidationError, model_validator
 
+from ...agent.api import character_memory as _char_mem
 from ...agent.api.character_memory import (
-    MEMORY_OVERVIEW,
-    NAMED_MEMORY_CORRECTION,
     DeleteCharacter,
     MemoryCorrection,
     MemoryPreference,
     MemorySummaryRequest,
     NewCharacter,
     OrganizedMemoryChange,
-    organized_view,
 )
 from ...agent.chat.lookup.handoff import LIVE_STYLE, LIVE_STYLE_GROUP
 from ...agent.chat.lookup.operator_facts import recent_events
@@ -38,13 +36,7 @@ from ...core.store import character_card, dump, editable_character
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import space_uid
 from ...live.facade import live_facade
-from ...operations.facade import (
-    comment_context_scope,
-    comments_display_account_id,
-    history_scope,
-    rebuild_comment_context,
-    restore_history_scope,
-)
+from ...operations import facade as _ops_facade
 from ...persona.assets.illustration_policy import (
     IllustrationPolicy,
     illustration_policy,
@@ -52,36 +44,18 @@ from ...persona.assets.illustration_policy import (
 )
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
 from ...persona.assets.memes import MemeLabels, MemeLicense, MemeSource
+from ...persona.characters import embodiment as _emb
+from ...persona.characters import references as _refs
 from ...persona.characters.pets import PetSelection
-from ...persona.characters.references import MAX_BYTES as MAX_REFERENCE_BYTES
-from ...persona.characters.references import PREFIX as REFERENCE_PREFIX
-from ...persona.characters.references import Variant as ReferenceVariant
-from ...persona.characters.references import _selection as reference_selection
-from ...persona.characters.references import _validate_upload as validate_reference_upload
-from ...persona.characters.references import (
-    list_references_payload,
-    render_reference_thumbnail,
-    resolve_reference,
-)
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
 from .persona_routine import register_persona_routine_routes
 from .system import ERROR_RESPONSES
 
 try:
-    from ...persona.control_specs import (
-        DEFAULT_SCENE_MODE,
-        PERSONA_SCENE_MODE_KEY,
-        PersonaControlProvider,
-        active_persona_overrides,
-        effective_scene_mode,
-    )
+    from ...persona import control_specs as _ctrl_specs
 except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
-    DEFAULT_SCENE_MODE = "daily"
-    PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
-    PersonaControlProvider = None  # type: ignore[assignment]
-    active_persona_overrides = None  # type: ignore[assignment]
-    effective_scene_mode = None  # type: ignore[assignment]
+    _ctrl_specs = None  # type: ignore[assignment]
 
 
 class MemeUpload(MemeLabels):
@@ -180,6 +154,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     """Register all `/api/v1/persona/*` routes."""
     deps = [Depends(require_admin)]
     prefix = "/api/v1/persona"
+    rk = {"dependencies": deps, "responses": ERROR_RESPONSES, "tags": ["persona"]}
     character_writes = asyncio.Lock()
 
     def memory_scope(expected=None):
@@ -202,21 +177,21 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             if data.note not in {text for key, text in LIVE_STYLE.items() if LIVE_STYLE_GROUP[key] == group}:
                 raise ValueError("请从直播表达规则中选择")
         try:
-            return organized_view(
+            return _char_mem.organized_view(
                 memory.change_organized(scope, item_id, expected_revision=expected_revision, **data.model_dump())
             )
         except MemoryChanged as error:
             raise HTTPException(412, "这条记忆已有变更，请重新读取") from error
 
     def user_memory_scope(platform, user_id, account_id, character_id):
-        current_account = comments_display_account_id(comments)
+        current_account = _ops_facade.comments_display_account_id(comments)
         if not current_account or str(current_account) != account_id or runtime.character["id"] != character_id:
             raise HTTPException(409, "当前账号或角色已变化，请重新打开用户档案")
         return account_id, character_id, platform, user_id
 
     def current_highlight(item_id):
         char = runtime.character
-        account = str(history_scope(runtime.browsing)[0] or "")
+        account = str(_ops_facade.history_scope(runtime.browsing)[0] or "")
         if not store.one(
             "SELECT id FROM daily_highlights WHERE id=? AND character_id=? AND character_version=? "
             "AND CASE WHEN json_valid(source_evidence) THEN json_extract(source_evidence,'$.memory_kind') END IS NULL "
@@ -414,28 +389,22 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         runtime.memory_organizer.setting_changed()
         return result | history_preference(runtime, data.history_enabled) | {"scope": token}
 
-    @app.get(prefix + "/daily-memory", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def get_daily_memory(
-        date: str | None = None,
-        status: str | None = None,
-        limit: int = Query(50, ge=1, le=100),
-    ):
+    @app.get(prefix + "/daily-memory", **rk)
+    async def get_daily_memory(date: str | None = None, status: str | None = None, limit: int = Query(50, ge=1, le=100)):
         scope, token = memory_scope()
         account, character_id, version = scope
         highlights = runtime.daily_memory.list_highlights(
-            character_id, version, date_str=date, status=status, limit=limit, account_id=account
+            character_id, version, date_str=date, status=status, limit=limit, account_id=account,
         )
         organized = runtime.daily_memory.organized(scope)
         summary = runtime.daily_memory.summary(scope, organized=organized)
         summary_ids = {note["id"] for group in summary for note in group["notes"]}
         return {
             "highlights": highlights,
-            "organized": [organized_view(row) for row in organized[:limit]],
+            "organized": [_char_mem.organized_view(row) for row in organized[:limit]],
             "organization": runtime.memory_organizer.state(),
             "summary": summary,
-            "summary_updated_at": max(
-                (row["updated_at"] for row in organized if row["id"] in summary_ids), default=None
-            ),
+            "summary_updated_at": max((row["updated_at"] for row in organized if row["id"] in summary_ids), default=None),
             "scope": token,
             "enabled": runtime.daily_memory.preference(scope)["enabled"],
         }
@@ -446,7 +415,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         memory = runtime.daily_memory
         if contains_memory_credential(data.text):
             raise ValueError("记忆请求不能包含凭据")
-        named = NAMED_MEMORY_CORRECTION.fullmatch(data.text) if data.action == "update" else None
+        named = _char_mem.NAMED_MEMORY_CORRECTION.fullmatch(data.text) if data.action == "update" else None
         if named:
             title = named["title"].strip(" \t“”「」\"'")
             targets = [
@@ -461,7 +430,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
                 return {"scope": token, "status": "updated", "item": item}
         matches = memory.recall_organized(scope, "operator", data.text, manual_inspection=True)
         if data.action == "ask":
-            if MEMORY_OVERVIEW.fullmatch(data.text):
+            if _char_mem.MEMORY_OVERVIEW.fullmatch(data.text):
                 all_items = memory.organized(scope)
                 by_id = {row["id"]: row for row in all_items}
                 matches = [
@@ -472,7 +441,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             return {
                 "scope": token,
                 "status": "found" if matches else "no_match",
-                "items": [organized_view(row) for row in matches],
+                "items": [_char_mem.organized_view(row) for row in matches],
             }
         candidates = {row["id"]: row for row in matches if not row["proof"].get("scene")}
         if not candidates:
@@ -518,11 +487,11 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         current = memory.organized(scope, item_id=target["id"])
         if not current or current[0]["updated_at"] != target["updated_at"]:
             raise HTTPException(412, "这条记忆已有变更，请重新读取后再更新")
-        return {"scope": token, "status": "proposal", "item": organized_view(target), "note": proposal.replacement}
+        return {"scope": token, "status": "proposal", "item": _char_mem.organized_view(target), "note": proposal.replacement}
 
     @app.get(prefix + "/daily-memory/recent-events", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def get_recent_events():
-        await restore_history_scope(runtime.browsing)
+        await _ops_facade.restore_history_scope(runtime.browsing)
         return recent_events(runtime.browsing) | {"scope": memory_scope()[1]}
 
     @app.patch(
@@ -586,23 +555,16 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             return {"ok": True, "id": item_id}
 
     @app.get(prefix + "/memories", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def list_unified_memories(
-        scope: Literal["owner", "public"] | None = None,
-        include_inactive: bool = True,
-    ):
+    async def list_unified_memories(scope: Literal["owner", "public"] | None = None, include_inactive: bool = True):
         char = runtime.character
         stats = runtime.unified_memory.stats(scope=scope, character_id=char["id"])
         return {
             "character_id": char["id"],
             "items": runtime.unified_memory.list_memories(
-                scope=scope,
-                character_id=char["id"],
-                include_inactive=include_inactive,
+                scope=scope, character_id=char["id"], include_inactive=include_inactive,
             ),
-            "count": stats["count"],
-            "total_count": stats["total_count"],
-            "limit": stats["limit"],
-            "over_limit": stats["over_limit"],
+            "count": stats["count"], "total_count": stats["total_count"],
+            "limit": stats["limit"], "over_limit": stats["over_limit"],
             "legacy_migrated_count": stats["legacy_migrated_count"],
         }
 
@@ -610,27 +572,19 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def create_unified_memory(data: UnifiedMemoryCreate):
         char = runtime.character
         return runtime.unified_memory.add_memory(
-            data.content,
-            scope=data.scope,
+            data.content, scope=data.scope,
             character_id=char["id"] if data.character_id is None else data.character_id,
-            source="manual",
-            tags=data.tags,
+            source="manual", tags=data.tags,
         )
 
     @app.post(prefix + "/memories/purge-migrated", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def purge_migrated_unified_memories(
-        scope: Literal["owner", "public"] | None = None,
-        character_id: str | None = None,
+        scope: Literal["owner", "public"] | None = None, character_id: str | None = None,
     ):
         purged = runtime.unified_memory.purge_migrated_memories(scope=scope, character_id=character_id)
         stats = runtime.unified_memory.stats(scope=scope, character_id=character_id or runtime.character["id"])
-        return {
-            "ok": True,
-            "purged": purged,
-            "count": stats["count"],
-            "limit": stats["limit"],
-            "legacy_migrated_count": stats["legacy_migrated_count"],
-        }
+        return {"ok": True, "purged": purged, "count": stats["count"], "limit": stats["limit"],
+                "legacy_migrated_count": stats["legacy_migrated_count"]}
 
     async def _clear_unified_memories(
         scope: Literal["owner", "public"] | None = None,
@@ -640,38 +594,25 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         target_char = None if all_characters else (character_id or runtime.character["id"])
         deleted = runtime.unified_memory.clear_all(scope=scope, character_id=target_char)
         stats = runtime.unified_memory.stats(scope=scope, character_id=target_char or runtime.character["id"])
-        return {
-            "ok": True,
-            "deleted": deleted,
-            "count": stats["count"],
-            "limit": stats["limit"],
-            "legacy_migrated_count": stats["legacy_migrated_count"],
-        }
+        return {"ok": True, "deleted": deleted, "count": stats["count"], "limit": stats["limit"],
+                "legacy_migrated_count": stats["legacy_migrated_count"]}
 
     @app.post(prefix + "/memories/clear", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def clear_unified_memories_post(
-        scope: Literal["owner", "public"] | None = None,
-        character_id: str | None = None,
-        all_characters: bool = False,
+        scope: Literal["owner", "public"] | None = None, character_id: str | None = None, all_characters: bool = False,
     ):
         return await _clear_unified_memories(scope=scope, character_id=character_id, all_characters=all_characters)
 
     @app.delete(prefix + "/memories", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def clear_unified_memories(
-        scope: Literal["owner", "public"] | None = None,
-        character_id: str | None = None,
-        all_characters: bool = False,
+        scope: Literal["owner", "public"] | None = None, character_id: str | None = None, all_characters: bool = False,
     ):
         return await _clear_unified_memories(scope=scope, character_id=character_id, all_characters=all_characters)
 
     @app.patch(prefix + "/memories/{memory_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def update_unified_memory(memory_id: str, data: UnifiedMemoryPatch):
         updated = runtime.unified_memory.update_memory(
-            memory_id,
-            content=data.content,
-            scope=data.scope,
-            active=data.active,
-            tags=data.tags,
+            memory_id, content=data.content, scope=data.scope, active=data.active, tags=data.tags,
         )
         if updated is None:
             raise HTTPException(404, "未找到该记忆条目")
@@ -689,7 +630,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             if not video_id or not thread_id:
                 raise ValueError("请同时指定视频与对话楼ID")
             return runtime.operation_context.status(
-                comment_context_scope(comments, video_id, thread_id), runtime.character
+                _ops_facade.comment_context_scope(comments, video_id, thread_id), runtime.character
             )
         return runtime.context.status()
 
@@ -698,7 +639,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         if set(data) != {"scope", "video_id", "thread_id"} or data.get("scope") != "comments":
             raise ValueError("请指定comments、video_id和thread_id，仅重建单楼")
         video_id, thread_id = data.get("video_id"), data.get("thread_id")
-        scope = comment_context_scope(comments, video_id, thread_id)
+        scope = _ops_facade.comment_context_scope(comments, video_id, thread_id)
         if runtime.operation_generation_lock.locked():
             raise HTTPException(409, "后台正在生成，请等待当前任务结束后重建")
         async with runtime.operation_generation_lock:
@@ -713,7 +654,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
                 (video_id, thread_id),
             ):
                 raise HTTPException(404, "本地没有该楼原文，请重新读取或导入评论")
-            return await rebuild_comment_context(comments, video_id, thread_id)
+            return await _ops_facade.rebuild_comment_context(comments, video_id, thread_id)
 
     @app.post(prefix + "/context/compact", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def compact(data: dict = Body(...)):
@@ -729,7 +670,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             thread_id = data.get("thread_id")
             if not isinstance(thread_id, str) or not 1 <= len(thread_id) <= 200:
                 raise ValueError("请指定单个对话楼ID，不将整个视频的评论合并压缩")
-            scope, mode = comment_context_scope(comments, video_id, thread_id), "comment_draft"
+            scope, mode = _ops_facade.comment_context_scope(comments, video_id, thread_id), "comment_draft"
         else:
             raise ValueError("scope应为live或comments")
         if mode == "live":
@@ -760,10 +701,9 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             "warning": artifact.warning,
         }
 
-    @app.get(prefix + "/memes", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.get(prefix + "/memes", **rk)
     async def list_memes(
-        character: str | None = None,
-        usage_scope: Literal["all_channels", "interaction_only"] | None = None,
+        character: str | None = None, usage_scope: Literal["all_channels", "interaction_only"] | None = None,
     ):
         await memes.seed_existing()
         identity = character or runtime.character["id"]
@@ -777,16 +717,11 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         except (ValueError, binascii.Error):
             raise ValueError("图片base64无效") from None
         return await memes.register(
-            body.character or runtime.character["id"],
-            content,
-            title=body.title,
-            emotions=body.emotions,
-            source=body.source.model_dump(),
-            license=body.license.model_dump(),
-            tags=body.tags,
-            description=body.description,
-            import_id=body.import_id,
-            usage_scope=body.usage_scope,
+            body.character or runtime.character["id"], content,
+            title=body.title, emotions=body.emotions,
+            source=body.source.model_dump(), license=body.license.model_dump(),
+            tags=body.tags, description=body.description,
+            import_id=body.import_id, usage_scope=body.usage_scope,
         )
 
     @app.get(prefix + "/memes/inbox", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
@@ -804,9 +739,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     @app.post(prefix + "/memes/inbox/batch", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def batch_meme_inbox(body: MemeInboxBatch):
         return await runtime.meme_harvester.batch_inbox_action(
-            body.action,
-            body.item_ids,
-            usage_scope=body.usage_scope,
+            body.action, body.item_ids, usage_scope=body.usage_scope,
             character_id=body.character or runtime.character["id"],
         )
 
@@ -815,12 +748,8 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         data = body or MemeInboxApprove()
         try:
             return await runtime.meme_harvester.approve_inbox_item(
-                item_id,
-                title=data.title,
-                emotions=data.emotions,
-                tags=data.tags,
-                description=data.description,
-                usage_scope=data.usage_scope,
+                item_id, title=data.title, emotions=data.emotions, tags=data.tags,
+                description=data.description, usage_scope=data.usage_scope,
                 character_id=data.character or runtime.character["id"],
             )
         except LookupError as error:
@@ -889,47 +818,47 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def delete_meme(asset_id: str):
         return memes.delete(asset_id)
 
-    ref_route = REFERENCE_PREFIX + "/{character_id}"
+    ref_route = _refs.PREFIX + "/{character_id}"
 
     @app.get(ref_route, dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def list_references(character_id: str):
         store.character(character_id)
-        return list_references_payload(settings, character_id)
+        return _refs.list_references_payload(settings, character_id)
 
-    @app.get(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.get(ref_route + "/{variant}", **rk)
     async def preview_reference(
-        character_id: str, variant: ReferenceVariant, sha256: str | None = None, thumbnail: bool = False
+        character_id: str, variant: _refs.Variant, sha256: str | None = None, thumbnail: bool = False,
     ):
         store.character(character_id)
         try:
-            ref = resolve_reference(settings, character_id, variant, sha256=sha256)
+            ref = _refs.resolve_reference(settings, character_id, variant, sha256=sha256)
         except FileNotFoundError:
             raise HTTPException(404, "该版本参考图不可用") from None
         if thumbnail:
-            return Response(await asyncio.to_thread(render_reference_thumbnail, ref.data), media_type="image/png")
+            return Response(await asyncio.to_thread(_refs.render_reference_thumbnail, ref.data), media_type="image/png")
         mime = "image/png" if ref.data.startswith(b"\x89PNG") else "image/jpeg"
         return Response(ref.data, media_type=mime)
 
     @app.put(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def replace_reference(character_id: str, variant: ReferenceVariant, request: Request):
+    async def replace_reference(character_id: str, variant: _refs.Variant, request: Request):
         store.character(character_id)
         data = bytearray()
         async for chunk in request.stream():
-            if len(data) + len(chunk) > MAX_REFERENCE_BYTES:
+            if len(data) + len(chunk) > _refs.MAX_BYTES:
                 raise HTTPException(413, "参考图不能超过 4 MiB")
             data.extend(chunk)
-        validate_reference_upload(data)
+        _refs._validate_upload(data)
         digest = hashlib.sha256(data).hexdigest()
-        folder = reference_selection(settings, character_id, variant)
+        folder = _refs._selection(settings, character_id, variant)
         atomic_bytes(folder / digest, data, private=True)
         atomic_bytes(folder / "active", digest.encode("ascii"), private=True)
-        return list_references_payload(settings, character_id)
+        return _refs.list_references_payload(settings, character_id)
 
     @app.delete(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def restore_reference(character_id: str, variant: ReferenceVariant):
+    async def restore_reference(character_id: str, variant: _refs.Variant):
         store.character(character_id)
-        (reference_selection(settings, character_id, variant) / "active").unlink(missing_ok=True)
-        return list_references_payload(settings, character_id)
+        (_refs._selection(settings, character_id, variant) / "active").unlink(missing_ok=True)
+        return _refs.list_references_payload(settings, character_id)
 
     @app.get(prefix + "/illustrations/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def read_illustration_policy():
@@ -950,40 +879,108 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def select_pet(character_id: str, body: PetSelection):
         return await runtime.pets.select(character_id, body.asset_id)
 
+    def _embodiment_service() -> _emb.EmbodimentService:
+        svc = getattr(runtime, "embodiment", None)
+        if svc is None:
+            svc = _emb.EmbodimentService(settings, store)
+            runtime.embodiment = svc
+        return svc
+
+    ep = prefix + "/embodiment"
+
+    @app.get(ep + "/settings", **rk)
+    async def get_embodiment_settings():
+        return {"enabled": _emb.visual_self_anchor_enabled(store)}
+
+    @app.put(ep + "/settings", **rk)
+    async def update_embodiment_settings(body: _emb.VisualSelfAnchorSettings):
+        return _emb.save_visual_self_anchor_enabled(store, body.enabled)
+
+    @app.get(ep + "/{character_id}", **rk)
+    async def get_embodiment_state(character_id: str):
+        return _embodiment_service().get_state(character_id)
+
+    @app.patch(ep + "/{character_id}/state", **rk)
+    async def update_embodiment_state(character_id: str, body: _emb.EmbodimentStatePatch):
+        return _embodiment_service().update_state(character_id, body)
+
+    @app.post(ep + "/{character_id}/outfits", **rk)
+    async def create_embodiment_outfit(character_id: str, body: _emb.OutfitCreateRequest):
+        svc = _embodiment_service()
+        svc.create_outfit(character_id, body)
+        return svc.get_state(character_id)
+
+    @app.put(ep + "/{character_id}/outfits/{outfit_id}", **rk)
+    async def update_embodiment_outfit(character_id: str, outfit_id: str, body: _emb.OutfitUpdateRequest):
+        svc = _embodiment_service()
+        svc.update_outfit(character_id, outfit_id, body)
+        return svc.get_state(character_id)
+
+    @app.delete(ep + "/{character_id}/outfits/{outfit_id}", **rk)
+    async def delete_embodiment_outfit(character_id: str, outfit_id: str):
+        return _embodiment_service().delete_outfit(character_id, outfit_id)
+
+    @app.get(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
+    async def get_embodiment_outfit_reference(
+        character_id: str, outfit_id: str, sha256: str | None = None, thumbnail: bool = False,
+    ):
+        try:
+            result = await asyncio.to_thread(
+                _embodiment_service().read_outfit_reference, character_id, outfit_id,
+                sha256=sha256, thumbnail=thumbnail,
+            )
+        except FileNotFoundError:
+            raise HTTPException(404, "该版本参考图不可用") from None
+        return Response(result["content"], media_type=result["mime_type"])
+
+    @app.put(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
+    async def upload_embodiment_outfit_reference(character_id: str, outfit_id: str, request: Request):
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > _refs.MAX_BYTES:
+                raise HTTPException(413, "参考图不能超过 4 MiB")
+            data.extend(chunk)
+        svc = _embodiment_service()
+        try:
+            svc.set_outfit_reference(character_id, outfit_id, bytes(data))
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
+        return svc.get_state(character_id)
+
+    @app.delete(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
+    async def clear_embodiment_outfit_reference(character_id: str, outfit_id: str):
+        svc = _embodiment_service()
+        svc.clear_outfit_reference(character_id, outfit_id)
+        return svc.get_state(character_id)
+
     def _scene_mode_view() -> dict:
-        base_mode = str(store.get(PERSONA_SCENE_MODE_KEY, DEFAULT_SCENE_MODE) or DEFAULT_SCENE_MODE)
-        eff_mode = effective_scene_mode(store) if callable(effective_scene_mode) else base_mode
+        default_mode = _ctrl_specs.DEFAULT_SCENE_MODE if _ctrl_specs else "daily"
+        scene_key = _ctrl_specs.PERSONA_SCENE_MODE_KEY if _ctrl_specs else "persona_scene_mode"
+        base_mode = str(store.get(scene_key, default_mode) or default_mode)
+        eff_mode = _ctrl_specs.effective_scene_mode(store) if _ctrl_specs else base_mode
         overrides = (
-            active_persona_overrides(store)
-            if callable(active_persona_overrides)
+            _ctrl_specs.active_persona_overrides(store) if _ctrl_specs
             else {"active": False, "count": 0, "overrides": {}}
         )
-        return {
-            "scene_mode": eff_mode,
-            "base_scene_mode": base_mode,
-            "active_overrides": overrides,
-        }
+        return {"scene_mode": eff_mode, "base_scene_mode": base_mode, "active_overrides": overrides}
 
-    @app.get(prefix + "/scene-mode", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.get(prefix + "/scene-mode", **rk)
     async def get_scene_mode():
         return _scene_mode_view()
 
-    @app.put(prefix + "/scene-mode", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.put(prefix + "/scene-mode", **rk)
     async def set_scene_mode(body: SceneModeUpdate):
         overrides = (
-            active_persona_overrides(store)
-            if callable(active_persona_overrides)
+            _ctrl_specs.active_persona_overrides(store) if _ctrl_specs
             else {"active": False, "count": 0, "overrides": {}}
         )
         target_scope = body.scope or ("session" if overrides.get("active") else "persistent")
-        if callable(PersonaControlProvider):
-            await PersonaControlProvider().apply_op(
-                runtime,
-                ControlOp(domain="persona", target="scene_mode", value=body.scene_mode),
-                scope=target_scope,
+        if _ctrl_specs is not None:
+            await _ctrl_specs.PersonaControlProvider().apply_op(
+                runtime, ControlOp(domain="persona", target="scene_mode", value=body.scene_mode), scope=target_scope,
             )
         else:
-            store.set(PERSONA_SCENE_MODE_KEY, body.scene_mode)
+            store.set("persona_scene_mode", body.scene_mode)
         return _scene_mode_view()
 
     register_persona_routine_routes(app, prefix, deps, runtime, store, settings, ERROR_RESPONSES)

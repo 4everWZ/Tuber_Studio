@@ -12,6 +12,7 @@ from ...core.errors import ContextWindowExceeded
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
 from ...core.store import dump
 from ...core.turns import model_request_guard
+from ...persona.characters.embodiment import visual_self_anchor_enabled
 from ...persona.context.temporal import format_volatile_clock
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
@@ -80,7 +81,7 @@ async def _generate_plain_text(provider, messages, *, max_tokens, on_content=Non
 
 def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memories=(), task_summaries=(),
                           account_facts=None, temporary=False, history_enabled=True, clock_hint="",
-                          activity_state="", local_clock=""):
+                          activity_state="", local_clock="", visual_anchor_blocks=()):
     owner = owner_address_label(char)
     ref = owner if owner != "你" else "对方"
     role = build_owner_system_prefix(char, request_id, user_text, account_facts=account_facts)
@@ -93,6 +94,10 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
     if not temporary and not history_enabled:
         instruction += f"本轮只提供当前对话；若{ref}问及早先私聊记录而未附带上下文，请直接请{ref}点名或复述相关内容。"
     messages = [*role, {"role": "system", "content": instruction}]
+    if not temporary and visual_anchor_blocks:
+        anchor_parts = [dict(part) for part in visual_anchor_blocks if isinstance(part, dict)]
+        if anchor_parts:
+            messages.append({"role": "user", "content": anchor_parts})
     if unified_memories:
         messages.append({
             "role": "user",
@@ -181,6 +186,16 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
             tz_name=tz_name,
         )
     local_clock = "" if data.temporary else format_volatile_clock(tz_name=tz_name)
+    visual_anchor_blocks: list[dict] = []
+    embodiment = getattr(runtime, "embodiment", None)
+    if (
+        not data.temporary
+        and store is not None
+        and visual_self_anchor_enabled(store)
+        and embodiment is not None
+        and callable(getattr(embodiment, "build_visual_anchor_block", None))
+    ):
+        visual_anchor_blocks = embodiment.build_visual_anchor_block(char["id"])
     prefix = _thin_system_messages(
         char,
         request_id,
@@ -194,6 +209,7 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         clock_hint=clock_hint,
         activity_state=activity_summary,
         local_clock=local_clock,
+        visual_anchor_blocks=visual_anchor_blocks,
     )
     if fictional_life:
         prefix.append({"role": "user", "content": "【角色故事里的虚构日常】\n" + dump(fictional_life)})
@@ -399,14 +415,28 @@ async def paraphrase_delivery(context: ChatContext, char, account, request_id, d
 
     if result.get("reply_sections"):
         return result
+    mirror_image_url = result.pop("_mirror_image_url", None)
+    pending_mirrors = getattr(runtime, "_pending_mirror_images", None)
+    if isinstance(pending_mirrors, dict):
+        pooled = pending_mirrors.pop(str(request_id), None)
+        if not mirror_image_url:
+            mirror_image_url = pooled
     messages = _thin_system_messages(char, request_id, data.message)
+    if mirror_image_url:
+        user_content: str | list[dict] = [
+            {"type": "text", "text": data.message},
+            {"type": "text", "text": "[照镜子参考图：仅供核对当前外观与穿搭，勿复读设定]"},
+            {"type": "image_url", "image_url": {"url": mirror_image_url}},
+        ]
+    else:
+        user_content = data.message
     messages.extend([
         {
             "role": "system",
             "content": f"这次读取已经结束。只用中文自然口吻把查到的答案告诉{owner_address_label(char)}，严格以回执为准，不要附带英文注释或额外解释。以下是本轮已经取得的读取回执："
             + dump({"summary": packet.summary, "receipt": packet.tool_receipt, "sources": packet.sources[:4]}),
         },
-        {"role": "user", "content": data.message},
+        {"role": "user", "content": user_content},
     ])
     try:
         async with asyncio.timeout(24), slot:

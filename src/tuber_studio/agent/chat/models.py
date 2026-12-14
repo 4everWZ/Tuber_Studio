@@ -65,7 +65,7 @@ _ROUTE_READ_ACTIONS = (
     "operating_account", "account_status", "operation_status", "web_lookup", "task_status",
     "workbench_capabilities", "outgoing_queue", "identity_read",
     LOOKUP_TOOL, "watch_totals", recall_memory.NAME, "memory_summary",
-    "meme_gallery_status",
+    "meme_gallery_status", "inspect_self_appearance",
 )
 _ROUTE_CHANGE_ACTIONS = (
     "remember_event", "forget_memory",
@@ -100,7 +100,7 @@ _LIVE_TOOL_CONTEXT = (
     "回答当前状态时读取相应对象，以最新结果为准。"
 )
 
-_DIRECT_READS = {action for domain in CAPABILITIES.values() for action in domain.read_actions}
+_DIRECT_READS = {action for domain in CAPABILITIES.values() for action in domain.read_actions} | {"inspect_self_appearance"}
 _PRESENTED_READS = _DIRECT_READS | {LOOKUP_TOOL, recall_memory.NAME, "meme_gallery_status", "account_status"}
 _DIRECT_CHANGES = {action for domain in CAPABILITIES.values() for action in domain.change_actions}
 _CURRENT_SCOPE_READS = {
@@ -279,7 +279,7 @@ class ChatIntent(StrictModel):
         "game_status", "game_handoff", "live_history", "owner_profile", "owner_binding", "operating_account",
         "account_status", "operation_status", "web_lookup", "task_status", "agent_task", "steer_task", "cancel_task",
         "pause_task", "resume_task", "watch_goal",
-        "workbench_capabilities", "meme_gallery_status",
+        "workbench_capabilities", "meme_gallery_status", "inspect_self_appearance",
         "outgoing_queue", "prepare_publication", "workshop_lookup", "recall_memory",
         "configure_control",
     ]

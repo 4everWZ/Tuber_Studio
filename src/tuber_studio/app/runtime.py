@@ -36,6 +36,7 @@ from ..operations.kernel.generation import generate_with_recovery, hold_comment_
 from ..operations.kernel.repository import BrowsingRepository
 from ..operations.kernel.turns import OperationTurns
 from ..persona.assets.meme_harvester import MemeHarvester
+from ..persona.characters.embodiment import EmbodimentService
 from ..persona.characters.front_persona import front_identity
 from ..persona.characters.pets import PetAppearances
 from ..persona.context.delivery import comment_scope
@@ -70,6 +71,7 @@ class Runtime:
     def __init__(self, settings, store, *, singing_provider=None, live_scene=None):
         self.settings, self.store = settings, store
         self.operation_images = OperationImages(settings, store)
+        self.embodiment = EmbodimentService(settings, store)
         self.pets = PetAppearances(settings, store)
         self.operations = OperationsControl(store)
         self.browsing_quotas = self.operations.browsing_quotas

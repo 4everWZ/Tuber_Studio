@@ -123,23 +123,98 @@ def thinking_budget(max_tokens):
     return min(2048, max_tokens // 2)
 
 
-async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens):
-    """Read already bounded inline images through the background renderer."""
+def _convert_multimodal_messages(messages):
+    """Convert OpenAI-style multimodal messages into Responses API input items."""
     items = []
     for message in messages:
         content = message["content"]
         if isinstance(content, list):
             converted = []
             for item in content:
-                kind = item["type"]
+                kind = item.get("type") if isinstance(item, dict) else None
                 if kind == "text":
                     converted.append({"type": "input_text", "text": item["text"]})
-                elif kind == "image_url" and item["image_url"]["url"].startswith("data:image/"):
-                    converted.append({"type": "input_image", "image_url": item["image_url"]["url"], "detail": "auto"})
+                elif (
+                    kind == "image_url"
+                    and isinstance(item.get("image_url"), dict)
+                    and isinstance(item["image_url"].get("url"), str)
+                    and item["image_url"]["url"].startswith("data:image/")
+                ):
+                    converted.append(
+                        {"type": "input_image", "image_url": item["image_url"]["url"], "detail": "auto"}
+                    )
                 else:
                     raise ValueError("后台视觉只接受内嵌图片和文本")
             content = converted
         items.append({"role": message["role"], "content": content})
+    return items
+
+
+async def count_image_prompt_tokens(client, model, messages):
+    """Count prompt tokens for image-bearing messages via POST responses/prompt_tokens."""
+    items = _convert_multimodal_messages(messages)
+    payload = {"model": model, "input": items, "store": False}
+    measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=10)
+    count = measured.get("count")
+    if type(count) is not int or count < 1:
+        raise ValueError("后台 Responses 未返回有效的图文输入计量")
+    return count
+
+
+async def generate_image_text(
+    client,
+    model,
+    messages,
+    max_tokens,
+    *,
+    enable_thinking=False,
+    thinking_tokens=None,
+    temperature=None,
+):
+    """Generate visible natural text for multimodal messages via POST responses."""
+    items = _convert_multimodal_messages(messages)
+    payload = {
+        "model": model,
+        "input": items,
+        "store": False,
+        "max_output_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},
+    }
+    if enable_thinking:
+        payload["thinking_token_budget"] = (
+            thinking_tokens
+            if type(thinking_tokens) is int and thinking_tokens > 0
+            else thinking_budget(max_tokens)
+        )
+    if temperature is not None:
+        payload["temperature"] = temperature
+    await prepare_model_request()
+    reservation = None
+    if current_meter.get() is not None:
+        measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload)
+        count = measured.get("count")
+        if type(count) is not int or count < 1:
+            raise ValueError("后台 Responses 未返回有效的图文输入计量")
+        reservation = reserve_generation(count, max_tokens)
+    mark_model_request()
+    try:
+        data = await response_json(client, "POST", "responses", payload=payload)
+    except InferenceQueueBusy as error:
+        if not await defer_background_request(error.retry_after):
+            raise
+        mark_model_request()
+        data = await response_json(client, "POST", "responses", payload=payload)
+    usage = data.get("usage") or {}
+    tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
+    if any(type(count) is not int or count < 0 for count in tokens.values()):
+        raise ValueError("后台 Responses 未返回有效图文用量")
+    settle_generation(reservation, tokens)
+    return _turn(data, set(), max_tokens).text, tokens
+
+
+async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens):
+    """Read already bounded inline images through the background renderer."""
+    items = _convert_multimodal_messages(messages)
     payload = {
         "model": model, "input": items, "store": False, "max_output_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": True},

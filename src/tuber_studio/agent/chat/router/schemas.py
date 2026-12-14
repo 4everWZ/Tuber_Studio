@@ -36,6 +36,7 @@ _PRIMARY_READ_ACTIONS = (
     "activity",
     "game_status",
     "meme_gallery_status",
+    "inspect_self_appearance",
 )
 
 _COMPACT_ARRANGEMENT_SCHEMA = {
@@ -304,6 +305,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                 "account_status=单轮查询当前B站账号粉丝数、播放获赞、24h/7d变化、未读消息与近期投稿表现；"
                 "identity_read=同时查绑定主人与运营账号（填 identity_subject=bilibili_owner|operating_account|both）；"
                 "meme_gallery_status=当场查询图库待审箱新图数量与订阅源同步状态，只读不触发同步；"
+                "inspect_self_appearance=当场照镜子查看自己当前形态（Q版/成女）、穿搭造型、外貌特征与衣橱里的衣服（如问「你今天穿的什么」「照下镜子」「看看现在是什么样子」「衣橱里有什么衣服」）；"
                 "web_lookup=联网搜新闻或公开网页；outgoing_queue=查待发队列；task_status=查已有交办进度；activity=今日趣事；game_status=游戏状态。",
                 {
                     "action": {"type": "string", "enum": read_actions},

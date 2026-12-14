@@ -101,7 +101,8 @@ def build_owner_chat_context(
     memory_notes: tuple | list = (),
     activity_state: str = "",
     local_clock: str = "",
-) -> list[dict[str, str]]:
+    visual_anchor_blocks: tuple | list = (),
+) -> list[dict]:
     """Assemble owner-chat prompt messages via L2 ContextTree when available."""
     build_base = getattr(_persona_context_tree, "build_base_node", None)
     create_tree = getattr(_persona_context_tree, "create_context_tree", None)
@@ -116,6 +117,7 @@ def build_owner_chat_context(
             memory_scope="owner",
             activity_state=activity_state,
             memories_in_user=True,
+            visual_anchor_blocks=list(visual_anchor_blocks),
         )
         tree = create_tree(base)
         branch = fork_branch(
@@ -151,6 +153,10 @@ def build_owner_chat_context(
     if memories:
         lines = [f"- {m['content']}" if isinstance(m, dict) else f"- {m}" for m in memories]
         messages.insert(-2, {"role": "user", "content": "已记住的长期记忆：\n" + "\n".join(lines)})
+    if visual_anchor_blocks:
+        anchor_parts = [dict(part) for part in visual_anchor_blocks if isinstance(part, dict)]
+        if anchor_parts:
+            messages.insert(1, {"role": "user", "content": anchor_parts})
     return messages
 
 
