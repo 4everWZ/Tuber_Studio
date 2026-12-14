@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
 from ...core.turns import defer_background_request, mark_model_request, prepare_model_request
-from .http_api import InferenceBudgetExceeded, InferenceQueueBusy, api_client, response_json
+from .http_api import InferenceBudgetExceeded, InferenceQueueBusy, api_client, inference_model_card, response_json
 from .providers import parse_json_object
 
 
@@ -139,6 +139,8 @@ class ResponsesClient:
     def __init__(self, config, api_key=None):
         self.config = ResponsesConfig.model_validate(config)
         self.client = api_client(self.config.model_dump(), api_key)
+        self._context_window = None
+        self._last_token_count = None
 
     @classmethod
     def from_settings(cls, settings):
@@ -157,9 +159,20 @@ class ResponsesClient:
         """Return the validated wire response to a caller managing its own history."""
         return (await self.create(**options)).raw
 
-    async def create(self, input, *, tools=(), previous_response_id=None, instructions=None, max_output_tokens=None,
-                     tool_choice=None, parallel_tool_calls: bool | None = None, store=True, thinking=True,
-                     thinking_budget_tokens=None, temperature: float | None = None):
+    async def context_window(self):
+        if self._context_window is None:
+            card = await inference_model_card(self.client, self.config.model)
+            size = card.get("max_model_len")
+            if type(size) is not int or size < 4096:
+                raise ValueError("后台 Responses 服务未实报可用上下文窗口")
+            self._context_window = size
+        return self._context_window
+
+    def _request_payload(
+        self, input, *, tools=(), previous_response_id=None, instructions=None, max_output_tokens=None,
+        tool_choice=None, parallel_tool_calls: bool | None = None, store=True, thinking=True,
+        thinking_budget_tokens=None, temperature: float | None = None,
+    ):
         budget = self.config.max_output_tokens if max_output_tokens is None else max_output_tokens
         if type(budget) is not int or budget <= 0:
             raise ValueError("Responses 输出额度须为正整数")
@@ -191,7 +204,42 @@ class ResponsesClient:
             payload["parallel_tool_calls"] = parallel_tool_calls
         if temperature is not None:
             payload["temperature"] = temperature
-        return _turn(await response_json(self.client, "POST", "responses", payload=payload), names, budget)
+        return payload, names
+
+    async def count_input_tokens(self, input, **options):
+        payload, _ = self._request_payload(input, **options)
+        return await self._measure(payload)
+
+    async def _measure(self, payload):
+        if self._last_token_count is not None and self._last_token_count[0] == payload:
+            return self._last_token_count[1]
+        measured = await response_json(self.client, "POST", "responses/prompt_tokens", payload=payload)
+        count = measured.get("count")
+        if type(count) is not int or count < 1:
+            raise ValueError("后台 Responses 未实报有效输入计量")
+        self._last_token_count = payload, count
+        return count
+
+    async def create(self, input, **options):
+        payload, names = self._request_payload(input, **options)
+        budget = payload["max_output_tokens"]
+        await prepare_model_request()
+        reservation = None
+        if current_meter.get() is not None:
+            reservation = reserve_generation(await self._measure(payload), budget)
+        mark_model_request()
+        try:
+            data = await response_json(self.client, "POST", "responses", payload=payload)
+        except InferenceQueueBusy as error:
+            if not await defer_background_request(error.retry_after):
+                raise
+            mark_model_request()
+            data = await response_json(self.client, "POST", "responses", payload=payload)
+        usage = data.get("usage") or {}
+        settle_generation(reservation, {
+            "prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens"),
+        })
+        return _turn(data, names, budget)
 
     async def submit_results(self, turn, outputs, **options):
         if not turn.calls or {call.call_id for call in turn.calls} != outputs.keys():

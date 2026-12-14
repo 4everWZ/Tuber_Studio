@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from contextlib import nullcontext
 from typing import Any
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from ...core.errors import ContextWindowExceeded
 from ...core.identity import without_model_identity
 from ...core.models import StrictModel
 from ...core.store import dump
+from ...core.turns import operation_ticket
 from ...persona.context.compaction import approx_token_count, limits, needs_compaction
 from ...persona.context.manager import SECOND_PASS_OCCUPANCY_PERCENT, ContextManager
 from ...persona.memory.daily.models import contains_memory_credential
@@ -143,10 +145,12 @@ class LiveCognitiveBrain:
         timeout_seconds: float = 15.0,
         min_refresh_interval_seconds: float = 4.0,
         auto_refresh_turn_threshold: int = 3,
+        generation_slot=None,
     ) -> None:
         self.settings = settings
         self.store = store
         self._provider_or_getter = provider_or_getter
+        self._generation_slot = generation_slot
         self.timeout_seconds = max(0.05, float(timeout_seconds))
         self.min_refresh_interval_seconds = max(0.0, float(min_refresh_interval_seconds))
         self.auto_refresh_turn_threshold = max(1, int(auto_refresh_turn_threshold))
@@ -392,13 +396,15 @@ class LiveCognitiveBrain:
     async def _count_tokens(self, provider, messages: list[dict[str, Any]]) -> int:
         fn = getattr(provider, "count_tokens", None)
         if callable(fn):
-            try:
-                count = await fn(messages)
-                if isinstance(count, int) and count >= 0:
-                    return count
-            except Exception:
-                pass
+            count = await fn(messages)
+            if type(count) is not int or count <= 0:
+                raise ValueError("Slow Brain 推理网关未返回有效输入计量")
+            return count
         return sum(approx_token_count(str(m.get("content") or "")) + 8 for m in messages)
+
+    @staticmethod
+    def _output_tokens(provider) -> int:
+        return min(2048, int((getattr(provider, "config", None) or {}).get("max_tokens", 2048)))
 
     def _build_frames(
         self, character: dict[str, Any], trigger_reason: str
@@ -459,7 +465,7 @@ class LiveCognitiveBrain:
         if not is_current():
             return None
         config = self.context_manager.effective_llm_config()
-        output_tokens = int(config.get("compaction_max_tokens", 1024))
+        output_tokens = self._output_tokens(provider)
         total = count + output_tokens
         if config.get("context_tokens"):
             if needs_compaction(total, config, row["carried_prefix_tokens"]) and history:
@@ -491,7 +497,7 @@ class LiveCognitiveBrain:
         character: dict[str, Any],
     ) -> CognitiveBriefProposal:
         schema = CognitiveBriefProposal.model_json_schema()
-        max_tokens = min(2048, int((getattr(provider, "config", None) or {}).get("max_tokens", 2048)))
+        max_tokens = self._output_tokens(provider)
         provider_dict = getattr(provider, "__dict__", {})
         gen_json = provider_dict.get("generate_json") or getattr(provider, "generate_json", None)
         gen_live_json = provider_dict.get("generate_live_json") or getattr(provider, "generate_live_json", None)
@@ -565,13 +571,17 @@ class LiveCognitiveBrain:
                 effective_reason = reason if reason != "auto" else (
                     ",".join(sorted(self._pending_reasons)) or "manual"
                 )
-                async with asyncio.timeout(self.timeout_seconds):
-                    prepared = await self._prepare_messages(char, effective_reason, is_current)
-                    if prepared is None:
+                slot = self._generation_slot() if self._generation_slot and not operation_ticket.get() else nullcontext()
+                async with slot:
+                    if not is_current():
                         return self.brief
-                    messages, row = prepared
-                    with without_model_identity():
-                        proposal = await self._invoke_llm(provider, messages, char)
+                    async with asyncio.timeout(self.timeout_seconds):
+                        prepared = await self._prepare_messages(char, effective_reason, is_current)
+                        if prepared is None:
+                            return self.brief
+                        messages, row = prepared
+                        with without_model_identity():
+                            proposal = await self._invoke_llm(provider, messages, char)
                 if not is_current():
                     return self.brief
                 combined_text = json.dumps(proposal.model_dump(), ensure_ascii=False)

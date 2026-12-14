@@ -116,6 +116,68 @@ async def test_window_slides_whole_turns_without_changing_the_resident_context()
     assert packed == resident + recent + [current]
 
 
+async def test_durable_native_transcript_compacts_whole_tool_rounds_more_than_once(runtime):
+    from types import SimpleNamespace
+
+    class SummaryProvider:
+        config = {"compaction_max_tokens": 200}
+        capacity_window = 5200
+
+        def __init__(self):
+            self.prompts = []
+
+        async def count_tokens(self, messages):
+            return len(json.dumps(messages, ensure_ascii=False))
+
+        async def summarize(self, messages, *, max_tokens):
+            self.prompts.append(messages)
+            return f"已核实旧回合，摘要 {len(self.prompts)}。"
+
+    class NativeClient:
+        config = SimpleNamespace(max_output_tokens=500)
+
+        async def context_window(self):
+            return 5200
+
+        async def count_input_tokens(self, messages, **options):
+            return await provider.count_tokens(messages) + len(json.dumps(options))
+
+    provider = SummaryProvider()
+    client = NativeClient()
+    manager = runtime.operation_context
+    manager.provider = provider
+    character = runtime.character
+    scope = "test:confirmed-native-transcript"
+    head = [{"role": "system", "content": "保留最新的委托目标"}]
+
+    def receipt(index):
+        return [
+            {"type": "function_call", "call_id": f"read-{index}", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": f"read-{index}", "output": f"原件 {index} " + "内容" * 225},
+        ]
+
+    turns = [item for index in range(10) for item in receipt(index)]
+    first = await manager.prepare_responses(scope, character, client, [*head, *turns], {}, validate=lambda: None)
+    assert "摘要" in first[1]["content"]
+    assert first[-2:] == receipt(9)
+    assert all(
+        first[index + 1]["call_id"] == item["call_id"]
+        for index, item in enumerate(first) if item.get("type") == "function_call"
+    )
+
+    previous_calls = len(provider.prompts)
+    more = [*turns, *(item for index in range(10, 20) for item in receipt(index))]
+    second = await manager.prepare_responses(scope, character, client, [*head, *more], {})
+    assert len(provider.prompts) > previous_calls
+    assert "摘要" in provider.prompts[previous_calls][1]["content"]
+    assert second[-2:] == receipt(19)
+
+    smaller = [*head, *receipt(19)]
+    third = await manager.prepare_responses(scope, character, client, smaller, {})
+    assert third == smaller
+    assert manager.existing(scope, character)["transcript_summary"] is None
+
+
 def test_message_builder_calibrates_comment_draft_vs_operator_chat(settings):
     from tuber_studio.core.config import ROOT
 

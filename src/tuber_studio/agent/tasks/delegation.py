@@ -527,7 +527,8 @@ async def _advance_impl(runtime, task):
         if len(options) == 1:
             choice = {"type": "function", "name": options[0]["name"]}
     try:
-        reply = await client(input=history, tools=options, tool_choice=choice)
+        binding = {"studio_task": task} if getattr(client, "_accepts_studio_task", False) else {}
+        reply = await client(input=history, tools=options, tool_choice=choice, **binding)
     except EmptyResponseTurn as error:
         if runtime.scope() == task["scope"]:
             response_ids = [*empty["response_ids"], error.response_id] if retrying else [error.response_id]

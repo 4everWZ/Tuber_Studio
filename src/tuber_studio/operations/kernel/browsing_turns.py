@@ -549,6 +549,7 @@ async def run_native_browsing_response(
                     tool_names=exposed_tools,
                     spoken_kind="top_level" if kind == "top_level" else "reply_public",
                     max_output_tokens=output_tokens,
+                    guard=guard,
                 )
                 return {
                     "action": res.action,

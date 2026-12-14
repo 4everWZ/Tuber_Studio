@@ -75,6 +75,7 @@ async def test_cognitive_brain_persistence_131k_compaction_and_silent_degradatio
                 "auto_compact_token_limit": 400,
                 "compaction_max_tokens": 64,
                 "compaction_max_retries": 0,
+                "max_tokens": 96,
             }
             self.server_tokens = 512
             self.profile_error = None
@@ -220,7 +221,7 @@ async def test_duplex_arbiter_p0_preemption_single_shot_interrupted_spoken_and_g
             )
 
     stub = _FastAndSlowStub()
-    runtime.replace_providers(llm=stub, chat_llm=stub)
+    runtime.replace_providers(llm=stub, chat_llm=stub, operation_llm=stub)
     runtime.live.set_game_executor_hook = runtime.live.arbiter.set_game_executor_hook
     runtime.live.arbiter.set_game_executor_hook(lambda payload: game_hook_payloads.append(payload))
     runtime.live.arbiter.proactive_cooldown_seconds = 0.05
@@ -441,6 +442,10 @@ async def test_legacy_voice_receipt_is_excluded_from_live_and_episodic_recall(ru
     # Simulate the index and grounded rows left by the pre-isolation release.
     private = old.model_copy(update={"platform": "voice_bridge"})
     store.execute("UPDATE events SET payload=? WHERE id=?", (private.model_dump_json(), old_id))
+    runtime.unified_memory.add_memory(
+        marker, character_id=char["id"], scope="public", source="dreaming", source_key="old-private-job",
+    )
+    assert runtime.unified_memory.for_prompt("public", character_id=char["id"]) == []
 
     with pytest.raises(ValueError, match="认证导播"):
         await live.submit(private.model_copy(update={"event_id": "untrusted-director-repost"}))

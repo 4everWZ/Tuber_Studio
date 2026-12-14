@@ -71,7 +71,16 @@ def _resp_calls(resp_id: str, calls: list[tuple[str, str, dict]]) -> httpx.Respo
 async def _attach_responses(runtime, settings, handler):
     client = ResponsesClient(settings.responses_config, "test-key")
     await client.client.aclose()
-    client.client = httpx.AsyncClient(base_url="http://offline.invalid/v1/", transport=httpx.MockTransport(handler))
+
+    def gateway(request):
+        path = request.url.path
+        if path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": client.config.model, "max_model_len": 131072}]})
+        if path.endswith("/responses/prompt_tokens"):
+            return httpx.Response(200, json={"count": max(30, len(request.content) // 4)})
+        return handler(request)
+
+    client.client = httpx.AsyncClient(base_url="http://offline.invalid/v1/", transport=httpx.MockTransport(gateway))
     runtime.operation_responses = client
     return client
 

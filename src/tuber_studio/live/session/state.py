@@ -167,7 +167,8 @@ class LiveSessionState:
         self.cognitive_brain = LiveCognitiveBrain(
             self.settings,
             self.store,
-            lambda: getattr(self.runtime, "llm", None),
+            lambda: getattr(self.runtime, "operation_llm", None),
+            generation_slot=lambda: self.runtime.offline_generation("background"),
         )
         self.voice_bridge = LiveOwnerVoiceBridge(self)
         self.arbiter = DuplexArbiter(self)

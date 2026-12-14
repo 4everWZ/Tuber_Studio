@@ -7,6 +7,7 @@ import math
 import os
 import re
 import time
+from contextlib import nullcontext
 
 import httpx
 
@@ -17,8 +18,9 @@ from ....core.identity import (
     visual_editor_context,
 )
 from ....core.meter import budgeted_call
-from ....core.models import StrictModel
+from ....core.models import StrictModel, content_hash
 from ....core.store import dump
+from ....core.turns import operation_ticket
 from ....infra.inference.api_providers import APIProvider
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.client import PlatformReadError
@@ -340,11 +342,31 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
     tasks.unread_web_addresses = available_web_addresses
     tasks.read_parallelism = lambda: runtime.settings.responses_config.get("parallel_reads", 2)
 
-    async def respond(**options):
-        async with ResponsesClient.from_settings(runtime.settings) as client:
-            return await client.create(**(options | {"store": False}))
+    async def respond(input, *, studio_task=None, **options):
+        options["store"] = False
+        slot = nullcontext() if operation_ticket.get() else runtime.offline_generation("background")
+        async with slot, ResponsesClient.from_settings(runtime.settings) as client:
+            if studio_task is not None and isinstance(runtime.operation_llm, APIProvider):
+                def validate():
+                    current = tasks.current(studio_task["id"])
+                    if (
+                        tasks.scope() != studio_task["scope"] or current is None
+                        or current["revision"] != studio_task["revision"]
+                        or current["status"] in {"cancelled", "paused"}
+                    ):
+                        raise DelegationError("任务或读取范围已变化，请按当前状态继续")
+
+                validate()
+                scope = "task-transcript:" + content_hash([
+                    studio_task["scope"], studio_task["id"], studio_task["revision"],
+                ])
+                input = await runtime.operation_context.prepare_responses(
+                    scope, runtime.character, client, input, options, validate=validate,
+                )
+            return await client.create(input, **options)
 
     respond._requires_omni_key = True
+    respond._accepts_studio_task = True
     tasks.responses_client = lambda: respond
     tasks.requires_responses = lambda: True
 

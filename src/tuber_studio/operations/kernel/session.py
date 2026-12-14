@@ -11,9 +11,11 @@ from typing import Any
 
 import httpx
 
+from ...core.models import content_hash
 from ...infra.inference.api_providers import APIProvider
 from ...infra.inference.providers import public_error
 from ...infra.inference.responses_provider import FunctionCall, ResponsesClient, ResponseTurn
+from ...persona.context.transcript import response_transcript
 from .continuations import GenerationFeedback
 from .l2_bridge import (
     ContextTree,
@@ -100,10 +102,31 @@ async def _call_single_turn(
     max_output_tokens: int | None = None,
     thinking: bool = True,
     responses_client: Any = None,
+    tool_session: OperationToolSession | None = None,
+    validate: Callable[[], None] | None = None,
 ) -> tuple[ResponseTurn, str]:
     """Dispatch one Responses-style model turn with clean test-stub compatibility."""
     messages = render_openai_messages(tree, branch_id)
     responses_input = to_responses_input(messages)
+
+    async def create(client, budget):
+        options = {
+            "tools": tools if tool_choice != "none" else (),
+            "tool_choice": tool_choice if tools and tool_choice != "none" else None,
+            "store": False,
+            "thinking": thinking,
+            "max_output_tokens": budget,
+        }
+        wire = responses_input
+        context = getattr(runtime, "operation_context", None)
+        if context is not None and isinstance(client, ResponsesClient) and tool_session is not None:
+            head, _, _ = response_transcript(wire)
+            scope = "operation-transcript:" + content_hash([
+                tool_session.account_id, tool_session.channel, tool_session.resource, tool_session.root_id, head,
+            ])
+            wire = await context.prepare_responses(scope, tool_session.character, client, wire, options, validate=validate)
+        return await client.create(wire, **options)
+
     client = (
         responses_client
         or getattr(runtime, "operation_responses", None)
@@ -116,38 +139,17 @@ async def _call_single_turn(
             if thinking and max_output_tokens is None and type(client_budget) is int and client_budget < 1024
             else max_output_tokens
         )
-        turn = await client.create(
-            responses_input,
-            tools=tools if tool_choice != "none" else (),
-            tool_choice=tool_choice if tools and tool_choice != "none" else None,
-            store=False,
-            thinking=thinking,
-            max_output_tokens=call_budget,
-        )
+        turn = await create(client, call_budget)
         return turn, "responses"
 
     llm = getattr(runtime, "operation_llm", None)
     if llm is not None and hasattr(llm, "create"):
-        turn = await llm.create(
-            responses_input,
-            tools=tools if tool_choice != "none" else (),
-            tool_choice=tool_choice if tools and tool_choice != "none" else None,
-            store=False,
-            thinking=thinking,
-            max_output_tokens=max_output_tokens,
-        )
+        turn = await create(llm, max_output_tokens)
         return turn, "responses"
 
     if llm is not None and isinstance(llm, APIProvider) and not _uses_mock_transport(llm) and getattr(runtime, "settings", None) is not None:
         async with ResponsesClient.from_settings(runtime.settings) as managed:
-            turn = await managed.create(
-                responses_input,
-                tools=tools if tool_choice != "none" else (),
-                tool_choice=tool_choice if tools and tool_choice != "none" else None,
-                store=False,
-                thinking=thinking,
-                max_output_tokens=max_output_tokens,
-            )
+            turn = await create(managed, max_output_tokens)
             return turn, "responses"
 
     if llm is not None:
@@ -267,6 +269,8 @@ async def run_tool_session(
                 max_output_tokens=effective_max_output_tokens,
                 thinking=thinking,
                 responses_client=responses_client,
+                tool_session=tool_session,
+                validate=guard,
             )
             raw_text = turn.text or ""
             raw_usage = (turn.raw or {}).get("usage") if isinstance(turn.raw, dict) else None

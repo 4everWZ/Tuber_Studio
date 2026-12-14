@@ -6,7 +6,6 @@ import time
 from typing import Any
 
 from ....core.identity import owner_address_label, owner_uids, runtime_identity
-from ....core.meter import GenerationMeter
 from ....core.models import Reply, content_hash
 from ....core.text import operation_output_diagnostics, validate_comment_body
 from ....persona.context.temporal import (
@@ -205,17 +204,16 @@ async def generate_native_comment_reply(
     }
 
     async def invoke_native(_packet, *, web_fetch=None):
-        with GenerationMeter(runtime.browsing_repository, str(row.get("thread_id") or comment_id)):
-            res = await run_tool_session(
-                runtime,
-                tree,
-                branch.node_id,
-                tool_session,
-                tool_names=tool_names,
-                spoken_kind="comments",
-                max_output_tokens=service.settings.data["omni"].get("operations_max_tokens", 1024),
-            )
-            return {"action": res.action, "text": res.text, "skip_reason": res.skip_reason, "tool_calls": res.tool_calls}
+        res = await run_tool_session(
+            runtime,
+            tree,
+            branch.node_id,
+            tool_session,
+            tool_names=tool_names,
+            spoken_kind="comments",
+            max_output_tokens=service.settings.data["omni"].get("operations_max_tokens", 1024),
+        )
+        return {"action": res.action, "text": res.text, "skip_reason": res.skip_reason, "tool_calls": res.tool_calls}
 
     def validate_result(payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("action") == "skip":

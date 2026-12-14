@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import without_model_identity
+from ...core.models import content_hash
 from ...core.store import Store
 from ...core.text import reply_output_budget
 from ...infra.inference.providers import public_error
@@ -24,6 +25,7 @@ from .compaction import (
 from .delivery import DELIVERY_SCOPES, delivered_history, memory_source_allowed, operation_delivery
 from .message_builder import build_messages
 from .tools import build_default_tool_registry
+from .transcript import fit_transcript, response_transcript
 
 DOMAIN_GUIDANCE = (Path(__file__).resolve().parents[2] / "prompts/domain-compact.md").read_text(encoding="utf-8").strip()
 SECOND_PASS_OCCUPANCY_PERCENT = 40
@@ -113,6 +115,7 @@ class ContextManager:
             ("last_passes", "INTEGER DEFAULT 0"),
             ("last_budgets", "TEXT DEFAULT '[]'"),
             ("oldest_source_at", "REAL"),
+            ("transcript_summary", "TEXT"),
         ):
             if name not in columns:
                 store.execute(f"ALTER TABLE context_windows ADD COLUMN {name} {definition}")
@@ -133,6 +136,64 @@ class ContextManager:
 
     def existing(self, scope, character):
         return self.store.one("SELECT * FROM context_windows WHERE key=?", (self.key(scope, character),))
+
+    async def prepare_transcript(
+        self, scope, character, head, turns, tail=(), *,
+        provider=None, output_tokens, count_tokens=None, context_tokens=None, validate=None,
+    ):
+        """Fit a verified transcript and cache the projection beside its original sources."""
+        provider = provider or self.provider
+        if context_tokens is None:
+            ensure_capacity = getattr(provider, "ensure_capacity", None)
+            if ensure_capacity is not None:
+                await ensure_capacity()
+            context_tokens = getattr(provider, "capacity_window", None)
+        if type(context_tokens) is not int or context_tokens <= 0:
+            raise ContextWindowExceeded("当前推理窗口尚未实报，未改写原始上下文")
+        count = count_tokens or provider.count_tokens
+        config = getattr(provider, "config", None) or self.settings.data["omni"]
+        summary_budget = max(1, min(config.get("compaction_max_tokens", 2048), context_tokens // 12))
+
+        async def count_summary(messages):
+            return await provider.count_tokens(messages)
+
+        async def summarize(messages):
+            with without_model_identity():
+                return await provider.summarize(messages, max_tokens=summary_budget)
+
+        row = self.window(scope, character)
+        saved = json.loads(row["transcript_summary"]) if row["transcript_summary"] else None
+        if saved:
+            covered = saved["covered"]
+            if covered > len(turns) or saved["stamp"] != content_hash(turns[:covered]):
+                saved = None
+        result, replacement, tokens = await fit_transcript(
+            head, turns, tail, count=count, summarize=summarize,
+            count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
+            context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
+        )
+        if validate is not None:
+            validate()
+        summary = replacement or saved
+        self.store.execute(
+            "UPDATE context_windows SET transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
+            "updated_at=? WHERE key=? AND updated_at=?",
+            (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, int(replacement is not None),
+             time.time(), row["key"], row["updated_at"]),
+        )
+        return result
+
+    async def prepare_responses(self, scope, character, client, items, options, *, validate=None):
+        head, turns, tail = response_transcript(items)
+        amount = options.get("max_output_tokens") or client.config.max_output_tokens
+
+        async def count(messages):
+            return await client.count_input_tokens(messages, **options)
+
+        return await self.prepare_transcript(
+            scope, character, head, turns, tail, output_tokens=amount, count_tokens=count,
+            context_tokens=await client.context_window(), validate=validate,
+        )
 
     def history_for_model(self, scope, character, history=None):
         if history is None:
