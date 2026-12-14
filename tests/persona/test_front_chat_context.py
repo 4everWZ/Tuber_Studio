@@ -120,17 +120,20 @@ async def test_durable_native_transcript_compacts_whole_tool_rounds_more_than_on
     from types import SimpleNamespace
 
     class SummaryProvider:
-        config = {"compaction_max_tokens": 200}
+        config = {"compaction_max_tokens": 400}
         capacity_window = 5200
 
         def __init__(self):
             self.prompts = []
+            self.long_summaries = True
 
         async def count_tokens(self, messages):
             return len(json.dumps(messages, ensure_ascii=False))
 
         async def summarize(self, messages, *, max_tokens):
             self.prompts.append(messages)
+            if self.long_summaries:
+                return "核对过的摘要。" * 75
             return f"已核实旧回合，摘要 {len(self.prompts)}。"
 
     class NativeClient:
@@ -159,12 +162,14 @@ async def test_durable_native_transcript_compacts_whole_tool_rounds_more_than_on
     turns = [item for index in range(10) for item in receipt(index)]
     first = await manager.prepare_responses(scope, character, client, [*head, *turns], {}, validate=lambda: None)
     assert "摘要" in first[1]["content"]
+    assert manager.existing(scope, character)["last_passes"] == 2
     assert first[-2:] == receipt(9)
     assert all(
         first[index + 1]["call_id"] == item["call_id"]
         for index, item in enumerate(first) if item.get("type") == "function_call"
     )
 
+    provider.long_summaries = False
     previous_calls = len(provider.prompts)
     more = [*turns, *(item for index in range(10, 20) for item in receipt(index))]
     second = await manager.prepare_responses(scope, character, client, [*head, *more], {})
@@ -176,6 +181,40 @@ async def test_durable_native_transcript_compacts_whole_tool_rounds_more_than_on
     third = await manager.prepare_responses(scope, character, client, smaller, {})
     assert third == smaller
     assert manager.existing(scope, character)["transcript_summary"] is None
+
+
+async def test_native_transcript_revalidates_before_sending_another_provider_request(runtime):
+    from types import SimpleNamespace
+
+    still_authorized = True
+    measured = []
+
+    class Client:
+        config = SimpleNamespace(max_output_tokens=600)
+
+        async def context_window(self):
+            return 4096
+
+        async def count_input_tokens(self, messages, **options):
+            nonlocal still_authorized
+            measured.append(messages)
+            still_authorized = False
+            return 3800
+
+    def validate():
+        if not still_authorized:
+            raise PermissionError("原始授权已撤回")
+
+    context = runtime.operation_context
+    source = [
+        {"role": "system", "content": "仅处理已获准的来源"},
+        {"type": "function_call", "call_id": "read", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "read", "output": "刚被撤回授权的内容"},
+    ]
+    with pytest.raises(PermissionError, match="已撤回"):
+        await context.prepare_responses("test-revoked-transcript", runtime.character, Client(), source, {}, validate=validate)
+    assert len(measured) == 1
+    assert context.existing("test-revoked-transcript", runtime.character)["transcript_summary"] is None
 
 
 def test_message_builder_calibrates_comment_draft_vs_operator_chat(settings):

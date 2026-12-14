@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from ...core.models import content_hash
+from ...core.turns import model_request_guard
 from ...infra.inference.api_providers import APIProvider
 from ...infra.inference.providers import public_error
 from ...infra.inference.responses_provider import FunctionCall, ResponsesClient, ResponseTurn
@@ -125,7 +126,10 @@ async def _call_single_turn(
                 tool_session.account_id, tool_session.channel, tool_session.resource, tool_session.root_id, head,
             ])
             wire = await context.prepare_responses(scope, tool_session.character, client, wire, options, validate=validate)
-        return await client.create(wire, **options)
+        if validate is not None:
+            validate()
+        with model_request_guard(validate):
+            return await client.create(wire, **options)
 
     client = (
         responses_client

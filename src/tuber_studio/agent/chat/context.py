@@ -77,6 +77,11 @@ class ChatContext:
         self.runtime.tasks.record_chat_delivery = record_chat_delivery
         store.execute("CREATE INDEX IF NOT EXISTS operator_chat_turn_age ON operator_chat_turns(created_at)")
         store.execute(
+            "CREATE TRIGGER IF NOT EXISTS invalidate_deleted_chat_projection AFTER DELETE ON operator_chat_turns "
+            "BEGIN UPDATE context_windows SET transcript_summary=NULL "
+            "WHERE mode GLOB 'operator:*' AND character_id=OLD.character_id AND transcript_summary IS NOT NULL; END"
+        )
+        store.execute(
             "CREATE INDEX IF NOT EXISTS operator_chat_history "
             "ON operator_chat_turns(character_id,character_version,created_at DESC,request_id DESC)"
         )
@@ -187,7 +192,9 @@ class ChatContext:
             return False
         return True
 
-    def assistant_history(self, char, account, *, discussion=False, full_turns=False, recalled_sources=()):
+    def assistant_history(
+        self, char, account, *, discussion=False, full_turns=False, recalled_sources=(), include_source_ids=False,
+    ):
         if not history_preference(self.runtime)["history_enabled"]:
             return []
         read_scope = object_scope(self.runtime)
@@ -247,8 +254,9 @@ class ChatContext:
                 message, reply = message[:320], reply[:420]
             if row["character_version"] != char["version"] or saved.get("account_id") != account:
                 message = "早先的私聊：" + message
+            source_metadata = {"_source_id": source} if include_source_ids else {}
             pairs.append((
-                {"role": "user", "content": message},
+                {"role": "user", "content": message, **source_metadata},
                 {"role": "assistant", "content": reply},
                 saved["reply_text"],
             ))

@@ -11,6 +11,7 @@ from ...core.identity import without_model_identity
 from ...core.models import content_hash
 from ...core.store import Store
 from ...core.text import reply_output_budget
+from ...core.turns import model_request_guard
 from ...infra.inference.providers import public_error
 from ..memory.core_memory import GroundedMemory, extract_facts
 from .compaction import (
@@ -150,14 +151,23 @@ class ContextManager:
             context_tokens = getattr(provider, "capacity_window", None)
         if type(context_tokens) is not int or context_tokens <= 0:
             raise ContextWindowExceeded("当前推理窗口尚未实报，未改写原始上下文")
-        count = count_tokens or provider.count_tokens
+        measure = count_tokens or provider.count_tokens
         config = getattr(provider, "config", None) or self.settings.data["omni"]
         summary_budget = max(1, min(config.get("compaction_max_tokens", 2048), context_tokens // 12))
 
+        async def count(messages):
+            if validate is not None:
+                validate()
+            return await measure(messages)
+
         async def count_summary(messages):
+            if validate is not None:
+                validate()
             return await provider.count_tokens(messages)
 
         async def summarize(messages):
+            if validate is not None:
+                validate()
             with without_model_identity():
                 return await provider.summarize(messages, max_tokens=summary_budget)
 
@@ -167,18 +177,20 @@ class ContextManager:
             covered = saved["covered"]
             if covered > len(turns) or saved["stamp"] != content_hash(turns[:covered]):
                 saved = None
-        result, replacement, tokens = await fit_transcript(
-            head, turns, tail, count=count, summarize=summarize,
-            count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
-            context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
-        )
+        with model_request_guard(validate):
+            result, replacement, tokens = await fit_transcript(
+                head, turns, tail, count=count, summarize=summarize,
+                count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
+                context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
+            )
         if validate is not None:
             validate()
         summary = replacement or saved
+        passes = replacement["passes"] if replacement else 0
         self.store.execute(
             "UPDATE context_windows SET transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
-            "updated_at=? WHERE key=? AND updated_at=?",
-            (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, int(replacement is not None),
+            "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END,updated_at=? WHERE key=? AND updated_at=?",
+            (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes,
              time.time(), row["key"], row["updated_at"]),
         )
         return result

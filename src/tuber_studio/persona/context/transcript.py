@@ -52,8 +52,12 @@ async def fit_transcript(
 ) -> tuple[list[WireItem], dict[str, Any] | None, int]:
     """Compact only complete turns and keep authoritative inputs in their owning store."""
 
-    def flattened(first: int, last: int) -> list[WireItem]:
-        return [item for turn in turns[first:last] for item in turn]
+    def flattened(first: int, last: int, *, provenance=False) -> list[WireItem]:
+        return [
+            item if provenance or "_source_id" not in item else
+            {key: value for key, value in item.items() if key != "_source_id"}
+            for turn in turns[first:last] for item in turn
+        ]
 
     def summary_item(summary: str) -> list[WireItem]:
         return [{"role": "user", "content": SUMMARY_PREFIX + "\n" + summary}] if summary else []
@@ -81,47 +85,54 @@ async def fit_transcript(
     if base > input_limit:
         raise ContextWindowExceeded("当前授权范围、工具和本轮输入超出服务窗口，已保留原始记录")
 
-    # Find the smallest complete prefix to summarize while preserving the latest turns.
-    start, end = covered, len(turns)
-    while start < end:
-        middle = (start + end) // 2
-        if await count(wire(middle, summary)) <= max(target, base):
-            end = middle
-        else:
-            start = middle + 1
-    next_covered = start
-    if next_covered == covered:
-        if tokens > input_limit:
-            raise ContextWindowExceeded("当前已核验原文与历史摘要超出服务窗口")
-        return candidate, None, tokens
+    goal = max(target, base)
+    passes = 0
 
-    # Work through the old transcript from earliest to latest. Native tool items
-    # are summarized as quoted receipts and remain intact in the authority log.
-    while covered < next_covered:
-        def summary_prompt(end: int) -> list[WireItem]:
-            return [
-                {"role": "system", "content": SUMMARIZATION_PROMPT + "\n保留已核验的来源、调用结果、约束和未决步骤。"},
-                *summary_item(summary),
-                {"role": "user", "content": dump(flattened(covered, end))},
-            ]
+    def summary_prompt(end: int) -> list[WireItem]:
+        return [
+            {"role": "system", "content": SUMMARIZATION_PROMPT + "\n保留已核验的来源、调用结果、约束和未决步骤。"},
+            *summary_item(summary),
+            {"role": "user", "content": dump(flattened(covered, end, provenance=True))},
+        ]
 
-        first, last = covered + 1, next_covered
-        if await count_summary(summary_prompt(first)) > summary_input_limit:
-            raise ContextWindowExceeded("单个已确认回合超出服务窗口，原始记录已保留")
-        while first < last:
-            middle = (first + last + 1) // 2
-            if await count_summary(summary_prompt(middle)) <= summary_input_limit:
-                first = middle
+    for _ in range(2):
+        # Use the actual rendered frame to retain as many complete turns as fit.
+        start, end = covered, len(turns)
+        while start < end:
+            middle = (start + end) // 2
+            if await count(wire(middle, summary)) <= goal:
+                end = middle
             else:
-                last = middle - 1
-        summary = await summarize(summary_prompt(first))
-        if not isinstance(summary, str) or not summary.strip():
-            raise IncompleteCompaction("历史摘要未完整返回，原始记录已保留")
-        covered = first
+                start = middle + 1
+        next_covered = start
+        if next_covered == covered:
+            break
+        passes += 1
 
-    candidate = wire(covered, summary)
-    tokens = await count(candidate)
+        # Older turns may themselves need more than one summarization request.
+        while covered < next_covered:
+            first, last = covered + 1, next_covered
+            if await count_summary(summary_prompt(first)) > summary_input_limit:
+                raise ContextWindowExceeded("单个已确认回合超出服务窗口，原始记录已保留")
+            while first < last:
+                middle = (first + last + 1) // 2
+                if await count_summary(summary_prompt(middle)) <= summary_input_limit:
+                    first = middle
+                else:
+                    last = middle - 1
+            summary = await summarize(summary_prompt(first))
+            if not isinstance(summary, str) or not summary.strip():
+                raise IncompleteCompaction("历史摘要未完整返回，原始记录已保留")
+            covered = first
+        candidate = wire(covered, summary)
+        tokens = await count(candidate)
+        if tokens <= goal:
+            break
+
     if tokens > input_limit:
         raise ContextWindowExceeded("历史摘要和当前材料仍超出服务窗口，原始记录已保留")
-    state = {"covered": covered, "stamp": content_hash(turns[:covered]), "summary": summary}
+    state = (
+        {"covered": covered, "stamp": content_hash(turns[:covered]), "summary": summary, "passes": passes}
+        if passes else None
+    )
     return candidate, state, tokens

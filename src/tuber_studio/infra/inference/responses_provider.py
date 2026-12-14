@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
-from ...core.turns import defer_background_request, mark_model_request, prepare_model_request
+from ...core.turns import check_model_request, defer_background_request, mark_model_request, prepare_model_request
 from .http_api import InferenceBudgetExceeded, InferenceQueueBusy, api_client, inference_model_card, response_json
 from .providers import parse_json_object
 
@@ -226,13 +226,16 @@ class ResponsesClient:
         await prepare_model_request()
         reservation = None
         if current_meter.get() is not None:
-            reservation = reserve_generation(await self._measure(payload), budget)
+            measured = await self._measure(payload)
+            check_model_request()
+            reservation = reserve_generation(measured, budget)
         mark_model_request()
         try:
             data = await response_json(self.client, "POST", "responses", payload=payload)
         except InferenceQueueBusy as error:
             if not defer_queue_busy or not await defer_background_request(error.retry_after):
                 raise
+            check_model_request()
             mark_model_request()
             data = await response_json(self.client, "POST", "responses", payload=payload)
         usage = data.get("usage") or {}

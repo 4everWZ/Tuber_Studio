@@ -20,7 +20,7 @@ from ....core.identity import (
 from ....core.meter import budgeted_call
 from ....core.models import StrictModel, content_hash
 from ....core.store import dump
-from ....core.turns import operation_ticket
+from ....core.turns import model_request_guard, operation_ticket
 from ....infra.inference.api_providers import APIProvider
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.client import PlatformReadError
@@ -346,6 +346,7 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
         options["store"] = False
         slot = nullcontext() if operation_ticket.get() else runtime.offline_generation("background")
         async with slot, ResponsesClient.from_settings(runtime.settings) as client:
+            generation_guard = None
             if studio_task is not None and isinstance(runtime.operation_llm, APIProvider):
                 def validate():
                     current = tasks.current(studio_task["id"])
@@ -357,13 +358,15 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
                         raise DelegationError("任务或读取范围已变化，请按当前状态继续")
 
                 validate()
+                generation_guard = validate
                 scope = "task-transcript:" + content_hash([
                     studio_task["scope"], studio_task["id"], studio_task["revision"],
                 ])
                 input = await runtime.operation_context.prepare_responses(
                     scope, runtime.character, client, input, options, validate=validate,
                 )
-            return await client.create(input, defer_queue_busy=False, **options)
+            with model_request_guard(generation_guard):
+                return await client.create(input, defer_queue_busy=False, **options)
 
     respond._requires_omni_key = True
     respond._accepts_studio_task = True

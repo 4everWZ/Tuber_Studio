@@ -440,7 +440,10 @@ class ChatTransport:
                     if "source_key" in ref
                 }
                 if routing_active:
-                    history = ctx.assistant_history(char, account, full_turns=uses_model_card, recalled_sources=recalled_sources)
+                    history = ctx.assistant_history(
+                        char, account, full_turns=uses_model_card, recalled_sources=recalled_sources,
+                        include_source_ids=uses_model_card,
+                    )
                     history_use = history_preference(runtime) if history else None
                     object_use = (object_scope(runtime), history_preference(runtime)) if task_context.get("objects") else None
                     card_policy = history_preference(runtime) if (task_context.get("recent_task_cards") or task_context.get("history_task_cards")) else None
@@ -452,7 +455,10 @@ class ChatTransport:
                     raise HTTPException(409, "历史引用设置已变化，请重新发送")
                 if history_use and (
                     history_use != history_preference(runtime)
-                    or history != ctx.assistant_history(char, account, full_turns=uses_model_card, recalled_sources=recalled_sources)
+                    or history != ctx.assistant_history(
+                        char, account, full_turns=uses_model_card, recalled_sources=recalled_sources,
+                        include_source_ids=uses_model_card,
+                    )
                 ):
                     raise HTTPException(409, "引用的私聊历史已变化，请重新生成")
 

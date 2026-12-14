@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
 from ...core.store import dump
+from ...core.turns import model_request_guard
 from ...persona.context.temporal import format_volatile_clock
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
@@ -220,6 +221,12 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         if discussed is not None and not context.task_history.read(discussed["task_id"], discussed["artifact"]):
             raise HTTPException(409, "任务权限已变化，请重新查看")
 
+    def check_transcript_scope():
+        check_delivery_scope()
+        runtime.validate_memory_delivery(audit)
+        if validate_history:
+            validate_history()
+
     def deliver(text):
         nonlocal first_text, sent
         check_delivery_scope()
@@ -265,22 +272,24 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
                     turns = [history[index:index + 2] for index in range(0, len(history), 2)]
                     wire = await runtime.context.prepare_transcript(
                         context.scope(char), char, prefix, turns, [current], provider=provider,
-                        output_tokens=maximum, validate=validate_history,
+                        output_tokens=maximum, validate=check_transcript_scope,
                     )
             else:
                 wire = [*prefix, *history, current]
             if streamable and (not discussed or not discussed.get("artifact")):
                 decoder = AssistantTextStream(deliver, plain=use_plain_decoder, allow_reply_only=not use_plain_decoder)
-            raw_text = await _generate_plain_text(
-                provider,
-                wire,
-                max_tokens=maximum,
-                on_content=read_chunk if (emit and streamable) else None,
-                on_stage=report,
-                char=char,
-                request_id="operator:" + request_id,
-                source_text=data.message,
-            )
+            check_transcript_scope()
+            with model_request_guard(check_transcript_scope):
+                raw_text = await _generate_plain_text(
+                    provider,
+                    wire,
+                    max_tokens=maximum,
+                    on_content=read_chunk if (emit and streamable) else None,
+                    on_stage=report,
+                    char=char,
+                    request_id="operator:" + request_id,
+                    source_text=data.message,
+                )
             check_delivery_scope()
             runtime.validate_memory_delivery(audit)
             if validate_history:
