@@ -225,7 +225,7 @@ class GoalStepRecord(StrictModel):
 class GoalExecutionResult(StrictModel):
     """Structured outcome returned by an injected goal task executor."""
 
-    status: Literal["continue", "completed", "waiting_approval", "awaiting_approval", "paused", "failed"] = "completed"
+    status: Literal["continue", "blocked", "completed", "waiting_approval", "awaiting_approval", "paused", "failed"] = "completed"
     step_id: str | None = Field(default=None, max_length=120)
     action: str = Field(default="execute", min_length=1, max_length=120)
     summary: str = Field(default="", max_length=500)

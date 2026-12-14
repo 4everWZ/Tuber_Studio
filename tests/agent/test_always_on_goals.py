@@ -19,6 +19,40 @@ from tuber_studio.agent.tasks.runtime import ACTIVE_TASK_EXECUTION, TaskRuntime
 from tuber_studio.core.store import Store
 
 
+async def test_production_goal_executor_waits_for_its_durable_task(runtime):
+    scope = ["acct", runtime.character["id"], runtime.character["version"], None]
+    runtime.tasks = TaskRuntime(runtime.store, lambda: scope, lambda *args: None)
+    goal = runtime.goals.create_goal(GoalCreate(account_id="acct", character_id=scope[1],
+        domain="creative", title="整理一份创作提纲"))
+    outcome = await runtime.goals.step_due_goals()
+    assert outcome[0]["status"] == "blocked"
+    saved = runtime.goals.get_goal(goal.id)
+    task_id = saved.checkpoint.state["task_id"]
+    assert saved.checkpoint.step_index == 0
+    task = runtime.tasks.executable(task_id)
+    assert task["status"] == "queued"
+    runtime.store.execute("UPDATE agent_tasks SET status='awaiting_approval' WHERE id=?", (task_id,))
+    await runtime.goals.step_due_goals(now=saved.next_run_at + 1)
+    assert runtime.goals.get_goal(goal.id).status == "active"
+    assert runtime.store.one("SELECT count(*) AS n FROM agent_tasks")["n"] == 1
+    runtime.store.execute("UPDATE agent_tasks SET status='completed',message=? WHERE id=?", ("实际交付的提纲", task_id))
+    saved = runtime.goals.get_goal(goal.id)
+    await runtime.goals.step_due_goals(now=saved.next_run_at + 1)
+    # The task runtime verifies its own receipts; a forged completed row is not a delivery.
+    assert runtime.goals.get_goal(goal.id).status != "completed"
+
+
+async def test_production_research_failure_is_not_success(runtime, monkeypatch):
+    runtime.tasks = TaskRuntime(runtime.store, lambda: ["acct", runtime.character["id"], 1, None], lambda *args: None)
+    async def empty(*args, **kwargs):
+        return {"ok": False, "sources": []}
+    monkeypatch.setattr(runtime.heartbeat, "research_topic", empty)
+    goal = runtime.goals.create_goal(GoalCreate(account_id="acct", character_id=runtime.character["id"],
+        domain="research", title="查证", metadata={"query": "topic"}, max_retries=0))
+    await runtime.goals.step_due_goals()
+    assert runtime.goals.get_goal(goal.id).status == "failed"
+
+
 def _make_store(tmp_path, name: str = "goals.db") -> Store:
     return Store(tmp_path / name, [])
 

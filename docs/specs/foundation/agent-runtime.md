@@ -122,6 +122,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 
 - **持久化状态机（`always_on_goals` & `always_on_goal_steps`）：** 记录目标作用域（`owner`/`public`）、预算、下一次到期时间（退避/暂停控制）与步骤轨迹；严格限定递归深度 `<= 1`（`ACTIVE_GOAL_EXECUTION` / `ACTIVE_TASK_EXECUTION` 上下文标记禁止目标步骤再次派生子目标）。
 - **审批门控（T1/T2 `waiting_approval`）：** 涉及对外发布或高风险变更的步骤停在 `waiting_approval`，须经 `/api/v1/agent/goals/{goal_id}/approve`（或前端 `#chat-activity` 抽屉 `#chat-always-on-goals`）写入不可变审批回执后方可执行下一步，拒绝或取消时记录状态并终止推进；支持 `GET/POST /api/v1/agent/goals*` 增查启停与单步/全量审批控制。
+- **执行与续跑：** 手动推进和心跳共用同一个目标执行器。私有目标绑定当前账号与角色，普通工作交给现有持久委派任务；目标保存任务 ID，等待执行、补充信息或原任务审批时保持阻塞，只有任务有经自身校验的交付才完成。暂停、恢复和取消经原任务控制协议传播，任务的审批和平台权限不由目标审批代替。指定查询的研究仅在取得公开来源后完成；无执行器、来源或有效授权时保留失败原因。公开目标暂不委派到私有任务。
 
 ### Remotion 自动制片技能（`agent/skills/remotion_video.py`）
 

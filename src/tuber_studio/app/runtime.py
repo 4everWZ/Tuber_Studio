@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 
 import psutil
 
-from ..agent.goals import AlwaysOnGoalRunner, GoalExecutionResult
+from ..agent.goals import AlwaysOnGoalRunner
+from ..agent.goals.execution import GoalExecutionService
 from ..agent.heartbeat import HeartbeatService
 from ..agent.memory_organizer import MemoryOrganizer
 from ..agent.skills import RemotionVideoSkill
@@ -255,25 +256,7 @@ class Runtime:
             self.operation_context.provider = provider
 
     async def _execute_always_on_goal(self, goal, checkpoint, approval=None):
-        del approval
-        if goal.domain == "research" and goal.metadata.get("query") and hasattr(self, "heartbeat"):
-            res = await self.heartbeat.research_topic(
-                str(goal.metadata["query"]),
-                character_id=goal.character_id or None,
-                account_id=goal.account_id or None,
-            )
-            return GoalExecutionResult(
-                status="completed",
-                action="research_topic",
-                summary=res.get("summary") or f"已完成调研：{goal.title}",
-                output={"sources": res.get("sources") or [], "ok": bool(res.get("ok"))},
-            )
-        return GoalExecutionResult(
-            status="completed",
-            action="execute",
-            summary=f"已推进目标：{goal.title}",
-            output={"goal_id": goal.id, "domain": goal.domain, "step_index": checkpoint.step_index},
-        )
+        return await GoalExecutionService(self).execute(goal, checkpoint, approval)
 
     def _protected_music_ids(self):
         live = self.live

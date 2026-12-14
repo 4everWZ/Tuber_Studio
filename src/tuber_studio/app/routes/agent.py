@@ -436,6 +436,26 @@ def register_agent_routes(
             runtime.goals = runner
         return runner
 
+    async def _control_goal_task(goal, action):
+        from ...agent.goals.execution import goal_task_id
+        tasks = getattr(runtime, "tasks", None)
+        if tasks is None:
+            return
+        task = tasks.executable(goal_task_id(goal))
+        if task is None:
+            return False
+        source = json.loads(task.get("source_key") or "null")
+        if not isinstance(source, list) or not source or source[0] != f"always_on_goal:{goal.id}":
+            raise ValueError("委派任务与目标来源不一致。")
+        if action == "resume" and not goal.checkpoint.state.get("_goal_paused_task"):
+            return False
+        if action == "pause" and task["status"] == "paused":
+            return False
+        if task["status"] in {"completed", "failed", "cancelled"}:
+            return False
+        await tasks.control(task["id"], task["revision"], action)
+        return True
+
     @app.get(goals_prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def list_always_on_goals(
         scope: GoalScope | None = None,
@@ -503,6 +523,10 @@ def register_agent_routes(
         runner = _goal_runner()
         try:
             goal = runner.pause_goal(goal_id, reason=body.reason)
+            if await _control_goal_task(goal, "pause"):
+                from ...agent.goals.models import GoalPatch
+                checkpoint = goal.checkpoint.model_copy(update={"state": goal.checkpoint.state | {"_goal_paused_task": True}})
+                goal = runner.store.patch_goal(goal.id, GoalPatch(checkpoint=checkpoint), expected_statuses=("paused",))
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from None
         except ValueError as exc:
@@ -516,6 +540,10 @@ def register_agent_routes(
     ):
         runner = _goal_runner()
         try:
+            existing = runner.get_goal(goal_id)
+            if existing is None:
+                raise LookupError(goal_id)
+            await _control_goal_task(existing, "resume")
             goal = runner.resume_goal(goal_id, next_run_at=body.next_run_at)
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from None
@@ -552,6 +580,7 @@ def register_agent_routes(
         runner = _goal_runner()
         try:
             goal = runner.cancel_goal(goal_id, reason=body.reason)
+            await _control_goal_task(goal, "cancel")
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from None
         except ValueError as exc:

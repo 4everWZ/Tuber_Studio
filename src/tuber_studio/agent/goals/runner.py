@@ -764,11 +764,18 @@ class AlwaysOnGoalRunner:
                     )
                 result = normalize_execution_result(raw_result)
             except Exception as exc:
+                current = self.store.get_goal(goal.id)
+                if current is None or current.status != "active":
+                    return {"goal_id": goal.id, "status": current.status if current else "missing"}
                 updated = self._record_step_failure(
                     goal, step_id=step_id, action=gate_action,
                     error_text=f"{type(exc).__name__}: {exc}", now=now,
                 )
                 return {"goal_id": updated.id, "status": updated.status, "step_id": step_id, "error": updated.last_error}
+
+            current = self.store.get_goal(goal.id)
+            if current is None or current.status != "active":
+                return {"goal_id": goal.id, "status": current.status if current else "missing"}
 
             # Merge checkpoint updates safely while keeping depth <= 1 and tracking consumed approvals.
             base_ckpt = goal.checkpoint
@@ -785,15 +792,29 @@ class AlwaysOnGoalRunner:
             merged_state = dict(merged_ckpt.state)
             if result.state_patch:
                 merged_state.update(result.state_patch)
+            next_cursor = result.cursor if result.cursor is not None else merged_ckpt.cursor
+            result_step_id = result.step_id or step_id
+
+            if result.status == "blocked":
+                next_ckpt = merged_ckpt.model_copy(update={"state": merged_state, "cursor": next_cursor})
+                self.store.record_step(GoalStepRecord(
+                    id=result_step_id, goal_id=goal.id, step_index=base_ckpt.step_index,
+                    action=result.action, status="pending", risk_tier=result.risk_tier,
+                    output_payload=result.output, created_at=now, updated_at=now,
+                ))
+                updated = self.store.patch_goal(goal.id, GoalPatch(
+                    checkpoint=next_ckpt, next_run_at=result.next_run_at or now + 30,
+                    last_run_at=now, last_error=result.summary[:1000] or None,
+                ), now=now, expected_statuses=("active",))
+                return {"goal_id": updated.id, "status": "blocked", "step_id": result_step_id,
+                        "reason": result.summary}
+
             if approval_receipt is not None and approval_receipt.get("approval_id"):
                 consumed = list(merged_state.get("_consumed_approval_ids", []))
                 aid = str(approval_receipt["approval_id"])
                 if aid not in consumed:
                     consumed.append(aid)
                 merged_state["_consumed_approval_ids"] = consumed[-50:]
-
-            next_cursor = result.cursor if result.cursor is not None else merged_ckpt.cursor
-            result_step_id = result.step_id or step_id
 
             # Enforce post-execution T1/T2 approval gating if executor surfaced risky action without receipt.
             exec_risky = bool(

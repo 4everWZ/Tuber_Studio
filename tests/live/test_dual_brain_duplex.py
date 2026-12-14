@@ -513,7 +513,21 @@ async def test_voice_bridge_origin_verification_owner_isolation_and_routes(setti
         assert approved["status"] == "active"
 
         stepped2 = (await client.post("/api/v1/agent/goals/step", headers=headers)).raise_for_status().json()["outcomes"]
-        assert any(o["goal_id"] == gid and o["status"] == "completed" for o in stepped2)
+        assert any(o["goal_id"] == gid and o["status"] == "blocked" for o in stepped2)
+        task_id = runtime.goals.get_goal(gid).checkpoint.state["task_id"]
+        from uuid import uuid4
+        unrelated_id = str(uuid4())
+        runtime.tasks.create(unrelated_id, "需要人工审批的外发目标", source_key="independent")
+        saved = runtime.goals.get_goal(gid)
+        outcomes = await runtime.goals.step_due_goals(now=saved.next_run_at + 1)
+        assert any(o["goal_id"] == gid and o["status"] == "blocked" for o in outcomes)
+        await client.post(f"/api/v1/agent/goals/{gid}/pause", headers=headers)
+        assert runtime.tasks.executable(task_id)["status"] == "paused"
+        assert runtime.tasks.executable(unrelated_id)["status"] == "queued"
+        await client.post(f"/api/v1/agent/goals/{gid}/resume", headers=headers)
+        assert runtime.tasks.executable(task_id)["status"] == "queued"
+        await client.post(f"/api/v1/agent/goals/{gid}/cancel", headers=headers)
+        assert runtime.tasks.executable(task_id)["status"] == "cancelled"
 
         g2 = (
             await client.post(
@@ -584,4 +598,5 @@ async def test_heartbeat_runs_dreaming_and_goals_respecting_toggles(settings, mo
     )
     await runtime.heartbeat.tick(snapshot={"account_id": "", "control_state": "off", "hot_topics": []})
     assert set(dream_calls) == {"owner", "public"}
-    assert runtime.goals.get_goal(due_goal.id).status == "completed"
+    assert runtime.goals.get_goal(due_goal.id).status == "active"
+    assert runtime.goals.get_goal(due_goal.id).checkpoint.state.get("task_id")
