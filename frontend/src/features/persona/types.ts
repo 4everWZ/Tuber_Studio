@@ -281,11 +281,13 @@ export interface ActivityStateResponse {
   generated_at?: number;
   enabled: boolean;
   memory_dreaming_enabled?: boolean;
+  fictional_life_enabled?: boolean;
 }
 
 export interface ActivityStateSettingsResponse {
   always_on_activity_enabled: boolean;
   memory_dreaming_enabled: boolean;
+  fictional_life_enabled: boolean;
 }
 
 export interface MemoryDreamingCursor {

@@ -292,6 +292,7 @@ export function PersonalizationPage() {
     async (patch: {
       always_on_activity_enabled?: boolean;
       memory_dreaming_enabled?: boolean;
+      fictional_life_enabled?: boolean;
     }) => {
       if (savingRoutineSettings) return;
       setSavingRoutineSettings(true);
@@ -309,6 +310,7 @@ export function PersonalizationPage() {
                   ...prev,
                   enabled: updated.always_on_activity_enabled,
                   memory_dreaming_enabled: updated.memory_dreaming_enabled,
+                  fictional_life_enabled: updated.fictional_life_enabled,
                 }
               : prev
           );
@@ -324,6 +326,7 @@ export function PersonalizationPage() {
         const msg = `保存开关失败：${errorMessage(error)}`;
         if (patch.always_on_activity_enabled !== undefined) setActivityError(msg);
         if (patch.memory_dreaming_enabled !== undefined) setDreamingError(msg);
+        if (patch.fictional_life_enabled !== undefined) setActivityError(msg);
       } finally {
         setSavingRoutineSettings(false);
       }
@@ -807,6 +810,28 @@ export function PersonalizationPage() {
                   void handleToggleActivitySettings({
                     always_on_activity_enabled: event.target.checked,
                   });
+                }}
+              />
+            </label>
+
+            <label className={`personalization-row ${styles.row}`} htmlFor="fictional-life-enabled">
+              <span>
+                <strong id="fictional-life-label">角色虚构日常</strong>
+                <small id="fictional-life-desc">
+                  允许后台按时段构思角色故事；分享遵循渠道授权，故事不代表已经说过。
+                </small>
+              </span>
+              <input
+                id="fictional-life-enabled"
+                type="checkbox"
+                role="switch"
+                className={styles.switchInput}
+                aria-labelledby="fictional-life-label"
+                aria-describedby="fictional-life-desc"
+                disabled={!activityState || savingRoutineSettings}
+                checked={Boolean(activityState?.fictional_life_enabled)}
+                onChange={(event) => {
+                  void handleToggleActivitySettings({ fictional_life_enabled: event.target.checked });
                 }}
               />
             </label>

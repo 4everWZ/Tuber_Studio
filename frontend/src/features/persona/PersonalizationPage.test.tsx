@@ -108,6 +108,7 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
           return Response.json({
             always_on_activity_enabled: body?.always_on_activity_enabled ?? true,
             memory_dreaming_enabled: body?.memory_dreaming_enabled ?? true,
+            fictional_life_enabled: body?.fictional_life_enabled ?? false,
           });
         }
         if (url.includes("/api/v1/persona/activity-state") && method === "GET") {
@@ -162,6 +163,7 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
             summary: "[近期真实活动状态（深夜）]",
             enabled: true,
             memory_dreaming_enabled: true,
+            fictional_life_enabled: false,
           });
         }
         if (url.includes("/api/v1/persona/memory-dreaming/run") && method === "POST") {
@@ -307,6 +309,13 @@ describe("PersonalizationPage (Minimal ChatGPT-Style Settings)", () => {
         )
       ).toBe(true);
     });
+
+    const fictionSwitch = screen.getByRole("switch", { name: /角色虚构日常/ }) as HTMLInputElement;
+    expect(fictionSwitch.checked).toBe(false);
+    await user.click(fictionSwitch);
+    await waitFor(() => expect(fictionSwitch.checked).toBe(true));
+    expect(calls.some((c) => c.url.endsWith("/api/v1/persona/activity-state/settings") &&
+      c.body?.fictional_life_enabled === true)).toBe(true);
 
     // Background Memory Dreaming card: cursors, recent runs, T0 toggle, and manual trigger
     const dreamingCard = document.getElementById("memory-dreaming-card")!;
