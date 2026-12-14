@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .milestone_store import (
     PLANNER_TOOL_NAMES,
@@ -190,6 +190,7 @@ class GameCognitivePlanner:
     ) -> list[GameDirective]:
         snap = self._ensure_snapshot(game_id, epoch=epoch or 0)
         eff_epoch = snap.epoch if epoch is None else int(epoch)
+        existing_by_id = {d.action_id: d for d in snap.game_directives}
         directives: list[GameDirective] = []
         for item in actions:
             if isinstance(item, GameDirective):
@@ -200,6 +201,17 @@ class GameCognitivePlanner:
                 if raw.get("epoch") is None:
                     raw["epoch"] = eff_epoch
                 directive = GameDirective.model_validate(raw)
+            prior_snap = existing_by_id.get(directive.action_id)
+            if prior_snap is not None:
+                if prior_snap.action == directive.action and prior_snap.params == directive.params:
+                    continue
+                directive = directive.model_copy(update={"action_id": f"{directive.action_id}:{uuid4().hex[:6]}"})
+            prior_db = self.milestone_store.get_action_attempt(game_id, directive.action_id)
+            if prior_db is not None and (
+                prior_db["action"] != directive.action or prior_db["params"] != directive.params
+            ):
+                directive = directive.model_copy(update={"action_id": f"{directive.action_id}:{uuid4().hex[:6]}"})
+            existing_by_id[directive.action_id] = directive
             directives.append(directive)
         self.snapshots[game_id] = snap.model_copy(
             update={"game_directives": list(snap.game_directives) + directives, "updated_at": time.time()}
