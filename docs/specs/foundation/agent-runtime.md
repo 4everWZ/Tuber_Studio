@@ -115,7 +115,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
   - 非紧急门控（勿扰、冷却、每日上限、未回脉冲上限）在 `research_topic` 联网搜索之前执行，未回计数以 `operator_chat_turns` 号主最近回复自动清零；策略与状态经 `GET/PUT /api/v1/system/heartbeat` 暴露并在工坊设置页配置。
 - **自然口语简报：** 通过 L2 `self_model` 以 `Aqua` 第一人称自然口吻生成 1–2 句简短脉冲，经 `sanitize_pulse_text` 过滤堆栈、凭据及退役标签「工坊号主」，落盘 `agent_heartbeat_pulses` 并经 `agent/chat/heartbeat_feed.py` 幂等写入聊天流及 `GET /api/v1/agent/chat/events`。
 - **后台维护与目标节拍：** `HeartbeatService` 周期驱动 `MemoryDreamingService.run_once` 与 `AlwaysOnGoalRunner.step_due_goals`，在不抢占前台直接互动的前提下推进后台记忆整理与到期长期目标。
-- **角色虚构日常：** `persona.fictional_life_enabled` 为 T0 持久开关，新装默认关闭；可通过控制面或 `PUT /api/v1/persona/activity-state/settings` 的 `fictional_life_enabled` 字段启停，不支持临时覆盖或排班。开启后复用心跳和后台推理车道，按账号、角色和本地四时段幂等生成，可选择无事发生并保留跨日意图。使用当前角色卡、获准公开的活动及记忆、可核验日历和仍可分享的旧故事；私有来源不能进入公开故事。故事是虚构材料，不代表已说过或平台送达。角色卡版本随事件保存，修改卡片不清除同角色历史；角色或账号切换与关闭开关时，在途结果不落库。撤回公开授权或归档后，相关故事及依赖它的后续故事不再提供公开引用。冬至日期当前覆盖 UTC+8 地区 2026–2029，来自[香港天文台历法表](https://www.hko.gov.hk/en/gts/time/conversion.htm)；范围外不猜测日期，圣诞日历来源为[美国国会图书馆](https://www.loc.gov/item/today-in-history/december-25/)。
+- **角色虚构日常：** `persona.fictional_life_enabled` 为 T0 持久开关，新装默认关闭；可通过控制面或 `PUT /api/v1/persona/activity-state/settings` 的 `fictional_life_enabled` 字段启停，不支持临时覆盖或排班。开启后复用心跳和后台推理车道，按账号、角色和本地四时段幂等生成，可选择无事发生并保留跨日意图。使用当前角色卡、已核验观看与公开游戏进度、公开记忆、可核验日历和仍可分享的旧故事；不读取旧动态正文，私有来源不能进入公开故事。故事是虚构材料，不代表已说过或平台送达。角色卡版本随事件保存，修改卡片不清除同角色历史；角色或账号切换与关闭开关时，在途结果不落库。撤回公开授权或归档后，相关故事及依赖它的后续故事不再提供公开引用。冬至日期当前覆盖 UTC+8 地区 2026–2029，来自[香港天文台历法表](https://www.hko.gov.hk/en/gts/time/conversion.htm)；范围外不猜测日期，圣诞日历来源为[美国国会图书馆](https://www.loc.gov/item/today-in-history/december-25/)。
 
 ### Always-On 长期目标引擎（`agent/goals/`）
 

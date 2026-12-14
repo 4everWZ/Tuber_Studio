@@ -803,9 +803,6 @@ async def run_always_on_maintenance(
             source_list = [LifeSource(id="watched_video:" + str(item["bvid"]),
                                       text=json.dumps(item, ensure_ascii=False), scope="public")
                            for item in factual.get("recent_watches", []) if item.get("bvid") and item.get("title")]
-            source_list.extend(LifeSource(id="dynamic:" + str(item["id"]),
-                                          text=json.dumps(item, ensure_ascii=False), scope="public")
-                               for item in factual.get("recent_dynamics", []) if item.get("id"))
             source_list.extend(LifeSource(id="game:" + str(item["game"]) + ":" + str(item["recorded_at"]),
                                           text=json.dumps(item, ensure_ascii=False), scope="public")
                                for item in factual.get("game_milestones", []) if item.get("game"))
@@ -814,7 +811,8 @@ async def run_always_on_maintenance(
                 source_list.extend(LifeSource(id="public_memory:" + str(item["id"]),
                                               text=str(item["content"]), scope="public")
                                    for item in memory.for_prompt("public", character_id=char_id, limit=10))
-            sources = tuple(source_list)
+            sources = tuple(source for source in source_list
+                            if service._source_current(source.model_dump(), account_id, char_id))
 
             def authorized():
                 current = getattr(runtime, "character", {}) or {}

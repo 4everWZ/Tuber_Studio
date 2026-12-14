@@ -96,6 +96,10 @@ async def test_heartbeat_uses_existing_lane_once_and_respects_switch(runtime, mo
         calls.append(messages)
         return {"event": "今天画了一张虚构贺卡", "next_intent": "明天继续"}
     monkeypatch.setattr(runtime.operation_llm, "generate_json", generate)
+    monkeypatch.setattr(runtime.activity_state, "snapshot", lambda *args, **kwargs: {
+        "recent_watches": [{"bvid": "BVpartial", "title": "尚未看完"}],
+        "recent_dynamics": [{"id": 1, "content": "旧动态的独特文风"}], "game_milestones": [],
+    })
     controls = PersonaControlProvider()
     await controls.apply_op(runtime, ControlOp(domain="persona", target="memory_dreaming_enabled", value=False),
                             scope="persistent")
@@ -108,6 +112,7 @@ async def test_heartbeat_uses_existing_lane_once_and_respects_switch(runtime, mo
     first, _ = await run_always_on_maintenance(runtime, runtime.store, **args)
     second, _ = await run_always_on_maintenance(runtime, runtime.store, **args)
     assert len(calls) == 1 and first["fictional_life"]["event_id"] == second["fictional_life"]["event_id"]
+    assert "旧动态的独特文风" not in str(calls[0]) and "尚未看完" not in str(calls[0])
     await controls.apply_op(runtime, ControlOp(domain="persona", target="fictional_life_enabled", value=False),
                             scope="persistent")
     await run_always_on_maintenance(runtime, runtime.store, **(args | {"now": now + 86400}))
