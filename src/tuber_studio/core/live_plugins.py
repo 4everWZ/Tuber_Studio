@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import Field
 
 from .models import StrictModel
+from .plugins import PluginMeta
 
 PluginCategory = Literal["game", "show", "music", "capability"]
 PluginSlot = Literal["stage_activity", "canvas_overlay", "audio_stage", "none"]
@@ -95,6 +96,29 @@ class PluginManifest(StrictModel):
     supports_live_tool: bool = False
     live_tool_schema: dict[str, Any] | None = None
     supports_chat_control: bool = True
+
+    def to_plugin_meta(self) -> PluginMeta:
+        """Convert this LivePlugin manifest to a unified L0 PluginMeta."""
+        capabilities = [f"category:{self.category}"]
+        for slot in self.exclusive_slots:
+            if slot != "none":
+                capabilities.append(f"slot:{slot}")
+        if self.supports_live_tool:
+            capabilities.append("live_tool")
+        if self.supports_chat_control:
+            capabilities.append("chat_control")
+        for spec in self.actions:
+            capabilities.append(f"action:{spec.action}")
+        return PluginMeta(
+            id=self.id,
+            domain="live",
+            name=self.name,
+            description=self.description,
+            default_enabled=self.default_enabled,
+            requires=list(self.requires),
+            capabilities=capabilities,
+            origin="builtin",
+        )
 
 
 class LivePluginSessionConfig(StrictModel):

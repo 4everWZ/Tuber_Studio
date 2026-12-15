@@ -11,6 +11,20 @@
 - 观看取可用字幕和真实帧，保留分 P、时码和来源。日常取帧走当前视觉 Provider，部署压测独立进行。画面失败时有字幕则继续，并在该条详情记录原因。补读和续跑优先复用已读材料、工具结果与已校验候选。
 - 新增或修改业务开关、配额、预设、场次或排班配置时，必须在所属域的 control_specs.py 声明 ControlFieldSpec（含 T0/T1/T2 风险分级、支持的作用域与 Pydantic 绑定），禁止在 Chat Router、路由层或前端私自维护分散字段表；支持临时生效的配置须接入对应域的 overrides 与 schedules 生命周期清理，自动发布/凭据/登录/清库固定标 T2 并经架构覆盖守卫测试校验。
 
+## Everything Plugin 与全仓面向协议去耦合（全局架构铁律）
+
+- 所有可扩展能力必须通过 L0 `core/plugins.py`（`PluginMeta` / `PluginRegistry` / `PluginHub`）声明协议与元数据并注册到对应扩展域：
+  - `channel`（含 `ChannelPlugin` 与 `VisualChannelProfile`，保证后续 QQ / 微信等渠道零核心改造即可插拔接入）
+  - `observation`（常驻/异步观察插件）
+  - `meme_source`（Pull / Push 表情与素材来源）
+  - `image_backend`（配图与生图后端）
+  - `video_template` / `video_media_slot` / `video_audio_pack`（视频模板、媒体槽位与音轨包）
+  - `skill`（Agent 技能插件）
+  - `live`（直播互动能力与游戏插件）
+- 核心编排器（`heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session`）严禁按具体平台、渠道、角色卡、基座模型、LoRA、视频模板或素材源 ID 编写硬编码分支，也严禁直接导入具体插件实现子模块（仅允许依赖协议、Registry 或 Hub）；具体插件仅在 `app/plugin_wiring.py` 或 `register_builtin_*` 装配入口完成注册组装。
+- 全仓 `L0`–`L4`（含 `L2`）禁止新增超过 1,000 行的上帝文件；触及既有超限历史模块（如 `meme_harvester.py`）时必须先拆分再扩展。
+- 所有插件执行必须做单插件故障隔离（通过 `run_isolated` 包装，异常降级为 `degraded` 健康状态，禁止单插件故障拖垮主链路或同轮其它插件）；`omni-avatar-api` 推理与媒体服务侧必须保持 100% 角色无关、渠道无关与基座模型无关。
+
 ## 角色、模型与生成
 
 - 各渠道使用当前选中的角色卡。编辑覆盖卡片，内置预设历史由 Git 管理。已有回执的内部角色关联继续可查。新增表情使用共享图库。默认演出使用图片／GIF，Live2D 可选。素材来源用于署名和追溯，安装检查实际文件和兼容性。

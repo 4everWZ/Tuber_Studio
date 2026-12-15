@@ -5112,6 +5112,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/channels/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Channel Profiles */
+        get: operations["list_channel_profiles_api_v1_system_channels_profiles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/heartbeat": {
         parameters: {
             query?: never;
@@ -5145,6 +5162,40 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List System Plugins */
+        get: operations["list_system_plugins_api_v1_system_plugins_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/plugins/{domain}/{plugin_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update System Plugin */
+        patch: operations["update_system_plugin_api_v1_system_plugins__domain___plugin_id__patch"];
         trace?: never;
     };
     "/api/v1/system/providers/check": {
@@ -5610,6 +5661,14 @@ export interface components {
             /** Stamp */
             stamp: string;
             topic_source?: components["schemas"]["TopicSource"] | null;
+        };
+        /**
+         * ChannelProfilesResponse
+         * @description Declared visual channel capability profiles from the channel registry.
+         */
+        ChannelProfilesResponse: {
+            /** Profiles */
+            profiles: components["schemas"]["VisualChannelProfile"][];
         };
         /** ChatIntent */
         ChatIntent: {
@@ -7028,6 +7087,115 @@ export interface components {
              */
             video_mode: "commentary" | "daily_vlog" | "watched_roundup" | "project_showcase" | "explainer" | "self_intro";
         };
+        /**
+         * PluginHealth
+         * @description Point-in-time health and enablement snapshot for a single plugin.
+         */
+        PluginHealth: {
+            /** Checked At */
+            checked_at?: number;
+            /**
+             * Domain
+             * @enum {string}
+             */
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live";
+            /** Enabled */
+            enabled: boolean;
+            /** Last Error */
+            last_error?: string | null;
+            /** Plugin Id */
+            plugin_id: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "degraded" | "disabled" | "error";
+        };
+        /**
+         * PluginListResponse
+         * @description Unified plugin metadata, health, and domain listing response.
+         */
+        PluginListResponse: {
+            /** Domains */
+            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live")[];
+            /** Health */
+            health: components["schemas"]["PluginHealth"][];
+            /** Plugins */
+            plugins: components["schemas"]["PluginMeta"][];
+        };
+        /**
+         * PluginMeta
+         * @description Canonical metadata describing a plugin across any L0 domain.
+         */
+        PluginMeta: {
+            /** Capabilities */
+            capabilities?: string[];
+            /** Config Schema */
+            config_schema?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Default Enabled
+             * @default true
+             */
+            default_enabled: boolean;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Domain
+             * @enum {string}
+             */
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live";
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Origin
+             * @default builtin
+             * @enum {string}
+             */
+            origin: "builtin" | "local_dir" | "entry_point";
+            /** Requires */
+            requires?: string[];
+            /**
+             * Version
+             * @default 1.0.0
+             */
+            version: string;
+        };
+        /**
+         * PluginPatchRequest
+         * @description Partial update payload for enabling/disabling or configuring a plugin.
+         */
+        PluginPatchRequest: {
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            } | null;
+            /** Enabled */
+            enabled?: boolean | null;
+        };
+        /**
+         * PluginUpdateResponse
+         * @description Updated plugin metadata, health snapshot, and saved configuration.
+         */
+        PluginUpdateResponse: {
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
+            health: components["schemas"]["PluginHealth"];
+            meta: components["schemas"]["PluginMeta"];
+        };
         /** Proposal */
         Proposal: {
             correction?: components["schemas"]["VoiceCorrection"] | null;
@@ -7520,6 +7688,72 @@ export interface components {
              * @enum {string}
              */
             mime_type: "image/png" | "image/jpeg" | "image/webp" | "video/mp4" | "video/webm";
+        };
+        /**
+         * VisualChannelProfile
+         * @description Declarative visual capability, latency, and delivery constraints for a channel.
+         */
+        VisualChannelProfile: {
+            /** Allowed Meme Scopes */
+            allowed_meme_scopes?: ("all_channels" | "interaction_only")[];
+            /** Allowed Mimes */
+            allowed_mimes?: string[];
+            /** Channel Id */
+            channel_id: string;
+            /**
+             * Default Aspect Ratio
+             * @default 1:1
+             * @enum {string}
+             */
+            default_aspect_ratio: "1:1" | "3:4" | "4:3" | "16:9" | "9:16";
+            /**
+             * Deferred Generation Allowed
+             * @default false
+             */
+            deferred_generation_allowed: boolean;
+            /**
+             * Delivery Style
+             * @default bundled
+             * @enum {string}
+             */
+            delivery_style: "bundled" | "separate_message";
+            /**
+             * Latency Budget
+             * @enum {string}
+             */
+            latency_budget: "instant_only" | "fast_preferred" | "async_ok";
+            /**
+             * Max Attachments
+             * @default 1
+             */
+            max_attachments: number;
+            /**
+             * Max Bytes
+             * @default 8388608
+             */
+            max_bytes: number;
+            /**
+             * Meme Send Rate Cap
+             * @default 0
+             */
+            meme_send_rate_cap: number;
+            /** Platform */
+            platform: string;
+            /**
+             * Supports Comment Card
+             * @default false
+             */
+            supports_comment_card: boolean;
+            /**
+             * Supports Evidence Plus Reaction
+             * @default false
+             */
+            supports_evidence_plus_reaction: boolean;
+            /**
+             * Supports Generated Illustration
+             * @default true
+             */
+            supports_generated_illustration: boolean;
         };
         /**
          * VisualSelfAnchorSettings
@@ -41552,6 +41786,98 @@ export interface operations {
             };
         };
     };
+    list_channel_profiles_api_v1_system_channels_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelProfilesResponse"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     heartbeat_settings_api_v1_system_heartbeat_get: {
         parameters: {
             query?: never;
@@ -41756,6 +42082,199 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_system_plugins_api_v1_system_plugins_get: {
+        parameters: {
+            query?: {
+                domain?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginListResponse"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_system_plugin_api_v1_system_plugins__domain___plugin_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                domain: string;
+                plugin_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginUpdateResponse"];
                 };
             };
             /** @description Invalid request parameters */

@@ -21,6 +21,7 @@ from ...core.live_plugins import (
     PluginSlot,
     RotationTrigger,
 )
+from ...core.plugins import PluginDomain, PluginHealth, PluginHealthStatus, PluginMeta
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -80,6 +81,55 @@ class LivePluginRegistry:
 
     def list_manifests(self) -> list[PluginManifest]:
         return [PluginManifest.model_validate(plugin.manifest) for plugin in self._plugins.values()]
+
+    def list_plugin_meta(self) -> list[PluginMeta]:
+        """Return unified L0 PluginMeta objects for all registered live plugins."""
+        return [manifest.to_plugin_meta() for manifest in self.list_manifests()]
+
+    def health_snapshot(self, host: LiveSessionHost | None = None) -> list[PluginHealth]:
+        """Return unified PluginHealth snapshots for all registered live plugins."""
+        cfg = self.config()
+        enabled_set = set(cfg.enabled_plugins)
+        now = time.time()
+        snapshots: list[PluginHealth] = []
+        for pid, plugin in self._plugins.items():
+            enabled = pid in enabled_set
+            if not enabled:
+                snapshots.append(
+                    PluginHealth(
+                        plugin_id=pid,
+                        domain="live",
+                        enabled=False,
+                        status="disabled",
+                        reason="disabled",
+                        checked_at=now,
+                    )
+                )
+                continue
+            status: PluginHealthStatus = "ready"
+            reason = ""
+            last_error: str | None = None
+            if host is not None:
+                try:
+                    active = bool(plugin.is_active(host))
+                    plugin.status(host)
+                    reason = "active" if active else ""
+                except Exception as exc:
+                    status = "error"
+                    reason = type(exc).__name__
+                    last_error = f"{type(exc).__name__}: {exc}"
+            snapshots.append(
+                PluginHealth(
+                    plugin_id=pid,
+                    domain="live",
+                    enabled=True,
+                    status=status,
+                    reason=reason,
+                    last_error=last_error,
+                    checked_at=now,
+                )
+            )
+        return snapshots
 
     def default_config(self) -> LivePluginSessionConfig:
         """Compute default plugin configuration from registered plugin manifests."""
@@ -779,3 +829,71 @@ class LivePluginRegistry:
             if ctx:
                 contexts.append({"plugin_id": pid, **ctx})
         return contexts
+
+
+class LivePluginRegistryAdapter:
+    """Adapter exposing LivePluginRegistry through the unified PluginHub interface."""
+
+    domain: PluginDomain = "live"
+
+    def __init__(
+        self,
+        registry: LivePluginRegistry,
+        *,
+        host_provider: Callable[[], LiveSessionHost | None] | None = None,
+    ) -> None:
+        self.registry = registry
+        self._host_provider = host_provider
+
+    def list_meta(self) -> list[PluginMeta]:
+        return self.registry.list_plugin_meta()
+
+    def list_health(self) -> list[PluginHealth]:
+        host = self._host_provider() if self._host_provider is not None else None
+        return self.registry.health_snapshot(host=host)
+
+    def is_enabled(self, plugin_id: str) -> bool:
+        return plugin_id in set(self.registry.config().enabled_plugins)
+
+    def set_enabled(self, plugin_id: str, enabled: bool) -> bool:
+        if self.registry.get(plugin_id) is None:
+            raise ValueError(f"未知插件: {plugin_id}")
+        base = self.registry.base_config()
+        flag = bool(enabled)
+        enabled_list = list(base.enabled_plugins)
+        rotation_pool = list(base.rotation_pool)
+        active_slots = dict(base.active_slot_plugins)
+        if flag:
+            if plugin_id not in enabled_list:
+                enabled_list.append(plugin_id)
+        else:
+            enabled_list = [pid for pid in enabled_list if pid != plugin_id]
+            rotation_pool = [pid for pid in rotation_pool if pid != plugin_id]
+            active_slots = {slot: pid for slot, pid in active_slots.items() if pid != plugin_id}
+            for slot, pid in list(self.registry._runtime_active_slots.items()):
+                if pid == plugin_id:
+                    self.registry._runtime_active_slots.pop(slot, None)
+        self.registry.save_config(
+            base.model_copy(
+                update={
+                    "enabled_plugins": enabled_list,
+                    "rotation_pool": rotation_pool,
+                    "active_slot_plugins": active_slots,
+                }
+            )
+        )
+        return flag
+
+    def get_config(self, plugin_id: str) -> dict[str, Any]:
+        return deepcopy(self.registry.config().plugin_settings.get(plugin_id, {}))
+
+    def set_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        if self.registry.get(plugin_id) is None:
+            raise ValueError(f"未知插件: {plugin_id}")
+        if not isinstance(config, dict):
+            raise ValueError("Plugin config must be a dict")
+        base = self.registry.base_config()
+        settings = dict(base.plugin_settings)
+        settings[plugin_id] = deepcopy(config)
+        self.registry.save_config(base.model_copy(update={"plugin_settings": settings}))
+        return deepcopy(config)

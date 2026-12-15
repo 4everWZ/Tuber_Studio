@@ -35,6 +35,7 @@ from .routes import (
     register_operations_channel_routes,
     register_operations_routes,
     register_persona_routes,
+    register_plugin_routes,
     register_system_routes,
     register_video_production_routes,
 )
@@ -99,6 +100,7 @@ def register_all_routes(
     app.state.operator_chat = operator_chat
     register_control_routes(app, runtime, operator_chat, auth.require_admin)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
+    register_plugin_routes(app, runtime, auth)
     register_persona_routes(app, settings, runtime, store, comments, memes, auth.require_admin)
     register_operations_routes(
         app, runtime, store, account, comments, browsing, dynamics, messages, auth.require_admin

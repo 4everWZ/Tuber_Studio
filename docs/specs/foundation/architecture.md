@@ -61,7 +61,7 @@ flowchart TD
 
 - **跨域协调：** `operations` 与 `live` 严禁直接互导；需状态互知时，由 `L0 core` 定义轻量协议／接口，或由 `L4 app/lifespan.py` 在装配期注入只读探针与回调。`agent` 访问 `operations` 或 `live` 仅限经 `operations/facade.py` 与 `live/facade.py` 暴露的窄门面。
 - **凭据下沉：** B 站账号与凭据仅由 `infra/platforms/bilibili/account.py` 持有；业务层禁止直接访问凭据文件或绕过 `account.py`。
-- **单文件上限：** `L3` 与 `L4` 下的每个 `.py` 文件必须严格保持在 **1,000 行以内**。
+- **单文件上限：** `L3` 与 `L4` 下的每个 `.py` 文件必须严格保持在 **1,000 行以内**；全仓 `L0`–`L4`（含 `L2`）禁止新增超过 **1,000 行**的模块（历史超限模块见 `tests/architecture/test_plugin_boundaries.py` 有界豁免清单，触及即拆）。
 
 ## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
 
@@ -88,6 +88,27 @@ flowchart TD
 | 检查项 | 门禁命令 / 位置 | 校验内容 |
 | --- | --- | --- |
 | Python AST 与文件行数守卫 | `tests/architecture/test_layer_boundaries.py` | 根目录洁净度、DAG 分层、域/双管线隔离、凭据边界、无环依赖、测试零互导、`L3/L4 < 1000` 行 |
+| Everything Plugin 边界与全仓行数守卫 | `tests/architecture/test_plugin_boundaries.py` | 核心编排器禁止直导具体插件实现、`L0`–`L4` 禁止新增 `> 1000` 行文件、Remotion 模板/Manifest/TS 注册表一致性 |
 | 控制面覆盖守卫 | `tests/architecture/test_control_plane_coverage.py` | 四域核心 Pydantic 配置 100% 注册至 `control_specs.py` 或声明豁免、`*_auto_publish`/`auto_send` 固定 `T2` |
 | OpenAPI 契约漂移 | `tools/ci/export_openapi.py --check` / `pnpm --dir frontend run check:openapi` | `/api/v1/*` 域名白名单、`ErrorEnvelope`、前端 `schema.d.ts` 一致性 |
 | 代码与脱敏规范 | `tools/ci/check_style.py` / `tools/check_release_privacy.py` | Ruff lint/format 与零私网 IP/主机名/个人路径/UID 泄漏 |
+
+## 六、Everything Plugin 协议注册与面向协议去耦合
+
+全仓可扩展能力统一收敛于 L0 `src/tuber_studio/core/plugins.py`（`PluginMeta`、`PluginRegistry`、`PluginHub`），覆盖七大扩展域：
+
+| 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
+| --- | --- | --- |
+| `channel` | `ChannelPlugin`、`VisualChannelProfile` | 各外部社交/消息渠道（如 B 站及后续 QQ / 微信等），零核心改动插拔接入 |
+| `observation` | `ObservationPlugin` | `agent/observations/*` 常驻与异步观察源 |
+| `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
+| `image_backend` | `ImageBackendPlugin` | `infra/media/image_backends/*`（如 `omni_gateway`） |
+| `video`（`video_template` / `video_media_slot` / `video_audio_pack`） | 视频模板、媒体槽位与音轨包协议 | `agent/skills/video_plugins/showcase/*` 与 `remotion-studio/src/templates/` |
+| `skill` | Agent 技能插件协议 | Agent 工具与技能包注册 |
+| `live` | `LivePlugin`（`core/live_plugins.py`） | `live/plugins/*` 直播游戏、互动节目与共存能力 |
+
+**去耦合与隔离铁律：**
+
+- **编排器零直连：** `heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session` 等核心编排器仅依赖协议、Registry 或 Hub，禁止按平台/渠道/角色/基座模型/LoRA/模板/源 ID 硬编码分支或导入具体插件实现子模块。
+- **装配集中在顶层：** 具体插件实现仅在 `app/plugin_wiring.py` 或各域 `register_builtin_*` 装配入口注册进 `PluginHub`。
+- **单插件故障隔离与外部服务无关性：** 插件调用须经 `run_isolated` 隔离执行并维护 `degraded` 健康状态，单插件异常不得影响主链路；`omni-avatar-api` 服务侧保持 100% 角色无关、渠道无关与基座模型无关。

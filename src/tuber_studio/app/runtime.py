@@ -53,6 +53,7 @@ from ..persona.memory.fts_index import EpisodicFtsIndex
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
 from .live_frame import build_live_world_state_messages
+from .plugin_wiring import build_runtime_plugin_hub
 
 
 def _comment_actor_formatter(event):
@@ -121,6 +122,7 @@ class Runtime:
             social_graph=self.social_graph,
         )
         self.live_facade = create_live_facade(self.live)
+        self.plugins = build_runtime_plugin_hub(self)
         self.visual_provider = None
         self.tool_registry = build_default_tool_registry(
             daily_memory=self.daily_memory,
