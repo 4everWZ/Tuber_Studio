@@ -3,6 +3,8 @@
 // landmarks at -2/3 and 2/3. The belly profile is [y, x, half width].
 // A two-value entry is an unskewed cross section given by its centre in layer 01.
 // Negative distance covers the part of the root hidden inside the dress.
+// Stance legs are ordered from screen left to right. Angles are outward
+// from forward in degrees. Support is the share of the pose carried by each leg.
 const q = {
   neck: [819, 965],
   chest: 1095,
@@ -11,6 +13,25 @@ const q = {
   sole: 2146,
   skirtWidth: 485,
   amplitude: 1,
+  stance: {
+    split: 796, bridge: 17, thigh: 1710, knee: 1810, ankle: 1964, cut: 1984, feather: 4,
+    footLength: 154, footRadius: 80, elevation: 0.28,
+    shoe: {
+      welt: 27, toeHeight: 52, cup: 118, rearWidth: 0.89, line: 4,
+      // Cross sections of the exposed sock: half width, height above ground,
+      // distance forward. The last two describe the curved toe opening.
+      opening: [[67, 146, 0], [68, 124, 0], [66, 100, 17], [61, 95, 40], [53, 83, 62], [37, 76, 76], [0, 69, 85]],
+      strap: [70, 117, 23, 0.30, 18],
+      trim: { center: [60, 83, 43], samples: [[626, 2033], [966, 2033]], bow: true },
+      lining: ['#b5a1d1', '#e9ddf1', '#fff7fd', '#fff8fc', '#fcf5fc', '#fbf3fc', '#f7ebfc', '#e8d7f3', '#b59acf'],
+      patent: ['#171637', '#434e9a', '#24245b', '#343d88', '#3b4596', '#292c72', '#141534'],
+      sparkle: 1,
+    },
+    legs: [
+      { hipX: 707, kneeX: 691, heelX: 686, plantX: 680, turnout: 14, support: 0.5 },
+      { hipX: 900, kneeX: 904, heelX: 906, plantX: 923, turnout: 14, support: 0.5 },
+    ],
+  },
   tail: {
     pelvis: [819, 1370],
     halfSpan: 615,
@@ -57,6 +78,23 @@ const mature = {
   sole: 2412,
   skirtWidth: 432,
   amplitude: 1.12,
+  stance: {
+    split: 676, bridge: 48, thigh: 1588, knee: 1730, ankle: 2170, cut: 2194, feather: 8,
+    footLength: 185, footRadius: 54, elevation: 0.43,
+    shoe: {
+      welt: 19, toeHeight: 47, cup: 136, rearWidth: 0.74, line: 2.6,
+      opening: [[34, 177, 0], [33, 141, 0], [33, 129, 20], [36, 99, 70], [38, 78, 112], [34, 67, 119], [24, 61, 121], [0, 59, 122]],
+      strap: [43, 145, 22, 0.32, 17],
+      trim: { center: [36, 113, 50], samples: [[515, 2253], [821, 2253]], bow: false },
+      lining: ['#ce8f89', '#f8d5ce', '#faded7', '#fddfd8', '#ffdfd6', '#fbdcd6', '#fcded6', '#fbdcd5', '#f2c5bb', '#d78d8a'],
+      patent: ['#14152f', '#47578c', '#232a52', '#363c6e', '#3b457c', '#2e3466', '#141534'],
+      sparkle: 0.58,
+    },
+    legs: [
+      { hipX: 613, kneeX: 571, heelX: 548, plantX: 539, turnout: 10, support: 0.36 },
+      { hipX: 791, kneeX: 803, heelX: 788, plantX: 764, turnout: 8, support: 0.64 },
+    ],
+  },
   tail: {
     pelvis: [707, 1300],
     halfSpan: 410,
