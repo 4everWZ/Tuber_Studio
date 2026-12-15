@@ -74,6 +74,7 @@ export function healFeatures(target, features, createCanvas) {
     const patch = texture(createCanvas, rect, { willReadFrequently: true });
     patch.context.fill(new Path2D(mask));
     const maskData = patch.context.getImageData(0, 0, width, height).data;
+    patch.canvas.width = 0;
     const cured = target.context.getImageData(x - baseX, y - baseY, width, height);
     const pixels = cured.data;
     const samples = collectSkin(maskData, pixels, width, height);

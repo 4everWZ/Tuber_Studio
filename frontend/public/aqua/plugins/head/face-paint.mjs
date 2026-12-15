@@ -105,7 +105,7 @@ function drawLashes(ctx, eye, upper, lower, blink) {
   ctx.globalAlpha = 1;
 }
 
-export function paintEye(target, eye, source, { blink, gazeX, gazeY }) {
+export function paintEye(target, eye, source, { blink, gazeX, gazeY }, [originX, originY] = [0, 0]) {
   const { context: ctx, rect: [x, y, width, height] } = target;
   ctx.clearRect(x, y, width, height);
   const eased = blink ** 0.85;
@@ -124,7 +124,7 @@ export function paintEye(target, eye, source, { blink, gazeX, gazeY }) {
     const [sx, sy, sw, sh] = eye.iris;
     const ix = sx + eye.travel[0] * gazeX;
     const iy = sy + eye.travel[1] * gazeY + eye.blinkGlobe * eased;
-    ctx.drawImage(source, sx, sy, sw, sh, ix, iy, sw, sh);
+    ctx.drawImage(source, sx - originX, sy - originY, sw, sh, ix, iy, sw, sh);
     const shine = verticalGradient(ctx, y + height * 0.27 + height * 0.28 * eased, height * 0.45, [
       [0, '#33276550'], [0.4, '#33276512'], [1, '#33276500'],
     ]);

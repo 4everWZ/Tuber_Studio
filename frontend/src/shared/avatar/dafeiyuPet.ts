@@ -31,9 +31,12 @@ interface PetRuntimeOptions {
 }
 
 export async function mountLocalPet(canvas: HTMLCanvasElement, options: PetRuntimeOptions): Promise<PetRuntime> {
-  const moduleUrl = studioPath(import.meta.env.DEV
+  // A relative dynamic import gets Vite's ?import query even with @vite-ignore.
+  // Resolve the public file on this origin so the browser loads its own ESM graph.
+  const modulePath = studioPath(import.meta.env.DEV
     ? "/aqua/characters/dafeiyu/index.mjs"
     : "/static/aqua/characters/dafeiyu/index.mjs");
+  const moduleUrl = new URL(modulePath, window.location.origin).href;
   const { mountDafeiyu } = await import(/* @vite-ignore */ moduleUrl) as {
     mountDafeiyu(canvas: HTMLCanvasElement, options: PetRuntimeOptions): Promise<PetRuntime>;
   };

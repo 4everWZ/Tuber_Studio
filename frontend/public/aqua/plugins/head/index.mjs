@@ -1,18 +1,17 @@
 import { paintBrow, paintEye, paintMouth } from './face-paint.mjs';
-import { depthAt, followHair, makeProjection, smoothstep, surfaceMesh } from './surface.mjs';
+import { makeProjection, surfaceMesh } from './surface.mjs';
 import { defaultCanvas, healFeatures, paintNeck, paintSource, paintUnderlay, texture, trimTexture } from './textures.mjs';
 
 const STATIC = Object.freeze({ yaw: 0, blink: 0, gazeX: 0, gazeY: 0, speech: 0 });
 const identity = (x, y) => [x, y];
 
-function layer(target, order, step, project, dynamic = false) {
-  const mesh = surfaceMesh(target.rect, step);
+function layer(target, order, step, surface, dynamic = false) {
+  const mesh = surfaceMesh(target.rect, step, surface);
   return {
     mesh,
     source: target.canvas,
     order,
     textureRevision: dynamic ? 0 : undefined,
-    project,
   };
 }
 
@@ -23,12 +22,14 @@ function expressionPose(pose) {
   return {
     blink: quantize(pose.blink ?? 0),
     gazeX: quantize(pose.gazeX ?? 0),
-    gazeY: quantize(pose.gazeY ?? 0),
+    // Let the skull take part of a large nod so the pupil stays in the lid
+    // opening, including when looking diagonally down.
+    gazeY: quantize((pose.gazeY ?? 0) * (1 - 0.28 * Math.abs(pose.pitch ?? 0))),
     speech: quantize(pose.speech ?? 0),
   };
 }
 
-function bindHead(config, images, createCanvas) {
+function bindHead(config, images, createCanvas, imageOrigins) {
   const rear = texture(createCanvas, config.back.rect);
   paintUnderlay(rear, config.back.underpaint);
   paintSource(rear, images['02']);
@@ -38,52 +39,45 @@ function bindHead(config, images, createCanvas) {
     const target = texture(createCanvas, ear.rect);
     paintUnderlay(target, ear.underpaint);
     paintSource(target, images['04'], ear.mask);
-    return layer(target, 37, 18, (project, x, y) => project(x, y, depthAt(ear.depth, x, y)));
+    return layer(target, 37, 18, ear);
   });
   const face = texture(createCanvas, config.face.rect, { willReadFrequently: true });
   paintSource(face, images['04'], config.face.mask);
   healFeatures(face, [...config.eyes, ...config.brows, config.mouth], createCanvas);
   trimTexture(face, config.face.mask);
-  const faceProject = (project, x, y) => project(x, y, depthAt(config.face.depth, x, y));
 
+  const iris = images['05'];
+  const irisOrigin = imageOrigins['05'];
   const eyes = config.eyes.map(eye => {
     const target = texture(createCanvas, eye.rect);
     return {
-      command: layer(target, 44, 9, faceProject, true),
-      paint: pose => paintEye(target, eye, images['05'], pose),
+      command: layer(target, 44, 9, config.face, true),
+      paint: pose => paintEye(target, eye, iris, pose, irisOrigin),
     };
   });
   const brows = config.brows.map(brow => {
     const target = texture(createCanvas, brow.rect);
     return {
-      command: layer(target, 44, 9, faceProject, true),
+      command: layer(target, 44, 9, config.face, true),
       paint: pose => paintBrow(target, brow, pose),
     };
   });
   const mouth = texture(createCanvas, config.mouth.rect);
-  const mouthCommand = layer(mouth, 44, 9, faceProject, true);
+  const mouthCommand = layer(mouth, 44, 9, config.face, true);
 
   const fore = texture(createCanvas, config.fore.rect);
   paintSource(fore, images['06']);
   const commands = [
-    layer(rear, 20, 22, (project, x, y) => project(
-      x, y, depthAt(config.back.depth, x, y), followHair(config.back, y),
-    )),
-    layer(neck, config.neck.order ?? 25, 13, (project, x, y) => project(
-      x, y, config.neck.depth, 1 - smoothstep(config.neck.rect[1], config.neck.floor, y),
-    )),
+    layer(rear, 20, 22, config.back),
+    layer(neck, config.neck.order ?? 25, 13, config.neck),
     ...ears,
-    layer(face, 40, 13, faceProject),
+    layer(face, 40, 13, config.face),
     ...eyes.map(eye => eye.command),
     ...brows.map(brow => brow.command),
     mouthCommand,
-    layer(fore, 60, 19, (project, x, y, time) => {
-      const tuft = 1 - smoothstep(config.fore.tuft.tipY, config.fore.tuft.rootY, y);
-      const bend = Math.sin(time * 3.4) * tuft * tuft * config.fore.tuft.sway;
-      const depth = depthAt(config.fore.depth, x, y) + config.fore.tuft.depth * tuft;
-      return project(x + bend, y, depth, followHair(config.fore, y));
-    }),
+    layer(fore, 60, 19, config.fore),
   ];
+  commands.forEach((command, index) => { command.topologyId = index; });
 
   let previous = {};
   return {
@@ -107,11 +101,14 @@ function bindHead(config, images, createCanvas) {
       }
       previous = next;
 
-      const project = makeProjection(config.camera, pose.yaw ?? 0, body?.headPoint ?? identity);
+      const project = makeProjection(config.camera, pose.yaw ?? 0, body?.headPoint ?? identity, pose);
       for (const command of commands) {
-        command.mesh.update((x, y) => command.project(project, x, y, time));
+        command.mesh.update(project, time);
       }
       return commands;
+    },
+    dispose() {
+      for (const { source } of commands) source.width = 0;
     },
   };
 }
@@ -121,8 +118,8 @@ export const headPlugin = {
   domain: 'rig',
   apiVersion: 1,
   layerIds: ['02', '04', '05', '06'],
-  create({ rig, images, createCanvas = defaultCanvas }) {
+  create({ rig, images, createCanvas = defaultCanvas, imageOrigins = {} }) {
     if (!rig.head) throw new Error('Avatar form has no head rig');
-    return bindHead(rig.head, images, createCanvas);
+    return bindHead(rig.head, images, createCanvas, imageOrigins);
   },
 };

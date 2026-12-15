@@ -9,6 +9,30 @@ const layers = Object.freeze({
   '01': '01.png', '02': '02.png', '03': '03.png', '04': '04.png', '05': '05.png', '06': '06.png',
 });
 
+function enclosingRect(rectangles, padding = 0) {
+  const left = Math.min(...rectangles.map(([x]) => x)) - padding;
+  const top = Math.min(...rectangles.map(([, y]) => y)) - padding;
+  const right = Math.max(...rectangles.map(([x, , width]) => x + width)) + padding;
+  const bottom = Math.max(...rectangles.map(([, y, , height]) => y + height)) + padding;
+  return [left, top, right - left, bottom - top];
+}
+
+const transient = { retain: false };
+
+function sourcePlan(rig) {
+  const head = rig.head;
+  return {
+    // Pass originals to the binders once so each final material is painted directly.
+    '01': transient,
+    '02': transient,
+    '03': transient,
+    '04': transient,
+    // The gaze render is fractional. Keep the neighboring texels for the same filtering.
+    '05': { rect: enclosingRect(head.eyes.map(eye => eye.iris), 2), retain: true },
+    '06': transient,
+  };
+}
+
 export const dafeiyuCharacter = {
   id: 'dafeiyu',
   defaultForm: 'q',
@@ -20,7 +44,7 @@ export const dafeiyuCharacter = {
       head: qHeadRig,
     },
     mature: {
-      width: 1664, height: 2496, bounds: [140, -70, 1660, 2493], layers,
+      width: 1664, height: 2496, bounds: [-60, -70, 1460, 2493], layers,
       textureRegions: { '01': [612, 1193, 1580, 2380], '03': [203, 425, 1205, 2443] },
       body: matureBodyRig,
       head: matureHeadRig,
@@ -33,5 +57,6 @@ export function mountDafeiyu(canvas, options = {}) {
     ...options,
     character: dafeiyuCharacter,
     plugins: [bodyPlugin, headPlugin],
+    sourcePlan,
   });
 }

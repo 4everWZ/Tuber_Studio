@@ -32,12 +32,17 @@ export function articulateMotion() {
   const lean = spring(9.4, 0.96);
   const lift = spring(10.8, 0.85);
   const fabric = spring(6.7, 0.82);
+  // The chest catches up with the gaze before the weight shifts and the
+  // dress settles. Separate springs keep a reversal continuous at the waist.
+  const shoulders = spring(15, 0.95);
+  const pelvis = spring(10.5, 0.95);
+  const hem = spring(8, 0.8);
   const root = spring(9.1, 0.89);
   const middle = spring(6.3, 0.79);
   const fluke = spring(5.2, 0.68);
   const twist = spring(5.7, 0.83);
   return {
-    lean, lift, fabric, root, middle, fluke, twist,
+    lean, lift, fabric, shoulders, pelvis, hem, root, middle, fluke, twist,
     update(time, dt, pose, touch) {
       const work = pose.activity === 'working';
       const success = pose.activity === 'success';
@@ -47,6 +52,9 @@ export function articulateMotion() {
       const shove = applied ? Math.sin(Math.min(1, age / 0.19) * Math.PI / 2) * Math.exp(-age * 3.6) : 0;
       const side = touch?.x < 0.5 ? 1 : -1;
       const sway = Math.sin(time * (work ? 1.97 : 1.11));
+      const facing = advanceSpring(shoulders, pose.turn ?? 0, dt);
+      const weight = advanceSpring(pelvis, facing, dt);
+      advanceSpring(hem, weight, dt);
       const hip = advanceSpring(lean, pose.lean + 0.1 * pose.yaw + 0.12 * sway + shove * side * (pet ? 0.28 : 0.85), dt);
       advanceSpring(lift, pose.lift + (success ? 0.14 * (1 + Math.sin(time * 3.1)) : 0) + shove * (pet ? -0.15 : 0.55), dt);
       advanceSpring(fabric, hip + 0.18 * lean.speed, dt);

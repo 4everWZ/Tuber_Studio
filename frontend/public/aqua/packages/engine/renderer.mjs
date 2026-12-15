@@ -69,7 +69,9 @@ export class AvatarRenderer {
   #positionBytes = 0;
   #uv;
   #elements;
+  #vao;
   #textures = new Map();
+  #topologies = new Map();
   #maxTextureExtent;
   #hitPixels = new Uint8Array(5 * 5 * 4);
 
@@ -93,6 +95,7 @@ export class AvatarRenderer {
     this.#position = gl.createBuffer();
     this.#uv = gl.createBuffer();
     this.#elements = gl.createBuffer();
+    this.#vao = this.#createLayout(this.#uv, this.#elements);
     this.#maxTextureExtent = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), options.maxTextureExtent ?? 2048);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -160,6 +163,57 @@ export class AvatarRenderer {
     return entry.region;
   }
 
+  #createLayout(uv, elements) {
+    const gl = this.#gl;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#position);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, uv);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(1);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+    return vao;
+  }
+
+  #deleteTopology(topology) {
+    const gl = this.#gl;
+    gl.deleteVertexArray(topology.vao);
+    gl.deleteBuffer(topology.uv);
+    gl.deleteBuffer(topology.elements);
+  }
+
+  #bindTopology(id, pluginId, uvs, indices) {
+    const gl = this.#gl;
+    if (id == null) {
+      gl.bindVertexArray(this.#vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#uv);
+      gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STREAM_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
+      return;
+    }
+    // An ID identifies a plugin's stable topology for this scene. Deformed
+    // positions still stream every draw. Replace the layout if arrays change.
+    let pluginTopologies = this.#topologies.get(pluginId);
+    if (!pluginTopologies) {
+      pluginTopologies = new Map();
+      this.#topologies.set(pluginId, pluginTopologies);
+    }
+    const previous = pluginTopologies.get(id);
+    if (previous?.uvs === uvs && previous.indices === indices) {
+      gl.bindVertexArray(previous.vao);
+      return;
+    }
+    if (previous) this.#deleteTopology(previous);
+    const uv = gl.createBuffer();
+    const elements = gl.createBuffer();
+    const vao = this.#createLayout(uv, elements);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    pluginTopologies.set(id, { uvs, indices, uv, elements, vao });
+  }
+
   draw(command, frame, pluginId) {
     const gl = this.#gl;
     const { positions, uvs, indices } = command.mesh;
@@ -168,22 +222,15 @@ export class AvatarRenderer {
       throw new TypeError('Mesh buffers must contain Float32 XY/UV and Uint16 indices.');
     }
     const textureRegion = this.#bindTexture(command, frame, pluginId);
-    gl.uniform4fv(this.#uniform.textureRegion, textureRegion);
+    gl.uniform4fv(this.#uniform.textureRegion, command.uvRegion ?? textureRegion);
     gl.uniform1f(this.#uniform.opacity, command.opacity ?? 1);
+    this.#bindTopology(command.topologyId, pluginId, uvs, indices);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.#position);
     if (this.#positionBytes < positions.byteLength) {
       this.#positionBytes = positions.byteLength;
       gl.bufferData(gl.ARRAY_BUFFER, this.#positionBytes, gl.STREAM_DRAW);
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, positions);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.#uv);
-    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STREAM_DRAW);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(1);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.#elements);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
     gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
   }
 
@@ -206,13 +253,23 @@ export class AvatarRenderer {
     return false;
   }
 
-  clearTextures() {
-    for (const entry of this.#textures.values()) this.#gl.deleteTexture(entry.native);
+  clearScene() {
+    const gl = this.#gl;
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    for (const entry of this.#textures.values()) gl.deleteTexture(entry.native);
     this.#textures.clear();
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    for (const pluginTopologies of this.#topologies.values()) {
+      for (const topology of pluginTopologies.values()) this.#deleteTopology(topology);
+    }
+    this.#topologies.clear();
   }
 
   dispose() {
-    this.clearTextures();
+    this.clearScene();
+    this.#gl.useProgram(null);
+    this.#gl.deleteVertexArray(this.#vao);
     for (const buffer of [this.#position, this.#uv, this.#elements]) this.#gl.deleteBuffer(buffer);
     this.#gl.deleteProgram(this.#program);
   }
