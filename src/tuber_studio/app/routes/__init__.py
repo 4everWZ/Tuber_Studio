@@ -5,6 +5,7 @@ from .agent_tasks import register_task_routes
 from .control import register_control_routes
 from .entries import register_entry_routes
 from .live import register_live_routes
+from .observations import register_observation_routes
 from .operations import register_browsing_routes, register_operations_routes
 from .operations_channels import register_operations_channel_routes
 from .persona import register_persona_routes
@@ -18,6 +19,7 @@ __all__ = [
     "register_control_routes",
     "register_entry_routes",
     "register_live_routes",
+    "register_observation_routes",
     "register_operations_channel_routes",
     "register_operations_routes",
     "register_persona_routes",

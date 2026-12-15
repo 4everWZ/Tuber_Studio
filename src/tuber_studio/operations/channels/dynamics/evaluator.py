@@ -34,6 +34,7 @@ from .materials import (
     reflections,
     source_links,
 )
+from .observation_sources import public_observation_sources
 from .repository import (
     MAX_SAFE_INTEGER,
     _content_hash,
@@ -328,6 +329,7 @@ class DynamicsEvaluatorMixin:
             self.store, char["id"], account_id, bound_ids,
             verify_dynamic=lambda identity: self._dynamic_receipt_eligible(identity, char, account_id),
         ))
+        result.extend(public_observation_sources(self.store, character_id=char["id"], account_id=account_id, bound_ids=bound_ids, query=query))
         return [source for _, source in sorted(material, key=lambda item: -item[0])] + result
 
     def _dynamic_receipt_eligible(self, post_id, character, account):

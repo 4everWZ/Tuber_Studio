@@ -99,7 +99,8 @@ def public_reads(store, account, character, bound_ids, query=None):
 
 def dynamic_model_material(source, *, comment_texts=()):
     return model_material(source, comment_texts=comment_texts) | {
-        key: source[key] for key in ("video", "title", "original_author", "original_material_kind", "reply_account_uid")
+        key: source[key]
+        for key in ("video", "title", "original_author", "original_material_kind", "reply_account_uid", "observation_kind")
         if key in source
     }
 
@@ -184,6 +185,13 @@ def source_links(source):
     if source.get("type") == "published_reply" and (resource := published_reply_resource(source)):
         if link := comment_href(resource, (source.get("original_comment") or {}).get("id")):
             return [link]
+    if source.get("type") == "public_observation" or str(source.get("id") or "").startswith("obs:"):
+        if source.get("source_url"):
+            return [source["source_url"]]
+        ref = source.get("reference") or {}
+        if link := comment_href(ref.get("resource"), ref.get("comment_id")):
+            return [link]
+        return []
     return [source["source_url"]] if source.get("source_url") else []
 
 

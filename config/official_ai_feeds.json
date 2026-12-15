@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "major_keywords": [
+    "release",
+    "launch",
+    "introducing",
+    "announcing",
+    "major",
+    "model",
+    "reasoning",
+    "multimodal",
+    "vision",
+    "audio",
+    "v1.",
+    "v2.",
+    "v3.",
+    "v4.",
+    "v5."
+  ],
+  "exclude_patterns": [
+    "\\bpatch\\b",
+    "\\btypo\\b",
+    "\\brc\\d*\\b",
+    "\\bbump\\b",
+    "\\bdeps\\b",
+    "\\bchore\\b",
+    "\\bci\\b",
+    "\\bhotfix\\b",
+    "\\bnightly\\b",
+    "\\balpha\\b",
+    "\\bbeta\\b",
+    "\\bdev\\d*\\b"
+  ],
+  "feeds": [
+    {
+      "id": "deepseek_releases",
+      "vendor": "DeepSeek",
+      "name": "DeepSeek Official Releases",
+      "url": "https://github.com/deepseek-ai/DeepSeek-V3/releases.atom",
+      "format": "atom",
+      "base_relevance": 0.72,
+      "tags": ["ai", "deepseek", "model_release"]
+    },
+    {
+      "id": "qwen_releases",
+      "vendor": "Qwen",
+      "name": "Qwen Official Releases",
+      "url": "https://github.com/QwenLM/Qwen3/releases.atom",
+      "format": "atom",
+      "base_relevance": 0.72,
+      "tags": ["ai", "qwen", "model_release"]
+    },
+    {
+      "id": "anthropic_releases",
+      "vendor": "Anthropic",
+      "name": "Anthropic Official Releases",
+      "url": "https://github.com/anthropics/anthropic-sdk-python/releases.atom",
+      "format": "atom",
+      "base_relevance": 0.66,
+      "tags": ["ai", "anthropic", "release"]
+    },
+    {
+      "id": "openai_releases",
+      "vendor": "OpenAI",
+      "name": "OpenAI Official Releases",
+      "url": "https://github.com/openai/openai-python/releases.atom",
+      "format": "atom",
+      "base_relevance": 0.66,
+      "tags": ["ai", "openai", "release"]
+    },
+    {
+      "id": "deepmind_gemma_releases",
+      "vendor": "Google DeepMind",
+      "name": "Google DeepMind Official Releases",
+      "url": "https://github.com/google-deepmind/gemma/releases.atom",
+      "format": "atom",
+      "base_relevance": 0.70,
+      "tags": ["ai", "deepmind", "model_release"]
+    }
+  ]
+}

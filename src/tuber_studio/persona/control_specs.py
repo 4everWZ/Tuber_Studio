@@ -38,6 +38,7 @@ from .characters.embodiment import (
 )
 from .characters.performance import Performance, performance, save_performance
 from .memory.daily.models import contains_memory_credential
+from .memory.observations import ObservationPolicy, observation_policy, save_observation_policy
 from .memory.unified import UnifiedMemoryStore, delete_memory, save_memory, update_memory
 
 PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
@@ -100,6 +101,16 @@ _HARVESTER_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     "meme_inbox_limit_mib": {"type": "integer", "minimum": 0, "maximum": 8192},
     "meme_inbox_max_items": {"type": "integer", "minimum": 0, "maximum": 10000},
 }
+
+_OBSERVATION_POLICY_SPECS: tuple[tuple[str, str, str, dict[str, Any]], ...] = (
+    ("enabled", "观察感知总开关", "开启或关闭观察源采集与素材入账", {"type": "boolean"}),
+    ("ai_feeds_enabled", "AI 官方发布源开关", "开启或关闭主流 AI 官方发布源定时巡检", {"type": "boolean"}),
+    ("ai_feeds_poll_hours", "AI 发布源轮询间隔（小时）", "AI 官方发布源最小检查间隔小时数（1–168）", {"type": "integer", "minimum": 1, "maximum": 168}),
+    ("system_evolution_enabled", "自身成长与演化记录开关", "开启或关闭衣橱、模型与能力升级记录", {"type": "boolean"}),
+    ("own_post_followup_enabled", "自有动态评论跟进开关", "开启或关闭对已发动态和视频下新评论的跟进提醒", {"type": "boolean"}),
+    ("daily_digest_illustration_enabled", "每日日报配图开关", "开启或关闭每日运营日报生成配套插画", {"type": "boolean"}),
+    ("proactive_min_relevance", "主动提醒相关性阈值", "触发主动脉冲提醒所需的最低相关性分值（0.0–1.0）", {"type": "number", "minimum": 0.0, "maximum": 1.0}),
+)
 
 _MEMORY_SAVE_SCHEMA: dict[str, Any] = {
     "type": ["string", "object"],
@@ -766,6 +777,19 @@ def _build_specs() -> list[ControlFieldSpec]:
             )
         )
 
+    for field_name, title, desc, schema in _OBSERVATION_POLICY_SPECS:
+        specs.append(
+            _custom_spec(
+                f"observations.{field_name}",
+                title,
+                schema,
+                description=desc,
+                risk_tier="T0",
+                allowed_scopes=_PERSISTENT_ONLY,
+                model_binding=f"ObservationPolicy.{field_name}",
+            )
+        )
+
     specs.append(
         _custom_spec(
             "memes.sync_sources",
@@ -855,6 +879,21 @@ def _validate_target_value(target: str, value: Any) -> Any:
         except ValidationError as exc:
             raise ValueError(f"{target} 参数校验失败：{exc}") from exc
         return value
+    if target.startswith("observations."):
+        field_name = target.split(".", 1)[1]
+        if field_name == "ai_feeds_poll_hours":
+            if type(value) is not int:
+                raise ValueError("ai_feeds_poll_hours 必须为整数")
+        elif field_name == "proactive_min_relevance":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("proactive_min_relevance 必须为数值")
+        elif type(value) is not bool:
+            raise ValueError(f"{field_name} 必须为布尔值")
+        try:
+            validated = ObservationPolicy.model_validate(ObservationPolicy().model_dump() | {field_name: value})
+        except ValidationError as exc:
+            raise ValueError(f"{target} 参数校验失败：{exc}") from exc
+        return getattr(validated, field_name)
     return value
 
 
@@ -961,6 +1000,7 @@ class PersonaControlProvider:
             "memes": {
                 "harvester": harvester_cfg,
             },
+            "observations": observation_policy(store).model_dump(),
             "active_overrides": active_persona_overrides(store)["flat_overrides"],
         }
 
@@ -1253,6 +1293,13 @@ class PersonaControlProvider:
 
         if op.target.startswith("memes."):
             return await self._apply_harvester_op(runtime, op, val)
+
+        if op.target.startswith("observations."):
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            field_name = op.target.split(".", 1)[1]
+            updated = save_observation_policy(store, {field_name: val})
+            return getattr(updated, field_name)
 
         raise ValueError(f"未实现的人设控制项：{op.target}")
 

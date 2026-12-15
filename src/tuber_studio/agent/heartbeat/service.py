@@ -25,7 +25,8 @@ from ...infra.web_client.search import search_public_web
 from ...operations.facade import business_timezone, heartbeat_pulse_snapshot
 from ...persona.self_model import build_self_model_system_message
 from .bus import AgentEventBus, HeartbeatEvent
-from .digest import build_daily_digest_event, build_daily_digest_view
+from .digest import build_daily_digest_event, build_daily_digest_view, persist_daily_digest
+from .observation_hook import observation_heartbeat_events, record_observation_surfacing
 from .state import (
     HeartbeatStateStore,
     collect_urgent_faults,
@@ -700,13 +701,14 @@ class HeartbeatService:
                 now=now,
                 force_brief=force_brief,
             )
+            obs_events = await observation_heartbeat_events(self.runtime, self.state_store, account_id=account_id, character_id=char_id, now=now)
             non_urgent_items: list[tuple[str, HeartbeatEvent, Any]] = [
                 ("attention", ev, None) for ev in eval_res["attention_events"]
             ] + [
                 ("draft:" + tag, ev, fields) for tag, ev, fields in eval_res["draft_events"]
             ] + [
                 ("hot_topic", ev, None) for ev in eval_res["hot_events"]
-            ] + (
+            ] + [("observation", ev, None) for ev in obs_events] + (
                 [("daily_digest", digest_event, None)] if digest_event is not None else []
             )
 
@@ -778,6 +780,9 @@ class HeartbeatService:
                             ttl_seconds=172800.0,
                             now=now,
                         )
+                        persist_daily_digest(self.store, account_id=account_id, character_id=char_id, payload=ev.payload, now=now)
+                    elif tag == "observation":
+                        record_observation_surfacing(self.state_store, char_id, account_id, ev, now=now)
                 else:
                     suppressions.append({"at": now, "reason": res.reason, "dedup_key": ev.dedup_key, "kind": ev.kind, "detail": "bus"})
 

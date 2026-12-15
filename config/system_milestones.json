@@ -1,0 +1,29 @@
+[
+  {
+    "id": "milestone_embodiment_wardrobe",
+    "date": "2026-12-01",
+    "scope": "public",
+    "title": "解锁了 Q 版与成女双形态和专属衣橱",
+    "plain_fact": "现在可以根据场景在 Q 版和成女形态之间切换，还能换上不同衣橱造型并保持外观一致。",
+    "self_relevance": 0.82,
+    "tags": ["embodiment", "wardrobe"]
+  },
+  {
+    "id": "milestone_visual_self_anchor",
+    "date": "2026-12-10",
+    "scope": "public",
+    "title": "有了更稳定的自身形象视觉锚点",
+    "plain_fact": "平时画画或发图文的时候，能参考当前选定的造型图片来对齐发色、特征和衣服细节了。",
+    "self_relevance": 0.78,
+    "tags": ["visual_anchor", "embodiment"]
+  },
+  {
+    "id": "milestone_video_watch_evidence",
+    "date": "2026-12-12",
+    "scope": "public",
+    "title": "看视频时能对照字幕和关键帧一起理解",
+    "plain_fact": "刷 B 站视频时可以把字幕和实际画面帧对起来看，不用只靠标题猜内容了。",
+    "self_relevance": 0.76,
+    "tags": ["video_watching", "multimodal"]
+  }
+]

@@ -1,13 +1,24 @@
-"""Daily operations digest aggregation and HeartbeatEvent formatting."""
+"""Daily operations digest aggregation, dual-track highlights, and HeartbeatEvent formatting."""
 
 from __future__ import annotations
 
+import json
+import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from ...core.observations import ObservationItem
+from ...persona.memory.observations import (
+    ObservationLedger,
+    SaliencyGate,
+    observation_policy,
+)
 from .bus import HeartbeatEvent
-from .state import HeartbeatStateStore
+from .state import HeartbeatStateStore, sanitize_pulse_text
+
+_Q_HINT_KINDS = frozenset({"own_post_followup", "watched_video_highlight"})
 
 
 def _has_table(store: Any, table: str) -> bool:
@@ -87,6 +98,285 @@ def _stats_24h_summary(store: Any, account_id: str, now: float) -> tuple[dict[st
     return delta, snapshot_now
 
 
+def ensure_daily_digest_table(store: Any) -> None:
+    """Create the `daily_digest_records` SQLite table if absent."""
+    if store is None or getattr(store, "db", None) is None:
+        return
+    with store.db:
+        store.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_digest_records(
+                account_id TEXT NOT NULL,
+                character_id TEXT NOT NULL,
+                day_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                visual_job_id TEXT,
+                visual_artifact_id TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(account_id, character_id, day_key)
+            )
+            """
+        )
+
+
+def _decode_digest_record(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        payload = json.loads(row.get("payload_json") or "{}")
+        if not isinstance(payload, dict):
+            payload = {}
+    except (TypeError, ValueError):
+        payload = {}
+    return {
+        "account_id": str(row.get("account_id") or ""),
+        "character_id": str(row.get("character_id") or ""),
+        "day_key": str(row.get("day_key") or ""),
+        "payload": payload,
+        "visual_job_id": row.get("visual_job_id"),
+        "visual_artifact_id": row.get("visual_artifact_id"),
+        "created_at": float(row.get("created_at") or 0.0),
+        "updated_at": float(row.get("updated_at") or 0.0),
+    }
+
+
+def persist_daily_digest(
+    store: Any,
+    *,
+    account_id: str,
+    character_id: str,
+    day_key: str | None = None,
+    payload: dict[str, Any],
+    visual_job_id: str | None = None,
+    visual_artifact_id: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Persist a daily digest snapshot idempotently per `(account_id, character_id, day_key)`."""
+    if store is None or getattr(store, "db", None) is None:
+        return None
+    ensure_daily_digest_table(store)
+    resolved_day = str(day_key or payload.get("day_key") or "").strip()
+    if not resolved_day:
+        raise ValueError("day_key is required to persist daily digest")
+    ts = time.time() if now is None else float(now)
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    with store.db:
+        store.db.execute(
+            "INSERT INTO daily_digest_records("
+            "account_id, character_id, day_key, payload_json, visual_job_id, visual_artifact_id, created_at, updated_at"
+            ") VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(account_id, character_id, day_key) DO NOTHING",
+            (
+                str(account_id or ""),
+                str(character_id or ""),
+                resolved_day,
+                payload_json,
+                visual_job_id,
+                visual_artifact_id,
+                ts,
+                ts,
+            ),
+        )
+    return get_daily_digest(store, account_id=account_id, character_id=character_id, day_key=resolved_day)
+
+
+def get_daily_digest(
+    store: Any,
+    *,
+    account_id: str,
+    character_id: str,
+    day_key: str,
+) -> dict[str, Any] | None:
+    """Fetch a persisted daily digest record by `(account_id, character_id, day_key)`."""
+    if store is None or getattr(store, "db", None) is None:
+        return None
+    ensure_daily_digest_table(store)
+    row = store.one(
+        "SELECT * FROM daily_digest_records WHERE account_id=? AND character_id=? AND day_key=?",
+        (str(account_id or ""), str(character_id or ""), str(day_key)),
+    )
+    return _decode_digest_record(row) if row is not None else None
+
+
+def list_daily_digest_history(
+    store: Any,
+    *,
+    account_id: str | None = None,
+    character_id: str = "",
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """List persisted daily digest records ordered newest-first."""
+    if store is None or getattr(store, "db", None) is None:
+        return []
+    ensure_daily_digest_table(store)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if account_id is not None:
+        clauses.append("account_id=?")
+        params.append(str(account_id))
+    if character_id:
+        clauses.append("character_id=?")
+        params.append(str(character_id))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    bounded = max(1, min(int(limit), 100))
+    rows = store.all(
+        f"SELECT * FROM daily_digest_records {where} ORDER BY day_key DESC, updated_at DESC LIMIT ?",
+        (*params, bounded),
+    )
+    return [_decode_digest_record(row) for row in rows]
+
+
+def _normalize_highlight(item: ObservationItem | dict[str, Any]) -> dict[str, Any]:
+    raw = item.model_dump() if isinstance(item, ObservationItem) else dict(item)
+    return {
+        "id": str(raw.get("id") or ""),
+        "source_plugin_id": str(raw.get("source_plugin_id") or ""),
+        "kind": str(raw.get("kind") or ""),
+        "scope": str(raw.get("scope") or "owner"),
+        "fictional": bool(raw.get("fictional", False)),
+        "title": str(raw.get("title") or ""),
+        "plain_fact": str(raw.get("plain_fact") or ""),
+        "evidence": dict(raw.get("evidence") or {}),
+        "self_relevance": float(raw.get("self_relevance") or 0.0),
+        "novelty": float(raw.get("novelty") or 0.0),
+        "surface_policy": str(raw.get("surface_policy") or "silent_store"),
+        "dedup_key": str(raw.get("dedup_key") or ""),
+        "occurred_at": float(raw.get("occurred_at") or 0.0),
+        "observed_at": float(raw.get("observed_at") or 0.0),
+        "tags": list(raw.get("tags") or ()),
+    }
+
+
+def _select_window_highlights(
+    store: Any,
+    *,
+    character_id: str,
+    account_id: str,
+    since: float,
+    now: float,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    if store is None or getattr(store, "db", None) is None:
+        return []
+    rows = ObservationLedger(store).query_owner(
+        character_id=character_id,
+        account_id=account_id,
+        include_fictional=False,
+        since=since,
+        limit=100,
+    )
+    in_window = [row for row in rows if float(row.get("observed_at") or 0.0) <= float(now) + 1.0]
+    selected = SaliencyGate.select_digest_highlights(in_window, limit=limit)
+    return [_normalize_highlight(item) for item in selected]
+
+
+def _build_illustration_candidate(
+    highlights: list[dict[str, Any]],
+    *,
+    illustration_enabled: bool,
+) -> dict[str, Any]:
+    if not illustration_enabled:
+        return {
+            "eligible": False,
+            "reason": "daily_digest_illustration_disabled",
+            "preferred_variant": "mature",
+            "prompt_hint": "",
+        }
+    if not highlights:
+        return {
+            "eligible": False,
+            "reason": "no_real_highlights",
+            "preferred_variant": "mature",
+            "prompt_hint": "",
+        }
+    top = highlights[0]
+    ev = top.get("evidence") or {}
+    use_q = top.get("kind") in _Q_HINT_KINDS or ev.get("preferred_visual_hint") == "chibi_reaction"
+    hint = f"{top.get('title', '')}：{str(top.get('plain_fact') or '')[:120]}".strip("：")
+    return {
+        "eligible": True,
+        "reason": "highlights_available",
+        "preferred_variant": "q" if use_q else "mature",
+        "prompt_hint": hint[:200],
+    }
+
+
+def _build_narrative_brief(
+    *,
+    day_key: str,
+    yesterday_key: str,
+    delivered: dict[str, int],
+    stats_delta: dict[str, int] | None,
+    stats_snapshot: dict[str, Any] | None,
+    fault_count: int,
+    highlights: list[dict[str, Any]],
+    brief_generator: Callable[[dict[str, Any]], str] | None = None,
+) -> str:
+    context = {
+        "day_key": day_key,
+        "yesterday_key": yesterday_key,
+        "delivered": delivered,
+        "stats_delta": stats_delta,
+        "stats_snapshot": stats_snapshot,
+        "fault_count": fault_count,
+        "highlights": highlights,
+    }
+    if callable(brief_generator):
+        try:
+            custom = sanitize_pulse_text(str(brief_generator(context) or ""), owner_label="你")
+            if custom and "巡检" not in custom:
+                return custom[:600]
+        except Exception:
+            pass
+
+    sentences: list[str] = []
+    total_delivered = sum(int(v or 0) for v in delivered.values())
+    if total_delivered > 0:
+        bits = [
+            label
+            for count, label in (
+                (delivered["replies"], f"回了 {delivered['replies']} 条评论"),
+                (delivered["dms"], f"聊了 {delivered['dms']} 封私信"),
+                (delivered["dynamics"], f"发了 {delivered['dynamics']} 条动态"),
+                (delivered["likes"], f"顺手点了 {delivered['likes']} 个赞"),
+                (delivered["coins"], f"投了 {delivered['coins']} 枚硬币"),
+            )
+            if count > 0
+        ]
+        sentences.append(f"昨天（{yesterday_key}）我在工坊这边" + "、".join(bits) + "。")
+    else:
+        sentences.append(f"昨天（{yesterday_key}）平台这边比较安静，没有新的对外发送。")
+
+    if stats_delta is not None:
+        delta_bits = [f"粉丝 {stats_delta['follower_delta']:+d}"]
+        if "total_likes_delta" in stats_delta:
+            delta_bits.append(f"获赞 {stats_delta['total_likes_delta']:+d}")
+        if "archive_views_delta" in stats_delta:
+            delta_bits.append(f"播放 {stats_delta['archive_views_delta']:+d}")
+        sentences.append("近 24 小时账号这边变化是" + "、".join(delta_bits) + "。")
+    elif stats_snapshot is not None:
+        sentences.append(f"目前账号有 {stats_snapshot['follower']} 位关注者。")
+
+    if highlights:
+        top = highlights[0]
+        fact = str(top.get("plain_fact") or top.get("title") or "").strip()
+        if len(highlights) >= 2:
+            second = highlights[1]
+            sentences.append(
+                f"最让我在意的是「{top.get('title', '')}」——{fact[:120]}"
+                f"另外也记下了「{second.get('title', '')}」。"
+            )
+        else:
+            sentences.append(f"另外我记下了「{top.get('title', '')}」——{fact[:140]}")
+    else:
+        sentences.append("手头暂时没有额外记下的新鲜动静。")
+
+    if fault_count > 0:
+        sentences.append(f"有 {fault_count} 项运行提醒需要你抽空看一眼。")
+    else:
+        sentences.append("今天整体运转挺稳当的，有新点子随时叫我。")
+    return " ".join(sentences)[:600]
+
+
 def build_daily_digest_event(
     store: Any,
     state_store: HeartbeatStateStore,
@@ -100,6 +390,8 @@ def build_daily_digest_event(
     eval_res: dict[str, Any],
     now: float,
     force_brief: bool,
+    check_dedup: bool = True,
+    brief_generator: Callable[[dict[str, Any]], str] | None = None,
 ) -> HeartbeatEvent | None:
     """Build a once-per-day operations digest HeartbeatEvent when at/after `daily_digest_time`."""
     if not daily_digest_enabled or not daily_digest_time:
@@ -114,7 +406,7 @@ def build_daily_digest_event(
     if (local_dt.hour, local_dt.minute) < (hh, mm):
         return None
     dedup_key = f"daily_digest:{account_id}:{day_key}"
-    if state_store.is_dedup_active(char_id, account_id, dedup_key, now=now):
+    if check_dedup and state_store.is_dedup_active(char_id, account_id, dedup_key, now=now):
         return None
 
     today_start = datetime(local_dt.year, local_dt.month, local_dt.day, tzinfo=zone)
@@ -188,24 +480,55 @@ def build_daily_digest_event(
         account_id=account_id,
     )
     fault_count = len(active_faults) + len(eval_res["attention_events"]) + recent_fault_pulses
+    highlights = _select_window_highlights(
+        store,
+        character_id=char_id,
+        account_id=account_id,
+        since=y_start,
+        now=now,
+        limit=5,
+    )
+    public_candidates = [h for h in highlights if h.get("scope") == "public" and not h.get("fictional")]
+    obs_policy = observation_policy(store)
+    illustration_candidate = _build_illustration_candidate(
+        highlights,
+        illustration_enabled=bool(obs_policy.daily_digest_illustration_enabled),
+    )
 
     total_delivered = replies + dms + dynamics + likes + coins
-    if total_delivered == 0 and stats_delta is None and stats_snapshot is None and fault_count == 0 and not force_brief:
+    has_digest_worthy_highlight = any(h.get("surface_policy") != "silent_store" for h in highlights)
+    if (
+        total_delivered == 0
+        and stats_delta is None
+        and stats_snapshot is None
+        and fault_count == 0
+        and not has_digest_worthy_highlight
+        and not force_brief
+    ):
         return None
 
-    parts = [
-        f"{yesterday_key} 运营日报：送达评论 {replies}、私信 {dms}、动态 {dynamics}、点赞 {likes}、投币 {coins}"
-    ]
-    if stats_delta is not None:
-        delta_bits = [f"粉丝 {stats_delta['follower_delta']:+d}"]
-        if "total_likes_delta" in stats_delta:
-            delta_bits.append(f"获赞 {stats_delta['total_likes_delta']:+d}")
-        if "archive_views_delta" in stats_delta:
-            delta_bits.append(f"播放 {stats_delta['archive_views_delta']:+d}")
-        parts.append("24h变化：" + "、".join(delta_bits))
-    elif stats_snapshot is not None:
-        parts.append(f"当前粉丝 {stats_snapshot['follower']}")
-    parts.append(f"故障异常 {fault_count} 项" if fault_count > 0 else "运行平稳无异常")
+    delivered = {
+        "replies": replies,
+        "dms": dms,
+        "dynamics": dynamics,
+        "likes": likes,
+        "coins": coins,
+    }
+    faults = {
+        "active": sorted(active_faults),
+        "recent_urgent_pulses": recent_fault_pulses,
+        "total": fault_count,
+    }
+    narrative_brief = _build_narrative_brief(
+        day_key=day_key,
+        yesterday_key=yesterday_key,
+        delivered=delivered,
+        stats_delta=stats_delta,
+        stats_snapshot=stats_snapshot,
+        fault_count=fault_count,
+        highlights=highlights,
+        brief_generator=brief_generator,
+    )
 
     return HeartbeatEvent(
         kind="daily_digest",
@@ -213,24 +536,20 @@ def build_daily_digest_event(
         dedup_key=dedup_key,
         severity="info",
         title=f"{yesterday_key} 运营日报",
-        summary="；".join(parts) + "。",
+        summary=narrative_brief,
         payload={
             "day_key": day_key,
             "yesterday_key": yesterday_key,
-            "delivered": {
-                "replies": replies,
-                "dms": dms,
-                "dynamics": dynamics,
-                "likes": likes,
-                "coins": coins,
-            },
+            "delivered": delivered,
             "stats_delta": stats_delta,
             "stats_snapshot": stats_snapshot,
-            "faults": {
-                "active": sorted(active_faults),
-                "recent_urgent_pulses": recent_fault_pulses,
-                "total": fault_count,
-            },
+            "faults": faults,
+            "highlights": highlights,
+            "public_candidates": public_candidates,
+            "narrative_brief": narrative_brief,
+            "illustration_candidate": illustration_candidate,
+            "visual_job_id": None,
+            "visual_artifact_id": None,
         },
         created_at=now,
     )
@@ -249,6 +568,7 @@ def build_daily_digest_view(
     eval_res: dict[str, Any],
     latest_pulse: dict[str, Any] | None,
     now: float,
+    brief_generator: Callable[[dict[str, Any]], str] | None = None,
 ) -> dict[str, Any]:
     """Build a read-only daily operations digest view without mutating dedup state."""
     try:
@@ -269,8 +589,11 @@ def build_daily_digest_view(
         eval_res=eval_res,
         now=now,
         force_brief=True,
+        check_dedup=False,
+        brief_generator=brief_generator,
     )
     payload = dict(digest_event.payload) if digest_event is not None else {}
+    persisted = get_daily_digest(store, account_id=account_id, character_id=char_id, day_key=day_key)
     dedup_key = f"daily_digest:{account_id}:{day_key}"
     return {
         "enabled": daily_digest_enabled,
@@ -283,10 +606,21 @@ def build_daily_digest_view(
         "yesterday_key": payload.get("yesterday_key"),
         "title": digest_event.title if digest_event is not None else f"{day_key} 运营日报",
         "summary": digest_event.summary if digest_event is not None else "",
+        "narrative_brief": payload.get("narrative_brief") or (digest_event.summary if digest_event is not None else ""),
         "delivered": payload.get("delivered") or {"replies": 0, "dms": 0, "dynamics": 0, "likes": 0, "coins": 0},
         "stats_delta": payload.get("stats_delta"),
         "stats_snapshot": payload.get("stats_snapshot"),
         "faults": payload.get("faults") or {"active": [], "recent_urgent_pulses": 0, "total": 0},
+        "highlights": payload.get("highlights") or [],
+        "public_candidates": payload.get("public_candidates") or [],
+        "illustration_candidate": payload.get("illustration_candidate") or {
+            "eligible": False,
+            "reason": "no_real_highlights",
+            "preferred_variant": "mature",
+            "prompt_hint": "",
+        },
+        "visual_job_id": persisted.get("visual_job_id") if persisted else None,
+        "visual_artifact_id": persisted.get("visual_artifact_id") if persisted else None,
         "emitted_today": state_store.is_dedup_active(char_id, account_id, dedup_key, now=now),
         "latest_pulse": latest_pulse,
     }

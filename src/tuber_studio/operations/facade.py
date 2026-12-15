@@ -27,6 +27,7 @@ from .channels.comments.timeline import (
 )
 from .channels.direct_messages import MessagePolicy
 from .channels.dynamics import DynamicsPolicy
+from .channels.dynamics.observation_sources import promote_observation_to_dynamic_draft
 from .control_specs import OPERATIONS_INTERNAL_ONLY_FIELDS, OperationsControlProvider
 from .inbox.activity_feed import (
     ActivityFeedCollector,
@@ -391,6 +392,11 @@ class OperationsFacade:
     async def delete_schedule(self, schedule_id: str) -> dict:
         return await delete_operation_schedule(self.service, schedule_id)
 
+    def promote_observation_to_dynamic_draft(self, observation_id: str, *, character_id: str = "", account_id: str = "") -> dict:
+        return promote_observation_to_dynamic_draft(
+            self.dynamics, self.store, observation_id=observation_id, character_id=character_id, account_id=account_id,
+        )
+
 
 def operation_status_snapshot(browsing) -> dict:
     """Compact status helper used across operator chat & agent context layers."""
@@ -566,6 +572,221 @@ def _facade_table_exists(store, table: str) -> bool:
     )
 
 
+def _facade_column_names(store, table: str) -> set[str]:
+    if store is None or getattr(store, "db", None) is None:
+        return set()
+    return {row[1] for row in store.db.execute(f"PRAGMA table_info({table})")}
+
+
+def observation_watched_highlights(
+    browsing,
+    store=None,
+    *,
+    account_id: str = "",
+    character_id: str = "",
+    limit: int = 8,
+) -> list[dict]:
+    """Return read-only watched video highlights for observation collection."""
+    db_store = store or getattr(_raw_browsing(browsing) if browsing is not None else None, "store", None)
+    if db_store is None or not _facade_table_exists(db_store, "browsing_video_progress"):
+        return []
+    cols = _facade_column_names(db_store, "browsing_video_progress")
+    clauses, params = [], []
+    for col, val in (("account_id", str(account_id or "").strip()), ("character_id", str(character_id or "").strip())):
+        if val and col in cols:
+            clauses.append(f"{col}=?")
+            params.append(val)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    read_col = "read_state" if "read_state" in cols else "'' AS read_state"
+    ev_col = "watch_evidence" if "watch_evidence" in cols else "NULL AS watch_evidence"
+    bounded = max(1, min(int(limit), 50))
+    rows = db_store.all(
+        f"SELECT bvid, material, decisions, updated_at, {read_col}, {ev_col} "
+        f"FROM browsing_video_progress {where} ORDER BY updated_at DESC LIMIT ?",
+        (*params, max(bounded * 3, 24)),
+    )
+    results: list[dict] = []
+    for row in rows:
+        bvid = str(row.get("bvid") or "").strip()
+        read_state = str(row.get("read_state") or "").strip()
+        if not VIDEO_ID.fullmatch(bvid) or read_state in {"skipped", "rejected"}:
+            continue
+        material = decode_target_json(row.get("material"))
+        meta = material.get("metadata") if isinstance(material.get("metadata"), dict) else {}
+        raw_dec = row.get("decisions")
+        decisions = json.loads(raw_dec) if isinstance(raw_dec, str) and raw_dec else (raw_dec or [])
+        excerpts = [
+            " ".join(str(seg["text"]).split())[:160]
+            for part in (material.get("parts") or ())
+            if isinstance(part, dict)
+            for seg in (part.get("segments") or ())[:4]
+            if isinstance(seg, dict) and seg.get("text")
+        ][:4]
+        if read_state != "complete" and not decisions and not row.get("watch_evidence") and not excerpts:
+            continue
+        title = " ".join(str(meta.get("title") or bvid).split())[:120]
+        desc = " ".join(str(meta.get("description") or "").split())[:260]
+        results.append({
+            "bvid": bvid,
+            "title": title,
+            "owner": " ".join(str(meta.get("owner") or "").split())[:80],
+            "owner_uid": str(meta.get("owner_uid") or "").strip(),
+            "url": f"https://www.bilibili.com/video/{bvid}",
+            "summary": desc or (" / ".join(excerpts[:2])[:260] if excerpts else title),
+            "tags": [str(t).strip() for t in (meta.get("tags") or ()) if str(t).strip()][:8],
+            "read_state": read_state or "watched",
+            "updated_at": float(row.get("updated_at") or 0.0),
+        })
+        if len(results) >= bounded:
+            break
+    return results
+
+
+def _collect_replied_comment_ids(db_store, *, account_id: str, character_id: str) -> set[str]:
+    replied: set[str] = set()
+    if _facade_table_exists(db_store, "browsing_intents"):
+        cols = _facade_column_names(db_store, "browsing_intents")
+        clauses, params = ["status IN ('published','operator_replied')"], []
+        for col, val in (("account_id", account_id), ("character_id", character_id)):
+            if val and col in cols:
+                clauses.append(f"{col}=?")
+                params.append(val)
+        for row in db_store.all(f"SELECT target FROM browsing_intents WHERE {' AND '.join(clauses)}", tuple(params)):
+            target = decode_target_json(row.get("target"))
+            src_evt = target.get("source_event") if isinstance(target.get("source_event"), dict) else {}
+            for cand in (target.get("parent"), target.get("comment_id"), src_evt.get("comment_id")):
+                if COMMENT_ID.fullmatch(cid := str(cand or "").strip()):
+                    replied.add(cid)
+    if _facade_table_exists(db_store, "drafts") and _facade_table_exists(db_store, "comments"):
+        d_cols = _facade_column_names(db_store, "drafts")
+        clauses, params = ["d.status IN ('published','operator_replied')"], []
+        for col, val in (("account_id", account_id), ("character_id", character_id)):
+            if val and col in d_cols:
+                clauses.append(f"d.{col}=?")
+                params.append(val)
+        for row in db_store.all(
+            f"SELECT c.comment_id FROM drafts d JOIN comments c ON c.id=d.comment_id WHERE {' AND '.join(clauses)}",
+            tuple(params),
+        ):
+            if COMMENT_ID.fullmatch(cid := str(row.get("comment_id") or "").strip()):
+                replied.add(cid)
+    if account_id and _facade_table_exists(db_store, "browsing_comment_timeline"):
+        for row in db_store.all(
+            "SELECT parent_comment_id FROM browsing_comment_timeline "
+            "WHERE author_uid=? AND parent_comment_id IS NOT NULL",
+            (account_id,),
+        ):
+            if COMMENT_ID.fullmatch(cid := str(row.get("parent_comment_id") or "").strip()):
+                replied.add(cid)
+    return replied
+
+
+def observation_own_post_followups(
+    browsing,
+    store=None,
+    *,
+    account_id: str = "",
+    character_id: str = "",
+    limit: int = 12,
+) -> list[dict]:
+    """Return unreplied viewer comments on receipt-backed own dynamics and videos."""
+    db_store = store or getattr(_raw_browsing(browsing) if browsing is not None else None, "store", None)
+    if db_store is None:
+        return []
+    acct, char = str(account_id or "").strip(), str(character_id or "").strip()
+    bounded = max(1, min(int(limit), 50))
+    own_dynamics: dict[str, dict] = {}
+    if _facade_table_exists(db_store, "dynamic_posts"):
+        d_cols = _facade_column_names(db_store, "dynamic_posts")
+        clauses, params = ["status='published'", "receipt IS NOT NULL"], []
+        if char and "character_id" in d_cols:
+            clauses.append("character_id=?")
+            params.append(char)
+        if acct and "account_id" in d_cols:
+            clauses.append("(account_id=? OR account_id='')")
+            params.append(acct)
+        for row in db_store.all(
+            f"SELECT id, content, receipt, published_at, updated_at, created_at FROM dynamic_posts "
+            f"WHERE {' AND '.join(clauses)} ORDER BY COALESCE(published_at, updated_at, created_at) DESC LIMIT 50",
+            tuple(params),
+        ):
+            dyn_id = str(decode_target_json(row.get("receipt")).get("dynamic_id") or "").strip()
+            if COMMENT_ID.fullmatch(dyn_id):
+                own_dynamics[f"dynamic:{dyn_id}"] = {
+                    "dynamic_id": dyn_id,
+                    "post_id": row.get("id"),
+                    "post_excerpt": " ".join(str(row.get("content") or "").split())[:160],
+                }
+    replied_ids = _collect_replied_comment_ids(db_store, account_id=acct, character_id=char)
+    seen_keys: set[tuple[str, str]] = set()
+    items: list[dict] = []
+
+    def _append(resource: str, comment_id: str, root_id: str, author_uid: str, author_name: str, text: str, created_ts: float, obs_ts: float) -> None:
+        if (resource, comment_id) in seen_keys:
+            return
+        seen_keys.add((resource, comment_id))
+        dyn = own_dynamics.get(resource)
+        items.append({
+            "resource": resource,
+            "dynamic_id": dyn["dynamic_id"] if dyn else None,
+            "bvid": resource if VIDEO_ID.fullmatch(resource) else None,
+            "post_id": dyn.get("post_id") if dyn else None,
+            "post_excerpt": dyn.get("post_excerpt", "") if dyn else "",
+            "comment_id": comment_id,
+            "root_id": root_id,
+            "author_uid": author_uid,
+            "author_name": author_name or "观众",
+            "text": text,
+            "source_url": comment_href(resource, comment_id) or "",
+            "created_at": created_ts,
+            "observed_at": obs_ts,
+        })
+
+    if _facade_table_exists(db_store, "browsing_comment_timeline"):
+        tl_clauses = [f"t.{col}=?" for col, val in (("account_id", acct), ("character_id", char)) if val]
+        where = f"WHERE {' AND '.join(tl_clauses)}" if tl_clauses else ""
+        if _facade_table_exists(db_store, "browsing_comment_observations"):
+            sql = (
+                "SELECT t.*, MAX(o.observed_at) AS obs_at FROM browsing_comment_timeline t "
+                "LEFT JOIN browsing_comment_observations o ON o.account_id=t.account_id AND "
+                "o.character_id=t.character_id AND o.resource=t.resource AND o.root_id=t.root_id "
+                f"AND o.comment_id=t.comment_id {where} GROUP BY t.account_id, t.character_id, "
+                "t.resource, t.root_id, t.comment_id ORDER BY COALESCE(obs_at, t.created_at, 0) DESC LIMIT 100"
+            )
+        else:
+            sql = f"SELECT t.*, t.created_at AS obs_at FROM browsing_comment_timeline t {where} ORDER BY COALESCE(t.created_at, 0) DESC LIMIT 100"
+        for row in db_store.all(sql, tuple(val for val in (acct, char) if val)):
+            res, cid = str(row.get("resource") or "").strip(), str(row.get("comment_id") or "").strip()
+            auid, rauid = str(row.get("author_uid") or "").strip(), str(row.get("resource_author_uid") or "").strip()
+            if not res or not COMMENT_ID.fullmatch(cid) or (acct and auid == acct) or cid in replied_ids:
+                continue
+            if res not in own_dynamics and not (VIDEO_ID.fullmatch(res) and acct and rauid == acct):
+                continue
+            c_ts = float(row.get("created_at") or row.get("obs_at") or 0.0)
+            _append(res, cid, str(row.get("root_id") or cid), auid, str(row.get("author_name") or "").strip(), str(row.get("text") or "").strip(), c_ts, float(row.get("obs_at") or c_ts or 0.0))
+
+    if _facade_table_exists(db_store, "browsing_events"):
+        ev_clauses = ["kind='own_comment'", "status NOT IN ('replied','ignored','archived')"] + (["account_id=?"] if acct else [])
+        for row in db_store.all(
+            f"SELECT payload, timestamp, created_at FROM browsing_events WHERE {' AND '.join(ev_clauses)} "
+            "ORDER BY COALESCE(timestamp, created_at, 0) DESC LIMIT 60",
+            ((acct,) if acct else ()),
+        ):
+            p = decode_target_json(row.get("payload"))
+            cid, auid = str(p.get("comment_id") or p.get("parent") or "").strip(), str(p.get("sender_uid") or "").strip()
+            if not COMMENT_ID.fullmatch(cid) or (acct and auid == acct) or cid in replied_ids:
+                continue
+            dyn_id, bvid = str(p.get("dynamic_id") or "").strip(), str(p.get("bvid") or "").strip()
+            res = f"dynamic:{dyn_id}" if COMMENT_ID.fullmatch(dyn_id) and f"dynamic:{dyn_id}" in own_dynamics else (bvid if VIDEO_ID.fullmatch(bvid) else "")
+            if not res:
+                continue
+            c_ts = float(p.get("timestamp") or row.get("timestamp") or row.get("created_at") or 0.0)
+            _append(res, cid, str(p.get("root") or cid), auid, str(p.get("sender_name") or "").strip(), str(p.get("source_text") or "").strip(), c_ts, float(row.get("created_at") or c_ts or 0.0))
+
+    items.sort(key=lambda item: (item["observed_at"], item["created_at"]), reverse=True)
+    return items[:bounded]
+
+
 def _operations_host(target):
     if target is None:
         return None
@@ -739,9 +960,12 @@ __all__ = [
     "issue_history",
     "list_operation_schedules",
     "material_excerpt_state",
+    "observation_own_post_followups",
+    "observation_watched_highlights",
     "operation_control_provider",
     "operation_status_snapshot",
     "operations_facade",
+    "promote_observation_to_dynamic_draft",
     "propose_dynamic_edit",
     "queue_full_video",
     "read_video_metadata",
