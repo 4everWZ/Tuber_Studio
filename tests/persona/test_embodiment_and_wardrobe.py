@@ -93,7 +93,7 @@ def test_seeding_idempotency_custom_characters_and_exact_state_shape(settings, s
     assert state["character_id"] == "whale"
     assert state["active_form"] == "q"
     assert state["active_outfit_id"] == "default_q_maid"
-    assert state["visual_self_anchor_enabled"] is False
+    assert state["visual_self_anchor_enabled"] is True
     assert "hair" in state["physical_traits"] and "tail" in state["physical_traits"]
     assert state["default_references"]["q"]["sha256"] == q_sha
     assert state["default_references"]["mature"]["sha256"] == m_sha
@@ -358,15 +358,15 @@ def test_self_model_zero_blacklist_priming_and_epistemic_boundary():
 
 async def test_persona_control_specs_embodiment_and_visual_anchor_with_and_without_service(settings, store, monkeypatch):
     _seed_whale_defaults(settings, monkeypatch)
-    assert DEFAULT_VISUAL_SELF_ANCHOR_ENABLED is False
-    assert visual_self_anchor_enabled(store) is False
+    assert DEFAULT_VISUAL_SELF_ANCHOR_ENABLED is True
+    assert visual_self_anchor_enabled(store) is True
 
     # StrictBool validation on VisualSelfAnchorSettings
     with pytest.raises(ValidationError):
         VisualSelfAnchorSettings(enabled="yes")  # type: ignore[arg-type]
-    assert save_visual_self_anchor_enabled(store, True) == {"enabled": True}
-    assert visual_self_anchor_enabled(store) is True
-    save_visual_self_anchor_enabled(store, False)
+    assert save_visual_self_anchor_enabled(store, False) == {"enabled": False}
+    assert visual_self_anchor_enabled(store) is False
+    save_visual_self_anchor_enabled(store, True)
 
     # Minimal runtime WITHOUT runtime.embodiment attached (only settings + store + character)
     minimal_rt = SimpleNamespace(settings=settings, store=store, character=store.character("whale"))

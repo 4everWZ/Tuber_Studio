@@ -30,7 +30,7 @@
 | **`persona`** | `PersonaControlProvider`（`persona/control_specs.py`，`persona_session_overrides`） | `scene_mode`（`daily`/`radio`/`gaming`/`casual`，`persistent`/`session`）、`always_on_activity_enabled`、`memory_dreaming_enabled`、`fictional_life_enabled`（三项均为 T0 `persistent`）、`embodiment.active_form`（`q`/`mature`，`T0` `persistent`/`session`，绑定 `EmbodimentStatePatch.active_form`）、`embodiment.active_outfit_id`（`T0` `persistent`/`session`，绑定 `EmbodimentStatePatch.active_outfit_id`）、`visual_self_anchor_enabled`（`T0` `persistent`，绑定 `VisualSelfAnchorSettings.enabled`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
 | **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`（T0 只读健康摘要：模型、网关连通与延迟、配额与可见性风险、活跃排班与多域覆盖，自动脱敏剔除凭据/私网地址/UID）及 7 项 T2 边界。 | 无 |
 
-角色活动状态和后台记忆整理默认启用，角色虚构日常默认关闭。这三项使用持久配置，可由控制面或角色活动状态设置接口更新。虚构日常的取材、公开资格和撤回沿[常驻 Agent 契约](agent-runtime.md)。
+角色活动状态、后台记忆整理和私聊视觉自锚（`visual_self_anchor_enabled`）默认启用，角色虚构日常默认关闭。其中活动状态、记忆整理和虚构日常的取材、公开资格及撤回沿[常驻 Agent 契约](agent-runtime.md)。
 
 ## 三、T0 / T1 / T2 风险分级
 

@@ -335,6 +335,7 @@ class APIProvider:
             elif type(thinking) is not bool:
                 raise ValueError("思考设置须为布尔值或None")
             resolved_temp = temperature if temperature is not None else self.config.get("temperature")
+            timeout = self.config.get("prefill_timeout_seconds", 600)
             content, usage = await generate_image_text(
                 self.client,
                 self.config["model"],
@@ -343,6 +344,8 @@ class APIProvider:
                 enable_thinking=thinking,
                 thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
                 temperature=resolved_temp,
+                on_content=on_content,
+                timeout=timeout,
             )
             if not content.strip():
                 raise ValueError("API未返回可见文本")
@@ -355,8 +358,6 @@ class APIProvider:
             self.last_usage = usage
             if type(actual_prompt) is int and actual_prompt > 0:
                 self.last_tokens = actual_prompt
-            if on_content:
-                on_content(content)
             return content
         count = await self.count_tokens(messages)
         if use_remaining_window:

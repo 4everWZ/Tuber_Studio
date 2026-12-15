@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
+from ...core.sse import event_data
 from ...core.turns import (
     check_model_request,
     defer_background_request,
@@ -16,6 +17,7 @@ from .http_api import (
     InferenceBudgetExceeded,
     InferenceQueueBusy,
     api_client,
+    check_response_status,
     inference_model_card,
     response_json,
 )
@@ -161,6 +163,51 @@ async def count_image_prompt_tokens(client, model, messages):
     return count
 
 
+async def read_responses_text_stream(response, on_content, max_tokens):
+    """Consume an SSE `/llm/v1/responses` stream, emit incremental text deltas, and validate completion."""
+    await check_response_status(response)
+    if "text/event-stream" not in response.headers.get("content-type", "").lower():
+        raise ValueError("模型流式 Responses 未返回 text/event-stream")
+    chunks: list[str] = []
+    terminal_response: dict | None = None
+    async for fragment in event_data(response.aiter_lines()):
+        if fragment == "[DONE]":
+            break
+        packet = parse_json_object(fragment)
+        event_type = packet.get("type")
+        if event_type == "error" or packet.get("error"):
+            raise ValueError("模型流返回错误")
+        if event_type == "response.output_text.delta":
+            delta = packet.get("delta")
+            if isinstance(delta, str) and delta:
+                chunks.append(delta)
+                on_content(delta)
+        elif event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"} or (
+            event_type == "response.output_item.added"
+            and isinstance(packet.get("item"), dict)
+            and packet["item"].get("type") == "function_call"
+        ):
+            raise ValueError("模型流返回未授权的工具调用")
+        elif event_type in {"response.completed", "response.incomplete"}:
+            resp_obj = packet.get("response")
+            if isinstance(resp_obj, dict):
+                terminal_response = resp_obj
+        elif event_type == "response.failed":
+            raise ValueError("Responses 流式生成失败；未完整结束")
+    if not isinstance(terminal_response, dict):
+        raise ValueError("模型流意外中断")
+    turn = _turn(terminal_response, set(), max_tokens)
+    usage = terminal_response.get("usage") or {}
+    tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
+    if any(type(count) is not int or count < 0 for count in tokens.values()):
+        raise ValueError("后台 Responses 未返回有效图文用量")
+    text = "".join(chunks)
+    if not text and turn.text:
+        text = turn.text
+        on_content(text)
+    return text, tokens
+
+
 async def generate_image_text(
     client,
     model,
@@ -170,8 +217,10 @@ async def generate_image_text(
     enable_thinking=False,
     thinking_tokens=None,
     temperature=None,
+    on_content=None,
+    timeout=None,
 ):
-    """Generate visible natural text for multimodal messages via POST responses."""
+    """Generate visible natural text for multimodal messages via POST responses (SSE when on_content is set)."""
     items = _convert_multimodal_messages(messages)
     payload = {
         "model": model,
@@ -191,25 +240,45 @@ async def generate_image_text(
     await prepare_model_request()
     reservation = None
     if current_meter.get() is not None:
-        measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload)
+        measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=timeout)
         count = measured.get("count")
         if type(count) is not int or count < 1:
             raise ValueError("后台 Responses 未返回有效的图文输入计量")
         reservation = reserve_generation(count, max_tokens)
     mark_model_request()
+    if on_content is None:
+        try:
+            data = await response_json(client, "POST", "responses", payload=payload, timeout=timeout)
+        except InferenceQueueBusy as error:
+            if not await defer_background_request(error.retry_after):
+                raise
+            mark_model_request()
+            data = await response_json(client, "POST", "responses", payload=payload, timeout=timeout)
+        usage = data.get("usage") or {}
+        tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
+        if any(type(count) is not int or count < 0 for count in tokens.values()):
+            raise ValueError("后台 Responses 未返回有效图文用量")
+        settle_generation(reservation, tokens)
+        return _turn(data, set(), max_tokens).text, tokens
+
+    stream_payload = payload | {"stream": True}
+    stream_options: dict = {"json": stream_payload}
+    if timeout is not None:
+        stream_options["timeout"] = timeout
+
+    async def _stream_once():
+        async with client.stream("POST", "responses", **stream_options) as response:
+            return await read_responses_text_stream(response, on_content, max_tokens)
+
     try:
-        data = await response_json(client, "POST", "responses", payload=payload)
+        text, tokens = await _stream_once()
     except InferenceQueueBusy as error:
         if not await defer_background_request(error.retry_after):
             raise
         mark_model_request()
-        data = await response_json(client, "POST", "responses", payload=payload)
-    usage = data.get("usage") or {}
-    tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
-    if any(type(count) is not int or count < 0 for count in tokens.values()):
-        raise ValueError("后台 Responses 未返回有效图文用量")
+        text, tokens = await _stream_once()
     settle_generation(reservation, tokens)
-    return _turn(data, set(), max_tokens).text, tokens
+    return text, tokens
 
 
 async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens):

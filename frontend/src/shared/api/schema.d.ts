@@ -7528,7 +7528,7 @@ export interface components {
         VisualSelfAnchorSettings: {
             /**
              * Enabled
-             * @default false
+             * @default true
              */
             enabled: boolean;
         };

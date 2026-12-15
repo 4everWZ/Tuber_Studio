@@ -23,7 +23,7 @@ FormVariant = Literal["q", "mature"]
 OutfitFormScope = Literal["q", "mature", "both"]
 
 PERSONA_VISUAL_SELF_ANCHOR_KEY = "persona_visual_self_anchor_enabled"
-DEFAULT_VISUAL_SELF_ANCHOR_ENABLED = False
+DEFAULT_VISUAL_SELF_ANCHOR_ENABLED = True
 
 EMBODIMENT_REFERENCE_PREFIX = "/api/v1/persona/embodiment"
 _OUTFIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -129,7 +129,7 @@ class OutfitUpdateRequest(StrictModel):
 class VisualSelfAnchorSettings(StrictModel):
     """Control-plane model for toggling base visual self-anchor injection in owner chat."""
 
-    enabled: StrictBool = False
+    enabled: StrictBool = True
 
 
 def visual_self_anchor_enabled(store: Any) -> bool:

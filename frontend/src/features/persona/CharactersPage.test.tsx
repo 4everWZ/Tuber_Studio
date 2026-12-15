@@ -571,7 +571,7 @@ describe("CharactersPage", () => {
         preview_url: null,
         thumbnail_url: null,
       },
-      visual_self_anchor_enabled: false,
+      visual_self_anchor_enabled: true,
       outfits: [
         {
           outfit_id: "default_q_maid",

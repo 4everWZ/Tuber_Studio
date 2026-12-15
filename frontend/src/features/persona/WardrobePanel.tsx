@@ -867,13 +867,13 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
         </form>
       </section>
 
-      {/* 4. Experimental A/B Slot */}
+      {/* 4. Private-chat M2 Visual Anchor */}
       <section className="win-subgroup-box" aria-labelledby="wardrobe-ab-title">
         <div className={styles.experimentHeader}>
           <div className="win-subgroup-title" id="wardrobe-ab-title" style={{ margin: 0 }}>
-            实验性视觉锚定（A/B 对照）
+            私聊常驻视觉锚定（M2）
           </div>
-          <span className="badge amber">A/B 实验</span>
+          <span className="badge amber">默认开启</span>
         </div>
         <label className={`check-field ${styles.experimentLabel}`}>
           <input
@@ -883,10 +883,10 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
             checked={state.visual_self_anchor_enabled}
             onChange={(event) => void handleAnchorToggle(event.target.checked)}
           />
-          <span>私聊常驻视觉锚定（A/B 实验）</span>
+          <span>私聊常驻视觉锚定</span>
         </label>
         <p className="hint" style={{ marginBottom: 0 }}>
-          默认关闭。开启后会在私聊基础上下文中自动注入一张 224px 的当前形象缩略图作为常驻视觉锚点，用于对照实验（可能增加少许图像 Token 开销）。
+          默认开启（可随时关闭）。开启后会在私聊基础上下文中自动注入一张 224px 的当前形象缩略图作为常驻视觉锚点，并通过多模态 SSE 流式输出回复。
         </p>
       </section>
 

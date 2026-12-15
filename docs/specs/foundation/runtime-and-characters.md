@@ -19,7 +19,7 @@
 #### 运行时具身形象、衣橱与提示词边界
 
 - **固定体貌与动态穿搭分离：** `core.appearance` 仅保存角色相对稳定的体貌特征（`physical_traits`），运行时形态（`q` Q 版 / `mature` 成女）与衣橱造型列表由 `EmbodimentService`（SQLite 表 `character_outfits` 与 `character_embodiment_state`）作为唯一真相源独立管理。切换形态、切换当前服装、增删自定义衣橱或更换服装参考图均不改写 `character_versions`，也不触发 `CHAR-06` 自动运营授权失效。
-- **按需照镜子与私聊视觉自锚：** 常驻 System Prompt 不堆砌服装长段描写；后台浏览或需要核对外观／画图参考时，通过只读 `inspect_self_appearance` 工具按需获取当前形态与服装快照（`image_data_uri` 不落入工具文本输出，而是作为瞬态多模态观察图附加）；开启 `persona.visual_self_anchor_enabled`（默认关闭）后，仅在 `owner_chat` / `operator_chat` 的不可变 `Base` 节点中以 `user` 多模态消息附带 224px 当前造型缩略图作为视觉锚点，公开评论渠道不注入视觉锚点。
+- **按需照镜子与私聊视觉自锚：** 常驻 System Prompt 不堆砌服装长段描写；后台浏览或需要核对外观／画图参考时，通过只读 `inspect_self_appearance` 工具按需获取当前形态与服装快照（`image_data_uri` 不落入工具文本输出，而是作为瞬态多模态观察图附加）；`persona.visual_self_anchor_enabled` 默认开启（可在角色工作室与 T0 控制面随时关闭），开启时在 `owner_chat` / `operator_chat` 的不可变 `Base` 节点中以 `user` 多模态消息附带 224px 当前造型缩略图作为视觉锚点，并经 `/llm/v1/responses` 原生 SSE（`response.output_text.delta`）逐字流式输出，公开评论渠道不注入视觉锚点。
 - **禁用词表退出常驻 System Prompt：** `core.blacklist` 不再注入任何渠道的常驻 System Prompt，避免反向提示激活模板套话；仅保留只读读取接口 `character_blacklist_terms()` 供离线评测、DPO 负样本挖掘与后置诊断使用。
 
 角色卡描述身份、关系中的语气和日常表达。可选的 `aliases` 保存常用称呼，对话、背景选段与工具解析共用。新增角色使用默认形象和可用的默认参考音色，有效配置提供瑶瑶录音时优先选用。旧卡可直接打开，匹配内置人格的旧卡可沿用预设称呼。来源、工具结果、收件人、发送权限与额度由程序校验。角色绑定号主的主页与工坊运营账号各有来源。素材与角色资料保留署名，长期关系按角色保存。

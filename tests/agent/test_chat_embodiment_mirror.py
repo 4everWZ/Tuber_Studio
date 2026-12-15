@@ -62,13 +62,13 @@ def test_embodiment_rest_endpoints_and_operations_auth_preserved(settings):
         # /settings must be routed before /{character_id}
         res = client.get("/api/v1/persona/embodiment/settings", headers=auth)
         assert res.status_code == 200
-        assert res.json() == {"enabled": False}
-
-        res = client.put("/api/v1/persona/embodiment/settings", headers=auth, json={"enabled": True})
-        assert res.status_code == 200
         assert res.json() == {"enabled": True}
-        assert client.get("/api/v1/persona/embodiment/settings", headers=auth).json() == {"enabled": True}
-        client.put("/api/v1/persona/embodiment/settings", headers=auth, json={"enabled": False}).raise_for_status()
+
+        res = client.put("/api/v1/persona/embodiment/settings", headers=auth, json={"enabled": False})
+        assert res.status_code == 200
+        assert res.json() == {"enabled": False}
+        assert client.get("/api/v1/persona/embodiment/settings", headers=auth).json() == {"enabled": False}
+        client.put("/api/v1/persona/embodiment/settings", headers=auth, json={"enabled": True}).raise_for_status()
 
         # Enable operations authorization & record baseline character version
         op_before = app.state.runtime.operations.configure(
@@ -82,7 +82,7 @@ def test_embodiment_rest_endpoints_and_operations_auth_preserved(settings):
         assert state["character_id"] == "whale"
         assert state["active_form"] == "q"
         assert state["active_outfit_id"] == "default_q_maid"
-        assert state["visual_self_anchor_enabled"] is False
+        assert state["visual_self_anchor_enabled"] is True
         assert len(state["outfits"]) >= 2
 
         # Switch form via PATCH without touching character card version or operations policy
@@ -210,7 +210,8 @@ async def test_private_chat_mirror_read_dispatch_with_and_without_image(settings
         instant_read = next(t for t in tools if t["name"] == "instant_read")
         assert "inspect_self_appearance" in instant_read["parameters"]["properties"]["action"]["enum"]
 
-        # 1) With image reference available
+        # 1) With image reference available (anchor OFF so we isolate per-turn mirror injection)
+        save_visual_self_anchor_enabled(rt.store, False)
         rt.embodiment.set_outfit_reference("whale", "default_q_maid", _png_bytes((20, 90, 200), (600, 400)))
         calls: list[list[dict]] = []
         _install_fake_text_provider(rt, calls, reply="今天穿的是深蓝女仆装，配了白色鲸鱼围裙。")
@@ -301,14 +302,19 @@ async def test_visual_self_anchor_slot_off_on_and_temporary_isolation(settings):
                 if isinstance(part, dict) and part.get("type") == "image_url"
             )
 
-        # Default OFF -> zero visual blocks
-        assert visual_self_anchor_enabled(rt.store) is False
+        # Default ON (M2) -> visual anchor injected into non-temporary owner chat
+        assert visual_self_anchor_enabled(rt.store) is True
         await chat.send(ChatTurn(request_id=uuid4(), message="早安", intent=ChatIntent(action="chat")))
+        assert count_images(calls[-1]) == 1
+
+        # Turn OFF -> zero visual blocks
+        save_visual_self_anchor_enabled(rt.store, False)
+        await chat.send(ChatTurn(request_id=uuid4(), message="中午好呀", intent=ChatIntent(action="chat")))
         assert count_images(calls[-1]) == 0
 
-        # Turn ON -> visual anchor injected into non-temporary owner chat
+        # Turn back ON -> visual anchor injected again
         save_visual_self_anchor_enabled(rt.store, True)
-        await chat.send(ChatTurn(request_id=uuid4(), message="中午好呀", intent=ChatIntent(action="chat")))
+        await chat.send(ChatTurn(request_id=uuid4(), message="下午好呀", intent=ChatIntent(action="chat")))
         assert count_images(calls[-1]) == 1
 
         # Temporary chat -> zero visual blocks even when ON

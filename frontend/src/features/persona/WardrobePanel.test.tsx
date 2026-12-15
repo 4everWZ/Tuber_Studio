@@ -44,7 +44,7 @@ function makeState(overrides: Partial<EmbodimentStateResponse> = {}): Embodiment
     active_form: "q",
     active_outfit_id: "default_q_maid",
     active_outfit: qOutfit,
-    visual_self_anchor_enabled: false,
+    visual_self_anchor_enabled: true,
     outfits: [qOutfit, matureOutfit],
     ...overrides,
   };
@@ -365,16 +365,16 @@ describe("WardrobePanel", () => {
       expect(container.querySelector('[data-outfit-id="outfit_hoodie"]')).toBeNull();
     });
 
-    // Experimental A/B visual anchor toggle defaults to false and updates via PUT settings
-    const anchorCheckbox = screen.getByLabelText("私聊常驻视觉锚定（A/B 实验）") as HTMLInputElement;
-    expect(anchorCheckbox.checked).toBe(false);
+    // Private-chat visual anchor toggle defaults to true and updates via PUT settings
+    const anchorCheckbox = screen.getByLabelText("私聊常驻视觉锚定") as HTMLInputElement;
+    expect(anchorCheckbox.checked).toBe(true);
     await user.click(anchorCheckbox);
-    await waitFor(() => expect(anchorCheckbox.checked).toBe(true));
+    await waitFor(() => expect(anchorCheckbox.checked).toBe(false));
     expect(fetchMock).toHaveBeenLastCalledWith(
       "/api/v1/persona/embodiment/settings",
       expect.objectContaining({
         method: "PUT",
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({ enabled: false }),
       })
     );
   });
