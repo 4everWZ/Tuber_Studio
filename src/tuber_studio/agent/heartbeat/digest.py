@@ -10,6 +10,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ...core.observations import ObservationItem
+from ...persona.assets.illustration_policy import illustration_policy
+from ...persona.assets.visual_director import VisualDirector
 from ...persona.memory.observations import (
     ObservationLedger,
     SaliencyGate,
@@ -157,6 +159,10 @@ def persist_daily_digest(
     resolved_day = str(day_key or payload.get("day_key") or "").strip()
     if not resolved_day:
         raise ValueError("day_key is required to persist daily digest")
+    resolved_job_id = visual_job_id if visual_job_id is not None else payload.get("visual_job_id")
+    resolved_artifact_id = (
+        visual_artifact_id if visual_artifact_id is not None else payload.get("visual_artifact_id")
+    )
     ts = time.time() if now is None else float(now)
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     with store.db:
@@ -170,8 +176,8 @@ def persist_daily_digest(
                 str(character_id or ""),
                 resolved_day,
                 payload_json,
-                visual_job_id,
-                visual_artifact_id,
+                resolved_job_id,
+                resolved_artifact_id,
                 ts,
                 ts,
             ),
@@ -377,6 +383,73 @@ def _build_narrative_brief(
     return " ".join(sentences)[:600]
 
 
+def maybe_enqueue_digest_illustration(
+    runtime: Any,
+    store: Any,
+    *,
+    account_id: str,
+    char_id: str,
+    digest_event: HeartbeatEvent | None,
+) -> str | None:
+    """Non-blocking hook to plan and enqueue a `daily_digest` illustration via VisualDirector."""
+    if runtime is None or digest_event is None or store is None:
+        return None
+    payload = digest_event.payload if isinstance(digest_event.payload, dict) else {}
+    cand = payload.get("illustration_candidate") or {}
+    if not cand.get("eligible"):
+        return None
+    op_images = getattr(runtime, "operation_images", None)
+    if op_images is None or not callable(getattr(op_images, "decide", None)):
+        return None
+    try:
+        pol = illustration_policy(store)
+        director = VisualDirector(
+            embodiment=getattr(runtime, "embodiment", None),
+            catalog=getattr(op_images, "catalog", None),
+            store=store,
+            plugins=getattr(runtime, "plugins", None),
+        )
+        if director.resolve_image_backend() is None:
+            return None
+        day_key = str(payload.get("day_key") or "").strip()
+        if not day_key:
+            return None
+        brief = str(payload.get("narrative_brief") or cand.get("prompt_hint") or "").strip()
+        plan = director.plan(
+            channel_id="daily_digest",
+            character_id=char_id,
+            draft=brief,
+            context={"day_key": day_key, "highlights": payload.get("highlights") or []},
+            account_id=account_id,
+            use_memes=bool(pol.use_memes),
+            generate_images=bool(pol.generate_images),
+            preferred_role="illustration",
+            preferred_variant=cand.get("preferred_variant") if cand.get("preferred_variant") in ("q", "mature") else None,
+            preferred_prompt=str(cand.get("prompt_hint") or brief),
+        )
+        if not plan.slots or plan.slots[0].source_kind == "text_only":
+            return None
+        job = op_images.decide(
+            {
+                "account_id": str(account_id or "studio"),
+                "character_id": char_id,
+                "channel": "daily_digest",
+                "source_id": f"daily_digest:{day_key}",
+            },
+            request_key=f"daily_digest:{account_id}:{char_id}:{day_key}",
+            context={"day_key": day_key, "highlights": payload.get("highlights") or []},
+            draft=brief,
+        )
+        job_id = str(job.get("job_id") or "") or None
+        if job_id:
+            digest_event.payload["visual_job_id"] = job_id
+            if job.get("artifact_id"):
+                digest_event.payload["visual_artifact_id"] = job["artifact_id"]
+        return job_id
+    except Exception:
+        return None
+
+
 def build_daily_digest_event(
     store: Any,
     state_store: HeartbeatStateStore,
@@ -392,6 +465,7 @@ def build_daily_digest_event(
     force_brief: bool,
     check_dedup: bool = True,
     brief_generator: Callable[[dict[str, Any]], str] | None = None,
+    runtime: Any = None,
 ) -> HeartbeatEvent | None:
     """Build a once-per-day operations digest HeartbeatEvent when at/after `daily_digest_time`."""
     if not daily_digest_enabled or not daily_digest_time:
@@ -530,7 +604,7 @@ def build_daily_digest_event(
         brief_generator=brief_generator,
     )
 
-    return HeartbeatEvent(
+    event = HeartbeatEvent(
         kind="daily_digest",
         source="daily_digest",
         dedup_key=dedup_key,
@@ -553,6 +627,15 @@ def build_daily_digest_event(
         },
         created_at=now,
     )
+    if runtime is not None and check_dedup:
+        maybe_enqueue_digest_illustration(
+            runtime,
+            store,
+            account_id=account_id,
+            char_id=char_id,
+            digest_event=event,
+        )
+    return event
 
 
 def build_daily_digest_view(

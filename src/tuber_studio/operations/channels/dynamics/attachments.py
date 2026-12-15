@@ -37,17 +37,27 @@ class DynamicsAttachmentsMixin:
         return []
 
     def _publication_images(self, row):
+        images = []
         if card := row["comment_card"]:
-            return [{"mime_type": "image/png", "content": render_comment_card(card, page)}
-                    for page in range(card.get("page_count", 1))]
+            images.extend(
+                {"mime_type": "image/png", "content": render_comment_card(card, page)}
+                for page in range(card.get("page_count", 1))
+            )
         if row.get("illustration"):
-            return [checked_image(self.memes, row["illustration"], row["character_id"],
-                                  runtime=self.runtime, scope=image_scope("dynamics", row))]
-        if row.get("meme_id"):
+            images.append(
+                checked_image(
+                    self.memes,
+                    row["illustration"],
+                    row["character_id"],
+                    runtime=self.runtime,
+                    scope=image_scope("dynamics", row),
+                )
+            )
+        elif row.get("meme_id"):
             if not self.memes:
                 raise ValueError("配图服务未连接，草稿已保存")
-            return [self.memes.read(row["meme_id"], row["character_id"])]
-        return []
+            images.append(self.memes.read(row["meme_id"], row["character_id"]))
+        return images
 
     def _queue_image(self, post, candidate):
         public = [{key: source[key] for key in ("id", "type", "text", "source_url") if key in source}

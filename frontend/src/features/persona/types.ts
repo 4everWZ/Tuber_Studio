@@ -55,6 +55,31 @@ export interface VoiceOption {
 
 export type EmbodimentForm = "q" | "mature";
 export type EmbodimentOutfitFormVariant = "q" | "mature" | "both";
+export type EmbodimentReferenceMode = "auto" | "reference_only" | "lora_only" | "lora_plus_reference";
+
+export interface ImageAdapterInfo {
+  id: string;
+  base_model: string;
+  revision: string;
+  default_scale: number;
+  supports_reference_image: boolean;
+  trigger_words: string[];
+  recommended_sizes: string[];
+  notes: string;
+  compatible: boolean;
+}
+
+export interface ImageAdaptersResponse {
+  backend_id: string;
+  base_model: string;
+  revision: string;
+  supported_sizes: string[];
+  max_adapters: number;
+  gateway_available: boolean;
+  status: string;
+  message: string;
+  adapters: ImageAdapterInfo[];
+}
 
 export interface EmbodimentOutfit {
   outfit_id: string;
@@ -62,6 +87,10 @@ export interface EmbodimentOutfit {
   form_variant: EmbodimentOutfitFormVariant;
   description: string;
   visual_guidance: string;
+  adapter_id?: string | null;
+  adapter_scale?: number | null;
+  trigger_words?: string;
+  reference_mode?: EmbodimentReferenceMode;
   is_builtin: boolean;
   reference_available: boolean;
   reference_source: string | null;
@@ -98,6 +127,10 @@ export interface EmbodimentOutfitCreateInput {
   form_variant: EmbodimentOutfitFormVariant;
   description: string;
   visual_guidance?: string;
+  adapter_id?: string | null;
+  adapter_scale?: number | null;
+  trigger_words?: string;
+  reference_mode?: EmbodimentReferenceMode;
   outfit_id?: string;
 }
 
@@ -106,6 +139,10 @@ export interface EmbodimentOutfitUpdateInput {
   form_variant?: EmbodimentOutfitFormVariant;
   description?: string;
   visual_guidance?: string;
+  adapter_id?: string | null;
+  adapter_scale?: number | null;
+  trigger_words?: string;
+  reference_mode?: EmbodimentReferenceMode;
 }
 
 export interface EmbodimentSettingsResponse {

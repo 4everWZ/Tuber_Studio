@@ -10,13 +10,13 @@ from ..agent.observations.registry import (
 )
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
+from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..live.plugins.registry import LivePluginRegistryAdapter
+from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.memory.observations import ObservationLedger
 
 _GENERIC_DOMAINS: tuple[PluginDomain, ...] = (
-    "meme_source",
-    "image_backend",
     "video_template",
     "video_media_slot",
     "video_audio_pack",
@@ -66,8 +66,26 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     )
     hub.register_registry("observation", observation_registry)
 
+    meme_source_registry: PluginRegistry[Any] = PluginRegistry("meme_source", store=store)
+    register_builtin_meme_source_plugins(
+        meme_source_registry,
+        browsing_provider=lambda: getattr(runtime, "browsing", None),
+    )
+    hub.register_registry("meme_source", meme_source_registry)
+
+    image_backend_registry: PluginRegistry[Any] = PluginRegistry("image_backend", store=store)
+    register_builtin_image_backends(
+        image_backend_registry,
+        settings=getattr(runtime, "settings", None),
+    )
+    hub.register_registry("image_backend", image_backend_registry)
+
     for domain in _GENERIC_DOMAINS:
         hub.register_registry(domain, PluginRegistry(domain, store=store))
+
+    op_images = getattr(runtime, "operation_images", None)
+    if op_images is not None:
+        op_images.plugins = hub
 
     live_session = getattr(runtime, "live", None)
     live_plugins = getattr(live_session, "plugin_registry", None) or getattr(live_session, "plugins", None)

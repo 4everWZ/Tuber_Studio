@@ -76,7 +76,10 @@ describe("WardrobePanel", () => {
     const firstLoad = deferred<Response>();
     let callCount = 0;
 
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/image-adapters")) {
+        return Response.json({ adapters: [] });
+      }
       callCount += 1;
       if (callCount === 1) return firstLoad.promise;
       return Response.json(makeState());
@@ -421,5 +424,94 @@ describe("WardrobePanel", () => {
 
     expect(screen.getByRole("heading", { name: "狐仙巫女服" })).toBeInTheDocument();
     expect(screen.queryByText("深蓝女仆装")).toBeNull();
+  });
+
+  it("shows empty LoRA fallback notice when unmounted and supports selecting LoRA adapter, scale, triggers, and reference_mode", async () => {
+    const user = userEvent.setup();
+    let currentState = makeState();
+    let adaptersList: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || "GET";
+      if (url.endsWith("/api/v1/persona/embodiment/image-adapters")) {
+        return Response.json({
+          backend_id: "flux2_klein",
+          base_model: "FLUX.2-klein",
+          revision: "rev1",
+          supported_sizes: ["1024x1024", "896x1152"],
+          max_adapters: 2,
+          gateway_available: true,
+          status: "ready",
+          message: adaptersList.length ? "" : "未挂载 LoRA，当前自动使用参考图生图",
+          adapters: adaptersList,
+        });
+      }
+      if (url.endsWith("/api/v1/persona/embodiment/whale") && method === "GET") {
+        return Response.json(currentState);
+      }
+      if (url.endsWith("/api/v1/persona/embodiment/whale/outfits") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const created = makeOutfit({
+          outfit_id: "outfit_lora",
+          name: String(body.name),
+          form_variant: body.form_variant as "q" | "mature" | "both",
+          description: String(body.description),
+          adapter_id: (body.adapter_id as string | null) ?? null,
+          adapter_scale: (body.adapter_scale as number | null) ?? null,
+          trigger_words: String(body.trigger_words ?? ""),
+          reference_mode: (body.reference_mode as "auto") ?? "auto",
+          is_builtin: false,
+        });
+        currentState = { ...currentState, outfits: [...currentState.outfits, created] };
+        return Response.json(currentState);
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Empty adapters shows friendly fallback status.
+    const { unmount } = render(<WardrobePanel characterId="whale" />);
+    const notices = await screen.findAllByText(/未挂载 LoRA，当前自动使用参考图生图/);
+    expect(notices.length).toBeGreaterThan(0);
+    unmount();
+
+    // 2. Populated adapters allows selecting adapter, auto-filling scale & triggers, and creating outfit.
+    adaptersList = [
+      {
+        id: "whale_q_maid",
+        base_model: "FLUX.2-klein",
+        revision: "sha256:1",
+        default_scale: 0.9,
+        supports_reference_image: true,
+        trigger_words: ["whale_chibi", "maid"],
+        recommended_sizes: ["1024x1024"],
+        notes: "",
+        compatible: true,
+      },
+    ];
+    const { container } = render(<WardrobePanel characterId="whale" />);
+    await screen.findByText("衣橱造型");
+
+    const adapterSelect = document.getElementById("wardrobe-new-adapter") as HTMLSelectElement;
+    await waitFor(() => {
+      expect(within(adapterSelect).getByRole("option", { name: "whale_q_maid" })).toBeInTheDocument();
+    });
+    await user.type(document.getElementById("wardrobe-new-name")!, "LoRA 女仆");
+    await user.type(document.getElementById("wardrobe-new-description")!, "测试 LoRA 绑定。");
+    await user.selectOptions(adapterSelect, "whale_q_maid");
+    expect((document.getElementById("wardrobe-new-adapter-scale") as HTMLInputElement).value).toBe("0.9");
+    expect((document.getElementById("wardrobe-new-trigger-words") as HTMLInputElement).value).toBe(
+      "whale_chibi, maid"
+    );
+    await user.selectOptions(document.getElementById("wardrobe-new-reference-mode")!, "lora_only");
+    await user.click(document.getElementById("wardrobe-add-submit")!);
+
+    const loraCard = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-outfit-id="outfit_lora"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(within(loraCard).getByText("LoRA: whale_q_maid (0.9)")).toBeInTheDocument();
   });
 });

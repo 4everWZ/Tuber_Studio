@@ -8,9 +8,12 @@ import type {
   EmbodimentOutfitCreateInput,
   EmbodimentOutfitFormVariant,
   EmbodimentOutfitUpdateInput,
+  EmbodimentReferenceMode,
   EmbodimentSettingsResponse,
   EmbodimentStatePatch,
   EmbodimentStateResponse,
+  ImageAdapterInfo,
+  ImageAdaptersResponse,
 } from "./types";
 
 export interface WardrobePanelProps {
@@ -92,11 +95,67 @@ function formLabel(form: EmbodimentOutfitFormVariant): string {
   return VARIANT_LABELS[form] || form;
 }
 
+const REFERENCE_MODE_OPTIONS: ReadonlyArray<{ value: EmbodimentReferenceMode; label: string }> = [
+  { value: "auto", label: "自动（LoRA + 参考图）" },
+  { value: "reference_only", label: "仅使用参考图" },
+  { value: "lora_only", label: "仅使用 LoRA" },
+  { value: "lora_plus_reference", label: "强制 LoRA + 参考图" },
+];
+
+function normalizeImageAdapters(raw: unknown): ImageAdaptersResponse {
+  const rec = isPlainObject(raw) ? raw : {};
+  const rawAdapters = Array.isArray(rec.adapters) ? rec.adapters : [];
+  const adapters: ImageAdapterInfo[] = rawAdapters
+    .filter((item): item is Record<string, unknown> => isPlainObject(item) && typeof item.id === "string" && Boolean(item.id))
+    .map((item) => ({
+      id: String(item.id),
+      base_model: typeof item.base_model === "string" ? item.base_model : "",
+      revision: typeof item.revision === "string" ? item.revision : "",
+      default_scale: typeof item.default_scale === "number" ? item.default_scale : 0.85,
+      supports_reference_image: item.supports_reference_image !== false,
+      trigger_words: Array.isArray(item.trigger_words)
+        ? item.trigger_words.filter((t): t is string => typeof t === "string")
+        : [],
+      recommended_sizes: Array.isArray(item.recommended_sizes)
+        ? item.recommended_sizes.filter((s): s is string => typeof s === "string")
+        : [],
+      notes: typeof item.notes === "string" ? item.notes : "",
+      compatible: item.compatible !== false,
+    }));
+  return {
+    backend_id: typeof rec.backend_id === "string" ? rec.backend_id : "omni_gateway",
+    base_model: typeof rec.base_model === "string" ? rec.base_model : "FLUX.2-klein",
+    revision: typeof rec.revision === "string" ? rec.revision : "",
+    supported_sizes: Array.isArray(rec.supported_sizes)
+      ? rec.supported_sizes.filter((s): s is string => typeof s === "string")
+      : ["1024x1024"],
+    max_adapters: typeof rec.max_adapters === "number" ? rec.max_adapters : 0,
+    gateway_available: Boolean(rec.gateway_available),
+    status: typeof rec.status === "string" ? rec.status : "unavailable",
+    message: typeof rec.message === "string" ? rec.message : "",
+    adapters,
+  };
+}
+
+function parseOptionalScale(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0 || num > 1.5) {
+    return { ok: false, error: "LoRA 权重须大于 0 且不超过 1.5。" };
+  }
+  return { ok: true, value: num };
+}
+
 interface EditDraft {
   name: string;
   formVariant: EmbodimentOutfitFormVariant;
   description: string;
   visualGuidance: string;
+  adapterId: string;
+  adapterScale: string;
+  triggerWords: string;
+  referenceMode: EmbodimentReferenceMode;
 }
 
 export function WardrobePanel({ characterId, characterName, active = true }: WardrobePanelProps) {
@@ -114,12 +173,22 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
     formVariant: "both",
     description: "",
     visualGuidance: "",
+    adapterId: "",
+    adapterScale: "",
+    triggerWords: "",
+    referenceMode: "auto",
   });
 
   const [newName, setNewName] = useState("");
   const [newVariant, setNewVariant] = useState<EmbodimentOutfitFormVariant>("both");
   const [newDescription, setNewDescription] = useState("");
   const [newGuidance, setNewGuidance] = useState("");
+  const [newAdapterId, setNewAdapterId] = useState("");
+  const [newAdapterScale, setNewAdapterScale] = useState("");
+  const [newTriggerWords, setNewTriggerWords] = useState("");
+  const [newReferenceMode, setNewReferenceMode] = useState<EmbodimentReferenceMode>("auto");
+
+  const [adaptersInfo, setAdaptersInfo] = useState<ImageAdaptersResponse | null>(null);
 
   const requestSeqRef = useRef(0);
   const characterIdRef = useRef<string | null>(characterId);
@@ -158,6 +227,32 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    apiRequest<ImageAdaptersResponse>("/api/v1/persona/embodiment/image-adapters", {
+      method: "GET",
+    })
+      .then((res) => {
+        if (!cancelled) setAdaptersInfo(normalizeImageAdapters(res));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAdaptersInfo(
+            normalizeImageAdapters({
+              gateway_available: false,
+              status: "unavailable",
+              message: "未挂载 LoRA，当前自动使用参考图生图。",
+              adapters: [],
+            })
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active]);
 
   useEffect(() => {
     setEditingOutfitId(null);
@@ -245,6 +340,10 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       formVariant: outfit.form_variant,
       description: outfit.description,
       visualGuidance: outfit.visual_guidance || "",
+      adapterId: outfit.adapter_id || "",
+      adapterScale: outfit.adapter_scale != null ? String(outfit.adapter_scale) : "",
+      triggerWords: outfit.trigger_words || "",
+      referenceMode: outfit.reference_mode || "auto",
     });
   }
 
@@ -259,10 +358,20 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       emitNotice(msg, true);
       return;
     }
+    const parsedScale = parseOptionalScale(editDraft.adapterScale);
+    if (!parsedScale.ok) {
+      setActionError(parsedScale.error);
+      emitNotice(parsedScale.error, true);
+      return;
+    }
     const body: EmbodimentOutfitUpdateInput = {
       name: trimmedName,
       description: trimmedDescription,
       visual_guidance: editDraft.visualGuidance.trim(),
+      adapter_id: editDraft.adapterId.trim() || null,
+      adapter_scale: parsedScale.value,
+      trigger_words: editDraft.triggerWords.trim(),
+      reference_mode: editDraft.referenceMode,
     };
     if (!outfit.is_builtin) {
       body.form_variant = editDraft.formVariant;
@@ -296,11 +405,21 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       emitNotice(msg, true);
       return;
     }
+    const parsedScale = parseOptionalScale(newAdapterScale);
+    if (!parsedScale.ok) {
+      setActionError(parsedScale.error);
+      emitNotice(parsedScale.error, true);
+      return;
+    }
     const body: EmbodimentOutfitCreateInput = {
       name: trimmedName,
       form_variant: newVariant,
       description: trimmedDescription,
       visual_guidance: newGuidance.trim(),
+      adapter_id: newAdapterId.trim() || null,
+      adapter_scale: parsedScale.value,
+      trigger_words: newTriggerWords.trim(),
+      reference_mode: newReferenceMode,
     };
     const ok = await applyMutation(
       "create-outfit",
@@ -320,6 +439,10 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       setNewVariant("both");
       setNewDescription("");
       setNewGuidance("");
+      setNewAdapterId("");
+      setNewAdapterScale("");
+      setNewTriggerWords("");
+      setNewReferenceMode("auto");
     }
   }
 
@@ -474,6 +597,105 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
       ? studioPath(activePreviewRaw)
       : null;
   const traitEntries = Object.entries(state.physical_traits);
+  const availableAdapters = adaptersInfo?.adapters ?? [];
+  const adapterMap = new Map(availableAdapters.map((item) => [item.id, item]));
+  const emptyAdaptersNotice =
+    availableAdapters.length === 0
+      ? adaptersInfo?.message || "未挂载 LoRA，当前自动使用参考图生图"
+      : "";
+
+  function renderAdapterFields(values: {
+    idPrefix: string;
+    adapterId: string;
+    adapterScale: string;
+    triggerWords: string;
+    referenceMode: EmbodimentReferenceMode;
+    onAdapterChange: (nextId: string) => void;
+    onScaleChange: (nextScale: string) => void;
+    onTriggersChange: (nextTriggers: string) => void;
+    onReferenceModeChange: (nextMode: EmbodimentReferenceMode) => void;
+  }) {
+    const hasCustomUnmounted =
+      Boolean(values.adapterId) && !adapterMap.has(values.adapterId);
+    return (
+      <>
+        <div className={styles.addFormGrid}>
+          <label>
+            LoRA 适配器（可选）
+            <select
+              id={`${values.idPrefix}-adapter`}
+              disabled={busy}
+              value={values.adapterId}
+              onChange={(event) => values.onAdapterChange(event.target.value)}
+            >
+              <option value="">不使用 LoRA（自动参考图）</option>
+              {hasCustomUnmounted && (
+                <option value={values.adapterId}>
+                  {values.adapterId}（当前未挂载）
+                </option>
+              )}
+              {availableAdapters.map((adapter) => (
+                <option key={adapter.id} value={adapter.id}>
+                  {adapter.id}
+                  {adapter.compatible ? "" : "（不兼容）"}
+                </option>
+              ))}
+            </select>
+            {emptyAdaptersNotice && (
+              <small className="hint">{emptyAdaptersNotice}</small>
+            )}
+          </label>
+          <label>
+            参考图模式
+            <select
+              id={`${values.idPrefix}-reference-mode`}
+              disabled={busy}
+              value={values.referenceMode}
+              onChange={(event) =>
+                values.onReferenceModeChange(
+                  event.target.value as EmbodimentReferenceMode
+                )
+              }
+            >
+              {REFERENCE_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className={styles.addFormGrid}>
+          <label>
+            LoRA 权重（0.05–1.5，可选）
+            <input
+              id={`${values.idPrefix}-adapter-scale`}
+              type="number"
+              min="0.05"
+              max="1.5"
+              step="0.05"
+              placeholder="0.85"
+              disabled={busy}
+              value={values.adapterScale}
+              onChange={(event) => values.onScaleChange(event.target.value)}
+            />
+          </label>
+          <label>
+            触发词（可选，逗号分隔）
+            <input
+              id={`${values.idPrefix}-trigger-words`}
+              type="text"
+              maxLength={400}
+              placeholder="例如：whale_chibi, navy_maid"
+              disabled={busy}
+              value={values.triggerWords}
+              onChange={(event) => values.onTriggersChange(event.target.value)}
+            />
+          </label>
+        </div>
+      </>
+    );
+  }
 
   return (
     <div className={styles.panel} data-testid="wardrobe-panel">
@@ -549,12 +771,31 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
               {activeOutfit && (
                 <span className="badge">{referenceSourceLabel(activeOutfit)}</span>
               )}
+              {activeOutfit?.adapter_id && (
+                <span className="badge amber">
+                  LoRA: {activeOutfit.adapter_id}
+                  {activeOutfit.adapter_scale != null ? ` (${activeOutfit.adapter_scale})` : ""}
+                </span>
+              )}
             </div>
             <p className={styles.summaryDescription}>
               {activeOutfit?.description || "暂无外观描述。"}
             </p>
             {activeOutfit?.visual_guidance && (
               <p className={styles.guidanceNote}>视觉引导：{activeOutfit.visual_guidance}</p>
+            )}
+            {activeOutfit?.adapter_id &&
+              adaptersInfo !== null &&
+              (!adapterMap.has(activeOutfit.adapter_id) ||
+                adapterMap.get(activeOutfit.adapter_id)?.compatible === false) && (
+                <p className="hint" style={{ margin: 0 }}>
+                  当前网关未挂载或版本不兼容 LoRA「{activeOutfit.adapter_id}」，生图将自动回退参考图。
+                </p>
+              )}
+            {!activeOutfit?.adapter_id && emptyAdaptersNotice && (
+              <p className="hint" style={{ margin: 0 }}>
+                {emptyAdaptersNotice}
+              </p>
             )}
             <p className="hint" style={{ margin: 0 }}>
               切换形态或穿搭仅更新当前外观与生图参考，不影响自主运营授权。
@@ -692,6 +933,34 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
                           }
                         />
                       </label>
+                      {renderAdapterFields({
+                        idPrefix: `wardrobe-edit-${outfit.outfit_id}`,
+                        adapterId: editDraft.adapterId,
+                        adapterScale: editDraft.adapterScale,
+                        triggerWords: editDraft.triggerWords,
+                        referenceMode: editDraft.referenceMode,
+                        onAdapterChange: (nextId) => {
+                          const matched = adapterMap.get(nextId);
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            adapterId: nextId,
+                            adapterScale:
+                              !prev.adapterScale && matched
+                                ? String(matched.default_scale)
+                                : prev.adapterScale,
+                            triggerWords:
+                              !prev.triggerWords && matched?.trigger_words.length
+                                ? matched.trigger_words.join(", ")
+                                : prev.triggerWords,
+                          }));
+                        },
+                        onScaleChange: (nextScale) =>
+                          setEditDraft((prev) => ({ ...prev, adapterScale: nextScale })),
+                        onTriggersChange: (nextTriggers) =>
+                          setEditDraft((prev) => ({ ...prev, triggerWords: nextTriggers })),
+                        onReferenceModeChange: (nextMode) =>
+                          setEditDraft((prev) => ({ ...prev, referenceMode: nextMode })),
+                      })}
                       <div className={styles.cardActions}>
                         <button
                           type="submit"
@@ -719,6 +988,12 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
                           <span className="badge blue">{formLabel(outfit.form_variant)}</span>
                           <span className="badge">{outfit.is_builtin ? "内置" : "自定义"}</span>
                           <span className="badge">{referenceSourceLabel(outfit)}</span>
+                          {outfit.adapter_id && (
+                            <span className="badge amber">
+                              LoRA: {outfit.adapter_id}
+                              {outfit.adapter_scale != null ? ` (${outfit.adapter_scale})` : ""}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <p className={styles.outfitDesc}>{outfit.description}</p>
@@ -853,6 +1128,26 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
               onChange={(event) => setNewGuidance(event.target.value)}
             />
           </label>
+          {renderAdapterFields({
+            idPrefix: "wardrobe-new",
+            adapterId: newAdapterId,
+            adapterScale: newAdapterScale,
+            triggerWords: newTriggerWords,
+            referenceMode: newReferenceMode,
+            onAdapterChange: (nextId) => {
+              const matched = adapterMap.get(nextId);
+              setNewAdapterId(nextId);
+              if (!newAdapterScale && matched) {
+                setNewAdapterScale(String(matched.default_scale));
+              }
+              if (!newTriggerWords && matched?.trigger_words.length) {
+                setNewTriggerWords(matched.trigger_words.join(", "));
+              }
+            },
+            onScaleChange: setNewAdapterScale,
+            onTriggersChange: setNewTriggerWords,
+            onReferenceModeChange: setNewReferenceMode,
+          })}
           <div className="actions">
             <button
               id="wardrobe-add-submit"

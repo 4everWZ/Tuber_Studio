@@ -9,18 +9,31 @@ from uuid import uuid4
 import httpx
 from pydantic import Field
 
+from ....core.channel_plugins import (
+    BUILTIN_VISUAL_CHANNEL_PROFILES,
+    ChannelPluginRegistry,
+    VisualChannelProfile,
+)
+from ....core.image_plugins import AdapterRef, ImageBackendPlugin, ImageGenerationRequest
 from ....core.models import StrictModel
 from ....core.store import dump
 from ....infra.inference.http_api import InferenceBudgetExceeded
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.account import account_comment_capabilities
 from ....persona.assets.gallery_search import model_fields, shortlist
+from ....persona.assets.visual_director import (
+    VisualDirector,
+    canonical_visual_channel_id,
+    check_meme_rate_cap,
+    filter_gallery_candidates,
+)
 from ....persona.assets.workstation_images import (
     ImageBrief,
     gateway,
     gateway_base,
     image_payload,
     result_png,
+    size_for_aspect_ratio,
     submit,
 )
 from ....persona.characters.embodiment import EmbodimentService
@@ -29,6 +42,8 @@ from ...kernel.overrides import effective_illustration_policy
 from .capabilities import comment_attachment_allowed, is_animated_image, video_top_level_images
 
 _DEFAULT_RESOLVE_REFERENCE = resolve_reference
+_DEFAULT_GATEWAY = gateway
+_DEFAULT_GATEWAY_BASE = gateway_base
 
 MAX_IMAGE_MATERIAL_BYTES = 256 * 1024
 
@@ -126,7 +141,7 @@ def _compact_context_value(context, budget_bytes: int):
 class ImageScope(StrictModel):
     account_id: str = Field(min_length=1, max_length=200)
     character_id: str = Field(min_length=1, max_length=100)
-    channel: Literal["comment", "direct_message", "dynamic"]
+    channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset"]
     source_id: str = Field(min_length=1, max_length=512)
 
     def permits_decision(self):
@@ -160,6 +175,12 @@ class CommentCardImage(StrictModel):
     comment_card_sha256: str
 
 
+class CommentCardWithGalleryImage(StrictModel):
+    comment_card_sha256: str
+    asset_id: str
+    sha256: str
+
+
 async def choose(settings, material):
     # Only the background service receives this channel's material.
     options = json.loads(material)
@@ -168,7 +189,12 @@ async def choose(settings, material):
     variants = options.get("variants", [])
     generated = {variant: ("scene", variant) for variant in variants}
     generated.update({f"reaction:{variant}": ("reaction", variant) for variant in variants})
-    choices = ["text_only", *(["comment_card"] if card else []), *generated, *gallery]
+    combo_choices = (
+        {f"comment_card+{aid}": aid for aid in gallery}
+        if card and gallery and options.get("supports_evidence_plus_reaction")
+        else {}
+    )
+    choices = ["text_only", *(["comment_card"] if card else []), *combo_choices, *generated, *gallery]
     options["gallery"] = [model_fields(entry) for entry in gallery.values()]
     tool = {"type": "function", "name": "choose_illustration", "strict": True,
             "description": "根据交流决定纯文字、原评论图、已有图库图片、新情境插画或新反应图。",
@@ -181,7 +207,8 @@ async def choose(settings, material):
                                    instructions="你为当前渠道的这条草稿决定配图。先看 context 和 draft："
                                    "按这次交流的内容和你的表达意图决定，图片可以展示事物、动作、情绪或你的想象。"
                                    "当草稿围绕评论区原话、他人发言或回复互动展开且提供 comment_card 时，优先选 comment_card 让读者看到原评论上下文；"
-                                   "只发正文选 text_only，使用这条动态关联的原评论图选 comment_card。"
+                                   + ("若已有非常贴合情绪的图库表情可同时附带，可选 comment_card+<asset_id>（证据图加一张反应图）；" if combo_choices else "")
+                                   + "只发正文选 text_only，使用这条动态关联的原评论图选 comment_card。"
                                    "本次已有合适的表情时选图库 asset_id。"
                                    "想让读者看见事情发生的场景时，选 q 或 mature，描述主体、动作和环境。"
                                    "想接住对方的情绪、表现角色的意外反应或抛出一个表情梗，且图库没有贴合的图时，"
@@ -200,6 +227,9 @@ async def choose(settings, material):
         return None
     if choice == "comment_card":
         return CommentCardImage(comment_card_sha256=card)
+    if choice in combo_choices:
+        aid = combo_choices[choice]
+        return CommentCardWithGalleryImage(comment_card_sha256=card, asset_id=aid, sha256=gallery[aid]["sha256"])
     if choice in gallery:
         return GalleryImage(asset_id=choice, sha256=gallery[choice]["sha256"])
     kind, variant = generated[choice]
@@ -207,9 +237,10 @@ async def choose(settings, material):
 
 
 class OperationImages:
-    def __init__(self, settings, store):
+    def __init__(self, settings, store, *, plugins=None):
         self.settings, self.store = settings, store
         self.catalog = None
+        self.plugins = plugins
         self.wake = asyncio.Event()
         self.worker = None
         store.db.executescript("""
@@ -217,12 +248,15 @@ class OperationImages:
                 job_id TEXT PRIMARY KEY, scope TEXT NOT NULL, request_key TEXT NOT NULL,
                 material TEXT NOT NULL, status TEXT NOT NULL, brief TEXT, endpoint TEXT,
                 remote_id TEXT, artifact_id TEXT, error TEXT, created REAL NOT NULL,
+                plan_json TEXT,
                 UNIQUE(scope,request_key));
             CREATE INDEX IF NOT EXISTS operation_image_pending ON operation_image_jobs(status,created);
             CREATE TABLE IF NOT EXISTS operation_image_artifacts(
                 artifact_id TEXT PRIMARY KEY, scope TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE,
                 sha256 TEXT NOT NULL, content BLOB NOT NULL, model TEXT NOT NULL,
-                revision TEXT NOT NULL, variant TEXT NOT NULL, reference_sha256 TEXT NOT NULL);
+                revision TEXT NOT NULL, variant TEXT NOT NULL, reference_sha256 TEXT NOT NULL,
+                width INTEGER NOT NULL DEFAULT 1024, height INTEGER NOT NULL DEFAULT 1024,
+                adapters_json TEXT NOT NULL DEFAULT '[]');
             CREATE TABLE IF NOT EXISTS operation_image_references(
                 job_id TEXT NOT NULL REFERENCES operation_image_jobs(job_id), variant TEXT NOT NULL,
                 character_version INTEGER NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL,
@@ -231,6 +265,65 @@ class OperationImages:
                 job_id TEXT PRIMARY KEY REFERENCES operation_image_jobs(job_id),
                 state TEXT NOT NULL, seed INTEGER, timing TEXT);
         """)
+        job_cols = {row["name"] for row in store.all("PRAGMA table_info(operation_image_jobs)")}
+        if "plan_json" not in job_cols:
+            store.db.execute("ALTER TABLE operation_image_jobs ADD COLUMN plan_json TEXT")
+        art_cols = {row["name"] for row in store.all("PRAGMA table_info(operation_image_artifacts)")}
+        for col_name, col_def in (
+            ("width", "INTEGER NOT NULL DEFAULT 1024"),
+            ("height", "INTEGER NOT NULL DEFAULT 1024"),
+            ("adapters_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_name not in art_cols:
+                store.db.execute(f"ALTER TABLE operation_image_artifacts ADD COLUMN {col_name} {col_def}")
+
+    def _channel_profile(self, channel: str) -> VisualChannelProfile:
+        canonical = canonical_visual_channel_id(channel)
+        if self.plugins is not None and callable(getattr(self.plugins, "get_registry", None)):
+            reg = self.plugins.get_registry("channel")
+            if isinstance(reg, ChannelPluginRegistry):
+                try:
+                    return reg.resolve_visual_profile(canonical)
+                except ValueError:
+                    pass
+        builtin = BUILTIN_VISUAL_CHANNEL_PROFILES.get(canonical)
+        if builtin is not None:
+            return builtin.model_copy(deep=True)
+        return BUILTIN_VISUAL_CHANNEL_PROFILES["bilibili_dynamic"].model_copy(deep=True)
+
+    def _image_backend(self) -> ImageBackendPlugin | None:
+        if self.plugins is None or not callable(getattr(self.plugins, "get_registry", None)):
+            return None
+        reg = self.plugins.get_registry("image_backend")
+        if reg is None or not callable(getattr(reg, "enabled_plugins", None)):
+            return None
+        for plugin in reg.enabled_plugins():
+            if isinstance(plugin, ImageBackendPlugin):
+                return plugin
+        return None
+
+    def _backend_capabilities(self, backend: ImageBackendPlugin | None):
+        if backend is None:
+            return None
+        try:
+            return backend.capabilities()
+        except Exception:
+            return None
+
+    def _visual_director(self) -> VisualDirector:
+        ch_reg = (
+            self.plugins.get_registry("channel")
+            if self.plugins is not None and callable(getattr(self.plugins, "get_registry", None))
+            else None
+        )
+        return VisualDirector(
+            channel_registry=ch_reg if isinstance(ch_reg, ChannelPluginRegistry) else None,
+            embodiment=self._embodiment(),
+            catalog=self.catalog,
+            store=self.store,
+            image_backend=self._image_backend(),
+            plugins=self.plugins,
+        )
 
     def _embodiment(self) -> EmbodimentService | None:
         if (
@@ -280,6 +373,9 @@ class OperationImages:
         custom_ref_fn = resolve_reference is not _DEFAULT_RESOLVE_REFERENCE
         identity = uuid4().hex
         bindings = []
+        backend = self._image_backend()
+        caps = self._backend_capabilities(backend)
+        available_adapters = list(caps.adapters) if caps is not None else []
         for variant in (("q", "mature") if generate else ()):
             ref = None
             is_active_variant = bool(embodiment is not None and active_outfit_id and variant == active_form)
@@ -296,9 +392,22 @@ class OperationImages:
                 try:
                     ref = resolve_reference(self.settings, scope.character_id, variant)
                 except (FileNotFoundError, LookupError, ValueError):
-                    continue
-            bindings.append((identity, variant, card["version"], ref.source,
-                             str(getattr(ref, "revision", ref.sha256)), ref.sha256))
+                    ref = None
+            if ref is not None:
+                bindings.append((identity, variant, card["version"], ref.source,
+                                 str(getattr(ref, "revision", ref.sha256)), ref.sha256))
+            elif is_active_variant and embodiment is not None:
+                try:
+                    vbind = embodiment.resolve_visual_binding(
+                        scope.character_id,
+                        form=variant,
+                        outfit_id=active_outfit_id,
+                        available_adapters=available_adapters,
+                    )
+                    if vbind["adapters"] and not vbind["include_reference"]:
+                        bindings.append((identity, variant, card["version"], "lora_only", "", ""))
+                except (KeyError, LookupError, ValueError):
+                    pass
         packet = {"character": {k: card.get(k) for k in ("name", "core", "style", "version")},
                   "channel": scope.channel, "context": context, "draft": draft,
                   "variants": [binding[1] for binding in bindings], "gallery": []}
@@ -310,6 +419,10 @@ class OperationImages:
                 "active_outfit_description": str(active_outfit.get("description") or ""),
                 "visual_guidance": str(active_outfit.get("visual_guidance") or ""),
                 "form_variant": str(active_outfit.get("form_variant") or active_form or ""),
+                "adapter_id": active_outfit.get("adapter_id"),
+                "adapter_scale": active_outfit.get("adapter_scale"),
+                "trigger_words": str(active_outfit.get("trigger_words") or ""),
+                "reference_mode": str(active_outfit.get("reference_mode") or "auto"),
             }
         if comment_card:
             packet["comment_card"] = comment_card
@@ -325,9 +438,25 @@ class OperationImages:
             material = dump(packet)
         if len(material.encode()) > MAX_IMAGE_MATERIAL_BYTES:
             raise ValueError("渠道材料过大")
+        plan_json: str | None = None
+        try:
+            use_memes_flag, gen_flag = image_permissions(self.store)
+            plan = self._visual_director().plan(
+                channel_id=scope.channel,
+                character_id=scope.character_id,
+                draft=draft,
+                context=context,
+                account_id=scope.account_id,
+                use_memes=use_memes_flag,
+                generate_images=gen_flag,
+                comment_card_sha256=comment_card,
+            )
+            plan_json = plan.model_dump_json()
+        except Exception:
+            plan_json = None
         with self.store.db as db:
-            db.execute("INSERT INTO operation_image_jobs(job_id,scope,request_key,material,status,created) "
-                       "VALUES(?,?,?,?,?,?)", (identity, bound, request_key, material, "queued", time.time()))
+            db.execute("INSERT INTO operation_image_jobs(job_id,scope,request_key,material,status,created,plan_json) "
+                       "VALUES(?,?,?,?,?,?,?)", (identity, bound, request_key, material, "queued", time.time(), plan_json))
             db.executemany("INSERT INTO operation_image_references VALUES(?,?,?,?,?,?)", bindings)
         self.wake.set()
         return self.status(scope, identity)
@@ -373,6 +502,7 @@ class OperationImages:
     def _choice_material(self, scope, job, excluded_assets=()):
         material = json.loads(job["material"])
         gallery, generate = image_permissions(self.store)
+        profile = self._channel_profile(scope.channel)
         caps = (
             account_comment_capabilities(self.store, scope.account_id)
             if scope.channel == "comment"
@@ -382,16 +512,19 @@ class OperationImages:
         if not caps["comment_allowed"] or not caps["comment_image_allowed"]:
             material["variants"] = []
             return material
-        if gallery and self.catalog:
+        rate_allowed, _ = check_meme_rate_cap(
+            self.store, profile, character_id=scope.character_id, account_id=scope.account_id,
+        )
+        if gallery and self.catalog and rate_allowed:
             remaining = MAX_IMAGE_MATERIAL_BYTES - len(dump(material).encode())
-            items = (
-                self.catalog.list(scope.character_id, usage_scope="all_channels")
-                if scope.channel == "dynamic"
-                else self.catalog.list(scope.character_id)
-            )
+            raw_items = self.catalog.list(scope.character_id)
+            items = filter_gallery_candidates(raw_items, profile, excluded_asset_ids=excluded_assets)
             if scope.channel == "comment" and not caps["comment_gif_allowed"]:
                 items = [item for item in items if not is_animated_image(item)]
-            for item in shortlist(items, material["draft"], material["context"]):
+            for item in shortlist(
+                items, material["draft"], material["context"],
+                store=self.store, channel=profile.channel_id,
+            ):
                 if item["asset_id"] in excluded_assets:
                     continue
                 candidate = model_fields(item) | {"sha256": item["sha256"]}
@@ -400,10 +533,18 @@ class OperationImages:
                     material["gallery"].append(candidate)
                     remaining -= size
         material["variants"] = material.get("variants", []) if generate else []
+        if (
+            profile.supports_evidence_plus_reaction
+            and profile.max_attachments >= 2
+            and scope.channel == "dynamic"
+            and material.get("comment_card")
+            and material["gallery"]
+        ):
+            material["supports_evidence_plus_reaction"] = True
         return material
 
     def status(self, scope, job_id):
-        row = self.store.one("SELECT j.job_id,j.status,j.artifact_id,j.error,g.state AS remote_state,g.seed,"
+        row = self.store.one("SELECT j.job_id,j.status,j.artifact_id,j.error,j.plan_json,g.state AS remote_state,g.seed,"
                              "json_extract(j.brief,'$.asset_id') AS asset_id,json_extract(j.brief,'$.sha256') AS asset_sha256,"
                              "json_extract(j.brief,'$.comment_card_sha256') AS comment_card_sha256,"
                              "CASE WHEN r.variant IS NOT NULL THEN COALESCE(json_extract(j.brief,'$.kind'),'scene') END AS kind,"
@@ -421,14 +562,17 @@ class OperationImages:
     def read(self, scope, artifact_id):
         row = self.store.one("SELECT a.*,COALESCE(json_extract(j.brief,'$.kind'),'scene') AS kind,"
                              "r.source AS reference_source,r.revision AS reference_revision,"
-                             "r.character_version FROM operation_image_artifacts a JOIN operation_image_references r "
+                             "r.character_version FROM operation_image_artifacts a LEFT JOIN operation_image_references r "
                              "ON r.job_id=a.job_id AND r.variant=a.variant LEFT JOIN operation_image_jobs j ON j.job_id=a.job_id "
                              "WHERE a.scope=? AND a.artifact_id=?",
                              (scope_key(scope), artifact_id))
         if row is None:
             raise LookupError("配图工件不存在")
         row.pop("scope")
-        return row | {"mime_type": "image/png", "width": 1024, "height": 1024}
+        adapters = json.loads(row.pop("adapters_json", None) or "[]")
+        width = int(row.get("width") or 1024)
+        height = int(row.get("height") or 1024)
+        return row | {"mime_type": "image/png", "width": width, "height": height, "adapters": adapters}
 
     def start(self):
         if self.worker and not self.worker.done():
@@ -471,14 +615,111 @@ class OperationImages:
                 self.store.execute("UPDATE operation_image_jobs SET status='failed',error=? WHERE job_id=?",
                                    (message, job["job_id"]))
 
+    def _resolve_generation_inputs(self, scope: ImageScope, job: dict, brief: ImageBrief, binding: dict, caps: Any):
+        material_data = json.loads(job["material"])
+        embodiment_meta = material_data.get("embodiment") if isinstance(material_data.get("embodiment"), dict) else {}
+        pinned_form = embodiment_meta.get("active_form")
+        pinned_outfit_id = embodiment_meta.get("active_outfit_id")
+        is_pinned_active = bool(pinned_outfit_id and brief.variant == pinned_form)
+        embodiment = self._embodiment()
+
+        vbind: dict[str, Any] = {}
+        available_adapters = list(caps.adapters) if caps is not None else []
+        if embodiment is not None and is_pinned_active and available_adapters:
+            try:
+                vbind = embodiment.resolve_visual_binding(
+                    scope.character_id,
+                    form=brief.variant,
+                    outfit_id=pinned_outfit_id,
+                    available_adapters=available_adapters,
+                )
+            except (KeyError, LookupError, ValueError):
+                vbind = {}
+
+        ref_data: bytes | None = None
+        if binding["source"] != "lora_only":
+            ref = None
+            if embodiment is not None and is_pinned_active and (
+                binding["source"] == "wardrobe" or resolve_reference is _DEFAULT_RESOLVE_REFERENCE
+            ):
+                try:
+                    ref = embodiment.resolve_outfit_reference(
+                        scope.character_id,
+                        outfit_id=pinned_outfit_id,
+                        form=brief.variant,
+                        sha256=binding["sha256"],
+                    )
+                except (FileNotFoundError, LookupError):
+                    ref = None
+            if ref is None:
+                ref = resolve_reference(self.settings, scope.character_id, brief.variant, sha256=binding["sha256"])
+            if hashlib.sha256(ref.data).hexdigest() != binding["sha256"]:
+                raise ValueError("图片参考与入队时绑定的内容不一致")
+            if vbind.get("include_reference", True):
+                ref_data = ref.data
+
+        outfit_guidance = (
+            str(embodiment_meta.get("visual_guidance") or "").strip() or None
+            if is_pinned_active
+            else None
+        )
+        profile = self._channel_profile(scope.channel)
+        target_ratio = profile.default_aspect_ratio if brief.kind == "scene" else "1:1"
+        supported_sizes = list(caps.supported_sizes) if caps is not None else ["1024x1024"]
+        width, height = size_for_aspect_ratio(target_ratio, supported_sizes)
+        adapters = list(vbind.get("adapters") or [])
+        trigger_words = list(vbind.get("trigger_words") or [])
+        return ref_data, outfit_guidance, adapters, trigger_words, width, height, target_ratio
+
+    async def _run_plugin_backend_job(self, identity: str, job: dict, backend: ImageBackendPlugin, req: ImageGenerationRequest):
+        if not job["remote_id"]:
+            self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
+            receipt = await backend.submit_job(req)
+            job["remote_id"] = receipt.job_id
+            self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",
+                               (job["remote_id"], identity))
+        remote_id = job["remote_id"]
+        previous_state = None
+        async with asyncio.timeout(3600):
+            while True:
+                receipt = await backend.poll_job(remote_id)
+                remote_state = str(receipt.metadata.get("state") or receipt.status)
+                if remote_state != previous_state:
+                    self.store.execute(
+                        "INSERT OR REPLACE INTO operation_image_gateway_receipts VALUES(?,?,?,?)",
+                        (identity, remote_state, receipt.metadata.get("seed"), dump(receipt.metadata.get("timing"))),
+                    )
+                    previous_state = remote_state
+                if receipt.status == "succeeded":
+                    break
+                if receipt.status in ("failed", "cancelled"):
+                    raise ValueError("工作站图片任务终止：" + str(receipt.error or remote_state)[:120])
+                await asyncio.sleep(2)
+            raw = await backend.fetch_result(remote_id)
+        if not isinstance(raw, (bytes, bytearray)):
+            raise ValueError("工作站图片结果格式不符")
+        meta = receipt.metadata
+        return bytes(raw), {
+            "model": str(meta.get("model") or ""),
+            "revision": str(meta.get("revision") or ""),
+            "width": int(meta.get("width") or 1024),
+            "height": int(meta.get("height") or 1024),
+            "adapters_used": list(meta.get("adapters_used") or []),
+        }
+
     async def _process(self, job):
         identity = job["job_id"]
         scope = ImageScope.model_validate_json(job["scope"])
+        backend = self._image_backend()
+        use_plugin = backend is not None and gateway is _DEFAULT_GATEWAY and gateway_base is _DEFAULT_GATEWAY_BASE
+        caps = self._backend_capabilities(backend) if use_plugin else None
+
         if job["status"] == "queued":
             if not scope.permits_decision():
                 raise ValueError("此评论目标使用文字回复")
             self.store.execute("UPDATE operation_image_jobs SET status='deciding' WHERE job_id=?", (identity,))
             excluded_assets = set()
+            profile = self._channel_profile(scope.channel)
             for attempt in range(2):
                 material = self._choice_material(scope, job, excluded_assets)
                 if not (material["variants"] or material["gallery"] or material.get("comment_card")):
@@ -488,13 +729,13 @@ class OperationImages:
                 try:
                     brief = await choose(self.settings, dump(material))
                     gallery, generate = image_permissions(self.store)
-                    if isinstance(brief, GalleryImage):
+                    if isinstance(brief, (GalleryImage, CommentCardWithGalleryImage)):
                         if not gallery or not self.catalog:
                             raise ValueError("所选图库图片或授权已变化")
                         resolved = self.catalog.resolve(brief.asset_id, scope.character_id)
                         if (
                             resolved["sha256"] != brief.sha256
-                            or (scope.channel == "dynamic" and resolved.get("usage_scope", "all_channels") != "all_channels")
+                            or resolved.get("usage_scope", "all_channels") not in profile.allowed_meme_scopes
                         ):
                             raise ValueError("所选图库图片或授权已变化")
                         if scope.channel == "comment":
@@ -505,7 +746,7 @@ class OperationImages:
                         raise ValueError("生成图片的权限已变化")
                     break
                 except (LookupError, ValueError, OSError):
-                    if isinstance(brief, GalleryImage):
+                    if isinstance(brief, (GalleryImage, CommentCardWithGalleryImage)):
                         excluded_assets.add(brief.asset_id)
                     if attempt:
                         self._wait_for_choice(identity, "配图决定暂不可用，可以重新选图或使用纯文字。")
@@ -513,103 +754,140 @@ class OperationImages:
             if brief is None:
                 self.store.execute("UPDATE operation_image_jobs SET status='text_only',error=NULL WHERE job_id=?", (identity,))
                 return
-            if isinstance(brief, (GalleryImage, CommentCardImage)):
+            if isinstance(brief, (GalleryImage, CommentCardImage, CommentCardWithGalleryImage)):
                 state = "gallery" if isinstance(brief, GalleryImage) else "comment_card"
                 self.store.execute("UPDATE operation_image_jobs SET status=?,brief=?,error=NULL WHERE job_id=?",
                                    (state, brief.model_dump_json(), identity))
                 return
+            expected_endpoint = (
+                f"plugin:{backend.meta.id}" if use_plugin and backend is not None else gateway_base(self.settings)
+            )
             job["brief"] = brief.model_dump_json()
-            job["endpoint"] = gateway_base(self.settings)
+            job["endpoint"] = expected_endpoint
             self.store.execute("UPDATE operation_image_jobs SET brief=?,endpoint=? WHERE job_id=?",
                                (job["brief"], job["endpoint"], identity))
         else:
             brief = ImageBrief.model_validate_json(job["brief"])
-        if gateway_base(self.settings) != job["endpoint"]:
+            expected_endpoint = (
+                f"plugin:{backend.meta.id}" if use_plugin and backend is not None else gateway_base(self.settings)
+            )
+        if expected_endpoint != job["endpoint"]:
             raise ValueError("任务绑定的图片网关已变更")
         binding = self.store.one("SELECT sha256, source FROM operation_image_references WHERE job_id=? AND variant=?",
                                  (identity, brief.variant))
         if not binding:
             raise ValueError("入队时此角色版本没有可用的所选参考")
-        async with gateway(self.settings) as client:
-            if not job["remote_id"]:
-                if not image_permissions(self.store)[1]:
-                    self._wait_for_choice(identity, "生成图片的权限已关闭，可以重新选图。")
+
+        if not job["remote_id"]:
+            if not image_permissions(self.store)[1]:
+                self._wait_for_choice(identity, "生成图片的权限已关闭，可以重新选图。")
+                return
+            if scope.channel == "comment":
+                ccaps = account_comment_capabilities(self.store, scope.account_id)
+                if not ccaps["comment_allowed"] or not ccaps["comment_image_allowed"]:
+                    self._wait_for_choice(identity, "当前账号的评论配图权限已变化，可以使用纯文字。")
                     return
-                if scope.channel == "comment":
-                    caps = account_comment_capabilities(self.store, scope.account_id)
-                    if not caps["comment_allowed"] or not caps["comment_image_allowed"]:
-                        self._wait_for_choice(identity, "当前账号的评论配图权限已变化，可以使用纯文字。")
-                        return
-                material_data = json.loads(job["material"])
-                embodiment_meta = (
-                    material_data.get("embodiment")
-                    if isinstance(material_data.get("embodiment"), dict)
-                    else {}
-                )
-                pinned_form = embodiment_meta.get("active_form")
-                pinned_outfit_id = embodiment_meta.get("active_outfit_id")
-                is_pinned_active = bool(pinned_outfit_id and brief.variant == pinned_form)
-                embodiment = self._embodiment()
-                ref = None
-                if embodiment is not None and is_pinned_active and (
-                    binding["source"] == "wardrobe" or resolve_reference is _DEFAULT_RESOLVE_REFERENCE
-                ):
-                    try:
-                        ref = embodiment.resolve_outfit_reference(
-                            scope.character_id,
-                            outfit_id=pinned_outfit_id,
-                            form=brief.variant,
-                            sha256=binding["sha256"],
-                        )
-                    except (FileNotFoundError, LookupError):
-                        ref = None
-                if ref is None:
-                    ref = resolve_reference(
-                        self.settings, scope.character_id, brief.variant, sha256=binding["sha256"]
-                    )
-                if hashlib.sha256(ref.data).hexdigest() != binding["sha256"]:
-                    raise ValueError("图片参考与入队时绑定的内容不一致")
-                outfit_guidance = (
-                    str(embodiment_meta.get("visual_guidance") or "").strip() or None
-                    if is_pinned_active
-                    else None
+
+        if use_plugin and backend is not None:
+            if not job["remote_id"]:
+                ref_data, outfit_guidance, adapters, trigger_words, width, height, target_ratio = (
+                    self._resolve_generation_inputs(scope, job, brief, binding, caps)
                 )
                 payload = image_payload(
                     brief,
-                    ref.data,
+                    ref_data,
                     character_id=scope.character_id,
                     outfit_guidance=outfit_guidance,
+                    adapters=adapters or None,
+                    width=width,
+                    height=height,
+                    trigger_words=trigger_words or None,
                 )
-                self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
-                job["remote_id"] = await submit(client, payload)
-                self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",
-                                   (job["remote_id"], identity))
-            remote_id = job["remote_id"]
-            previous_state = None
-            async with asyncio.timeout(3600):
-                while True:
-                    try:
-                        response = await client.get(f"images/jobs/{remote_id}")
-                    except httpx.TransportError:
-                        await asyncio.sleep(3)
-                        continue
-                    response.raise_for_status()
-                    remote = response.json()
-                    if remote["state"] != previous_state:
-                        self.store.execute("INSERT OR REPLACE INTO operation_image_gateway_receipts VALUES(?,?,?,?)",
-                                           (identity, remote["state"], remote.get("seed"), dump(remote.get("timing"))))
-                        previous_state = remote["state"]
-                    if remote["state"] == "completed":
-                        break
-                    if remote["state"] not in ("queued", "running", "cancelling"):
-                        raise ValueError("工作站图片任务终止：" + str(remote.get("error") or remote["state"])[:120])
-                    await asyncio.sleep(2)
-                png = await result_png(client, remote_id)
+                req = ImageGenerationRequest(
+                    request_id=identity,
+                    prompt=payload["prompt"],
+                    size=f"{width}x{height}",
+                    aspect_ratio=target_ratio,
+                    adapters=[AdapterRef(id=a["id"], scale=a["scale"]) for a in adapters],
+                    extra={"reference_image_base64": payload["reference_image_base64"]} if "reference_image_base64" in payload else {},
+                )
+            else:
+                req = ImageGenerationRequest(request_id=identity, prompt=brief.prompt)
+            png, remote_meta = await self._run_plugin_backend_job(identity, job, backend, req)
+        else:
+            width = 1024
+            height = 1024
+            adapters_used: list[dict[str, Any]] = []
+            async with gateway(self.settings) as client:
+                if not job["remote_id"]:
+                    ref_data, outfit_guidance, adapters, trigger_words, width, height, _ = (
+                        self._resolve_generation_inputs(scope, job, brief, binding, caps)
+                    )
+                    payload = image_payload(
+                        brief,
+                        ref_data,
+                        character_id=scope.character_id,
+                        outfit_guidance=outfit_guidance,
+                        adapters=adapters or None,
+                        width=width if (width, height) != (1024, 1024) else None,
+                        height=height if (width, height) != (1024, 1024) else None,
+                        trigger_words=trigger_words or None,
+                    )
+                    self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
+                    job["remote_id"] = await submit(client, payload)
+                    self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",
+                                       (job["remote_id"], identity))
+                remote_id = job["remote_id"]
+                previous_state = None
+                async with asyncio.timeout(3600):
+                    while True:
+                        try:
+                            response = await client.get(f"images/jobs/{remote_id}")
+                        except httpx.TransportError:
+                            await asyncio.sleep(3)
+                            continue
+                        response.raise_for_status()
+                        remote = response.json()
+                        if remote["state"] != previous_state:
+                            self.store.execute("INSERT OR REPLACE INTO operation_image_gateway_receipts VALUES(?,?,?,?)",
+                                               (identity, remote["state"], remote.get("seed"), dump(remote.get("timing"))))
+                            previous_state = remote["state"]
+                        if remote["state"] == "completed":
+                            break
+                        if remote["state"] not in ("queued", "running", "cancelling"):
+                            raise ValueError("工作站图片任务终止：" + str(remote.get("error") or remote["state"])[:120])
+                        await asyncio.sleep(2)
+                    png = await result_png(client, remote_id, expected_width=width, expected_height=height)
+                adapters_used = list(remote.get("adapters_used") or [])
+                remote_meta = {
+                    "model": remote.get("model") or "",
+                    "revision": remote.get("revision") or "",
+                    "width": int(remote.get("width") or width),
+                    "height": int(remote.get("height") or height),
+                    "adapters_used": adapters_used,
+                }
+
         artifact_id = uuid4().hex
         with self.store.db as db:
-            db.execute("INSERT INTO operation_image_artifacts VALUES(?,?,?,?,?,?,?,?,?)",
-                       (artifact_id, job["scope"], identity, hashlib.sha256(png).hexdigest(), png,
-                        remote.get("model") or "", remote.get("revision") or "",
-                        brief.variant, binding["sha256"]))
+            db.execute(
+                "INSERT INTO operation_image_artifacts("
+                "artifact_id, scope, job_id, sha256, content, model, revision, variant, "
+                "reference_sha256, width, height, adapters_json"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    artifact_id,
+                    job["scope"],
+                    identity,
+                    hashlib.sha256(png).hexdigest(),
+                    png,
+                    remote_meta["model"],
+                    remote_meta["revision"],
+                    brief.variant,
+                    binding["sha256"],
+                    remote_meta["width"],
+                    remote_meta["height"],
+                    dump(remote_meta["adapters_used"]),
+                ),
+            )
             db.execute("UPDATE operation_image_jobs SET status='ready',artifact_id=? WHERE job_id=?",
                        (artifact_id, identity))

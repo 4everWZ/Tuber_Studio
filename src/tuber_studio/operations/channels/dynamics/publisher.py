@@ -241,7 +241,8 @@ class Dynamics(
         value = {"text": self._outgoing_text(row, row["content"])}
         if row["mentions"]:
             value["mentions"] = row["mentions"]
-        if card := row["comment_card"]:
+        card = row["comment_card"]
+        if card:
             pages = card.get("page_count", 1)
             value["comment_card_sha256"] = hashlib.sha256(render_comment_card(card)).hexdigest()
             if pages > 1:
@@ -249,14 +250,14 @@ class Dynamics(
                     value["comment_card_sha256"],
                     *(hashlib.sha256(render_comment_card(card, page)).hexdigest() for page in range(1, pages)),
                 ]
-        elif row.get("illustration"):
+        if row.get("illustration"):
             illustration = row["illustration"]
             if isinstance(illustration, dict) and illustration.get("asset_id") and self.memes:
                 asset = self.memes.resolve(illustration["asset_id"], character)
                 if asset.get("usage_scope", "all_channels") != "all_channels":
                     raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
             value.update(image_payload(illustration))
-        elif row.get("illustration_choice") == "awaiting_choice":
+        elif not card and row.get("illustration_choice") == "awaiting_choice":
             raise ValueError("配图待决定，请重新选图或使用纯文字")
         elif row.get("meme_id"):
             if not self.memes:
@@ -501,12 +502,17 @@ class Dynamics(
             prepared_images = []
 
             def record_uploaded(index, picture):
-                ref = row.get("illustration")
-                if row.get("meme_id"):
+                card_hashes = (
+                    (payload.get("comment_card_page_sha256") or [payload["comment_card_sha256"]])
+                    if card
+                    else []
+                )
+                if index < len(card_hashes):
+                    ref = {"asset_id": f"comment-card:{post_id}:{index + 1}", "sha256": card_hashes[index]}
+                elif row.get("meme_id"):
                     ref = {"asset_id": row["meme_id"], "sha256": payload["asset_sha256"]}
-                elif card:
-                    hashes = payload.get("comment_card_page_sha256") or [payload["comment_card_sha256"]]
-                    ref = {"asset_id": f"comment-card:{post_id}:{index + 1}", "sha256": hashes[index]}
+                else:
+                    ref = row.get("illustration")
                 record_upload(self.store, "dynamics", post_id, ref, picture)
 
             def record_prepared_images(images):
@@ -553,21 +559,21 @@ class Dynamics(
                     or fresh.get("meme_id") != row.get("meme_id") or fresh.get("illustration") != row.get("illustration")
                 ):
                     raise PublishCancelled("人物版本或公开来源已变化，取消发送")
-                if image and not card:
-                    asset_id = row.get("meme_id") or (
-                        row["illustration"].get("asset_id")
-                        if isinstance(row.get("illustration"), dict)
-                        else None
-                    )
-                    if asset_id:
-                        try:
-                            current_asset = self.memes.resolve(asset_id, character)
-                            if current_asset["sha256"] != image["asset"]["sha256"]:
-                                raise ValueError("配图原文已变化")
-                            if current_asset.get("usage_scope", "all_channels") != "all_channels":
-                                raise ValueError("该表情已改为仅限互动渠道，不能用于公开动态")
-                        except ValueError:
-                            raise PublishCancelled("当前配图已禁用、解绑或变化，取消发送") from None
+                asset_id = row.get("meme_id") or (
+                    row["illustration"].get("asset_id")
+                    if isinstance(row.get("illustration"), dict)
+                    else None
+                )
+                if asset_id and pages:
+                    gallery_item = pages[-1]
+                    try:
+                        current_asset = self.memes.resolve(asset_id, character)
+                        if current_asset["sha256"] != gallery_item["asset"]["sha256"]:
+                            raise ValueError("配图原文已变化")
+                        if current_asset.get("usage_scope", "all_channels") != "all_channels":
+                            raise ValueError("该表情已改为仅限互动渠道，不能用于公开动态")
+                    except ValueError:
+                        raise PublishCancelled("当前配图已禁用、解绑或变化，取消发送") from None
                 try:
                     self._quota(post_id if revision_ticket else None)
                     if self._duplicate_delivery(post_id, str(account_id), delivery, row["content_hash"]):

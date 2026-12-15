@@ -8,6 +8,7 @@ import hashlib
 import io
 import re
 import time
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
@@ -21,12 +22,14 @@ from . import references
 
 FormVariant = Literal["q", "mature"]
 OutfitFormScope = Literal["q", "mature", "both"]
+ReferenceMode = Literal["auto", "reference_only", "lora_only", "lora_plus_reference"]
 
 PERSONA_VISUAL_SELF_ANCHOR_KEY = "persona_visual_self_anchor_enabled"
 DEFAULT_VISUAL_SELF_ANCHOR_ENABLED = True
 
 EMBODIMENT_REFERENCE_PREFIX = "/api/v1/persona/embodiment"
 _OUTFIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_ADAPTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _FORM_LABELS: dict[str, str] = {
@@ -79,6 +82,31 @@ class EmbodimentStatePatch(StrictModel):
         return cleaned
 
 
+def _clean_adapter_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _ADAPTER_ID_RE.fullmatch(cleaned):
+        raise ValueError("LoRA 适配器 ID 格式无效")
+    return cleaned
+
+
+def _split_trigger_words(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    tokens = re.split(r"[,，\n]+", str(raw)) if isinstance(raw, str) else [str(item) for item in raw]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        part = token.strip()
+        if part and part.casefold() not in seen:
+            seen.add(part.casefold())
+            cleaned.append(part)
+    return cleaned
+
+
 class OutfitCreateRequest(StrictModel):
     """Validated creation request for a custom character wardrobe outfit."""
 
@@ -87,6 +115,10 @@ class OutfitCreateRequest(StrictModel):
     form_variant: OutfitFormScope = "both"
     description: str = Field(min_length=1, max_length=400)
     visual_guidance: str = Field(default="", max_length=1200)
+    adapter_id: str | None = Field(default=None, max_length=120)
+    adapter_scale: float | None = Field(default=None, gt=0.0, le=1.5)
+    trigger_words: str = Field(default="", max_length=400)
+    reference_mode: ReferenceMode = "auto"
 
     @field_validator("name", "description")
     @classmethod
@@ -96,10 +128,15 @@ class OutfitCreateRequest(StrictModel):
             raise ValueError("名称与外观描述不能为空")
         return cleaned
 
-    @field_validator("visual_guidance")
+    @field_validator("visual_guidance", "trigger_words")
     @classmethod
     def _strip_guidance(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("adapter_id")
+    @classmethod
+    def _validate_adapter_id(cls, value: str | None) -> str | None:
+        return _clean_adapter_id(value)
 
 
 class OutfitUpdateRequest(StrictModel):
@@ -109,6 +146,10 @@ class OutfitUpdateRequest(StrictModel):
     form_variant: OutfitFormScope | None = None
     description: str | None = Field(default=None, min_length=1, max_length=400)
     visual_guidance: str | None = Field(default=None, max_length=1200)
+    adapter_id: str | None = Field(default=None, max_length=120)
+    adapter_scale: float | None = Field(default=None, gt=0.0, le=1.5)
+    trigger_words: str | None = Field(default=None, max_length=400)
+    reference_mode: ReferenceMode | None = None
 
     @field_validator("name", "description")
     @classmethod
@@ -120,10 +161,15 @@ class OutfitUpdateRequest(StrictModel):
             raise ValueError("名称与外观描述不能为空")
         return cleaned
 
-    @field_validator("visual_guidance")
+    @field_validator("visual_guidance", "trigger_words")
     @classmethod
     def _clean_optional_guidance(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
+
+    @field_validator("adapter_id")
+    @classmethod
+    def _validate_optional_adapter_id(cls, value: str | None) -> str | None:
+        return _clean_adapter_id(value)
 
 
 class VisualSelfAnchorSettings(StrictModel):
@@ -274,6 +320,10 @@ class EmbodimentService:
                     description TEXT NOT NULL,
                     visual_guidance TEXT NOT NULL DEFAULT '',
                     reference_sha256 TEXT,
+                    adapter_id TEXT,
+                    adapter_scale REAL,
+                    trigger_words TEXT NOT NULL DEFAULT '',
+                    reference_mode TEXT NOT NULL DEFAULT 'auto',
                     is_builtin INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
@@ -289,6 +339,15 @@ class EmbodimentService:
                 );
                 """
             )
+            cols = {row["name"] for row in self.store.all("PRAGMA table_info(character_outfits)")}
+            for col_name, col_def in (
+                ("adapter_id", "TEXT"),
+                ("adapter_scale", "REAL"),
+                ("trigger_words", "TEXT NOT NULL DEFAULT ''"),
+                ("reference_mode", "TEXT NOT NULL DEFAULT 'auto'"),
+            ):
+                if col_name not in cols:
+                    self.store.db.execute(f"ALTER TABLE character_outfits ADD COLUMN {col_name} {col_def}")
 
     def _wardrobe_dir(self, character_id: str):
         runtime_dir = getattr(self.settings, "runtime", None)
@@ -414,12 +473,17 @@ class EmbodimentService:
         else:
             preview_url = None
             thumbnail_url = None
+        raw_scale = outfit.get("adapter_scale")
         return {
             "outfit_id": outfit_id,
             "name": str(outfit["name"]),
             "form_variant": str(outfit["form_variant"]),
             "description": str(outfit["description"]),
             "visual_guidance": str(outfit.get("visual_guidance") or ""),
+            "adapter_id": str(outfit["adapter_id"]) if outfit.get("adapter_id") else None,
+            "adapter_scale": float(raw_scale) if raw_scale is not None else None,
+            "trigger_words": str(outfit.get("trigger_words") or ""),
+            "reference_mode": str(outfit.get("reference_mode") or "auto"),
             "is_builtin": bool(outfit.get("is_builtin")),
             "reference_available": available,
             "reference_source": source,
@@ -516,8 +580,9 @@ class EmbodimentService:
         self.store.execute(
             "INSERT INTO character_outfits"
             "(character_id, outfit_id, name, form_variant, description, visual_guidance, "
-            "reference_sha256, is_builtin, created_at, updated_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
+            "reference_sha256, adapter_id, adapter_scale, trigger_words, reference_mode, "
+            "is_builtin, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?)",
             (
                 character_id,
                 outfit_id,
@@ -525,6 +590,10 @@ class EmbodimentService:
                 parsed.form_variant,
                 parsed.description,
                 parsed.visual_guidance,
+                parsed.adapter_id,
+                parsed.adapter_scale,
+                parsed.trigger_words,
+                parsed.reference_mode,
                 now,
                 now,
             ),
@@ -560,11 +629,32 @@ class EmbodimentService:
         new_guidance = (
             parsed.visual_guidance if parsed.visual_guidance is not None else existing["visual_guidance"]
         )
+        new_adapter_id = changes["adapter_id"] if "adapter_id" in changes else existing.get("adapter_id")
+        new_adapter_scale = changes["adapter_scale"] if "adapter_scale" in changes else existing.get("adapter_scale")
+        new_trigger_words = (
+            parsed.trigger_words if parsed.trigger_words is not None else str(existing.get("trigger_words") or "")
+        )
+        new_ref_mode = (
+            parsed.reference_mode if parsed.reference_mode is not None else str(existing.get("reference_mode") or "auto")
+        )
         now = time.time()
         self.store.execute(
-            "UPDATE character_outfits SET name=?, form_variant=?, description=?, visual_guidance=?, updated_at=? "
+            "UPDATE character_outfits SET name=?, form_variant=?, description=?, visual_guidance=?, "
+            "adapter_id=?, adapter_scale=?, trigger_words=?, reference_mode=?, updated_at=? "
             "WHERE character_id=? AND outfit_id=?",
-            (new_name, new_form, new_desc, new_guidance, now, character_id, outfit_id),
+            (
+                new_name,
+                new_form,
+                new_desc,
+                new_guidance,
+                new_adapter_id,
+                new_adapter_scale,
+                new_trigger_words,
+                new_ref_mode,
+                now,
+                character_id,
+                outfit_id,
+            ),
         )
 
         active_form: FormVariant = "mature" if state["active_form"] == "mature" else "q"
@@ -660,37 +750,36 @@ class EmbodimentService:
         assert updated is not None
         return self._format_outfit(character_id, updated, active_form=active_form)
 
-    def resolve_outfit_reference(
+    def _select_outfit_row(
         self,
-        character_id: str,
-        outfit_id: str | None = None,
+        outfits: list[dict[str, Any]],
+        active_outfit_id: str,
         *,
+        outfit_id: str | None = None,
         form: FormVariant | None = None,
-        sha256: str | None = None,
+    ) -> dict[str, Any]:
+        by_id = {row["outfit_id"]: row for row in outfits}
+        if outfit_id is not None:
+            outfit = by_id.get(outfit_id)
+            if outfit is None:
+                raise ValueError("服装造型不存在")
+            return outfit
+        active_row = by_id[active_outfit_id]
+        if form is not None and active_row["form_variant"] not in (form, "both"):
+            return _select_compatible_outfit(outfits, form) or active_row
+        return active_row
+
+    def resolve_outfit_reference(
+        self, character_id: str, outfit_id: str | None = None, *, form: FormVariant | None = None, sha256: str | None = None,
     ) -> references.Reference:
         if form is not None and form not in ("q", "mature"):
             raise ValueError("未知的参考图形态版本")
         if sha256 is not None and not _SHA256_RE.fullmatch(sha256):
             raise ValueError("参考图版本无效")
-
         _, state, outfits = self._ensure_seeded(character_id)
         active_form: FormVariant = "mature" if state["active_form"] == "mature" else "q"
-        by_id = {row["outfit_id"]: row for row in outfits}
-
-        if outfit_id is not None:
-            outfit = by_id.get(outfit_id)
-            if outfit is None:
-                raise ValueError("服装造型不存在")
-        else:
-            active_row = by_id[str(state["active_outfit_id"])]
-            if form is not None and active_row["form_variant"] not in (form, "both"):
-                outfit = _select_compatible_outfit(outfits, form) or active_row
-            else:
-                outfit = active_row
-
-        resolved_form: FormVariant = (
-            form if form is not None else self._resolved_form_for_outfit(outfit, active_form)
-        )
+        outfit = self._select_outfit_row(outfits, str(state["active_outfit_id"]), outfit_id=outfit_id, form=form)
+        resolved_form: FormVariant = form if form is not None else self._resolved_form_for_outfit(outfit, active_form)
 
         target_sha = sha256 if sha256 is not None else outfit.get("reference_sha256")
         if target_sha and _SHA256_RE.fullmatch(str(target_sha)):
@@ -753,48 +842,24 @@ class EmbodimentService:
         return uri
 
     def build_mirror_snapshot(
-        self,
-        character_id: str,
-        *,
-        form: Literal["active", "q", "mature"] = "active",
-        include_image: bool = True,
-        max_edge: int = 512,
+        self, character_id: str, *, form: Literal["active", "q", "mature"] = "active", include_image: bool = True, max_edge: int = 512,
     ) -> dict[str, Any]:
         if form not in ("active", "q", "mature"):
             raise ValueError("未知的形象查询形态")
         character, state, outfits = self._ensure_seeded(character_id)
         active_form: FormVariant = "mature" if state["active_form"] == "mature" else "q"
         resolved_form: FormVariant = active_form if form == "active" else form  # type: ignore[assignment]
-        by_id = {row["outfit_id"]: row for row in outfits}
-        active_row = by_id[str(state["active_outfit_id"])]
-        if active_row["form_variant"] not in (resolved_form, "both"):
-            selected_row = _select_compatible_outfit(outfits, resolved_form) or active_row
-        else:
-            selected_row = active_row
-
-        formatted_outfits = [
-            self._format_outfit(character_id, row, active_form=resolved_form) for row in outfits
-        ]
-        selected_outfit = next(
-            (item for item in formatted_outfits if item["outfit_id"] == selected_row["outfit_id"]),
-            formatted_outfits[0],
-        )
-
+        selected_row = self._select_outfit_row(outfits, str(state["active_outfit_id"]), form=resolved_form)
+        formatted_outfits = [self._format_outfit(character_id, row, active_form=resolved_form) for row in outfits]
+        selected_outfit = next((item for item in formatted_outfits if item["outfit_id"] == selected_row["outfit_id"]), formatted_outfits[0])
         image_data_uri: str | None = None
         if include_image:
             try:
-                ref = self.resolve_outfit_reference(
-                    character_id,
-                    selected_outfit["outfit_id"],
-                    form=resolved_form,
-                )
+                ref = self.resolve_outfit_reference(character_id, selected_outfit["outfit_id"], form=resolved_form)
                 image_data_uri = self._resized_png_data_uri(ref.data, ref.sha256, max_edge)
             except FileNotFoundError:
                 image_data_uri = None
-
-        character_name = (
-            str(character.get("name") or character.get("display_name") or "").strip() or character_id
-        )
+        character_name = str(character.get("name") or character.get("display_name") or "").strip() or character_id
         return {
             "character_id": character_id,
             "character_name": character_name,
@@ -803,14 +868,7 @@ class EmbodimentService:
             "active_form_label": _FORM_LABELS[resolved_form],
             "active_outfit": selected_outfit,
             "available_outfits": [
-                {
-                    "outfit_id": item["outfit_id"],
-                    "name": item["name"],
-                    "form_variant": item["form_variant"],
-                    "description": item["description"],
-                    "is_builtin": item["is_builtin"],
-                    "reference_available": item["reference_available"],
-                }
+                {k: item[k] for k in ("outfit_id", "name", "form_variant", "description", "is_builtin", "reference_available")}
                 for item in formatted_outfits
             ],
             "image_data_uri": image_data_uri,
@@ -843,6 +901,77 @@ class EmbodimentService:
         self._anchor_cache[cache_key] = parts
         return [dict(part) for part in parts]
 
+    def resolve_visual_binding(
+        self, character_id: str, *, form: FormVariant | None = None, outfit_id: str | None = None,
+        available_adapters: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Resolve effective LoRA adapter + reference-image binding with transparent reference fallback."""
+        if form is not None and form not in ("q", "mature"):
+            raise ValueError("未知的视觉绑定形态版本")
+        _, state, outfits = self._ensure_seeded(character_id)
+        active_form: FormVariant = "mature" if state["active_form"] == "mature" else "q"
+        outfit = self._select_outfit_row(outfits, str(state["active_outfit_id"]), outfit_id=outfit_id, form=form)
+        resolved_form: FormVariant = form if form is not None else self._resolved_form_for_outfit(outfit, active_form)
+        ref_available, ref_source, ref_sha = self._inspect_outfit_reference(
+            character_id, outfit, resolved_form=resolved_form
+        )
+        adapter_id = str(outfit.get("adapter_id") or "").strip() or None
+        configured_mode = str(outfit.get("reference_mode") or "auto")
+        adapter_map = {
+            str(item["id"]): item
+            for item in available_adapters
+            if isinstance(item, Mapping) and item.get("id")
+        }
+        matched = adapter_map.get(adapter_id) if adapter_id else None
+        is_compatible = bool(matched and matched.get("compatible", True))
+
+        if adapter_id and matched is not None and is_compatible and configured_mode != "reference_only":
+            raw_scale = outfit.get("adapter_scale")
+            scale = float(raw_scale if raw_scale is not None else matched.get("default_scale", 0.85))
+            scale = min(1.5, max(0.05, scale))
+            triggers = _split_trigger_words(outfit.get("trigger_words"))
+            for tw in _split_trigger_words(matched.get("trigger_words")):
+                if tw.casefold() not in {existing.casefold() for existing in triggers}:
+                    triggers.append(tw)
+            supports_ref = bool(matched.get("supports_reference_image", True))
+            if configured_mode == "lora_only":
+                include_ref = False
+                effective_mode: ReferenceMode = "lora_only"
+            else:
+                include_ref = bool(supports_ref and ref_available)
+                effective_mode = "lora_plus_reference" if include_ref else "lora_only"
+            adapters = [{"id": adapter_id, "scale": scale}]
+            fallback_reason = None
+        else:
+            adapters = []
+            triggers = []
+            include_ref = ref_available
+            effective_mode = "reference_only"
+            if not adapter_id or configured_mode == "reference_only":
+                fallback_reason = None
+            elif matched is not None:
+                fallback_reason = "adapter_incompatible"
+            else:
+                fallback_reason = "adapter_unavailable"
+
+        return {
+            "character_id": character_id,
+            "form": resolved_form,
+            "outfit_id": str(outfit["outfit_id"]),
+            "outfit_name": str(outfit["name"]),
+            "visual_guidance": str(outfit.get("visual_guidance") or ""),
+            "configured_adapter_id": adapter_id,
+            "configured_reference_mode": configured_mode,
+            "effective_mode": effective_mode,
+            "adapters": adapters,
+            "trigger_words": triggers,
+            "include_reference": include_ref,
+            "reference_available": ref_available,
+            "reference_source": ref_source if include_ref else None,
+            "reference_sha256": ref_sha if include_ref else None,
+            "fallback_reason": fallback_reason,
+        }
+
 
 __all__ = [
     "DEFAULT_VISUAL_SELF_ANCHOR_ENABLED",
@@ -854,6 +983,7 @@ __all__ = [
     "OutfitFormScope",
     "OutfitUpdateRequest",
     "PERSONA_VISUAL_SELF_ANCHOR_KEY",
+    "ReferenceMode",
     "VisualSelfAnchorSettings",
     "save_visual_self_anchor_enabled",
     "visual_self_anchor_enabled",

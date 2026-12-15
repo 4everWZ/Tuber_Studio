@@ -4567,6 +4567,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/persona/embodiment/image-adapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Embodiment Image Adapters */
+        get: operations["list_embodiment_image_adapters_api_v1_persona_embodiment_image_adapters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/persona/embodiment/settings": {
         parameters: {
             query?: never;
@@ -4727,6 +4744,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/persona/memes/import-pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Meme Pack */
+        post: operations["import_meme_pack_api_v1_persona_memes_import_pack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/persona/memes/inbox": {
         parameters: {
             query?: never;
@@ -4806,6 +4840,40 @@ export interface paths {
         put?: never;
         /** Reject Meme Inbox Item */
         post: operations["reject_meme_inbox_item_api_v1_persona_memes_inbox__item_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/persona/memes/promote-generated": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote Generated Meme */
+        post: operations["promote_generated_meme_api_v1_persona_memes_promote_generated_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/persona/memes/retag-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retag Memes Batch */
+        post: operations["retag_memes_batch_api_v1_persona_memes_retag_batch_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6371,6 +6439,93 @@ export interface components {
              */
             use_memes: boolean;
         };
+        /**
+         * ImageAdapterInfo
+         * @description Mounted image adapter metadata reported by the active image backend.
+         */
+        ImageAdapterInfo: {
+            /**
+             * Base Model
+             * @default
+             */
+            base_model: string;
+            /**
+             * Compatible
+             * @default true
+             */
+            compatible: boolean;
+            /**
+             * Default Scale
+             * @default 0.85
+             */
+            default_scale: number;
+            /** Id */
+            id: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Recommended Sizes */
+            recommended_sizes?: string[];
+            /**
+             * Revision
+             * @default
+             */
+            revision: string;
+            /**
+             * Supports Reference Image
+             * @default true
+             */
+            supports_reference_image: boolean;
+            /** Trigger Words */
+            trigger_words?: string[];
+        };
+        /**
+         * ImageAdaptersResponse
+         * @description Available gateway image capabilities and mounted LoRA adapters.
+         */
+        ImageAdaptersResponse: {
+            /** Adapters */
+            adapters?: components["schemas"]["ImageAdapterInfo"][];
+            /**
+             * Backend Id
+             * @default omni_gateway
+             */
+            backend_id: string;
+            /**
+             * Base Model
+             * @default FLUX.2-klein
+             */
+            base_model: string;
+            /**
+             * Gateway Available
+             * @default false
+             */
+            gateway_available: boolean;
+            /**
+             * Max Adapters
+             * @default 0
+             */
+            max_adapters: number;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Revision
+             * @default
+             */
+            revision: string;
+            /**
+             * Status
+             * @default unavailable
+             */
+            status: string;
+            /** Supported Sizes */
+            supported_sizes?: string[];
+        };
         /** IssueObservation */
         IssueObservation: {
             /** Id */
@@ -6584,18 +6739,24 @@ export interface components {
         };
         /** MemeInboxApprove */
         MemeInboxApprove: {
+            /** Caption Text */
+            caption_text?: string | null;
             /** Character */
             character?: string | null;
             /** Description */
             description?: string | null;
             /** Emotions */
             emotions?: string[] | null;
+            /** Meme Style */
+            meme_style?: ("chibi_reaction" | "text_macro" | "gif_motion" | "scene_art") | null;
             /** Tags */
             tags?: string[] | null;
             /** Title */
             title?: string | null;
             /** Usage Scope */
             usage_scope?: ("all_channels" | "interaction_only") | null;
+            /** Usage Triggers */
+            usage_triggers?: string[] | null;
         };
         /** MemeInboxBatch */
         MemeInboxBatch: {
@@ -6613,13 +6774,22 @@ export interface components {
         };
         /** MemeLabels */
         MemeLabels: {
+            /** Caption Text */
+            caption_text?: string;
             /**
              * Description
              * @default
              */
             description: string;
+            /**
+             * Meme Style
+             * @enum {string}
+             */
+            meme_style?: "chibi_reaction" | "text_macro" | "gif_motion" | "scene_art";
             /** Tags */
             tags?: string[];
+            /** Usage Triggers */
+            usage_triggers?: string[];
         };
         /** MemeLicense */
         MemeLicense: {
@@ -6636,6 +6806,79 @@ export interface components {
              */
             url: string;
         };
+        /** MemePromoteGeneratedRequest */
+        MemePromoteGeneratedRequest: {
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /**
+             * Auto Tag
+             * @default true
+             */
+            auto_tag: boolean;
+            /**
+             * Caption Text
+             * @default
+             */
+            caption_text: string;
+            /** Character */
+            character?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Emotions */
+            emotions?: string[] | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Meme Style
+             * @default scene_art
+             * @enum {string}
+             */
+            meme_style: "chibi_reaction" | "text_macro" | "gif_motion" | "scene_art";
+            /** Tags */
+            tags?: string[];
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Usage Scope
+             * @default all_channels
+             * @enum {string}
+             */
+            usage_scope: "all_channels" | "interaction_only";
+            /** Usage Triggers */
+            usage_triggers?: string[];
+        };
+        /** MemeRetagBatchRequest */
+        MemeRetagBatchRequest: {
+            /** Character */
+            character?: string | null;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Mode
+             * @default vlm_overwrite
+             * @enum {string}
+             */
+            mode: "vlm_overwrite" | "vlm_enrich" | "trust_manifest";
+            /**
+             * Only Missing
+             * @default true
+             */
+            only_missing: boolean;
+        };
         /** MemeSource */
         MemeSource: {
             /** Author */
@@ -6649,7 +6892,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "existing_user_assets" | "user_upload" | "licensed_pack" | "generated" | "remote_feed" | "bilibili_comment" | "bilibili_creator";
+            kind: "existing_user_assets" | "user_upload" | "licensed_pack" | "generated" | "remote_feed" | "bilibili_comment" | "bilibili_creator" | "local_pack" | "external_channel_ingest";
             /**
              * Note
              * @default
@@ -6731,6 +6974,8 @@ export interface components {
         };
         /** MemeUpload */
         MemeUpload: {
+            /** Caption Text */
+            caption_text?: string;
             /** Character */
             character?: string | null;
             /** Content Base64 */
@@ -6745,6 +6990,11 @@ export interface components {
             /** Import Id */
             import_id?: string | null;
             license: components["schemas"]["MemeLicense"];
+            /**
+             * Meme Style
+             * @enum {string}
+             */
+            meme_style?: "chibi_reaction" | "text_macro" | "gif_motion" | "scene_art";
             source: components["schemas"]["MemeSource"];
             /** Tags */
             tags?: string[];
@@ -6756,6 +7006,8 @@ export interface components {
              * @enum {string}
              */
             usage_scope: "all_channels" | "interaction_only";
+            /** Usage Triggers */
+            usage_triggers?: string[];
         };
         /**
          * MemoryDreamingRunRequest
@@ -7081,6 +7333,10 @@ export interface components {
          * @description Validated creation request for a custom character wardrobe outfit.
          */
         OutfitCreateRequest: {
+            /** Adapter Id */
+            adapter_id?: string | null;
+            /** Adapter Scale */
+            adapter_scale?: number | null;
             /** Description */
             description: string;
             /**
@@ -7094,6 +7350,17 @@ export interface components {
             /** Outfit Id */
             outfit_id?: string | null;
             /**
+             * Reference Mode
+             * @default auto
+             * @enum {string}
+             */
+            reference_mode: "auto" | "reference_only" | "lora_only" | "lora_plus_reference";
+            /**
+             * Trigger Words
+             * @default
+             */
+            trigger_words: string;
+            /**
              * Visual Guidance
              * @default
              */
@@ -7104,12 +7371,20 @@ export interface components {
          * @description Validated partial update request for an existing wardrobe outfit.
          */
         OutfitUpdateRequest: {
+            /** Adapter Id */
+            adapter_id?: string | null;
+            /** Adapter Scale */
+            adapter_scale?: number | null;
             /** Description */
             description?: string | null;
             /** Form Variant */
             form_variant?: ("q" | "mature" | "both") | null;
             /** Name */
             name?: string | null;
+            /** Reference Mode */
+            reference_mode?: ("auto" | "reference_only" | "lora_only" | "lora_plus_reference") | null;
+            /** Trigger Words */
+            trigger_words?: string | null;
             /** Visual Guidance */
             visual_guidance?: string | null;
         };
@@ -37262,6 +37537,98 @@ export interface operations {
             };
         };
     };
+    list_embodiment_image_adapters_api_v1_persona_embodiment_image_adapters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageAdaptersResponse"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_embodiment_settings_api_v1_persona_embodiment_settings_get: {
         parameters: {
             query?: never;
@@ -38789,6 +39156,98 @@ export interface operations {
             };
         };
     };
+    import_meme_pack_api_v1_persona_memes_import_pack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_meme_inbox_api_v1_persona_memes_inbox_get: {
         parameters: {
             query?: {
@@ -39181,6 +39640,198 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    promote_generated_meme_api_v1_persona_memes_promote_generated_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemePromoteGeneratedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retag_memes_batch_api_v1_persona_memes_retag_batch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemeRetagBatchRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -63,9 +63,11 @@ def _content_hash(text):
 
 def _delivery_key(payload):
     text = payload["text"]
-    pictures = payload.get("comment_card_page_sha256") or [
-        payload.get("comment_card_sha256") or payload.get("asset_sha256")
-    ]
+    card_pics = payload.get("comment_card_page_sha256") or (
+        [payload["comment_card_sha256"]] if payload.get("comment_card_sha256") else []
+    )
+    extra_pic = [payload["asset_sha256"]] if payload.get("asset_sha256") else []
+    pictures = [*card_pics, *extra_pic]
     mentions = [(_content_hash(text[:item["start"]]), item["uid"]) for item in payload.get("mentions", [])]
     return content_hash([_content_hash(text), re.findall(r"https?://[^\s]+", text),
                          [item for item in pictures if item], mentions])
@@ -308,7 +310,10 @@ class DynamicsRepositoryMixin:
         card_ref = (attachment or {}).get("comment_card_sha256")
         if card_ref:
             if candidate and content_hash(candidate) == card_ref:
-                attachment = None
+                if attachment.get("asset_id") and attachment.get("sha256"):
+                    attachment = {"asset_id": attachment["asset_id"], "sha256": attachment["sha256"]}
+                else:
+                    attachment = None
             else:
                 attachment = {"job_id": (post["image_ref"] or {}).get("job_id", "unavailable"),
                               "status": "awaiting_choice", "error": "原评论图已变化，请重新选图。"}
@@ -316,7 +321,8 @@ class DynamicsRepositoryMixin:
         post["illustration"] = attachment
         if post["image_ref"] or post.get("meme_id") or snapshot:
             post["image_uploads"] = uploads(self.store, "dynamics", post["id"])
-        show_card = mode == "comment_card" or mode == "shared" and bool(card_ref) and attachment is None
+        card_valid = bool(card_ref) and not (attachment or {}).get("job_id")
+        show_card = mode == "comment_card" or (mode == "shared" and card_valid)
         post["comment_card"] = candidate if show_card or (mode is None and not attachment) else None
         if candidate and not post["comment_card"]:
             post["source_comment_card"] = candidate

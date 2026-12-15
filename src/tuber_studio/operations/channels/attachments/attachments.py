@@ -121,6 +121,25 @@ def decision(runtime, channel, row, ref):
     if job["status"] == "text_only":
         return None
     if job["status"] == "comment_card":
+        if job.get("asset_id") and job.get("asset_sha256"):
+            try:
+                catalog = runtime.operation_images.catalog
+                current = (
+                    image_permissions(runtime.store)[0]
+                    and catalog
+                    and catalog.read(job["asset_id"], row["character_id"])["asset"]["sha256"]
+                ) == job["asset_sha256"]
+            except (LookupError, ValueError, OSError):
+                current = False
+            if not current:
+                if row["status"] == "pending_review" and not row.get("attempted_at"):
+                    runtime.operation_images.reselect(scope, job["job_id"])
+                return {"job_id": job["job_id"], "status": "awaiting_choice", "error": "图库配图已变更，等待重新选图。"}
+            return {
+                "comment_card_sha256": job["comment_card_sha256"],
+                "asset_id": job["asset_id"],
+                "sha256": job["asset_sha256"],
+            }
         return {"comment_card_sha256": job["comment_card_sha256"]}
     if job["status"] == "gallery":
         try:

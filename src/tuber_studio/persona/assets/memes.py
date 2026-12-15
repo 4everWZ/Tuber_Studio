@@ -21,8 +21,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import Field, field_validator
 
+from ...core.meme_plugins import MemeStyle
 from ...core.models import MAX_MEME_BYTES, Emotion, StrictModel
 from ...core.validation import linked
+from .gallery_search import delete_gallery_fts_asset, sync_gallery_fts_asset
 from .meme_dhash import compute_dhash, dhash_matches
 
 UsageScope = Literal["all_channels", "interaction_only"]
@@ -34,7 +36,10 @@ MAX_FRAMES = 300
 ASSET_ID = re.compile(r"meme_[a-f0-9]{32}")
 BLOB_NAME = re.compile(r"[a-f0-9]{64}\.(gif|png|jpg|webp)")
 BUNDLED_MEME_NAME = re.compile(r"[a-z0-9-]+\.(gif|png|webp)")
-ASSET_SELECT = "SELECT a.*,l.tags,l.description FROM meme_assets a LEFT JOIN meme_labels l USING(asset_id) "
+ASSET_SELECT = (
+    "SELECT a.*,l.tags,l.description,l.caption_text,l.usage_triggers,l.meme_style "
+    "FROM meme_assets a LEFT JOIN meme_labels l USING(asset_id) "
+)
 PRESETS = {
     "idle": ["idle"],
     "talking": ["cheerful"],
@@ -53,13 +58,8 @@ def _validate_usage_scope(value: str) -> UsageScope:
 
 class MemeSource(StrictModel):
     kind: Literal[
-        "existing_user_assets",
-        "user_upload",
-        "licensed_pack",
-        "generated",
-        "remote_feed",
-        "bilibili_comment",
-        "bilibili_creator",
+        "existing_user_assets", "user_upload", "licensed_pack", "generated",
+        "remote_feed", "bilibili_comment", "bilibili_creator", "local_pack", "external_channel_ingest",
     ]
     author: str = Field(min_length=1, max_length=300)
     author_id: str = Field(default="", max_length=120)
@@ -97,26 +97,45 @@ class MemeSelection(StrictModel):
     asset_id: str | None = Field(pattern=r"^meme_[a-f0-9]{32}$")
 
 
+def _dedup_clean_phrases(values: list[str], error_msg: str) -> list[str]:
+    cleaned: dict[str, str] = {}
+    for value in values:
+        val = value.strip()
+        if not val or re.search(r"[\x00-\x1f\x7f]", val):
+            raise ValueError(error_msg)
+        cleaned.setdefault(unicodedata.normalize("NFKC", val).casefold(), val)
+    return list(cleaned.values())
+
+
 class MemeLabels(StrictModel):
     tags: list[Annotated[str, Field(min_length=1, max_length=40)]] = Field(default_factory=list, max_length=12)
     description: str = Field(default="", max_length=400)
+    caption_text: str = Field(default_factory=str, max_length=240)
+    usage_triggers: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=8)
+    meme_style: MemeStyle = Field(default_factory=lambda: "chibi_reaction")
 
     @field_validator("tags")
     @classmethod
     def normalize_tags(cls, values):
-        tags = {}
-        for value in values:
-            value = value.strip()
-            if not value or re.search(r"[\x00-\x1f\x7f]", value):
-                raise ValueError("题材标签须含文字且不含控制字符")
-            tags.setdefault(unicodedata.normalize("NFKC", value).casefold(), value)
-        return list(tags.values())
+        return _dedup_clean_phrases(values, "题材标签须含文字且不含控制字符")
+
+    @field_validator("usage_triggers")
+    @classmethod
+    def normalize_usage_triggers(cls, values):
+        return _dedup_clean_phrases(values, "使用场景触发词须含文字且不含控制字符")
 
     @field_validator("description")
     @classmethod
     def normalize_description(cls, value):
         if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
             raise ValueError("画面描述含不支持的控制字符")
+        return value.strip()
+
+    @field_validator("caption_text")
+    @classmethod
+    def normalize_caption_text(cls, value):
+        if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
+            raise ValueError("图内文字含不支持的控制字符")
         return value.strip()
 
 
@@ -128,7 +147,8 @@ class MemeProvider(Protocol):
     def resolve(self, asset_id, character, *, allow_disabled=False) -> dict: ...
     async def register(
         self, character, content, *, title, emotions, source, license, mime_type=None,
-        enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None
+        enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None,
+        caption_text="", usage_triggers=(), meme_style="chibi_reaction",
     ) -> dict: ...
     async def seed_existing(self, *, enabled=False) -> list[dict]: ...
     def enable(self, asset_id, enabled=True) -> dict: ...
@@ -291,7 +311,22 @@ class MemeCatalog:
                 PRIMARY KEY(asset_id,owner));
             CREATE TABLE IF NOT EXISTS meme_labels(
                 asset_id TEXT PRIMARY KEY REFERENCES meme_assets(asset_id),
-                tags TEXT NOT NULL,description TEXT NOT NULL);
+                tags TEXT NOT NULL,description TEXT NOT NULL,
+                caption_text TEXT NOT NULL DEFAULT '',
+                usage_triggers TEXT NOT NULL DEFAULT '[]',
+                meme_style TEXT NOT NULL DEFAULT 'chibi_reaction');
+            CREATE TABLE IF NOT EXISTS meme_usage_log(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id TEXT NOT NULL DEFAULT '',
+                character_id TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT '',
+                session_key TEXT NOT NULL DEFAULT '',
+                asset_id TEXT NOT NULL,
+                used_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS meme_usage_log_session_idx
+                ON meme_usage_log(session_key, used_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS meme_usage_log_channel_idx
+                ON meme_usage_log(channel, used_at DESC, id DESC);
             CREATE TABLE IF NOT EXISTS meme_rejected_hashes(
                 id TEXT PRIMARY KEY,
                 sha256 TEXT NOT NULL,
@@ -302,6 +337,7 @@ class MemeCatalog:
             CREATE INDEX IF NOT EXISTS meme_rejected_hashes_sha256 ON meme_rejected_hashes(sha256);
         """)
         columns = {row["name"] for row in self.store.all("PRAGMA table_info(meme_assets)")}
+        label_columns = {row["name"] for row in self.store.all("PRAGMA table_info(meme_labels)")}
         with self.store.db:
             if "usage_scope" not in columns:
                 self.store.db.execute(
@@ -310,6 +346,18 @@ class MemeCatalog:
             if "dhash" not in columns:
                 self.store.db.execute(
                     "ALTER TABLE meme_assets ADD COLUMN dhash TEXT NOT NULL DEFAULT ''"
+                )
+            if "caption_text" not in label_columns:
+                self.store.db.execute(
+                    "ALTER TABLE meme_labels ADD COLUMN caption_text TEXT NOT NULL DEFAULT ''"
+                )
+            if "usage_triggers" not in label_columns:
+                self.store.db.execute(
+                    "ALTER TABLE meme_labels ADD COLUMN usage_triggers TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "meme_style" not in label_columns:
+                self.store.db.execute(
+                    "ALTER TABLE meme_labels ADD COLUMN meme_style TEXT NOT NULL DEFAULT 'chibi_reaction'"
                 )
 
     def _safe_directory(self):
@@ -357,6 +405,9 @@ class MemeCatalog:
             "emotions": json.loads(row["emotions"]),
             "tags": json.loads(row["tags"] or "[]"),
             "description": row["description"] or "",
+            "caption_text": row.get("caption_text") or "",
+            "usage_triggers": json.loads(row.get("usage_triggers") or "[]"),
+            "meme_style": row.get("meme_style") or "chibi_reaction",
             "sha256": row["sha256"],
             "dhash": row.get("dhash") or "",
             "usage_scope": row.get("usage_scope") or "all_channels",
@@ -441,12 +492,19 @@ class MemeCatalog:
 
     async def register(
         self, character, content, *, title, emotions, source, license, mime_type=None,
-        enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None
+        enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None,
+        caption_text="", usage_triggers=(), meme_style="chibi_reaction",
     ):
         self._character(character)
         usage_scope = _validate_usage_scope(usage_scope)
         title, source, license = self._metadata(title, emotions, source, license)
-        labels = MemeLabels(tags=list(tags), description=description)
+        labels = MemeLabels(
+            tags=list(tags),
+            description=description,
+            caption_text=caption_text,
+            usage_triggers=list(usage_triggers),
+            meme_style=meme_style,
+        )
         if type(enabled) is not bool:
             raise ValueError("启用状态须为布尔值")
         try:
@@ -503,7 +561,9 @@ class MemeCatalog:
                 raise
             finally:
                 temporary.unlink(missing_ok=True)
-        return self._public(self._row(asset_id))
+        public_asset = self._public(self._row(asset_id))
+        sync_gallery_fts_asset(self.store, public_asset)
+        return public_asset
 
     async def seed_existing(self, *, enabled=False):
         """Register the locally bundled GIFs and reaction images once."""
@@ -684,15 +744,100 @@ class MemeCatalog:
 
     def label(self, asset_id, labels):
         self._row(asset_id)
+        validated = MemeLabels.model_validate(labels)
         with self.store.db:
-            self._save_labels(asset_id, labels)
-        return self._public(self._row(asset_id))
+            self._save_labels(asset_id, validated)
+        updated = self._public(self._row(asset_id))
+        sync_gallery_fts_asset(self.store, updated)
+        return updated
+
+    def update_labels(
+        self, asset_id, labels=None, *, title=None, emotions=None, tags=None,
+        description=None, caption_text=None, usage_triggers=None, meme_style=None,
+    ):
+        row = self._row(asset_id)
+        if labels is not None:
+            validated = MemeLabels.model_validate(labels)
+        else:
+            current = self._public(row)
+            validated = MemeLabels(
+                tags=list(tags) if tags is not None else current["tags"],
+                description=description if description is not None else current["description"],
+                caption_text=caption_text if caption_text is not None else current["caption_text"],
+                usage_triggers=list(usage_triggers) if usage_triggers is not None else current["usage_triggers"],
+                meme_style=meme_style if meme_style is not None else current["meme_style"],
+            )
+        new_title = None
+        if title is not None:
+            if not isinstance(title, str) or not 0 < len(title.strip()) <= 120 or re.search(r"[\x00-\x1f\x7f]", title):
+                raise ValueError("表情名称须为1到120字且不含控制字符")
+            new_title = title.strip()
+        new_emotions = None
+        if emotions is not None:
+            if (
+                not isinstance(emotions, list) or not 0 < len(emotions) <= len(get_args(Emotion))
+                or any(item not in get_args(Emotion) for item in emotions) or len(emotions) != len(set(emotions))
+            ):
+                raise ValueError("表情情绪须使用现有Emotion ID且不重复")
+            new_emotions = emotions
+        with self.store.db:
+            if new_title is not None or new_emotions is not None:
+                self.store.db.execute(
+                    "UPDATE meme_assets SET title=?, emotions=? WHERE asset_id=?",
+                    (new_title if new_title is not None else row["title"],
+                     json.dumps(new_emotions) if new_emotions is not None else row["emotions"], asset_id),
+                )
+            self._save_labels(asset_id, validated)
+        updated = self._public(self._row(asset_id))
+        sync_gallery_fts_asset(self.store, updated)
+        return updated
 
     def _save_labels(self, asset_id, labels):
         self.store.db.execute(
-            "INSERT INTO meme_labels VALUES(?,?,?) ON CONFLICT(asset_id) "
-            "DO UPDATE SET tags=excluded.tags,description=excluded.description",
-            (asset_id, json.dumps(labels.tags, ensure_ascii=False), labels.description),
+            "INSERT INTO meme_labels(asset_id, tags, description, caption_text, usage_triggers, meme_style) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET "
+            "tags=excluded.tags, description=excluded.description, caption_text=excluded.caption_text, "
+            "usage_triggers=excluded.usage_triggers, meme_style=excluded.meme_style",
+            (asset_id, json.dumps(labels.tags, ensure_ascii=False), labels.description, labels.caption_text,
+             json.dumps(labels.usage_triggers, ensure_ascii=False), labels.meme_style),
+        )
+
+    def record_usage(
+        self, asset_id: str, *, account_id: str = "", character_id: str = "",
+        channel: str = "", session_key: str = "", used_at: float | None = None,
+    ) -> dict:
+        if not isinstance(asset_id, str) or not ASSET_ID.fullmatch(asset_id):
+            raise ValueError("只能记录已登记 assetId 的表情使用")
+        ts = time.time() if used_at is None else float(used_at)
+        acct, char_id = str(account_id or "").strip()[:120], str(character_id or "").strip()[:80]
+        chan, sess = str(channel or "").strip()[:80], str(session_key or "").strip()[:240]
+        with self.store.db:
+            cur = self.store.db.execute(
+                "INSERT INTO meme_usage_log(account_id, character_id, channel, session_key, asset_id, used_at) "
+                "VALUES(?,?,?,?,?,?)", (acct, char_id, chan, sess, asset_id, ts),
+            )
+            row_id = int(cur.lastrowid)
+        return {"id": row_id, "account_id": acct, "character_id": char_id, "channel": chan,
+                "session_key": sess, "asset_id": asset_id, "used_at": ts}
+
+    def recent_usage(
+        self, *, session_key: str | None = None, channel: str | None = None,
+        character_id: str | None = None, account_id: str | None = None,
+        since: float | None = None, limit: int = 100,
+    ) -> list[dict]:
+        clauses, params = [], []
+        for col, val in (("session_key", session_key), ("channel", channel),
+                         ("character_id", character_id), ("account_id", account_id)):
+            if val is not None:
+                clauses.append(f"{col}=?")
+                params.append(str(val))
+        if since is not None:
+            clauses.append("used_at>=?")
+            params.append(float(since))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        bounded = max(1, min(int(limit), 500))
+        return self.store.all(
+            f"SELECT * FROM meme_usage_log {where} ORDER BY used_at DESC, id DESC LIMIT ?", (*params, bounded),
         )
 
     def resolve(self, asset_id, character, *, allow_disabled=False):
@@ -739,15 +884,13 @@ class MemeCatalog:
 
     def selection_prompt(self, character, *, candidates=None):
         items = self.list(character) if candidates is None else candidates
-        candidates = [
-            {key: row[key] for key in ("asset_id", "title", "emotions", "tags", "description") if key in row}
-            for row in items
-            if not row["missing"]
+        opt_fields = {"tags", "description", "caption_text", "usage_triggers"}
+        fields = ("asset_id", "title", "emotions", "tags", "description", "caption_text", "usage_triggers", "meme_style")
+        cleaned = [
+            {k: row[k] for k in fields if k in row and (k not in opt_fields or row[k])}
+            for row in items if not row["missing"]
         ]
-        return (
-            "asset_id填写一项候选ID或null。当前角色的候选表情："
-            + json.dumps(candidates, ensure_ascii=False)
-        )
+        return "asset_id填写一项候选ID或null。当前角色的候选表情：" + json.dumps(cleaned, ensure_ascii=False)
 
     def select(self, selection, character, *, offered_ids=None):
         if selection is None:
@@ -810,4 +953,5 @@ class MemeCatalog:
         ):
             path.unlink(missing_ok=True)
         self.store.execute("UPDATE meme_assets SET deleted=1 WHERE asset_id=?", (asset_id,))
+        delete_gallery_fts_asset(self.store, asset_id)
         return {"asset_id": asset_id, "deleted": True, "original_project_asset_removed": False}

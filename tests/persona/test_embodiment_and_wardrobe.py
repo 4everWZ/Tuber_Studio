@@ -108,6 +108,10 @@ def test_seeding_idempotency_custom_characters_and_exact_state_shape(settings, s
         "form_variant",
         "description",
         "visual_guidance",
+        "adapter_id",
+        "adapter_scale",
+        "trigger_words",
+        "reference_mode",
         "is_builtin",
         "reference_available",
         "reference_source",
@@ -467,3 +471,114 @@ async def test_persona_control_specs_embodiment_and_visual_anchor_with_and_witho
     assert eff_cleared is not None
     assert eff_cleared["active_form"] == "q"
     assert eff_cleared["active_outfit_id"] == "default_q_maid"
+
+
+def test_wardrobe_lora_binding_and_transparent_reference_fallback(settings, store, monkeypatch):
+    _seed_whale_defaults(settings, monkeypatch)
+    svc = EmbodimentService(settings, store)
+
+    # Create outfit bound to a LoRA adapter with custom scale, triggers, and auto mode.
+    created = svc.create_outfit(
+        "whale",
+        OutfitCreateRequest(
+            outfit_id="lora_gothic",
+            name="深海哥特礼服",
+            form_variant="mature",
+            description="黑蓝哥特长裙。",
+            adapter_id="whale_gothic",
+            adapter_scale=1.1,
+            trigger_words="gothic_dress, lace",
+            reference_mode="auto",
+        ),
+    )
+    assert created["adapter_id"] == "whale_gothic"
+    assert created["adapter_scale"] == 1.1
+    assert created["trigger_words"] == "gothic_dress, lace"
+    assert created["reference_mode"] == "auto"
+
+    # Scale bounds (> 0.0, <= 1.5) are enforced.
+    with pytest.raises(ValidationError):
+        OutfitCreateRequest(name="bad", description="bad", adapter_scale=0.0)
+    with pytest.raises(ValidationError):
+        OutfitCreateRequest(name="bad", description="bad", adapter_scale=1.6)
+
+    # 1. Adapter absent from gateway -> transparent fallback to reference_only.
+    fb_missing = svc.resolve_visual_binding("whale", outfit_id="lora_gothic", available_adapters=())
+    assert fb_missing["effective_mode"] == "reference_only"
+    assert fb_missing["adapters"] == []
+    assert fb_missing["include_reference"] is True
+    assert fb_missing["fallback_reason"] == "adapter_unavailable"
+
+    # 2. Adapter incompatible -> transparent fallback to reference_only.
+    fb_incompat = svc.resolve_visual_binding(
+        "whale",
+        outfit_id="lora_gothic",
+        available_adapters=[{"id": "whale_gothic", "compatible": False}],
+    )
+    assert fb_incompat["effective_mode"] == "reference_only"
+    assert fb_incompat["adapters"] == []
+    assert fb_incompat["include_reference"] is True
+    assert fb_incompat["fallback_reason"] == "adapter_incompatible"
+
+    # 3. Adapter mounted & compatible with supports_reference_image=True -> lora_plus_reference.
+    bound_both = svc.resolve_visual_binding(
+        "whale",
+        outfit_id="lora_gothic",
+        available_adapters=[
+            {
+                "id": "whale_gothic",
+                "compatible": True,
+                "default_scale": 0.85,
+                "supports_reference_image": True,
+                "trigger_words": ["lace", "whale_mature"],
+            }
+        ],
+    )
+    assert bound_both["effective_mode"] == "lora_plus_reference"
+    assert bound_both["adapters"] == [{"id": "whale_gothic", "scale": 1.1}]
+    assert bound_both["include_reference"] is True
+    assert bound_both["trigger_words"] == ["gothic_dress", "lace", "whale_mature"]
+    assert bound_both["fallback_reason"] is None
+
+    # 4. Adapter with supports_reference_image=False in auto mode omits reference -> lora_only.
+    bound_no_ref = svc.resolve_visual_binding(
+        "whale",
+        outfit_id="lora_gothic",
+        available_adapters=[
+            {
+                "id": "whale_gothic",
+                "compatible": True,
+                "supports_reference_image": False,
+            }
+        ],
+    )
+    assert bound_no_ref["effective_mode"] == "lora_only"
+    assert bound_no_ref["include_reference"] is False
+    assert bound_no_ref["adapters"] == [{"id": "whale_gothic", "scale": 1.1}]
+
+    # 5. Explicit lora_only omits reference even when gateway supports reference image.
+    svc.update_outfit("whale", "lora_gothic", OutfitUpdateRequest(reference_mode="lora_only"))
+    bound_explicit_lora = svc.resolve_visual_binding(
+        "whale",
+        outfit_id="lora_gothic",
+        available_adapters=[{"id": "whale_gothic", "compatible": True, "supports_reference_image": True}],
+    )
+    assert bound_explicit_lora["effective_mode"] == "lora_only"
+    assert bound_explicit_lora["include_reference"] is False
+
+    # 6. Clearing adapter_id falls back cleanly to reference_only with no fallback_reason.
+    cleared = svc.update_outfit(
+        "whale",
+        "lora_gothic",
+        OutfitUpdateRequest(adapter_id=None, adapter_scale=None, reference_mode="auto"),
+    )
+    assert cleared["adapter_id"] is None
+    assert cleared["adapter_scale"] is None
+    plain_bind = svc.resolve_visual_binding(
+        "whale",
+        outfit_id="lora_gothic",
+        available_adapters=[{"id": "whale_gothic", "compatible": True}],
+    )
+    assert plain_bind["effective_mode"] == "reference_only"
+    assert plain_bind["adapters"] == []
+    assert plain_bind["fallback_reason"] is None

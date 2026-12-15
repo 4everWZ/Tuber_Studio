@@ -67,12 +67,10 @@ ALLOWED_PLUGIN_LEAF_MODULES: frozenset[str] = frozenset(
 
 # Explicit finite grandfathered allowlist for untouched pre-existing legacy L1/L2 modules > 1,000 lines.
 # Never add new entries; split any grandfathered module when touched.
-# Note: Phase 3 splits persona/assets/meme_harvester.py into harvester/ and removes it from this list.
 GRANDFATHERED_OVERSIZED_MODULES: frozenset[str] = frozenset(
     {
         "infra/platforms/bilibili/browsing.py",  # 1,868 lines (legacy L1)
         "infra/platforms/bilibili/client.py",  # 1,161 lines (legacy L1)
-        "persona/assets/meme_harvester.py",  # 2,057 lines (Phase 3 splits & removes)
         "persona/context/tree.py",  # 1,330 lines (legacy L2)
         "persona/control_specs.py",  # 1,290 lines (legacy L2)
         "persona/memory/fts_index.py",  # 1,490 lines (legacy L2)
@@ -616,12 +614,12 @@ def test_mock_oversized_module_limit_rejects_new_l0_to_l4_god_files(tmp_path):
             "persona/huge_l2.py": "x = 1\n" * 1001,
             "operations/huge_l3.py": "x = 1\n" * 1001,
             "app/huge_l4.py": "x = 1\n" * 1001,
-            "persona/assets/meme_harvester.py": "x = 1\n" * 1500,
+            "persona/control_specs.py": "x = 1\n" * 1500,
         },
     )
     violations = check_all_module_line_limits(src_pkg)
     assert not any("core/ok_boundary.py" in msg for msg in violations)
-    assert not any("persona/assets/meme_harvester.py" in msg for msg in violations)
+    assert not any("persona/control_specs.py" in msg for msg in violations)
     for bad_rel in (
         "core/huge_l0.py",
         "infra/huge_l1.py",

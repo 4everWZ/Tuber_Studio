@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 from fastapi import Body, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import Response
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError
 
 from ...agent.api import character_memory as _char_mem
 from ...agent.api.character_memory import (
@@ -37,18 +37,31 @@ from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import space_uid
 from ...live.facade import live_facade
 from ...operations import facade as _ops_facade
+from ...persona.assets.harvester import (
+    MemeAvailability,
+    MemeHarvesterConfigPatch,
+    MemeInboxApprove,
+    MemeInboxBatch,
+    MemePromoteGeneratedRequest,
+    MemeRetagBatchRequest,
+    MemeSourceCreate,
+    MemeSourcePatch,
+    MemeSyncRequest,
+    MemeUpload,
+)
+from ...persona.assets.harvester.vlm_screener import parse_import_pack_payload, retag_existing_gallery
 from ...persona.assets.illustration_policy import (
     IllustrationPolicy,
     illustration_policy,
     save_illustration_policy,
 )
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
-from ...persona.assets.memes import MemeLabels, MemeLicense, MemeSource
-from ...persona.characters import embodiment as _emb
+from ...persona.assets.memes import MemeLabels
 from ...persona.characters import references as _refs
 from ...persona.characters.pets import PetSelection
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
+from .persona_embodiment import register_persona_embodiment_routes
 from .persona_routine import register_persona_routine_routes
 from .system import ERROR_RESPONSES
 
@@ -56,79 +69,6 @@ try:
     from ...persona import control_specs as _ctrl_specs
 except ImportError:  # pragma: no cover - allows isolated branch checks before P2-A merge
     _ctrl_specs = None  # type: ignore[assignment]
-
-
-class MemeUpload(MemeLabels):
-    character: str | None = Field(default=None, min_length=1, max_length=50)
-    title: str = Field(min_length=1, max_length=120)
-    emotions: list[str] = Field(min_length=1, max_length=20)
-    source: MemeSource
-    license: MemeLicense
-    content_base64: str = Field(min_length=4, max_length=((MAX_MEME_BYTES + 2) // 3) * 4)
-    import_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-    usage_scope: Literal["all_channels", "interaction_only"] = "all_channels"
-
-
-class MemeAvailability(StrictModel):
-    character: str | None = Field(default=None, min_length=1, max_length=50)
-    enabled: bool | None = None
-    usage_scope: Literal["all_channels", "interaction_only"] | None = None
-
-    @model_validator(mode="after")
-    def require_field(self):
-        if self.enabled is None and self.usage_scope is None:
-            raise ValueError("请提供 enabled 或 usage_scope")
-        return self
-
-
-class MemeInboxApprove(StrictModel):
-    title: str | None = Field(default=None, min_length=1, max_length=120)
-    emotions: list[str] | None = Field(default=None, min_length=1, max_length=20)
-    tags: list[str] | None = Field(default=None, max_length=12)
-    description: str | None = Field(default=None, max_length=400)
-    usage_scope: Literal["all_channels", "interaction_only"] | None = None
-    character: str | None = Field(default=None, min_length=1, max_length=50)
-
-
-class MemeInboxBatch(StrictModel):
-    action: Literal["approve", "reject"]
-    item_ids: list[str] = Field(min_length=1, max_length=100)
-    usage_scope: Literal["all_channels", "interaction_only"] | None = None
-    character: str | None = Field(default=None, min_length=1, max_length=50)
-
-
-class MemeSourceCreate(StrictModel):
-    kind: Literal["remote_feed", "bilibili_creator"]
-    target_kind: Literal["manifest", "github_dir", "space_dynamic", "article", "readlist"] | None = None
-    name: str = Field(min_length=1, max_length=120)
-    url: str = Field(min_length=1, max_length=2048)
-    enabled: bool = True
-    auto_approve: bool = False
-    sync_interval_hours: int | None = Field(default=None, ge=1, le=168)
-    license_name: str = Field(default="", max_length=300)
-    license_url: str = Field(default="", max_length=2048)
-    license_note: str = Field(default="", max_length=3000)
-
-
-class MemeSourcePatch(StrictModel):
-    enabled: bool | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    auto_approve: bool | None = None
-    sync_interval_hours: int | None = Field(default=None, ge=1, le=168)
-    license_name: str | None = Field(default=None, max_length=300)
-    license_url: str | None = Field(default=None, max_length=2048)
-    license_note: str | None = Field(default=None, max_length=3000)
-
-
-class MemeSyncRequest(StrictModel):
-    source_id: str | None = Field(default=None, min_length=1, max_length=64)
-
-
-class MemeHarvesterConfigPatch(StrictModel):
-    comment_harvest_enabled: bool | None = None
-    default_sync_interval_hours: int | None = Field(default=None, ge=1, le=168)
-    meme_inbox_limit_mib: int | None = Field(default=None, ge=0, le=8192)
-    meme_inbox_max_items: int | None = Field(default=None, ge=0, le=10000)
 
 
 class UnifiedMemoryCreate(StrictModel):
@@ -720,7 +660,8 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             body.character or runtime.character["id"], content,
             title=body.title, emotions=body.emotions,
             source=body.source.model_dump(), license=body.license.model_dump(),
-            tags=body.tags, description=body.description,
+            tags=body.tags, description=body.description, caption_text=body.caption_text,
+            usage_triggers=body.usage_triggers, meme_style=body.meme_style,
             import_id=body.import_id, usage_scope=body.usage_scope,
         )
 
@@ -749,8 +690,9 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         try:
             return await runtime.meme_harvester.approve_inbox_item(
                 item_id, title=data.title, emotions=data.emotions, tags=data.tags,
-                description=data.description, usage_scope=data.usage_scope,
-                character_id=data.character or runtime.character["id"],
+                description=data.description, caption_text=data.caption_text,
+                usage_triggers=data.usage_triggers, meme_style=data.meme_style,
+                usage_scope=data.usage_scope, character_id=data.character or runtime.character["id"],
             )
         except LookupError as error:
             raise HTTPException(404, str(error)) from None
@@ -800,6 +742,46 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     @app.put(prefix + "/memes/harvester/config", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def update_meme_harvester_config(body: MemeHarvesterConfigPatch):
         return await runtime.meme_harvester.update_config(body.model_dump(exclude_unset=True))
+
+    @app.post(prefix + "/memes/retag-batch", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def retag_memes_batch(body: MemeRetagBatchRequest):
+        return await retag_existing_gallery(
+            runtime.meme_harvester,
+            store=store,
+            character_id=body.character or runtime.character["id"],
+            mode=body.mode,
+            only_missing=body.only_missing,
+            limit=body.limit,
+        )
+
+    @app.post(prefix + "/memes/import-pack", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def import_meme_pack(request: Request):
+        parsed = parse_import_pack_payload(
+            request.headers.get("content-type", ""),
+            await request.body(),
+            runtime_dir=settings.runtime,
+            root_dir=settings.root,
+            default_character_id=runtime.character["id"],
+        )
+        return await runtime.meme_harvester.import_local_pack(**parsed)
+
+    @app.post(prefix + "/memes/promote-generated", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def promote_generated_meme(body: MemePromoteGeneratedRequest):
+        raw_content: bytes | None = None
+        if body.content_base64:
+            try:
+                raw_content = base64.b64decode(body.content_base64, validate=True)
+            except (ValueError, binascii.Error):
+                raise ValueError("图片base64无效") from None
+        try:
+            return await runtime.meme_harvester.promote_generated_artifact_to_gallery(
+                artifact_id=body.artifact_id, content=raw_content, title=body.title, emotions=body.emotions,
+                tags=body.tags, description=body.description, caption_text=body.caption_text,
+                usage_triggers=body.usage_triggers, meme_style=body.meme_style, usage_scope=body.usage_scope,
+                character_id=body.character or runtime.character["id"], auto_tag=body.auto_tag, enabled=body.enabled,
+            )
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from None
 
     @app.get(prefix + "/memes/{asset_id}/preview", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def preview_meme(asset_id: str, character: str | None = None):
@@ -879,79 +861,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def select_pet(character_id: str, body: PetSelection):
         return await runtime.pets.select(character_id, body.asset_id)
 
-    def _embodiment_service() -> _emb.EmbodimentService:
-        svc = getattr(runtime, "embodiment", None)
-        if svc is None:
-            svc = _emb.EmbodimentService(settings, store)
-            runtime.embodiment = svc
-        return svc
-
-    ep = prefix + "/embodiment"
-
-    @app.get(ep + "/settings", **rk)
-    async def get_embodiment_settings():
-        return {"enabled": _emb.visual_self_anchor_enabled(store)}
-
-    @app.put(ep + "/settings", **rk)
-    async def update_embodiment_settings(body: _emb.VisualSelfAnchorSettings):
-        return _emb.save_visual_self_anchor_enabled(store, body.enabled)
-
-    @app.get(ep + "/{character_id}", **rk)
-    async def get_embodiment_state(character_id: str):
-        return _embodiment_service().get_state(character_id)
-
-    @app.patch(ep + "/{character_id}/state", **rk)
-    async def update_embodiment_state(character_id: str, body: _emb.EmbodimentStatePatch):
-        return _embodiment_service().update_state(character_id, body)
-
-    @app.post(ep + "/{character_id}/outfits", **rk)
-    async def create_embodiment_outfit(character_id: str, body: _emb.OutfitCreateRequest):
-        svc = _embodiment_service()
-        svc.create_outfit(character_id, body)
-        return svc.get_state(character_id)
-
-    @app.put(ep + "/{character_id}/outfits/{outfit_id}", **rk)
-    async def update_embodiment_outfit(character_id: str, outfit_id: str, body: _emb.OutfitUpdateRequest):
-        svc = _embodiment_service()
-        svc.update_outfit(character_id, outfit_id, body)
-        return svc.get_state(character_id)
-
-    @app.delete(ep + "/{character_id}/outfits/{outfit_id}", **rk)
-    async def delete_embodiment_outfit(character_id: str, outfit_id: str):
-        return _embodiment_service().delete_outfit(character_id, outfit_id)
-
-    @app.get(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
-    async def get_embodiment_outfit_reference(
-        character_id: str, outfit_id: str, sha256: str | None = None, thumbnail: bool = False,
-    ):
-        try:
-            result = await asyncio.to_thread(
-                _embodiment_service().read_outfit_reference, character_id, outfit_id,
-                sha256=sha256, thumbnail=thumbnail,
-            )
-        except FileNotFoundError:
-            raise HTTPException(404, "该版本参考图不可用") from None
-        return Response(result["content"], media_type=result["mime_type"])
-
-    @app.put(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
-    async def upload_embodiment_outfit_reference(character_id: str, outfit_id: str, request: Request):
-        data = bytearray()
-        async for chunk in request.stream():
-            if len(data) + len(chunk) > _refs.MAX_BYTES:
-                raise HTTPException(413, "参考图不能超过 4 MiB")
-            data.extend(chunk)
-        svc = _embodiment_service()
-        try:
-            svc.set_outfit_reference(character_id, outfit_id, bytes(data))
-        except FileNotFoundError as error:
-            raise HTTPException(404, str(error)) from None
-        return svc.get_state(character_id)
-
-    @app.delete(ep + "/{character_id}/outfits/{outfit_id}/reference", **rk)
-    async def clear_embodiment_outfit_reference(character_id: str, outfit_id: str):
-        svc = _embodiment_service()
-        svc.clear_outfit_reference(character_id, outfit_id)
-        return svc.get_state(character_id)
+    register_persona_embodiment_routes(app, settings, runtime, store, rk)
 
     def _scene_mode_view() -> dict:
         default_mode = _ctrl_specs.DEFAULT_SCENE_MODE if _ctrl_specs else "daily"
