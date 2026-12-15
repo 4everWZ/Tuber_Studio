@@ -585,6 +585,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/observations/desktop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Desktop Observation */
+        post: operations["record_desktop_observation_api_v1_agent_observations_desktop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/observations/drop": {
         parameters: {
             query?: never;
@@ -6049,6 +6066,32 @@ export interface components {
         DeleteCharacter: {
             /** Replacement Id */
             replacement_id?: string | null;
+        };
+        /**
+         * DesktopObservationEvent
+         * @description The state confirmed for a single submission from the Studio window.
+         */
+        DesktopObservationEvent: {
+            /**
+             * Event Id
+             * Format: uuid
+             */
+            event_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "idle";
+        };
+        /** DesktopObservationReceipt */
+        DesktopObservationReceipt: {
+            /** Inserted */
+            inserted: boolean;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
         };
         /** DeviceCommand */
         DeviceCommand: {
@@ -11573,7 +11616,7 @@ export interface operations {
         parameters: {
             query?: {
                 scope?: ("owner" | "public") | null;
-                kind?: ("system_evolution" | "official_release" | "watched_video_highlight" | "own_post_followup" | "operator_drop" | "fictional_story") | null;
+                kind?: ("system_evolution" | "official_release" | "watched_video_highlight" | "own_post_followup" | "operator_drop" | "fictional_story" | "desktop_perception") | null;
                 source_plugin_id?: string | null;
                 limit?: number;
             };
@@ -11682,6 +11725,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    record_desktop_observation_api_v1_agent_observations_desktop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopObservationEvent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopObservationReceipt"];
                 };
             };
             /** @description Invalid request parameters */

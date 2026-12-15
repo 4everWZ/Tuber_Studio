@@ -410,6 +410,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
         if ref_pages:
             _ra.assert_public_texts([str(p.get("excerpt") or "") for p in ref_pages], contains_credential_fn=contains_memory_credential, store=self.store, unified_memory=unified, character_id=char_id)
         ref_sources = [PublicSourceRef.model_validate(s) for s in (research_bundle.get("sources") or ())]
+        _ra.assert_no_desktop_sources(self.store, (source.source_id for source in ref_sources))
         editorial_fit = assess_editorial_channel(args.topic, brief_text=args.brief_text, reference_urls=args.reference_urls, candidate_bvids=args.candidate_bvids, uploaded_count=len(args.uploaded_images), include_workspace_docs=args.include_workspace_docs, requested_mode=args.video_mode if "video_mode" in args.model_fields_set else None, requested_duration=args.duration_preset)
         job_id = f"rem_{uuid4().hex[:16]}"
         project_dir_str, uploaded_image_files, uploaded_video_files, created_project_dir = self._stage_plan_uploads(job_id, args.uploaded_images)
@@ -436,6 +437,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
                 if bound:
                     rebound = {id(sc): uploaded_image_files[i] for i, sc in enumerate(bound[:len(uploaded_image_files)])}
                     plan = plan.model_copy(update={"scenes": [sc.model_copy(update={"visual_props": sc.visual_props.model_copy(update={"uploaded_image_file": rebound[id(sc)]})}) if id(sc) in rebound else sc for sc in plan.scenes]})
+            _ra.assert_no_desktop_sources(self.store, (source.source_id for source in plan.sources))
             plan = _ra.finalize_rich_plan_fields(plan, topic=args.topic, brief_text=args.brief_text, reference_urls=args.reference_urls, video_mode=args.video_mode, ref_sources=ref_sources)
             creator_hints = {str(c.get("bvid")): str(c.get("owner") or c.get("author") or "") for c in candidates if isinstance(c, dict) and c.get("bvid") and (c.get("owner") or c.get("author"))}
             plan, bound_dir = self._attach_watched_keyframes(job_id, Path(project_dir_str) if project_dir_str else None, plan, creator_hints=creator_hints)

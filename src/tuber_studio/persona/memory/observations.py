@@ -14,7 +14,14 @@ from uuid import uuid4
 from pydantic import Field
 
 from ...core.models import StrictModel
-from ...core.observations import ObservationItem, ObservationKind
+from ...core.observations import (
+    DESKTOP_OBSERVATION_ID_PREFIX,
+    DESKTOP_PERCEPTION,
+    ObservationItem,
+    ObservationKind,
+    is_desktop_observation,
+    valid_desktop_scope,
+)
 from .daily.models import contains_memory_credential
 
 OBSERVATION_POLICY_KEY = "persona_observation_policy"
@@ -120,6 +127,10 @@ def _scan_evidence_value(value: Any, path: str = "evidence") -> None:
 
 def _validate_item_contract(item: ObservationItem | dict[str, Any]) -> ObservationItem:
     parsed = item if isinstance(item, ObservationItem) else ObservationItem.model_validate(item)
+    if is_desktop_observation(parsed):
+        parsed.validate_desktop_perception()
+    elif parsed.dedup_key.startswith(DESKTOP_OBSERVATION_ID_PREFIX):
+        raise ValueError("普通观察不能使用桌面观察的去重键")
     if parsed.kind == "fictional_story" and not parsed.fictional:
         raise ValueError("kind='fictional_story' must set fictional=True")
     if parsed.kind != "fictional_story" and parsed.fictional:
@@ -238,33 +249,32 @@ class ObservationLedger:
         evidence_json = json.dumps(parsed.evidence, ensure_ascii=False, sort_keys=True)
         tags_json = json.dumps(list(parsed.tags), ensure_ascii=False)
         try:
-            with self.store.db:
-                self.store.db.execute(
-                    "INSERT INTO observation_items("
-                    "id, source_plugin_id, kind, scope, fictional, title, plain_fact, "
-                    "evidence_json, self_relevance, novelty, surface_policy, dedup_key, "
-                    "occurred_at, observed_at, character_id, account_id, tags_json, archived"
-                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
-                    (
-                        item_id,
-                        parsed.source_plugin_id,
-                        parsed.kind,
-                        parsed.scope,
-                        int(parsed.fictional),
-                        parsed.title,
-                        parsed.plain_fact,
-                        evidence_json,
-                        float(parsed.self_relevance),
-                        float(parsed.novelty),
-                        parsed.surface_policy,
-                        parsed.dedup_key,
-                        float(parsed.occurred_at),
-                        float(parsed.observed_at),
-                        parsed.character_id,
-                        parsed.account_id,
-                        tags_json,
-                    ),
-                )
+            self.store.execute(
+                "INSERT INTO observation_items("
+                "id, source_plugin_id, kind, scope, fictional, title, plain_fact, "
+                "evidence_json, self_relevance, novelty, surface_policy, dedup_key, "
+                "occurred_at, observed_at, character_id, account_id, tags_json, archived"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                (
+                    item_id,
+                    parsed.source_plugin_id,
+                    parsed.kind,
+                    parsed.scope,
+                    int(parsed.fictional),
+                    parsed.title,
+                    parsed.plain_fact,
+                    evidence_json,
+                    float(parsed.self_relevance),
+                    float(parsed.novelty),
+                    parsed.surface_policy,
+                    parsed.dedup_key,
+                    float(parsed.occurred_at),
+                    float(parsed.observed_at),
+                    parsed.character_id,
+                    parsed.account_id,
+                    tags_json,
+                ),
+            )
         except sqlite3.IntegrityError:
             dup = self.store.one(
                 "SELECT * FROM observation_items WHERE character_id=? AND account_id=? AND dedup_key=?",
@@ -277,6 +287,55 @@ class ObservationLedger:
         saved = self.store.one("SELECT * FROM observation_items WHERE id=?", (item_id,))
         assert saved is not None
         return {"inserted": True, "item": self._decode_row(saved)}
+
+    def record_desktop(self, item: ObservationItem) -> bool | None:
+        """Return insert/retry status, or None for a UUID already bound to a different event."""
+        item.validate_desktop_perception()
+        try:
+            result = self.record(item)
+        except sqlite3.IntegrityError:
+            if self.store.one("SELECT 1 FROM observation_items WHERE id=?", (item.id,)) is not None:
+                return None
+            raise
+        saved = result["item"]
+        if (
+            saved["id"] != item.id or not is_desktop_observation(saved)
+            or saved["evidence"] != item.evidence
+        ):
+            return None
+        return result["inserted"]
+
+    @staticmethod
+    def has_table(store: Any) -> bool:
+        return (
+            store is not None and getattr(store, "db", None) is not None
+            and store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_items'") is not None
+        )
+
+    @classmethod
+    def lookup(cls, store: Any, observation_id: str) -> dict[str, Any] | None:
+        """Resolve a stored observation by raw ID or its public-source reference."""
+        raw_id = str(observation_id or "").strip()
+        if not raw_id or not cls.has_table(store):
+            return None
+        for candidate in dict.fromkeys((raw_id, raw_id.removeprefix("obs:"))):
+            row = store.one("SELECT * FROM observation_items WHERE id=?", (candidate,))
+            if row is not None:
+                return cls._decode_row(row)
+        return None
+
+    @classmethod
+    def references_desktop(cls, store: Any, source_ids: Iterable[str]) -> bool:
+        """Check actual origin independently of the reference's claimed scope or source type."""
+        ids = {str(source_id or "").strip() for source_id in source_ids}
+        ids.update(source_id.removeprefix("obs:") for source_id in tuple(ids))
+        if any(source_id.startswith(DESKTOP_OBSERVATION_ID_PREFIX) for source_id in ids):
+            return True
+        return bool(ids and cls.has_table(store) and store.one(
+            "SELECT 1 FROM observation_items WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND (kind=? OR source_plugin_id=?) LIMIT 1",
+            (json.dumps(sorted(ids)), DESKTOP_PERCEPTION, DESKTOP_PERCEPTION),
+        ))
 
     def record_many(self, items: Iterable[ObservationItem | dict[str, Any]]) -> list[dict[str, Any]]:
         """Record multiple items sequentially, preserving order and returning per-item outcomes."""
@@ -291,6 +350,7 @@ class ObservationLedger:
         since: float | None = None,
         kinds: Sequence[ObservationKind | str] | None = None,
         scope: Literal["public", "owner"] | None = None,
+        include_desktop: bool = False,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = ["archived = 0"]
@@ -310,6 +370,16 @@ class ObservationLedger:
         if acct_id:
             clauses.append("(account_id = ? OR account_id = '')")
             params.append(acct_id)
+        non_desktop = "(kind <> ? AND source_plugin_id <> ? AND id NOT GLOB ?)"
+        params.extend((DESKTOP_PERCEPTION, DESKTOP_PERCEPTION, DESKTOP_OBSERVATION_ID_PREFIX + "*"))
+        if include_desktop and scope != "public" and valid_desktop_scope(character_id, account_id):
+            clauses.append(
+                f"({non_desktop} OR (kind=? AND source_plugin_id=? AND scope='owner' "
+                "AND fictional=0 AND surface_policy='silent_store' AND character_id=? AND account_id=?))"
+            )
+            params.extend((DESKTOP_PERCEPTION, DESKTOP_PERCEPTION, char_id, acct_id))
+        else:
+            clauses.append(non_desktop)
         if since is not None:
             clauses.append("observed_at >= ?")
             params.append(float(since))
@@ -358,6 +428,7 @@ class ObservationLedger:
         since: float | None = None,
         kinds: Sequence[ObservationKind | str] | None = None,
         scope: Literal["public", "owner"] | None = None,
+        include_desktop: bool = False,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """Query non-archived observations for owner digest/inspection, preserving each row's exact scope."""
@@ -368,6 +439,7 @@ class ObservationLedger:
             since=since,
             kinds=kinds,
             scope=scope,
+            include_desktop=include_desktop,
             limit=limit,
         )
 
@@ -463,7 +535,7 @@ class SaliencyGate:
         """Return True only for proactive_eligible items meeting policy & relevance thresholds."""
         if not policy.enabled:
             return False
-        if bool(_item_attr(item, "archived", False)):
+        if is_desktop_observation(item) or bool(_item_attr(item, "archived", False)):
             return False
         surface_policy = str(_item_attr(item, "surface_policy", "silent_store"))
         if surface_policy != "proactive_eligible":
@@ -536,7 +608,10 @@ class SaliencyGate:
 
         seen_keys: set[str] = set()
         results: list[ObservationItem | dict[str, Any]] = []
-        candidates = [item for item in items if not bool(_item_attr(item, "archived", False))]
+        candidates = [
+            item for item in items
+            if not is_desktop_observation(item) and not bool(_item_attr(item, "archived", False))
+        ]
         for item in sorted(candidates, key=_rank_key, reverse=True):
             dedup_key = str(_item_attr(item, "dedup_key", "") or "")
             if dedup_key and dedup_key in seen_keys:

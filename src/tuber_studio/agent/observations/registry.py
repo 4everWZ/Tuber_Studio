@@ -5,11 +5,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ...core.observations import ObservationContext, ObservationItem, ObservationSourcePlugin
+from ...core.observations import (
+    DESKTOP_PERCEPTION,
+    DesktopObservationEvent,
+    ObservationContext,
+    ObservationItem,
+    ObservationSourcePlugin,
+    is_desktop_observation,
+)
 from ...core.plugins import PluginMeta, PluginRegistry
-from ...persona.memory.observations import ObservationLedger
+from ...persona.memory.observations import ObservationLedger, observation_policy
 from .ai_feeds import AIFeedsPlugin
 from .bilibili_sightings import BilibiliSightingsPlugin
+from .desktop_perception import DesktopPerceptionPlugin
 from .fictional_life_adapter import FictionalLifePlugin
 from .operator_drop import OperatorDropPlugin
 from .system_evolution import SystemEvolutionPlugin
@@ -20,6 +28,27 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
 
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("observation", store=store)
+
+    def ingest_desktop(
+        self, event: DesktopObservationEvent, *, character_id: str, account_id: str,
+    ) -> bool | None:
+        plugin = self.get(DESKTOP_PERCEPTION)
+        if not isinstance(plugin, DesktopPerceptionPlugin):
+            raise RuntimeError("桌面观察插件未就绪")
+        if not self.is_enabled(DESKTOP_PERCEPTION) or not observation_policy(self.store).enabled:
+            raise PermissionError("桌面观察插件已停用")
+        outcome = self.run_isolated(
+            DESKTOP_PERCEPTION,
+            plugin.ingest,
+            event,
+            character_id=character_id,
+            account_id=account_id,
+            timeout_seconds=None,
+        )
+        if not outcome.ok:
+            self.record_health(DESKTOP_PERCEPTION, "degraded", reason="ingest_failed")
+            raise RuntimeError("桌面观察记录写入失败")
+        return outcome.result
 
     async def collect_plugin(
         self,
@@ -40,7 +69,8 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
         )
         if not outcome.ok or not outcome.result:
             return []
-        return [ObservationItem.model_validate(item) for item in outcome.result]
+        items = [ObservationItem.model_validate(item) for item in outcome.result]
+        return [item for item in items if not is_desktop_observation(item)]
 
     async def collect_all(
         self,
@@ -69,11 +99,12 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
             plugin_items: list[ObservationItem] = []
             for raw in outcome.result or ():
                 try:
-                    plugin_items.append(
-                        raw if isinstance(raw, ObservationItem) else ObservationItem.model_validate(raw)
-                    )
+                    item = raw if isinstance(raw, ObservationItem) else ObservationItem.model_validate(raw)
                 except Exception as exc:
                     errors[pid] = f"ValidationError: {exc}"
+                    continue
+                if not is_desktop_observation(item):
+                    plugin_items.append(item)
             collected.extend(plugin_items)
             if ledger is not None and record and plugin_items:
                 for item in plugin_items:
@@ -100,7 +131,7 @@ def register_builtin_observation_plugins(
     fetch_fn: Callable[[str], Any] | None = None,
     replace: bool = True,
 ) -> list[PluginMeta]:
-    """Assemble and register the 4+1 built-in observation source plugins into `registry`."""
+    """Assemble and register the built-in observation source plugins into `registry`."""
     resolved_store = (
         store if store is not None else getattr(ledger, "store", getattr(registry, "store", None))
     )
@@ -137,6 +168,7 @@ def register_builtin_observation_plugins(
             ledger=resolved_ledger,
             store=resolved_store,
         ),
+        DesktopPerceptionPlugin(resolved_ledger),
     )
     return [registry.register(plugin, replace=replace) for plugin in plugins]
 

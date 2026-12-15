@@ -39,6 +39,23 @@ def test_openapi_export_offline_and_validates_v1_namespace(tmp_path):
     assert export_openapi_main(["--check"]) == 0
 
 
+def test_openapi_desktop_observation_uses_the_closed_state_contract():
+    schema = build_openapi_schema()
+    path = schema["paths"]["/api/v1/agent/observations/desktop"]
+    assert set(path) == {"post"}
+    operation = path["post"]
+    body_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    body = schema["components"]["schemas"][body_ref.rsplit("/", 1)[1]]
+    assert set(body["properties"]) == set(body["required"]) == {"event_id", "state"}
+    assert body["additionalProperties"] is False
+    assert body["properties"]["event_id"]["format"] == "uuid"
+    assert body["properties"]["state"]["enum"] == ["active", "idle"]
+    assert {"200", "401", "403", "409", "422", "503"} <= set(operation["responses"])
+    filters = schema["paths"]["/api/v1/agent/observations"]["get"]["parameters"]
+    kind = next(param["schema"] for param in filters if param["name"] == "kind")
+    assert "desktop_perception" in next(option["enum"] for option in kind["anyOf"] if "enum" in option)
+
+
 def test_unified_error_envelopes_and_zero_legacy_api_aliases(settings):
     with TestClient(create_app(settings)) as client:
         headers = {"Authorization": "Bearer " + settings.admin_token}

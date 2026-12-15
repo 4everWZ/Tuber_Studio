@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ...core.observations import ObservationContext, ObservationItem
+from ...core.observations import ObservationContext, ObservationItem, is_desktop_observation
 from ...persona.memory.observations import (
     ObservationLedger,
     ObservationPolicy,
@@ -105,7 +105,8 @@ async def collect_and_record_observations(
             except Exception as exc:
                 errors[pid] = f"ValidationError: {exc}"
                 continue
-            collected.append(item)
+            if not is_desktop_observation(item):
+                collected.append(item)
 
     recorded: list[dict[str, Any]] = []
     if collected:

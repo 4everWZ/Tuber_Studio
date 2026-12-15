@@ -14,9 +14,10 @@ from ...agent.observations.operator_drop import OperatorDropPlugin
 from ...agent.skills.remotion_assets import PublicSourceKind, PublicSourceRef
 from ...agent.skills.remotion_video import PlanVideoScriptArgs
 from ...core.models import StrictModel
-from ...core.observations import ObservationKind
+from ...core.observations import DESKTOP_PERCEPTION, ObservationKind, is_desktop_observation
 from ...operations.facade import promote_observation_to_dynamic_draft
 from ...persona.memory.observations import ObservationLedger, observation_policy
+from .desktop_perception import current_desktop_scope, register_desktop_perception_route
 from .system import ERROR_RESPONSES
 
 __all__ = ["register_observation_routes"]
@@ -70,20 +71,6 @@ def _resolve_ledger(runtime: Any, store: Any) -> ObservationLedger:
     return ledger
 
 
-def _lookup_observation(store: Any, observation_id: str) -> dict[str, Any] | None:
-    raw_id = str(observation_id or "").strip()
-    if not raw_id:
-        return None
-    candidates = [raw_id]
-    if raw_id.startswith("obs:"):
-        candidates.append(raw_id.removeprefix("obs:"))
-    for candidate in candidates:
-        row = store.one("SELECT * FROM observation_items WHERE id=?", (candidate,))
-        if row is not None:
-            return ObservationLedger._decode_row(row)
-    return None
-
-
 def _validate_day_key(day_key: str) -> str:
     cleaned = str(day_key or "").strip()
     if not _DAY_KEY_RE.fullmatch(cleaned):
@@ -95,6 +82,7 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
     """Register `/api/v1/agent/observations*` and `/api/v1/agent/digest*` routes onto FastAPI."""
     deps = [Depends(require_admin)]
     prefix = "/api/v1/agent"
+    register_desktop_perception_route(app, runtime, store, require_admin)
 
     @app.get(prefix + "/observations", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def list_observations(
@@ -105,13 +93,22 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
     ):
         char_id, acct_id = _resolve_scope(runtime, store, browsing)
         ledger = _resolve_ledger(runtime, store)
-        fetch_limit = 500 if source_plugin_id else limit
+        desktop_selected = kind == DESKTOP_PERCEPTION or source_plugin_id == DESKTOP_PERCEPTION
+        selected_kind = kind or (DESKTOP_PERCEPTION if desktop_selected else None)
+        fetch_limit = 500 if source_plugin_id and not desktop_selected else limit
         rows = ledger.query_owner(
             character_id=char_id,
             account_id=acct_id,
             include_fictional=False,
-            kinds=[kind] if kind is not None else None,
+            kinds=[selected_kind] if selected_kind is not None else None,
             scope=scope,
+            include_desktop=(
+                desktop_selected
+                and scope != "public"
+                and kind in {None, DESKTOP_PERCEPTION}
+                and source_plugin_id in {None, DESKTOP_PERCEPTION}
+                and current_desktop_scope(runtime, store) == (char_id, acct_id)
+            ),
             limit=fetch_limit,
         )
         if source_plugin_id:
@@ -194,10 +191,11 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
         validated_day = _validate_day_key(day_key)
         char_id, acct_id = _resolve_scope(runtime, store, browsing)
         _resolve_ledger(runtime, store)
-        item = _lookup_observation(store, body.observation_id)
+        item = ObservationLedger.lookup(store, body.observation_id)
         if item is None or item.get("archived"):
             raise HTTPException(404, "找不到指定的观察记录")
-        if item.get("scope") != "public" or item.get("fictional") or item.get("kind") == "fictional_story":
+        if (is_desktop_observation(item) or item.get("scope") != "public"
+                or item.get("fictional") or item.get("kind") == "fictional_story"):
             raise HTTPException(403, "仅公开非虚构观察记录可转为动态草稿")
         try:
             draft = promote_observation_to_dynamic_draft(
@@ -230,10 +228,11 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
         validated_day = _validate_day_key(day_key)
         char_id, acct_id = _resolve_scope(runtime, store, browsing)
         _resolve_ledger(runtime, store)
-        item = _lookup_observation(store, body.observation_id)
+        item = ObservationLedger.lookup(store, body.observation_id)
         if item is None or item.get("archived"):
             raise HTTPException(404, "找不到指定的观察记录")
-        if item.get("scope") != "public" or item.get("fictional") or item.get("kind") == "fictional_story":
+        if (is_desktop_observation(item) or item.get("scope") != "public"
+                or item.get("fictional") or item.get("kind") == "fictional_story"):
             raise HTTPException(403, "仅公开非虚构观察记录可转为视频选题")
         if item.get("character_id") and char_id and item["character_id"] != char_id:
             raise HTTPException(400, "观察记录不属于当前角色")

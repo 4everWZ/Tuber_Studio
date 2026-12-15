@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ....core.observations import is_desktop_observation
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import comment_href
 from ....persona.memory.observations import ObservationLedger
@@ -97,12 +98,6 @@ def _matches_filter(row: dict[str, Any], source: dict[str, Any], query: Material
     return True
 
 
-def _has_observation_table(store: Any) -> bool:
-    if store is None or getattr(store, "db", None) is None:
-        return False
-    return store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_items'") is not None
-
-
 def public_observation_sources(
     store: Any,
     *,
@@ -112,7 +107,7 @@ def public_observation_sources(
     query: MaterialFilter | None = None,
 ) -> list[dict[str, Any]]:
     """Return strictly public, non-fictional observation items formatted as dynamic sources."""
-    if not _has_observation_table(store):
+    if not ObservationLedger.has_table(store):
         return []
 
     ledger = ObservationLedger(store)
@@ -156,29 +151,14 @@ def public_observation_sources(
     active_query = query or MaterialFilter()
     results: list[dict[str, Any]] = []
     for row in rows_by_id.values():
-        if row.get("scope") != "public" or row.get("fictional") or row.get("archived"):
+        if (is_desktop_observation(row) or row.get("scope") != "public"
+                or row.get("fictional") or row.get("archived")):
             continue
         formatted = _format_observation_source(row)
         if row["id"] in bound_raw_ids or _matches_filter(row, formatted, active_query):
             results.append(formatted)
     results.sort(key=lambda item: float(item.get("observed_at") or 0.0), reverse=True)
     return results
-
-
-def _lookup_observation_row(store: Any, observation_id: str) -> dict[str, Any] | None:
-    if not _has_observation_table(store):
-        return None
-    raw_id = str(observation_id or "").strip()
-    if not raw_id:
-        return None
-    candidates = [raw_id]
-    if raw_id.startswith("obs:"):
-        candidates.append(raw_id.removeprefix("obs:"))
-    for candidate in candidates:
-        row = store.one("SELECT * FROM observation_items WHERE id=?", (candidate,))
-        if row is not None:
-            return ObservationLedger._decode_row(row)
-    return None
 
 
 def promote_observation_to_dynamic_draft(
@@ -197,10 +177,10 @@ def promote_observation_to_dynamic_draft(
     if db_store is None:
         raise ValueError("存储未就绪")
 
-    item = _lookup_observation_row(db_store, observation_id)
+    item = ObservationLedger.lookup(db_store, observation_id)
     if item is None or item.get("archived"):
         raise ValueError("找不到指定的观察记录")
-    if item.get("scope") != "public":
+    if is_desktop_observation(item) or item.get("scope") != "public":
         raise PermissionError("仅公开作用域的观察记录可转为动态草稿")
     if item.get("fictional") or item.get("kind") == "fictional_story":
         raise PermissionError("虚构观察记录禁止直接转为公开动态草稿")

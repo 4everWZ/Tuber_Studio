@@ -12,6 +12,7 @@ from ....core.meter import budgeted_json
 from ....core.models import content_hash
 from ....core.text import detect_reasoning_leak, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import read_dynamic_caption, validate_text
+from ....persona.memory.observations import ObservationLedger
 from ...kernel.closeout_material import closeout_dynamic_sources, public_period_brief
 from ...kernel.feedback import FeedbackPublication
 from ...kernel.generation import generate_with_recovery
@@ -46,6 +47,12 @@ class DynamicsDrafterMixin:
             return False
         char = self._character()
         sources = row["sources"]
+        dependencies = [item for source in sources for item in source.get("memory_dependencies", [])]
+        dependencies.extend(json.loads(row.get("context_sources") or "[]"))
+        if ObservationLedger.references_desktop(
+            self.store, (source.get("id", "") for source in [*sources, *dependencies]),
+        ):
+            return False
         if len(sources) == 1 and (
             (row.get("manual") and sources[0].get("type") == "operator_topic")
             or sources[0].get("type") == "operations_closeout"
@@ -66,8 +73,6 @@ class DynamicsDrafterMixin:
                 return False
             current = {item["id"]: item for item in closeout_dynamic_sources(public_period_brief(self.store, run))}
             return all(current.get(item["id"]) == item for item in source["events"])
-        dependencies = [item for source in sources for item in source.get("memory_dependencies", [])]
-        dependencies.extend(json.loads(row.get("context_sources") or "[]"))
         originals = [{key: value for key, value in source.items() if key != "memory_dependencies"} for source in sources]
         bound_ids = [s["id"] for s in originals + dependencies]
         current = {s["id"]: s for s in self._sources(bound_ids=bound_ids)}

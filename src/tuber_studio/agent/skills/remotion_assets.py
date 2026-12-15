@@ -30,6 +30,7 @@ from ...core.models import StrictModel
 from ...core.validation import linked
 from ...infra.inference.validation import validate_image
 from ...infra.web_client.fetch import MAX_URL, fetch_excerpt, public_https_address, public_ip
+from ...persona.memory.observations import ObservationLedger
 
 ALL_TEMPLATES: tuple[str, ...] = (
     "TitleCard", "CodeWalkthrough", "ChartCompare", "MemeCutaway", "QuoteSpotlight",
@@ -933,8 +934,14 @@ def collect_scene_public_texts(scene: VideoSceneSpec, *, hub: Any = None) -> lis
     return [t for t in out if t]
 
 
+def assert_no_desktop_sources(store, source_ids) -> None:
+    if ObservationLedger.references_desktop(store, source_ids):
+        raise ValueError("公开视频制作禁止引用桌面观察记录")
+
+
 def assert_public_texts(texts: Sequence[str], *, contains_credential_fn, store=None, unified_memory=None, character_id: str = "", source_ids: Sequence[str] = ()) -> None:
-    """Reject credentials, owner-private memories, and dm_inbox texts across arbitrary-length fragments."""
+    """Reject credentials, owner-private sources, and dm_inbox texts across arbitrary-length fragments."""
+    assert_no_desktop_sources(store, source_ids)
     non_empty = [str(t) for t in texts if t]
     if any(contains_credential_fn(fragment) for fragment in non_empty):
         raise ValueError("公开视频文案禁止包含凭据或敏感密钥")

@@ -18,6 +18,7 @@ from ...infra.platforms.bilibili.urls import comment_href
 from .daily.models import contains_memory_credential
 from .daily.organizer_bridge import DailyMemoryOrganizerBridge
 from .fts_index import EpisodicFtsIndex, iter_verified_episodic_records, tokenize_cjk_for_fts
+from .observations import ObservationLedger
 
 NAME = "recall_memory"
 DESCRIPTION = "回查获准记忆、实际观看片段、读到的原评和确认送达的回复。可以用话题和日期找，再用来源 ID 读回。"
@@ -249,6 +250,11 @@ class RecallSession:
         self.selected = []
 
     def restore(self, receipts):
+        if ObservationLedger.references_desktop(
+            getattr(self.dynamics, "store", None),
+            (source["id"] for receipt in receipts for source in receipt["result"]["items"]),
+        ):
+            raise ValueError("回查来源包含桌面观察记录")
         self.receipts.extend(receipts)
         for receipt in receipts:
             for source in receipt["result"]["items"]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any, Literal, Protocol, runtime_checkable
+from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -17,8 +18,43 @@ ObservationKind = Literal[
     "own_post_followup",
     "operator_drop",
     "fictional_story",
+    "desktop_perception",
 ]
 SurfacePolicy = Literal["silent_store", "digest_only", "proactive_eligible"]
+
+DESKTOP_PERCEPTION = "desktop_perception"
+DESKTOP_OBSERVATION_ID_PREFIX = f"{DESKTOP_PERCEPTION}:"
+DESKTOP_OBSERVATION_TITLE = "桌面状态"
+
+
+class DesktopObservationEvent(StrictModel):
+    """The state confirmed for a single submission from the Studio window."""
+
+    event_id: UUID
+    state: Literal["active", "idle"]
+
+    @property
+    def record_id(self) -> str:
+        return f"{DESKTOP_OBSERVATION_ID_PREFIX}{self.event_id}"
+
+
+def valid_desktop_scope(character_id: str, account_id: str) -> bool:
+    return bool(
+        character_id and character_id == character_id.strip()
+        and account_id and account_id.isascii() and account_id.isdecimal()
+        and not account_id.startswith("0")
+    )
+
+
+def is_desktop_observation(item: ObservationItem | dict[str, Any]) -> bool:
+    raw = item if isinstance(item, dict) else {
+        "kind": item.kind, "source_plugin_id": item.source_plugin_id, "id": item.id,
+    }
+    return (
+        raw.get("kind") == DESKTOP_PERCEPTION
+        or raw.get("source_plugin_id") == DESKTOP_PERCEPTION
+        or str(raw.get("id") or "").strip().startswith(DESKTOP_OBSERVATION_ID_PREFIX)
+    )
 
 
 class ObservationItem(StrictModel):
@@ -48,7 +84,27 @@ class ObservationItem(StrictModel):
             raise ValueError("kind='fictional_story' must set fictional=True")
         if self.kind != "fictional_story" and self.fictional:
             raise ValueError("fictional=True is forbidden when kind != 'fictional_story'")
+        if is_desktop_observation(self):
+            self.validate_desktop_perception()
         return self
+
+    def validate_desktop_perception(self) -> None:
+        if (
+            self.kind != DESKTOP_PERCEPTION
+            or self.source_plugin_id != DESKTOP_PERCEPTION
+            or self.scope != "owner"
+            or self.fictional
+            or self.surface_policy != "silent_store"
+            or not valid_desktop_scope(self.character_id, self.account_id)
+        ):
+            raise ValueError("桌面状态必须绑定已核验的账号与角色，并仅供号主静默查阅")
+        event = DesktopObservationEvent.model_validate(self.evidence)
+        if (
+            self.id != event.record_id or self.dedup_key != event.record_id
+            or self.title != DESKTOP_OBSERVATION_TITLE or self.plain_fact != event.state
+            or self.tags or self.occurred_at != self.observed_at
+        ):
+            raise ValueError("桌面观察记录只允许保存确认的状态及工坊生成的元数据")
 
 
 class ObservationContext(StrictModel):
