@@ -12,7 +12,7 @@
 | MEME-06 | MUST 旧单图片私信仅发图片。图文私信明确绑定图片和正文，按图片、文字顺序发送，两步独立保存消息 ID。图文评论与普通图文动态随正文附一图。换图须重新审核。图片草稿不能把复制文字冒充图文交付。 |
 | MEME-07 | MUST 上传前检查授权，最终提交前复核来源、账号、角色、启用状态与发布权限，最终发布才预约同一来源的唯一意图。上传失败可重新准备。最终提交超时、缺有效回执或发送中重启时，保留待核对状态并查询原提交。 |
 
-模型选择只使用图库标题与情绪元数据，不宣称已理解图像内容。工作站私信可按来信和正文选择图库配图、生成角色配图或纯文字，图片可随完整正文发送。人工明确选成单图的草稿仍按单图发送。动态图片不能替代正文的来源与隐私校验。视频一级评论使用评论端点的 pictures 表单，核对 BV 和资源 ID。楼内回复使用纯文字表单，核对楼根和父评。隔离传输验证请求格式，账号发图权限以平台实报为准。
+图库条目支持语用元数据（图内文字 `caption_text`、适用场景触发词 `usage_triggers` 与风格标签 `meme_style`，存入 `meme_labels` 并经 `persona/assets/gallery_search.py` 的 SQLite FTS5 `meme_gallery_fts` 索引检索），`shortlist` 结合 `VisualChannelProfile`（`allowed_meme_scopes`、`allowed_mimes`、`max_bytes`、`meme_send_rate_cap`）与 `meme_usage_log` 会话轮次/24h 渠道重复冷却进行选图。外源采集与批处理收割通过 `persona/assets/harvester/`（`kernel.py`、`vlm_screener.py` 与 `sources/{local_pack,github_tree,remote_manifest,bilibili_creator,bilibili_comments}.py`）实现 `MemeSourcePlugin` 插件化接入，默认 `tag_mode="vlm_overwrite"` 丢弃不可信外部噪声标签并严格保留原始作者与许可元数据（`vlm_enrich` / `trust_manifest` 与 `retag_existing_gallery` 断点续标可选）。工作站私信可按来信和正文选择图库配图、生成角色配图或纯文字，图片可随完整正文发送。人工明确选成单图的草稿仍按单图发送。动态图片不能替代正文的来源与隐私校验。视频一级评论使用评论端点的 pictures 表单，核对 BV 和资源 ID。楼内回复使用纯文字表单，核对楼根和父评。隔离传输验证请求格式，账号发图权限以平台实报为准。
 
 管理预览可查看禁用素材。素材和草稿占用保存在本地数据库，预览通过认证后的本地接口提供。共享文件按 SHA 校验。工作站后台配图任务按账号、角色、渠道和原始来源保存决定。图库附件绑定 asset_id 和 sha256，生成配图绑定 artifact_id 和 sha256。各草稿通过认证接口预览自己的工件。
 

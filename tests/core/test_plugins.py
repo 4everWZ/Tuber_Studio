@@ -164,6 +164,32 @@ def test_registry_isolation_sync_and_async() -> None:
     assert {h.plugin_id: h for h in reg.list_health()}["skill_a"].status == "ready"
 
 
+def test_run_isolated_shuts_down_executor_on_non_timeout_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    shutdown_calls: list[tuple[bool, bool]] = []
+
+    class _TrackedExecutor(ThreadPoolExecutor):
+        def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+            shutdown_calls.append((wait, cancel_futures))
+            super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+    monkeypatch.setattr("tuber_studio.core.plugins.ThreadPoolExecutor", _TrackedExecutor)
+
+    reg: PluginRegistry[_DummyPlugin] = PluginRegistry("skill")
+    reg.register(_DummyPlugin("skill_err", domain="skill"))
+
+    def fail_sync() -> None:
+        raise ValueError("non-timeout failure")
+
+    ok, res, err = reg.run_isolated("skill_err", fail_sync, timeout_seconds=5.0)
+    assert ok is False
+    assert res is None
+    assert "ValueError: non-timeout failure" in (err or "")
+    assert shutdown_calls == [(False, False)]
+    assert {h.plugin_id: h for h in reg.list_health()}["skill_err"].status == "error"
+
+
 @pytest.mark.asyncio
 async def test_registry_arun_isolated() -> None:
     reg: PluginRegistry[_DummyPlugin] = PluginRegistry("skill")

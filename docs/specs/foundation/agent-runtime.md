@@ -115,6 +115,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
   - 非紧急门控（勿扰、冷却、每日上限、未回脉冲上限）在 `research_topic` 联网搜索之前执行，未回计数以 `operator_chat_turns` 号主最近回复自动清零；策略与状态经 `GET/PUT /api/v1/system/heartbeat` 暴露并在工坊设置页配置。
 - **自然口语简报：** 通过 L2 `self_model` 以 `Aqua` 第一人称自然口吻生成 1–2 句简短脉冲，经 `sanitize_pulse_text` 过滤堆栈、凭据及退役标签「工坊号主」，落盘 `agent_heartbeat_pulses` 并经 `agent/chat/heartbeat_feed.py` 幂等写入聊天流及 `GET /api/v1/agent/chat/events`。
 - **后台维护与目标节拍：** `HeartbeatService` 周期驱动 `MemoryDreamingService.run_once` 与 `AlwaysOnGoalRunner.step_due_goals`，在不抢占前台直接互动的前提下推进后台记忆整理与到期长期目标。
+- **具身观察源与双轨日报（`agent/observations/`、`agent/heartbeat/{observation_hook,digest}.py`、`persona/memory/observations.py`）：** `ObservationPluginRegistry` 经 `arun_isolated` 故障隔离运行 `system_evolution`、`ai_feeds`、`bilibili_sightings`、`operator_drop` 与默认关闭的 `fictional_life` 观察源（全部受控写入 `ObservationLedger`）。`SystemEvolutionPlugin` 将能力/衣橱/模型/通道变化翻译为自然第一人称事实并剥离提交哈希、模块路径、蛇形标识与私网地址；`AIFeedsPlugin` 默认以 `surface_policy="silent_store"` 静默入库，经 `SaliencyGate` 阻断常规脉冲刷屏；`BilibiliSightingsPlugin` 仅绑定已核实回执的动态/视频 URL 与逐字评论。`build_daily_digest_event` / `build_daily_digest_view` 严格分离号主私有 `highlights` 与公开非虚构 `public_candidates`，并经 `maybe_enqueue_digest_illustration` 非阻塞调度 `daily_digest` 插画；控制与晋升接口位于 `app/routes/observations.py`（`/api/v1/agent/observations*`、`/api/v1/agent/digest/*`），`promote-dynamic` / `promote-video` 严格拒绝 `scope="owner"` 或 `fictional=True` 记录。
 - **角色虚构日常：** `persona.fictional_life_enabled` 为 T0 持久开关，新装默认关闭；可通过控制面或 `PUT /api/v1/persona/activity-state/settings` 的 `fictional_life_enabled` 字段启停，不支持临时覆盖或排班。开启后复用心跳和后台推理车道，按账号、角色和本地四时段幂等生成，可选择无事发生并保留跨日意图。使用当前角色卡、已核验观看与公开游戏进度、公开记忆、可核验日历和仍可分享的旧故事；不读取旧动态正文，私有来源不能进入公开故事。故事是虚构材料，不代表已说过或平台送达。角色卡版本随事件保存，修改卡片不清除同角色历史；角色或账号切换与关闭开关时，在途结果不落库。撤回公开授权或归档后，相关故事及依赖它的后续故事不再提供公开引用。冬至日期当前覆盖 UTC+8 地区 2026–2029，来自[香港天文台历法表](https://www.hko.gov.hk/en/gts/time/conversion.htm)；范围外不猜测日期，圣诞日历来源为[美国国会图书馆](https://www.loc.gov/item/today-in-history/december-25/)。
 
 ### Always-On 长期目标引擎（`agent/goals/`）
@@ -126,12 +127,12 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 - **执行与续跑：** 手动推进和心跳共用同一个目标执行器。私有目标绑定当前账号与角色，普通工作交给现有持久委派任务；目标保存任务 ID，等待执行、补充信息或原任务审批时保持阻塞，只有任务有经自身校验的交付才完成。暂停、恢复和取消经原任务控制协议传播，任务的审批和平台权限不由目标审批代替。指定查询的研究仅在取得公开来源后完成；无执行器、来源或有效授权时保留失败原因。公开目标暂不委派到私有任务。
 - **委派任务控制：** 目标保存 `pending_task_control`，直到原任务落实暂停、恢复或取消。目标控制和心跳都按绑定的任务 ID、账号和角色核对任务归属，任务版本变化时重新读取后再处理。重启后心跳继续核对未落实的控制。恢复只解除该目标为原任务设置的暂停，保留独立暂停和原审批要求。
 
-### Remotion 自动制片技能（`agent/skills/remotion_video.py`）
+### Remotion 自动制片技能（`agent/skills/remotion_video.py`、`agent/skills/video_plugins/`）
 
 `register_remotion_tools` 在 `TaskRuntime` 注册 4 个受 Schema 约束的 `responses_only` 工具（`plan_video_script` → `generate_remotion_project` → `render_remotion_video` → `stage_or_publish_bilibili_video`），对应[自动制片与视频投稿契约](../operations/video-production.md)：
 
-- **严格公开来源隔离：** `assert_public_video_sources` 仅允许 `watched_video`、`public_incident`、`operator_topic`、`web_research`、`public_memory`、`public_comment`，显式拒绝 `owner:`、`private:`、`dm:`、`chat:` 等私域前缀与凭据片段。
-- **固定 TSX 模板与受控渲染：** 仅把校验通过的 JSON props 注入预置 React/Remotion 模板（不执行模型生成的任意代码），经并发信号量（默认 `max_render_concurrency=2`）与 `ffprobe` 校验音画同步（漂移 `<= 0.5s`）。
+- **严格公开来源隔离：** `assert_public_video_sources` 仅允许 `watched_video`、`public_incident`、`operator_topic`、`web_research`、`public_memory`、`public_comment`、`observation`（仍严格校验 `scope="public"` 与 `fictional=False`），显式拒绝 `owner:`、`private:`、`dm:`、`chat:` 等私域前缀、凭据片段及注入到扩展插件字段的私有记忆。
+- **插件化模板、媒体槽位与竖屏支持：** `VideoPluginHub` 管理 `VideoTemplatePlugin`（10 个内置模板 + `SocialThreadCard` / `UpdateSpotlight` 展示插件，与 `remotion-studio/src/templates/{manifest.json,registry.ts}` 保持三端一致）、`VideoMediaSlotPlugin`（`VisualDirectorMediaSlotPlugin`）与 `VideoAudioPackPlugin`（`FilesystemAudioPackPlugin`），支持 `16:9`（`1920x1080` / `1280x720`）与 `9:16` 竖屏短视频（`1080x1920`），仅把校验通过的 JSON props 注入预置 React/Remotion 模板（不执行模型生成的任意代码），经并发信号量（默认 `max_render_concurrency=2`）与 `ffprobe` 校验音画同步（漂移 `<= 0.5s`）。
 - **审阅闸门与幂等投稿：** 制片模型工具把成片放入待审核队列。服务端按号主确认或有效定时授权提交，通过 `operations/facade.py` 使用 `canonical_intent("bilibili", "video_publish", content_hash, character_id)` 绑定一次投稿。创作中心返回有效回执后记录受理，匿名读回原稿件及账号后记录公开可见。 [视频投稿细节](../operations/video-production.md#32-发布模式与幂等回执)
 
 ## 工具、身份与交付边界

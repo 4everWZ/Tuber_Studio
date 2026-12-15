@@ -22,7 +22,7 @@ from urllib.parse import urldefrag
 
 import httpx
 from PIL import Image, ImageSequence
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import Field, StringConstraints, ValidationInfo, field_validator
 
 from ...core.editorial import DurationPreset as DurationPreset
 from ...core.editorial import VideoMode as VideoMode
@@ -31,9 +31,19 @@ from ...core.validation import linked
 from ...infra.inference.validation import validate_image
 from ...infra.web_client.fetch import MAX_URL, fetch_excerpt, public_https_address, public_ip
 
+ALL_TEMPLATES: tuple[str, ...] = (
+    "TitleCard", "CodeWalkthrough", "ChartCompare", "MemeCutaway", "QuoteSpotlight",
+    "TimelineSummary", "ChapterBumper", "ArchitectureFlow", "UIShowcase", "KineticStatement",
+    "SocialThreadCard", "UpdateSpotlight",
+)
 TemplateId = Literal[
     "TitleCard", "CodeWalkthrough", "ChartCompare", "MemeCutaway", "QuoteSpotlight",
     "TimelineSummary", "ChapterBumper", "ArchitectureFlow", "UIShowcase", "KineticStatement",
+    "SocialThreadCard", "UpdateSpotlight",
+]
+PublicSourceKind = Literal[
+    "watched_video", "public_incident", "operator_topic", "web_research",
+    "public_memory", "public_comment", "observation",
 ]
 AvatarCue = Literal["idle", "cheerful", "curious", "proud", "thinking", "surprised", "calm"]
 SceneTheme = Literal["dark_tech", "aqua_light", "cinema"]
@@ -82,6 +92,22 @@ class UiFocusRegion(StrictModel):
     line_index: int | None = Field(default=None, ge=0, le=16)
 
 
+class SocialThreadItem(StrictModel):
+    author: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    handle: str = Field(default="", max_length=60)
+    timestamp: str = Field(default="", max_length=40)
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=320)]
+    role: Literal["comment", "reply", "quote"] = "comment"
+    likes: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class BeforeAfterItem(StrictModel):
+    label: str = Field(default="", max_length=60)
+    before: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    after: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    delta: str = Field(default="", max_length=40)
+
+
 class SceneVisualProps(StrictModel):
     subtitle: str = Field(default="", max_length=200)
     bullets: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]] = Field(default_factory=list, max_length=8)
@@ -98,6 +124,10 @@ class SceneVisualProps(StrictModel):
     diagram_edges: list[DiagramEdge] = Field(default_factory=list, max_length=20)
     code_steps: list[CodeStep] = Field(default_factory=list, max_length=8)
     ui_focus_regions: list[UiFocusRegion] = Field(default_factory=list, max_length=8)
+    thread_items: list[SocialThreadItem] = Field(default_factory=list, max_length=6)
+    before_after: list[BeforeAfterItem] = Field(default_factory=list, max_length=4)
+    spotlight_points: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]] = Field(default_factory=list, max_length=6)
+    extra_props: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("uploaded_image_file", "uploaded_video_file")
     @classmethod
@@ -138,7 +168,7 @@ class VideoLineSpec(StrictModel):
 
 class VideoSceneSpec(StrictModel):
     scene_id: str = Field(min_length=1, max_length=40, pattern=r"^[a-zA-Z0-9_-]{1,40}$")
-    template: TemplateId
+    template: str = Field(min_length=1, max_length=64)
     heading: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
     chapter_title: str = Field(default="", max_length=60)
     theme: SceneTheme = "dark_tech"
@@ -149,10 +179,20 @@ class VideoSceneSpec(StrictModel):
     lines: list[VideoLineSpec] = Field(min_length=1, max_length=16)
     avatar_cue: AvatarCue = "idle"
 
+    @field_validator("template")
+    @classmethod
+    def validate_template(cls, value: str, info: ValidationInfo) -> str:
+        from .video_plugins.hub import get_video_plugin_hub
+        hub = info.context.get("video_hub") if isinstance(info.context, dict) else None
+        allowed = hub.template_ids() if hub is not None else get_video_plugin_hub().template_ids()
+        if value not in allowed:
+            raise ValueError(f"不支持的视频模板: {value}")
+        return value
+
 
 class PublicSourceRef(StrictModel):
     source_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-    kind: Literal["watched_video", "public_incident", "operator_topic", "web_research", "public_memory", "public_comment"]
+    kind: PublicSourceKind
     scope: Literal["public"] = "public"
     title: str = Field(default="", max_length=160)
     url: str | None = Field(default=None, max_length=512)
@@ -352,36 +392,12 @@ def stage_whale_visual_assets(
     return avatar_assets, meme_assets
 
 
-def _write_mono_wav(path: Path, samples: list[int], *, sample_rate: int = 24000) -> None:
-    buf = struct.pack(f"<{len(samples)}h", *(max(-32767, min(32767, s)) for s in samples))
-    with wave.open(str(path), "wb") as wf:
-        wf.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
-        wf.writeframes(buf)
-
-
 def synthesize_bgm_and_sfx(audio_dir: Path, *, duration_seconds: float, sample_rate: int = 24000) -> tuple[str, str]:
-    """Synthesize a gentle shallow-sea marimba/pad BGM loop and a crisp transition ding WAV."""
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    total_samples = int(round(max(4.0, float(duration_seconds) + 0.5) * sample_rate))
-    chords = ((261.63, 329.63, 392.00, 493.88), (293.66, 349.23, 440.00, 523.25), (329.63, 392.00, 493.88, 587.33), (349.23, 440.00, 523.25, 659.25))
-    arp_notes = (523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 440.00)
-    beat_samples, fade_in, fade_out = int(0.5 * sample_rate), int(0.8 * sample_rate), int(1.2 * sample_rate)
-    bgm_samples = []
-    for i in range(total_samples):
-        t, bp = i / sample_rate, (i % beat_samples) / sample_rate
-        pad = sum(math.sin(2.0 * math.pi * f * t) for f in chords[int(t // 4.0) % 4]) * 0.22
-        af = arp_notes[(i // beat_samples) % 8]
-        pluck = (math.sin(2.0 * math.pi * af * bp) + 0.25 * math.sin(4.0 * math.pi * af * bp)) * math.exp(-bp * 5.2) * (1.0 - math.exp(-bp * 90.0)) * 0.45
-        env = min(1.0, i / max(1, fade_in)) * (max(0.0, (total_samples - i) / max(1, fade_out)) if i > total_samples - fade_out else 1.0)
-        bgm_samples.append(int((pad + pluck) * 1500.0 * env))
-    _write_mono_wav(audio_dir / "bgm.wav", bgm_samples, sample_rate=sample_rate)
-    sfx_samples = [
-        int(math.sin(2.0 * math.pi * (783.99 if i / sample_rate < 0.08 else 1046.50) * (i / sample_rate)) * 4200.0
-            * math.exp(-((i / sample_rate) if i / sample_rate < 0.08 else (i / sample_rate - 0.08)) * 22.0)
-            * (1.0 - math.exp(-((i / sample_rate) if i / sample_rate < 0.08 else (i / sample_rate - 0.08)) * 180.0)))
-        for i in range(int(0.22 * sample_rate))
-    ]
-    _write_mono_wav(audio_dir / "transition.wav", sfx_samples, sample_rate=sample_rate)
+    """Synthesize minimal fallback BGM and transition WAV files inside `audio_dir`."""
+    target = Path(audio_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "bgm.wav").write_bytes(_build_dry_run_wav_bytes("bgm" * max(1, int(duration_seconds)), sample_rate=sample_rate))
+    (target / "transition.wav").write_bytes(_build_dry_run_wav_bytes("ok", sample_rate=sample_rate))
     return "audio/bgm.wav", "audio/transition.wav"
 
 
@@ -446,6 +462,8 @@ def build_aqua_video_planner_intent(
         + (f"：{char_ident}" if char_ident else "") + (f"；口吻：{char_style}" if char_style else "") + "）。\n"
         if char_name else "视觉风格是「清爽手账 / 二次元杂谈桌 + 虚拟主播」，人设严格遵循当前角色卡设定、口吻与规则。\n"
     )
+    from .video_plugins.hub import get_video_plugin_hub
+    tpl_list = "、".join(get_video_plugin_hub().template_ids())
     return (
         "只基于传入的公开来源、brief_text 与 reference_pages 生成结构化 VideoScriptPlan JSON，并将 video_mode 原样设为传入模式。"
         + persona_line + f"{mode_block}\n"
@@ -454,7 +472,7 @@ def build_aqua_video_planner_intent(
         "- 关键台词可在 emphasis 填入 1~2 个必须直接出自该句 text 原文的亮眼关键词，用于 B 站综艺花字高亮；\n"
         "- 请为每一镜的 visual_props.meme_asset_id 从 available_memes 中挑选【互不重复】的表情包/动图，并给每句分配丰富的 avatar_cue（curious/thinking/surprised/cheerful/proud/calm）；\n"
         f"{extra_block}"
-        "- 可用模板严格限于 TitleCard、CodeWalkthrough、ChartCompare、MemeCutaway、QuoteSpotlight、TimelineSummary、ChapterBumper、ArchitectureFlow、UIShowcase、KineticStatement；严禁写可执行代码或引用私人记忆与私信。"
+        f"- 可用模板严格限于 {tpl_list}；严禁写可执行代码或引用私人记忆与私信。"
     )
 
 
@@ -570,18 +588,7 @@ def build_fallback_aqua_scenes(
     return lead, [hook_scene, *middle_scenes, outro_scene]
 
 
-_REMOTION_PACKAGE_JSON = {
-    "name": "aqua-remotion-video",
-    "version": "1.0.0",
-    "private": True,
-    "type": "module",
-    "dependencies": {
-        "@remotion/cli": "4.0.242",
-        "react": "^18.3.1",
-        "react-dom": "^18.3.1",
-        "remotion": "4.0.242",
-    },
-}
+_REMOTION_PACKAGE_JSON = {"name": "aqua-remotion-video", "version": "1.0.0", "private": True, "type": "module", "dependencies": {"@remotion/cli": "4.0.242", "react": "^18.3.1", "react-dom": "^18.3.1", "remotion": "4.0.242"}}
 _REMOTION_ROOT_TSX = (
     'import React from "react";\nimport { Composition } from "remotion";\nimport { AquaVideo, AquaVideoProps } from "./AquaVideo";\n'
     'export const RemotionRoot: React.FC = () => (<Composition id="AquaVideo" component={AquaVideo} durationInFrames={300} fps={30} width={1920} height={1080} '
@@ -907,8 +914,9 @@ def resolve_job_upload_file(project_dir: Path, filename: str) -> tuple[Path, str
     return target, media_type
 
 
-def collect_scene_public_texts(scene: VideoSceneSpec) -> list[str]:
-    """Collect every text fragment inside a scene (including diagram/code/UI/line metadata) for public isolation checks."""
+def collect_scene_public_texts(scene: VideoSceneSpec, *, hub: Any = None) -> list[str]:
+    """Collect every text fragment inside a scene (including plugin-owned fields) for public isolation checks."""
+    from .video_plugins.hub import get_video_plugin_hub
     vp = scene.visual_props
     out: list[str] = [scene.heading, scene.chapter_title, vp.subtitle, vp.code_snippet, vp.citation_label, vp.stat_callout, *vp.bullets]
     for node in vp.diagram_nodes:
@@ -919,12 +927,9 @@ def collect_scene_public_texts(scene: VideoSceneSpec) -> list[str]:
         out.extend((step.title, step.code_snippet))
     for reg in vp.ui_focus_regions:
         out.append(reg.label)
+    out.extend((hub or get_video_plugin_hub()).collect_plugin_public_texts(scene))
     for line in scene.lines:
-        out.extend((line.text, *line.emphasis))
-        if line.visual_focus:
-            out.append(line.visual_focus)
-        if line.highlight_code:
-            out.append(line.highlight_code)
+        out.extend((line.text, *line.emphasis, *([line.visual_focus] if line.visual_focus else ()), *([line.highlight_code] if line.highlight_code else ())))
     return [t for t in out if t]
 
 

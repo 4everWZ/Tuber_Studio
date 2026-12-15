@@ -25,6 +25,7 @@ from ...core.turns import operation_ticket
 from ...core.validation import linked
 from ...infra.inference.responses_provider import generate_image_json, thinking_budget
 from . import remotion_assets as _ra
+from .video_plugins import get_video_plugin_hub
 
 _SFX_NAMES = ("transition", "whoosh", "pop", "chime", "chapter_hit")
 MAX_RENDERED_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
@@ -222,37 +223,60 @@ def _synthesize_sfx_kit(audio_dir: Path, *, sample_rate: int) -> dict[str, str]:
     return {name: f"audio/{name}.wav" for name in _SFX_NAMES}
 
 
+def _is_valid_wav_file(path: Path) -> bool:
+    if linked(path) or not path.is_file():
+        return False
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return wf.getnframes() > 0
+    except (wave.Error, OSError):
+        return False
+
+
 def prepare_bgm_and_sfx_kit(
     assets_root: Path | str,
     audio_dir: Path | str,
     *,
     duration_seconds: float,
     sample_rate: int = 24000,
+    pack_id: str | None = None,
+    runtime: Any = None,
+    hub: Any = None,
 ) -> tuple[str, dict[str, str]]:
-    """Use existing `assets/bgm/*.wav` or synthesize warm Lo-fi BGM + full SFX kit."""
+    """Resolve BGM/SFX from VideoPluginHub audio packs, `assets/bgm/*.wav`, or Lo-fi synthesis fallback."""
     target_dir = Path(audio_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     bgm_dst = target_dir / "bgm.wav"
 
+    video_hub = hub or get_video_plugin_hub(runtime)
+    pack = video_hub.resolve_audio_pack(pack_id=pack_id, assets_root=assets_root)
     copied_bgm = False
-    bgm_src_dir = Path(assets_root) / "assets/bgm"
-    if bgm_src_dir.is_dir() and not linked(bgm_src_dir):
-        for cand in sorted(bgm_src_dir.glob("*.wav")):
-            if linked(cand) or not cand.is_file():
-                continue
-            try:
-                with wave.open(str(cand), "rb") as wf:
-                    if wf.getnframes() > 0:
-                        shutil.copy2(cand, bgm_dst)
-                        copied_bgm = True
-                        break
-            except (wave.Error, OSError):
-                continue
+    if isinstance(pack, dict) and (pack_bgm := pack.get("bgm_path")) is not None:
+        bgm_path = Path(pack_bgm)
+        if _is_valid_wav_file(bgm_path):
+            shutil.copy2(bgm_path, bgm_dst)
+            copied_bgm = True
+
+    if not copied_bgm:
+        bgm_src_dir = Path(assets_root) / "assets/bgm"
+        if bgm_src_dir.is_dir() and not linked(bgm_src_dir):
+            for cand in sorted(bgm_src_dir.glob("*.wav")):
+                if _is_valid_wav_file(cand):
+                    shutil.copy2(cand, bgm_dst)
+                    copied_bgm = True
+                    break
 
     if not copied_bgm:
         _synthesize_lofi_bgm(bgm_dst, duration_seconds=duration_seconds, sample_rate=sample_rate)
 
     sfx_map = _synthesize_sfx_kit(target_dir, sample_rate=sample_rate)
+    if isinstance(pack, dict) and isinstance(pack.get("sfx_paths"), dict):
+        for sfx_name, raw_sfx in pack["sfx_paths"].items():
+            if sfx_name in _SFX_NAMES and raw_sfx is not None:
+                sfx_src = Path(raw_sfx)
+                if _is_valid_wav_file(sfx_src):
+                    shutil.copy2(sfx_src, target_dir / f"{sfx_name}.wav")
+                    sfx_map[sfx_name] = f"audio/{sfx_name}.wav"
     return "audio/bgm.wav", sfx_map
 
 
@@ -276,14 +300,23 @@ async def _invoke_exec(run_exec, cmd: list[str], *, cwd: Path, timeout: float) -
     )
 
 
-async def probe_rendered_video(output_path, *, expected_duration, dry_run, ffprobe_runner=None, run_exec=None):
+async def probe_rendered_video(
+    output_path,
+    *,
+    expected_duration,
+    dry_run,
+    ffprobe_runner=None,
+    run_exec=None,
+    width: int = 1920,
+    height: int = 1080,
+):
     if callable(ffprobe_runner):
         probe = ffprobe_runner(output_path, expected_duration)
         return dict(await probe if inspect.isawaitable(probe) else probe)
     if dry_run:
         return {
             "has_video": True, "has_audio": True, "silent_audio": False,
-            "duration_seconds": expected_duration, "width": 1920, "height": 1080, "dry_run": True,
+            "duration_seconds": expected_duration, "width": width, "height": height, "dry_run": True,
         }
     if not (ffprobe := shutil.which("ffprobe")):
         raise ValueError("未安装 ffprobe，无法执行成片质检")

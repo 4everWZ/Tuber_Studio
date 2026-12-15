@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, StringConstraints, ValidationError, field_validator
+from pydantic import Field, StringConstraints, ValidationError, field_validator, model_validator
 
 from ...core.editorial import CHANNEL_TRIAGE_GUIDANCE, DurationPreset, VideoMode, assess_editorial_channel
 from ...core.models import StrictModel, content_hash, tool_function
@@ -55,6 +55,7 @@ from .remotion_recap import (
     recap_plan_fields,
     stage_and_bind_watched_keyframes,
 )
+from .video_plugins import get_video_plugin_hub
 
 __all__ = [
     "DEFAULT_VIDEO_PRODUCTION_POLICY", "MAX_DURATION_DRIFT_SECONDS", "MAX_RENDERED_VIDEO_BYTES", "VIDEO_PRODUCTION_POLICY_KEY",
@@ -74,7 +75,7 @@ DEFAULT_VIDEO_PRODUCTION_POLICY = {
     "default_line_pause_seconds": DEFAULT_LINE_PAUSE_SECONDS, "default_scene_pause_seconds": DEFAULT_SCENE_PAUSE_SECONDS,
     "max_render_concurrency": 4, "render_timeout_seconds": 1800.0, "upload_timeout_seconds": 600.0,
 }
-_ALLOWED_PUBLIC_KINDS = frozenset({"watched_video", "public_incident", "operator_topic", "web_research", "public_memory", "public_comment"})
+_ALLOWED_PUBLIC_KINDS = frozenset({"watched_video", "public_incident", "operator_topic", "web_research", "public_memory", "public_comment", "observation"})
 _FORBIDDEN_SOURCE_PREFIXES = ("owner:", "private:", "dm:", "dm_", "chat:", "turn:", "daily-chat:")
 _JOB_COLUMNS = frozenset({
     "status", "publish_mode", "title", "content_hash", "project_hash", "intent", "write_token", "plan_json",
@@ -93,8 +94,9 @@ class VideoScriptPlan(StrictModel):
     video_mode: VideoMode = "commentary"
     duration_preset: DurationPreset = "standard"
     fps: Literal[30, 60] = 30
-    width: Literal[1920, 1280] = 1920
-    height: Literal[1080, 720] = 1080
+    width: Literal[1920, 1280, 1080] = 1920
+    height: Literal[1080, 720, 1920] = 1080
+    aspect_ratio: Literal["16:9", "9:16"] = "16:9"
     include_avatar: bool = True
     bgm_enabled: bool = True
     line_pause_seconds: float = Field(default=DEFAULT_LINE_PAUSE_SECONDS, ge=0.0, le=2.0)
@@ -102,13 +104,25 @@ class VideoScriptPlan(StrictModel):
     scenes: list[VideoSceneSpec] = Field(min_length=1, max_length=24)
     sources: list[PublicSourceRef] = Field(min_length=1, max_length=12)
 
+    @model_validator(mode="after")
+    def _sync_aspect_dimensions(self):
+        if self.aspect_ratio == "9:16" and self.width == 1920 and self.height == 1080:
+            self.width, self.height = 1080, 1920
+        elif (self.width, self.height) == (1080, 1920):
+            self.aspect_ratio = "9:16"
+        elif (self.width, self.height) in {(1920, 1080), (1280, 720)}:
+            self.aspect_ratio = "16:9"
+        else:
+            raise ValueError("不支持的分辨率组合，请使用 1920x1080、1280x720 或 1080x1920")
+        return self
+
 
 class VideoProductionPolicy(StrictModel):
     publish_mode: Literal["preview_review", "auto_publish"] = "preview_review"
     auto_publish_enabled: bool = False
     default_fps: Literal[30, 60] = 30
-    default_width: Literal[1920, 1280] = 1920
-    default_height: Literal[1080, 720] = 1080
+    default_width: Literal[1920, 1280, 1080] = 1920
+    default_height: Literal[1080, 720, 1920] = 1080
     default_include_avatar: bool = True
     default_bgm_enabled: bool = True
     default_line_pause_seconds: float = Field(default=DEFAULT_LINE_PAUSE_SECONDS, ge=0.0, le=2.0)
@@ -133,6 +147,7 @@ class PlanVideoScriptArgs(StrictModel):
     include_workspace_docs: bool = Field(default=False, description="是否读取允许公开的工坊仓库文档与模块结构。")
     candidate_bvids: list[Annotated[str, StringConstraints(pattern=r"^BV[0-9A-Za-z]{10}$")]] = Field(default_factory=list, max_length=6, description="可选关联的公开视频 BV 号。")
     style_note: str = Field(default="", max_length=200, description="可选节奏或风格提示。")
+    aspect_ratio: Literal["16:9", "9:16"] = Field(default="16:9", description="视频画幅比例：16:9 横屏或 9:16 竖屏短视频。")
     fps: Literal[30, 60] = Field(default=30, description="视频帧率（30 或 60）。")
     include_avatar: bool = Field(default=True, description="是否附带 Aqua 虚拟主播演出小窗与动作时间轴。")
     bgm_enabled: bool = Field(default=True, description="是否开启浅海轻量 BGM 与转场音效混音。")
@@ -165,10 +180,11 @@ class RenderRemotionVideoArgs(StrictModel):
 
 
 def assert_public_video_sources(
-    plan: VideoScriptPlan | dict[str, Any], *, store=None, unified_memory=None, character_id: str = "", extra_texts: Sequence[str] = ()
+    plan: VideoScriptPlan | dict[str, Any], *, store=None, unified_memory=None, character_id: str = "", extra_texts: Sequence[str] = (), hub=None
 ) -> VideoScriptPlan:
     """Strictly validate that video plan, brief_text & sources contain ZERO owner-private memories or DMs."""
-    validated = plan if isinstance(plan, VideoScriptPlan) else VideoScriptPlan.model_validate(plan)
+    video_hub = hub or get_video_plugin_hub()
+    validated = plan if isinstance(plan, VideoScriptPlan) else VideoScriptPlan.model_validate(plan, context={"video_hub": video_hub})
     for src in validated.sources:
         if src.scope != "public" or src.kind not in _ALLOWED_PUBLIC_KINDS:
             raise ValueError("公开视频只能使用 public 作用域来源")
@@ -179,7 +195,7 @@ def assert_public_video_sources(
     for src in validated.sources:
         texts.extend((src.source_id, src.title, src.excerpt))
     for scene in validated.scenes:
-        texts.extend(_ra.collect_scene_public_texts(scene))
+        texts.extend(_ra.collect_scene_public_texts(scene, hub=video_hub))
     _ra.assert_public_texts(texts, contains_credential_fn=contains_memory_credential, store=store, unified_memory=unified_memory, character_id=character_id, source_ids=[s.source_id for s in validated.sources])
     return validated
 
@@ -234,6 +250,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
     def _current_character(self) -> dict[str, Any]: return getattr(self.runtime, "character", None) or self.store.character()
     def _assets_root(self) -> Path: return Path(root) if (root := getattr(getattr(self.runtime, "settings", None), "root", None)) else Path(__file__).resolve().parents[4]
     def _meme_catalog(self): return getattr(getattr(self.runtime, "pets", None), "catalog", None)
+    def _video_hub(self): return get_video_plugin_hub(self.runtime, store=self.store)
 
     def environment_status(self) -> dict[str, Any]:
         browser_path, browser_kind = _ra._detect_browser_executable()
@@ -404,15 +421,16 @@ class RemotionVideoSkill(VideoPublicationMixin):
                 "uploaded_video_files": uploaded_video_files, "runtime": self.runtime,
                 "plan_schema": VideoScriptPlan.model_json_schema(), "system_message": sys_msg,
             }
+            hub = self._video_hub()
             plan_dict, planner_source, planner_error = await _rp.plan_cinematic_script_two_stage(**plan_kw, op_llm=getattr(self.runtime, "operation_llm", None), custom_planner_fn=self.planner_fn)
             try:
-                plan = self._validate_and_normalize_scene_memes(VideoScriptPlan.model_validate(plan_dict), available_memes)
+                plan = self._validate_and_normalize_scene_memes(VideoScriptPlan.model_validate(plan_dict, context={"video_hub": hub}), available_memes)
             except Exception as exc:
                 if planner_source != "llm":
                     raise
                 planner_error = _ra._sanitize_diagnostic(f"{type(exc).__name__}: {exc}")
                 plan_dict, planner_source, _ = await _rp.plan_cinematic_script_two_stage(**plan_kw, op_llm=None, custom_planner_fn=None)
-                plan = self._validate_and_normalize_scene_memes(VideoScriptPlan.model_validate(plan_dict), available_memes)
+                plan = self._validate_and_normalize_scene_memes(VideoScriptPlan.model_validate(plan_dict, context={"video_hub": hub}), available_memes)
             if planner_source == "fallback" and len(uploaded_image_files) > 1:
                 bound = [sc for sc in plan.scenes if sc.visual_props.uploaded_image_file]
                 if bound:
@@ -424,7 +442,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
             if bound_dir is not None and not project_dir_str:
                 project_dir_str = str(bound_dir)
                 created_project_dir = created_project_dir or bound_dir
-            validated = assert_public_video_sources(plan, store=self.store, unified_memory=unified, character_id=char_id, extra_texts=[args.brief_text, *(str(p.get("excerpt") or "") for p in ref_pages)])
+            validated = assert_public_video_sources(plan, store=self.store, unified_memory=unified, character_id=char_id, extra_texts=[args.brief_text, *(str(p.get("excerpt") or "") for p in ref_pages)], hub=hub)
             now, plan_hash = time.time(), content_hash(validated.model_dump(mode="json"))
             with self.store.db:
                 self.store.db.execute(
@@ -572,7 +590,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
         if not isinstance(patch, dict) or not patch or (set(patch) - set(VideoScriptPlan.model_fields)):
             raise ValueError("脚本更新内容为空或包含未知字段")
         char_id = str(self._current_character().get("id") or "")
-        validated = assert_public_video_sources(dict(job["plan"]) | patch, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id)
+        validated = assert_public_video_sources(dict(job["plan"]) | patch, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id, hub=self._video_hub())
         validated = self._validate_and_normalize_scene_memes(validated, _ra.load_whale_meme_catalog(self._assets_root(), meme_catalog=self._meme_catalog(), character_id=char_id or "whale"))
         dumped = validated.model_dump(mode="json")
         structural = any(f in patch and dumped.get(f) != job["plan"].get(f) for f in ("scenes", "fps", "width", "height", "include_avatar", "bgm_enabled", "line_pause_seconds", "scene_pause_seconds"))
@@ -647,7 +665,8 @@ class RemotionVideoSkill(VideoPublicationMixin):
             self.require_project_available(job)
         if (raw_plan := args.plan if args.plan is not None else (job.get("plan") if job else None)) is None:
             raise ValueError("需要提供有效的 job_id 或 plan")
-        plan = assert_public_video_sources(raw_plan, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id)
+        hub = self._video_hub()
+        plan = assert_public_video_sources(raw_plan, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id, hub=hub)
         effective_char_id = char_id or "whale"
         catalog = _ra.load_whale_meme_catalog(self._assets_root(), meme_catalog=self._meme_catalog(), character_id=effective_char_id)
         plan = self._validate_and_normalize_scene_memes(plan, catalog)
@@ -657,6 +676,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
             raise ValueError("渲染目录不能使用符号链接")
         project_dir = _ra.safe_child_path(self.renders_root, job_id)
         plan, _ = self._attach_watched_keyframes(job_id, project_dir, plan)
+        plan, _ = await hub.resolve_media_slots(job_id=job_id, project_dir=project_dir, plan=plan, runtime=self.runtime, store=self.store, character=char)
         self.active_job_ids.add(job_id)
         try:
             public_dir, audio_dir = project_dir / "public", project_dir / "public/audio"
@@ -733,10 +753,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
             vtt_path.write_text("\n".join(vtt_lines), encoding="utf-8")
             avatar_assets, meme_assets = _ra.stage_whale_visual_assets(self._assets_root(), public_dir, include_avatar=plan.include_avatar, requested_meme_ids=resolved_scene_memes, scene_cues=[s.avatar_cue for s in plan.scenes], meme_catalog=self._meme_catalog(), character_id=effective_char_id)
             audio_envelope = _raqc.extract_audio_envelope(narration_path, fps=plan.fps, total_frames=max(1, cursor_frame))
-            bgm_file, sfx_files = _raqc.prepare_bgm_and_sfx_kit(self._assets_root(), audio_dir, duration_seconds=cursor_seconds) if plan.bgm_enabled else (None, {})
+            bgm_file, sfx_files = _raqc.prepare_bgm_and_sfx_kit(self._assets_root(), audio_dir, duration_seconds=cursor_seconds, runtime=self.runtime, hub=hub) if plan.bgm_enabled else (None, {})
             avatar_cues_path.write_text(dump({"include_avatar": plan.include_avatar, "avatar_mode": "gif_frames_ready" if avatar_assets else "2d_fallback", "cues": avatar_cues}), encoding="utf-8")
             props_payload = {
-                "title": plan.title, "fps": plan.fps, "width": plan.width, "height": plan.height, "totalFrames": max(1, cursor_frame),
+                "title": plan.title, "fps": plan.fps, "width": plan.width, "height": plan.height, "aspect_ratio": plan.aspect_ratio, "totalFrames": max(1, cursor_frame),
                 "audioFile": "narration.wav", "includeAvatar": plan.include_avatar, "bgmEnabled": plan.bgm_enabled, "bgmFile": bgm_file,
                 "transitionSfxFile": sfx_files.get("transition") if plan.bgm_enabled else None, "sfxFiles": sfx_files,
                 "audioEnvelope": audio_envelope, "duration_preset": plan.duration_preset, "avatarAssets": avatar_assets, "memeAssets": meme_assets,
@@ -745,7 +765,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
             props_path, manifest_path = project_dir / "props.json", project_dir / "manifest.json"
             _ra._write_json(props_path, props_payload)
             manifest = {
-                "job_id": job_id, "fps": plan.fps, "width": plan.width, "height": plan.height, "total_frames": max(1, cursor_frame), "total_duration_seconds": round(cursor_seconds, 4),
+                "job_id": job_id, "fps": plan.fps, "width": plan.width, "height": plan.height, "aspect_ratio": plan.aspect_ratio, "total_frames": max(1, cursor_frame), "total_duration_seconds": round(cursor_seconds, 4),
                 "tts_mode": args.tts_mode, "planner_source": (job or {}).get("planner_source") or "explicit_plan", "planner_error": (job or {}).get("planner_error"),
                 "audio_file": str(narration_path), "srt_file": str(srt_path), "vtt_file": str(vtt_path), "avatar_cues_file": str(avatar_cues_path),
                 "props_file": str(props_path), "scenes": [{"scene_id": s["scene_id"], "template": s["template"], "heading": s["heading"], "start_frame": s["start_frame"], "duration_frames": s["duration_frames"]} for s in scene_props],
@@ -815,12 +835,14 @@ class RemotionVideoSkill(VideoPublicationMixin):
             raise ValueError("视频工程缺少 props.json")
         is_preview = args.preset == "preview_720p"
         output_path = project_dir / ("output.preview_720p.mp4" if is_preview else "output.mp4")
+        props_data = json.loads(props_path.read_text(encoding="utf-8"))
+        base_w, base_h = int(props_data.get("width") or 1920), int(props_data.get("height") or 1080)
+        prev_w, prev_h = (720, 1280) if base_h > base_w else (1280, 720)
         effective_props_path = props_path
         if is_preview:
-            preview_props = json.loads(props_path.read_text(encoding="utf-8"))
-            preview_props["width"], preview_props["height"] = 1280, 720
+            props_data["width"], props_data["height"] = prev_w, prev_h
             effective_props_path = project_dir / "props.preview_720p.json"
-            _ra._write_json(effective_props_path, preview_props)
+            _ra._write_json(effective_props_path, props_data)
         policy, public_dir = self.policy(), project_dir / "public"
         cmd = [
             "npx", "remotion", "render", args.composition_id, str(output_path),
@@ -865,9 +887,8 @@ class RemotionVideoSkill(VideoPublicationMixin):
             probe = await _raqc.probe_rendered_video(
                 output_path, expected_duration=expected, dry_run=args.dry_run,
                 ffprobe_runner=self.ffprobe_runner, run_exec=self._run_exec,
+                width=prev_w if is_preview else base_w, height=prev_h if is_preview else base_h,
             )
-            if args.dry_run and is_preview:
-                probe |= {"width": 1280, "height": 720}
             qc_report = _raqc.validate_qc_probe(probe, output_path, expected)
             qc_report |= {"dry_run": args.dry_run, "preset": args.preset, "loudnorm_applied": loudnorm_applied, "cover_generated": cover_path is not None, "contact_sheet_generated": sheet_path is not None, "scene_frames": len(scene_frames)}
             if not qc_report["passed"]:

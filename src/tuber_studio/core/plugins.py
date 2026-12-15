@@ -380,16 +380,17 @@ class PluginRegistry(Generic[T]):
         try:
             if timeout_seconds is not None and timeout_seconds > 0:
                 executor = ThreadPoolExecutor(max_workers=1)
-                future = executor.submit(_invoke)
+                timed_out = False
                 try:
+                    future = executor.submit(_invoke)
                     value = future.result(timeout=timeout_seconds)
                 except FuturesTimeoutError:
-                    executor.shutdown(wait=False, cancel_futures=True)
+                    timed_out = True
                     err = f"TimeoutError: exceeded {timeout_seconds}s"
                     self._mark_isolation_failure(plugin_id, status="degraded", reason="timeout", error=err)
                     return IsolationResult(False, None, err)
-                else:
-                    executor.shutdown(wait=False)
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=timed_out)
             else:
                 value = _invoke()
         except Exception as exc:

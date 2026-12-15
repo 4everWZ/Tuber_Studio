@@ -7421,6 +7421,13 @@ export interface components {
         /** PlanVideoScriptArgs */
         PlanVideoScriptArgs: {
             /**
+             * Aspect Ratio
+             * @description 视频画幅比例：16:9 横屏或 9:16 竖屏短视频。
+             * @default 16:9
+             * @enum {string}
+             */
+            aspect_ratio: "16:9" | "9:16";
+            /**
              * Bgm Enabled
              * @description 是否开启浅海轻量 BGM 与转场音效混音。
              * @default true
@@ -7628,6 +7635,12 @@ export interface components {
         PromoteObservationBody: {
             /** Observation Id */
             observation_id: string;
+            /**
+             * Source Kind
+             * @default auto
+             * @enum {string}
+             */
+            source_kind: "auto" | "observation";
         };
         /** Proposal */
         Proposal: {

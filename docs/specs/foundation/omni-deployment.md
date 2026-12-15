@@ -12,7 +12,7 @@ Core 使用一个外部 Omni 网关和按该地址授权的普通应用凭据。
 | 实时语音与播报 | Omni（`omni-default`，8,192 窗口）仅负责私有电话与实时音频/播报交互（Realtime 双工听、说、打断）及通过共享 `runtime.tasks`（`delegate`）转交后台，不与文字 Chats 共享原始通话转录历史。 |
 | 离线音频转写 | 无官方 CC 字幕的视频通过 `POST /v1/audio/transcriptions` 调用独立 CPU `faster-whisper` ASR Worker（`verbose_json` 带时间戳段落），转成带时码语音转写块供后台按字幕点选故事板／关键帧；网关未启用 ASR 时自动退回原有视觉扫描，不阻塞取材。 |
 | 参考朗读 | `POST /v1/audio/speech` 接收指定台词、模型别名与授权参考音频。工坊核对原文和可播放的音频，记录实际播完。[声音与缓存](models-and-audio.md) |
-| 运营配图 | `POST /v1/images/jobs` 提交内联的角色参考与场景。按服务回包排队，完成后持久保存校验过的 PNG，渠道通过工件 ID 读取。[配图任务契约](../operations/generated-images.md) |
+| 运营配图 | 经 L1 `OmniGatewayImageBackend`（`infra/media/image_backends/omni_gateway.py`，实现 `ImageBackendPlugin`）调用 `GET /v1/images/capabilities` 与 `POST /v1/images/jobs`，探测 `base_model`、`supported_sizes`（`[256..2048]` 多尺寸）与已挂载 LoRA `adapters`（404 旧网关自动降级为 `FLUX.2-klein` `1024x1024` 无适配器模式）；提交 `width` / `height` / `adapters` 与内联角色参考，完成后持久保存校验过的 PNG，服务侧保持 100% 角色无关、渠道无关与基座模型无关。[配图任务契约](../operations/generated-images.md) |
 | 原生双工 | Core 向 `POST /v1/browser-tickets` 换取限定路径的一次性票据。浏览器连接 `/v1/realtime?duplex=1`，按实际协商处理语音、打断和播放确认。应用凭据留在业务端。 |
 
 工坊后台每轮提交业务端保存的必要历史，使用 `store: false` 释放引擎侧历史，工具结果和检查点保存在工坊。服务暂不可用时显示等待或原因，恢复后按工坊检查点续接。Chat、Responses 和 Realtime 各自按其实际协议调用工具。[当前计划](../../plans/current.md#待闭环工作与验收项)

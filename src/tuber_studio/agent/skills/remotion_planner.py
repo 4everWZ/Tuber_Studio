@@ -22,14 +22,8 @@ from ...core.identity import without_model_identity
 from ...core.models import StrictModel, content_hash, resident_character_profile
 from ...core.store import dump
 from . import remotion_assets as _ra
+from .video_plugins import VideoPluginHub, get_video_plugin_hub
 
-ALL_TEMPLATES: tuple[str, ...] = (
-    "TitleCard", "CodeWalkthrough", "ChartCompare", "MemeCutaway", "QuoteSpotlight",
-    "TimelineSummary", "ChapterBumper", "ArchitectureFlow", "UIShowcase", "KineticStatement",
-)
-_CONTENT_TEMPLATE_ROTATION: tuple[str, ...] = (
-    "QuoteSpotlight", "UIShowcase", "MemeCutaway", "KineticStatement", "ChartCompare", "TimelineSummary",
-)
 SceneTheme = Literal["dark_tech", "aqua_light", "cinema"]
 SceneTransition = Literal["cut", "fade", "slide_left", "wipe_right", "zoom_punch", "flash"]
 AvatarLayout = Literal["corner_float", "compact", "featured", "hidden"]
@@ -41,21 +35,20 @@ DURATION_PRESETS: dict[DurationPreset, dict[str, Any]] = {
     "standard": {"min_scenes": 8, "max_scenes": 12, "default_scenes": 9, "approx_seconds": (120, 180), "lines_per_scene": (4, 5)},
     "deep_dive": {"min_scenes": 12, "max_scenes": 18, "default_scenes": 14, "approx_seconds": (210, 300), "lines_per_scene": (4, 6)},
 }
-_THEME_BY_TEMPLATE: dict[str, SceneTheme] = {
-    "TitleCard": "cinema", "ChapterBumper": "cinema", "KineticStatement": "cinema",
-    "ArchitectureFlow": "dark_tech", "CodeWalkthrough": "dark_tech", "UIShowcase": "dark_tech",
-    "ChartCompare": "aqua_light", "QuoteSpotlight": "aqua_light", "MemeCutaway": "aqua_light", "TimelineSummary": "aqua_light",
-}
 _TRANSITION_CYCLE: tuple[SceneTransition, ...] = ("fade", "slide_left", "wipe_right", "zoom_punch")
-_CAMERA_BY_TEMPLATE: dict[str, CameraMotion] = {
-    "TitleCard": "push_in", "ChapterBumper": "push_in", "KineticStatement": "push_in", "MemeCutaway": "push_in",
-    "ArchitectureFlow": "focus_target", "CodeWalkthrough": "focus_target", "UIShowcase": "focus_target",
-    "TimelineSummary": "pull_out", "ChartCompare": "pan_right", "QuoteSpotlight": "static",
-}
-_AVATAR_BY_TEMPLATE: dict[str, AvatarLayout] = {
-    "ChapterBumper": "hidden", "KineticStatement": "hidden",
-    "CodeWalkthrough": "compact", "ArchitectureFlow": "compact", "UIShowcase": "compact",
-}
+
+
+def resolve_aspect_dimensions(
+    aspect_ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> tuple[int, int, Literal["16:9", "9:16"]]:
+    """Resolve canonical `(width, height, aspect_ratio)` for 16:9 landscape or 9:16 vertical."""
+    if aspect_ratio == "9:16" or width == 1080 or height == 1920:
+        return 1080, 1920, "9:16"
+    if width == 1280 or height == 720:
+        return 1280, 720, "16:9"
+    return 1920, 1080, "16:9"
 
 
 class ChapterOutlineSpec(StrictModel):
@@ -122,10 +115,16 @@ def _extract_points(brief_text: str, research_bundle: dict[str, Any], candidates
 
 
 def _pick_diverse_template(
-    counts: dict[str, int], *, prev_tpl: str | None, next_tpl: str | None, cursor: int, prefer_unused: bool = True
+    counts: dict[str, int],
+    *,
+    rotation: Sequence[str],
+    prev_tpl: str | None,
+    next_tpl: str | None,
+    cursor: int,
+    prefer_unused: bool = True,
 ) -> str:
-    n = len(_CONTENT_TEMPLATE_ROTATION)
-    rotated = [_CONTENT_TEMPLATE_ROTATION[(cursor + i) % n] for i in range(n)]
+    n = len(rotation)
+    rotated = [rotation[(cursor + i) % n] for i in range(n)]
     if prefer_unused:
         for cand in rotated:
             if counts.get(cand, 0) == 0 and cand not in {prev_tpl, next_tpl}:
@@ -139,31 +138,37 @@ def _pick_diverse_template(
     return rotated[0]
 
 
-def _enforce_template_diversity(scenes: list[Any]) -> None:
+def _clear_template_defaults(scene: dict[str, Any], old_tpl: str, hub: VideoPluginHub) -> None:
+    if scene.get("theme") == hub.default_theme(old_tpl) or old_tpl == "TitleCard":
+        scene.pop("theme", None)
+    if scene.get("avatar_layout") == hub.default_avatar_layout(old_tpl):
+        scene.pop("avatar_layout", None)
+    if scene.get("camera_motion") == hub.default_camera(old_tpl):
+        scene.pop("camera_motion", None)
+
+
+def _enforce_template_diversity(scenes: list[Any], *, hub: VideoPluginHub) -> None:
     """Prevent template collapse: allow TitleCard at scene 1 only, forbid adjacent duplicates, and require >=4 distinct templates when len>=6."""
     dict_indices = [i for i, sc in enumerate(scenes) if isinstance(sc, dict)]
     if not dict_indices:
         return
 
+    allowed = set(hub.template_ids())
+    rotation = hub.rotation_templates()
     counts: dict[str, int] = {}
     prev_tpl: str | None = None
     cursor = 0
     for pos, idx in enumerate(dict_indices):
         scene = scenes[idx]
         raw_tpl = str(scene.get("template") or "QuoteSpotlight")
-        tpl = raw_tpl if raw_tpl in ALL_TEMPLATES else "QuoteSpotlight"
+        tpl = raw_tpl if raw_tpl in allowed else "QuoteSpotlight"
         if (pos > 0 and tpl == "TitleCard") or (prev_tpl is not None and tpl == prev_tpl):
             next_raw = scenes[dict_indices[pos + 1]].get("template") if pos + 1 < len(dict_indices) else None
-            next_tpl = next_raw if (isinstance(next_raw, str) and next_raw in ALL_TEMPLATES and next_raw != "TitleCard") else None
-            tpl = _pick_diverse_template(counts, prev_tpl=prev_tpl, next_tpl=next_tpl, cursor=cursor, prefer_unused=True)
+            next_tpl = next_raw if (isinstance(next_raw, str) and next_raw in allowed and next_raw != "TitleCard") else None
+            tpl = _pick_diverse_template(counts, rotation=rotation, prev_tpl=prev_tpl, next_tpl=next_tpl, cursor=cursor, prefer_unused=True)
             cursor += 1
         if tpl != raw_tpl:
-            if scene.get("theme") == _THEME_BY_TEMPLATE.get(raw_tpl) or raw_tpl == "TitleCard":
-                scene.pop("theme", None)
-            if scene.get("avatar_layout") == _AVATAR_BY_TEMPLATE.get(raw_tpl, "corner_float"):
-                scene.pop("avatar_layout", None)
-            if scene.get("camera_motion") == _CAMERA_BY_TEMPLATE.get(raw_tpl):
-                scene.pop("camera_motion", None)
+            _clear_template_defaults(scene, raw_tpl, hub)
         scene["template"] = tpl
         counts[tpl] = counts.get(tpl, 0) + 1
         prev_tpl = tpl
@@ -185,66 +190,58 @@ def _enforce_template_diversity(scenes: list[Any]) -> None:
         old_tpl = str(target_scene.get("template"))
         prev_t = str(scenes[dict_indices[target_pos - 1]].get("template"))
         next_t = str(scenes[dict_indices[target_pos + 1]].get("template")) if target_pos + 1 < len(dict_indices) else None
-        new_tpl = _pick_diverse_template(counts, prev_tpl=prev_t, next_tpl=next_t, cursor=cursor, prefer_unused=True)
+        new_tpl = _pick_diverse_template(counts, rotation=rotation, prev_tpl=prev_t, next_tpl=next_t, cursor=cursor, prefer_unused=True)
         cursor += 1
-        if target_scene.get("theme") == _THEME_BY_TEMPLATE.get(old_tpl):
-            target_scene.pop("theme", None)
-        if target_scene.get("avatar_layout") == _AVATAR_BY_TEMPLATE.get(old_tpl, "corner_float"):
-            target_scene.pop("avatar_layout", None)
-        if target_scene.get("camera_motion") == _CAMERA_BY_TEMPLATE.get(old_tpl):
-            target_scene.pop("camera_motion", None)
+        _clear_template_defaults(target_scene, old_tpl, hub)
         target_scene["template"] = new_tpl
         counts[old_tpl] = max(0, counts.get(old_tpl, 1) - 1)
         counts[new_tpl] = counts.get(new_tpl, 0) + 1
 
 
-def normalize_cinematic_scene_defaults(plan_dict: dict[str, Any]) -> dict[str, Any]:
-    """Fill sensible theme, avatar_layout, transition, camera_motion, and reveal_step defaults."""
+def normalize_cinematic_scene_defaults(plan_dict: dict[str, Any], *, hub: VideoPluginHub | None = None) -> dict[str, Any]:
+    """Fill sensible theme, avatar_layout, transition, camera_motion, aspect, and plugin visual_props defaults."""
+    video_hub = hub or get_video_plugin_hub()
     out = copy.deepcopy(plan_dict)
     mode = str(out.get("video_mode") or "commentary")
     if out.get("duration_preset") not in DURATION_PRESETS:
         out["duration_preset"] = DEFAULT_DURATION_BY_MODE.get(mode, "standard")
+    if any(k in out for k in ("aspect_ratio", "width", "height")):
+        w, h, ratio = resolve_aspect_dimensions(out.get("aspect_ratio"), out.get("width"), out.get("height"))
+        out["width"], out["height"], out["aspect_ratio"] = w, h, ratio
     scenes = out.get("scenes")
     if not isinstance(scenes, list):
         return out
 
-    _enforce_template_diversity(scenes)
+    _enforce_template_diversity(scenes, hub=video_hub)
+    allowed_templates = set(video_hub.template_ids())
 
     prev_theme: str | None = None
-    for s_idx, scene in enumerate(scenes, start=1):
-        if not isinstance(scene, dict):
+    for s_idx, raw_scene in enumerate(scenes, start=1):
+        if not isinstance(raw_scene, dict):
             continue
+        scene = video_hub.normalize_scene(raw_scene, scene_index=s_idx)
+        scenes[s_idx - 1] = scene
         tpl = str(scene.get("template") or "QuoteSpotlight")
-        if tpl not in ALL_TEMPLATES:
+        if tpl not in allowed_templates:
             tpl = scene["template"] = "QuoteSpotlight"
         vp = scene.setdefault("visual_props", {})
         if not isinstance(vp, dict):
             vp = scene["visual_props"] = {}
 
         if not scene.get("theme"):
-            base_theme = _THEME_BY_TEMPLATE.get(tpl, "aqua_light")
+            base_theme = video_hub.default_theme(tpl, "aqua_light")
             if base_theme == prev_theme and tpl not in {"TitleCard", "ChapterBumper", "CodeWalkthrough", "ArchitectureFlow"}:
                 base_theme = "dark_tech" if prev_theme == "aqua_light" else "aqua_light"
             scene["theme"] = base_theme
         prev_theme = scene["theme"]
 
-        scene.setdefault("avatar_layout", _AVATAR_BY_TEMPLATE.get(tpl, "corner_float"))
         if not scene.get("avatar_layout"):
-            scene["avatar_layout"] = _AVATAR_BY_TEMPLATE.get(tpl, "corner_float")
+            scene["avatar_layout"] = video_hub.default_avatar_layout(tpl, "corner_float")
         if not scene.get("transition"):
             scene["transition"] = "fade" if s_idx == 1 else ("zoom_punch" if tpl in {"ChapterBumper", "KineticStatement"} else _TRANSITION_CYCLE[s_idx % len(_TRANSITION_CYCLE)])
         if not scene.get("camera_motion"):
-            scene["camera_motion"] = _CAMERA_BY_TEMPLATE.get(tpl, "static")
+            scene["camera_motion"] = video_hub.default_camera(tpl, "static")
 
-        if tpl == "ChapterBumper" and not vp.get("chapter_number"):
-            vp["chapter_number"] = max(1, (s_idx // 3) + 1)
-        if tpl == "ArchitectureFlow" and not vp.get("diagram_nodes"):
-            vp["diagram_nodes"] = [
-                {"id": "input", "label": "公开素材", "lane": 0, "tone": "sky"},
-                {"id": "planner", "label": "导演编排", "lane": 1, "tone": "mint"},
-                {"id": "render", "label": "音画合成", "lane": 2, "tone": "amber"},
-            ]
-            vp["diagram_edges"] = [{"source": "input", "target": "planner", "label": "结构化"}, {"source": "planner", "target": "render", "label": "帧对齐"}]
         lines = scene.get("lines")
         if isinstance(lines, list):
             node_ids = [str(n.get("id")) for n in (vp.get("diagram_nodes") or ()) if isinstance(n, dict) and n.get("id")]
@@ -463,6 +460,12 @@ async def plan_cinematic_script_two_stage(
     custom_planner_fn=None, plan_schema: dict[str, Any] | None = None, system_message: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str, str | None]:
     """Run legacy custom_planner_fn, Two-Stage LLM Director, or 6-mode cinematic fallback."""
+    video_hub = get_video_plugin_hub(runtime)
+    width, height, aspect_ratio = resolve_aspect_dimensions(
+        getattr(args, "aspect_ratio", None),
+        getattr(args, "width", None),
+        getattr(args, "height", None),
+    )
     duration_preset, target_scenes = resolve_duration_and_scenes(args.video_mode, getattr(args, "duration_preset", None), getattr(args, "max_scenes", None))
     intent = _ra.build_aqua_video_planner_intent(
         args.video_mode,
@@ -473,13 +476,15 @@ async def plan_cinematic_script_two_stage(
     sys_msg = system_message or _build_planner_system_message(char, intent)
     packet = {
         "topic": args.topic, "video_mode": args.video_mode, "duration_preset": duration_preset, "brief_text": args.brief_text,
+        "aspect_ratio": aspect_ratio, "width": width, "height": height,
         "reference_pages": research_bundle.get("pages") or [], "reference_diagnostics": research_bundle.get("diagnostics") or [],
         "research_facts": research_bundle.get("facts") or [], "research_modules": research_bundle.get("modules") or [],
         "watched_digest": research_bundle.get("watched_digest") or [], "style_note": args.style_note, "fps": args.fps,
         "include_avatar": args.include_avatar, "bgm_enabled": args.bgm_enabled, "line_pause_seconds": args.line_pause_seconds,
         "scene_pause_seconds": args.scene_pause_seconds, "max_scenes": target_scenes, "pinned_meme_ids": list(pinned_meme_ids),
         "uploaded_image_files": list(uploaded_image_files), "uploaded_video_files": list(uploaded_video_files),
-        "available_templates": list(ALL_TEMPLATES),
+        "available_templates": list(video_hub.template_ids()),
+        "template_manifests": video_hub.list_template_manifests(),
         "available_avatar_cues": ["idle", "cheerful", "curious", "proud", "thinking", "surprised", "calm"],
         "available_memes": [{"id": m["id"], "title": m["title"], "emotions": m["emotions"], "tags": m["tags"], "description": m.get("description", "")} for m in available_memes],
         "public_candidates": list(candidates)[:6], "public_memories": [{"id": m["id"], "content": m["content"]} for m in list(public_memories)[:6]],
@@ -493,7 +498,10 @@ async def plan_cinematic_script_two_stage(
             raw_plan = await raw_plan
         plan_dict = raw_plan.model_dump(mode="json") if hasattr(raw_plan, "model_dump") else dict(raw_plan)
         plan_dict.setdefault("duration_preset", duration_preset)
-        return normalize_cinematic_scene_defaults(plan_dict), "custom_planner", None
+        plan_dict.setdefault("aspect_ratio", aspect_ratio)
+        plan_dict.setdefault("width", width)
+        plan_dict.setdefault("height", height)
+        return normalize_cinematic_scene_defaults(plan_dict, hub=video_hub), "custom_planner", None
 
     planner_error: str | None = None
     if op_llm is not None and callable(getattr(op_llm, "generate_json", None)):
@@ -505,7 +513,10 @@ async def plan_cinematic_script_two_stage(
                     raw_a = await op_llm.generate_json(stage_a_msgs, schema, max_tokens=6144)
                     if isinstance(raw_a, dict) and isinstance(raw_a.get("scenes"), list) and raw_a["scenes"]:
                         raw_a.setdefault("duration_preset", duration_preset)
-                        return normalize_cinematic_scene_defaults(raw_a), "llm", None
+                        raw_a.setdefault("aspect_ratio", aspect_ratio)
+                        raw_a.setdefault("width", width)
+                        raw_a.setdefault("height", height)
+                        return normalize_cinematic_scene_defaults(raw_a, hub=video_hub), "llm", None
                     outline = VideoOutlinePlan.model_validate(raw_a)
                     stage_b_msgs = [sys_msg, {"role": "user", "content": dump({"director_stage": "B_scenes", "outline": outline.model_dump(mode="json"), "research_facts": packet["research_facts"], "uploaded_image_files": packet["uploaded_image_files"], "uploaded_video_files": packet["uploaded_video_files"], "pinned_meme_ids": packet["pinned_meme_ids"], "available_memes": packet["available_memes"][:12]})}]
                     raw_b = await op_llm.generate_json(stage_b_msgs, schema, max_tokens=6144)
@@ -513,12 +524,13 @@ async def plan_cinematic_script_two_stage(
                         assembled = {
                             "title": raw_b.get("title") or outline.title, "summary": raw_b.get("summary") or outline.summary,
                             "tags": raw_b.get("tags") or outline.tags, "video_mode": args.video_mode, "duration_preset": duration_preset,
+                            "aspect_ratio": aspect_ratio, "width": width, "height": height,
                             "fps": args.fps, "include_avatar": args.include_avatar, "bgm_enabled": args.bgm_enabled,
                             "line_pause_seconds": args.line_pause_seconds, "scene_pause_seconds": args.scene_pause_seconds,
                             "scenes": raw_b["scenes"],
                             "sources": raw_b.get("sources") or _resolve_sources_for_plan(topic=args.topic, brief_text=args.brief_text, research_bundle=research_bundle, candidates=candidates, public_memories=public_memories),
                         }
-                        return normalize_cinematic_scene_defaults(assembled), "llm", None
+                        return normalize_cinematic_scene_defaults(assembled, hub=video_hub), "llm", None
         except Exception as exc:
             planner_error = _ra._sanitize_diagnostic(f"{type(exc).__name__}: {exc}")
 
@@ -546,10 +558,11 @@ async def plan_cinematic_script_two_stage(
     fallback_plan = {
         "title": lead, "summary": f"{summary_prefix}「{args.topic[:100]}」的创作。引用来源：" + "；".join(str(s.get("url") or s.get("title") or "") for s in sources[:3]),
         "tags": dynamic_tags, "video_mode": args.video_mode, "duration_preset": duration_preset,
+        "aspect_ratio": aspect_ratio, "width": width, "height": height,
         "fps": args.fps, "include_avatar": args.include_avatar, "bgm_enabled": args.bgm_enabled,
         "line_pause_seconds": args.line_pause_seconds, "scene_pause_seconds": args.scene_pause_seconds, "scenes": raw_scenes, "sources": sources,
     }
-    return normalize_cinematic_scene_defaults(fallback_plan), "fallback", planner_error
+    return normalize_cinematic_scene_defaults(fallback_plan, hub=video_hub), "fallback", planner_error
 
 
 def pitch_video_ideas(

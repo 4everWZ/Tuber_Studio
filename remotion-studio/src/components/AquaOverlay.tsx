@@ -42,7 +42,8 @@ export const AquaOverlay: React.FC<AquaOverlayProps> = ({
   theme,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
+  const isVertical = height > width;
 
   if (!includeAvatar || avatarLayout === "hidden") {
     return null;
@@ -62,10 +63,19 @@ export const AquaOverlay: React.FC<AquaOverlayProps> = ({
   const env = getEnvelopeLevel(audioEnvelope, frame, speaking);
   const reactiveBoost = speaking ? env : env * 0.35;
 
-  const size =
-    avatarLayout === "featured" ? 236 : avatarLayout === "compact" ? 132 : 186;
-  const bottomOffset = avatarLayout === "compact" ? 20 : 22;
-  const rightOffset = avatarLayout === "compact" ? 22 : 28;
+  const size = isVertical
+    ? avatarLayout === "featured"
+      ? 168
+      : avatarLayout === "compact"
+        ? 108
+        : 138
+    : avatarLayout === "featured"
+      ? 236
+      : avatarLayout === "compact"
+        ? 132
+        : 186;
+  const bottomOffset = isVertical ? 24 : avatarLayout === "compact" ? 20 : 22;
+  const rightOffset = isVertical ? 20 : avatarLayout === "compact" ? 22 : 28;
 
   const enter = spring({
     frame,

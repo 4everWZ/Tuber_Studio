@@ -8,7 +8,9 @@ export type TemplateId =
   | "ChapterBumper"
   | "ArchitectureFlow"
   | "UIShowcase"
-  | "KineticStatement";
+  | "KineticStatement"
+  | "SocialThreadCard"
+  | "UpdateSpotlight";
 
 export type SceneTheme = "dark_tech" | "aqua_light" | "cinema";
 
@@ -76,6 +78,22 @@ export interface UiFocusRegion {
   line_index?: number;
 }
 
+export interface SocialThreadItem {
+  author: string;
+  handle?: string;
+  timestamp?: string;
+  content: string;
+  role?: "comment" | "reply" | "quote";
+  likes?: number;
+}
+
+export interface BeforeAfterItem {
+  label?: string;
+  before: string;
+  after: string;
+  delta?: string;
+}
+
 export interface SceneVisualProps {
   subtitle?: string;
   bullets?: string[];
@@ -92,6 +110,10 @@ export interface SceneVisualProps {
   code_steps?: CodeStep[];
   ui_focus_regions?: UiFocusRegion[];
   uploaded_video_file?: string | null;
+  thread_items?: SocialThreadItem[];
+  before_after?: BeforeAfterItem[];
+  spotlight_points?: string[];
+  aspect_ratio?: string;
 }
 
 export interface AquaSceneProp {
@@ -140,6 +162,7 @@ export interface AquaVideoProps extends Record<string, unknown> {
   fps: number;
   width?: number;
   height?: number;
+  aspect_ratio?: string;
   totalFrames: number;
   audioFile?: string;
   includeAvatar?: boolean;

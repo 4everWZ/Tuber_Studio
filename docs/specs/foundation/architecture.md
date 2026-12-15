@@ -100,7 +100,7 @@ flowchart TD
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
 | `channel` | `ChannelPlugin`、`VisualChannelProfile` | 各外部社交/消息渠道（如 B 站及后续 QQ / 微信等），零核心改动插拔接入 |
-| `observation` | `ObservationPlugin` | `agent/observations/*` 常驻与异步观察源 |
+| `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
 | `image_backend` | `ImageBackendPlugin` | `infra/media/image_backends/*`（如 `omni_gateway`） |
 | `video`（`video_template` / `video_media_slot` / `video_audio_pack`） | 视频模板、媒体槽位与音轨包协议 | `agent/skills/video_plugins/showcase/*` 与 `remotion-studio/src/templates/` |

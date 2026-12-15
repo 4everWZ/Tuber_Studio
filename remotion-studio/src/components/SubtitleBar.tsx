@@ -62,12 +62,14 @@ export const SubtitleBar: React.FC<SubtitleBarProps> = ({
   theme,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
+  const isVertical = height > width;
   const palette = getThemePalette(theme);
 
   const effectiveLayout: AvatarLayout =
     avatarLayout ?? (includeAvatar ? "corner_float" : "hidden");
-  const rightClearance = getAvatarRightClearance(effectiveLayout);
+  const rightClearance = isVertical ? 36 : getAvatarRightClearance(effectiveLayout);
+  const bottomOffset = isVertical ? (effectiveLayout === "hidden" ? 96 : 196) : 24;
 
   const localFrame = Math.max(0, frame - cue.start_frame);
   const progress = Math.min(1, localFrame / Math.max(1, cue.duration_frames));
@@ -87,8 +89,8 @@ export const SubtitleBar: React.FC<SubtitleBarProps> = ({
     <div
       style={{
         position: "absolute",
-        bottom: 24,
-        left: 56,
+        bottom: bottomOffset,
+        left: isVertical ? 36 : 56,
         right: rightClearance,
         display: "flex",
         justifyContent: "center",
@@ -101,7 +103,7 @@ export const SubtitleBar: React.FC<SubtitleBarProps> = ({
       <div
         style={{
           position: "relative",
-          maxWidth: "94%",
+          maxWidth: isVertical ? "96%" : "94%",
           backgroundColor: palette.subtitleBg,
           border: `1px solid ${palette.subtitleBorder}`,
           backdropFilter: "blur(12px)",
@@ -109,19 +111,21 @@ export const SubtitleBar: React.FC<SubtitleBarProps> = ({
             ? "0 12px 32px rgba(0, 0, 0, 0.48)"
             : "0 12px 30px rgba(15, 34, 61, 0.12)",
           borderRadius: 16,
-          padding: "13px 26px 15px",
+          padding: isVertical ? "14px 22px 16px" : "13px 26px 15px",
           overflow: "hidden",
         }}
       >
         <div
           style={{
             fontFamily: CJK_FONT_STACK,
-            fontSize: 31,
-            lineHeight: 1.44,
+            fontSize: isVertical ? 34 : 31,
+            lineHeight: isVertical ? 1.48 : 1.44,
             fontWeight: 700,
             color: palette.subtitleInk,
             textAlign: "center",
             letterSpacing: 0.25,
+            wordBreak: "break-word",
+            overflowWrap: "anywhere",
             textShadow: palette.isDark ? "0 1px 6px rgba(0, 0, 0, 0.65)" : "none",
           }}
         >

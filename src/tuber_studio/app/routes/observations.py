@@ -11,7 +11,7 @@ from pydantic import Field
 from ...agent.heartbeat.digest import get_daily_digest, list_daily_digest_history
 from ...agent.heartbeat.observation_hook import collect_and_record_observations
 from ...agent.observations.operator_drop import OperatorDropPlugin
-from ...agent.skills.remotion_assets import PublicSourceRef
+from ...agent.skills.remotion_assets import PublicSourceKind, PublicSourceRef
 from ...agent.skills.remotion_video import PlanVideoScriptArgs
 from ...core.models import StrictModel
 from ...core.observations import ObservationKind
@@ -41,6 +41,7 @@ class PromoteObservationBody(StrictModel):
     """Payload selecting a public observation item to promote into dynamic/video draft."""
 
     observation_id: str = Field(min_length=1, max_length=160)
+    source_kind: Literal["auto", "observation"] = "auto"
 
 
 def _resolve_scope(runtime: Any, store: Any, browsing: Any) -> tuple[str, str]:
@@ -245,15 +246,11 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
         raw_bvid = str(ev.get("bvid") or "").strip()
         clean_bvid = raw_bvid if _BVID_RE.fullmatch(raw_bvid) else None
         kind = str(item.get("kind") or "")
-        if kind == "watched_video_highlight":
-            ref_kind: Literal[
-                "watched_video",
-                "public_incident",
-                "operator_topic",
-                "web_research",
-                "public_memory",
-                "public_comment",
-            ] = "watched_video"
+        ref_kind: PublicSourceKind
+        if body.source_kind == "observation":
+            ref_kind = "observation"
+        elif kind == "watched_video_highlight":
+            ref_kind = "watched_video"
         elif kind in {"own_post_followup", "system_evolution"}:
             ref_kind = "public_incident"
         else:

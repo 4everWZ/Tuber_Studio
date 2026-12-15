@@ -59,8 +59,10 @@ export const RemotionRoot: React.FC = () => {
       defaultProps={DEFAULT_PROPS}
       calculateMetadata={({ props }: { props: AquaVideoProps }) => {
         const fps = props.fps === 60 ? 60 : 30;
-        const width = props.width === 1280 ? 1280 : 1920;
-        const height = props.height === 720 ? 720 : 1080;
+        const isVertical =
+          props.width === 1080 || props.height === 1920 || props.aspect_ratio === "9:16";
+        const width = isVertical ? 1080 : props.width === 1280 ? 1280 : 1920;
+        const height = isVertical ? 1920 : props.height === 720 ? 720 : 1080;
         const durationInFrames = Math.max(1, Math.round(Number(props.totalFrames) || 180));
         return { durationInFrames, fps, width, height };
       }}

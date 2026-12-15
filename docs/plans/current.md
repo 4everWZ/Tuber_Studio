@@ -22,3 +22,8 @@
 - 离线 Python 全量从 `6296f876` 启动，得到 3195 通过、14 跳过、3 失败。三个失败均来自 Responses 测试替身尚未覆盖模型卡或输入计量请求。补齐后，原失败与四个相关测试文件的复测为 64 通过、1 跳过。其余定向回归覆盖目标控制和架构（115 项通过）、上下文与控制面（120 项通过、1 跳过）、动态取材与恢复、配图和日常记忆（237 项通过），以及评论、私信、心跳和委派任务（165 项通过）。空配置窗口修复后，设置／状态、上下文、直播和动态另有 37 项通过。测试组有交集，且全量启动后有变更入库，最终提交以定向回归为准。
 - 前端 42 个文件共 218 项通过，类型检查、OpenAPI 契约检查和点歌组件的 4 项测试通过；后续调整另通过 LiveDesk 与 ChatPage 的 22 项定向测试。隔离 Playwright 使用合成账号和任务，核对目标暂停失败、重试等待、重新打开抽屉和原任务完成暂停后的状态刷新，平台写入为零。另用真实本地 HTTP 验证无网关实报窗口时 `/api/v1/system/settings` 与 `/api/v1/system/status` 正常返回，窗口保持未校验。
 - 真实网关的旧动态回放得到了原稿，转述留言的来源未绑定。加入终稿来源核对后，经完整动态入口的一次真实回放因 `max_output_tokens` 中断，保留容量检查点，草稿和有效工具回执均为空。平台写入为零。真实模型成功提交终稿和正确绑定来源仍待验证。[隔离 Omni 回放](../../evaluations/results/20261214-isolated-omni-continuity.md)
+
+## 2026-12-15 离线插件化与具身观测验收
+
+- 已落地全仓 `Everything-Plugin` L0 基础与 7 域隔离装配（`core/plugins.py` / `app/plugin_wiring.py` / `/api/v1/system/plugins*`）、具身观察源与双轨日报（`agent/observations/*` / `agent/heartbeat/{observation_hook,digest}.py`）、图库 FTS5 语用检索与插件化收割（`persona/assets/{gallery_search,harvester/*}`）、`VisualDirector` 与 `OmniGatewayImageBackend` LoRA/`reference_only` 自适应绑定（`persona/assets/visual_director.py` / `persona/characters/embodiment.py`），以及插件化 Remotion 视频模板与 9:16 竖屏支持（`agent/skills/video_plugins/*` / `remotion-studio/src/templates/{manifest.json,registry.ts}`）。
+- 新增离线隔离综合验收集 `evaluations/operations/grounded_sightings_eval.py`（零平台写入、零真实联网），覆盖防刷屏门控、系统演化脱敏翻译、回执归因与 `scope="owner"` 跨接口隔离、FTS5 语用与冷却、`VisualDirector` 渠道约束与 LoRA 降级，以及观察/视频插件零耦合与故障隔离共 6 项套件。工作站实机 `/v1/images/capabilities` LoRA 联调、B 站真实投稿与长稳日报触发仍以上述待闭环表为准。

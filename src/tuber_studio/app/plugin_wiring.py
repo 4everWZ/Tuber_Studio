@@ -8,6 +8,7 @@ from ..agent.observations.registry import (
     ObservationPluginRegistry,
     register_builtin_observation_plugins,
 )
+from ..agent.skills.video_plugins import register_all_video_plugins
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..infra.media.image_backends import register_builtin_image_backends
@@ -82,6 +83,9 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
 
     for domain in _GENERIC_DOMAINS:
         hub.register_registry(domain, PluginRegistry(domain, store=store))
+
+    assets_root = getattr(getattr(runtime, "settings", None), "root", None)
+    register_all_video_plugins(hub, assets_root=assets_root, store=store)
 
     op_images = getattr(runtime, "operation_images", None)
     if op_images is not None:

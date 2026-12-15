@@ -1,20 +1,11 @@
 import React from "react";
-import { Audio, Sequence, staticFile, useCurrentFrame } from "remotion";
+import { Audio, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { AquaOverlay } from "./components/AquaOverlay";
 import { CameraRig } from "./components/CameraRig";
 import { SceneCanvas } from "./components/SceneCanvas";
 import { SubtitleBar } from "./components/SubtitleBar";
 import { TransitionLayer } from "./components/TransitionLayer";
-import { ArchitectureFlow } from "./templates/ArchitectureFlow";
-import { ChapterBumper } from "./templates/ChapterBumper";
-import { ChartCompare } from "./templates/ChartCompare";
-import { CodeWalkthrough } from "./templates/CodeWalkthrough";
-import { KineticStatement } from "./templates/KineticStatement";
-import { MemeCutaway } from "./templates/MemeCutaway";
-import { QuoteSpotlight } from "./templates/QuoteSpotlight";
-import { TimelineSummary } from "./templates/TimelineSummary";
-import { TitleCard } from "./templates/TitleCard";
-import { UIShowcase } from "./templates/UIShowcase";
+import { getTemplateComponent } from "./templates/registry";
 import { getThemePalette, resolveAvatarLayout } from "./theme";
 import {
   CJK_FONT_STACK,
@@ -60,40 +51,8 @@ const SceneRenderer: React.FC<{
     includeAvatar,
   };
 
-  let body: React.ReactNode;
-  switch (scene.template) {
-    case "TitleCard":
-      body = <TitleCard {...templateProps} />;
-      break;
-    case "CodeWalkthrough":
-      body = <CodeWalkthrough {...templateProps} />;
-      break;
-    case "ChartCompare":
-      body = <ChartCompare {...templateProps} />;
-      break;
-    case "MemeCutaway":
-      body = <MemeCutaway {...templateProps} />;
-      break;
-    case "TimelineSummary":
-      body = <TimelineSummary {...templateProps} />;
-      break;
-    case "ChapterBumper":
-      body = <ChapterBumper {...templateProps} />;
-      break;
-    case "ArchitectureFlow":
-      body = <ArchitectureFlow {...templateProps} />;
-      break;
-    case "UIShowcase":
-      body = <UIShowcase {...templateProps} />;
-      break;
-    case "KineticStatement":
-      body = <KineticStatement {...templateProps} />;
-      break;
-    case "QuoteSpotlight":
-    default:
-      body = <QuoteSpotlight {...templateProps} />;
-      break;
-  }
+  const TemplateComponent = getTemplateComponent(scene.template);
+  const body = <TemplateComponent {...templateProps} />;
 
   const hasChapterTag =
     Boolean(scene.chapter_title) &&
@@ -169,6 +128,8 @@ export const AquaVideo: React.FC<AquaVideoProps> = ({
   sfxFiles,
 }) => {
   const frame = useCurrentFrame();
+  const { width, height } = useVideoConfig();
+  const isVertical = height > width;
 
   const activeCue = cues.find(
     (c) => frame >= c.start_frame && frame < c.start_frame + c.duration_frames
@@ -241,7 +202,7 @@ export const AquaVideo: React.FC<AquaVideoProps> = ({
           style={{
             position: "absolute",
             top: 20,
-            left: 48,
+            left: isVertical ? 36 : 48,
             zIndex: 6,
             display: "inline-flex",
             alignItems: "center",
@@ -365,6 +326,9 @@ export { CodeWalkthrough } from "./templates/CodeWalkthrough";
 export { KineticStatement } from "./templates/KineticStatement";
 export { MemeCutaway } from "./templates/MemeCutaway";
 export { QuoteSpotlight } from "./templates/QuoteSpotlight";
+export { SocialThreadCard } from "./templates/SocialThreadCard";
 export { TimelineSummary } from "./templates/TimelineSummary";
 export { TitleCard } from "./templates/TitleCard";
 export { UIShowcase } from "./templates/UIShowcase";
+export { UpdateSpotlight } from "./templates/UpdateSpotlight";
+export { TEMPLATE_REGISTRY, getTemplateComponent } from "./templates/registry";
