@@ -32,8 +32,11 @@ import { AdminWsClient } from "./ws/adminClient";
 
 const SIDEBAR_COLLAPSE_STORAGE_KEY = "aqua.sidebarCollapsed";
 
+type WorkspaceAccount = BilibiliAccountSummary & { profile?: { uid?: string | null } | null };
+
 export interface AppShellProps {
   renderRoute: (route: ParsedRoute) => ReactNode;
+  renderWorkspace?: (route: ParsedRoute, children: ReactNode, accountSignal: string) => ReactNode;
   queryClient?: QueryClient;
 }
 
@@ -66,7 +69,11 @@ function writeStoredSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
-export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppShellProps) {
+export function AppShell({
+  renderRoute,
+  renderWorkspace = (_route, children) => children,
+  queryClient: providedQueryClient,
+}: AppShellProps) {
   const [queryClient] = useState(() => providedQueryClient ?? createDefaultQueryClient());
   const [authenticated, setAuthenticated] = useState(false);
   const [booting, setBooting] = useState(true);
@@ -77,7 +84,7 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [automation, setAutomation] = useState<AutomationSummary | null>(null);
-  const [account, setAccount] = useState<BilibiliAccountSummary | null>(null);
+  const [account, setAccount] = useState<WorkspaceAccount | null>(null);
   const [remoteUnreadIssuesCount, setRemoteUnreadIssuesCount] = useState(0);
   const [localUnreadIssuesCount, setLocalUnreadIssuesCount] = useState(0);
   const unreadIssuesCount = remoteUnreadIssuesCount + localUnreadIssuesCount;
@@ -96,6 +103,7 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
     wsClientRef.current?.disconnect();
     characterDisplayStore.reset();
     setAuthenticated(false);
+    setAccount(null);
     setWsConnected(false);
     setBooting(false);
     setRemoteUnreadIssuesCount(0);
@@ -133,7 +141,7 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
   const refreshShellBadges = useCallback(async () => {
     const results = await Promise.allSettled([
       apiGet<"/api/v1/operations/automation", AutomationSummary>("/api/v1/operations/automation"),
-      apiGet<"/api/v1/operations/account/bilibili", BilibiliAccountSummary>(
+      apiGet<"/api/v1/operations/account/bilibili", WorkspaceAccount>(
         "/api/v1/operations/account/bilibili"
       ),
       apiGet<"/api/v1/operations/discovery/records", { issue_history?: Array<{ unread_occurrences?: number; occurrences?: number }> }>(
@@ -422,7 +430,7 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
           ) : (
             <LoginGate initialError={bootError} onAuthenticated={enterWorkspace} />
           )
-        ) : (
+        ) : renderWorkspace(route, (
           <div
             id="workspace"
             data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
@@ -489,7 +497,7 @@ export function AppShell({ renderRoute, queryClient: providedQueryClient }: AppS
               <StatusFooter status={status} settings={settings} />
             </div>
           </div>
-        )}
+        ), account ? JSON.stringify([account.state, account.profile?.uid]) : "")}
       </AppSessionProvider>
     </QueryClientProvider>
   );

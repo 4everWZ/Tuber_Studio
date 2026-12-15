@@ -1,0 +1,131 @@
+:global(#chat-pet img[hidden]),
+:global(#chat-pet canvas[hidden]),
+:global(.chat-pet-float[hidden]) {
+  display: none;
+}
+
+:global(#chat-pet canvas) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.petHost,
+.chatPetSlot {
+  display: contents;
+}
+
+.localPetControls {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.petFloat .localPetControls {
+  position: absolute;
+  left: calc(50% + var(--pet-size) / 2 + 0.25rem);
+  top: 0.3rem;
+}
+
+.localPetControls > button {
+  padding: 0.2rem 0.3rem;
+  font-size: 0.75rem;
+}
+
+.localPetNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.15rem;
+  max-inline-size: min(10rem, 29vw);
+  padding: 0.25rem;
+  background: var(--panel);
+  border: 1px solid var(--win-border-light);
+  border-radius: 0.35rem;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.localPetNotice button {
+  padding-inline: 0.25rem;
+}
+
+.localPetPreviews {
+  display: flex;
+  gap: 0.75rem;
+  margin-block: 0.5rem;
+}
+
+.localPetPreviews figure {
+  margin: 0;
+  text-align: center;
+}
+
+.localPetPreviews img {
+  display: block;
+  width: min(25vw, 8rem);
+  height: 8rem;
+  object-fit: contain;
+}
+
+.companionDock {
+  --pet-size: clamp(56px, 10dvh, 90px);
+  position: fixed;
+  z-index: 12;
+  inset-inline-end: clamp(0.5rem, 2vw, 1.5rem);
+  inset-block-end: 2.5rem;
+  display: flex;
+  align-items: flex-end;
+  max-width: calc(100vw - 1rem);
+  gap: 0.5rem;
+}
+
+.companionDock[hidden] {
+  display: none;
+}
+
+.companionDock .petFloat:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.callDockActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.35rem;
+  border: 1px solid var(--win-border-light);
+  border-radius: 0.5rem;
+  background: var(--panel);
+}
+
+.callDockActions > span {
+  flex-basis: 100%;
+}
+
+.petFloat {
+  position: relative;
+}
+
+:global(#private-call-pet-slot) .petFloat:not([hidden]) {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  --pet-size: min(224px, 28dvh, 64vw);
+}
+
+.companionDock .petFloat .localPetControls {
+  position: static;
+}
+
+@media (max-width: 600px) {
+  :global(#private-call-pet-slot) .petFloat:not([hidden]) {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  :global(#private-call-pet-slot) .petFloat .localPetControls {
+    position: static;
+  }
+}

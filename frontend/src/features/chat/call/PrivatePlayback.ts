@@ -34,10 +34,34 @@ export interface CallPlaybackController {
   close?: () => void;
 }
 
+export const PRIVATE_SPEECH_RMS_THRESHOLD = 0.012;
+const SPEECH_WINDOW_SECONDS = 0.02;
+
+interface PlayedPcm {
+  buffer: AudioBuffer;
+  start: number;
+  end: number;
+}
+
+function playedEnergy(span: PlayedPcm, from: number, to: number): number {
+  const { buffer, start } = span;
+  const samples = buffer.getChannelData(0);
+  const secondsPerSample = 1 / buffer.sampleRate;
+  const first = Math.max(0, (from - start) * buffer.sampleRate);
+  const last = Math.min(samples.length, (to - start) * buffer.sampleRate);
+  let energy = 0;
+  for (let index = Math.floor(first); index < last; index++) {
+    const overlap = Math.min(last, index + 1) - Math.max(first, index);
+    energy += samples[index] ** 2 * overlap;
+  }
+  return energy * secondsPerSample;
+}
+
 export class PrivatePlayback implements CallPlaybackController {
   private readonly context: AudioContext;
   private readonly send: (event: Record<string, unknown>) => void;
   readonly queue: PlaybackSpan[] = [];
+  private readonly recentlyPlayed: PlayedPcm[] = [];
   private readonly cancelled = new Set<string | null>();
   private epoch = -1;
   private tail = 0;
@@ -54,6 +78,10 @@ export class PrivatePlayback implements CallPlaybackController {
     if (this.context.state !== "running") return;
     const presented = this.context.getOutputTimestamp?.().contextTime;
     if (typeof presented !== "number" || !Number.isFinite(presented)) return;
+    const windowStart = presented - SPEECH_WINDOW_SECONDS;
+    while (this.recentlyPlayed.length && this.recentlyPlayed[0].end <= windowStart) {
+      this.recentlyPlayed.shift();
+    }
 
     while (this.queue.length && this.queue[0].start < presented) {
       const span = this.queue[0];
@@ -69,25 +97,34 @@ export class PrivatePlayback implements CallPlaybackController {
         span.ack = played;
       }
       if (presented < span.end) break;
+      if (span.node.buffer && span.end > windowStart) {
+        this.recentlyPlayed.push({ buffer: span.node.buffer, start: span.start, end: span.end });
+      }
       this.queue.shift()?.node.disconnect();
     }
   }
 
   speaking(): boolean {
-    if (this.muted || this.context.state !== "running") return false;
+    return this.speechRms() > PRIVATE_SPEECH_RMS_THRESHOLD;
+  }
+
+  /** RMS of the last 20 ms of PCM presented by the output device. */
+  speechRms(): number {
+    if (this.muted || this.context.state !== "running") return 0;
     const time = this.context.getOutputTimestamp?.().contextTime;
-    if (typeof time !== "number" || !Number.isFinite(time)) return false;
-    const span = this.queue.find((item) => item.start <= time && time < item.end);
-    if (!span || !span.node.buffer) return false;
-    const buffer = span.node.buffer;
-    const samples = buffer.getChannelData(0);
-    const end = Math.min(samples.length, Math.floor((time - span.start) * buffer.sampleRate));
-    const start = Math.max(0, end - Math.round(buffer.sampleRate * 0.02));
-    let squares = 0;
-    for (let index = start; index < end; index++) {
-      squares += samples[index] ** 2;
+    if (typeof time !== "number" || !Number.isFinite(time)) return 0;
+    const from = time - SPEECH_WINDOW_SECONDS;
+    let energy = 0;
+    for (const span of this.recentlyPlayed) {
+      if (span.end > from && span.start < time) energy += playedEnergy(span, from, time);
     }
-    return end > start && squares / (end - start) > 0.012 ** 2;
+    for (const span of this.queue) {
+      if (span.start >= time) break;
+      if (span.end > from && span.node.buffer) {
+        energy += playedEnergy({ buffer: span.node.buffer, start: span.start, end: span.end }, from, time);
+      }
+    }
+    return Math.sqrt(energy / SPEECH_WINDOW_SECONDS);
   }
 
   setMuted(muted: boolean): void {
@@ -106,6 +143,7 @@ export class PrivatePlayback implements CallPlaybackController {
       span.node.disconnect();
     }
     this.queue.length = 0;
+    this.recentlyPlayed.length = 0;
     this.tail = 0;
   }
 

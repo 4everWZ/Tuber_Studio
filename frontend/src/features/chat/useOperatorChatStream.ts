@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { ApiError, apiDelete, apiGet, apiPost } from "@/shared/api/client";
-import { streamAgentChat, subscribeAgentChatEvents } from "@/shared/api/sse";
+import { streamAgentChat } from "@/shared/api/sse";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useCharacterDisplay } from "@/shared/hooks/useCharacterDisplay";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
@@ -23,9 +23,10 @@ import {
   type ChatTurn,
   type MemoryUpdatedItem,
   type OpenedArtifactRef,
-  type PetCharacterInfo,
   type ToolActivityItem,
 } from "./types";
+
+import { useCompanion } from "./CompanionContext";
 
 const PAGE_SIZE = 20;
 
@@ -244,9 +245,14 @@ export function useOperatorChatStream({
 }: UseOperatorChatStreamOptions) {
   const { status, refreshStatus, onUnauthorized } = useAppSession();
   const display = useCharacterDisplay();
+  const companion = useCompanion();
+  const publishHistory = companion?.publishHistory;
+  const publishLatestTurn = companion?.publishLatestTurn;
+  const markChatSuccess = companion?.markChatSuccess;
+  const subscribe = companion?.subscribe;
+  const setChatActivity = companion?.setChatActivity;
 
   const [characterTitle, setCharacterTitle] = useState("Aqua");
-  const [petCharacter, setPetCharacter] = useState<PetCharacterInfo | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(null);
   const [olderPending, setOlderPending] = useState(false);
@@ -388,7 +394,6 @@ export function useOperatorChatStream({
     scopeRef.current = null;
     conversationIdRef.current = null;
     historyPendingRef.current = false;
-    setPetCharacter(null);
     setTurns([]);
     setNextCursor(null);
     setOlderPending(false);
@@ -429,17 +434,7 @@ export function useOperatorChatStream({
       conversationIdRef.current = result.conversation_id || null;
 
       setCharacterTitle(result.character || "Aqua");
-      setPetCharacter(
-        result.character_id || result.character
-          ? {
-              character_id: result.character_id || result.character,
-              character_version: result.character_version ?? null,
-              avatar: result.avatar ?? null,
-              avatar_still: result.avatar_still ?? null,
-              pet: result.pet ?? null,
-            }
-          : null
-      );
+      publishHistory?.(result);
 
       if (follow) {
         scrollIntentRef.current = { kind: "bottom" };
@@ -463,7 +458,7 @@ export function useOperatorChatStream({
         setHistoryNote(`对话读取暂不可用：${calmChatMessage(errorMessage(error))}`);
       }
     }
-  }, [nearEnd]);
+  }, [nearEnd, publishHistory]);
 
   const loadOlder = useCallback(async () => {
     if (!nextCursor || historyPendingRef.current) return;
@@ -749,6 +744,7 @@ export function useOperatorChatStream({
           ...(finalMemories.length > 0 ? { memory_updates: finalMemories } : {}),
         };
         setTurns((prev) => upsertSingleTurn(prev, mergedTurn));
+        markChatSuccess?.(result);
         setMessage("");
         setProgressText("");
 
@@ -820,7 +816,7 @@ export function useOperatorChatStream({
         }
       }
     },
-    [display, nearEnd, onUnauthorized, refresh, refreshStatus, setMessage, updatePending]
+    [display, markChatSuccess, nearEnd, onUnauthorized, refresh, refreshStatus, setMessage, updatePending]
   );
 
   const retryLast = useCallback(() => {
@@ -913,89 +909,29 @@ export function useOperatorChatStream({
     }
   }, [activeCharacterId, activeCharacterVersion, refresh]);
 
-  // Push-back SSE listener for completed background / voice-call tasks (`GET /api/v1/agent/chat/events`)
+  useEffect(() => subscribe?.((event, data) => {
+    if (event === "ready" || event === "control_updated") {
+      if (!pendingRef.current) void refresh();
+      return;
+    }
+    if (event === "delivery" && data && typeof data === "object" && "request_id" in data) {
+      if (nearEnd()) scrollIntentRef.current = { kind: "bottom" };
+      setTurns((prev) => upsertSingleTurn(prev, data as ChatTurn));
+      void refreshAttention();
+      if (!pendingRef.current) void refresh();
+    }
+  }), [nearEnd, refresh, refreshAttention, subscribe]);
+
+  const chatActivity = !pending ? "idle" : progressText === STAGE_LABELS.working ? "working" : "thinking";
+  const latestTurn = turns.at(-1)?.request_id;
   useEffect(() => {
-    let cancelled = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let streamController: AbortController | null = null;
+    if (latestTurn) publishLatestTurn?.(latestTurn);
+  }, [latestTurn, publishLatestTurn]);
 
-    const connect = async () => {
-      while (!cancelled) {
-        streamController = new AbortController();
-        try {
-          await subscribeAgentChatEvents({
-            signal: streamController.signal,
-            onUnauthorized,
-            onEvent(event, data) {
-              if (cancelled) return;
-              if (event === "control_updated") {
-                const payload =
-                  typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
-                dispatchControlSync({
-                  domains: Array.isArray(payload.domains) ? (payload.domains as string[]) : undefined,
-                  scope: typeof payload.scope === "string" ? payload.scope : undefined,
-                  batch_id: typeof payload.batch_id === "string" ? payload.batch_id : undefined,
-                  action: typeof payload.action === "string" ? payload.action : undefined,
-                  active_overrides:
-                    typeof payload.active_overrides === "object" && payload.active_overrides !== null
-                      ? (payload.active_overrides as Record<string, unknown>)
-                      : undefined,
-                  refresh: true,
-                });
-                dispatchAutomationSync({ refresh: true });
-                if (!pendingRef.current) {
-                  void refresh();
-                }
-                return;
-              }
-              if (event !== "delivery") return;
-              if (typeof data === "object" && data !== null && "request_id" in data) {
-                const turn = data as ChatTurn;
-                if (nearEnd()) {
-                  scrollIntentRef.current = { kind: "bottom" };
-                }
-                setTurns((prev) => upsertSingleTurn(prev, turn));
-                void refreshAttention();
-                dispatchAutomationSync({ refresh: true });
-                if (!pendingRef.current) {
-                  void refresh();
-                }
-              }
-            },
-          });
-        } catch (error) {
-          if (cancelled || streamController.signal.aborted) break;
-          if (
-            error instanceof ApiError &&
-            (error.status === 401 ||
-              error.status === 403 ||
-              error.status === 404 ||
-              error.status === 405)
-          ) {
-            break;
-          }
-        }
-        if (cancelled) break;
-        await new Promise<void>((resolve) => {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            resolve();
-          }, 2000);
-        });
-      }
-    };
-
-    void connect();
-
-    return () => {
-      cancelled = true;
-      streamController?.abort();
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-      }
-    };
-  }, [nearEnd, onUnauthorized, refresh, refreshAttention]);
-
+  useEffect(() => {
+    setChatActivity?.(chatActivity);
+    return () => setChatActivity?.("idle");
+  }, [chatActivity, setChatActivity]);
   // Periodic card refresh (2.5s) and history refresh (10s) when tab is visible + external event bridge
   useEffect(() => {
     const onChatChanged = () => {
@@ -1032,7 +968,6 @@ export function useOperatorChatStream({
 
   return {
     characterTitle,
-    petCharacter,
     turns,
     transient,
     nextCursor,

@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { apiGet } from "@/shared/api/client";
+import { useAppSession } from "@/shared/hooks/useAppSession";
 import { registerDirtySource, clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
 import { AppShell } from "./AppShell";
 
@@ -18,6 +20,11 @@ class FakeWebSocket {
       this.onopen?.();
     }, 0);
   }
+}
+
+function TestWorkspace({ children }: { children: ReactNode }) {
+  const { authenticated } = useAppSession();
+  return <div data-testid="workspace-owner" data-authenticated={authenticated}>{children}</div>;
 }
 
 describe("AppShell", () => {
@@ -90,13 +97,23 @@ describe("AppShell", () => {
     );
 
     try {
-      render(<AppShell renderRoute={(route) => <div data-testid="route-slot">{route.page}</div>} />);
+      render(<AppShell
+        renderRoute={(route) => <div data-testid="route-slot">{route.page}</div>}
+        renderWorkspace={(_route, children) => <TestWorkspace>{children}</TestWorkspace>}
+      />);
 
       await waitFor(() => {
         expect(screen.getByTestId("route-slot")).toHaveTextContent("chat");
       });
 
       expect(document.title).toBe("对话与脉冲 · Aqua Studio");
+      const workspaceOwner = screen.getByTestId("workspace-owner");
+      expect(workspaceOwner).toHaveAttribute("data-authenticated", "true");
+      await act(async () => { window.location.hash = "#settings"; });
+      await waitFor(() => expect(screen.getByTestId("route-slot")).toHaveTextContent("settings"));
+      expect(screen.getByTestId("workspace-owner")).toBe(workspaceOwner);
+      await act(async () => { window.location.hash = "#chat"; });
+      await waitFor(() => expect(screen.getByTestId("route-slot")).toHaveTextContent("chat"));
       expect(document.getElementById("workspace-character")?.textContent).toBe("Aqua");
       expect(document.getElementById("service-status-capsule")?.textContent).toContain("已连接");
       expect(document.getElementById("workspace-sidebar")?.className).not.toContain("win-explorer-tree");
@@ -151,6 +168,7 @@ describe("AppShell", () => {
       await waitFor(() => {
         expect(document.getElementById("login-form")).not.toBeNull();
       });
+      expect(screen.queryByTestId("workspace-owner")).not.toBeInTheDocument();
       expect(screen.getByText("Aqua Studio")).toBeInTheDocument();
     } finally {
       window.removeEventListener("aqua:automation-status", onAutoEvent);

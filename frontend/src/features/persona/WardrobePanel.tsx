@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { apiRequest, studioPath } from "@/shared/api/client";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import styles from "./WardrobePanel.module.css";
 import type {
   EmbodimentForm,
@@ -277,6 +278,7 @@ export function WardrobePanel({ characterId, characterName, active = true }: War
     setStatusMessage("");
     try {
       const updated = await action();
+      dispatchControlSync({ domain: "persona", action: "wardrobe_updated", refresh: true });
       if (targetId !== characterIdRef.current || seqAtStart !== requestSeqRef.current) {
         return false;
       }

@@ -49,6 +49,24 @@ async page => {
   await page.getByRole("button", {name:"开始通话"}).click();
   await page.getByText(/麦克风已开启/).waitFor();
   if (prompts.length !== 1 || prompts[0].includes(note.text)) throw Error("unrelated writing rule entered the call");
+  const navigate = async hash => {
+    await page.locator(`#workspace-sidebar a[data-page][href="${hash}"]`).click();
+    await page.waitForFunction(expected => location.hash === expected, hash);
+  };
+  await page.locator("#private-call-dialog #chat-pet").evaluate(node => { window.firstPet = node; });
+  await page.getByRole("button", {name:"最小化通话"}).click();
+  await page.locator("#private-call-dialog").waitFor({state:"hidden"});
+  for (const hash of ["#settings", "#characters", "#automation", "#chat"]) {
+    await navigate(hash);
+    await page.getByRole("button", {name:"恢复通话窗口"}).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("#chat-pet").length === 1 &&
+      document.querySelector("#chat-pet") === window.firstPet &&
+      window.testTracks.length === 1 && window.testTracks[0].readyState === "live" &&
+      window.callContexts.length === 1);
+  }
+  await page.getByRole("button", {name:"恢复通话窗口"}).click();
+  await page.locator("#private-call-dialog #chat-pet").waitFor();
+  if (prompts.length !== 1) throw Error("navigation opened a second call");
   const handoff = page.getByRole("button", {name:"将这句话交办"});
   await page.getByText("查看通话转写", {exact:true}).waitFor();
   if (await handoff.count() || await page.locator("#private-call-review").evaluate(panel => panel.open))
@@ -133,5 +151,194 @@ async page => {
     window.callContexts.every(context => context.state === "closed"));
   if (mutations.join() !== [...expected, "/api/v1/agent/private-call/ticket"].join())
     throw Error("Late microphone permission triggered a business action");
+
+  let owner = "fixture-owner-one";
+  let form = "q";
+  let outfit = "default_q_maid";
+  let selection = null;
+  let moduleAvailable = true;
+  let rejectSettings = false;
+  let characterId = "whale";
+  const mockModule = `
+    export async function mountDafeiyu(canvas, {form, resolveAsset, autoplay, pointer}) {
+      if (!autoplay || !pointer) throw Error("Unexpected mount options");
+      async function drawForm(nextForm) {
+        if (!["q", "mature"].includes(nextForm)) throw Error("Unexpected form");
+        const source = resolveAsset(nextForm, "01.png");
+        if (!source.startsWith("blob:")) throw Error("Imported asset escaped the browser");
+        const image = new Image();
+        image.src = source;
+        await image.decode();
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        canvas.dataset.mockPetForm = nextForm;
+      }
+      await drawForm(form);
+      canvas.dataset.mockPet = "mounted";
+      window.mockPetMounts = (window.mockPetMounts || 0) + 1;
+      return {
+        async setForm(nextForm) {
+          await drawForm(nextForm);
+          window.mockPetFormChanges = (window.mockPetFormChanges || 0) + 1;
+        },
+        setPose({speech}) { window.mockPetSpeech = Math.max(window.mockPetSpeech || 0, speech); },
+        setActivity(activity) { canvas.dataset.activity = activity; },
+        dispose() { window.mockPetDisposals = (window.mockPetDisposals || 0) + 1; }
+      };
+    }
+  `;
+  await page.route("**/aqua/characters/dafeiyu/index.mjs", route =>
+    moduleAvailable
+      ? route.fulfill({contentType:"text/javascript", body:mockModule})
+      : route.fulfill({status:404, body:"fixture module unavailable"}));
+  await page.route("**/api/v1/agent/chat?limit=*", async route => {
+    const response = await route.fetch();
+    const history = await response.json();
+    await route.fulfill({response, json:{...history, character_id:characterId, account_id:owner,
+      pet:{character_id:characterId, revision:selection?.revision ?? 0, selected:selection?.asset ?? null}}});
+  });
+  await page.route("**/api/v1/system/status", async route => {
+    const response = await route.fetch();
+    const status = await response.json();
+    await route.fulfill({response, json:{...status, character:{...status.character, id:characterId}}});
+  });
+  await page.route("**/api/v1/system/settings/performance", route =>
+    rejectSettings
+      ? route.fulfill({status:401, json:{code:"UNAUTHORIZED", message:"fixture session ended"}})
+      : route.continue());
+  await page.route("**/api/v1/persona/embodiment/whale", route =>
+    route.fulfill({json:{character_id:"whale", active_form:form, active_outfit_id:outfit, outfits:[]}}));
+
+  const refreshChat = () => page.evaluate(() => document.dispatchEvent(new Event("operator-chat-changed")));
+  const refreshWardrobe = () => page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent("tuber:control-sync", {detail:{domain:"persona", refresh:true}})));
+  const refreshCharacter = () => page.evaluate(() => document.dispatchEvent(new Event("studio-character-change")));
+  const packButton = page.getByRole("button", {name:/^角色包/});
+  const packDialog = page.getByRole("dialog", {name:"本机角色包"});
+  const canvas = page.locator("canvas[data-mock-pet=mounted]");
+  await refreshChat();
+  await packButton.click();
+  const packInput = packDialog.getByLabel("选择角色包目录");
+  await page.waitForFunction(() => !document.querySelector("#local-pet-package-title")
+    ?.parentElement.querySelector("input[type=file]")?.disabled);
+  await packInput.evaluate(async input => {
+    const files = new DataTransfer();
+    for (const [form, width, height] of [["q",1752,2336], ["mature",1664,2496]]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      context.fillStyle = form === "q" ? "#66c5c9" : "#956ccd";
+      context.fillRect(width / 4, height / 4, width / 2, height / 2);
+      const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      for (let frame = 1; frame <= 6; frame++) {
+        const name = `0${frame}.png`;
+        const file = new File([png], name, {type:"image/png"});
+        files.items.add(file);
+      }
+    }
+    // Preserve directory metadata even on Chromium versions that clone File wrappers.
+    Object.defineProperty(input, "files", {value:Array.from(files.files).map((file, index) => {
+      const form = index < 6 ? "q" : "mature";
+      Object.defineProperty(file, "webkitRelativePath", {configurable:true, value:`fixture/${form}/png/${file.name}`});
+      return file;
+    })});
+    input.dispatchEvent(new Event("change", {bubbles:true}));
+    delete input.files;
+  });
+  await packDialog.getByAltText("Q 版素材预览").waitFor();
+  await packDialog.getByAltText("成女版素材预览").waitFor();
+  await packDialog.getByRole("button", {name:"关闭", exact:true}).click();
+  await canvas.waitFor();
+  const stableCanvas = await canvas.elementHandle();
+  await navigate("#settings");
+  if (!await stableCanvas.evaluate(node => node === document.querySelector("canvas[data-mock-pet]")))
+    throw Error("navigation replaced the dynamic Pet canvas");
+  await navigate("#chat");
+  await page.getByRole("button", {name:"私有语音通话"}).click();
+  await page.locator("#private-call-temporary").check();
+  await page.evaluate(() => { window.holdPermission = false; });
+  await page.getByRole("button", {name:"开始通话"}).click();
+  await page.getByText(/麦克风已开启/).waitFor();
+  await stimulate("speech");
+  await page.waitForFunction(() => window.mockPetSpeech > 0);
+  await page.getByRole("button", {name:"最小化通话"}).click();
+  await navigate("#settings");
+  characterId = "fixture-unadapted";
+  await refreshCharacter();
+  await page.waitForFunction(() => window.testTracks.at(-1).readyState === "ended" &&
+    window.callContexts.at(-1).state === "closed");
+  await canvas.waitFor({state:"detached"});
+  await page.locator("#chat-pet").waitFor();
+  if (await packButton.count()) throw Error("an unadapted character exposed the package");
+  characterId = "whale";
+  await refreshCharacter();
+  await canvas.waitFor();
+  const formCanvas = await canvas.elementHandle();
+  const mountsBeforeFormChange = await page.evaluate(() => window.mockPetMounts);
+  form = "mature";
+  outfit = "default_mature_outfit";
+  await refreshWardrobe();
+  await page.locator('canvas[data-mock-pet-form="mature"]').waitFor();
+  if (!await formCanvas.evaluate(node => node === document.querySelector('canvas[data-mock-pet-form="mature"]')) ||
+      !await page.evaluate(mounts => window.mockPetMounts === mounts && window.mockPetFormChanges === 1,
+        mountsBeforeFormChange)) throw Error("a compatible wardrobe form switch replaced the runtime");
+  await page.getByText("当前衣装暂无动态皮肤，展示常规版基础女仆装", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"关闭基础皮肤提示"}).click();
+  await page.getByText("当前衣装暂无动态皮肤，展示常规版基础女仆装", {exact:true}).waitFor({state:"detached"});
+  await page.locator('canvas[data-mock-pet-form="mature"]').waitFor();
+  outfit = "fixture-custom-mature";
+  await refreshWardrobe();
+  await canvas.waitFor({state:"detached"});
+  await packButton.click();
+  await packDialog.getByText(/衣橱造型不匹配/).waitFor();
+  await packDialog.getByRole("button", {name:"关闭", exact:true}).click();
+  form = "q";
+  outfit = "default_q_maid";
+  await refreshWardrobe();
+  await canvas.waitFor();
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await canvas.waitFor({state:"detached"});
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await canvas.waitFor();
+  selection = {revision:1, asset:{asset_id:"invalid", preview_url:"/fixture-unlicensed.png",
+    source:{author:"Fixture", url:"http://example.invalid"}, license:{name:"Test", url:"https://example.invalid"}}};
+  await page.evaluate(() => document.dispatchEvent(new Event("operator-chat-changed")));
+  await canvas.waitFor({state:"detached"});
+  if ((await page.locator("#chat-agent-avatar").getAttribute("src"))?.includes("fixture-unlicensed"))
+    throw Error("ineligible expression replaced the fallback");
+  selection = {revision:2, asset:null};
+  await refreshChat();
+  await canvas.waitFor();
+
+  owner = "fixture-owner-two";
+  await refreshChat();
+  await canvas.waitFor({state:"detached"});
+  await packButton.click();
+  if (await packDialog.getByAltText("Q 版素材预览").count()) throw Error("another owner saw the local pack");
+  await packDialog.getByRole("button", {name:"关闭", exact:true}).click();
+  owner = "fixture-owner-one";
+  await refreshChat();
+  await canvas.waitFor();
+
+  moduleAvailable = false;
+  await page.reload();
+  await packButton.click();
+  await packDialog.getByText(/动态引擎加载失败/).waitFor();
+  await packDialog.getByAltText("Q 版素材预览").waitFor();
+  page.once("dialog", confirmation => confirmation.accept());
+  await packDialog.getByRole("button", {name:"移除角色包"}).click();
+  await packDialog.getByAltText("Q 版素材预览").waitFor({state:"detached"});
+  await packDialog.getByRole("button", {name:"关闭", exact:true}).click();
+  await page.getByRole("button", {name:"私有语音通话"}).click();
+  await page.getByRole("button", {name:"开始通话"}).click();
+  await page.getByText(/麦克风已开启/).waitFor();
+  await page.getByRole("button", {name:"最小化通话"}).click();
+  rejectSettings = true;
+  await refreshWardrobe();
+  await page.locator("#login-form").waitFor();
+  await page.waitForFunction(() => window.testTracks.every(track => track.readyState === "ended") &&
+    window.callContexts.every(context => context.state === "closed"));
+  if (await page.locator("#chat-pet, #private-call-dialog").count()) throw Error("401 retained the companion");
   return after;
 }

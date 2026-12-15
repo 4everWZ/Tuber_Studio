@@ -10,81 +10,35 @@ import { useAppSession } from "@/shared/hooks/useAppSession";
 import { MarkdownText } from "@/shared/ui/MarkdownText";
 import { inferenceDisplay } from "@/shell/InferenceStatusBadge";
 import { AssistantAnswer, MemoryUpdatedPill, ToolActivityDisclosure } from "./AssistantAnswer";
+import { useCompanion } from "./CompanionContext";
+import { WorkbenchCompanion } from "./WorkbenchCompanion";
 import { ChatHeaderMenu, focusMenuButtonByKey } from "./ChatHeaderMenu";
 import styles from "./ChatPage.module.css";
-import { ChatPetFloat } from "./ChatPetFloat";
+import companionStyles from "./Companion.module.css";
 import { OperatorChatCards } from "./OperatorChatCards";
 import { TaskActivityDrawer, type ActivitySection } from "./TaskActivityDrawer";
 import { TemporaryChatDialog } from "./TemporaryChatDialog";
-import { PrivateCallDialog } from "./call/PrivateCallDialog";
-import { usePrivateCallSession } from "./call/usePrivateCallSession";
 import {
   calmChatMessage,
   type ChatSubmissionPayload,
-  type VideoRangeInput,
-  type VideoSelectionInput,
 } from "./types";
+import {
+  DEFAULT_INPUT_PLACEHOLDER, EMPTY_STARTER_PROMPTS, parseVideoSelection,
+  SHORTCUT_INPUTS, SHORTCUT_QUERIES, type ShortcutInputAction, type VideoRangeDraft,
+} from "./chatComposer";
 import { useOperatorChatStream } from "./useOperatorChatStream";
 
-type ShortcutInputAction = "agent_task" | "dynamic" | "browse" | "full_video";
-
-interface ShortcutInputMeta {
-  label: string;
-  placeholder?: string;
-  command?: string;
-}
-
-const SHORTCUT_INPUTS: Record<ShortcutInputAction, ShortcutInputMeta> = {
-  agent_task: { label: "交办任务", placeholder: "交代目标、材料和你需要的结果", command: "" },
-  dynamic: { label: "写动态", placeholder: "输入动态主题", command: "发个动态" },
-  browse: { label: "刷视频", placeholder: "输入话题、视频 BV 号或链接", command: "去刷视频" },
-  full_video: { label: "看完整视频" },
-};
-
-const SHORTCUT_QUERIES: Record<string, string> = {
-  public_experiences: "查看公开经历",
-  video_activity: "今天刷了多少视频",
-  operation_control: "自主运营",
-  live_status: "查看直播状态",
-  clock: "现在几点",
-  activity: "查看运营动态",
-};
-
-const EMPTY_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
-  { label: "看看今天渠道动态", prompt: "今天有什么运营动态？" },
-  { label: "帮我记住偏好", prompt: "记住我的沟通偏好：回答保持简洁清晰" },
-  { label: "安排一次视频阅读", prompt: "去刷一个最近值得看的技术视频" },
-];
-
-interface VideoRangeDraft {
-  id: number;
-  part: string;
-  start: string;
-  end: string;
-}
-
-const DEFAULT_INPUT_PLACEHOLDER = "给 Aqua 发消息…";
-
-function parseVideoSelection(bvidInput: string, ranges: VideoRangeDraft[]): VideoSelectionInput {
-  const bvid = /^(?:https:\/\/www\.bilibili\.com\/video\/)?(BV[0-9A-Za-z]{10})(?:\/?(?:[?#].*)?)$/.exec(
-    bvidInput.trim()
-  )?.[1];
-  if (!bvid) {
-    throw new Error("请输入有效的视频 BV 号或 B 站视频链接。");
-  }
-  const parsedRanges: VideoRangeInput[] = ranges.map((row) => {
-    const part = Number(row.part);
-    const start = Number(row.start);
-    const end = Number(row.end);
-    if (!Number.isFinite(part) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      throw new Error("取材时段的终点须晚于起点。");
-    }
-    return { part, start, end };
-  });
-  return { bvid, ranges: parsedRanges };
-}
-
 export function ChatPage() {
+  const companion = useCompanion();
+  return companion ? <ChatContent /> : (
+    <WorkbenchCompanion chatVisible>
+      <ChatContent />
+    </WorkbenchCompanion>
+  );
+}
+
+function ChatContent() {
+  const companion = useCompanion();
   const { status, settings } = useAppSession();
 
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -112,7 +66,6 @@ export function ChatPage() {
   const [drawerSection, setDrawerSection] = useState<ActivitySection>("activity");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [tempChatOpen, setTempChatOpen] = useState(false);
-  const [petSlotEl, setPetSlotEl] = useState<HTMLDivElement | null>(null);
 
   const [selectedAction, setSelectedAction] = useState<ShortcutInputAction | null>(null);
   const [inputValue, setInputValue] = useState("");
@@ -122,17 +75,6 @@ export function ChatPage() {
   const chat = useOperatorChatStream({
     timelineRef,
     controlsPending,
-  });
-
-  const latestTurnRequestId = chat.turns.length
-    ? chat.turns[chat.turns.length - 1].request_id
-    : undefined;
-
-  const callSession = usePrivateCallSession({
-    active: true,
-    characterKey: chat.petCharacter?.character_id ?? "",
-    latestTurnRequestId,
-    onChatChanged: () => void chat.refresh(),
   });
 
   const resizeInput = useCallback(() => {
@@ -488,7 +430,7 @@ export function ChatPage() {
           <ChatHeaderMenu
             open={openMenu === "more"}
             pending={chat.pending}
-            character={chat.petCharacter}
+            character={companion?.character ?? null}
             onToggleOpen={() => {
               if (modelDetailsRef.current) modelDetailsRef.current.open = false;
               setOpenMenu((prev) => (prev === "more" ? null : "more"));
@@ -503,9 +445,9 @@ export function ChatPage() {
             className="chat-activity-toggle"
             type="button"
             aria-label="私有语音通话"
-            hidden={!callSession.available}
-            disabled={!callSession.available}
-            onClick={() => void callSession.openDialog()}
+            hidden={!companion?.callAvailable}
+            disabled={!companion?.callAvailable}
+            onClick={companion?.openCall}
           >
             电话
           </button>
@@ -566,11 +508,7 @@ export function ChatPage() {
         className={`${styles.chatWorkspace} ${drawerOpen ? styles.chatWorkspaceDrawerOpen : ""}`.trim()}
       >
         <div className={styles.chatColumn}>
-          <ChatPetFloat
-            character={chat.petCharacter}
-            callDialogOpen={callSession.dialogOpen}
-            petSlotEl={petSlotEl}
-          />
+          <div className={companionStyles.chatPetSlot} ref={companion?.setChatSlot} />
           <div id="operator-chat-timeline" ref={timelineRef} className="operator-chat-timeline">
             <div className="operator-chat-older">
           <button
@@ -967,48 +905,6 @@ export function ChatPage() {
       </div>
 
       <TemporaryChatDialog open={tempChatOpen} onClose={() => setTempChatOpen(false)} />
-
-      <PrivateCallDialog
-        open={callSession.dialogOpen}
-        availability={callSession.availability}
-        temporary={callSession.temporary}
-        onTemporaryChange={callSession.setTemporary}
-        topic={callSession.topic}
-        onTopicChange={callSession.setTopic}
-        optionsOpen={callSession.optionsOpen}
-        onOptionsToggle={callSession.setOptionsOpen}
-        inCall={callSession.inCall}
-        callReady={callSession.callReady}
-        callEphemeral={callSession.callEphemeral}
-        statusText={callSession.statusText}
-        muted={callSession.muted}
-        showMute={callSession.showMute}
-        avatarProfilesOffered={callSession.avatarProfilesOffered}
-        selectedProfile={callSession.selectedProfile}
-        onSelectedProfileChange={callSession.setSelectedProfile}
-        portraitActive={callSession.portraitActive}
-        portraitUi={callSession.portraitUi}
-        videoElRef={callSession.videoElRef}
-        transcriptRecords={callSession.transcriptRecords}
-        reviewConfig={callSession.reviewConfig}
-        confirmHandoff={callSession.callWork.handoff}
-        workInput={callSession.workInput}
-        onWorkInputChange={callSession.setWorkInput}
-        workSending={callSession.workSending}
-        workAnswer={callSession.workAnswer}
-        workError={callSession.workError}
-        onSubmitWork={() => void callSession.submitWork()}
-        workTasks={callSession.callWork.tasks}
-        taskNote={callSession.callWork.taskNote}
-        onReadTask={callSession.callWork.readTask}
-        onStartCall={callSession.startCall}
-        onToggleMute={callSession.toggleMute}
-        onSmoothingChange={callSession.setSmoothing}
-        onInterruptAnswer={callSession.interruptAnswer}
-        onEndOrClose={callSession.endOrCloseDialog}
-        onNativeClose={callSession.handleDialogNativeClose}
-        onPetSlotChange={setPetSlotEl}
-      />
     </section>
   );
 }

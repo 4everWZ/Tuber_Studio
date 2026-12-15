@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ChatFeature } from "@/features/chat";
+import { WorkbenchCompanion } from "@/features/chat/WorkbenchCompanion";
 import { LiveFeature } from "@/features/live";
 import { OperationsFeature } from "@/features/operations";
 import { operationsStore } from "@/shared/operations/operationsStore";
@@ -9,6 +10,14 @@ import { SettingsFeature } from "@/features/settings";
 import type { PageId, ParsedRoute } from "@/shell/navigation";
 
 export type FeatureSlotRenderer = (route: ParsedRoute) => ReactNode;
+
+export function renderWorkbench(route: ParsedRoute, children: ReactNode, accountSignal: string) {
+  return (
+    <WorkbenchCompanion chatVisible={route.page === "chat"} routeKey={route.page} accountSignal={accountSignal}>
+      {children}
+    </WorkbenchCompanion>
+  );
+}
 
 const MANAGE_MEMORIES_HASH_RE = /^#personalization(?:\/|#)(?:manage-memories)$/;
 

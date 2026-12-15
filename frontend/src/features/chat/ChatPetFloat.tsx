@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { apiGet, apiPut, studioPath } from "@/shared/api/client";
 import { useCharacterDisplay } from "@/shared/hooks/useCharacterDisplay";
+import type { LocalPetPack, PetForm } from "@/shared/avatar/localPetPack";
 import { defaultMemePreviewUrl, MemePickerModal, type MemeAsset, type MemeListResponse } from "@/shared/ui/MemePickerModal";
+import { LocalPetCanvas, type PetFrame } from "./LocalPetCanvas";
+import type { LocalPetPackageState } from "./LocalPetPackage";
+import styles from "./Companion.module.css";
 import type { PetAssetRef, PetCharacterInfo, PetSelectionState } from "./types";
 
 export function hasPetSource(asset: {
@@ -44,12 +48,24 @@ export interface ChatPetFloatProps {
   character: PetCharacterInfo | null;
   callDialogOpen?: boolean;
   petSlotEl?: HTMLElement | null;
+  localPack?: LocalPetPackageState;
+  localForm?: PetForm | null;
+  wardrobePending?: boolean;
+  wardrobeMismatch?: boolean;
+  wardrobeNotice?: string;
+  readFrame?: () => PetFrame;
 }
 
 export function ChatPetFloat({
   character,
   callDialogOpen = false,
   petSlotEl = null,
+  localPack,
+  localForm,
+  wardrobePending = false,
+  wardrobeMismatch = false,
+  wardrobeNotice,
+  readFrame,
 }: ChatPetFloatProps) {
   const display = useCharacterDisplay();
   const reducedMotion = useReducedMotion();
@@ -62,6 +78,12 @@ export function ChatPetFloat({
   } | null>(null);
   const [scopeKey, setScopeKey] = useState("");
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [canvasStatus, setCanvasStatus] = useState<{
+    pack: LocalPetPack; form: PetForm; ready: boolean | null;
+  } | null>(null);
+  const onCanvasStatus = useCallback((pack: LocalPetPack, form: PetForm, ready: boolean | null) => {
+    setCanvasStatus({ pack, form, ready });
+  }, []);
 
   const nextScopeKey = character
     ? `${character.character_id}/${character.character_version ?? ""}`
@@ -88,7 +110,7 @@ export function ChatPetFloat({
         };
       });
     },
-    [character]
+      [character]
   );
 
   useEffect(() => {
@@ -109,6 +131,21 @@ export function ChatPetFloat({
       : null;
 
   const petHidden = !character || !display.value?.pets_enabled;
+  const pack = localPack?.pack;
+  const dynamicAllowed = Boolean(
+    pack && localForm && readFrame && !petHidden && !reducedMotion && !activeExpression && !localPack?.paused
+  );
+  useEffect(() => {
+    if (!dynamicAllowed) setCanvasStatus(null);
+  }, [dynamicAllowed]);
+  const attempted = canvasStatus?.pack === pack && canvasStatus?.form === localForm ? canvasStatus : null;
+  const animated = Boolean(dynamicAllowed && !wardrobePending && attempted?.ready);
+  let packageStatus: string | null = null;
+  if (pack && localPack?.paused) packageStatus = "动态形象已暂停。";
+  else if (pack && activeExpression) packageStatus = "已选宠物表情，恢复默认形象后可使用动态角色包。";
+  else if (pack && reducedMotion) packageStatus = "系统已开启减少动态效果，当前显示静态宠物。";
+  else if (pack && wardrobeMismatch) packageStatus = "本机角色包与当前衣橱造型不匹配，已回退到默认宠物。";
+  else if (dynamicAllowed && attempted?.ready === false) packageStatus = "动态引擎加载失败，已回退到默认宠物。";
 
   let url: string | null | undefined = character?.avatar;
   if (reducedMotion) {
@@ -116,13 +153,16 @@ export function ChatPetFloat({
       character?.avatar_still ||
       (url && !url.toLowerCase().endsWith(".gif") ? url : null);
   }
-  if (activeExpression && !(reducedMotion && activeExpression.animated)) {
+  if (
+    activeExpression && (activeExpression.manifest_owned || hasPetSource(activeExpression)) &&
+    !(reducedMotion && activeExpression.animated)
+  ) {
     url = activeExpression.preview_url;
   }
 
   const resolvedUrl = url ? studioPath(url) : null;
-  const imageHidden = petHidden || !resolvedUrl || failedSrc === resolvedUrl;
-  const isPlaceholder = !resolvedUrl || failedSrc === resolvedUrl;
+  const imageHidden = petHidden || animated || !resolvedUrl || failedSrc === resolvedUrl;
+  const isPlaceholder = !animated && (!resolvedUrl || failedSrc === resolvedUrl);
 
   const loadPetItems = useCallback(async (): Promise<MemeListResponse> => {
     if (!character) return { items: [] };
@@ -179,6 +219,15 @@ export function ChatPetFloat({
           if (resolvedUrl) setFailedSrc(resolvedUrl);
         }}
       />
+      {dynamicAllowed && pack && localForm && readFrame && (
+        <LocalPetCanvas
+          pack={pack}
+          form={localForm}
+          readFrame={readFrame}
+          visible={animated}
+          onStatus={onCanvasStatus}
+        />
+      )}
     </button>
   );
 
@@ -186,8 +235,9 @@ export function ChatPetFloat({
 
   return (
     <>
-      <div className="chat-pet-float" hidden={hideFloat}>
+      <div className={`chat-pet-float ${styles.petFloat}`} hidden={hideFloat}>
         {!(callDialogOpen && petSlotEl) && petButton}
+        {!petHidden && localPack?.controls(packageStatus, animated ? wardrobeNotice : undefined)}
       </div>
       {callDialogOpen && petSlotEl ? createPortal(petButton, petSlotEl) : null}
       <MemePickerModal

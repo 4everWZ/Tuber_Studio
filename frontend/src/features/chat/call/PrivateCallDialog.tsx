@@ -49,6 +49,7 @@ export interface PrivateCallDialogProps {
   onSmoothingChange: (checked: boolean) => void;
   onInterruptAnswer: () => void;
   onEndOrClose: () => void;
+  onMinimize: () => void;
   onNativeClose: () => void;
   onPetSlotChange: (el: HTMLDivElement | null) => void;
 }
@@ -91,6 +92,7 @@ export function PrivateCallDialog({
   onSmoothingChange,
   onInterruptAnswer,
   onEndOrClose,
+  onMinimize,
   onNativeClose,
   onPetSlotChange,
 }: PrivateCallDialogProps) {
@@ -133,7 +135,10 @@ export function PrivateCallDialog({
         event.preventDefault();
         onEndOrClose();
       }}
-      onClose={onNativeClose}
+      onClose={(event) => {
+        // A state-driven close (including minimize) also queues a native close event.
+        if (open && !event.currentTarget.open) onNativeClose();
+      }}
     >
       <h2 id="private-call-title">
         {availability?.character ? `与 ${availability.character} 通话` : "私有语音通话"}
@@ -321,6 +326,7 @@ export function PrivateCallDialog({
         >
           {muted ? "恢复播放" : "播放静音"}
         </button>
+        {inCall && <button type="button" onClick={onMinimize}>最小化通话</button>}
         <button id="private-call-end" type="button" onClick={onEndOrClose}>
           {inCall ? "挂断" : "关闭"}
         </button>

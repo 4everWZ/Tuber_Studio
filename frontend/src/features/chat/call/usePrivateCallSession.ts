@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, apiRequest, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import {
@@ -112,6 +112,7 @@ export function usePrivateCallSession({
 }: UsePrivateCallSessionOptions) {
   const [availability, setAvailability] = useState<PrivateCallAvailability | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [temporary, setTemporary] = useState(false);
   const [topic, setTopic] = useState("");
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -138,8 +139,6 @@ export function usePrivateCallSession({
   const [workError, setWorkError] = useState("");
 
   const currentRef = useRef<ActiveCallState | null>(null);
-  const dialogOpenRef = useRef(false);
-  dialogOpenRef.current = dialogOpen;
   const activeRef = useRef(active);
   activeRef.current = active;
   const latestTurnRef = useRef(latestTurnRequestId);
@@ -154,20 +153,14 @@ export function usePrivateCallSession({
 
   const callWork = useCallWork();
 
-  const checkAvailability = useCallback(async () => {
-    if (!activeRef.current || !canRunVoiceCall()) {
-      setAvailability(null);
-      return;
-    }
+  const checkAvailability = useCallback(async (signal: AbortSignal) => {
     try {
       const state = await apiGet<"/api/v1/agent/private-call", PrivateCallAvailability>(
-        "/api/v1/agent/private-call"
+        "/api/v1/agent/private-call", { signal }
       );
-      if (activeRef.current) {
-        setAvailability(state);
-      }
+      if (!signal.aborted) setAvailability(state);
     } catch {
-      setAvailability(null);
+      if (!signal.aborted) setAvailability(null);
     }
   }, []);
 
@@ -222,29 +215,30 @@ export function usePrivateCallSession({
 
   // Availability check on active/character change
   const prevCharKeyRef = useRef(characterKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevCharKeyRef.current !== characterKey) {
       prevCharKeyRef.current = characterKey;
-      if (currentRef.current) {
-        finish(currentRef.current, "character_changed", "角色已切换，可重新拨打。");
-      }
-    }
-    if (active) {
-      void checkAvailability();
-    } else if (currentRef.current) {
-      finish(currentRef.current, "navigation", "通话已结束");
+      finish(currentRef.current, "character_changed", "角色已切换，可重新拨打。");
       setDialogOpen(false);
+      setMinimized(false);
+      setTopic("");
     }
+    setAvailability(null);
+    if (!active || !canRunVoiceCall()) return;
+    const controller = new AbortController();
+    void checkAvailability(controller.signal);
+    return () => controller.abort();
   }, [active, characterKey, checkAvailability, finish]);
 
   // Query gated avatars ONLY when dialog opens (and RTCPeerConnection is supported)
+  const callSurfaceActive = dialogOpen || minimized;
   useEffect(() => {
     const version = ++avatarRevisionRef.current;
     setAvatarSelection(null);
     setAvatarProfilesOffered(false);
     setSelectedProfile("");
 
-    if (!dialogOpen || typeof window === "undefined" || !window.RTCPeerConnection) {
+    if (!callSurfaceActive || typeof window === "undefined" || !window.RTCPeerConnection) {
       return;
     }
 
@@ -267,31 +261,25 @@ export function usePrivateCallSession({
         // Voice calls remain available independently.
       }
     })();
-  }, [dialogOpen]);
+    return () => { avatarRevisionRef.current += 1; };
+  }, [callSurfaceActive]);
 
-  // Pagehide / hashchange cleanup
+  // Leaving the document ends the call. Hash navigation keeps the workbench mounted.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onPageHide = () => {
       finish(currentRef.current, "page_hide", "通话已结束");
       setDialogOpen(false);
-    };
-    const onHashChange = () => {
-      if (!["", "#chat"].includes(window.location.hash)) {
-        finish(currentRef.current, "navigation", "通话已结束");
-        setDialogOpen(false);
-      }
+      setMinimized(false);
     };
     window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("hashchange", onHashChange);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
-      window.removeEventListener("hashchange", onHashChange);
     };
   }, [finish]);
 
   // Unmount cleanup
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       finish(currentRef.current, "unmount", "通话已结束");
     };
@@ -306,7 +294,7 @@ export function usePrivateCallSession({
     async (
       previous: { scope: string; muted: boolean; turn?: string } | null = null
     ): Promise<void> => {
-      if (currentRef.current) return;
+      if (!activeRef.current || currentRef.current) return;
 
       const call: ActiveCallState = {
         abort: new AbortController(),
@@ -403,7 +391,7 @@ export function usePrivateCallSession({
             reason === "changed" ? "memory_changed" : "memory_guard_closed",
             "通话记忆已变化，正在重新连接"
           );
-          if (reason === "changed" && dialogOpenRef.current && activeRef.current) {
+          if (reason === "changed" && activeRef.current) {
             void begin({ scope: config.call_scope, muted: wasMuted, turn });
           } else {
             setStatusText("记忆或授权暂时无法核对，通话已结束");
@@ -733,21 +721,37 @@ export function usePrivateCallSession({
   );
 
   const openDialog = useCallback(() => {
-    setOptionsOpen(false);
-    setTopic("");
-    setStatusText("尚未开始通话");
+    if (!minimized) {
+      setOptionsOpen(false);
+      setTopic("");
+      setStatusText("尚未开始通话");
+    }
     setDialogOpen(true);
+    setMinimized(false);
+  }, [minimized]);
+
+  const minimizeDialog = useCallback(() => {
+    if (!currentRef.current) return;
+    setMinimized(true);
+    setDialogOpen(false);
   }, []);
 
   const endOrCloseDialog = useCallback(() => {
     finish(currentRef.current, "hangup_button", "通话已结束");
     setDialogOpen(false);
+    setMinimized(false);
   }, [finish]);
 
   const handleDialogNativeClose = useCallback(() => {
     finish(currentRef.current, "dialog_closed", "通话已结束");
     setDialogOpen(false);
+    setMinimized(false);
   }, [finish]);
+
+  const readSpeech = useCallback(() => {
+    const playback = currentRef.current?.playback;
+    return playback instanceof PrivatePlayback ? playback.speechRms() : 0;
+  }, []);
 
   const toggleMute = useCallback(() => {
     const playback = currentRef.current?.playback;
@@ -813,7 +817,7 @@ export function usePrivateCallSession({
       }
     } finally {
       call.sending = false;
-      setWorkSending(false);
+      if (currentRef.current === call) setWorkSending(false);
     }
   }, [callWork, onChatChanged, workInput]);
 
@@ -821,6 +825,7 @@ export function usePrivateCallSession({
     available: Boolean(active && availability?.configured && canRunVoiceCall()),
     availability,
     dialogOpen,
+    minimized,
     temporary,
     setTemporary,
     topic,
@@ -848,6 +853,8 @@ export function usePrivateCallSession({
     workAnswer,
     workError,
     openDialog,
+    minimizeDialog,
+    readSpeech,
     startCall: () => void begin(null),
     endOrCloseDialog,
     handleDialogNativeClose,

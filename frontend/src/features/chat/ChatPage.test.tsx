@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { characterDisplayStore } from "@/shared/hooks/useCharacterDisplay";
 import { ChatPage } from "./ChatPage";
+import { WorkbenchCompanion } from "./WorkbenchCompanion";
 import { type AlwaysOnGoalItem } from "./types";
 
 function sseResponse(frames: string[]): Response {
@@ -716,6 +717,7 @@ describe("ChatPage", () => {
 
   it("delivers shared background/voice-call task completions via /chat/events SSE and displays them in TaskActivityDrawer", async () => {
     let pushDelivery: ((frame: string) => void) | null = null;
+    let eventConnections = 0;
     const closeStreamRef = { close: () => {} };
 
     vi.stubGlobal(
@@ -741,6 +743,7 @@ describe("ChatPage", () => {
           });
         }
         if (url === "/api/v1/agent/chat/events") {
+          eventConnections++;
           const encoder = new TextEncoder();
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
@@ -788,7 +791,9 @@ describe("ChatPage", () => {
 
     const { container, unmount } = render(
       <AppSessionProvider value={makeSession()}>
-        <ChatPage />
+        <WorkbenchCompanion chatVisible>
+          <ChatPage />
+        </WorkbenchCompanion>
       </AppSessionProvider>
     );
 
@@ -824,6 +829,7 @@ describe("ChatPage", () => {
     await waitFor(() => {
       expect(screen.getByText("通话交办：核对粉丝热评")).toBeInTheDocument();
     });
+    expect(eventConnections).toBe(1);
 
     closeStreamRef.close();
     unmount();
@@ -882,11 +888,15 @@ describe("ChatPage", () => {
       })
     );
 
-    const { container } = render(
-      <AppSessionProvider value={makeSession()}>
-        <ChatPage />
+    const session = makeSession();
+    const workspace = (chatVisible: boolean) => (
+      <AppSessionProvider value={session}>
+        <WorkbenchCompanion chatVisible={chatVisible}>
+          {chatVisible ? <ChatPage /> : <h1>设置</h1>}
+        </WorkbenchCompanion>
       </AppSessionProvider>
     );
+    const { container, rerender } = render(workspace(true));
 
     const openCallBtn = container.querySelector<HTMLButtonElement>("#private-call-open")!;
     await waitFor(() => {
@@ -916,6 +926,15 @@ describe("ChatPage", () => {
     expect(
       requestedUrls.some((u) => u.includes("/whep") || u.includes("/private-call/avatars/"))
     ).toBe(false);
+
+    const pet = container.querySelector("#chat-pet");
+    fireEvent.click(container.querySelector("#private-call-end")!);
+    rerender(workspace(false));
+    expect(screen.getByRole("heading", { name: "设置" })).toBeInTheDocument();
+    expect(container.querySelector('aside[aria-label="工作台宠物与通话"] #chat-pet')).toBe(pet);
+    rerender(workspace(true));
+    expect(container.querySelector("#chat-pet")).toBe(pet);
+    expect(document.querySelectorAll("#chat-pet")).toHaveLength(1);
   });
 
   it("renders OperationControlCard in Chat without T2 auto-publish toggles and links to #automation", async () => {
