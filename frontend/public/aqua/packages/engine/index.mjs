@@ -10,6 +10,102 @@ const SIGNED_FIELDS = new Set(['yaw', 'pitch', 'turn', 'gazeX', 'gazeY', 'lean',
 const UNIT_FIELDS = new Set(['blink', 'speech']);
 const FORM_REUSE_MS = 1800;
 
+// Seconds from a new fixation. A glance that ends before a gate opens never
+// reaches the corresponding joint, even after the eyes have returned.
+const HEAD_DELAY = 0.11;
+const BODY_DELAY = 0.26;
+
+function axis(rate) {
+  let position = 0;
+  let velocity = 0;
+  return {
+    get value() { return position; },
+    offset(delta) { position += delta; },
+    move(goal, dt, hold = 0) {
+      // During a change of direction, brake the old motion without abruptly
+      // zeroing its velocity. Split exactly at the gate inside this frame.
+      if (hold > 0) {
+        const coast = Math.min(hold, dt);
+        const decay = Math.exp(-rate * coast);
+        position += velocity * (1 - decay) / rate;
+        velocity *= decay;
+        dt -= coast;
+      }
+      if (dt <= 0) return;
+      // Closed-form critically damped motion towards a fixed goal. Subdividing
+      // a held sample into many render frames gives the same terminal pose.
+      const d = position - goal;
+      const slope = velocity + rate * d;
+      const decay = Math.exp(-rate * dt);
+      position = goal + (d + dt * slope) * decay;
+      velocity = (velocity - rate * dt * slope) * decay;
+    },
+  };
+}
+
+function lookMotion() {
+  const eyesX = axis(52), eyesY = axis(52);
+  const headX = axis(15), headY = axis(15);
+  const torso = axis(9);
+  let x = 0, y = 0, radius = 0;
+  let focused = false;
+  let age = Infinity;
+  const idle = () => focused ? 0 : smoothstep(0.64, 1.4, age);
+  const idleHead = time => idle() * Math.sin(time * 0.74) * 0.09;
+  const idleEyes = (time, thinking) => idle() * Math.sin(time * 1.12) * (thinking ? 0.28 : 0.07);
+
+  return {
+    advance(dx, dy, tracking, dt, start, thinking) {
+      const distance = Math.hypot(dx - x, dy - y);
+      if (tracking && !focused) {
+        // Take over from the actual idle pose, so acquiring a target does not
+        // snap the head to the center or interrupt a small idle glance.
+        const yaw = idleHead(start);
+        headX.offset(yaw);
+        eyesX.offset(idleEyes(start, thinking) + yaw * 0.68);
+        eyesY.offset(thinking ? -idle() * 0.18 : 0);
+      }
+      if (tracking !== focused || distance >= 0.018) {
+        const next = Math.hypot(dx, dy);
+        // A jump or the first excursion outside the eye-only range starts a
+        // new fixation. Continuous orbit samples must not restart the timers.
+        // A fast circular sweep can move half a unit between two low-rate
+        // samples while keeping its radius and general direction intact.
+        const redirect = distance > 0.48 &&
+          (Math.abs(next - radius) > 0.42 || x * dx + y * dy < 0.78 * radius * next);
+        if (tracking !== focused || redirect || (radius <= 0.2 && next > 0.2)) age = 0;
+        focused = tracking;
+        x = dx;
+        y = dy;
+        radius = next;
+      }
+      eyesX.move(x, dt);
+      eyesY.move(y, dt);
+      const headWeight = smoothstep(0.2, 0.72, radius);
+      headX.move(x * headWeight, dt, HEAD_DELAY - age);
+      headY.move(y * headWeight, dt, HEAD_DELAY - age);
+      torso.move(x * smoothstep(0.42, 0.88, Math.abs(x)), dt, BODY_DELAY - age);
+      age += dt;
+    },
+    pose(time, thinking) {
+      // Eye texture offsets are relative to the moving face. Limit the
+      // combined displacement radially during fast changes of direction.
+      const horizontal = eyesX.value - headX.value * 0.68;
+      const vertical = eyesY.value - headY.value * 0.64;
+      const extent = Math.hypot(horizontal, vertical);
+      const gain = extent <= 0.58 ? 1 : (0.58 + 0.32 * Math.tanh((extent - 0.58) / 0.32)) / extent;
+      return {
+        yaw: clamp(headX.value + idleHead(time), -1, 1),
+        pitch: clamp(headY.value, -1, 1),
+        turn: clamp(torso.value, -1, 1),
+        gazeX: clamp(horizontal * gain + idleEyes(time, thinking), -1, 1),
+        gazeY: clamp(vertical * gain - (thinking ? idle() * 0.18 : 0), -1, 1),
+        blink: naturalBlink(time) * (focused ? smoothstep(0.28, 0.44, age) : 1),
+      };
+    },
+  };
+}
+
 function naturalBlink(time) {
   const span = 4.72;
   const cycle = Math.floor(time / span);
@@ -64,7 +160,7 @@ export async function mountAvatar(canvas, options = {}) {
   let down;
   let pendingHit;
   const manual = {};
-  const aim = { x: 0, y: 0, yaw: 0, pitch: 0, turn: 0 };
+  const aim = lookMotion();
   let target;
 
   // A host may report points beyond its transparent window. Keep the ray
@@ -92,14 +188,7 @@ export async function mountAvatar(canvas, options = {}) {
         y = dy / length;
       }
     }
-    const step = Math.min(dt, 0.25);
-    const eyes = 1 - Math.exp(-step * 27);
-    const head = 1 - Math.exp(-step * 12);
-    aim.x = mix(aim.x, x, eyes);
-    aim.y = mix(aim.y, y, eyes);
-    aim.yaw = mix(aim.yaw, x, head);
-    aim.pitch = mix(aim.pitch, y, head);
-    aim.turn = mix(aim.turn, x, 1 - Math.exp(-step * 7));
+    aim.advance(x, y, Boolean(target), dt, elapsed - dt, activity === 'thinking');
   }
 
   function poseAt(time) {
@@ -108,16 +197,12 @@ export async function mountAvatar(canvas, options = {}) {
     const touchAge = touch ? time - touch.at : -1;
     const pet = touch?.type === 'pet' ? smoothstep(0, 0.13, touchAge) * (1 - smoothstep(0.20, 0.56, touchAge)) : 0;
     const surprise = touch?.type === 'poke' ? smoothstep(0, 0.08, touchAge) * (1 - smoothstep(0.18, 0.4, touchAge)) : 0;
-    const gazeDrift = target ? 0 : Math.sin(time * 1.12) * (thinking ? 0.28 : 0.07);
+    const look = aim.pose(time, thinking);
     return {
-      yaw: clamp(aim.yaw + (target ? 0 : Math.sin(time * 0.74) * 0.09), -1, 1),
-      turn: aim.turn,
-      pitch: aim.pitch,
-      gazeX: clamp(aim.x + gazeDrift, -1, 1),
-      gazeY: clamp(aim.y - (thinking && !target ? 0.18 : 0), -1, 1),
-      blink: Math.max(naturalBlink(time), pet * 0.73),
+      ...look,
+      blink: Math.max(look.blink, pet * 0.73),
       speech: activity === 'speaking' ? Math.max(0.06, Math.abs(Math.sin(time * 14)) * 0.65) : surprise * 0.41,
-      lean: aim.turn * 0.23 + (listening ? 0.11 : 0),
+      lean: look.turn * 0.23 + (listening ? 0.11 : 0),
       lift: 0,
       tail: 0,
       ...manual,

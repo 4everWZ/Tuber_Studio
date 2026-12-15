@@ -1,6 +1,6 @@
 {
   "name": "aqua-avatar-runtime",
-  "version": "0.1.3",
-  "sourceRevision": "dabcb3bcd29946b9f58e648c55c88f1801a38be9",
+  "version": "0.1.4",
+  "sourceRevision": "1f05de2ba9a30247985452febed6fd7982d697d2",
   "entry": "characters/dafeiyu/index.mjs"
 }

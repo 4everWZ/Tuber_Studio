@@ -1,7 +1,19 @@
 export const qHeadRig = {
-  camera: { pivot: [813, 732], focalLength: 2090, yawDegrees: 15 },
+  camera: {
+    pivot: [813, 732], yawDegrees: 54, pitchDegrees: 14,
+    radius: 239, cheek: 0.92, chin: 1.01, earRoot: 253,
+  },
   back: {
     rect: [211, 302, 1194, 1214],
+    // Layer 02 has two holes in the shape of the arms and a neck cutout.
+    // Continue the inner locks behind the rotating shoulders.
+    concealed: { top: 1032, bottom: 1371, shoulders: [700, 927], cuffs: [486, 1137], width: 154 },
+    lining: [
+      {
+        path: 'M563 810 Q790 748 1050 810 L1078 1164 L1032 1262 L923 1145 Q820 1050 697 1145 L593 1262 L553 1164 Z',
+        axis: [562, 1061, 836], shades: [[0,'#1e3b92'],[0.4,'#142d79'],[0.67,'#192d74'],[1,'#1e3a8d']],
+      },
+    ],
     depth: { center: [811, 655], radius: [420, 610], foundation: -84, rise: -57 },
     strandRoot: 790, strandTip: 1450, tipFollow: 0.16,
     underpaint: {
@@ -11,10 +23,10 @@ export const qHeadRig = {
     },
   },
   neck: {
-    rect: [735, 908, 156, 100],
-    path: 'M 756 913 C 779 906 843 906 871 912 C 867 933 851 948 853 967 C 855 984 841 992 813 999 C 787 992 768 982 773 967 C 776 952 760 928 756 913 Z',
+    rect: [735, 823, 156, 179],
+    path: 'M 744 835 Q814 815 885 835 C873 887 855 922 855 965 Q813 988 773 965 C768 917 753 873 744 835 Z',
     shades: [[0, '#ce8782'], [0.37, '#edaaa3'], [0.69, '#ffccba'], [1, '#d58d87']],
-    outline: '#8f4a4d', lineWidth: 2.1, depth: 66, floor: 978,
+    outline: '#8f4a4d', lineWidth: 2.1, depth: 86, floor: 961,
   },
   ears: [
     {
@@ -44,7 +56,8 @@ export const qHeadRig = {
     depth: { center: [811, 725], radius: [270, 485], foundation: -10, rise: 204 },
   },
   fore: {
-    rect: [216, 142, 1172, 1264],
+    rect: [377, 142, 854, 994],
+    mask: 'M377 142 H1231 V728 L1121 725 C1137 801 1127 850 1110 883 C1083 941 1046 974 1031 985 L1070 1128 H551 L550 1057 L586 987 C547 955 511 926 486 872 Q451 845 474 728 L377 728 Z',
     depth: { center: [811, 646], radius: [380, 800], foundation: 8, rise: 252 },
     strandRoot: 847, strandTip: 1360, tipFollow: 0.23,
     tuft: { rootY: 382, tipY: 150, depth: 39, sway: 4 },

@@ -1,6 +1,6 @@
 import { paintBrow, paintEye, paintMouth } from './face-paint.mjs';
 import { makeProjection, surfaceMesh } from './surface.mjs';
-import { defaultCanvas, healFeatures, paintNeck, paintSource, paintUnderlay, texture, trimTexture } from './textures.mjs';
+import { continueLocks, defaultCanvas, healFeatures, paintNeck, paintSource, paintUnderlay, texture, trimTexture } from './textures.mjs';
 
 const STATIC = Object.freeze({ yaw: 0, blink: 0, gazeX: 0, gazeY: 0, speech: 0 });
 const identity = (x, y) => [x, y];
@@ -21,6 +21,7 @@ function expressionPose(pose) {
   const quantize = value => Math.round(value * 120) / 120;
   return {
     blink: quantize(pose.blink ?? 0),
+    yaw: Math.round((pose.yaw ?? 0) * 30) / 30,
     gazeX: quantize(pose.gazeX ?? 0),
     // Let the skull take part of a large nod so the pupil stays in the lid
     // opening, including when looking diagonally down.
@@ -30,16 +31,20 @@ function expressionPose(pose) {
 }
 
 function bindHead(config, images, createCanvas, imageOrigins) {
-  const rear = texture(createCanvas, config.back.rect);
-  paintUnderlay(rear, config.back.underpaint);
+  const rear = texture(createCanvas, config.back.rect, { willReadFrequently: !!config.back.concealed });
   paintSource(rear, images['02']);
+  continueLocks(rear, config.back.concealed);
+  rear.context.globalCompositeOperation = 'destination-over';
+  paintUnderlay(rear, config.back.underpaint);
+  for (const lining of config.back.lining ?? []) paintUnderlay(rear, lining);
+  rear.context.globalCompositeOperation = 'source-over';
   const neck = texture(createCanvas, config.neck.rect);
   paintNeck(neck, config.neck);
   const ears = config.ears.map(ear => {
     const target = texture(createCanvas, ear.rect);
     paintUnderlay(target, ear.underpaint);
     paintSource(target, images['04'], ear.mask);
-    return layer(target, 37, 18, ear);
+    return layer(target, 37, 18, { ...ear, part: 'ear' });
   });
   const face = texture(createCanvas, config.face.rect, { willReadFrequently: true });
   paintSource(face, images['04'], config.face.mask);
@@ -51,31 +56,31 @@ function bindHead(config, images, createCanvas, imageOrigins) {
   const eyes = config.eyes.map(eye => {
     const target = texture(createCanvas, eye.rect);
     return {
-      command: layer(target, 44, 9, config.face, true),
+      command: layer(target, 44, 9, { part: 'eye', anchor: [eye.anchor, eye.iris[1] + eye.iris[3] / 2] }, true),
       paint: pose => paintEye(target, eye, iris, pose, irisOrigin),
     };
   });
   const brows = config.brows.map(brow => {
     const target = texture(createCanvas, brow.rect);
     return {
-      command: layer(target, 44, 9, config.face, true),
+      command: layer(target, 44, 9, { part: 'brow', anchor: [brow.rect[0] + brow.rect[2] / 2, brow.rect[1] + brow.rect[3] / 2] }, true),
       paint: pose => paintBrow(target, brow, pose),
     };
   });
   const mouth = texture(createCanvas, config.mouth.rect);
-  const mouthCommand = layer(mouth, 44, 9, config.face, true);
+  const mouthCommand = layer(mouth, 44, 9, { part: 'mouth', anchor: config.mouth.anchor }, true);
 
   const fore = texture(createCanvas, config.fore.rect);
-  paintSource(fore, images['06']);
+  paintSource(fore, images['06'], config.fore.mask);
   const commands = [
-    layer(rear, 20, 22, config.back),
-    layer(neck, config.neck.order ?? 25, 13, config.neck),
+    layer(rear, 20, 22, { ...config.back, part: 'rear' }),
+    layer(neck, config.neck.order ?? 25, 13, { ...config.neck, part: 'neck' }),
     ...ears,
-    layer(face, 40, 13, config.face),
+    layer(face, 40, 10, { ...config.face, part: 'skin' }),
     ...eyes.map(eye => eye.command),
     ...brows.map(brow => brow.command),
     mouthCommand,
-    layer(fore, 60, 19, config.fore),
+    layer(fore, 60, 13, { ...config.fore, part: 'hair' }),
   ];
   commands.forEach((command, index) => { command.topologyId = index; });
 
@@ -83,7 +88,7 @@ function bindHead(config, images, createCanvas, imageOrigins) {
   return {
     buildFrame({ time = 0, pose = STATIC, body }) {
       const next = expressionPose(pose);
-      if (next.blink !== previous.blink || next.gazeX !== previous.gazeX || next.gazeY !== previous.gazeY) {
+      if (next.blink !== previous.blink || next.gazeX !== previous.gazeX || next.gazeY !== previous.gazeY || next.yaw !== previous.yaw) {
         for (const eye of eyes) {
           eye.paint(next);
           eye.command.textureRevision++;
@@ -101,7 +106,7 @@ function bindHead(config, images, createCanvas, imageOrigins) {
       }
       previous = next;
 
-      const project = makeProjection(config.camera, pose.yaw ?? 0, body?.headPoint ?? identity, pose);
+      const project = makeProjection(config.camera, pose.yaw ?? 0, body?.headPoint ?? identity, pose, body?.collarPoint);
       for (const command of commands) {
         command.mesh.update(project, time);
       }

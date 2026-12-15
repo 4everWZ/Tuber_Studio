@@ -55,7 +55,7 @@ export function articulateMotion() {
       const facing = advanceSpring(shoulders, pose.turn ?? 0, dt);
       const weight = advanceSpring(pelvis, facing, dt);
       advanceSpring(hem, weight, dt);
-      const hip = advanceSpring(lean, pose.lean + 0.1 * pose.yaw + 0.12 * sway + shove * side * (pet ? 0.28 : 0.85), dt);
+      const hip = advanceSpring(lean, pose.lean + 0.12 * sway + shove * side * (pet ? 0.28 : 0.85), dt);
       advanceSpring(lift, pose.lift + (success ? 0.14 * (1 + Math.sin(time * 3.1)) : 0) + shove * (pet ? -0.15 : 0.55), dt);
       advanceSpring(fabric, hip + 0.18 * lean.speed, dt);
       const base = advanceSpring(root, pose.tail * 0.86 + 0.49 * hip + sway * (work ? 0.34 : 0.21) + 0.29 * shove, dt);

@@ -1,11 +1,12 @@
 import { clamp, makeGridMesh, mapMesh, mix, smoothstep } from '../../packages/engine/mesh.mjs';
 import { articulateMotion } from './springs.mjs';
 import { createTailMesh } from './tail.mjs';
+import { bindArms, turnTorso } from './torso.mjs';
 
 const STEP = 1 / 120;
 const TAU = Math.PI * 2;
 
-function makeBodyMap(shape, motion, time) {
+function makeBodyMap(shape, motion, time, profile) {
   const [centerX, neckY] = shape.neck;
   const { waist, skirtEnd, chest, sole, amplitude } = shape;
   const breathing = Math.sin(time * TAU / 4.2);
@@ -13,10 +14,7 @@ function makeBodyMap(shape, motion, time) {
   const cloth = clamp(motion.fabric.value, -1.6, 1.6);
   const shiftX = hips * 31 * amplitude;
   const jump = clamp(motion.lift.value, -1, 1.6) * 52 * amplitude;
-  const shoulderAngle = clamp(motion.shoulders.value, -1, 1) * 0.61;
-  const hipAngle = clamp(motion.pelvis.value, -1, 1) * 0.43;
-  const hemAngle = clamp(motion.hem.value, -1, 1) * 0.18;
-  const radius = shape.skirtWidth;
+  const turn = profile && turnTorso(profile, shape, motion);
   return (x, y, joint = false) => {
     const mobile = 1 - smoothstep(skirtEnd - 20, sole - 36, y);
     const high = 1 - smoothstep(neckY, waist, y);
@@ -31,28 +29,8 @@ function makeBodyMap(shape, motion, time) {
     const dy = -jump * mobile - ribcage * 6.5
       + relativeX * hips * 0.028 * mobile
       + relativeX * cloth * 0.036 * fabricZone;
-    if (!shoulderAngle && !hipAngle && !hemAngle) return [x + dx, y + dy];
-
-    // Lift the painted front off the skeleton. The arms sit either side of
-    // the rounded bodice, the apron projects forward and the hem turns last.
-    // The hip sockets and the tail share the rotation but not the apron depth.
-    const skirt = smoothstep(waist, skirtEnd, y);
-    const shoulder = 1 - smoothstep(chest, waist + 0.17 * (skirtEnd - waist), y);
-    const angle = mix(mix(hipAngle, shoulderAngle, shoulder), hemAngle, skirt);
-    const sine = Math.sin(angle);
-    const cosine = Math.cos(angle);
-    const width = radius * mix(0.56, 0.94, skirt);
-    const u = relativeX / width;
-    // The last skirt rows share vertices with the thighs. Transfer the
-    // apron displacement back into the support plane before that join.
-    const hem = smoothstep(0.56, 1, skirt);
-    const depth = joint ? 0 : radius * (0.28 + diaphragm * 0.057 + 0.07 * skirt - 0.31 * hem)
-      * Math.exp(-0.86 * u * u);
-    const balance = radius * (0.08 * hipAngle + 0.05 * shoulderAngle * shoulder);
-    const across = relativeX * (cosine - 1) + depth * sine;
-    const away = relativeX * sine + depth * (1 - cosine);
-    const sleeve = joint ? 0 : smoothstep(0.5, 0.8, Math.abs(u)) * (1 - shoulder) * (1 - hem);
-    return [x + dx + balance + across, y + dy - away * (0.094 + 0.14 * sleeve - 0.066 * skirt)];
+    if (turn) [x, y] = turn(x, y, joint);
+    return [x + dx, y + dy];
   };
 }
 
@@ -68,6 +46,12 @@ function makeBodyMesh(rig, source) {
     for (let i = 1; i <= count; i++) lines.push(mix(start, limit, i / count));
   }
   const columns = 48;
+  if (rig.torso) {
+    for (const [height] of rig.torso.sections) {
+      if (!lines.some(value => Math.abs(height - value) < 9)) lines.push(height);
+    }
+    lines.sort((a, b) => a - b);
+  }
   const mesh = makeGridMesh({
     x, y, width: end - x, height: bottom - y, columns, rows: lines.length - 1,
     imageWidth: rig.width, imageHeight: rig.height,
@@ -424,6 +408,7 @@ export const bodyPlugin = {
     let simulated;
     let point;
     const source = bakeShoes(rig, images?.['03'], createCanvas);
+    const arms = bindArms(rig, source, createCanvas);
     const body = mapMesh(makeBodyMesh(rig, source), (px, py) => point(px, py));
 
     function advance(frame, reset) {
@@ -447,26 +432,24 @@ export const bodyPlugin = {
       },
       contributeFrame(frame) {
         advance(frame, false);
-        point = makeStanceMap(rig.body, makeBodyMap(rig.body, motion, frame.time));
+        point = makeStanceMap(rig.body, makeBodyMap(rig.body, motion, frame.time, rig.torso));
         const [pivotX, pivotY] = rig.body.neck;
-        const [attachedX, attachedY] = point(pivotX, pivotY);
+        const [attachedX, attachedY] = point(pivotX, pivotY, true);
         const dx = attachedX - pivotX;
         const dy = attachedY - pivotY;
         const rotation = motion.lean.value * 0.037;
-        // The long locks rest on the shoulders, not on the projecting front
-        // of the collar. Let their ends settle closer to the spine.
-        const [spineX] = point(pivotX, pivotY, true);
-        const depthShift = attachedX - spineX;
         const sine = Math.sin(rotation);
         const cosine = Math.cos(rotation);
         return {
           body: {
             dx, dy, rotation, pivotX, pivotY,
+            collarPoint(x, y) {
+              return point(x, y);
+            },
             headPoint(x, y) {
               const px = x - pivotX;
               const py = y - pivotY;
-              const drape = depthShift * smoothstep(pivotY, rig.body.waist, y);
-              return [attachedX + px * cosine - py * sine - drape, attachedY + px * sine + py * cosine];
+              return [attachedX + px * cosine - py * sine, attachedY + px * sine + py * cosine];
             },
           },
         };
@@ -475,11 +458,13 @@ export const bodyPlugin = {
         return [
           { layer: '01', order: 10, topologyId: 'tail', source: tail.source, uvRegion: tail.uvRegion, mesh: tail.build(motion, (x, y) => point(x, y, true)) },
           { layer: '03', order: 30, topologyId: 'body', source, mesh: body.update() },
+          ...arms.flatMap(arm => arm.draw(motion, point)),
         ];
       },
       dispose() {
         if (source) source.width = 0;
         if (tail.source) tail.source.width = 0;
+        for (const arm of arms) if (arm.source) arm.source.width = 0;
       },
     };
   },

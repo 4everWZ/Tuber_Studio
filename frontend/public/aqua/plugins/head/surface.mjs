@@ -6,45 +6,77 @@ export function smoothstep(from, to, value) {
   return t * t * (3 - 2 * t);
 }
 
-// The artwork is the camera's front projection. Lift its UVs onto a curved
-// surface by first undoing the front perspective at each authored depth.
-export function makeProjection({ pivot, focalLength, yawDegrees }, yaw, headPoint = identity, { turn = 0, pitch = 0 } = {}) {
-  const angle = (yaw * yawDegrees + turn * 23) * radians;
-  const cosine = Math.cos(angle);
-  const sine = Math.sin(angle);
-  const nod = pitch * 12 * radians;
-  const nodCos = Math.cos(nod);
-  const nodSin = Math.sin(nod);
-  const [originX, originY] = pivot;
-  const radius = focalLength * 0.109;
-  const surfaceWeight = smoothstep(0, 1, Math.hypot(turn, pitch * 0.8));
+// Orthographic sections in rig units. The sagittal pivot travels with the
+// spine. Yaw belongs to the head alone; the body supplies the neck attachment.
+export function makeProjection(camera, yaw, headPoint = identity, { pitch = 0 } = {}, collarPoint = headPoint) {
+  const { pivot: [ox, oy], radius: r, cheek, chin, earRoot } = camera;
+  const angle = yaw * camera.yawDegrees * radians;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const nod = pitch * camera.pitchDegrees * radians;
+  const cp = Math.cos(nod), sp = Math.sin(nod);
 
-  return (x, y, depth, follow = 1, neck = false) => {
-    const lift = 1 - depth / focalLength;
-    const localX = (x - originX) * lift;
-    const localY = (y - originY) * lift;
-    const raisedY = localY * nodCos + depth * nodSin;
-    const raisedZ = depth * nodCos - localY * nodSin;
-    const rotatedX = localX * cosine + raisedZ * sine;
-    const rotatedZ = raisedZ * cosine - localX * sine;
-    const lens = focalLength / (focalLength - rotatedZ);
-    let dx = originX + rotatedX * lens - x;
-    let dy = originY + raisedY * lens - y;
-    // The painted dome is steep near the temples. At grazing angles, carry
-    // both the features and the fringe on a broader common skull surface.
-    // Use a long lens there so the far eye stays readable in the front atlas.
-    if (surfaceWeight) {
-      const u = (x - originX) / radius;
-      const v = (y - originY) / radius;
-      const relief = depth <= 0 ? depth * 0.54 : neck ? depth
-        : depth * 0.09 + radius * 0.83 * Math.exp(-0.30 * u * u - 0.17 * v * v - 0.24 * Math.max(v, 0) ** 2);
-      const across = (x - originX) * (cosine - 1) + relief * sine;
-      const down = (y - originY) * (nodCos - 1) + relief * nodSin;
-      dx += (across - dx) * surfaceWeight;
-      dy += (down - dy) * surfaceWeight;
+  // A rounded cheek section with a recessed jaw. Preserve the transverse
+  // width of the cheek exposed in three-quarter view around the near eye.
+  function skull(x, y) {
+    const u = Math.min(1.1, Math.abs(x / r));
+    const v = Math.min(1.15, Math.abs(y / r) / chin);
+    return r * (cheek - 0.238 * u * u - (y < 0 ? 0.18 : 0.245) * v * v);
+  }
+
+  function project(x, y, depth, follow = 1, neck = false, surface) {
+    const px = x - ox, py = y - oy;
+    const part = surface?.part;
+    let dx, dy;
+    if (part === 'skin') {
+      const z = skull(px, py);
+      dx = px * (c - 1) * 0.67 + (z * cp - py * sp * 0.34) * s;
+      dy = py * (cp - 1) + z * sp - (1 - c) * r * 0.14 * smoothstep(0.5, chin, py / r);
+    } else if (part === 'hair') {
+      // Separate the fringe from the hanging locks. At the crown the hair
+      // follows the skull. Below the cheek, gravity progressively takes over.
+      const u = px / r;
+      const cap = 1 - smoothstep(-1.43, -0.40, py / r);
+      const strand = smoothstep(0.36, 1.44, py / r);
+      const roll = 0.53 - cap * 0.33 - strand * 0.1;
+      const z = r * (0.98 - 0.435 * (Math.hypot(u, 0.1) - 0.1));
+      const root = z * (1 - cap * 0.88) + cap * 0.31 * r;
+      dx = px * (c - 1) * roll + (root - strand * r * 0.30) * s * cp;
+      dy = py * (cp - 1) + root * sp - (1 - c) * r * 0.10 * (1 - cap);
+    } else if (part === 'rear') {
+      // The silhouette of the back of the skull remains round in profile.
+      dx = s * depth * 0.36 + px * (c - 1) * 0.09;
+      dy = sp * depth * 0.31;
+    } else if (part === 'ear') {
+      const side = Math.sign(surface.depth.center[0] - ox);
+      const radial = px - side * earRoot;
+      const spread = Math.max(0.20, c - side * s * 0.70);
+      dx = side * earRoot * (c - 1) + radial * (spread - 1) - r * 0.25 * s;
+      dy = -0.12 * r * sp;
+    } else if (neck || part === 'neck') {
+      const [ax, ay] = headPoint(x + depth * s, y + depth * sp * 0.4);
+      const [bx, by] = collarPoint(x, y);
+      return [bx + (ax - bx) * follow, by + (ay - by) * follow];
+    } else {
+      dx = px * (c - 1) + depth * s;
+      dy = py * (cp - 1) + depth * sp;
     }
     return headPoint(x + dx * follow, y + dy * follow);
+  }
+
+  // Eyes and lips ride rigid local tangent planes. Keep iris, lids and lashes
+  // together, with symmetric foreshortening around the projected socket.
+  project.feature = ({ part, anchor: [x, y] }) => {
+    const px = x - ox, py = y - oy;
+    const z = skull(px, py) - (part === 'mouth' ? 0 : (1 - c) * 0.235 * r);
+    const facing = Math.sign(px) * s;
+    const horizontal = part === 'mouth' ? c * 0.59 + 0.41
+      : Math.min(1.015, 0.52 + c * 0.48 - 0.217 * facing);
+    const vertical = cp * (1 - Math.max(0, facing) * 0.115);
+    const tx = ox + px * (0.21 + 0.79 * c) + (z * cp - py * sp * 0.34) * s;
+    const ty = oy + py * cp + z * sp;
+    return (u, v) => headPoint(tx + (u - x) * horizontal, ty + (v - y) * vertical);
   };
+  return project;
 }
 
 export function depthAt({ center, radius, foundation, rise }, x, y) {
@@ -100,6 +132,7 @@ export function surfaceMesh(rect, step = 26, surface = {}) {
     uvs,
     indices,
     update(project, time = 0) {
+      const projectPoint = surface.anchor ? project.feature(surface) : project;
       const wave = tuft ? Math.sin(time * 3.4) : 0;
       let index = 0;
       for (let row = 0; row <= rows; row++) {
@@ -108,7 +141,7 @@ export function surfaceMesh(rect, step = 26, surface = {}) {
         const bend = tuft ? wave * weight * weight * tuft.sway : 0;
         for (let column = 0; column <= columns; column++, index += 2) {
           const px = x + uvs[index] * width + bend;
-          const [screenX, screenY] = project(px, py, depths[index / 2], follow[row], surface.floor != null);
+          const [screenX, screenY] = projectPoint(px, py, depths[index / 2], follow[row], surface.floor != null, surface);
           positions[index] = screenX;
           positions[index + 1] = screenY;
         }

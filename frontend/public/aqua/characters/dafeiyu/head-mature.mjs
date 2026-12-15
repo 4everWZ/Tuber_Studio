@@ -1,20 +1,23 @@
 export const matureHeadRig = {
-  camera: { pivot: [693, 345], focalLength: 1220, yawDegrees: 15 },
+  camera: {
+    pivot: [693, 345], yawDegrees: 54, pitchDegrees: 14,
+    radius: 112, cheek: 0.94, chin: 1.16, earRoot: 126,
+  },
   back: {
     rect: [224, 136, 944, 1040],
     depth: { center: [688, 364], radius: [220, 450], foundation: -43, rise: -53 },
     strandRoot: 395, strandTip: 1130, tipFollow: 0.14,
   },
   neck: {
-    rect: [627, 427, 129, 89],
-    path: 'M 644 434 C 667 426 726 424 742 431 C 741 449 741 464 735 478 C 728 490 713 502 698 503 C 681 501 666 491 662 478 C 658 462 652 445 644 434 Z',
+    rect: [639, 377, 120, 113],
+    path: 'M 646 385 Q695 374 752 385 C740 418 739 448 740 483 Q705 490 664 483 C665 449 659 415 646 385 Z',
     shades: [[0, '#c17e85'], [0.42, '#d89b9e'], [0.76, '#dda4a9'], [1, '#d49aa3']],
-    depth: 47, floor: 464, order: 35, fade: [473, 485],
+    depth: 34, floor: 474, order: 35, fade: [470, 481],
   },
   ears: [
     {
       rect: [395, 267, 236, 158],
-      mask: 'M 395 267 H 572 C 573 300 572 323 568 343 C 565 354 552 378 532 394 L 510 425 H 395 Z',
+      mask: 'M 395 267 H 568 L 564 337 L 520 392 L 510 425 H 395 Z',
       underpaint: {
         path: 'M 513 324 C 535 309 556 298 574 298 C 585 307 591 325 592 348 C 583 365 568 376 551 378 Z',
         axis: [518, 588, 350],
@@ -24,7 +27,7 @@ export const matureHeadRig = {
     },
     {
       rect: [762, 269, 210, 142],
-      mask: 'M 797 269 H 972 V 411 H 849 L 822 385 C 813 369 813 358 806 350 C 801 328 798 302 797 269 Z',
+      mask: 'M 816 269 H 972 V 411 H 849 L 832 369 L 821 344 L 815 321 Z',
       underpaint: {
         path: 'M 782 304 C 792 298 823 309 839 320 L 873 370 C 850 379 829 372 813 361 C 801 357 788 342 782 329 Z',
         axis: [786, 855, 344],
@@ -39,7 +42,8 @@ export const matureHeadRig = {
     depth: { center: [690, 340], radius: [125, 267], foundation: -8, rise: 104 },
   },
   fore: {
-    rect: [222, 25, 949, 1043],
+    rect: [450, 25, 468, 620],
+    mask: 'M450 25 H918 V363 L853 365 Q846 409 817 458 Q806 478 791 526 L884 581 L880 645 H519 L520 579 L590 524 Q563 463 548 410 L527 364 H450 Z',
     depth: { center: [689, 327], radius: [194, 535], foundation: 5, rise: 126 },
     strandRoot: 370, strandTip: 1043, tipFollow: 0.18,
     tuft: { rootY: 159, tipY: 35, depth: 21, sway: 3 },

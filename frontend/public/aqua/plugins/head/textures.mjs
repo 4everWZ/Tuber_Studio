@@ -108,6 +108,67 @@ export function trimTexture(target, mask) {
   context.restore();
 }
 
+// The costume hid these portions of the back locks when the source was
+// drawn. Extend the colours on the two cut edges along each strand, once
+// during binding. The guide limits the repair to the swept sleeve corridor.
+export function continueLocks(target, guide) {
+  if (!guide) return;
+  const { top, bottom, shoulders, cuffs, width } = guide;
+  const { context, rect: [left, originY] } = target;
+  const rows = bottom - top;
+  shoulders.forEach((start, i) => {
+    const end = cuffs[i];
+    const x = Math.min(start, end) - width;
+    const cols = Math.abs(end - start) + 2 * width;
+    const pixels = context.getImageData(x - left, top - originY, cols, rows);
+    const data = pixels.data;
+    const edges = [];
+    for (let row = 0; row < rows; row++) {
+      const center = Math.round(start + (end - start) * row / rows) - x;
+      const base = row * cols * 4;
+      let a = center, b = center;
+      while (a > center - width && data[base + 4 * a + 3] < 246) a--;
+      while (b < center + width - 1 && data[base + 4 * b + 3] < 246) b++;
+      if (b - a < 2) continue;
+      const first = base + (a - 3) * 4, last = base + (b + 3) * 4;
+      const hasLeft = a >= 3 && data[first + 3] > 245;
+      const hasRight = b + 3 < cols && data[last + 3] > 245;
+      if (!hasLeft && !hasRight) continue;
+      edges[row] = { a, b, first: hasLeft ? first : last, last: hasRight ? last : first };
+    }
+    // Follow the two contour tangents before interpolating across the gap.
+    // A single bright rim pixel must not become a stripe across the lock.
+    edges.forEach(({ a, b, first, last }, row) => {
+      const base = row * cols * 4;
+      const colors = [0, 0, 0, 0, 0, 0];
+      let total = 0;
+      for (let d = -18; d <= 18; d++) {
+        const edge = edges[row + d];
+        if (!edge) continue;
+        const weight = 19 - Math.abs(d);
+        total += weight;
+        for (let ch = 0; ch < 3; ch++) {
+          colors[ch] += data[edge.first + ch] * weight;
+          colors[ch + 3] += data[edge.last + ch] * weight;
+        }
+      }
+      for (let column = a + 1; column < b; column++) {
+        const offset = base + column * 4;
+        const t = (column - a) / (b - a);
+        const gloss = 1 + Math.sin(t * 2 * Math.PI) * 0.075;
+        const blend = Math.min(1, (column - a) / 9, (b - column) / 9);
+        for (let ch = 0; ch < 3; ch++) {
+          const lo = colors[ch] / total * blend + data[first + ch] * (1 - blend);
+          const hi = colors[ch + 3] / total * blend + data[last + ch] * (1 - blend);
+          data[offset + ch] = (lo + (hi - lo) * t) * gloss;
+        }
+        data[offset + 3] = 255;
+      }
+    });
+    context.putImageData(pixels, x - left, top - originY);
+  });
+}
+
 export function paintUnderlay(target, config) {
   const { context } = target;
   if (!config) return;

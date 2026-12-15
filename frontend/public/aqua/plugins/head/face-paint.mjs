@@ -105,7 +105,7 @@ function drawLashes(ctx, eye, upper, lower, blink) {
   ctx.globalAlpha = 1;
 }
 
-export function paintEye(target, eye, source, { blink, gazeX, gazeY }, [originX, originY] = [0, 0]) {
+export function paintEye(target, eye, source, { blink, gazeX, gazeY, yaw = 0 }, [originX, originY] = [0, 0]) {
   const { context: ctx, rect: [x, y, width, height] } = target;
   ctx.clearRect(x, y, width, height);
   const eased = blink ** 0.85;
@@ -122,9 +122,13 @@ export function paintEye(target, eye, source, { blink, gazeX, gazeY }, [originX,
     ]);
     ctx.fillRect(x, y, width, height);
     const [sx, sy, sw, sh] = eye.iris;
-    const ix = sx + eye.travel[0] * gazeX;
+    // The iris rotates in its socket. Its visible disc stays rounder than
+    // the receding lid opening and is clipped by the actual animated rim.
+    const away = Math.max(0, eye.outer === 'right' ? yaw : -yaw);
+    const irisWidth = sw * (1 + 0.28 * away * away);
+    const ix = sx + eye.travel[0] * gazeX + (sw - irisWidth) / 2;
     const iy = sy + eye.travel[1] * gazeY + eye.blinkGlobe * eased;
-    ctx.drawImage(source, sx - originX, sy - originY, sw, sh, ix, iy, sw, sh);
+    ctx.drawImage(source, sx - originX, sy - originY, sw, sh, ix, iy, irisWidth, sh);
     const shine = verticalGradient(ctx, y + height * 0.27 + height * 0.28 * eased, height * 0.45, [
       [0, '#33276550'], [0.4, '#33276512'], [1, '#33276500'],
     ]);
