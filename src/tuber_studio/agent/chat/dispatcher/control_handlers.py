@@ -48,7 +48,10 @@ _LIVE_CUE = re.compile(
     re.I,
 )
 _PERSONA_CUE = re.compile(
-    r"电台|深夜电台|开黑|闲聊模式|日常模式|场景模式|scene_mode|"
+    r"电台|深夜电台|开黑|闲聊模式|日常模式|(?:工作|干活|协作)模式|协作干活|"
+    r"切(?:到|回)\s*(?:工作|干活|闲聊|日常|开黑|电台|chat|game|radio|work|daily|casual|gaming)\b|"
+    r"(?:chat|game|radio|work|daily|casual|gaming)\s*模式|场景模式|scene_mode|"
+    r"观察器|observer_enabled|observer\.enabled|"
     r"音色|声线|voice|宠物|桌面宠物|换个.*表情|默认形象|pets?|"
     r"公开记忆|私[有密]?记忆|记[进住下到].{0,8}记忆|记住|忘[记掉]|"
     r"图库|表情包|待审箱|订阅源|评论.{0,4}收[图割]|同步间隔|harvester",

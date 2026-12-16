@@ -86,7 +86,7 @@ class UnifiedMemoryPatch(StrictModel):
 
 
 class SceneModeUpdate(StrictModel):
-    scene_mode: Literal["daily", "radio", "gaming", "casual"]
+    scene_mode: Literal["chat", "game", "radio", "work", "daily", "casual", "gaming"]
     scope: Literal["persistent", "session"] | None = None
 
 
@@ -864,9 +864,14 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     register_persona_embodiment_routes(app, settings, runtime, store, rk)
 
     def _scene_mode_view() -> dict:
-        default_mode = _ctrl_specs.DEFAULT_SCENE_MODE if _ctrl_specs else "daily"
+        default_mode = _ctrl_specs.DEFAULT_SCENE_MODE if _ctrl_specs else "chat"
         scene_key = _ctrl_specs.PERSONA_SCENE_MODE_KEY if _ctrl_specs else "persona_scene_mode"
-        base_mode = str(store.get(scene_key, default_mode) or default_mode)
+        raw_base = str(store.get(scene_key, default_mode) or default_mode)
+        base_mode = _ctrl_specs.base_scene_mode(store) if _ctrl_specs else {
+            "daily": "chat",
+            "casual": "chat",
+            "gaming": "game",
+        }.get(raw_base, raw_base)
         eff_mode = _ctrl_specs.effective_scene_mode(store) if _ctrl_specs else base_mode
         overrides = (
             _ctrl_specs.active_persona_overrides(store) if _ctrl_specs
@@ -886,11 +891,15 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         )
         target_scope = body.scope or ("session" if overrides.get("active") else "persistent")
         if _ctrl_specs is not None:
+            normalized_mode = _ctrl_specs.canonicalize_scene_mode(body.scene_mode)
             await _ctrl_specs.PersonaControlProvider().apply_op(
-                runtime, ControlOp(domain="persona", target="scene_mode", value=body.scene_mode), scope=target_scope,
+                runtime, ControlOp(domain="persona", target="scene_mode", value=normalized_mode), scope=target_scope,
             )
         else:
-            store.set("persona_scene_mode", body.scene_mode)
+            normalized_mode = {"daily": "chat", "casual": "chat", "gaming": "game"}.get(
+                body.scene_mode, body.scene_mode
+            )
+            store.set("persona_scene_mode", normalized_mode)
         return _scene_mode_view()
 
     register_persona_routine_routes(app, prefix, deps, runtime, store, settings, ERROR_RESPONSES)

@@ -1,6 +1,7 @@
 """Persona runtime FSM, affect ring buffer, neutral observer, and 3-layer prompt compiler."""
 
 from .affect import AffectRingBuffer
+from .bootstrap import PersonaRuntime, build_persona_runtime, schedule_runtime_post_turn
 from .compiler import PersonaPromptCompiler
 from .models import (
     TIER_ORDER,
@@ -50,6 +51,7 @@ __all__ = [
     "ObserverResult",
     "ObserverSettings",
     "PersonaPromptCompiler",
+    "PersonaRuntime",
     "RelationshipAxes",
     "RelationshipState",
     "RelationshipTier",
@@ -58,6 +60,7 @@ __all__ = [
     "SemanticEventType",
     "TIER_ORDER",
     "apply_semantic_event",
+    "build_persona_runtime",
     "load_fsm_rules",
     "load_skill_markdown",
     "migrate_legacy_affinity",
@@ -66,4 +69,5 @@ __all__ = [
     "record_verified_session",
     "resolve_scene_skill_name",
     "resolve_skill_path",
+    "schedule_runtime_post_turn",
 ]

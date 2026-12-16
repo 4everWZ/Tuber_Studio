@@ -572,14 +572,30 @@ def _compile_persona_fallback(
         return ops
 
     if has_spec("scene_mode"):
-        if re.search(r"深夜电台|电台模式|radio", text, re.I):
+        if re.search(r"深夜电台|电台模式|\bradio\b", text, re.I):
             ops.append(ControlOp(domain="persona", target="scene_mode", value="radio"))
-        elif re.search(r"开黑模式|开黑|gaming", text, re.I):
-            ops.append(ControlOp(domain="persona", target="scene_mode", value="gaming"))
-        elif re.search(r"闲聊模式|casual", text, re.I):
-            ops.append(ControlOp(domain="persona", target="scene_mode", value="casual"))
-        elif re.search(r"日常模式|切回日常|\bdaily\b", text, re.I):
-            ops.append(ControlOp(domain="persona", target="scene_mode", value="daily"))
+        elif re.search(r"开黑模式|开黑|切(?:到|回)\s*(?:game|gaming)\b|(?:game|gaming)\s*模式|\bgaming\b", text, re.I):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="game"))
+        elif re.search(
+            r"(?:协作|工作|干活)模式|协作干活|切(?:到|回)\s*(?:工作|干活|work)\b|"
+            r"(?:场景|scene_mode).{0,6}\bwork\b",
+            text,
+            re.I,
+        ):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="work"))
+        elif re.search(
+            r"闲聊模式|日常模式|切(?:到|回)\s*(?:日常|闲聊|chat|daily|casual)\b|"
+            r"(?:chat|daily|casual)\s*模式|(?:场景|scene_mode).{0,6}\b(?:chat|daily|casual)\b|\b(?:daily|casual)\b",
+            text,
+            re.I,
+        ):
+            ops.append(ControlOp(domain="persona", target="scene_mode", value="chat"))
+
+    if has_spec("observer.enabled"):
+        if re.search(r"(?:关闭|停用|禁用|关掉).{0,6}(?:中立)?(?:语义)?观察器", text):
+            ops.append(ControlOp(domain="persona", target="observer.enabled", value=False))
+        elif re.search(r"(?:开启|打开|启用).{0,6}(?:中立)?(?:语义)?观察器", text):
+            ops.append(ControlOp(domain="persona", target="observer.enabled", value=True))
 
     if has_spec("pets.enabled"):
         if re.search(r"(?:隐藏|关[闭掉]|收起|藏起).{0,4}宠物|不显示宠物", text):
@@ -791,6 +807,19 @@ def _normalize_compiled_batch(
         op_dict = dict(item)
         if not op_dict.get("op_id"):
             op_dict.pop("op_id", None)
+        if op_dict.get("domain") == "persona" and op_dict.get("target") == "scene_mode" and isinstance(op_dict.get("value"), str):
+            raw_mode = op_dict["value"].strip().lower()
+            op_dict["value"] = {
+                "daily": "chat",
+                "casual": "chat",
+                "日常": "chat",
+                "闲聊": "chat",
+                "gaming": "game",
+                "开黑": "game",
+                "深夜电台": "radio",
+                "工作": "work",
+                "干活": "work",
+            }.get(raw_mode, raw_mode)
         normalized_ops.append(op_dict)
     data["ops"] = normalized_ops
     batch = ControlBatch.model_validate(data)
@@ -843,7 +872,9 @@ async def compile_control_batch(
         "3. 如含 live 预设（preset=chat_only/karaoke/game），将 preset 放在 ops 前面，再放显式覆盖项。\n"
         "4. 如含 operations 排班（如『今晚 10 点到 12 点只开 inbox，不开主动刷视频，每小时最多 3 条』），"
         "先放 pipelines.inbox_enabled / pipelines.discovery_enabled / quotas.* / channels.* 等覆盖项，再放 schedules.create。\n"
-        "5. 如含 persona 控制项：scene_mode（daily 日常 / radio 深夜电台 / gaming 开黑 / casual 闲聊）、"
+        "5. 如含 persona 控制项：scene_mode（chat 闲聊 / game 开黑 / radio 深夜电台 / work 协作干活；"
+        "兼容日常/daily/casual->chat、开黑/gaming->game、工作/干活->work）、"
+        "observer.enabled（语义观察器开关）、"
         "voice.profile（音色）、pets.enabled / pets.selected_asset_id（桌面宠物开关与形象）、"
         "memory.owner.*（T0 私有记忆）或 memory.public.*（T1 公开记忆，可结合 context.recent_dialogue 提取原句）、"
         "memes.harvester.* / memes.sync_sources（表情包收割配置与同步）。\n"
