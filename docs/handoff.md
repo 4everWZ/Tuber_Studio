@@ -2,21 +2,32 @@
 
 > 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
 
-## 当前运行基线（`2026-12-16` · 桌面感知入口、WorkbenchCompanion、`Aqua 0.3.0` 共享运行包与双语 README 同步 · `8aed2a3f` / `d4b1ebc9`）
+## 当前运行基线（`2026-12-16` · Persona Runtime 三层编译 / NeutralObserver / 24h Inbox + 每日 Discovery 排班上线 · `f4b14f10`）
 
 | 组件 / 目录 | 当前接手状态 |
 | --- | --- |
-| **主仓 `<code-root>/Tuber_Studio`** | 本地 `main` 已同步合入桌面感知接口、`WorkbenchCompanion`、内嵌 Aqua Pets 共享运行包 `0.3.0`（源提交固定 `6fbdbcae74cec34a4bd71ea2447b2c27f4314222`）及双语 README 演进提交（`16ad5af6`..`d4b1ebc9`，并已清理历史提交者署名及 5 个已合入 `swarm-*` 分支）并同步至工作站检出。工作站运行镜像为 `tuber-studio-core:00b7c193`（与提交 `8aed2a3f` 代码树逐字节一致，已追加同指镜像标签 `tuber-studio-core:8aed2a3f` 且不重建容器，继续保留 `tuber-studio-core:3c368275` 回退标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
-| **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`（在 `dbf4c9b` 之上更新双语 README 与架构说明），工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
-| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA quick_check = ok`。最近一次容器切换前已停机确认无 `-wal`/`-shm` 后留存静止库冷备 `<state-root>/backups/pre-aqua030-00b7c193-20261216T145157Z.sqlite3`（`560,418,816` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2457`）及 `deployment.env-before-00b7c193-20261216T145157Z`（较早快照 `pre-plugins-3c368275-20261215T074013Z.sqlite3` 等保留回退基线）。 |
+| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步至 `f4b14f10`（合入 Persona Runtime FSM、Layer 0+1+2 三层 Prompt 编译、Zero-Persona `NeutralObserverService`、离散关系总览与控制面统一规格）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:f4b14f10`（保留 `tuber-studio-core:00b7c193` / `8aed2a3f` / `3c368275` 回退镜像标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
+| **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`，工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
+| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA quick_check = ok`。本次 `f4b14f10` 切换前已停机确认无 `-wal`/`-shm` 后留存静止库冷备 `<state-root>/backups/pre-persona-runtime-00b7c193-20261216T183709Z.sqlite3`（`560,418,816` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2457`）及 `deployment.env-before-00b7c193-20261216T183651Z`（保留 `pre-aqua030-00b7c193-20261216T145157Z.sqlite3`、`pre-plugins-3c368275-20261215T074013Z.sqlite3` 等历史回退基线）。 |
 
 ## 运营与安全当前态
 
-- **自主运营与自动化开关：** `operations` 处于停止态（`state = "off"`、`policy.enabled = False`），全部 `*_auto_publish`（含 `video_coin_auto_publish`，T2）与私信 `auto_send` 保持 `False`，`active_overrides = {}`；写入事务基线保持 `account_writes = 2457`（平台写入零新增）。
-- **安全配额口径：** `OperationsControl` 与 `BrowsingPolicy` 已通过控制面单一事实源对齐，当前工作站安全限额为 `max_per_hour = 5`、`max_per_day = 25`、`min_comment_interval_seconds = 180`、`max_replies_per_video = 3`（用户填写 `0` 表示该项不限）。
-- **控制面与工作台验收态：**
-  - 四域控制面（`live`/`operations`/`persona`/`system`）、Everything-Plugin 9 个注册域（`errors = []`）、6 套 `VisualChannelProfile`、双轨日报、FTS5 表情包检索、`VisualDirector` 分层路由、桌面感知接口与 `Aqua 0.3.0` 共享运行包已在线运行。
-  - 已完成实机切换后只读验收：容器内环回 `GET /healthz` 返回 `200`，`GET /dafeiyu/static/aqua/version.json` 与工作站 HTTPS `https://<workstation-ip>:<port>/dafeiyu/static/aqua/version.json` 均返回 `version = "0.3.0"`、`sourceRevision = "6fbdbcae74cec34a4bd71ea2447b2c27f4314222"`，`GET /dafeiyu/` 返回 `200`，`GET /api/v1/operations/automation` 返回 `state = "off"`（`policy.enabled = False`），`GET /api/v1/system/plugins` 返回 `200`（`domains = 9`、`errors = None`），`GET /api/v1/persona/embodiment/whale`（`active_form = "q"`、`active_outfit_id = "default_q_maid"`）与 `GET /api/v1/agent/observations` 均返回 `200`；只读 SQLite 复核 `PRAGMA quick_check = ok`、`account_writes = 2457`。
+- **自主运营与自动化排班（24h Inbox + 每日 Discovery 窗口）：**
+  - 调度器已启动（`state = "running"`、`policy.enabled = True`），24 小时常驻 Inbox 运行中：`pipelines.inbox_enabled = True`、`pipelines.discovery_enabled = False`（基础关闭，由每日排班激活）、`messages.enabled = True` / `auto_poll = True` / `poll_interval_seconds = 180`、`browsing.mentions_enabled = True` / `replies_enabled = True` / `notification_interval_seconds = 180`、`dynamics.enabled = True` / `max_posts_per_day = 2`。
+  - 每日排班 `sch-7a05eef49851`（`kind = "daily_window"`、`timezone = "Asia/Shanghai"`、`18:00–22:00`，对应工作站本地 UTC+4 `14:00–18:00`）：`scope_discovery = True`、`scope_inbox = True`、`closeout = {"dynamic_mode": "automatic"}`（已取消冲突旧排班 `sch-29834c33def1`）。
+- **配额、配图与 T2 自动外发边界：**
+  - 温和配额与风控：`max_per_hour = 5`、`max_per_day = 25`、`min_comment_interval_seconds = 180`、`max_replies_per_video = 3`、`daily_watch_limit = 15`、`interval_seconds = 600`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`。
+  - 配图策略：`illustrations.use_memes = True`、`illustrations.generate_images = False`。
+  - 授权 T2 自动发布：`top_level_auto_publish = True`、`reply_auto_publish = True`、`comment_like_auto_publish = True`、`video_like_auto_publish = True`、`messages.auto_send = True`、`dynamics.auto_publish = True`；`video_coin_auto_publish = False` 保持关闭。
+- **上线后实机验收：**
+  - `GET /healthz` 返回 `200`；`GET /api/v1/system/plugins` 返回 `200`（`domains = 9`、`41` 个插件、`last_error = None`）；`GET /api/v1/persona/scene-mode` 返回 `scene_mode = "chat"`；在线 `/data/business/studio.sqlite3` 复核 `PRAGMA quick_check = ok`。
+  - 已完成 `POST /api/v1/agent/chat` 2 轮 `temporary: true` 对话核验（回复自然、无 `<runtime_directive>` 泄露，`llm-engine` Prefix Cache 命中），并验证 `NeutralObserverService` 在线结构化输出（`status = "ready"`，无 vLLM Structured Outputs schema 拒收）。
+
+## 下一轮规划：语义形态路由（`requested_form: "q" | "mature" | "auto"`）与双层 LoRA 解耦挂载
+
+- **按请求路由形态（不改全局衣橱）：** `VisualPlan` / `operation_images` 新增单次请求字段 `requested_form: "q" | "mature" | "auto"`——反应表情/贴纸默认路由 `q`（Q 版），日常风景/插画配图默认路由 `mature` 或由模型按语境自动选择，全程不修改全局衣橱 `active_form`。
+- **双层 LoRA 解耦解析与降级：** `EmbodimentService.resolve_visual_binding(..., requested_form=...)` 解析叠加适配器清单 `adapters: [identity_lora, optional_outfit_lora]`；当对应 LoRA 未加载或版本不兼容时透明降级为 `reference_only`。
+- **角色无关生图 Worker 与开关启用：** `omni-avatar-api` 生图 worker 保持 100% 角色无关并支持多适配器 `adapters` 参数；待工作站实机完成 LoRA 生图验收后再开启 `illustrations.generate_images`。
 
 ## 后续接手运维提示
 
