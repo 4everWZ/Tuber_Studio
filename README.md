@@ -2,7 +2,7 @@
 
 # Tuber Studio
 
-**Self-hosted AI creative partner & VTuber workbench for **Aqua** (*Da-Fei-Yu* / 大肥鱼) — 4-pillar metacognitive agent, community ops, Remotion video studio, OBS live stage, and embedded Aqua Pets (`0.3.0`).**
+**Self-hosted AI creative partner & VTuber workbench for Aqua (*Da-Fei-Yu* / 大肥鱼) — 4-pillar metacognitive agent, community ops, Remotion video studio, OBS live stage, and embedded Aqua Pets (0.3.0).**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -36,9 +36,9 @@ Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua**
 
 ```mermaid
 flowchart LR
-    UI["Browser / OBS (`Aqua Studio` React 19)<br/>Embedded Aqua Pets (0.3.0) · Live Stage"] <--> Core["`tuber-core` (FastAPI L0–L4)<br/>Metacognitive Agent · Control Plane · SQLite"]
-    Core <--> Reader["`reading-worker`<br/>Isolated Chromium"]
-    Core <-- "OpenAI-compatible / Realtime WS / Images" --> Omni["`omni-avatar-api`<br/>LLM (TP=2) · CPU Duplex · TTS · ASR · Klein + LoRA"]
+    UI["Browser / OBS (Aqua Studio React 19)<br/>Embedded Aqua Pets (0.3.0) · Live Stage"] <--> Core["tuber-core (FastAPI L0–L4)<br/>Metacognitive Agent · Control Plane · SQLite"]
+    Core <--> Reader["reading-worker<br/>Isolated Chromium"]
+    Core <-- "OpenAI-compatible / Realtime WS / Images" --> Omni["omni-avatar-api<br/>LLM (TP=2) · CPU Duplex · TTS · ASR · Klein + LoRA"]
 ```
 
 ## The Aqua Ecosystem

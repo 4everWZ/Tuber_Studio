@@ -36,9 +36,9 @@
 
 ```mermaid
 flowchart LR
-    UI["浏览器 / OBS（Aqua Studio React 19）<br/>内嵌 Aqua 桌宠 0.3.0 · 直播舞台"] <--> Core["`tuber-core`（FastAPI L0–L4）<br/>元认知 Agent · 控制面 · SQLite 业务库"]
-    Core <--> Reader["`reading-worker`<br/>受控离线阅读浏览器"]
-    Core <-- "OpenAI 兼容 / Realtime WS / Images" --> Omni["`omni-avatar-api`<br/>LLM (TP=2) · CPU 双工 · TTS · ASR · Klein + LoRA"]
+    UI["浏览器 / OBS（Aqua Studio React 19）<br/>内嵌 Aqua 桌宠 0.3.0 · 直播舞台"] <--> Core["tuber-core（FastAPI L0–L4）<br/>元认知 Agent · 控制面 · SQLite 业务库"]
+    Core <--> Reader["reading-worker<br/>受控离线阅读浏览器"]
+    Core <-- "OpenAI 兼容 / Realtime WS / Images" --> Omni["omni-avatar-api<br/>LLM (TP=2) · CPU 双工 · TTS · ASR · Klein + LoRA"]
 ```
 
 ## Aqua 生态仓库矩阵
