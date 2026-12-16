@@ -11,7 +11,7 @@ from uuid import uuid4
 from ...core.identity import captured_identity, owner_address_label, owner_uids
 from ...core.meter import GenerationMeter
 from ...core.models import content_hash
-from ...core.text import assess_avalon_risk, detect_cliche_tic, operation_output_diagnostics
+from ...core.text import assess_avalon_risk, operation_output_diagnostics
 from ...persona.context.temporal import (
     build_activity_recency_hint,
     build_volatile_tail,
@@ -613,13 +613,6 @@ async def run_native_browsing_response(
             return leak
         if rep := engine.repetition_reason(text, recent, context):
             return rep
-        card_blacklist = (
-            (character.get("core") or {}).get("blacklist") or ()
-            if isinstance(character.get("core"), dict)
-            else ()
-        )
-        if cliche_hits := detect_cliche_tic(text, recent_account_texts, blacklist=card_blacklist):
-            return f"近 10 条账号草稿/评论中已重复使用口癖（{'、'.join(cliche_hits)}），保留原稿转人工审核"
         avalon = assess_avalon_risk(text, kind=spoken_kind, same_bv_recent_count=same_bv_recent_count)
         if avalon["flagged"]:
             return f"触发公开评论风险预检（{'、'.join(avalon['reasons'])}），保留原稿转人工审核"

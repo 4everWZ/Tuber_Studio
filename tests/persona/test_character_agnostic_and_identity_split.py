@@ -16,7 +16,6 @@ from tuber_studio.agent.skills.remotion_planner import (
 from tuber_studio.agent.skills.remotion_recap import OperationsRecapBrief, recap_plan_fields
 from tuber_studio.core.config import ROOT
 from tuber_studio.core.identity import BILIBILI_OWNER_INSTRUCTION
-from tuber_studio.core.text import AVALON_CLICHE_TICS, detect_cliche_tic
 from tuber_studio.live.games.draw_and_guess import DrawAndGuessService
 from tuber_studio.live.games.game_livestream import GameLivestreamService
 from tuber_studio.operations.channels.comments.timeline import comment_thread_context
@@ -178,16 +177,6 @@ def test_custom_oc_has_zero_hardcoded_leaks_across_self_model_messages_and_relat
     )
     assert "张三" not in sanitized and "12345678" not in sanitized
     assert "星璃" in sanitized and "小星" in sanitized
-
-    # 5. Global cliche tics exclude whale-specific words, while card blacklist works dynamically
-    for removed in ("本鲸", "热白饭", "小鱼干"):
-        assert removed not in AVALON_CLICHE_TICS
-        assert detect_cliche_tic(f"今天{removed}真不错", [f"昨天{removed}真不错"]) == []
-    assert detect_cliche_tic(
-        "这波属于星际套话了",
-        ["刚才也说了星际套话"],
-        blacklist=card["core"]["blacklist"],
-    ) == ["星际套话"]
 
 
 def test_remotion_and_assets_are_character_agnostic(tmp_path):

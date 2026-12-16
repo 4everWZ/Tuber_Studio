@@ -569,7 +569,8 @@ def test_actor_roles_and_response_instruction_isolate_video_author_and_third_par
     assert roles["video_author"] == {"uid": "888", "name": "二创UP主", "is_self": False}
     assert roles["current_speaker"] == {"uid": "200", "name": "观众甲", "is_self": False}
     assert roles["replying_to"] == {"comment_id": "1", "uid": "888", "name": "二创UP主", "is_self": False}
-    assert "灵魂生命" in RESPONSE_INSTRUCTION and "禁止顺着瞎捧迎合" in RESPONSE_INSTRUCTION
+    assert "评论接对方的原话" in RESPONSE_INSTRUCTION
+    assert "灵魂生命" not in RESPONSE_INSTRUCTION and "禁止顺着瞎捧迎合" not in RESPONSE_INSTRUCTION
 
 
 async def test_top_level_and_comment_reply_allow_web_search_without_source_quote(browsing, monkeypatch):
