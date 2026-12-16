@@ -1,65 +1,96 @@
+<div align="center">
+
 # Tuber Studio
+
+**Self-hosted AI creative partner & VTuber workbench for **Aqua** (*Da-Fei-Yu* / 大肥鱼) — 4-pillar metacognitive agent, community ops, Remotion video studio, OBS live stage, and embedded Aqua Pets (`0.3.0`).**
 
 English · [简体中文](README.zh-CN.md)
 
-Tuber Studio is a self-hosted creative partner for a channel owner. Ask Da-Fei-Yu to research material, keep chatting while she works, then open the private result and tell her which part to change. Studio keeps the goals, sources, editions and platform receipts. A separate workstation provides Omni inference and Avatar through an API. You can also use your own character, artwork and voice.
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=fff)](pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-L0--L4_DAG-009688?style=flat-square&logo=fastapi&logoColor=fff)](docs/specs/foundation/architecture.md)
+[![React 19](https://img.shields.io/badge/React-19_Workbench-149ECA?style=flat-square&logo=react&logoColor=fff)](frontend/package.json)
+[![Remotion](https://img.shields.io/badge/Remotion-16%3A9_%2B_9%3A16-0B84F3?style=flat-square)](docs/specs/operations/video-production.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
 ![Da-Fei-Yu chat pet](assets/whale/talking.gif)
 
+[Documentation Index](docs/README.md) · [Workstation Handoff](docs/handoff.md) · [Deployment Guide](docs/guides/deployment.md) · [Architecture](docs/specs/foundation/architecture.md)
+
+</div>
+
+---
+
+Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua** (*Da-Fei-Yu*) to research material, keep chatting while she works, then open the private result and tell her which part to change. Studio owns the goals, sources, editions, memories, authorizations, and platform receipts, while a separate workstation gateway provides Omni inference, voice, and image generation over an API. You can also bring your own character card, artwork, and voice.
+
 > “Help me prep for my next stream. Watch part two of this video and pick two clips I could open with. Include timestamps and sources, and keep the brief private.”
 
-This is a typical Studio assignment. Da-Fei-Yu can research in the background while you keep chatting. Come back on another device, open the private brief and play the excerpts to decide what fits your audience. Comments, direct messages and feed posts each have their own publishing permissions.
+## What You Can Do
 
-## What you can do
+- **4-Pillar Metacognitive Self-Model & Visual Anchor**: Situational persona model (`persona/self_model.py`) with explicit source attribution, evidence boundaries, independent judgment, and optional `224px` cached OC portrait anchoring (`visual_self_anchor_enabled`) inside the immutable prompt base.
+- **Everything-Plugin Architecture (`9` domains, `40` plugins) + T0/T1/T2 Control Plane**: Core orchestrators depend on protocols and registries only (`core/plugins.py`), with fault isolation (`degraded` fallback) and schema-guarded control specs across channels, observations, meme sources, image backends, Remotion templates, skills, and live games.
+- **Private Research & Working Preferences**: Research video parts and public sources in isolated background runs; review excerpts with timestamps on any device. Owner-sourced preferences stay inspectable, editable, and revocable per scope. [Operator guide](docs/guides/operations.md) · [Memory design](docs/specs/foundation/memory.md)
+- **Dual-Pipeline Community Operations (`discovery` / `inbox`)**: Organize Bilibili comments by thread, triage DMs and feed drafts, pick or generate illustrations via `VisualDirector`, and require explicit per-channel approval before publishing with verifiable platform receipts.
+- **Remotion Video Production & OBS Live Stage**: Pluginized 16:9 / 9:16 video templates with automated script/shot binding, draggable OBS browser stage, song requests with lyrics/lip-sync, private full-duplex voice calls, and optional embedded **Aqua Pets (`0.3.0` shared runtime)** supporting local `aqua-sprite-pack` assets.
 
-- **Prepare a private brief.** Research a particular video part and its public sources. Open the result from chat, play saved excerpts, review older editions or continue from another device. [Operator guide](docs/guides/operations.md)
-- **Set a working preference.** See which owner statement supports it, change it or withdraw it. Text chat, private calls and background editing use preferences relevant to their work. [Memory design](docs/specs/foundation/memory.md)
-- **Work through Bilibili comments.** Read or import comments, organize them by thread and generate replies in character. Review and edit drafts before authorizing a submission, then check the platform receipt.
-- **Run community operations.** Start video browsing, comments, direct messages and posts from one workspace. Watching uses available captions and sampled frames. The app checks comment invitations against platform user IDs before preparing a direct message. Review and send permissions are configured per channel.
-- **Edit the active character.** Operations, operator chat and live production use the selected character card. Create, edit or activate cards in the character workspace. Saving updates the selected card in place. Direct messages and posts share the sticker library.
-- **Prepare a live show.** Arrange scenes, use the OBS browser source, synthesize speech and play song requests with lyrics and lip sync. The local mock flow lets you exercise the workspace before connecting a real stream.
+## Architecture
 
-## Quick start
+```mermaid
+flowchart LR
+    UI["Browser / OBS (`Aqua Studio` React 19)<br/>Embedded Aqua Pets (0.3.0) · Live Stage"] <--> Core["`tuber-core` (FastAPI L0–L4)<br/>Metacognitive Agent · Control Plane · SQLite"]
+    Core <--> Reader["`reading-worker`<br/>Isolated Chromium"]
+    Core <-- "OpenAI-compatible / Realtime WS / Images" --> Omni["`omni-avatar-api`<br/>LLM (TP=2) · CPU Duplex · TTS · ASR · Klein + LoRA"]
+```
 
-Install [uv](https://docs.astral.sh/uv/) and use Python 3.12. Run these commands from the repository root.
+## The Aqua Ecosystem
+
+| Repository | Role | Target Hardware |
+|---|---|---|
+| [**Tuber_Studio**](https://github.com/4everWZ/Tuber_Studio) | Self-hosted AI creative partner & VTuber workbench (agent, ops, OBS stage, Remotion video, embedded Aqua Pets) | Linux / Windows workstation & browser |
+| [**AquaAvatar**](https://github.com/4everWZ/AquaAvatar) | Standalone Windows Tauri 2 desktop companion, WebGL 2.5D shared runtime (`0.3.0`), Blender/WebP pipeline & Jetson 32K edge chat | Windows 11 + Jetson Orin Nano 8GB |
+| [**omni-avatar-api**](https://github.com/4everWZ/omni-avatar-api) | Self-hosted multimodal inference gateway (`TP=2` Qwen4-35B-A3B 262K, CPU full-duplex voice/vision, Qwen3-TTS, faster-whisper, FLUX.2-klein + LoRA) | Dual RTX 3090 Linux workstation |
+
+## Quick Start
+
+Install [uv](https://docs.astral.sh/uv/) and use Python 3.12 (plus Node 24 + `pnpm@10.28.1` if building `frontend/`). Run from the repository root:
 
 ```sh
 uv sync --python 3.12
+pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+pnpm --dir frontend run build
 uv run python -m tuber_studio --port 8020
 ```
 
-Open the [local workbench](http://127.0.0.1:8020). Direct local access opens without a management token. For remote access and gateway setup, follow the [deployment guide](docs/guides/deployment.md).
+Open the [local workbench](http://127.0.0.1:8020). Direct local access opens without a management token. For remote HTTPS access, workstation Compose, and gateway setup, follow the [deployment guide](docs/guides/deployment.md) and [Deploy Compose](deploy/omni/README.md).
 
-The character card selects the reading voice. New installations use the Da-Fei-Yu reference. A fixed preview plays its recorded line. To hear a new line, enter it in the workbench and play the generated audio.
-
-For Bilibili operations, configure and verify the account under **Settings → Account and permissions**, then save the actions you want under operations settings. Starting autonomous operations uses those permissions. Video discovery, comment replies, private messages and dynamic posts share that one control. The activity view shows daily outcomes across channels. Reading or importing comments, selecting sources, generating and reviewing replies stay in the same comment workbench. See the [operations guide](docs/guides/operations.md) for review, recovery and emergency stop.
+For Bilibili operations, configure and verify the account under **Settings → Account and permissions**, then save channel review/send permissions under operations settings. In **Settings → Character Display**, enable **Aqua Pets** and optionally load a local `rig-assets` / `aqua-sprite-pack` folder via the browser pack picker. See the [operations guide](docs/guides/operations.md) for review, recovery, and emergency stop.
 
 ## Deployment
 
-Core runs the workbench and Agent and holds platform credentials, business data, tasks and memory. Configure one external Omni gateway and its application credential for chat, background tasks, vision, reference speech and image jobs. Private calls use short-lived browser tickets. [API contract](docs/specs/foundation/omni-deployment.md)
+Core runs the workbench and Agent and holds platform credentials, business data, tasks, and memory. Configure one external Omni gateway and its application credential for chat, background tasks, vision, reference speech, and image jobs (including on-demand LoRA adapters). Private calls use short-lived browser tickets. [API contract](docs/specs/foundation/omni-deployment.md)
 
-## Project status
+## Project Status
 
 | Area | Status |
 | --- | --- |
-| Workbench & Control Plane | Layered L0–L4 backend, React 19 `Aqua Studio` frontend, unified P0–P2 Control Plane, and Remotion video production are integrated on `main` and verified on the workstation. |
-| Community operations | Dual-pipeline (`discovery` / `inbox`) and all three image-enabled drafting channels are implemented; authorized platform delivery, real incoming DMs, and Stage 3 video upload remain tracked in `docs/plans/current.md`. |
+| Workbench & Control Plane | Layered L0–L4 backend, React 19 `Aqua Studio` frontend, unified T0–T2 Control Plane, Everything-Plugin (`9` domains, `40` plugins), Remotion video production, desktop-perception endpoint, and embedded Aqua Pets (`0.3.0`) are integrated on `main`. |
+| Community operations | Dual-pipeline (`discovery` / `inbox`), dual-track observation digests, FTS5 meme retrieval, and image-enabled drafting channels are implemented; authorized platform delivery, real incoming DMs, and Stage 3 video upload remain tracked in [`docs/plans/current.md`](docs/plans/current.md). |
 | Live production & Games | Images and GIFs are the default (optional Live2D tested in OBS); Stardew Valley and Plants vs. Zombies run in offline simulation, while real platform broadcasts and device loops follow the active plan. |
 
-The [documentation index](docs/README.md) links to the test results and remaining acceptance work.
+The [documentation index](docs/README.md) links to specifications, guides, test results, and the current workstation handoff.
 
 ## Development
 
-The FastAPI backend lives under `src/tuber_studio/` and the React 19 workbench lives under `frontend/`. Optional online song requests are in `components/song_requests/`. Use the locked project environment for tests.
+The FastAPI backend lives under `src/tuber_studio/` and the React 19 workbench lives under `frontend/`. Optional online song requests live in `components/song_requests/`. Use the locked project environment for checks:
 
 ```sh
 uv sync --locked --group dev --python 3.12
+uv run --locked python tools/ci/export_openapi.py --check
 uv run --locked python tools/ci/check_style.py
-uv run --locked pytest tests/operations/test_comments.py
+uv run --locked pytest -q
 pnpm --dir frontend test
 ```
 
-Run the tests for the affected flow. The [documentation index](docs/README.md) covers the guides, specifications, architecture decisions, and current plans. Use the project test directory to keep test backups and packaged releases out of discovery.
+See [Deployment & Dev Guide](docs/guides/deployment.md#提交前检查) for the full CI and `check_release_privacy.py` gate.
 
 ## Acknowledgements
 
@@ -67,4 +98,4 @@ Tuber Studio's original code and documentation are licensed under the [MIT Licen
 
 See [Codex notices](third_party/openai-codex/NOTICE) for bundled third-party materials.
 
-The included Da-Fei-Yu character uses artwork by YunYueSama. Sources and terms are recorded in the [artwork notes](third_party/whale-avatar/UPSTREAM.md), [asset manifest](assets/whale/manifest.json) and [voice profiles](config/voices.json).
+The included Da-Fei-Yu character uses artwork by YunYueSama. Sources and terms are recorded in the [artwork notes](third_party/whale-avatar/UPSTREAM.md), [asset manifest](assets/whale/manifest.json), and [voice profiles](config/voices.json).

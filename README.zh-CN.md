@@ -1,65 +1,96 @@
+<div align="center">
+
 # Tuber Studio
+
+**大肥鱼工坊：面向创作者的自部署 AI 创作搭档与虚拟直播工作台（Aqua / 大肥鱼）——四支柱元认知 Agent、自主运营、Remotion 制片、OBS 直播舞台与内嵌 Aqua 桌宠（`0.3.0`）。**
 
 [English](README.md) · 简体中文
 
-大肥鱼工坊是号主的自部署创作搭档。在首页和大肥鱼说要做什么，可以边聊天边让她取材，稍后打开私有成果，指定一项修改。工坊保存目标、来源、成果版本和平台回执。独立工作站通过 API 提供 Omni 推理和 Avatar。也可使用自己的角色卡、形象和音色。
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=fff)](pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-L0--L4_DAG-009688?style=flat-square&logo=fastapi&logoColor=fff)](docs/specs/foundation/architecture.md)
+[![React 19](https://img.shields.io/badge/React-19_工作台-149ECA?style=flat-square&logo=react&logoColor=fff)](frontend/package.json)
+[![Remotion](https://img.shields.io/badge/Remotion-横竖屏自动制片-0B84F3?style=flat-square)](docs/specs/operations/video-production.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
 ![首页的大肥鱼宠物](assets/whale/talking.gif)
 
+[文档索引](docs/README.md) · [工作站交接](docs/handoff.md) · [部署指南](docs/guides/deployment.md) · [架构规范](docs/specs/foundation/architecture.md)
+
+</div>
+
+---
+
+**大肥鱼工坊（Tuber Studio）**是号主与 **Aqua**（昵称「大肥鱼」）共同使用的自部署创作搭档。在首页告诉她要调研的内容，你可以一边聊天一边让她去后台看视频、查出处，稍后在任意设备上打开带时码的私有提纲，指定需要微调的地方。工坊独占持有目标、来源、成品版本、记忆、授权与平台回执；独立工作站网关通过标准 API 提供长上下文推理、全双工语音与生图能力。你也完全可以替换自己的角色卡、形象和音色。
+
 > “小鱼，帮我准备下场直播。看看这个视频的 P2，挑两个适合开场的片段，带上时码和出处，先别发。”
 
-这是一条典型的工坊委托。大肥鱼可以在后台取材，你可以继续聊天，也可以换台设备再看。打开私有提纲，沿时码回看片段，判断它是否适合自己的观众。评论、私信和动态各有独立的发布权限。
+## 主要能力
 
-## 主要功能
+- **四支柱情境元认知 + 可选视觉自锚点**：通过 [self_model.py](src/tuber_studio/persona/self_model.py) 清晰区分自己、对话者、运营账号与外部作品边界，并支持按开关在对话基座前缀中缓存注入 `224 px` OC 参考立绘（`visual_self_anchor_enabled`），避免幻觉编造自身形态与穿搭。
+- **全仓 Everything-Plugin（9 域 40 插件）与 T0/T1/T2 统一控制面**：L0–L4 严格单向 DAG，核心编排器面向协议与注册表解耦，单插件异常独立降级；渠道、具身观察、FTS5 表情包、LoRA 配图、Remotion 模板、技能与直播游戏统一由声明式控制面管理。
+- **私有创作任务与可追溯偏好**：支持读取指定分 P 视频与公开网页出处，保存带时码短片供异地核对；号主原话沉淀的长期偏好可按作用域查看、修改与随时遗忘。[运营指南](docs/guides/operations.md) · [记忆设计](docs/specs/foundation/memory.md)
+- **双管线社区运营（`discovery` / `inbox`）**：统一协调 B 站视频探索、评论楼对话、私信邀请确认与动态草稿，`VisualDirector` 按渠道选择图库或生图；所有平台写入均受独立审核与发送开关约束并保留完整回执。
+- **Remotion 自动制片与 OBS 直播工作台**：支持 16:9 / 9:16 插件化视频模板、OBS 浏览器源舞台、参考音色朗读、点歌歌词口型、私有全双工语音电话，以及随工坊前端内嵌的 **Aqua 共享桌宠（`0.3.0`）**（支持浏览器自选本机 `aqua-sprite-pack`）。
 
-- **私有创作任务**可以读取指定分 P 的视频和公开出处。完成后从聊天卡查看提纲、播放已保存的取材短片，或回到旧版本核对。关页后可从另一端接续。[使用指南](docs/guides/operations.md)
-- **合作偏好**保留号主原话和修订。文字、私有通话和后台编辑按用途读取；号主可到设置查看、更正或忘记一条偏好。[记忆设计](docs/specs/foundation/memory.md)
-- **评论工作台**读取或导入 B 站评论，按楼查看对话、生成角色回复、编辑和审核草稿。授权提交后可查看平台回执。
-- **社区运营**统一启动视频、评论、私信和动态。观看读取可用字幕和真实抽样画面，私信邀请由程序按原评论与 UID 确认。各渠道分别设置审核和发送权限。
-- **角色卡**供运营、私聊与直播共用。可以新建、编辑和激活角色，保存覆盖当前卡片。私信与动态共用表情图库。
-- **直播工作台**支持拖拽场景、OBS 浏览器源、语音、点歌、歌词与口型。可以先用 Mock 事件验证本地播放流程。
+## 系统架构
+
+```mermaid
+flowchart LR
+    UI["浏览器 / OBS（Aqua Studio React 19）<br/>内嵌 Aqua 桌宠 0.3.0 · 直播舞台"] <--> Core["`tuber-core`（FastAPI L0–L4）<br/>元认知 Agent · 控制面 · SQLite 业务库"]
+    Core <--> Reader["`reading-worker`<br/>受控离线阅读浏览器"]
+    Core <-- "OpenAI 兼容 / Realtime WS / Images" --> Omni["`omni-avatar-api`<br/>LLM (TP=2) · CPU 双工 · TTS · ASR · Klein + LoRA"]
+```
+
+## Aqua 生态仓库矩阵
+
+| 仓库 | 定位 | 运行载体 |
+|---|---|---|
+| [**Tuber_Studio**](https://github.com/4everWZ/Tuber_Studio) | 自部署 AI 创作搭档与虚拟直播工作台（Agent、社区运营、OBS 舞台、Remotion 制片与内嵌桌宠） | Linux / Windows 工作站与浏览器 |
+| [**AquaAvatar**](https://github.com/4everWZ/AquaAvatar) | 独立 Windows Tauri 2 多桌宠宿主、WebGL 2.5D 共享引擎（`0.3.0`）、Blender/WebP 管线与 Jetson 32K 聊天 | Windows 11 + Jetson Orin Nano 8GB |
+| [**omni-avatar-api**](https://github.com/4everWZ/omni-avatar-api) | 自部署多模态推理网关（双卡 `TP=2` Qwen4-35B-A3B 262K、纯 CPU 全双工、Qwen3-TTS、faster-whisper、FLUX.2-klein + LoRA） | 双 RTX 3090 Linux 工作站 |
 
 ## 快速启动
 
-安装 [uv](https://docs.astral.sh/uv/)，使用 Python 3.12。在仓库根目录运行以下命令。
+安装 [uv](https://docs.astral.sh/uv/)（Python 3.12），若需本地构建前端另需 Node 24 与 `pnpm@10.28.1`。在仓库根目录运行：
 
 ```sh
 uv sync --python 3.12
+pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+pnpm --dir frontend run build
 uv run python -m tuber_studio --port 8020
 ```
 
-直接打开[本地工作台](http://127.0.0.1:8020)无需管理令牌。远程登录与网关接入见[部署指南](docs/guides/deployment.md)。
+直接打开[本地工作台](http://127.0.0.1:8020)无需管理令牌。工作站 HTTPS 部署、Compose 编排与远程登录见[部署指南](docs/guides/deployment.md)和[Deploy Compose](deploy/omni/README.md)。
 
-角色卡选择朗读音色，新装默认使用大肥鱼原声参考。固定试听播放录音自带的台词；要听新句，可在工作台输入原文并播放生成的音频。
+开启 B 站运营前，在「设置 → 账号与权限」绑定并核验账号，并在运营设置分别勾选视频、评论、私信、动态的审核与发送权限；在「设置 → 角色与形象」可开启内嵌 Aqua 桌宠，并通过 **角色包 → 选择角色包目录** 挂载本机合规素材包。详见[社区运营指南](docs/guides/operations.md)。
 
-开始运营时，在「设置 → 账号与权限」添加并验证 B 站账号，在「自主运营 → 运营设置」选择视频、评论、私信、动态及各自的审核／发送权限，再开始运营。各渠道共用一个启停入口，活动按日汇总；手动读取／导入评论、生成和审核在同一工作台完成。设置与恢复方法见[社区运营指南](docs/guides/operations.md)。
+## 部署架构
 
-## 部署方式
-
-Core 运行工作台与常驻 Agent，持有平台凭据、业务数据、任务和记忆。聊天、后台任务、视觉、参考朗读和配图共用一个外部 Omni 网关和普通应用凭据。私有电话使用短时浏览器票据。[API 接入契约](docs/specs/foundation/omni-deployment.md)
+`tuber-core` 运行工作台与常驻 Agent 并独占持久化 SQLite，统一连接外部 Omni 网关获取文字对话、后台 Responses、视觉看帧、参考音色朗读与生图服务，私有通话通过短时浏览器票据直连实时网关。[API 接入契约](docs/specs/foundation/omni-deployment.md)
 
 ## 项目进度
 
 | 方向 | 当前状态 |
 | --- | --- |
-| 架构与工作台 | 后端五层单向 DAG、React 19 `Aqua Studio`、P0–P2 统一控制面与 Remotion 自动制片已合入主线并通过工作站实机浏览器验收。 |
-| 社区运营 | 探索／收件箱双管线及三渠道配图草稿流程已就绪；授权单支视频投稿、真实来信与多轮平台送达按[当前计划](docs/plans/current.md)验收。 |
+| 架构与工作台 | 后端 L0–L4 单向 DAG、React 19 `Aqua Studio`、P0–P2 统一控制面、`Everything-Plugin`（9 域 40 插件）、Remotion 自动制片、桌面感知接口及内嵌 Aqua 桌宠 `0.3.0` 已全部合入 `main`。 |
+| 社区运营 | 探索／收件箱双管线、双轨观察日报、FTS5 表情包检索与三渠道配图草稿流程已就绪；授权单支视频投稿、真实来信与多轮平台送达按[当前计划](docs/plans/current.md)验收。 |
 | 直播与游戏 | 默认使用图片／GIF（OBS 已测可选 Live2D 口型与回退）；星露谷与植物大战僵尸具备离线模拟，真实平台开播、混合负载与实机闭环按当前计划推进。 |
 
-实测证据和后续验收见[文档索引](docs/README.md)。
+完整规范、测试结论与当前工作站交接状态见[文档索引](docs/README.md)与[工作站交接](docs/handoff.md)。
 
-## 开发与贡献
+## 开发与校验
 
-`src/tuber_studio/` 包含 FastAPI 后端，`frontend/` 为独立 React 19 工作台工程。在线点歌是 `components/song_requests/` 下的可选组件。使用项目锁定环境进行开发和测试。
+`src/tuber_studio/` 为 FastAPI 后端，`frontend/` 为 React 19 工作台，`components/song_requests/` 为可选点歌组件。提交前使用锁定环境执行校验：
 
 ```sh
 uv sync --locked --group dev --python 3.12
+uv run --locked python tools/ci/export_openapi.py --check
 uv run --locked python tools/ci/check_style.py
-uv run --locked pytest tests/operations/test_comments.py
+uv run --locked pytest -q
 pnpm --dir frontend test
 ```
 
-按改动范围运行对应流程的测试。使用指南、技术规范、架构决策与当前计划见[文档索引](docs/README.md)。
+完整 CI 与脱敏检查（`tools/check_release_privacy.py`）说明见[部署指南](docs/guides/deployment.md#提交前检查)。
 
 ## 致谢
 
