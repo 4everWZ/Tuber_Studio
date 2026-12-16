@@ -1,4 +1,4 @@
-"""Objective temporal primitives, recency hints, and volatile prompt tail builders."""
+"""Objective temporal primitives, recency hints, and media cues."""
 
 from __future__ import annotations
 
@@ -13,9 +13,6 @@ from ...core.time import (
     safe_zone,
 )
 
-VOLATILE_RULE_ANCHOR = (
-    "动笔前核对系统规则：判断是否跳过、看不到图片/卡片绝不编造、不虚构未发生的事实"
-)
 MEDIA_ANTI_HALLUCINATION_CUE = (
     "对方附带了图片或卡片，但你当前看不到具体画面/内容；如被问及请直说看不到，绝不要猜测或编造画面细节。"
 )
@@ -147,10 +144,9 @@ def build_volatile_tail(
     unreadable_media: bool = False,
     local_clock: str = "",
     activity_recency: str = "",
-    include_rule_anchor: bool = True,
     **kwargs: Any,
 ) -> str:
-    """Assemble high-churn objective prompt directives to append at the end of user messages."""
+    """Assemble objective volatile directives (without static rule boilerplate) for tail injection."""
     del kwargs
     lines: list[str] = []
     if unreadable_media:
@@ -159,15 +155,12 @@ def build_volatile_tail(
         lines.append(local_clock.strip())
     if activity_recency and activity_recency.strip():
         lines.append(activity_recency.strip())
-    if include_rule_anchor:
-        lines.append(VOLATILE_RULE_ANCHOR)
     return "\n".join(lines)
 
 
 __all__ = [
     "COARSE_PERIOD_BANDS",
     "MEDIA_ANTI_HALLUCINATION_CUE",
-    "VOLATILE_RULE_ANCHOR",
     "build_activity_recency_hint",
     "build_volatile_tail",
     "coarse_period_for_hour",

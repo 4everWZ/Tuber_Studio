@@ -9,7 +9,7 @@ from tuber_studio.app import create_app
 from tuber_studio.core.identity import provider_identity_messages
 from tuber_studio.core.models import Reply, resident_character_profile
 from tuber_studio.infra.inference.providers import single_system_messages
-from tuber_studio.persona.characters.front_persona import front_identity, persona_instructions
+from tuber_studio.persona.characters.front_persona import front_identity
 from tuber_studio.persona.context.message_builder import build_messages
 
 
@@ -49,18 +49,18 @@ async def test_chat_model_packet_keeps_account_out_and_uses_current_question(
         dumped = json.dumps(wire, ensure_ascii=False)
         assert "运营账号探针" not in dumped
         assert "工坊号主" not in dumped
-        assert runtime.character["core"]["identity"] in wire[0]["content"]
-        if temporary or semantic:
-            assert "【身份与账号】" in wire[0]["content"]
-            assert "绑定账号所有者：绑定号主 (UID:101)" in wire[0]["content"]
-            assert "当前平台账号：运营频道 (UID:202)" in wire[0]["content"]
-            assert "【角色外壳】" in wire[0]["content"]
+        assert runtime.character["name"] in wire[0]["content"]
+        joined = json.dumps(wire, ensure_ascii=False)
+        assert "硬边界：" in wire[0]["content"]
+        assert "当前角色卡" not in joined
+        if semantic:
+            assert "<runtime_directive>" in wire[0]["content"]
+            assert "绑定号主" in wire[0]["content"]
+            assert "运营频道(logged_in)" in wire[0]["content"]
         else:
-            assert wire[0]["content"].count(persona_instructions(runtime.character)) == 1
-            identities = next(row["content"].split("私聊参与者：", 1)[1] for row in wire if "私聊参与者：" in row["content"])
-            facts = json.loads(identities.splitlines()[0])
-            assert facts["bilibili_owner"] == {"uid": "101", "name": "绑定号主"}
-            assert (facts["operating_account"]["uid"], facts["operating_account"]["name"]) == ("202", "运营频道")
+            assert "<runtime_directive>" in joined
+            assert "绑定号主" in joined
+            assert "运营频道(logged_in)" in joined
 
     question = "帮我数一下有几个字。"
     if semantic:
@@ -95,7 +95,11 @@ async def test_chat_model_packet_keeps_account_out_and_uses_current_question(
     dialogue = [m["content"] for m in calls[-1] if m["role"] != "system"]
     assert question in dialogue[-1]
     if temporary:
-        assert dialogue[-3:-1] == ["上一句在这里", "我在听"]
+        if semantic:
+            assert dialogue[-3:-1] == ["上一句在这里", "我在听"]
+        else:
+            assert "<runtime_directive>" in dialogue[-2]
+            assert dialogue[-4:-2] == ["上一句在这里", "我在听"]
     assert "运营账号探针" in json.dumps(provider_identity_messages(provider, []), ensure_ascii=False)
     await app.state.bilibili_account.adapter.close()
     app.state.store.close()
@@ -230,6 +234,7 @@ def test_message_builder_calibrates_comment_draft_vs_operator_chat(settings):
     assert "模板化重复起手式" not in comment_msgs[1]["content"]
     assert "白饭已经揭盖" not in comment_msgs[1]["content"]
     assert "绝不说脏话" in comment_msgs[1]["content"]
+    assert "affinity" not in comment_msgs[2]["content"]
 
     chat_msgs = build_messages(aqua, {"event_id": "e2", "text": "今天咋样"}, {}, "operator_chat")
     assert "怎么顺口自然怎么聊" in chat_msgs[1]["content"]

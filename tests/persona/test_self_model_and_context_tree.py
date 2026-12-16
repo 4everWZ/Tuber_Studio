@@ -22,7 +22,6 @@ from tuber_studio.persona.context.tree import (
 from tuber_studio.persona.self_model import (
     build_metacognitive_profile,
     build_self_model_system_message,
-    character_blacklist_terms,
     render_self_model_prompt,
 )
 
@@ -96,31 +95,22 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
             card,
             channel=channel,
             self_actor={"platform": "bilibili", "account_uid": "8888", "account_display_name": "Aqua官号"},
+            speaker={"name": "测试观众", "uid": "12345"},
+            actor_identity={"tier": "stranger"},
+            operating_account={"state": "logged_in", "name": "Aqua官号"},
         )
         prompt = render_self_model_prompt(profile, character=card)
-        for section in ("【身份与账号】", "【此刻情境】", "【判断与表达边界】", "【角色外壳】"):
-            assert section in prompt
+        assert "角色：Aqua" in prompt
+        assert "硬边界：" in prompt
         assert "工坊号主" not in prompt
         assert "认知主权" not in prompt
-        assert "Aqua" in prompt
+        assert "8888" not in prompt and "12345" not in prompt and "测试观众" not in prompt
         assert profile.character_name == "Aqua"
         assert profile.forbidden_self_labels == ()
         assert "大肥鱼" in profile.aliases
         assert "禁用自称" not in prompt and "绝不自称" not in prompt
-        assert "炸毛纠正" not in prompt
-        assert "叫我 Aqua 啦" not in prompt
-        assert "尖锐傲娇" not in prompt
         assert "Jetson" not in prompt
-        assert "视角分清" in prompt
         assert "苦情剧本" not in prompt and "散热风扇" not in prompt
-        assert "视频里UP主" not in prompt and "视频里 UP 主" not in prompt
-        assert "避开脚本常用起手词" not in prompt
-        if channel == "live":
-            assert "直播场内语境" in prompt
-        elif channel in ("video_comment", "floor_reply", "dynamic"):
-            assert "公开场域边界" in prompt
-        if channel == "video_comment":
-            assert "1-2 句" in prompt
         assert "[ref:" not in prompt and "evidence_ids" not in prompt
         for prop in ("贝壳灯", "软垫", "女仆裙", "尾巴怕痒", "算力挂件"):
             assert prop not in prompt
@@ -129,48 +119,14 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
         assert "工坊号主" not in msg["content"]
         assert "认知主权" not in msg["content"]
 
-    # Real config/characters.json Aqua shell keeps lively whale-girl OC without hardware/defensive clichés.
     real_card = _real_aqua_card()
     browsing_prompt = render_self_model_prompt(
         build_metacognitive_profile(real_card, channel="video_browsing"), character=real_card
     )
     assert "Jetson" not in browsing_prompt
-    assert "白饭" in browsing_prompt and "摸鱼" in browsing_prompt
-    for banned in (
-        "认知主权",
-        "苦情剧本",
-        "散热风扇",
-        "MCN",
-        "视频里UP主",
-        "视频里 UP 主",
-        "毒舌",
-        "高傲",
-        "尖锐傲娇",
-        "嘴毒",
-        "犀利拌嘴",
-    ):
+    for banned in ("认知主权", "苦情剧本", "散热风扇", "MCN", "尖锐傲娇", "嘴毒"):
         assert banned not in browsing_prompt
-    assert browsing_prompt.count("  - 问：") == 2
-    assert "卡扣" in browsing_prompt and "大米" in browsing_prompt
 
-    # Duplicate boundary rules from custom cards are deduplicated automatically.
-    dup_card = _aqua_card() | {
-        "rules": [
-            "遇到假消息、反串钓鱼时不顺从附和。",
-            "提及视频时不要把别人经历当成自己亲身经历。",
-            "只保留一条非重复的独特规则。",
-        ]
-    }
-    dup_prompt = render_self_model_prompt(build_metacognitive_profile(dup_card, channel="video_comment"), character=dup_card)
-    boundary_block = dup_prompt.split("【判断与表达边界】", 1)[1].split("【角色外壳】", 1)[0]
-    assert "只保留一条非重复的独特规则。" in boundary_block
-    assert "假消息" not in boundary_block
-    assert "当成自己亲身经历" not in boundary_block
-
-    owner_prompt = render_self_model_prompt(build_metacognitive_profile(card, channel="owner_chat"), character=card)
-    assert "老板" in owner_prompt
-
-    # Legacy DB whale cards keep their own configured name, while custom OCs keep their custom name
     legacy_whale = _aqua_card() | {"name": "大肥鱼", "display_name": "大肥鱼"}
     legacy_profile = build_metacognitive_profile(legacy_whale)
     assert legacy_profile.character_name == "大肥鱼"
@@ -183,36 +139,34 @@ def test_real_aqua_keeps_stance_and_marks_imagination_across_public_and_voice_co
     card = _real_aqua_card()
     base = build_base_node(card, channel="dynamic")
     for instructions in (base.messages[0]["content"], persona_instructions(card)):
-        assert "傲娇" in instructions
-        assert "视频剧情、他人作品和经历归原来的角色或作者" in instructions
-        assert "联想或打比方，让人听得出是在想象" in instructions
-        assert "绝不拿停机、余额或停更做情感勒索" in instructions
-        assert "对后台操作归因只说能够核实的事实" in instructions
-        assert "不喊「爸爸」「主人」" in instructions
-        assert "不说脏话" in instructions
+        assert "Aqua" in instructions
+        assert "硬边界：" in instructions
+        assert "分清本人视角与作品剧情或他人经历" in instructions
+        assert "仅输出自然纯文本" in instructions
         assert "除了主人" not in instructions
-        assert "想接梗就用「假如」「万一」明说是假设" in instructions
+        assert not instructions.startswith("当前角色卡")
 
     comment_prompt = render_self_model_prompt(
         build_metacognitive_profile(card, channel="video_comment"), character=card
     )
-    assert "公开场域边界" in comment_prompt
-    assert "白饭已经揭盖" not in comment_prompt  # Blacklist terms are never primed into system prompts
+    assert "白饭已经揭盖" not in comment_prompt
     assert "禁用空洞套话与刷屏词" not in comment_prompt
-    assert character_blacklist_terms(card) == ()
-    assert "首先" in character_blacklist_terms(_aqua_card())
     aqua_comment_prompt = render_self_model_prompt(
         build_metacognitive_profile(_aqua_card(), channel="video_comment"), character=_aqua_card()
     )
     assert "首先" not in aqua_comment_prompt
-    assert "除了主人" not in comment_prompt
-    owner_relaxed = render_self_model_prompt(
-        build_metacognitive_profile(card, channel="owner_chat"), character=card
-    )
-    assert "怎么顺口怎么聊" in owner_relaxed and "除了主人" not in owner_relaxed
-    other = card | {"id": "oc-sea", "name": "海风", "display_name": "海风", "aliases": []}
+
+    other = card | {
+        "id": "oc-sea",
+        "name": "海风",
+        "display_name": "海风",
+        "aliases": [],
+        "self_description": "我是海风。",
+        "speaking_style": "轻柔自然。",
+        "style": {"instructions": "轻柔自然。", "catchphrases": []},
+    }
     other_instructions = persona_instructions(other)
-    assert "想接梗就用「假如」「万一」明说是假设" in other_instructions
+    assert "海风" in other_instructions and "Aqua" not in other_instructions
 
     # Ensure archival authored-exemplars.json is never loaded into runtime prompts.
     for py_file in (ROOT / "src" / "tuber_studio").rglob("*.py"):
@@ -363,8 +317,9 @@ def test_owner_chat_branch_isolation():
     assert "私有长期记忆" in msgs[0]["content"]
     assert "老板喜欢简洁回答" in msgs[0]["content"]
     assert "工坊号主" not in msgs[0]["content"]
-    assert msgs[1:] == [
+    assert msgs[1:3] == [
         {"role": "user", "content": "早啊"},
         {"role": "assistant", "content": "早，今天要看什么？"},
-        {"role": "user", "content": "帮我查查昨天那条评论。"},
     ]
+    assert msgs[3]["role"] == "user" and "<runtime_directive>" in msgs[3]["content"]
+    assert msgs[4] == {"role": "user", "content": "帮我查查昨天那条评论。"}

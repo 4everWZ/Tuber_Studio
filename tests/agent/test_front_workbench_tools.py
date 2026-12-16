@@ -66,9 +66,13 @@ async def test_owner_identity_uses_current_binding_with_stale_chat_history(studi
         assert schema["title"] == "FrontDialogueReply"
         if messages[-1]["content"] == "你住在哪里？":
             return {"reply_markdown": "我住在 Jetson 里。"}
-        existence = messages[0]["content"].split("【身份与账号】", 1)[1].split("【此刻情境】", 1)[0]
-        assert "Jetson" not in existence
-        has_owner = "绑定账号所有者：新号主 (UID:123)" in existence
+        directive = next(
+            (m["content"] for m in reversed(messages) if "<runtime_directive>" in str(m.get("content") or "")),
+            messages[-2]["content"] if len(messages) >= 2 else messages[0]["content"],
+        )
+        assert "Jetson" not in messages[0]["content"]
+        assert "Jetson" not in directive
+        has_owner = "绑定账号所有者：新号主 (UID:123)" in directive
         return {"reply_markdown": "我的主人是新号主呀。" if has_owner else "我还没有绑定 B 站主人呀。"}
 
     monkeypatch.setattr(runtime.llm, "generate_assistant_json", generate, raising=False)

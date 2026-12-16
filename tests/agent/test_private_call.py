@@ -17,7 +17,7 @@ from tuber_studio.app import create_app
 from tuber_studio.core.identity import operating_account_facts, private_participant_instructions
 from tuber_studio.core.store import editable_character
 from tuber_studio.live.session import voice_bridge
-from tuber_studio.persona.characters.front_persona import persona_instructions
+from tuber_studio.persona.runtime import PersonaPromptCompiler
 
 
 def test_public_mount_keeps_the_shell_assets_auth_and_call_tickets_together(settings, monkeypatch):
@@ -295,9 +295,21 @@ async def test_call_uses_the_same_complete_role_card_across_topics(settings, mon
                 style={"instructions": "旧卡风格长段，后面还有旧示例。"},
                 lore=[{"keywords": ["白塔码头"], "text": passage}, {"keywords": ["北岭茶馆"], "text": unrelated}])
     runtime.store.replace_character(card)
-    base = "\n".join([persona_instructions(runtime.character), private_participant_instructions(
-        runtime.character, operating_account=operating_account_facts(runtime.account.status()))])
+    compiler = PersonaPromptCompiler()
+    base = "\n".join([
+        compiler.compile_voice_instructions(
+            runtime.character,
+            scene_key="chat",
+            tier="ACQUAINTANCE",
+            channel="private_call",
+            owner_address=runtime.character.get("owner_address") or (runtime.character.get("bilibili_owner") or {}).get("name"),
+        ),
+        private_participant_instructions(
+            runtime.character, operating_account=operating_account_facts(runtime.account.status())
+        ),
+    ])
     assert all(word in base for word in ("码头看守", "轻声慢讲", runtime.character["name"]))
+    assert "当前角色卡" not in base
     monkeypatch.setattr(private_call, "private_service", lambda settings: ("https://voice.example", "test-key"))
 
     async def mint(*args):
@@ -315,7 +327,8 @@ async def test_call_uses_the_same_complete_role_card_across_topics(settings, mon
         assert (await ticket(temporary=True, topic=query))["instructions"] == base
         explicit = await ticket(topic=query)
         assert explicit["instructions"] == base
-        assert all(base.count(text) == 1 for text in (passage, unrelated, "码头看守", card["core"]["identity"]))
+        assert passage not in base and unrelated not in base
+        assert base.count("码头看守") == 1
         turn = str(uuid4())
         (await client.post("/api/v1/agent/chat", json={
             "request_id": turn, "message": query, "intent": {"action": "chat"},

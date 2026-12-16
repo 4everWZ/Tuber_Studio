@@ -106,10 +106,15 @@ def resolve_actor_identity(
     self_uid_str = str(self_uid).strip() if self_uid is not None else ""
     social = social_relation if isinstance(social_relation, dict) else {}
     rel_view = relationship_view if isinstance(relationship_view, dict) else {}
-    try:
-        affinity = int(rel_view.get("affinity", 0) or 0)
-    except (TypeError, ValueError):
-        affinity = 0
+    raw_tier = str(rel_view.get("tier") or "").strip().upper()
+    if raw_tier:
+        is_familiar = bool(uid_str and raw_tier in {"FAMILIAR", "CLOSE"})
+    else:
+        try:
+            legacy_affinity = int(rel_view.get("affinity", 0) or 0)
+        except (TypeError, ValueError):
+            legacy_affinity = 0
+        is_familiar = bool(uid_str and legacy_affinity >= 60)
     trusted_set = {str(item).strip() for item in (trusted_uids or ()) if str(item or "").strip()}
     all_owner_uids = owner_uids(character) if platform_str == "bilibili" else ()
 
@@ -120,7 +125,6 @@ def resolve_actor_identity(
     is_following = bool(uid_str and (social.get("following") or is_mutual))
     is_follower = bool(uid_str and (social.get("follower") or is_mutual))
     is_trusted = bool(uid_str and (uid_str in trusted_set or is_special))
-    is_familiar = bool(uid_str and affinity >= 60)
 
     if is_owner:
         tier: ActorTier = "bound_owner"
@@ -148,7 +152,6 @@ def resolve_actor_identity(
         "is_following": is_following,
         "is_follower": is_follower,
         "is_familiar": is_familiar,
-        "affinity": affinity,
     }
     if is_owner and isinstance(character, dict):
         result["owner_address"] = owner_address_label(character)

@@ -97,29 +97,8 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert {"Aqua", "本鱼", "本鲸"} <= set(main["style"]["catchphrases"])
     assert "大肥鱼" not in main["style"]["catchphrases"]
     assert "胖鱼" not in main["style"]["catchphrases"]
-    assert {
-        "讨饭",
-        "讨白饭",
-        "哦鲸鲸",
-        "这设定太损了",
-        "先吃为敬",
-        "白饭已经揭盖",
-        "我记下了",
-        "比刚才稳",
-        "你自己掂量",
-        "这条我认",
-        "这话我认",
-        "我接下了",
-        "不得不说",
-        "值得一看",
-        "感谢分享",
-        "学到了",
-        "受教了",
-    } <= set(main["core"]["blacklist"])
-    assert "大肥鱼" not in main["core"]["blacklist"]
-    assert "胖鱼" not in main["core"]["blacklist"]
-    assert "白饭" not in main["core"]["blacklist"]
-    assert "Jetson" not in main["core"]["blacklist"]
+    assert "blacklist" not in main["core"]
+    assert "variants" not in main["core"]
     from tuber_studio.persona.characters.presets import _LEGACY, _REPLACEMENTS
     assert _fingerprint(main) in _REPLACEMENTS["whale"]
     assert "7d18b55dfb290aca906b2de929105a88f0bb7c8fa5ea8269899c187d822c5570" in _LEGACY["whale"]
@@ -171,9 +150,8 @@ def test_character_sources_stay_out_of_prompt_and_lore_is_bounded():
     assert context["active_lore"] == []
     assert all(source not in "\n".join(m["content"] for m in messages) for source in role["sources"])
     assert role["license_status"] not in "\n".join(m["content"] for m in messages)
-    fixed = json.loads(messages[0]["content"].split("角色设定：", 1)[1])
-    assert fixed["core"] == role["core"]
-    assert "\n".join(msg["content"] for msg in messages).count(role["core"]["examples"][0]["reply"]) == 1
+    assert role["name"] in messages[0]["content"]
+    assert "当前角色卡" not in messages[0]["content"]
     role_with_lore = role | {
         "lore": [
             {"keywords": ["珊瑚"], "text": "珊瑚故事一"},
@@ -432,9 +410,8 @@ def test_whale_preset_rejects_dafeiyu_self_reference_and_upgrades_from_prior_see
     role = presets()[0]
     assert role["name"] == "Aqua" and role["display_name"] == "Aqua"
     assert "大肥鱼" not in role["style"]["catchphrases"]
-    assert "大肥鱼" not in role["core"]["blacklist"]
-    assert "胖鱼" not in role["core"]["blacklist"]
-    assert "好感度" in role["core"]["identity"] and "绝不自称" not in role["core"]["identity"]
+    assert "blacklist" not in role["core"]
+    assert "好感度" not in role["core"]["identity"] and "绝不自称" not in role["core"]["identity"]
     assert all("绝不自称" not in rule for rule in role["rules"])
     assert "Aqua" in role["self_description"]
     assert "大肥鱼" not in role["self_description"]

@@ -14,13 +14,13 @@ from ...core.store import dump
 from ...core.turns import model_request_guard
 from ...persona.characters.embodiment import visual_self_anchor_enabled
 from ...persona.context.temporal import format_volatile_clock
-from ...persona.control_specs import always_on_activity_enabled
+from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
 from ...persona.memory.activity_state import AlwaysOnActivityService
+from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
 from ..tasks.history import history_preference
 from .assistant_output import AssistantTextStream, assistant_markdown, clock_readout, workbench_fields
 from .context import ChatContext
-from .l2_bridge import build_owner_system_prefix
 from .lookup import operator_facts, workshop_lookup
 from .lookup.personal_agent import object_scope
 from .models import ChatIntent, DeliveryPacket, chat_model_provider, text_generation_slot
@@ -79,12 +79,52 @@ async def _generate_plain_text(provider, messages, *, max_tokens, on_content=Non
     return generated.spoken_text.strip()
 
 
-def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memories=(), task_summaries=(),
-                          account_facts=None, temporary=False, history_enabled=True, clock_hint="",
-                          activity_state="", local_clock="", visual_anchor_blocks=()):
+def _append_owner_binding_to_directive(directive: str, char: dict) -> str:
+    owner_info = char.get("bilibili_owner") if isinstance(char, dict) else None
+    if isinstance(owner_info, dict) and str(owner_info.get("uid") or "").strip():
+        owner_line = f"绑定账号所有者：{owner_info.get('name') or ''} (UID:{owner_info['uid']})".strip()
+    else:
+        owner_line = "绑定账号所有者：未绑定"
+    if "</runtime_directive>" in directive:
+        return directive.replace("</runtime_directive>", f"{owner_line}\n</runtime_directive>", 1)
+    return f"{directive}\n{owner_line}"
+
+
+def _thin_system_messages(
+    char,
+    request_id,
+    user_text,
+    *,
+    notes=(),
+    unified_memories=(),
+    task_summaries=(),
+    account_facts=None,
+    temporary=False,
+    history_enabled=True,
+    clock_hint="",
+    activity_state="",
+    local_clock="",
+    visual_anchor_blocks=(),
+    scene_mode=None,
+    tier="FAMILIAR",
+    affect_projection=None,
+    actor_identity=None,
+    history=(),
+    compiler=None,
+    include_directive=True,
+):
+    del request_id, user_text
     owner = owner_address_label(char)
     ref = owner if owner != "你" else "对方"
-    role = build_owner_system_prefix(char, request_id, user_text, account_facts=account_facts)
+    active_compiler = compiler or PersonaPromptCompiler()
+    resolved_scene = normalize_scene_mode(scene_mode, default="chat") if scene_mode else "chat"
+    layer0 = active_compiler.compile_core_identity(char)
+    layer1 = active_compiler.compile_mounted_skills(
+        char,
+        scene_key=resolved_scene,
+        tier=tier,
+        channel="owner_chat",
+    )
     instruction = (
         f"你是{char['name']}。只负责自然接话与角色语气陪伴，直接用第一人称纯文字回复（禁止输出 JSON 或内部标签）。"
         "只用中文自然口吻回复，不要附带英文说明或元注释。"
@@ -93,7 +133,8 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
     )
     if not temporary and not history_enabled:
         instruction += f"本轮只提供当前对话；若{ref}问及早先私聊记录而未附带上下文，请直接请{ref}点名或复述相关内容。"
-    messages = [*role, {"role": "system", "content": instruction}]
+    sys_blocks = [block for block in (layer0, layer1, instruction) if block]
+    messages = [{"role": "system", "content": "\n\n".join(sys_blocks)}]
     if not temporary and visual_anchor_blocks:
         anchor_parts = [dict(part) for part in visual_anchor_blocks if isinstance(part, dict)]
         if anchor_parts:
@@ -119,17 +160,28 @@ def _thin_system_messages(char, request_id, user_text, *, notes=(), unified_memo
                 for entry in notes
             ]),
         })
-    if activity_state and str(activity_state).strip():
-        messages.append({"role": "user", "content": str(activity_state).strip()})
     if task_summaries:
         messages.append({
             "role": "user",
             "content": "当前活跃或近期交办摘要（仅供参考，禁止虚构未交付成果）：" + dump(task_summaries[:3]),
         })
-    if clock_hint:
-        messages.append({"role": "user", "content": clock_hint})
-    elif local_clock and str(local_clock).strip():
-        messages.append({"role": "user", "content": str(local_clock).strip()})
+    if history:
+        messages.extend(PersonaPromptCompiler.strip_runtime_directives(history))
+    if include_directive:
+        resolved_ident = actor_identity or {"tier": "bound_owner", "owner_address": owner, "is_owner": True}
+        directive = _append_owner_binding_to_directive(
+            active_compiler.compile_ephemeral_directive(
+                tier=tier,
+                affect_projection=affect_projection,
+                speaker={"name": owner},
+                actor_identity=resolved_ident,
+                operating_account=account_facts,
+                local_clock=clock_hint or local_clock or None,
+                activity_state=activity_state or None,
+            ),
+            char,
+        )
+        messages.append({"role": "system", "content": directive})
     return messages
 
 
@@ -196,6 +248,26 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         and callable(getattr(embodiment, "build_visual_anchor_block", None))
     ):
         visual_anchor_blocks = embodiment.build_visual_anchor_block(char["id"])
+    persona_rt = getattr(runtime, "persona_runtime", None)
+    compiler = getattr(persona_rt, "compiler", None) or PersonaPromptCompiler()
+    affect_buf = getattr(persona_rt, "affect", None)
+    scene_mode = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
+    owner_addr = owner_address_label(char)
+    actor_identity = {"tier": "bound_owner", "owner_address": owner_addr, "is_owner": True}
+    tier = "FAMILIAR"
+    relationships = getattr(runtime, "relationships", None)
+    if not data.temporary and relationships is not None:
+        owner_uid = str((char.get("bilibili_owner") or {}).get("uid") or "").strip()
+        rel_platform = "bilibili" if owner_uid else "studio"
+        rel_uid = owner_uid or "owner"
+        acct_uid = str((account_facts or {}).get("uid") or account or "")
+        rel_dir = relationships.prompt_directive_view(char["id"], rel_platform, rel_uid, account_id=acct_uid)
+        rel_tier = str(rel_dir.get("tier") or "")
+        if rel_tier and rel_tier != "STRANGER":
+            tier = rel_tier
+    affect_key = f"owner_chat:{char['id']}:{account or ''}"
+    affect_projection = affect_buf.project_directive(affect_key) if affect_buf is not None else None
+
     prefix = _thin_system_messages(
         char,
         request_id,
@@ -210,6 +282,12 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         activity_state=activity_summary,
         local_clock=local_clock,
         visual_anchor_blocks=visual_anchor_blocks,
+        scene_mode=scene_mode,
+        tier=tier,
+        affect_projection=affect_projection,
+        actor_identity=actor_identity,
+        compiler=compiler,
+        include_directive=False,
     )
     if fictional_life:
         prefix.append({"role": "user", "content": "【角色故事里的虚构日常】\n" + dump(fictional_life)})
@@ -224,6 +302,21 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         current_content = dump({"task": discussed_facts, "message": data.message})
     else:
         current_content = data.message
+    directive_msg = {
+        "role": "system",
+        "content": _append_owner_binding_to_directive(
+            compiler.compile_ephemeral_directive(
+                tier=tier,
+                affect_projection=affect_projection,
+                speaker={"name": owner_addr},
+                actor_identity=actor_identity,
+                operating_account=account_facts,
+                local_clock=clock_hint or local_clock or None,
+                activity_state=activity_summary or None,
+            ),
+            char,
+        ),
+    }
     current = {"role": "user", "content": current_content}
 
     first_text = None
@@ -279,19 +372,21 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
             if provider is not prepared_provider:
                 raise HTTPException(409, "推理模型已切换，可重新发送")
             maximum = max(512, min(2048, getattr(provider, "config", {}).get("max_tokens", 1024)))
+            stripped_history = PersonaPromptCompiler.strip_runtime_directives(history)
             if discussed_facts is not None:
-                wire = [*prefix, current]
+                wire = [*prefix, directive_msg, current]
             elif uses_model_card:
                 if data.temporary:
-                    wire = await ChatContext.fit_assistant_history(provider, prefix, history, current, None, maximum)
+                    wire = await ChatContext.fit_assistant_history(provider, prefix, stripped_history, current, None, maximum)
+                    wire.insert(-1, directive_msg)
                 else:
-                    turns = [history[index:index + 2] for index in range(0, len(history), 2)]
+                    turns = [stripped_history[index:index + 2] for index in range(0, len(stripped_history), 2)]
                     wire = await runtime.context.prepare_transcript(
-                        context.scope(char), char, prefix, turns, [current], provider=provider,
+                        context.scope(char), char, prefix, turns, [directive_msg, current], provider=provider,
                         output_tokens=maximum, validate=check_transcript_scope,
                     )
             else:
-                wire = [*prefix, *history, current]
+                wire = [*prefix, *stripped_history, directive_msg, current]
             if streamable and (not discussed or not discussed.get("artifact")):
                 decoder = AssistantTextStream(deliver, plain=use_plain_decoder, allow_reply_only=not use_plain_decoder)
             check_transcript_scope()

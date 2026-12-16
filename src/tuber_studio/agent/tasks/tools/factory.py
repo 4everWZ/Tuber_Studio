@@ -38,7 +38,7 @@ from ....operations.facade import (
     update_full_video,
     video_clip_adapter,
 )
-from ....persona.characters.front_persona import character_names, persona_instructions
+from ....persona.characters.front_persona import character_names
 from ..archived_video import MountedArchive
 from ..clip_refinement import positive_subwindows, subwindow_brief
 from ..delivery import WINDOW_REVIEW_VERSION, DelegationError, accepted_window, evidence_index
@@ -179,8 +179,7 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
         character = runtime.character
         account = getattr(runtime, "account", None)
         facts = operating_account_facts(account.status()) if account else None
-        return "\n".join([persona_instructions(character),
-                          private_participant_instructions(character, operating_account=facts)])
+        return private_participant_instructions(character, operating_account=facts)
 
     async def request_json(messages, schema, *, max_tokens=1024):
         async with runtime.offline_generation("background"), asyncio.timeout(120):

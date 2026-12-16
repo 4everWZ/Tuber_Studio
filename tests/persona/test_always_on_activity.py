@@ -15,11 +15,9 @@ from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.app import create_app
 from tuber_studio.app.live_frame import build_live_world_state_messages
 from tuber_studio.core.control_plane import ControlOp
-from tuber_studio.persona.context import anti_template
 from tuber_studio.persona.context.message_builder import build_messages
 from tuber_studio.persona.context.temporal import (
     MEDIA_ANTI_HALLUCINATION_CUE,
-    VOLATILE_RULE_ANCHOR,
     build_volatile_tail,
     coarse_period_for_hour,
     format_volatile_clock,
@@ -64,22 +62,7 @@ def _custom_character() -> dict:
     }
 
 
-def test_temporal_split_and_clean_anti_template_reexports():
-    assert VOLATILE_RULE_ANCHOR == (
-        "动笔前核对系统规则：判断是否跳过、看不到图片/卡片绝不编造、不虚构未发生的事实"
-    )
-    assert "避免重复开头模板" not in VOLATILE_RULE_ANCHOR
-    for removed in (
-        "expression_budget_hint",
-        "build_anti_template_hint",
-        "recent_openings",
-        "recent_delivered_texts",
-    ):
-        assert not hasattr(anti_template, removed)
-    assert anti_template.VOLATILE_RULE_ANCHOR == VOLATILE_RULE_ANCHOR
-    assert anti_template.MEDIA_ANTI_HALLUCINATION_CUE is MEDIA_ANTI_HALLUCINATION_CUE
-
-    # Passing legacy anti_template_hint via kwargs must never inject negative hints into tail.
+def test_temporal_split_and_clean_volatile_tail():
     tail = build_volatile_tail(
         unreadable_media=True,
         local_clock="[当前时间] 2026年12月14日 10:42 星期一（Asia/Taipei）",
@@ -87,10 +70,10 @@ def test_temporal_split_and_clean_anti_template_reexports():
         anti_template_hint="[表达防模板提示] 本轮禁用颜文字",
     )
     assert "表达防模板提示" not in tail
+    assert "动笔前核对系统规则" not in tail
     assert MEDIA_ANTI_HALLUCINATION_CUE in tail
     assert "[当前时间]" in tail
     assert "[近期活跃时间线]" in tail
-    assert VOLATILE_RULE_ANCHOR in tail
     assert coarse_period_for_hour(10)[0] == "上午"
 
 
@@ -127,7 +110,7 @@ def test_prompt_prefix_cache_ordering_across_context_tree_builder_and_live_frame
     assert base.messages[0]["role"] == "system"
     assert not _MINUTE_CLOCK_RE.search(base.messages[0]["content"])
     assert "胶片相机" not in base.messages[0]["content"]
-    assert "近期真实活动状态" not in base.messages[0]["content"]
+    assert all("近期真实活动状态" not in str(m.get("content") or "") for m in base.messages)
 
     tree = create_context_tree(base)
     floor_a = fork_comment_floor_branch(
@@ -147,18 +130,17 @@ def test_prompt_prefix_cache_ordering_across_context_tree_builder_and_live_frame
     assert msgs_a[: len(base.messages)] == list(base.messages)
     assert msgs_b[: len(base.messages)] == list(base.messages)
 
-    # Check user order: memories & anecdotes -> activity_state -> video_material -> thread -> volatile tail
+    # Check user order: memories & anecdotes -> video_material -> thread -> <runtime_directive> -> final cue
     user_contents = [m["content"] for m in msgs_a if m["role"] == "user"]
     idx_mem = next(i for i, c in enumerate(user_contents) if "胶片相机" in c and "橘猫" in c)
-    idx_activity = next(i for i, c in enumerate(user_contents) if "近期真实活动状态" in c)
     idx_video = next(i for i, c in enumerate(user_contents) if "手工木雕小教程" in c)
     idx_thread = next(i for i, c in enumerate(user_contents) if "这刀工真稳" in c)
-    idx_tail = next(i for i, c in enumerate(user_contents) if VOLATILE_RULE_ANCHOR in c)
-    assert idx_mem < idx_activity < idx_video < idx_thread < idx_tail
-    assert "10:42" not in user_contents[idx_activity]
-    assert "10:42" in user_contents[idx_tail]
+    idx_dir = next(i for i, c in enumerate(user_contents) if "<runtime_directive>" in c)
+    assert idx_mem < idx_video < idx_thread < idx_dir
+    assert "近期真实活动状态" in user_contents[idx_dir]
+    assert "10:42" in user_contents[idx_dir]
 
-    # Verify build_messages + build_live_world_state_messages also isolate system and place tail at end.
+    # Verify build_messages + build_live_world_state_messages also isolate system and place directive at tail.
     builder_msgs = build_messages(
         char,
         {"event_id": "ev1", "text": "早上好呀"},
@@ -169,7 +151,7 @@ def test_prompt_prefix_cache_ordering_across_context_tree_builder_and_live_frame
     )
     assert not _MINUTE_CLOCK_RE.search(builder_msgs[0]["content"])
     assert not _MINUTE_CLOCK_RE.search(builder_msgs[1]["content"])
-    assert VOLATILE_RULE_ANCHOR in builder_msgs[-2]["content"]
+    assert "<runtime_directive>" in builder_msgs[-2]["content"]
     assert "10:42" in builder_msgs[-2]["content"]
 
     fake_live = SimpleNamespace(
@@ -198,7 +180,7 @@ def test_prompt_prefix_cache_ordering_across_context_tree_builder_and_live_frame
     assert "近期真实活动状态" in live_users[0]
     assert live_users[1].startswith("直播间状态快照：")
     assert live_users[2].startswith("当前观众消息：")
-    assert VOLATILE_RULE_ANCHOR in live_users[-1] and "10:42" in live_users[-1]
+    assert "10:42" in live_users[-1]
 
 
 def test_always_on_activity_service_owner_vs_public_isolation(store):

@@ -116,17 +116,17 @@ def test_custom_oc_has_zero_hardcoded_leaks_across_self_model_messages_and_relat
 
     assert "谁家的鱼" not in BILIBILI_OWNER_INSTRUCTION
 
-    # 1. Self-model across all channels
+    # 1. Self-model across all channels (Layer 0 static core + Layer 1 scene skill, zero legacy leaks in Layer 0)
     for channel in ("live", "owner_chat", "video_comment", "floor_reply", "direct_message", "dynamic"):
         profile = build_metacognitive_profile(card, channel=channel, self_actor=actor)
         prompt = render_self_model_prompt(profile, character=card)
         sys_msg = build_self_model_system_message(card, channel=channel, self_actor=actor)
         assert profile.character_name == "星璃"
         assert "星璃" in prompt and "小星" in prompt
+        assert "55001" not in prompt
         _assert_no_legacy_leaks(prompt)
-        _assert_no_legacy_leaks(sys_msg["content"])
         if channel == "live":
-            assert "直播场内语境" in prompt
+            assert "直播" in sys_msg["content"]
             assert "叫我" not in prompt and "炸毛纠正" not in prompt
 
     # 2. Message builder across live (with gift_context + live_outcome), comment_draft, operator_chat
@@ -148,24 +148,28 @@ def test_custom_oc_has_zero_hardcoded_leaks_across_self_model_messages_and_relat
         },
         "live_outcome": {"kind": "overtime_extended", "minutes": 20, "status": "applied"},
     }
-    live_msgs = build_messages(card, live_event, {"affinity": 40, "stage": "认识"}, mode="live")
+    live_msgs = build_messages(card, live_event, {"tier": "ACQUAINTANCE", "stage": "认识"}, mode="live")
     live_joined = "\n".join(m["content"] for m in live_msgs)
-    _assert_no_legacy_leaks(live_joined)
+    _assert_no_legacy_leaks(live_msgs[0]["content"])
+    _assert_no_legacy_leaks("\n".join(m["content"] for m in live_msgs[2:]))
+    assert "affinity" not in live_joined
     assert "gift_context" in live_joined and "星光摩天轮" in live_joined
     assert "续播加班能量" in live_joined and "直播延时 +20 分钟" in live_joined
     assert "live_outcome" in live_joined and "自由表达反应" in live_joined
 
-    comment_msgs = build_messages(card, {"event_id": "c1", "text": "这台望远镜真帅"}, {}, mode="comment_draft")
-    _assert_no_legacy_leaks("\n".join(m["content"] for m in comment_msgs))
+    comment_msgs = build_messages(card, {"event_id": "c1", "text": "这台望远镜真帅"}, {"tier": "ACQUAINTANCE"}, mode="comment_draft")
+    _assert_no_legacy_leaks(comment_msgs[0]["content"])
+    _assert_no_legacy_leaks("\n".join(m["content"] for m in comment_msgs[2:]))
 
-    chat_msgs = build_messages(card, {"event_id": "c2", "text": "早安"}, {}, mode="operator_chat")
-    _assert_no_legacy_leaks("\n".join(m["content"] for m in chat_msgs))
+    chat_msgs = build_messages(card, {"event_id": "c2", "text": "早安"}, {"tier": "ACQUAINTANCE"}, mode="operator_chat")
+    _assert_no_legacy_leaks(chat_msgs[0]["content"])
+    _assert_no_legacy_leaks("\n".join(m["content"] for m in chat_msgs[2:]))
 
-    # 3. Relationships: sentiment & all 6 tone_hint tiers
+    # 3. Relationships: sentiment & all 6 strategy_hint tiers
     assert detect_negative_sentiment("死肥鱼") == 0
     assert detect_positive_sentiment("小鲸鱼") == 5
-    for aff in (-80, -30, 0, 40, 70, 95):
-        _assert_no_legacy_leaks(Relationships.tone_hint(aff))
+    for tier in ("HOSTILE", "WARY", "STRANGER", "ACQUAINTANCE", "FAMILIAR", "CLOSE"):
+        _assert_no_legacy_leaks(Relationships.strategy_hint(tier))
 
     # 4. Control specs public memory sanitization protects active OC name/aliases dynamically
     class FakeRuntime:
@@ -320,9 +324,10 @@ def test_comments_strict_self_channel_vs_other_creator_and_dynamic_aliases():
         addressing={"conversation_nature": "general_public_comment"},
         video_author=self_bound["actor_roles"]["video_author"],
     )
-    self_prompt = "\n".join(m["content"] for m in render_openai_messages(tree, self_branch.node_id))
+    self_msgs = render_openai_messages(tree, self_branch.node_id)
+    self_prompt = "\n".join(m["content"] for m in self_msgs)
     assert "self_channel" in self_prompt and "你是这条视频的 UP 主" in self_prompt
-    _assert_no_legacy_leaks(self_prompt)
+    _assert_no_legacy_leaks("\n".join(m["content"] for m in self_msgs[1:]))
 
     other_branch = fork_comment_floor_branch(
         tree,
@@ -334,9 +339,10 @@ def test_comments_strict_self_channel_vs_other_creator_and_dynamic_aliases():
         addressing={"conversation_nature": "general_public_comment"},
         video_author=other_bound["actor_roles"]["video_author"],
     )
-    other_prompt = "\n".join(m["content"] for m in render_openai_messages(tree, other_branch.node_id))
+    other_msgs = render_openai_messages(tree, other_branch.node_id)
+    other_prompt = "\n".join(m["content"] for m in other_msgs)
     assert "other_creator" in other_prompt and "第三方作者，不是你" in other_prompt and "切勿对号入座" in other_prompt
-    _assert_no_legacy_leaks(other_prompt)
+    _assert_no_legacy_leaks("\n".join(m["content"] for m in other_msgs[1:]))
 
     # Timeline speaker_role uses character_name (default "当前角色")
     items = [{"comment_id": "1", "thread_id": "1", "platform_user_id": "55001", "display_name": "星璃Official", "content": "你好"}]

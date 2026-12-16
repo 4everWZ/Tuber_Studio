@@ -1,11 +1,13 @@
-"""Tests for Mount & Blade Warband style bidirectional [-100, +100] affinity and tiered storage."""
+"""Tests for FSM-based relationship tiers, cooldowns, legacy migration, and tiered storage."""
 
 from tuber_studio.persona.memory import relationships as relationships
 from tuber_studio.persona.memory.relationships import (
     Relationships,
     detect_negative_sentiment,
     detect_positive_sentiment,
+    is_familiar,
 )
+from tuber_studio.persona.runtime import CandidateBelief, SemanticEvent
 
 
 def test_detect_negative_sentiment():
@@ -19,61 +21,101 @@ def test_detect_negative_sentiment():
     assert detect_positive_sentiment("超喜欢！今天这期视频科普讲得真棒，一直支持你做下去！") == 25
 
 
-def test_warband_affinity_stages():
-    assert Relationships.stage(-100) == "宿敌"
-    assert Relationships.stage(-60) == "宿敌"
-    assert Relationships.stage(-59) == "恶感"
-    assert Relationships.stage(-20) == "恶感"
-    assert Relationships.stage(-19) == "陌生"
+def test_relationship_stages_and_is_familiar():
+    assert Relationships.stage("HOSTILE") == "宿敌"
+    assert Relationships.stage("WARY") == "戒备"
+    assert Relationships.stage("STRANGER") == "陌生"
+    assert Relationships.stage("ACQUAINTANCE") == "认识"
+    assert Relationships.stage("FAMILIAR") == "熟悉"
+    assert Relationships.stage("CLOSE") == "亲近"
+    # Legacy int fallback
+    assert Relationships.stage(-80) == "宿敌"
+    assert Relationships.stage(-30) == "戒备"
     assert Relationships.stage(0) == "陌生"
-    assert Relationships.stage(20) == "陌生"
-    assert Relationships.stage(30) == "认识"
-    assert Relationships.stage(59) == "认识"
-    assert Relationships.stage(60) == "熟悉"
-    assert Relationships.stage(89) == "熟悉"
-    assert Relationships.stage(90) == "特别熟悉"
-    assert Relationships.stage(100) == "特别熟悉"
-    for aff in (-80, -30, 0, 40, 70, 95):
-        hint = Relationships.tone_hint(aff)
+    assert Relationships.stage(40) == "认识"
+    assert Relationships.stage(70) == "熟悉"
+    assert Relationships.stage(95) == "亲近"
+
+    for tier in ("HOSTILE", "WARY", "STRANGER", "ACQUAINTANCE", "FAMILIAR", "CLOSE"):
+        hint = Relationships.strategy_hint(tier)
+        assert hint
         for leaked in ("大肥鱼", "胖鱼", "小鲸鱼", "Aqua", "叫 Aqua", "宿主"):
             assert leaked not in hint
-    assert "冷硬回怼" in Relationships.tone_hint(-80)
-    assert "疏离克制" in Relationships.tone_hint(-30)
-    assert "不对非针对自己的外号或话题对号入座" in Relationships.tone_hint(0)
-    assert "轻松熟络" in Relationships.tone_hint(40)
-    assert "松弛自在" in Relationships.tone_hint(70)
-    assert "最为亲近松弛" in Relationships.tone_hint(95)
+
+    assert is_familiar({"tier": "STRANGER"}) is False
+    assert is_familiar({"tier": "ACQUAINTANCE"}) is False
+    assert is_familiar({"tier": "FAMILIAR"}) is True
+    assert is_familiar({"tier": "CLOSE"}) is True
+    assert is_familiar(59) is False
+    assert is_familiar(60) is True
 
 
-def test_negative_affinity_reduction_and_clamping(store, monkeypatch):
+def test_fsm_observe_cooldown_legacy_migration_and_zero_raw_affinity(store, monkeypatch):
     relations = Relationships(store)
     character = store.character()
     args = (character["id"], "bilibili", "user_hostile_1", "黑粉头子")
 
     now = [1_000_000.]
     monkeypatch.setattr(relationships.time, "time", lambda: now[0])
-    assert relations.view(*args)["affinity"] == 0
-    assert relations.view(*args)["tone_hint"]
+    initial = relations.view(*args)
+    assert initial["tier"] == "STRANGER"
+    assert initial["stage"] == "陌生"
+    assert initial["strategy_hint"]
+    assert "affinity" not in initial
 
-    # Mild negative remark (-12)
+    # Mild negative remark -> TROLL_BAIT (-0.12 trust)
     view1 = relations.observe(*args, "comment:h1", "主播真菜，别叫了", account_id="900")
-    assert view1["affinity"] == -12
+    assert "affinity" not in view1
+    assert view1["tier"] == "STRANGER"
 
-    # Severe toxic remark inside 10s cooldown -> suppressed, then applied after 11s (-30)
-    assert relations.observe(*args, "comment:h2", "垃圾主播去死吧弱智", account_id="900")["affinity"] == -12
-    now[0] += 11
-    view2 = relations.observe(*args, "comment:h2-later", "今天只想让你去死", account_id="900")
-    assert view2["affinity"] == -42
+    # Severe toxic remark inside 120s cooldown for HOSTILE_ATTACK is not cooled yet (different event_type),
+    # then a second HOSTILE_ATTACK inside 120s cooldown IS suppressed until cooldown expires.
+    view2 = relations.observe(*args, "comment:h2", "垃圾主播去死吧弱智", account_id="900")
+    assert view2["tier"] == "WARY"
+    state_mid = relations.state_for(character["id"], "bilibili", "user_hostile_1", account_id="900")
+    trust_before_cd = state_mid.axes.trust
 
-    # Explicit large negative delta clamping at -100
-    view3 = relations.observe(*args, "comment:h3", "不可饶恕", account_id="900", delta=-150)
-    assert view3["affinity"] == -100
-    assert view3["stage"] == "宿敌"
+    relations.observe(*args, "comment:h2-cd", "今天只想让你去死", account_id="900")
+    state_during_cd = relations.state_for(character["id"], "bilibili", "user_hostile_1", account_id="900")
+    assert state_during_cd.axes.trust == trust_before_cd
 
-    # Explicit large positive delta clamping at +100
-    view4 = relations.observe(*args, "comment:h4", "弃暗投明，超大红包", account_id="900", delta=300)
-    assert view4["affinity"] == 100
-    assert view4["stage"] == "特别熟悉"
+    now[0] += 125
+    for idx in range(5):
+        now[0] += 125
+        relations.observe(*args, f"comment:h{idx + 3}", f"垃圾主播去死吧 {idx}", account_id="900")
+    hostile_view = relations.view(*args, account_id="900")
+    assert hostile_view["tier"] == "HOSTILE"
+    assert hostile_view["stage"] == "宿敌"
+
+    # Slow-path observer writeback + prompt_directive_view
+    applied = relations.apply_semantic_events(
+        character["id"],
+        "bilibili",
+        "user_hostile_1",
+        "黑粉头子",
+        [SemanticEvent(event_type="BOUNDARY_RESPECTED", confidence=0.9)],
+        account_id="900",
+        source_id="obs:1",
+        candidate_beliefs=[
+            CandidateBelief(subject="viewer", claim="喜欢看实况", confidence=0.95, explicit_user_stated=True)
+        ],
+    )
+    assert len(applied["verified_beliefs"]) == 1
+    directive = relations.prompt_directive_view(character["id"], "bilibili", "user_hostile_1", account_id="900")
+    assert set(directive) >= {"tier", "stage", "strategy_hint", "nickname", "verified_beliefs"}
+    assert "affinity" not in directive and "axes" not in directive
+
+    # Legacy SQLite row auto-converts via migrate_legacy_affinity
+    legacy_uid = store.ensure_user("bilibili", "legacy_72", "老朋友")
+    store.execute(
+        "INSERT OR REPLACE INTO account_relations VALUES(?,?,?,?)",
+        ("900", character["id"], legacy_uid, '{"affinity": 72, "nickname": "老王"}'),
+    )
+    migrated = relations.view(character["id"], "bilibili", "legacy_72", account_id="900")
+    assert migrated["tier"] == "FAMILIAR"
+    assert migrated["stage"] == "熟悉"
+    assert migrated["nickname"] == "老王"
+    assert "affinity" not in migrated
 
 
 def test_tiered_storage_transient_vs_persisted(store, monkeypatch):
@@ -83,18 +125,17 @@ def test_tiered_storage_transient_vs_persisted(store, monkeypatch):
     args = (*scope, "viewer")
     now = [1_000_000.]
     monkeypatch.setattr(relationships.time, "time", lambda: now[0])
-    assert relations.observe_live(*args, "鱼宝", "live:1", "今晚吃啥啊", account_id="900")["affinity"] == 5
-    assert relations.live_view(*args, account_id="900")["affinity"] == 5
-    assert relations.live_view(*args, account_id="901")["affinity"] == 0
-    assert relations.view(character_id, "bilibili", "viewer", account_id="900")["affinity"] == 0
+    v1 = relations.observe_live(*args, "鱼宝", "live:1", "今晚吃啥啊", account_id="900")
+    assert v1["tier"] == "STRANGER" and "affinity" not in v1
+    assert relations.live_view(*args, account_id="900")["tier"] == "STRANGER"
+    assert relations.live_view(*args, account_id="901")["tier"] == "STRANGER"
     assert not store.all("SELECT * FROM account_relations")
     assert not store.all("SELECT * FROM users")
     now[0] += 11
-    assert relations.observe_live(*args, "鱼宝", "live:1", "今晚吃啥啊", account_id="900")["affinity"] == 5
-    assert relations.observe_live(*args, "鱼宝", "live:2", "花了100", account_id="900", support=True)["affinity"] == 5
+    relations.observe_live(*args, "鱼宝", "live:1", "今晚吃啥啊", account_id="900")
+    relations.observe_live(*args, "鱼宝", "live:2", "花了100", account_id="900", support=True)
     relations.clear_live()
-    assert relations.live_view("s2", *args[1:], account_id="900")["affinity"] == 5
-    assert relations.view(character_id, "bilibili", "viewer", account_id="900")["affinity"] == 5
+    assert relations.view(character_id, "bilibili", "viewer", account_id="900")["tier"] == "STRANGER"
     assert len(store.all("SELECT * FROM account_relation_events")) == 1
 
 
@@ -106,13 +147,13 @@ def test_transient_lru_ttl_and_signed_bounds(store, monkeypatch):
     monkeypatch.setattr(relationships, "LIVE_SCORE_LIMIT", 2)
     for uid in ("u1", "u2"):
         relations.observe_live(*scope, uid, "同名", "live:1", "去死", account_id="900", delta=-60)
-    assert relations.live_view(*scope, "u1", account_id="900")["affinity"] == -50
+    now[0] += 125
+    relations.observe_live(*scope, "u1", "同名", "live:1b", "滚出去吧", account_id="900", delta=-60)
+    assert relations.live_view(*scope, "u1", account_id="900")["tier"] == "WARY"
     relations.observe_live(*scope, "u3", "同名", "live:1", "打招呼啦", account_id="900", delta=60)
-    assert relations.live_view(*scope, "u2", account_id="900")["affinity"] == 0
-    assert relations.live_view(*scope, "u3", account_id="900")["affinity"] == 50
-    now[0] += 11
-    assert relations.observe_live(*scope, "u1", "同名", "live:2", "滚出去", account_id="900", delta=-5)["affinity"] == -50
-    assert relations.observe_live(*scope, "u1", "同名", "live:3", "正常聊聊天", account_id="900", delta=10)["affinity"] == -40
+    assert relations.live_view(*scope, "u2", account_id="900")["tier"] == "STRANGER"
+    assert relations.live_view(*scope, "u3", account_id="900")["tier"] == "STRANGER"
     now[0] += relationships.LIVE_SCORE_TTL
-    assert relations.live_view(*scope, "u1", account_id="900")["affinity"] == 0
+    assert relations.live_view(*scope, "u1", account_id="900")["tier"] == "STRANGER"
     assert not store.all("SELECT * FROM account_relations")
+

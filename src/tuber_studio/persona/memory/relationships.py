@@ -1,30 +1,66 @@
-"""One OC/user relationship across channels; updates are program-owned and bounded."""
+"""One OC/user relationship across channels; updates are FSM-owned and bounded."""
+
+from __future__ import annotations
 
 import hashlib
 import json
 import re
 import time
 from collections import OrderedDict
-from typing import Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, StrictBool, StringConstraints, field_validator
 
 from ...core.models import StrictModel
 from ...core.store import dump
+from ..runtime.models import (
+    TIER_ORDER,
+    CandidateBelief,
+    FSMRules,
+    RelationshipState,
+    SemanticEvent,
+)
+from ..runtime.reducer import (
+    apply_semantic_event,
+    migrate_legacy_affinity,
+    reconcile_beliefs,
+    record_verified_session,
+)
+from ..runtime.rules_loader import load_fsm_rules
 
 LIVE_SCORE_TTL = 7200
 LIVE_SCORE_LIMIT = 2000
 SCORE_COOLDOWN = 10
 SCORE_DAILY_LIMIT = 50
 FAMILIAR_AFFINITY_THRESHOLD = 60
+FAMILIAR_TIERS = frozenset({"FAMILIAR", "CLOSE"})
+
+_DEFAULT_RULES: FSMRules | None = None
+_STATE_FIELDS = frozenset(RelationshipState.model_fields)
 
 
-def is_familiar(view_or_affinity) -> bool:
-    """Return True when a relationship view or numeric affinity reaches the familiar threshold (>= 60)."""
-    if isinstance(view_or_affinity, dict):
-        raw = view_or_affinity.get("affinity", 0)
+def _default_rules() -> FSMRules:
+    global _DEFAULT_RULES
+    if _DEFAULT_RULES is None:
+        _DEFAULT_RULES = load_fsm_rules()
+    return _DEFAULT_RULES
+
+
+def is_familiar(view_or_val: Any) -> bool:
+    """Return True when a relationship view/tier is FAMILIAR/CLOSE (or legacy int >= 60)."""
+    if isinstance(view_or_val, dict):
+        raw_tier = str(view_or_val.get("tier") or "").strip().upper()
+        if raw_tier:
+            return raw_tier in FAMILIAR_TIERS
+        raw = view_or_val.get("affinity", 0)
+    elif isinstance(view_or_val, str):
+        upper = view_or_val.strip().upper()
+        if upper in TIER_ORDER:
+            return upper in FAMILIAR_TIERS
+        raw = view_or_val
     else:
-        raw = view_or_affinity
+        raw = view_or_val
     try:
         return int(raw if raw is not None else 0) >= FAMILIAR_AFFINITY_THRESHOLD
     except (TypeError, ValueError):
@@ -74,7 +110,7 @@ def detect_memory_opt_out_command(text: str) -> Literal["forget", "remember"] | 
 def detect_negative_sentiment(text: str) -> int:
     """Detect hostile, toxic, or abusive input in live chat or comments.
 
-    Returns a widened negative delta (-12 or -30) or 0 if neutral/positive.
+    Returns a widened negative signal (-12 or -30) or 0 if neutral/positive.
     """
     text_clean = "".join(text.casefold().split())
     severe = ("去死", "滚出去", "nmsl", "cnm", "傻逼", "弱智", "恶心死了", "垃圾主播", "废物")
@@ -90,7 +126,7 @@ def detect_negative_sentiment(text: str) -> int:
 
 
 def detect_positive_sentiment(text: str) -> int:
-    """Detect positive engagement strength for Warband-style [-100, +100] swings."""
+    """Detect positive engagement strength for deterministic interaction signals."""
     if detect_negative_sentiment(text) < 0:
         return 0
     stripped = text.strip()
@@ -104,6 +140,119 @@ def detect_positive_sentiment(text: str) -> int:
     if has_warm or len(stripped) >= 40:
         return 15
     return 5
+
+
+def _signal_to_semantic_event(
+    text: str,
+    *,
+    source_id: str | None = None,
+    delta: int | None = None,
+    now: float,
+    live: bool = False,
+) -> tuple[SemanticEvent | None, int]:
+    """Map deterministic text sentiment or explicit delta into a bounded SemanticEvent."""
+    if delta is not None:
+        score = int(delta)
+        if score == 0:
+            return None, 0
+        if score <= -25:
+            ev_type = "HOSTILE_ATTACK"
+            conf = 0.95
+        elif score < 0:
+            ev_type = "TROLL_BAIT"
+            conf = 0.85
+        elif score >= 20:
+            ev_type = "WARM_ACKNOWLEDGEMENT"
+            conf = 0.9
+        else:
+            ev_type = "LIGHT_ENGAGEMENT"
+            conf = 0.85
+        return (
+            SemanticEvent(
+                event_type=ev_type,
+                confidence=conf,
+                evidence="explicit_signal",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            score,
+        )
+
+    neg = detect_negative_sentiment(text)
+    if neg <= -25:
+        return (
+            SemanticEvent(
+                event_type="HOSTILE_ATTACK",
+                confidence=0.95,
+                evidence="deterministic_severe_negative",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            neg,
+        )
+    if neg < 0:
+        return (
+            SemanticEvent(
+                event_type="TROLL_BAIT",
+                confidence=0.85,
+                evidence="deterministic_mild_negative",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            neg,
+        )
+
+    stripped = text.strip()
+    if len(stripped) >= 4 and len(set(stripped)) <= 1:
+        return (
+            SemanticEvent(
+                event_type="REPEATED_SPAM",
+                confidence=0.85,
+                evidence="deterministic_repeated_spam",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            -10,
+        )
+
+    if live and len(set(stripped)) < 4:
+        return None, 0
+
+    pos = detect_positive_sentiment(text)
+    if pos >= 25:
+        return (
+            SemanticEvent(
+                event_type="WARM_ACKNOWLEDGEMENT",
+                confidence=0.9,
+                evidence="deterministic_warm_positive",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            pos,
+        )
+    if pos >= 15:
+        return (
+            SemanticEvent(
+                event_type="WARM_ACKNOWLEDGEMENT",
+                confidence=0.82,
+                evidence="deterministic_positive",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            pos,
+        )
+    if pos > 0:
+        return (
+            SemanticEvent(
+                event_type="LIGHT_ENGAGEMENT",
+                confidence=0.8,
+                evidence="deterministic_light_engagement",
+                source_id=source_id,
+                timestamp=now,
+            ),
+            pos,
+        )
+    return None, 0
 
 
 ProfileEntry = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -124,9 +273,10 @@ class UserProfile(StrictModel):
 class Relationships:
     is_familiar = staticmethod(is_familiar)
 
-    def __init__(self, store):
+    def __init__(self, store, *, rules: FSMRules | None = None):
         self.store = store
-        self._live_scores = OrderedDict()
+        self._live_scores: OrderedDict[tuple[str, ...], dict[str, Any]] = OrderedDict()
+        self._rules = rules or _default_rules()
         store.execute(
             "CREATE TABLE IF NOT EXISTS relation_events(character_id TEXT,user_id INTEGER,source_id TEXT,content_hash TEXT,delta INTEGER,created_at REAL,PRIMARY KEY(character_id,user_id,source_id))"
         )
@@ -138,46 +288,74 @@ class Relationships:
         )
 
     @staticmethod
-    def stage(affinity):
-        if affinity <= -60:
-            return "宿敌"
-        if affinity <= -20:
-            return "恶感"
-        if affinity < 30:
-            return "陌生"
-        if affinity < 60:
-            return "认识"
-        if affinity < 90:
-            return "熟悉"
-        return "特别熟悉"
+    def stage(tier_or_affinity: str | int) -> str:
+        rules = _default_rules()
+        if isinstance(tier_or_affinity, str):
+            upper = tier_or_affinity.strip().upper()
+            if upper in rules.tiers:
+                return rules.tiers[upper].label
+        try:
+            migrated = migrate_legacy_affinity(int(tier_or_affinity))
+            return rules.tiers[migrated.tier].label
+        except (TypeError, ValueError):
+            return rules.tiers["STRANGER"].label
 
     @staticmethod
-    def tone_hint(affinity: int) -> str:
-        stage = Relationships.stage(affinity)
-        hints = {
-            "宿敌": "宿敌(-60以下)：关系敌对，保持明显戒备与冷淡硬气，不接对方玩笑，遇到挑衅直接冷硬回怼。",
-            "恶感": "恶感(-59~-20)：印象较差，语气疏离克制、略显不耐烦，不主动套近乎，遇到冒犯直接冷淡挡回。",
-            "陌生": "陌生(-19~29)：初次或较浅交集，保持礼貌自然与角色本色分寸，不贸然自来熟，也不对非针对自己的外号或话题对号入座。",
-            "认识": "认识(30~59)：已有些交情，语气轻松熟络、自然接梗交流，保持适度分寸与真诚互动。",
-            "熟悉": "熟悉(60~89)：比较熟络信任，交谈松弛自在、愿意多聊细节并照顾对方情绪，互相打趣也显自然。",
-            "特别熟悉": "特别熟悉(90+)：高度熟稔默契，语气最为亲近松弛、配合度高，彼此轻松玩梗或贴心照应都很自然。",
-        }
-        return hints[stage]
+    def strategy_hint(tier_or_affinity: str | int) -> str:
+        rules = _default_rules()
+        if isinstance(tier_or_affinity, str):
+            upper = tier_or_affinity.strip().upper()
+            if upper in rules.tiers:
+                return rules.tiers[upper].strategy_hint
+        try:
+            migrated = migrate_legacy_affinity(int(tier_or_affinity))
+            return rules.tiers[migrated.tier].strategy_hint
+        except (TypeError, ValueError):
+            return rules.tiers["STRANGER"].strategy_hint
 
-    def view(self, character_id, platform, uid, name="", *, account_id=""):
-        if not uid:
-            return {}
-        data = self._user_data(account_id, character_id, platform, uid)
-        return self._view_data(data)
+    def _state_from_data(self, data: dict[str, Any], *, actor_key: str = "default") -> RelationshipState:
+        resolved_actor = actor_key or "default"
+        if isinstance(data, dict) and data.get("schema_version") == 2:
+            payload = {k: v for k, v in data.items() if k in _STATE_FIELDS}
+            if not str(payload.get("actor_key") or "").strip():
+                payload["actor_key"] = resolved_actor
+            return RelationshipState.model_validate(payload)
+        if isinstance(data, dict) and "affinity" in data:
+            return migrate_legacy_affinity(
+                int(data.get("affinity", 0) or 0),
+                actor_key=resolved_actor,
+                verified_sessions=data.get("verified_sessions"),
+                now=data.get("updated_at"),
+            )
+        return RelationshipState(actor_key=resolved_actor)
 
-    def _view_data(self, data):
+    @staticmethod
+    def _dump_state(existing: dict[str, Any], state: RelationshipState) -> dict[str, Any]:
+        merged = dict(existing or {})
+        merged.pop("affinity", None)
+        merged.update(state.model_dump(mode="json"))
+        return merged
+
+    def _view_from_state(self, state: RelationshipState, data: dict[str, Any]) -> dict[str, Any]:
         if data.get("personalization_enabled") is False:
             return {}
-        affinity = max(-100, min(100, int(data.get("affinity", 0))))
-        result = {
-            "affinity": affinity,
-            "stage": self.stage(affinity),
-            "tone_hint": self.tone_hint(affinity),
+        tier_rule = self._rules.tiers[state.tier]
+        verified_beliefs = [
+            {
+                "belief_id": b.belief_id,
+                "subject": b.subject,
+                "claim": b.claim,
+                "status": b.status,
+            }
+            for b in state.beliefs
+            if b.status == "verified"
+        ]
+        result: dict[str, Any] = {
+            "tier": state.tier,
+            "stage": tier_rule.label,
+            "strategy_hint": tier_rule.strategy_hint,
+            "verified_sessions": state.verified_sessions,
+            "verified_beliefs": verified_beliefs,
             "nickname": data.get("nickname", ""),
         }
         if data.get("profile_confirmed_at"):
@@ -186,6 +364,65 @@ class Relationships:
                     result[key] = data[key]
         return result
 
+    def view(self, character_id, platform, uid, name="", *, account_id=""):
+        if not uid:
+            return {}
+        data = self._user_data(account_id, character_id, platform, uid)
+        if data.get("personalization_enabled") is False:
+            return {}
+        state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
+        return self._view_from_state(state, data)
+
+    def prompt_directive_view(
+        self,
+        character_id: str,
+        platform: str,
+        uid: str | None,
+        *,
+        account_id: str = "",
+    ) -> dict[str, Any]:
+        """Return discrete prompt-safe relationship summary (ZERO raw floats or numeric scores)."""
+        if not uid:
+            return {}
+        data = self._user_data(account_id, character_id, platform, uid)
+        if data.get("personalization_enabled") is False:
+            return {}
+        state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
+        tier_rule = self._rules.tiers[state.tier]
+        verified_beliefs = [
+            {"subject": b.subject, "claim": b.claim}
+            for b in state.beliefs
+            if b.status == "verified"
+        ]
+        result: dict[str, Any] = {
+            "tier": state.tier,
+            "stage": tier_rule.label,
+            "strategy_hint": tier_rule.strategy_hint,
+            "nickname": data.get("nickname", ""),
+            "verified_beliefs": verified_beliefs,
+        }
+        if data.get("profile_confirmed_at"):
+            for key in ("preferences", "important_events"):
+                if data.get(key):
+                    result[key] = list(data[key])
+        return result
+
+    def state_for(
+        self,
+        character_id: str,
+        platform: str,
+        uid: str | None,
+        *,
+        account_id: str = "",
+    ) -> RelationshipState:
+        """Read current RelationshipState (migrating legacy rows in-memory without DB write)."""
+        if not uid:
+            return RelationshipState(actor_key="default")
+        data = self._user_data(account_id, character_id, platform, uid)
+        if data.get("personalization_enabled") is False:
+            return RelationshipState(actor_key=f"{platform}:{uid}")
+        return self._state_from_data(data, actor_key=f"{platform}:{uid}")
+
     def _user_data(self, account_id, character_id, platform, uid):
         user = self.store.one("SELECT id FROM users WHERE platform=? AND platform_user_id=?", (platform, uid))
         return self._data(account_id, character_id, user["id"]) if user else {}
@@ -193,14 +430,33 @@ class Relationships:
     def profile(self, account_id, character_id, platform, uid):
         data = self._user_data(account_id, character_id, platform, uid)
         confirmed_at = data.get("profile_confirmed_at")
-        affinity = max(-100, min(100, int(data.get("affinity", 0))))
+        disabled = data.get("personalization_enabled") is False
+        state = (
+            RelationshipState(actor_key=f"{platform}:{uid}")
+            if disabled
+            else self._state_from_data(data, actor_key=f"{platform}:{uid}")
+        )
+        tier_rule = self._rules.tiers[state.tier]
+        verified_beliefs = [
+            {
+                "belief_id": b.belief_id,
+                "subject": b.subject,
+                "claim": b.claim,
+                "status": b.status,
+            }
+            for b in state.beliefs
+            if b.status == "verified"
+        ]
         return {
             "personalization_enabled": data.get("personalization_enabled", True),
             "nickname": data.get("nickname", ""),
             "preferences": data.get("preferences", []) if confirmed_at else [],
             "important_events": data.get("important_events", []) if confirmed_at else [],
-            "affinity": affinity,
-            "stage": self.stage(affinity),
+            "tier": state.tier,
+            "stage": tier_rule.label,
+            "strategy_hint": tier_rule.strategy_hint,
+            "verified_sessions": state.verified_sessions,
+            "verified_beliefs": verified_beliefs,
             "last_interaction_at": data.get("updated_at"),
             "confirmed_at": confirmed_at,
             "source": "operator_confirmed" if confirmed_at else None,
@@ -252,7 +508,7 @@ class Relationships:
         source_id: str,
         quote: str = "",
     ):
-        """Atomically opt a viewer out (clearing affinity/profile) or back in while keeping audit metadata & receipts."""
+        """Atomically opt a viewer out (clearing relationship state/profile) or back in while keeping audit metadata."""
         uid_str = str(uid or "").strip()
         if not uid_str:
             raise ValueError("需要有效的平台用户 ID")
@@ -296,6 +552,83 @@ class Relationships:
         row = self.store.one(f"SELECT data FROM {table} WHERE {where}", values)
         return json.loads(row["data"]) if row else {}
 
+    def apply_semantic_events(
+        self,
+        character_id: str,
+        platform: str,
+        uid: str | None,
+        name: str,
+        events: Sequence[SemanticEvent | dict[str, Any]],
+        *,
+        account_id: str = "",
+        source_id: str = "",
+        candidate_beliefs: Sequence[CandidateBelief | dict[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Slow-path writeback for NeutralObserverService using reducer + epistemic hygiene."""
+        if not uid:
+            return {}
+        user_id = self.store.ensure_user(platform, uid, name)
+        now = time.time()
+        where, values = self._scope(account_id, character_id, user_id)
+        relation_table = "account_relations" if account_id else "relations"
+        actor_key = f"{platform}:{uid}"
+        with self.store.db:
+            self.store.db.execute("BEGIN IMMEDIATE")
+            data = self._data(account_id, character_id, user_id)
+            if data.get("personalization_enabled") is False:
+                return {}
+            state = self._state_from_data(data, actor_key=actor_key)
+            for raw_ev in events or ():
+                ev = raw_ev if isinstance(raw_ev, SemanticEvent) else SemanticEvent.model_validate(raw_ev)
+                if source_id and not ev.source_id:
+                    ev = ev.model_copy(update={"source_id": source_id})
+                state = apply_semantic_event(state, ev, self._rules, now)
+            if candidate_beliefs:
+                normalized_candidates: list[CandidateBelief] = []
+                for raw_cand in candidate_beliefs:
+                    cand = raw_cand if isinstance(raw_cand, CandidateBelief) else CandidateBelief.model_validate(raw_cand)
+                    if source_id and not cand.source_id:
+                        cand = cand.model_copy(update={"source_id": source_id})
+                    normalized_candidates.append(cand)
+                state = reconcile_beliefs(state, normalized_candidates, now, self._rules)
+            updated = self._dump_state(data, state)
+            self.store.db.execute(
+                f"INSERT OR REPLACE INTO {relation_table} VALUES({','.join('?' for _ in (*values, ''))})",
+                (*values, dump(updated)),
+            )
+        return self._view_from_state(state, updated)
+
+    def record_verified_session(
+        self,
+        character_id: str,
+        platform: str,
+        uid: str | None,
+        *,
+        account_id: str = "",
+        name: str = "",
+        count: int = 1,
+    ) -> dict[str, Any]:
+        """Increment verified_sessions for an actor and re-evaluate tier promotion hysteresis."""
+        if not uid:
+            return {}
+        user_id = self.store.ensure_user(platform, uid, name)
+        now = time.time()
+        relation_table = "account_relations" if account_id else "relations"
+        _, values = self._scope(account_id, character_id, user_id)
+        with self.store.db:
+            self.store.db.execute("BEGIN IMMEDIATE")
+            data = self._data(account_id, character_id, user_id)
+            if data.get("personalization_enabled") is False:
+                return {}
+            state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
+            state = record_verified_session(state, self._rules, now, count=count)
+            updated = self._dump_state(data, state)
+            self.store.db.execute(
+                f"INSERT OR REPLACE INTO {relation_table} VALUES({','.join('?' for _ in (*values, ''))})",
+                (*values, dump(updated)),
+            )
+        return self._view_from_state(state, updated)
+
     def observe(
         self,
         character_id,
@@ -329,17 +662,25 @@ class Relationships:
                 f"SELECT * FROM {event_table} WHERE {where} AND created_at>?",
                 (*values, now - 86400),
             )
-            if delta is None:
-                delta = self._bounded_delta(
-                    self._recent_scores(recent), now, source_id, content_hash,
-                    detect_negative_sentiment(text) or detect_positive_sentiment(text),
-                )
-            current_aff = int(data.get("affinity", 0))
-            new_affinity = min(100, max(-100, current_aff + delta))
-            data.update(affinity=new_affinity, updated_at=now)
+            state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
+            is_dup_content = any(
+                row["source_id"] == source_id or row["content_hash"] == content_hash
+                for row in recent
+            )
+            ev, signal_delta = _signal_to_semantic_event(
+                text, source_id=source_id, delta=delta, now=now, live=False
+            )
+            applied_delta = 0
+            if ev is not None and not is_dup_content:
+                new_state = apply_semantic_event(state, ev, self._rules, now)
+                if new_state != state:
+                    state = new_state
+                    applied_delta = signal_delta
+            updated = self._dump_state(data, state)
+            updated["updated_at"] = now
 
-            event_values = (*values, source_id, content_hash, delta, now)
-            relation_values = (*values, dump(data))
+            event_values = (*values, source_id, content_hash, applied_delta, now)
+            relation_values = (*values, dump(updated))
             self.store.db.execute(
                 f"INSERT INTO {event_table} VALUES({','.join('?' for _ in event_values)})",
                 event_values,
@@ -348,43 +689,60 @@ class Relationships:
                 f"INSERT OR REPLACE INTO {relation_table} VALUES({','.join('?' for _ in relation_values)})",
                 relation_values,
             )
-        return self.view(character_id, platform, uid, name, account_id=account_id)
+        return self._view_from_state(state, updated)
 
     def clear_live(self):
         self._live_scores.clear()
 
-    def _live_record(self, key, now):
+    def _live_record(self, key: tuple[str, ...], now: float, *, actor_key: str = "default") -> dict[str, Any]:
         record = self._live_scores.get(key)
         if record is not None and now - record["at"] < LIVE_SCORE_TTL:
             self._live_scores.move_to_end(key)
             return record
         self._live_scores.pop(key, None)
-        return {"at": now, "score": 0, "recent": []}
+        return {"at": now, "state": RelationshipState(actor_key=actor_key), "recent": []}
 
     def live_view(self, session_id, character_id, platform, uid, *, account_id=""):
         if not uid:
             return {}
         data = self._user_data(account_id, character_id, platform, uid) if account_id else {}
         if data:
-            view = self._view_data(data)
-            return {key: view[key] for key in ("affinity", "stage") if key in view}
+            view = self._view_from_state(self._state_from_data(data, actor_key=f"{platform}:{uid}"), data)
+            return {key: view[key] for key in ("tier", "stage", "strategy_hint") if key in view}
         key = (session_id, str(account_id), character_id, platform, uid)
-        return self._view_data({"affinity": self._live_record(key, time.time())["score"]})
+        rec = self._live_record(key, time.time(), actor_key=f"{platform}:{uid}")
+        view = self._view_from_state(rec["state"], {})
+        return {key: view[key] for key in ("tier", "stage", "strategy_hint") if key in view}
 
-    def observe_live(self, session_id, character_id, platform, uid, name, source_id, text, *,
-                     account_id="", confirmed=False, support=False, delta=None):
+    def observe_live(
+        self,
+        session_id,
+        character_id,
+        platform,
+        uid,
+        name,
+        source_id,
+        text,
+        *,
+        account_id="",
+        confirmed=False,
+        support=False,
+        delta=None,
+    ):
         """Score an admitted interaction, retaining only approved identities across sessions."""
         if not uid:
             return {}
         now = time.time()
+        actor_key = f"{platform}:{uid}"
         key = (session_id, str(account_id), character_id, platform, uid)
-        record = self._live_record(key, now)
+        record = self._live_record(key, now, actor_key=actor_key)
         recent = [item for item in record["recent"] if now - item[0] < 86400]
         text_hash = hashlib.sha256("".join(text.casefold().split()).encode()).hexdigest()
-        if delta is None:
-            delta = detect_negative_sentiment(text) or (
-                detect_positive_sentiment(text) if len(set(text.strip())) >= 4 else 0
-            )
+        ev, signal_delta = (
+            (None, 0)
+            if support
+            else _signal_to_semantic_event(text, source_id=source_id, delta=delta, now=now, live=True)
+        )
         if account_id:
             user = self.store.one("SELECT id FROM users WHERE platform=? AND platform_user_id=?", (platform, uid))
             data = self._data(account_id, character_id, user["id"]) if user else {}
@@ -393,22 +751,46 @@ class Relationships:
             if data or confirmed or support:
                 user_id = user["id"] if user else self.store.ensure_user(platform, uid, name)
                 view = self._observe_live_durable(
-                    account_id, character_id, user_id, source_id, text_hash,
-                    record, now, 0 if support else delta,
+                    account_id,
+                    character_id,
+                    user_id,
+                    source_id,
+                    text_hash,
+                    record,
+                    now,
+                    None if support else ev,
+                    0 if support else signal_delta,
+                    actor_key=actor_key,
                 )
                 self._live_scores.pop(key, None)
                 return view
-        delta = self._bounded_delta(recent, now, source_id, text_hash, 0 if support else delta)
-        if delta:
-            recent.append((now, source_id, text_hash, delta))
-            record["score"] = max(-100, min(100, record["score"] + delta))
+
+        is_dup = any(src == source_id or h == text_hash for _, src, h, _, _ in recent)
+        if ev is not None and not is_dup:
+            new_state = apply_semantic_event(record["state"], ev, self._rules, now)
+            if new_state != record["state"]:
+                record["state"] = new_state
+                recent.append((now, source_id, text_hash, signal_delta, ev))
         record.update(at=now, recent=recent)
         self._live_scores[key] = record
         if len(self._live_scores) > LIVE_SCORE_LIMIT:
             self._live_scores.popitem(last=False)
-        return self._view_data({"affinity": record["score"]})
+        return self._view_from_state(record["state"], {})
 
-    def _observe_live_durable(self, account_id, character_id, user_id, source_id, text_hash, record, now, delta):
+    def _observe_live_durable(
+        self,
+        account_id,
+        character_id,
+        user_id,
+        source_id,
+        text_hash,
+        record,
+        now,
+        ev: SemanticEvent | None,
+        signal_delta: int,
+        *,
+        actor_key: str = "default",
+    ):
         where, values = self._scope(account_id, character_id, user_id)
         with self.store.db:
             self.store.db.execute("BEGIN IMMEDIATE")
@@ -421,28 +803,49 @@ class Relationships:
                 (*values, now - 86400),
             )
             live_recent = [item for item in record["recent"] if now - item[0] < 86400]
-            delta = self._bounded_delta(
-                self._recent_scores(rows) + live_recent, now, source_id, text_hash, delta
-            )
             # Live receipts are bounded by a rolling day; the live source includes its unique session.
             self.store.db.execute(
                 f"DELETE FROM account_relation_events WHERE {where} AND source_id LIKE 'live:%' AND created_at<=?",
                 (*values, now - 86400),
             )
-            affinity = max(-100, min(100, int(data.get("affinity", record["score"])) + delta))
+            base_state = (
+                self._state_from_data(data, actor_key=actor_key)
+                if data
+                else record["state"]
+            )
+            seen_sources = {r["source_id"] for r in rows}
+            seen_hashes = {r["content_hash"] for r in rows}
+            state = base_state
+            for item in live_recent:
+                at, old_source, old_hash, old_delta, old_ev = item
+                if old_source not in seen_sources and old_hash not in seen_hashes and old_ev is not None:
+                    state = apply_semantic_event(state, old_ev, self._rules, at)
+                    seen_sources.add(old_source)
+                    seen_hashes.add(old_hash)
+            applied = False
+            if ev is not None and source_id not in seen_sources and text_hash not in seen_hashes:
+                new_state = apply_semantic_event(state, ev, self._rules, now)
+                if new_state != state:
+                    state = new_state
+                    applied = True
             self.store.db.executemany(
                 "INSERT OR IGNORE INTO account_relation_events VALUES(?,?,?,?,?,?,?)",
-                ((*values, old_source, old_hash, old_delta, at) for at, old_source, old_hash, old_delta in live_recent),
+                ((*values, old_source, old_hash, old_delta, at) for at, old_source, old_hash, old_delta, _ in live_recent),
             )
-            if delta:
+            if applied:
                 self.store.db.execute(
                     "INSERT OR IGNORE INTO account_relation_events VALUES(?,?,?,?,?,?,?)",
-                    (*values, source_id, text_hash, delta, now),
+                    (*values, source_id, text_hash, signal_delta, now),
                 )
-            if delta or "affinity" not in data:
-                data.update(affinity=affinity, updated_at=now)
-                self.store.db.execute("INSERT OR REPLACE INTO account_relations VALUES(?,?,?,?)", (*values, dump(data)))
-        return self._view_data(data)
+            if applied or "schema_version" not in data:
+                updated = self._dump_state(data, state)
+                updated["updated_at"] = now
+                self.store.db.execute(
+                    "INSERT OR REPLACE INTO account_relations VALUES(?,?,?,?)",
+                    (*values, dump(updated)),
+                )
+                data = updated
+        return self._view_from_state(state, data)
 
     @staticmethod
     def _recent_scores(rows):
@@ -452,7 +855,6 @@ class Relationships:
     def _bounded_delta(recent, now, source_id, text_hash, delta):
         if not delta or any(source == source_id or content == text_hash for _, source, content, _ in recent):
             return 0
-        # Both directions share the cooldown, and have independent daily caps.
         if any(change and now - at < SCORE_COOLDOWN for at, _, _, change in recent):
             return 0
         used = sum(abs(change) for _, _, _, change in recent if change * delta > 0)

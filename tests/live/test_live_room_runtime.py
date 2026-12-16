@@ -47,10 +47,12 @@ async def test_idle_yields_to_real_chat_before_play_and_audio_envelope(runtime, 
     assert store.job(first["job_id"])["status"] == "cancelled"
     ack = {"job_id": second["job_id"], "playback_token": second["playback_token"]}
     score_scope = (runtime.live.session_id, runtime.character["id"], "bilibili", "123")
-    assert runtime.relationships.live_view(*score_scope, account_id="900")["affinity"] == 0
+    v_before = runtime.relationships.live_view(*score_scope, account_id="900")
+    assert v_before["tier"] == "STRANGER" and "affinity" not in v_before
     assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
     assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
-    assert runtime.relationships.live_view(*score_scope, account_id="900")["affinity"] == 5
+    v_after = runtime.relationships.live_view(*score_scope, account_id="900")
+    assert v_after["tier"] == "STRANGER" and "affinity" not in v_after
     assert not store.all("SELECT * FROM account_relations")
     assert not store.all("SELECT * FROM users")
     assert len(store.all("SELECT * FROM conversations")) == 1
@@ -102,7 +104,8 @@ async def test_mock_gift_cannot_promote_real_relationship(runtime, store):
     await runtime.live.submit(Event(**data, platform_user_id="real"), verified_account_id="900")
     char = runtime.character["id"]
     assert len(store.all("SELECT * FROM account_relations")) == 1
-    assert runtime.relationships.view(char, "bilibili", "real", account_id="900")["affinity"] == 0
+    real_view = runtime.relationships.view(char, "bilibili", "real", account_id="900")
+    assert real_view["tier"] == "STRANGER" and "affinity" not in real_view
 
 
 async def test_lookup_once_only_and_timeout_still_allows_one_final(runtime, monkeypatch):

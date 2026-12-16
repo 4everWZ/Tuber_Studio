@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from ...core.identity import owner_address_label
-from ...persona.context.message_builder import build_messages
 from ...persona.control_specs import effective_scene_mode
 from ...persona.memory import recall as _persona_recall
 from ...persona.memory import unified as _persona_unified
+from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
 
 try:
     from ...persona import self_model as _persona_self_model
@@ -64,30 +64,36 @@ def build_owner_system_prefix(
     store=None,
     task_intent: str | None = None,
 ) -> list[dict[str, str]]:
-    """Build owner-chat role prefix via L2 self_model when available."""
-    resolved_scene_mode = scene_mode
-    if scene is None and resolved_scene_mode is None and store is not None:
-        resolved_scene_mode = effective_scene_mode(store)
+    """Build static owner-chat Layer 0 + Layer 1 role prefix via L2 self_model or PersonaPromptCompiler."""
+    del request_id, user_text, account_facts
+    raw_scene_mode = scene_mode
+    if scene is None and raw_scene_mode is None and store is not None:
+        raw_scene_mode = effective_scene_mode(store)
+    resolved_scene_mode = normalize_scene_mode(raw_scene_mode, default="chat") if raw_scene_mode else None
     resolved_scene = scene if scene is not None else resolved_scene_mode
 
     builder = getattr(_persona_self_model, "build_self_model_system_message", None)
     if callable(builder):
-        kwargs = {
+        kwargs: dict = {
             "channel": "owner_chat",
             "scene": resolved_scene,
             "task_intent": task_intent,
-            "operating_account": account_facts,
         }
         if resolved_scene_mode is not None:
             kwargs["scene_mode"] = resolved_scene_mode
         return [builder(char, **kwargs)]
-    event = {
-        "event_id": "operator:" + request_id,
-        "text": user_text,
-        "sender_name": owner_address_label(char),
-        "is_operator": True,
-    }
-    return build_messages(char, event, {}, "operator_chat", operating_account=account_facts)[:2]
+    compiler = PersonaPromptCompiler()
+    layer0 = compiler.compile_core_identity(char)
+    layer1 = compiler.compile_mounted_skills(
+        char,
+        scene_key=resolved_scene_mode or (normalize_scene_mode(resolved_scene) if resolved_scene else None),
+        tier="FAMILIAR",
+        channel="owner_chat",
+    )
+    parts = [p for p in (layer0, layer1) if p]
+    if task_intent and str(task_intent).strip():
+        parts.append(f"当前任务：{str(task_intent).strip()}")
+    return [{"role": "system", "content": "\n\n".join(parts)}]
 
 
 def build_owner_chat_context(
@@ -102,8 +108,13 @@ def build_owner_chat_context(
     activity_state: str = "",
     local_clock: str = "",
     visual_anchor_blocks: tuple | list = (),
+    scene_mode: str | None = None,
+    tier: str = "FAMILIAR",
+    affect_projection=None,
+    actor_identity=None,
 ) -> list[dict]:
-    """Assemble owner-chat prompt messages via L2 ContextTree when available."""
+    """Assemble owner-chat prompt messages via L2 ContextTree with volatile fields in branch tail."""
+    resolved_scene = normalize_scene_mode(scene_mode, default="chat") if scene_mode else "chat"
     build_base = getattr(_persona_context_tree, "build_base_node", None)
     create_tree = getattr(_persona_context_tree, "create_context_tree", None)
     fork_branch = getattr(_persona_context_tree, "fork_owner_chat_branch", None)
@@ -112,10 +123,10 @@ def build_owner_chat_context(
         base = build_base(
             char,
             channel="owner_chat",
-            operating_account=account_facts,
+            scene_mode=resolved_scene,
+            tier=tier,
             memories=list(memories),
             memory_scope="owner",
-            activity_state=activity_state,
             memories_in_user=True,
             visual_anchor_blocks=list(visual_anchor_blocks),
         )
@@ -125,7 +136,12 @@ def build_owner_chat_context(
             history=list(history),
             current_message=str(event.get("text") or ""),
             extra_context=extra_context,
+            tier=tier,
+            affect_projection=affect_projection,
+            actor_identity=actor_identity or {"tier": "bound_owner", "owner_address": owner_address_label(char)},
+            operating_account=account_facts,
             local_clock=local_clock,
+            activity_state=activity_state,
             include_rule_anchor=False,
         )
         messages = list(render(tree, branch.node_id))
@@ -135,29 +151,32 @@ def build_owner_chat_context(
             messages.insert(insert_idx, {"role": "user", "content": note_text})
         return messages
 
-    messages = build_messages(
-        char,
-        event,
-        {},
-        "operator_chat",
-        history=list(history),
-        operating_account=account_facts,
-        activity_state=activity_state,
-        local_clock=local_clock,
-        include_rule_anchor=False,
-    )
-    if history:
-        messages[-3:-3] = list(history)
-    if memory_notes:
-        messages.insert(-2, {"role": "user", "content": "相关记忆资料：" + "\n".join(str(note) for note in memory_notes)})
-    if memories:
-        lines = [f"- {m['content']}" if isinstance(m, dict) else f"- {m}" for m in memories]
-        messages.insert(-2, {"role": "user", "content": "已记住的长期记忆：\n" + "\n".join(lines)})
+    compiler = PersonaPromptCompiler()
+    stripped_history = compiler.strip_runtime_directives(list(history))
+    stable_prefix: list[dict] = []
     if visual_anchor_blocks:
         anchor_parts = [dict(part) for part in visual_anchor_blocks if isinstance(part, dict)]
         if anchor_parts:
-            messages.insert(1, {"role": "user", "content": anchor_parts})
-    return messages
+            stable_prefix.append({"role": "user", "content": anchor_parts})
+    if memories:
+        lines = [f"- {m['content']}" if isinstance(m, dict) else f"- {m}" for m in memories]
+        stable_prefix.append({"role": "user", "content": "已记住的长期记忆：\n" + "\n".join(lines)})
+    if memory_notes:
+        stable_prefix.append({"role": "user", "content": "相关记忆资料：" + "\n".join(str(note) for note in memory_notes)})
+    compiled = compiler.compile_messages(
+        char,
+        [*stable_prefix, *stripped_history],
+        str(event.get("text") or ""),
+        scene_key=resolved_scene,
+        tier=tier,  # type: ignore[arg-type]
+        channel="owner_chat",
+        affect_projection=affect_projection,
+        actor_identity=actor_identity or {"tier": "bound_owner", "owner_address": owner_address_label(char)},
+        operating_account=account_facts,
+        local_clock=local_clock or None,
+        activity_state=activity_state or None,
+    )
+    return compiled
 
 
 def save_owner_memory(unified_store, *, content: str, character_id: str = "", tags=(), source: str = "chat") -> dict:

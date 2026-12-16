@@ -1,10 +1,18 @@
 """Character-card projections shared by conversation and delivery."""
 
-import json
 import re
 
 from ...core.models import resident_character_profile
-from ..self_model import situation_evidence_boundaries
+from ..runtime.compiler import PersonaPromptCompiler
+
+_COMPILER: PersonaPromptCompiler | None = None
+
+
+def _compiler() -> PersonaPromptCompiler:
+    global _COMPILER
+    if _COMPILER is None:
+        _COMPILER = PersonaPromptCompiler()
+    return _COMPILER
 
 
 def character_names(character):
@@ -33,15 +41,5 @@ def expressive_persona(character):
 
 
 def persona_instructions(character):
-    """The complete expressive card; account bindings and Web presentation are separate."""
-    profile = expressive_persona(character) | {"lore": character.get("lore", [])}
-    core = profile["core"]
-    if isinstance(core.get("experiences"), list):
-        profile["core"] = core | {"experiences": [
-            {key: entry[key] for key in ("title", "text") if key in entry} if isinstance(entry, dict) else entry
-            for entry in core["experiences"]
-        ]}
-    return (
-        "当前角色卡（背景、性格、表达和示例）：\n" + json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
-        + "\n\n" + "\n".join(situation_evidence_boundaries(character))
-    )
+    """Compile concise Layer 0 core identity without JSON-dumping core/style/rules/lore."""
+    return _compiler().compile_core_identity(character)
