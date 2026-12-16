@@ -157,7 +157,15 @@ describe("MessagesPage", () => {
           return jsonResponse({
             account_id: "acc-1",
             character_id: "feiyu",
-            relationship: { affinity: 80, stage: "熟识" },
+            relationship: {
+              tier: "FAMILIAR",
+              stage: "熟悉",
+              verified_sessions: 5,
+              strategy_hint: "像老友般松弛接梗自嘲",
+              verified_beliefs: [
+                { belief_id: "b1", subject: "speaker", claim: "喜欢猫", status: "verified" },
+              ],
+            },
             messages: [{ id: 1, content: "你好呀", sent_at: 1700000000 }],
             drafts: listData.drafts,
           });
@@ -184,6 +192,16 @@ describe("MessagesPage", () => {
     const draft11Btn = await screen.findByRole("button", { name: /#11/ });
     const draft12Btn = screen.getByRole("button", { name: /#12/ });
     const draft13Btn = screen.getByRole("button", { name: /#13/ });
+
+    await user.selectOptions(container.querySelector("select[data-users]")!, "bilibili|u1");
+    await waitFor(() => {
+      const relationText = container.querySelector("[data-relation]")?.textContent || "";
+      expect(relationText).toContain("熟悉 (FAMILIAR)");
+      expect(relationText).toContain("已核实会话 5 次");
+      expect(relationText).toContain("已核实认知 1 条");
+      expect(relationText).toContain("像老友般松弛接梗自嘲");
+      expect(relationText).not.toContain("/ 100");
+    });
 
     // Edit draft 11 without saving, switch to draft 13, check continuation #12, then back to #11 -> edit preserved!
     await user.click(draft11Btn);

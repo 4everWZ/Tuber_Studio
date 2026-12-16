@@ -292,9 +292,30 @@ export interface BrowsingIntent {
   continuation?: ContinuationRecord | null;
 }
 
+export type RelationshipTier =
+  | "HOSTILE"
+  | "WARY"
+  | "STRANGER"
+  | "ACQUAINTANCE"
+  | "FAMILIAR"
+  | "CLOSE"
+  | string;
+
+export interface VerifiedBelief {
+  belief_id: string;
+  subject: string;
+  claim: string;
+  status?: string;
+}
+
 export interface CommentRelationship {
-  affinity?: number | null;
+  tier?: RelationshipTier | null;
   stage?: string | null;
+  strategy_hint?: string | null;
+  verified_sessions?: number | null;
+  verified_beliefs?: VerifiedBelief[] | null;
+  nickname?: string | null;
+  affinity?: number | null;
 }
 
 export interface CommentRecord {
@@ -523,10 +544,7 @@ export interface InboxMessage {
 export interface MessageConversationResponse {
   account_id?: string;
   character_id?: string;
-  relationship?: {
-    affinity?: number;
-    stage?: string;
-  } | null;
+  relationship?: CommentRelationship | null;
   messages: InboxMessage[];
   drafts: MessageDraft[];
 }

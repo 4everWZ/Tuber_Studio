@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPut } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
+import { formatRelationshipSummary } from "./relationshipSummary";
+import type { VerifiedBelief } from "./types";
 
 export interface UserMemoryTarget {
   platform: "bilibili";
@@ -17,9 +19,13 @@ export interface UserMemoryProfile {
   nickname?: string;
   preferences?: string[];
   important_events?: string[];
-  affinity?: number;
-  stage?: string;
+  tier?: string | null;
+  stage?: string | null;
+  strategy_hint?: string | null;
+  verified_sessions?: number | null;
+  verified_beliefs?: VerifiedBelief[] | null;
   last_interaction_at?: number | null;
+  affinity?: number | null;
 }
 
 export interface UserMemoryModalProps {
@@ -93,8 +99,11 @@ export function UserMemoryModal({ target, onClose }: UserMemoryModalProps) {
         const last = profile.last_interaction_at
           ? new Date(profile.last_interaction_at * 1000).toLocaleString("zh-CN")
           : "尚无记录";
+        const relationshipSummary = formatRelationshipSummary(profile);
         setSummary(
-          `好感度 ${profile.affinity ?? 0} / 100 · ${profile.stage || "—"} · 最近互动 ${last}`
+          [relationshipSummary ? `关系阶段 ${relationshipSummary}` : "关系阶段 —", `最近互动 ${last}`].join(
+            " · "
+          )
         );
         setFeedback({ GET: "", PUT: "档案已保存。", DELETE: "档案已清空。" }[method]);
         setDisabled(false);
@@ -167,7 +176,7 @@ export function UserMemoryModal({ target, onClose }: UserMemoryModalProps) {
     if (
       typeof window !== "undefined" &&
       typeof window.confirm === "function" &&
-      !window.confirm(`清空${displayName}的称呼、偏好、重要互动与好感度？`)
+      !window.confirm(`清空${displayName}的称呼、偏好、重要互动与关系状态？`)
     ) {
       return;
     }

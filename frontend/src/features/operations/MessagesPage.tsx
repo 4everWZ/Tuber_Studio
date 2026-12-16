@@ -12,6 +12,7 @@ import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage
 import type { ParsedRoute } from "@/shell/navigation";
 import { contactLabel, contactReason, contactStatus } from "./messageLabels";
 import { MessagePolicyForm } from "./PolicyForms";
+import { formatRelationshipSummary } from "./relationshipSummary";
 import { createReplyHandoff } from "./replyHandoff";
 import styles from "./operations.module.css";
 import type {
@@ -585,6 +586,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     null;
 
   const relationship = conversation?.relationship;
+  const relationshipSummary = formatRelationshipSummary(relationship);
   const inboxUserCount = value?.users.length ?? 0;
   const totalPendingDrafts = value
     ? value.drafts.filter((row) => !messageDraftState(row).history).length
@@ -716,8 +718,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
 
             <p data-relation="" className="hint">
               {relationship
-                ? typeof relationship.affinity === "number"
-                  ? `与当前OC的好感度 ${relationship.affinity} / 100 · ${relationship.stage}（评论／私信共享）`
+                ? relationshipSummary
+                  ? `与当前OC的关系：${relationshipSummary}（评论／私信共享）`
                   : "个性化未启用"
                 : ""}
             </p>

@@ -20,6 +20,7 @@ import { CommentsImportForm } from "./CommentsImportForm";
 import { CommentsSourcesSection, type SourceFilters } from "./CommentsSourcesSection";
 import { commentFinished, reconcileCommentSelection } from "./commentState";
 import { useOperationsControl } from "@/shared/operations/operationsStore";
+import { formatRelationshipSummary } from "./relationshipSummary";
 import type { CommentRecord, CommentTaskRecord } from "./types";
 import { UserMemoryModal, type UserMemoryTarget } from "./UserMemoryModal";
 
@@ -479,11 +480,8 @@ export function CommentsPage({ route }: { route: ParsedRoute }) {
               </dd>
               <dt>{charName ? `与 ${charName} 的关系` : "关系"}</dt>
               <dd>
-                {typeof selectedComment.relationship?.affinity === "number"
-                  ? `${selectedComment.relationship.affinity} / 100 · ${selectedComment.relationship.stage}`
-                  : selectedComment.platform_user_id
-                    ? "个性化未启用"
-                    : "匿名评论者"}
+                {formatRelationshipSummary(selectedComment.relationship) ||
+                  (selectedComment.platform_user_id ? "个性化未启用" : "匿名评论者")}
               </dd>
               <dt>楼 ID</dt>
               <dd>{selectedComment.thread_id || selectedComment.comment_id}</dd>

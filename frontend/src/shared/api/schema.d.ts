@@ -7771,7 +7771,7 @@ export interface components {
              * Scene Mode
              * @enum {string}
              */
-            scene_mode: "daily" | "radio" | "gaming" | "casual";
+            scene_mode: "chat" | "game" | "radio" | "work" | "daily" | "casual" | "gaming";
             /** Scope */
             scope?: ("persistent" | "session") | null;
         };
