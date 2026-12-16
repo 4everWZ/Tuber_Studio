@@ -34,7 +34,10 @@ export class PluginSession {
       const record = { id: plugin.id, state: 'healthy', instance: null };
       this.#records.push(record);
       this.runIsolated(record, 'create', () => {
-        const instance = plugin.create(context);
+        const pluginContext = typeof context?.releaseTexture === 'function'
+          ? { ...context, releaseTexture: (sourceKey) => context.releaseTexture(plugin.id, sourceKey) }
+          : context;
+        const instance = plugin.create(pluginContext);
         if (typeof instance?.buildFrame !== 'function') throw new TypeError('Plugin has no buildFrame function.');
         record.instance = instance;
       });

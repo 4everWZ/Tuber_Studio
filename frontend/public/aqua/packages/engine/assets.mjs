@@ -1,4 +1,83 @@
 /* global URL */
+export function loadImageFromSource(source, ImageElement, signal, errorDetail) {
+  signal?.throwIfAborted();
+  if (!source) return Promise.reject(new Error(errorDetail ?? 'Missing image source.'));
+  return new Promise((resolve, reject) => {
+    const image = new ImageElement();
+    const finish = (failure) => {
+      image.onload = null;
+      image.onerror = null;
+      signal?.removeEventListener('abort', abort);
+      if (failure) {
+        image.removeAttribute?.('src');
+        reject(failure);
+      } else {
+        resolve(image);
+      }
+    };
+    const abort = () => finish(signal.reason);
+    // Hidden hosts can receive load before Chromium's decode() promise settles.
+    image.onload = () => finish();
+    image.onerror = () => finish(new Error(errorDetail ?? `Cannot load image from source: ${source}`));
+    signal?.addEventListener('abort', abort, { once: true });
+    image.src = String(source);
+  });
+}
+
+function assertSafePath(relPath) {
+  if (typeof relPath !== 'string' || !relPath) {
+    throw new TypeError('Resource path must be a non-empty string.');
+  }
+  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) {
+    throw new RangeError(`Unsafe resource path: ${relPath}`);
+  }
+  for (const part of relPath.split('/')) {
+    let decoded = part;
+    try { decoded = decodeURIComponent(part); } catch { /* ignore malformed escape */ }
+    if (!part || part === '.' || part === '..' || part.includes('..') ||
+        decoded === '.' || decoded === '..' || decoded.includes('..') ||
+        decoded.includes('\\') || decoded.includes('/')) {
+      throw new RangeError(`Unsafe resource path: ${relPath}`);
+    }
+  }
+}
+
+export function resourceLoader(root, resolveResource, baseURI) {
+  let base;
+  if (!resolveResource && root) {
+    base = new URL(root, baseURI);
+    if (!base.pathname.endsWith('/')) base.pathname += '/';
+  }
+  return async (form, relPath, signal) => {
+    signal?.throwIfAborted();
+    assertSafePath(form);
+    if (form.includes('/')) throw new RangeError(`Unsafe avatar form name: ${form}`);
+    assertSafePath(relPath);
+    if (resolveResource) {
+      const resolved = await resolveResource(form, relPath);
+      signal?.throwIfAborted();
+      return resolved ?? null;
+    }
+    if (!base) return null;
+    const encoded = relPath.split('/').map(encodeURIComponent).join('/');
+    return new URL(`${encodeURIComponent(form)}/${encoded}`, base);
+  };
+}
+
+export async function fetchJsonOptional(source, fetchImpl = globalThis.fetch, signal) {
+  signal?.throwIfAborted();
+  if (source == null || source === '') return null;
+  if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required.');
+  const response = await fetchImpl(String(source), signal ? { signal } : undefined);
+  signal?.throwIfAborted();
+  if (response == null || response.status === 404) return null;
+  if (!response.ok) throw new Error(`Failed to fetch JSON (${response.status}) from ${source}`);
+  if (typeof response.text === 'function') {
+    return JSON.parse(await response.text());
+  }
+  return await response.json();
+}
+
 export function imageLoader(root, resolveAsset, ImageElement, baseURI) {
   let base;
   if (!resolveAsset) {
@@ -13,26 +92,7 @@ export function imageLoader(root, resolveAsset, ImageElement, baseURI) {
       : new URL(`${encodeURIComponent(form)}/png/${encodeURIComponent(filename)}`, base);
     signal.throwIfAborted();
     if (!source) throw new Error(`Missing layer for ${form}: ${filename}`);
-    return new Promise((resolve, reject) => {
-      const image = new ImageElement();
-      const finish = (failure) => {
-        image.onload = null;
-        image.onerror = null;
-        signal.removeEventListener('abort', abort);
-        if (failure) {
-          image.removeAttribute('src');
-          reject(failure);
-        } else {
-          resolve(image);
-        }
-      };
-      const abort = () => finish(signal.reason);
-      // Hidden hosts can receive load before Chromium's decode() promise settles.
-      image.onload = () => finish();
-      image.onerror = () => finish(new Error(`Cannot load avatar layer ${filename} for ${form}.`));
-      signal.addEventListener('abort', abort, { once: true });
-      image.src = String(source);
-    });
+    return loadImageFromSource(source, ImageElement, signal, `Cannot load avatar layer ${filename} for ${form}.`);
   };
 }
 

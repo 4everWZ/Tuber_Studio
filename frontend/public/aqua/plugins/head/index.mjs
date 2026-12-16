@@ -27,6 +27,7 @@ function expressionPose(pose) {
     // opening, including when looking diagonally down.
     gazeY: quantize((pose.gazeY ?? 0) * (1 - 0.28 * Math.abs(pose.pitch ?? 0))),
     speech: quantize(pose.speech ?? 0),
+    smile: quantize(pose.smile ?? 0),
   };
 }
 
@@ -100,8 +101,8 @@ function bindHead(config, images, createCanvas, imageOrigins) {
           brow.command.textureRevision++;
         }
       }
-      if (next.speech !== previous.speech) {
-        paintMouth(mouth, config.mouth, next.speech);
+      if (next.speech !== previous.speech || next.smile !== previous.smile) {
+        paintMouth(mouth, config.mouth, next.speech, next.smile);
         mouthCommand.textureRevision++;
       }
       previous = next;

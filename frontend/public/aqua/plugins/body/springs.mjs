@@ -48,7 +48,7 @@ export function articulateMotion() {
       const success = pose.activity === 'success';
       const pet = touch?.type === 'pet';
       const age = touch ? time - touch.at : Infinity;
-      const applied = age >= 0 && age < 1.5;
+      const applied = !touch?.gesture && age >= 0 && age < 1.5;
       const shove = applied ? Math.sin(Math.min(1, age / 0.19) * Math.PI / 2) * Math.exp(-age * 3.6) : 0;
       const side = touch?.x < 0.5 ? 1 : -1;
       const sway = Math.sin(time * (work ? 1.97 : 1.11));

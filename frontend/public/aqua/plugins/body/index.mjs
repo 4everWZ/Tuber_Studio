@@ -1,5 +1,6 @@
 import { clamp, makeGridMesh, mapMesh, mix, smoothstep } from '../../packages/engine/mesh.mjs';
 import { articulateMotion } from './springs.mjs';
+import { contactType, response } from './contact.mjs';
 import { createTailMesh } from './tail.mjs';
 import { bindArms, turnTorso } from './torso.mjs';
 
@@ -418,10 +419,10 @@ export const bodyPlugin = {
       }
       while (simulated + STEP < frame.time) {
         simulated += STEP;
-        motion.update(simulated, STEP, frame.poseAt(simulated), frame.touch);
+        motion.update(simulated, STEP, response(frame.poseAt(simulated), simulated, frame.touch), frame.touch);
       }
       if (simulated < frame.time && (reset || frame.dt > 0)) {
-        motion.update(frame.time, frame.time - simulated, frame.pose, frame.touch);
+        motion.update(frame.time, frame.time - simulated, response(frame.pose, frame.time, frame.touch), frame.touch);
         simulated = frame.time;
       }
     }
@@ -432,7 +433,12 @@ export const bodyPlugin = {
       },
       contributeFrame(frame) {
         advance(frame, false);
-        point = makeStanceMap(rig.body, makeBodyMap(rig.body, motion, frame.time, rig.torso));
+        const pose = response(frame.pose, frame.time, frame.touch);
+        const stance = makeStanceMap(rig.body, makeBodyMap(rig.body, motion, frame.time, rig.torso));
+        point = pose.carried ? (x, y, joint) => {
+          const [px, py] = stance(x, y, joint);
+          return [px, py - 54 * pose.carried];
+        } : stance;
         const [pivotX, pivotY] = rig.body.neck;
         const [attachedX, attachedY] = point(pivotX, pivotY, true);
         const dx = attachedX - pivotX;
@@ -441,6 +447,7 @@ export const bodyPlugin = {
         const sine = Math.sin(rotation);
         const cosine = Math.cos(rotation);
         return {
+          pose,
           body: {
             dx, dy, rotation, pivotX, pivotY,
             collarPoint(x, y) {
@@ -454,10 +461,15 @@ export const bodyPlugin = {
           },
         };
       },
-      buildFrame() {
+      buildFrame(frame) {
+        const fin = { layer: '01', order: 10, topologyId: 'tail', source: tail.source, uvRegion: tail.uvRegion, mesh: tail.build(motion, (x, y) => point(x, y, true)) };
+        const torso = { layer: '03', order: 30, topologyId: 'body', source, mesh: body.update() };
+        if (frame?.contact) {
+          frame.contact.type = contactType(frame.contact, frame.body, rig.body, torso, fin);
+          frame.contact.side = frame.contact.x < frame.body.pivotX + frame.body.dx ? -1 : 1;
+        }
         return [
-          { layer: '01', order: 10, topologyId: 'tail', source: tail.source, uvRegion: tail.uvRegion, mesh: tail.build(motion, (x, y) => point(x, y, true)) },
-          { layer: '03', order: 30, topologyId: 'body', source, mesh: body.update() },
+          fin, torso,
           ...arms.flatMap(arm => arm.draw(motion, point)),
         ];
       },

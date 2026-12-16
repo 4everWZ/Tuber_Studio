@@ -151,13 +151,13 @@ export function paintBrow(target, brow, { blink, gazeY, speech }) {
   ctx.restore();
 }
 
-export function paintMouth(target, mouth, speech) {
+export function paintMouth(target, mouth, speech, smile = 0) {
   const { context: ctx, rect: [x, y, width, height] } = target;
   ctx.clearRect(x, y, width, height);
   const [middle, lip] = mouth.anchor;
-  const half = mouth.halfWidth * (1 - speech * 0.17);
+  const half = mouth.halfWidth * (1 - speech * 0.17 + smile * 0.13);
   const open = mouth.openHeight * speech ** 0.85;
-  const downturn = mouth.smile;
+  const downturn = mouth.smile * (1 + smile * 0.72);
   const form = new Path2D();
   form.moveTo(middle - half, lip);
   form.bezierCurveTo(middle - half * 0.55, lip + downturn - open * 0.44, middle + half * 0.54, lip + downturn - open * 0.44, middle + half, lip - 1);

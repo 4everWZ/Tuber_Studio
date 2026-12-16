@@ -8,12 +8,13 @@ export function smoothstep(from, to, value) {
 
 // Orthographic sections in rig units. The sagittal pivot travels with the
 // spine. Yaw belongs to the head alone; the body supplies the neck attachment.
-export function makeProjection(camera, yaw, headPoint = identity, { pitch = 0 } = {}, collarPoint = headPoint) {
+export function makeProjection(camera, yaw, headPoint = identity, { pitch = 0, ear = 0 } = {}, collarPoint = headPoint) {
   const { pivot: [ox, oy], radius: r, cheek, chin, earRoot } = camera;
   const angle = yaw * camera.yawDegrees * radians;
   const c = Math.cos(angle), s = Math.sin(angle);
   const nod = pitch * camera.pitchDegrees * radians;
   const cp = Math.cos(nod), sp = Math.sin(nod);
+  const finCos = Math.cos(ear * .29), finSin = Math.sin(ear * .29);
 
   // A rounded cheek section with a recessed jaw. Preserve the transverse
   // width of the cheek exposed in three-quarter view around the near eye.
@@ -52,6 +53,9 @@ export function makeProjection(camera, yaw, headPoint = identity, { pitch = 0 } 
       const spread = Math.max(0.20, c - side * s * 0.70);
       dx = side * earRoot * (c - 1) + radial * (spread - 1) - r * 0.25 * s;
       dy = -0.12 * r * sp;
+      // Rotate around the projected attachment, leaving the skull in place.
+      dx += radial * spread * (finCos - 1) + side * py * finSin;
+      dy += py * (finCos - 1) - side * radial * spread * finSin;
     } else if (neck || part === 'neck') {
       const [ax, ay] = headPoint(x + depth * s, y + depth * sp * 0.4);
       const [bx, by] = collarPoint(x, y);

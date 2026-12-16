@@ -20,12 +20,16 @@ export interface PetRuntime {
   setForm?(form: PetForm): void | Promise<void>;
   setPose(pose: { speech: number }): void;
   setActivity(activity: PetActivity): void;
+  setExpression?(updates: { emotion?: string | null; viseme?: string | null } | null): void;
   dispose(): void;
 }
 
 interface PetRuntimeOptions {
   form: PetForm;
   resolveAsset(form: PetForm, filename: string): string;
+  resolveResource?(form: PetForm, relativePath: string): string | null;
+  behaviorMode?: "reactive" | "autonomous";
+  maxCachedAtlases?: number;
   autoplay: true;
   pointer: true;
 }

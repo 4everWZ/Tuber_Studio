@@ -72,10 +72,11 @@ export class AvatarRenderer {
   #vao;
   #textures = new Map();
   #topologies = new Map();
+  #glMaxTextureSize;
   #maxTextureExtent;
   #hitPixels = new Uint8Array(5 * 5 * 4);
 
-  constructor(canvas, createCanvas, options) {
+  constructor(canvas, createCanvas, options = {}) {
     const gl = canvas.getContext('webgl2', {
       alpha: true,
       premultipliedAlpha: true,
@@ -96,7 +97,8 @@ export class AvatarRenderer {
     this.#uv = gl.createBuffer();
     this.#elements = gl.createBuffer();
     this.#vao = this.#createLayout(this.#uv, this.#elements);
-    this.#maxTextureExtent = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), options.maxTextureExtent ?? 2048);
+    this.#glMaxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.#maxTextureExtent = Math.min(this.#glMaxTextureSize, options.maxTextureExtent ?? 2048);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -136,7 +138,8 @@ export class AvatarRenderer {
     const [x, y, right, bottom] = region ?? [0, 0, image.width, image.height];
     const width = right - x;
     const height = bottom - y;
-    const scale = Math.min(1, this.#maxTextureExtent / Math.max(width, height));
+    const maxExtent = Math.min(this.#glMaxTextureSize, command.maxExtent ?? this.#maxTextureExtent);
+    const scale = Math.min(1, maxExtent / Math.max(width, height));
     let input = image;
     if (x || y || width !== image.width || height !== image.height || scale < 1) {
       input = this.#createCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
@@ -251,6 +254,16 @@ export class AvatarRenderer {
       if (this.#hitPixels[index] > 60) return true;
     }
     return false;
+  }
+
+  releaseSource(pluginId, sourceKey) {
+    if (sourceKey == null) return false;
+    const key = typeof sourceKey === 'object' ? sourceKey : `${pluginId}:${sourceKey}`;
+    const entry = this.#textures.get(key);
+    if (!entry) return false;
+    this.#gl.deleteTexture(entry.native);
+    this.#textures.delete(key);
+    return true;
   }
 
   clearScene() {

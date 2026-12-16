@@ -75,18 +75,27 @@ export function LocalPetCanvas({
           if (nextForm !== mountedForm) await runtime.setForm(nextForm);
         } else if (!runtime || nextForm !== mountedForm) {
           release();
+          const resolveBlobUrl = (blob: Blob | undefined) => {
+            if (disposed || !(blob instanceof Blob)) return null;
+            const existing = urls.get(blob);
+            if (existing) return existing;
+            const url = URL.createObjectURL(blob);
+            urls.set(blob, url);
+            return url;
+          };
           const mounted = await mountLocalPet(canvas, {
             form: nextForm,
             autoplay: true,
             pointer: true,
+            behaviorMode: "reactive",
+            maxCachedAtlases: 3,
             resolveAsset(assetForm, filename) {
-              const blob = pack[assetForm]?.[filename];
-              if (disposed || !(blob instanceof Blob)) throw new Error("角色包缺少所需图片。");
-              const existing = urls.get(blob);
-              if (existing) return existing;
-              const url = URL.createObjectURL(blob);
-              urls.set(blob, url);
+              const url = resolveBlobUrl(pack[assetForm]?.[filename]);
+              if (!url) throw new Error("角色包缺少所需图片。");
               return url;
+            },
+            resolveResource(assetForm, relativePath) {
+              return resolveBlobUrl(pack[assetForm]?.[relativePath]);
             },
           });
           if (disposed) {

@@ -1,11 +1,15 @@
+/* global queueMicrotask */
 import { clamp, mix, smoothstep } from './mesh.mjs';
-import { imageLoader, loadSceneImages } from './assets.mjs';
+import { fetchJsonOptional, imageLoader, loadImageFromSource, loadSceneImages, resourceLoader } from './assets.mjs';
 import { PluginRegistry, PluginSession } from './plugins.mjs';
 import { AvatarRenderer, letterbox } from './renderer.mjs';
+import { EMOTIONS, VISEMES, validateSpriteManifest } from './sprite-manifest.mjs';
 
 export { PluginRegistry } from './plugins.mjs';
 
 const ACTIVITIES = new Set(['idle', 'thinking', 'speaking', 'working', 'listening', 'success']);
+const EMOTIONS_SET = new Set(EMOTIONS);
+const VISEMES_SET = new Set(VISEMES);
 const SIGNED_FIELDS = new Set(['yaw', 'pitch', 'turn', 'gazeX', 'gazeY', 'lean', 'lift', 'tail']);
 const UNIT_FIELDS = new Set(['blink', 'speech']);
 const FORM_REUSE_MS = 1800;
@@ -125,14 +129,22 @@ function naturalBlink(time) {
 export async function mountAvatar(canvas, options = {}) {
   const {
     character, plugins = [], form: initialForm = character?.defaultForm,
-    assetBase, resolveAsset, sourcePlan, pointer = true, autoplay = true,
+    assetBase, resolveAsset, resolveResource, selectPlugins, sourcePlan,
+    behaviorMode = 'reactive', maxCachedAtlases = 3, random = Math.random,
+    fetch: customFetch, idleFps,
+    pointer = true, autoplay = true,
     onHealth, onInteraction, onFrame, onError,
   } = options;
   if (!character?.forms?.[initialForm]) throw new RangeError(`Unknown avatar form: ${initialForm}`);
   const registry = plugins instanceof PluginRegistry ? plugins : new PluginRegistry(plugins);
   const document = canvas.ownerDocument;
   const window = document.defaultView;
-  const loadImage = imageLoader(assetBase, resolveAsset, window.Image, document.baseURI);
+  let loadImage;
+  const getLoadImage = () => (loadImage ??= imageLoader(assetBase, resolveAsset, window.Image, document.baseURI));
+  const loadResource = resourceLoader(assetBase, resolveResource, document.baseURI);
+  const fetchImpl = customFetch ?? (typeof window.fetch === 'function' ? window.fetch.bind(window) : globalThis.fetch);
+  const resolvedBehaviorMode = behaviorMode === 'autonomous' ? 'autonomous' : 'reactive';
+  const resolvedMaxCachedAtlases = Number.isInteger(maxCachedAtlases) && maxCachedAtlases >= 1 ? maxCachedAtlases : 3;
   const reuseBoundForms = options.reuseBoundForms === true && !resolveAsset && Boolean(sourcePlan);
   const createCanvas = (width, height) => {
     const surface = document.createElement('canvas');
@@ -162,19 +174,32 @@ export async function mountAvatar(canvas, options = {}) {
   const manual = {};
   const aim = lookMotion();
   let target;
+  let expression = { emotion: null, viseme: null };
+  let behaviorSeq = 0;
+  let behaviorTrigger = null;
+  let forceNextRender = false;
+  let lastRenderTimestamp;
+  let lastRenderElapsed = 0;
+  let lastFrameMeta = { static: false, idleFps: null };
+
+  const sceneBounds = (s) => s.spriteManifest?.bounds ?? s.rig.bounds;
+  const sceneWidth = (s) => s.spriteManifest?.designWidth ?? s.rig.width;
+  const sceneHeight = (s) => s.spriteManifest?.designHeight ?? s.rig.height;
 
   // A host may report points beyond its transparent window. Keep the ray
   // direction through the letterbox, including on a distant diagonal.
   function setLookTarget(point) {
     target = !disposed && Number.isFinite(point?.x) && Number.isFinite(point?.y)
       ? { x: point.x, y: point.y } : undefined;
+    forceNextRender = true;
   }
 
   function track(dt, width, height) {
     let x = 0;
     let y = 0;
     if (target && width && height) {
-      const { bounds, head } = scene.rig;
+      const bounds = sceneBounds(scene);
+      const head = scene.spriteManifest ? null : scene.rig.head;
       const fit = letterbox(bounds, width, height);
       const [cx, cy] = head?.camera?.pivot ?? [
         (bounds[0] + bounds[2]) / 2, mix(bounds[1], bounds[3], 0.34),
@@ -194,7 +219,7 @@ export async function mountAvatar(canvas, options = {}) {
   function poseAt(time) {
     const thinking = activity === 'thinking';
     const listening = activity === 'listening';
-    const touchAge = touch ? time - touch.at : -1;
+    const touchAge = touch && !touch.gesture ? time - touch.at : -1;
     const pet = touch?.type === 'pet' ? smoothstep(0, 0.13, touchAge) * (1 - smoothstep(0.20, 0.56, touchAge)) : 0;
     const surprise = touch?.type === 'poke' ? smoothstep(0, 0.08, touchAge) * (1 - smoothstep(0.18, 0.4, touchAge)) : 0;
     const look = aim.pose(time, thinking);
@@ -213,6 +238,8 @@ export async function mountAvatar(canvas, options = {}) {
   function frameContext(dt) {
     return {
       time: elapsed, dt, pose: poseAt(elapsed), poseAt, form: scene.form, rig: scene.rig, images: scene.assets.images,
+      expression: { ...expression },
+      behaviorTrigger,
       touch: touch && elapsed >= touch.at ? { ...touch, age: elapsed - touch.at } : null,
     };
   }
@@ -232,26 +259,65 @@ export async function mountAvatar(canvas, options = {}) {
     const [width, height] = outputSize();
     if (dt > 0) track(dt, width, height);
     const frame = frameContext(dt);
-    renderer.begin(scene.rig.bounds, width, height);
+    const bounds = sceneBounds(scene);
+    const hit = pendingHit;
+    if (hit?.gesture) {
+      const fit = letterbox(bounds, width, height);
+      frame.contact = {
+        x: (hit.x * width - fit.x) / fit.scale,
+        y: (hit.y * height - fit.y) / fit.scale,
+      };
+    }
+    renderer.begin(bounds, width, height);
     scene.session.render(frame, renderer);
+    lastFrameMeta = {
+      static: Boolean(frame.spriteStatic ?? frame.behavior?.static),
+      idleFps: frame.behavior?.idleFps ?? null,
+    };
     if (onFrame) {
       onFrame({ time: elapsed, dt, renderMs: window.performance.now() - start, width, height, form: scene.form });
     }
-    if (pendingHit) {
-      const { x, y, point } = pendingHit;
+    if (hit && pendingHit === hit) {
+      const { x, y, point, gesture } = pendingHit;
       pendingHit = null;
-      if (renderer.hasInk(x, y)) react(point.y < 0.42 ? 'pet' : 'poke', point);
+      if (!renderer.hasInk(x, y)) return;
+      if (!gesture) {
+        react(point.y < 0.42 ? 'pet' : 'poke', point);
+        return;
+      }
+      // Query the current deformed rig only on confirmed ink. The host
+      // recognizes the gesture, the rig owns its touchable regions.
+      const { x: px, y: py, type = 'poke' } = frame.contact;
+      if (gesture === 'stroke' && type !== 'pet') return;
+      const continuing = gesture === 'stroke' && touch?.gesture === gesture && elapsed - touch.last < 0.3;
+      touch = { type, gesture, side: frame.contact.side, x: clamp(px / sceneWidth(scene)), y: clamp(py / sceneHeight(scene)),
+        at: continuing ? touch.at : elapsed, last: elapsed };
+      onInteraction?.({ type, gesture, x: touch.x, y: touch.y });
     }
   }
 
   function loop(timestamp) {
     frameHandle = 0;
     if (!active || disposed || lost) return;
-    const dt = lastTime == null ? 0 : (timestamp - lastTime) / 1000;
+    const stepDt = lastTime == null ? 0 : (timestamp - lastTime) / 1000;
     lastTime = timestamp;
-    elapsed += dt;
+    elapsed += stepDt;
+
+    const effectiveIdleFps = (Number.isFinite(idleFps) && idleFps > 0 ? idleFps : null)
+      ?? (Number.isFinite(lastFrameMeta.idleFps) && lastFrameMeta.idleFps > 0 ? lastFrameMeta.idleFps : null);
+    if (scene?.spriteManifest && effectiveIdleFps && !forceNextRender && !pendingHit &&
+        lastRenderTimestamp != null && lastFrameMeta.static &&
+        (timestamp - lastRenderTimestamp) < (1000 / effectiveIdleFps) - 1e-6) {
+      if (active) frameHandle = window.requestAnimationFrame(loop);
+      return;
+    }
+
+    const renderDt = lastRenderTimestamp == null ? 0 : Math.max(0, elapsed - lastRenderElapsed);
+    lastRenderTimestamp = timestamp;
+    lastRenderElapsed = elapsed;
+    forceNextRender = false;
     try {
-      render(dt);
+      render(renderDt);
     } catch (error) {
       pause();
       onError?.(error);
@@ -262,6 +328,7 @@ export async function mountAvatar(canvas, options = {}) {
   function pause() {
     active = false;
     lastTime = undefined;
+    lastRenderTimestamp = undefined;
     releaseStandby();
     window.cancelAnimationFrame(frameHandle);
     frameHandle = 0;
@@ -270,6 +337,7 @@ export async function mountAvatar(canvas, options = {}) {
   function resume() {
     if (active || disposed) return;
     active = true;
+    forceNextRender = true;
     if (!lost) frameHandle = window.requestAnimationFrame(loop);
   }
 
@@ -277,6 +345,9 @@ export async function mountAvatar(canvas, options = {}) {
     if (!Number.isFinite(seconds) || disposed) return;
     elapsed = Math.max(0, seconds);
     lastTime = undefined;
+    lastRenderTimestamp = undefined;
+    lastRenderElapsed = elapsed;
+    forceNextRender = true;
     if (scene) scene.session.seek(frameContext(0));
     render(0);
   }
@@ -288,11 +359,38 @@ export async function mountAvatar(canvas, options = {}) {
       if (value == null) delete manual[name];
       else if (Number.isFinite(value)) manual[name] = clamp(value, SIGNED_FIELDS.has(name) ? -1 : 0, 1);
     }
+    forceNextRender = true;
     if (!active) seek(elapsed);
   }
 
   function setActivity(name) {
     activity = ACTIVITIES.has(name) ? name : 'idle';
+    forceNextRender = true;
+    if (!active) seek(elapsed);
+  }
+
+  function setExpression(updates) {
+    if (disposed) return;
+    if (updates == null) {
+      expression = { emotion: null, viseme: null };
+    } else {
+      if (Object.hasOwn(updates, 'emotion')) {
+        if (updates.emotion == null) expression.emotion = null;
+        else if (EMOTIONS_SET.has(updates.emotion)) expression.emotion = updates.emotion;
+      }
+      if (Object.hasOwn(updates, 'viseme')) {
+        if (updates.viseme == null) expression.viseme = null;
+        else if (VISEMES_SET.has(updates.viseme)) expression.viseme = updates.viseme;
+      }
+    }
+    forceNextRender = true;
+    if (!active) seek(elapsed);
+  }
+
+  function triggerBehavior(name, opts = {}) {
+    if (disposed || typeof name !== 'string' || !name) return;
+    behaviorTrigger = { name, opts: opts ? { ...opts } : {}, at: elapsed, seq: ++behaviorSeq };
+    forceNextRender = true;
     if (!active) seek(elapsed);
   }
 
@@ -319,6 +417,7 @@ export async function mountAvatar(canvas, options = {}) {
     const previous = scene;
     scene = next;
     pendingHit = null;
+    if (touch?.gesture) touch = null;
     // Reset GPU state on every switch, even when the bound Canvas2D materials are reused.
     renderer.clearScene();
     if (reuseBoundForms && active && !lost && previous?.assets.hasOnlyCompactSources() &&
@@ -337,13 +436,180 @@ export async function mountAvatar(canvas, options = {}) {
     }
   }
 
+  function buildRegistry(selected) {
+    return selected instanceof PluginRegistry ? selected : new PluginRegistry(selected);
+  }
+
+  function emitDegraded(id, phase, detail) {
+    try {
+      onHealth?.({ id, state: 'degraded', phase, detail });
+    } catch {
+      // A host's health observer can't interrupt scene fallback.
+    }
+  }
+
+  async function mountLegacyScene(form, rig, request) {
+    const legacyPlugins = selectPlugins ? buildRegistry(selectPlugins({ form, rig, spriteManifest: null })) : registry;
+    const assets = await loadSceneImages({
+      form, rig, plan: sourcePlan?.(rig), loadImage: getLoadImage(), createCanvas, signal: request.signal,
+    });
+    if (disposed || request.signal.aborted) {
+      assets.dispose();
+      return null;
+    }
+    const next = { form, rig, assets, spriteManifest: null };
+    try {
+      next.session = new PluginSession(legacyPlugins, {
+        form, rig, images: assets.images, imageOrigins: assets.origins, createCanvas,
+        releaseTexture: (pluginId, sourceKey) => renderer?.releaseSource(pluginId, sourceKey),
+      }, onHealth);
+      if (disposed || request.signal.aborted) {
+        next.session.dispose();
+        assets.dispose();
+        return null;
+      }
+      assets.releaseTransient();
+      return next;
+    } catch (error) {
+      next.session?.dispose();
+      assets.dispose();
+      throw error;
+    }
+  }
+
+  async function fallbackFromDegradedSprite(brokenScene) {
+    if (disposed || scene !== brokenScene || loading) return;
+    const request = new window.AbortController();
+    loading = request;
+    try {
+      const legacy = await mountLegacyScene(brokenScene.form, brokenScene.rig, request);
+      if (!legacy || disposed || request.signal.aborted || scene !== brokenScene) {
+        legacy?.session?.dispose();
+        legacy?.assets?.dispose();
+        return;
+      }
+      activateScene(legacy);
+    } catch (error) {
+      if (!request.signal.aborted) onError?.(error);
+    } finally {
+      if (loading === request) loading = null;
+    }
+  }
+
+  async function tryMountSpriteScene(form, rig, request) {
+    if (!rig.spritePack?.manifest) return { status: 'missing' };
+    const manifestSource = await loadResource(form, rig.spritePack.manifest, request.signal);
+    if (disposed || request.signal.aborted) return { status: 'aborted' };
+    if (manifestSource == null) return { status: 'missing' };
+
+    let spriteManifest;
+    try {
+      const raw = await fetchJsonOptional(manifestSource, fetchImpl, request.signal);
+      if (disposed || request.signal.aborted) return { status: 'aborted' };
+      if (raw == null) return { status: 'missing' };
+      spriteManifest = validateSpriteManifest(raw);
+    } catch (error) {
+      if (disposed || request.signal.aborted) return { status: 'aborted' };
+      emitDegraded('sprite-pet', 'manifest', error instanceof Error ? error.message : String(error));
+      return { status: 'fallback' };
+    }
+
+    const slash = rig.spritePack.manifest.lastIndexOf('/');
+    const spriteDir = slash >= 0 ? rig.spritePack.manifest.slice(0, slash + 1) : '';
+    const loadAtlas = async (atlasId, signal = request.signal) => {
+      const atlas = spriteManifest.atlases[atlasId];
+      if (!atlas) throw new RangeError(`Unknown sprite atlas: ${atlasId}`);
+      const src = await loadResource(form, `${spriteDir}${atlas.file}`, signal);
+      if (!src) throw new Error(`Missing sprite atlas resource: ${atlas.file}`);
+      return loadImageFromSource(src, window.Image, signal, `Cannot load sprite atlas ${atlas.file} for ${form}.`);
+    };
+
+    const initialAtlasIds = new Set([spriteManifest.clips[spriteManifest.defaultClip].frames[0].atlas]);
+    for (const clip of Object.values(spriteManifest.clips)) {
+      if (clip.faceOverlay !== 'none' && clip.faceView && spriteManifest.face?.[clip.faceView]) {
+        initialAtlasIds.add(spriteManifest.face[clip.faceView].atlas);
+      }
+    }
+
+    const initialAtlases = new Map();
+    const disposeInitialAtlases = () => {
+      for (const image of initialAtlases.values()) image.removeAttribute?.('src');
+      initialAtlases.clear();
+    };
+    try {
+      await Promise.all([...initialAtlasIds].map(async (id) => {
+        const image = await loadAtlas(id, request.signal);
+        if (disposed || request.signal.aborted) {
+          image.removeAttribute?.('src');
+          return;
+        }
+        initialAtlases.set(id, image);
+      }));
+      if (disposed || request.signal.aborted) {
+        disposeInitialAtlases();
+        return { status: 'aborted' };
+      }
+    } catch (error) {
+      disposeInitialAtlases();
+      if (disposed || request.signal.aborted) return { status: 'aborted' };
+      emitDegraded('sprite-pet', 'assets', error instanceof Error ? error.message : String(error));
+      return { status: 'fallback' };
+    }
+
+    const spritePlugins = selectPlugins ? buildRegistry(selectPlugins({ form, rig, spriteManifest })) : registry;
+    const spriteAssets = {
+      images: Object.create(null),
+      origins: Object.create(null),
+      hasOnlyCompactSources: () => false,
+      releaseTransient() {},
+      dispose: disposeInitialAtlases,
+    };
+    const spriteScene = { form, rig, assets: spriteAssets, spriteManifest, fallingBack: false };
+    let degraded = false;
+    const sceneOnHealth = (event) => {
+      onHealth?.(event);
+      if (event?.id === 'sprite-pet' && event?.state === 'degraded') {
+        degraded = true;
+        if (scene === spriteScene && !spriteScene.fallingBack && !disposed) {
+          spriteScene.fallingBack = true;
+          queueMicrotask(() => { void fallbackFromDegradedSprite(spriteScene); });
+        }
+      }
+    };
+    spriteScene.session = new PluginSession(spritePlugins, {
+      form, rig,
+      images: spriteAssets.images,
+      imageOrigins: spriteAssets.origins,
+      createCanvas,
+      spriteManifest,
+      initialAtlases,
+      loadAtlas,
+      behaviorMode: resolvedBehaviorMode,
+      maxCachedAtlases: resolvedMaxCachedAtlases,
+      random,
+      releaseTexture: (pluginId, sourceKey) => renderer?.releaseSource(pluginId, sourceKey),
+    }, sceneOnHealth);
+
+    if (disposed || request.signal.aborted) {
+      spriteScene.session.dispose();
+      spriteAssets.dispose();
+      return { status: 'aborted' };
+    }
+    if (degraded || spriteScene.session.health().some((p) => p.id === 'sprite-pet' && p.state === 'degraded')) {
+      spriteScene.session.dispose();
+      spriteAssets.dispose();
+      return { status: 'fallback' };
+    }
+    return { status: 'ready', scene: spriteScene, isDegraded: () => degraded };
+  }
+
   async function setForm(form) {
     if (disposed) return false;
     const rig = Object.hasOwn(character.forms, form) ? character.forms[form] : null;
     if (!rig) throw new RangeError(`Unknown avatar form: ${form}`);
     loading?.abort();
     loading = null;
-    if (scene?.form === form) return true;
+    if (scene?.form === form && !scene.fallingBack) return true;
     const entry = takeStandby();
     if (entry?.scene.form === form && entry.deadline > window.performance.now()) {
       activateScene(entry.scene);
@@ -352,21 +618,24 @@ export async function mountAvatar(canvas, options = {}) {
     releaseScene(entry?.scene);
     const request = new window.AbortController();
     loading = request;
-    let assets;
     let next;
     try {
-      assets = await loadSceneImages({ form, rig, plan: sourcePlan?.(rig), loadImage, createCanvas, signal: request.signal });
-      if (disposed || request.signal.aborted) return false;
-      next = { form, rig, assets };
-      next.session = new PluginSession(registry, {
-        form, rig, images: assets.images, imageOrigins: assets.origins, createCanvas,
-      }, onHealth);
-      if (disposed || request.signal.aborted) return false;
-      assets.releaseTransient();
-      const assembled = next;
+      if (rig.spritePack?.manifest) {
+        const spriteResult = await tryMountSpriteScene(form, rig, request);
+        if (spriteResult.status === 'aborted') return false;
+        if (spriteResult.status === 'ready') {
+          next = spriteResult.scene;
+          activateScene(next);
+          next = null;
+          if (!spriteResult.isDegraded()) return true;
+          spriteResult.scene.fallingBack = true;
+        }
+      }
+      const legacy = await mountLegacyScene(form, rig, request);
+      if (!legacy) return false;
+      next = legacy;
+      activateScene(next);
       next = null;
-      assets = null;
-      activateScene(assembled);
       return true;
     } catch (error) {
       if (request.signal.aborted) return false;
@@ -374,17 +643,17 @@ export async function mountAvatar(canvas, options = {}) {
       throw error;
     } finally {
       next?.session?.dispose();
-      assets?.dispose();
+      next?.assets?.dispose();
       if (loading === request) loading = null;
     }
   }
 
   function positionFromClient(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    const fit = letterbox(scene.rig.bounds, rect.width, rect.height);
+    const fit = letterbox(sceneBounds(scene), rect.width, rect.height);
     return {
-      x: (clientX - rect.left - fit.x) / fit.scale / scene.rig.width,
-      y: (clientY - rect.top - fit.y) / fit.scale / scene.rig.height,
+      x: (clientX - rect.left - fit.x) / fit.scale / sceneWidth(scene),
+      y: (clientY - rect.top - fit.y) / fit.scale / sceneHeight(scene),
     };
   }
 
@@ -404,12 +673,37 @@ export async function mountAvatar(canvas, options = {}) {
     const x = Number.isFinite(point.x) ? clamp(point.x) : 0.48;
     const y = Number.isFinite(point.y) ? clamp(point.y) : 0.39;
     touch = { type: type === 'pet' ? 'pet' : 'poke', x, y, at: elapsed };
+    forceNextRender = true;
     onInteraction?.({ type: touch.type, x, y });
     if (!active) {
       elapsed += 0.13;
       render(0.13);
     }
     return true;
+  }
+
+  // Optional host-owned recognition. Legacy canvas listeners and react()
+  // retain their original hit test, callback shape and impulse profiles.
+  function contact(gesture, point) {
+    if (disposed || !scene) return;
+    if (gesture === 'cancel') {
+      pendingHit = null;
+      if (touch?.gesture) touch = null;
+      forceNextRender = true;
+      return;
+    }
+    if (!active || lost) return;
+    forceNextRender = true;
+    if (gesture === 'hold') {
+      pendingHit = null;
+      touch = { gesture, type: gesture, at: elapsed, direction: Math.sign(point?.x ?? 0) };
+    } else if (gesture === 'drop' && touch?.gesture === 'hold') {
+      touch.released = elapsed;
+      touch.gesture = 'drop';
+    } else if ((gesture === 'stroke' || gesture === 'tap') &&
+        Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
+      pendingHit = { x: point.x, y: point.y, gesture };
+    }
   }
 
   function onPointerDown(event) {
@@ -485,7 +779,7 @@ export async function mountAvatar(canvas, options = {}) {
   }
   if (autoplay) resume();
   return {
-    setForm, setPose, setActivity, setLookTarget, react, pause, resume, seek, dispose,
+    setForm, setPose, setActivity, setExpression, triggerBehavior, setLookTarget, react, contact, pause, resume, seek, dispose,
     health: () => scene?.session.health() ?? [],
     get form() { return scene?.form; },
     get time() { return elapsed; },
