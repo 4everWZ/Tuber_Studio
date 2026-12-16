@@ -199,7 +199,12 @@ def test_real_aqua_keeps_stance_and_marks_imagination_across_public_and_voice_co
     assert "公开场域边界" in comment_prompt
     assert "白饭已经揭盖" not in comment_prompt  # Blacklist terms are never primed into system prompts
     assert "禁用空洞套话与刷屏词" not in comment_prompt
-    assert "白饭已经揭盖" in character_blacklist_terms(card)
+    assert character_blacklist_terms(card) == ()
+    assert "首先" in character_blacklist_terms(_aqua_card())
+    aqua_comment_prompt = render_self_model_prompt(
+        build_metacognitive_profile(_aqua_card(), channel="video_comment"), character=_aqua_card()
+    )
+    assert "首先" not in aqua_comment_prompt
     assert "除了主人" not in comment_prompt
     owner_relaxed = render_self_model_prompt(
         build_metacognitive_profile(card, channel="owner_chat"), character=card
