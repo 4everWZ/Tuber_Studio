@@ -19,6 +19,7 @@ from tuber_studio.infra.inference import http_api as http_api
 from tuber_studio.infra.inference.api_providers import APIProvider
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.operations.kernel.turns import OperationTurns
+from tuber_studio.persona.runtime.observer import OBSERVER_SYSTEM_PROMPT
 
 
 def test_chat_profile_derives_text_llm_with_thinking_disabled():
@@ -71,7 +72,9 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
             )
         if request.url.path == "/llm/v1/chat/completions":
             seen_chat_bodies.append(body)
-            if body.get("response_format") or "JSON Schema" in json.dumps(
+            if body["messages"] and OBSERVER_SYSTEM_PROMPT in str(body["messages"][0].get("content") or ""):
+                content = json.dumps({"events": [], "candidate_beliefs": []})
+            elif body.get("response_format") or "JSON Schema" in json.dumps(
                 body["messages"], ensure_ascii=False
             ):
                 content = json.dumps({"edition": 1, "evidence": "recorded", "lines": [1]})
@@ -162,14 +165,36 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
         )
         assert selected["edition"] == 1 and lines == [(1, "选材理由：海湾风景开阔。")]
 
+        pending_observer = list(runtime.persona_runtime.observer._pending_tasks)
+        if pending_observer:
+            await asyncio.gather(*pending_observer)
+
     assert "/v1/chat/completions" not in seen_paths
+    observer_bodies = [
+        body for body in seen_chat_bodies if OBSERVER_SYSTEM_PROMPT in body["messages"][0]["content"]
+    ]
     foreground_bodies = [
-        body for body in seen_chat_bodies if "读这位说话人自己的话" not in body["messages"][0]["content"]
+        body
+        for body in seen_chat_bodies
+        if "读这位说话人自己的话" not in body["messages"][0]["content"]
+        and OBSERVER_SYSTEM_PROMPT not in body["messages"][0]["content"]
     ]
     assert len(foreground_bodies) >= 4
     for body in foreground_bodies:
         assert body["model"] == "llm-default"
-        assert body["chat_template_kwargs"]["enable_thinking"] is False
+        assert body["chat_template_kwargs"]["enable_thinking"] is False, (
+            f"Unexpected enable_thinking={body['chat_template_kwargs']} for prompt: "
+            f"{body['messages'][0]['content'][:120]}"
+        )
+    assert observer_bodies
+    for body in observer_bodies:
+        assert body["model"] == "llm-default"
+        system_prompt = body["messages"][0]["content"]
+        assert system_prompt.startswith(OBSERVER_SYSTEM_PROMPT)
+        # APIProvider may append <current-account-identity> metadata; the observer prompt itself has zero persona.
+        observer_core = system_prompt.split("<current-account-identity>", 1)[0]
+        assert "Aqua" not in observer_core and "大肥鱼" not in observer_core
+        assert "角色：" not in observer_core
 
 
 async def test_operation_turns_strict_chat_preemption_over_background():

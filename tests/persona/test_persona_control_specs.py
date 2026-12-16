@@ -15,6 +15,7 @@ from tuber_studio.core.store import Store
 from tuber_studio.persona.assets.meme_harvester import HarvesterConfigUpdate
 from tuber_studio.persona.characters.performance import Performance
 from tuber_studio.persona.control_specs import (
+    DEFAULT_SCENE_MODE,
     PERSONA_INTERNAL_ONLY_FIELDS,
     PERSONA_SCENE_MODE_KEY,
     VALID_SCENE_MODES,
@@ -85,19 +86,49 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     engine = _engine(runtime)
     provider = PersonaControlProvider()
 
-    assert effective_scene_mode(runtime.store) == "daily"
+    assert DEFAULT_SCENE_MODE == "chat"
+    assert effective_scene_mode(runtime.store) == "chat"
     assert active_persona_overrides(runtime.store)["active"] is False
+    assert normalize_scene_mode("casual") == "chat"
+    assert normalize_scene_mode("daily") == "chat"
 
-    # Persistent change updates base scene_mode
+    # Legacy alias persistent inputs normalize cleanly into canonical "chat"
+    for legacy_mode in ("casual", "daily"):
+        receipt_legacy = await engine.commit_batch(
+            runtime,
+            ControlBatch(
+                scope="persistent",
+                ops=[ControlOp(domain="persona", target="scene_mode", value=legacy_mode)],
+            ),
+            request_id=f"req-scene-legacy-{legacy_mode}",
+        )
+        assert receipt_legacy.status == "applied"
+        assert runtime.store.get(PERSONA_SCENE_MODE_KEY) == "chat"
+        assert base_scene_mode(runtime.store) == "chat"
+        assert effective_scene_mode(runtime.store) == "chat"
+
+    # Persistent transitions across work -> game update base scene_mode
+    receipt_work = await engine.commit_batch(
+        runtime,
+        ControlBatch(
+            scope="persistent",
+            ops=[ControlOp(domain="persona", target="scene_mode", value="work")],
+        ),
+        request_id="req-scene-work",
+    )
+    assert receipt_work.status == "applied"
+    assert base_scene_mode(runtime.store) == "work"
+    assert effective_scene_mode(runtime.store) == "work"
+
     batch_persist = ControlBatch(
         scope="persistent",
-        ops=[ControlOp(domain="persona", target="scene_mode", value="casual")],
+        ops=[ControlOp(domain="persona", target="scene_mode", value="game")],
     )
     receipt_persist = await engine.commit_batch(runtime, batch_persist, request_id="req-scene-persist")
     assert receipt_persist.status == "applied"
-    assert runtime.store.get(PERSONA_SCENE_MODE_KEY) == "casual"
-    assert base_scene_mode(runtime.store) == "casual"
-    assert effective_scene_mode(runtime.store) == "casual"
+    assert runtime.store.get(PERSONA_SCENE_MODE_KEY) == "game"
+    assert base_scene_mode(runtime.store) == "game"
+    assert effective_scene_mode(runtime.store) == "game"
 
     # Session override overrides base without mutating base, and survives Store reopen
     batch_session = ControlBatch(
@@ -109,7 +140,7 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     )
     receipt_session = await engine.commit_batch(runtime, batch_session, request_id="req-scene-session")
     assert receipt_session.status == "applied"
-    assert base_scene_mode(runtime.store) == "casual"
+    assert base_scene_mode(runtime.store) == "game"
     assert effective_scene_mode(runtime.store) == "radio"
     assert effective_performance(runtime.store)["pets_enabled"] is False
     assert runtime.pets.state("whale")["pets_enabled"] is True
@@ -118,7 +149,7 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     seeds = json.loads((ROOT / "config/characters.json").read_text(encoding="utf-8"))
     reopened = Store(settings.runtime / "test.sqlite3", seeds, migrations=STARTUP_MIGRATIONS)
     try:
-        assert base_scene_mode(reopened) == "casual"
+        assert base_scene_mode(reopened) == "game"
         assert effective_scene_mode(reopened) == "radio"
         assert effective_performance(reopened)["pets_enabled"] is False
         ov = active_persona_overrides(reopened)
@@ -130,7 +161,7 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     # Clearing overrides restores base values
     cleared = await provider.clear_overrides(runtime)
     assert cleared["active"] is False
-    assert effective_scene_mode(runtime.store) == "casual"
+    assert effective_scene_mode(runtime.store) == "game"
     assert effective_performance(runtime.store)["pets_enabled"] is True
 
     # Verify all scene modes calibrate self_model & l2_bridge cleanly (zero dynamic leaks in Layer 0)
@@ -146,7 +177,7 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
             assert banned not in rendered
 
         msg = build_self_model_system_message(char, channel="owner_chat", scene_mode=mode)
-        assert label in msg["content"]
+        assert f"({canonical})" in msg["content"]
 
     # Wire into l2_bridge.build_owner_system_prefix when scene is None, backwards-compatible without store
     clear_persona_overrides(runtime.store)
