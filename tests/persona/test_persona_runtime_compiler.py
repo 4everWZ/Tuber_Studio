@@ -1,0 +1,236 @@
+"""Unit tests for 3-layer PersonaPromptCompiler, skill overrides, and cleaned character card."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from tuber_studio.core.config import ROOT
+from tuber_studio.core.models import Character
+from tuber_studio.persona.runtime import (
+    AffectProjection,
+    EpistemicBelief,
+    PersonaPromptCompiler,
+    load_fsm_rules,
+)
+
+_FLOAT_RE = re.compile(r"(?<![:\d])-?\d+\.\d+(?![:\d])")
+
+
+def _approx_tokens(text: str) -> int:
+    # Conservative upper-bound token estimate for mixed CJK/ASCII text.
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = max(0, len(text) - cjk)
+    return cjk + (other + 2) // 3
+
+
+def _load_aqua_card() -> dict:
+    cards = json.loads((ROOT / "config" / "characters.json").read_text(encoding="utf-8"))
+    return cards[0]
+
+
+def test_characters_json_cleaned_and_schema_valid() -> None:
+    cards = json.loads((ROOT / "config" / "characters.json").read_text(encoding="utf-8"))
+    assert len(cards) >= 1
+    aqua = cards[0]
+    validated = Character.model_validate(aqua)
+    assert validated.id == "whale"
+    assert validated.name == "Aqua"
+    assert "blacklist" not in aqua["core"]
+    assert "variants" not in aqua["core"]
+    assert "好感度" not in aqua["core"]["identity"]
+    assert all("好感度" not in rule for rule in aqua["rules"])
+    assert all("好感度" not in entry.get("text", "") for entry in aqua["lore"])
+
+
+def test_all_skill_markdown_files_exist_and_within_token_budget() -> None:
+    skills_dir = ROOT / "config" / "persona_runtime" / "skills"
+    expected = {
+        "scenes": [
+            "chat",
+            "game",
+            "radio",
+            "work",
+            "public_comment",
+            "public_reply",
+            "dm",
+            "dynamic",
+            "live",
+        ],
+        "tiers": ["hostile", "wary", "stranger", "acquaintance", "familiar", "close"],
+        "overrides": ["user_fatigue", "troll_defense", "barge_in_recovery"],
+    }
+    for category, names in expected.items():
+        for name in names:
+            path = skills_dir / category / f"{name}.md"
+            assert path.is_file(), f"Missing skill file: {path}"
+            text = path.read_text(encoding="utf-8").strip()
+            assert text
+            assert _approx_tokens(text) <= 200, f"Skill {path} exceeded 200 token budget"
+            assert not _FLOAT_RE.search(text), f"Skill {path} leaked raw float"
+
+
+def test_layer0_core_identity_static_compact_and_agnostic() -> None:
+    compiler = PersonaPromptCompiler()
+    aqua = _load_aqua_card()
+
+    layer0 = compiler.compile_core_identity(aqua)
+    assert _approx_tokens(layer0) < 300
+    assert "Aqua" in layer0
+    assert "大肥鱼" in layer0
+    # Zero dynamic variables, clocks, speakers, blacklist, or defensive boilerplate.
+    for forbidden in ("local_clock", "UID", "白饭已经揭盖", "讨白饭", "认知主权", "苦情剧本"):
+        assert forbidden not in layer0
+    assert layer0 == compiler.compile_core_identity(aqua)
+
+    custom_oc = {
+        "id": "oc-xingli",
+        "name": "星璃",
+        "aliases": ["小星"],
+        "self_description": "我是天文台实习观测员星璃，温和好奇，喜欢用星空打比方。",
+        "speaking_style": "语气清澈从容，常用「我」或「星璃」，不端架子。",
+        "core": {"identity": "天文台实习观测员"},
+        "style": {"instructions": "清澈从容", "catchphrases": ["星璃"], "min_chars": 1, "max_chars": 120},
+        "rules": [],
+        "lore": [],
+        "voice_profile": "neutral_reference",
+    }
+    oc_layer0 = compiler.compile_core_identity(custom_oc)
+    assert _approx_tokens(oc_layer0) < 300
+    assert "星璃" in oc_layer0
+    assert "Aqua" not in oc_layer0 and "大肥鱼" not in oc_layer0
+
+
+def test_layer1_mounted_skills_and_per_character_override(tmp_path: Path) -> None:
+    aqua = _load_aqua_card()
+    compiler = PersonaPromptCompiler()
+
+    mounted = compiler.compile_mounted_skills(aqua, scene_key="gaming", tier="FAMILIAR", channel="owner_chat")
+    assert "游戏开黑" in mounted
+    assert "熟悉" in mounted
+    assert "深夜电台" not in mounted
+    assert "宿敌" not in mounted
+
+    public_mounted = compiler.compile_mounted_skills(
+        aqua, scene_key="daily", tier="STRANGER", channel="video_comment"
+    )
+    assert "视频主评" in public_mounted
+    assert "陌生" in public_mounted
+
+    # Verify per-character override directory takes precedence over shared skills.
+    rules = load_fsm_rules()
+    (tmp_path / "skills" / "scenes").mkdir(parents=True)
+    (tmp_path / "skills" / "tiers").mkdir(parents=True)
+    (tmp_path / "characters" / "oc_custom" / "skills" / "scenes").mkdir(parents=True)
+    (tmp_path / "skills" / "scenes" / "chat.md").write_text("SHARED_CHAT_SKILL", encoding="utf-8")
+    (tmp_path / "skills" / "tiers" / "stranger.md").write_text("SHARED_STRANGER_SKILL", encoding="utf-8")
+    (tmp_path / "characters" / "oc_custom" / "skills" / "scenes" / "chat.md").write_text(
+        "CUSTOM_OC_CHAT_SKILL", encoding="utf-8"
+    )
+
+    override_compiler = PersonaPromptCompiler(rules=rules, skills_base_dir=tmp_path)
+    custom_mounted = override_compiler.compile_mounted_skills(
+        {"id": "oc_custom"}, scene_key="daily", tier="STRANGER"
+    )
+    assert "CUSTOM_OC_CHAT_SKILL" in custom_mounted
+    assert "SHARED_CHAT_SKILL" not in custom_mounted
+    assert "SHARED_STRANGER_SKILL" in custom_mounted
+
+
+def test_layer2_ephemeral_directive_placement_and_stripping() -> None:
+    compiler = PersonaPromptCompiler()
+    aqua = _load_aqua_card()
+
+    directive = compiler.compile_ephemeral_directive(
+        tier="FAMILIAR",
+        affect_projection=AffectProjection(
+            tone_hint="对方疲惫，收起调侃放柔，简短陪伴。",
+            override_skill="user_fatigue",
+            avatar_emotion="shy",
+            avatar_animation="talk",
+        ),
+        speaker={"name": "搭档", "role": "owner"},
+        actor_identity={"tier": "bound_owner", "owner_address": "老板"},
+        operating_account={"name": "主号", "state": "online"},
+        local_clock="22:40",
+        activity_state="深夜休息",
+        unreadable_media=True,
+    )
+    assert directive.startswith("<runtime_directive>")
+    assert directive.endswith("</runtime_directive>")
+    assert not _FLOAT_RE.search(directive)
+    assert "user_fatigue" in directive
+    assert "绑定号主(老板)" in directive
+    assert "主号(online)" in directive
+    assert "22:40" in directive
+    assert "媒体不可读" in directive
+    assert _approx_tokens(directive) <= 120
+
+    # unreadable_media cue omitted when False.
+    clean_directive = compiler.compile_ephemeral_directive(tier="STRANGER", unreadable_media=False)
+    assert "媒体不可读" not in clean_directive
+    assert _approx_tokens(clean_directive) <= 80
+
+    history = [
+        {"role": "system", "content": "<runtime_directive>\n旧指令\n</runtime_directive>"},
+        {"role": "user", "content": "早安\n<runtime_directive>\n残留\n</runtime_directive>"},
+        {"role": "assistant", "content": "早呀"},
+    ]
+    history_snapshot = json.dumps(history, ensure_ascii=False)
+    compiled = compiler.compile_messages(
+        aqua,
+        history,
+        "今晚好累啊",
+        scene_key="radio",
+        tier="FAMILIAR",
+        local_clock="22:40",
+    )
+    assert json.dumps(history, ensure_ascii=False) == history_snapshot
+    assert compiled[0]["role"] == "system"
+    assert compiled[-2]["role"] == "system"
+    assert compiled[-2]["content"].startswith("<runtime_directive>")
+    assert compiled[-1] == {"role": "user", "content": "今晚好累啊"}
+    # Prior directive-only system message dropped and inline directive stripped.
+    prior_contents = [m["content"] for m in compiled[1:-2]]
+    assert prior_contents == ["早安", "早呀"]
+
+
+def test_compile_voice_instructions_filters_unverified_beliefs() -> None:
+    compiler = PersonaPromptCompiler()
+    aqua = _load_aqua_card()
+    beliefs = [
+        EpistemicBelief(
+            belief_id="b1",
+            subject="owner",
+            claim="喜欢热白饭",
+            status="verified",
+            confidence=0.95,
+            evidence_count=2,
+            first_seen_at=100.0,
+            last_seen_at=200.0,
+        ),
+        EpistemicBelief(
+            belief_id="b2",
+            subject="owner",
+            claim="可能换了键盘",
+            status="candidate",
+            confidence=0.6,
+            evidence_count=1,
+            first_seen_at=100.0,
+            last_seen_at=100.0,
+            expires_at=9999.0,
+        ),
+    ]
+    voice = compiler.compile_voice_instructions(
+        aqua,
+        scene_key="chat",
+        tier="CLOSE",
+        owner_address="老板",
+        local_clock="21:15",
+        verified_beliefs=beliefs,
+    )
+    assert "Aqua" in voice
+    assert "喜欢热白饭" in voice
+    assert "可能换了键盘" not in voice
+    assert not _FLOAT_RE.search(voice)

@@ -1,0 +1,320 @@
+"""Three-layer persona prompt compiler (Core Identity / Mounted Skills / Ephemeral Directive)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from ...core.models import resident_character_profile
+from .models import AffectProjection, EpistemicBelief, FSMRules, RelationshipTier
+from .rules_loader import load_fsm_rules, load_skill_markdown, resolve_scene_skill_name
+
+_DIRECTIVE_BLOCK_RE = re.compile(r"\s*<runtime_directive>.*?</runtime_directive>\s*", re.DOTALL)
+_FLOAT_TOKEN_RE = re.compile(r"(?<![:\d])-?\d+\.\d+(?![:\d])")
+
+
+def _clean_line(text: Any) -> str:
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.split())
+
+
+def _truncate_clause(text: str, max_chars: int) -> str:
+    cleaned = _clean_line(text)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    for sep in ("。", "；", "，", ",", ";"):
+        idx = cleaned.rfind(sep, 0, max_chars)
+        if idx >= max_chars // 2:
+            return cleaned[: idx + 1]
+    return cleaned[: max_chars - 1].rstrip() + "…"
+
+
+def _strip_raw_floats(text: str) -> str:
+    return _FLOAT_TOKEN_RE.sub("", text).strip()
+
+
+def _format_speaker_summary(
+    speaker: dict[str, Any] | None,
+    actor_identity: dict[str, Any] | None,
+) -> str | None:
+    resolved_ident = actor_identity or (
+        speaker.get("actor_identity")
+        if isinstance(speaker, dict) and isinstance(speaker.get("actor_identity"), dict)
+        else None
+    )
+    parts: list[str] = []
+    if isinstance(speaker, dict):
+        name = _clean_line(speaker.get("name") or speaker.get("display_name") or "")
+        role = _clean_line(speaker.get("role") or "")
+        if name:
+            parts.append(name)
+        if role:
+            parts.append(role)
+    if isinstance(resolved_ident, dict) and resolved_ident.get("tier"):
+        tier = _clean_line(str(resolved_ident["tier"]))
+        if tier == "bound_owner":
+            addr = _clean_line(str(resolved_ident.get("owner_address") or ""))
+            parts.append(f"核验=绑定号主({addr})" if addr else "核验=绑定号主")
+        else:
+            parts.append(f"核验={tier}")
+    return " | ".join(parts) if parts else None
+
+
+def _format_operating_account(operating_account: dict[str, Any] | None) -> str | None:
+    if not isinstance(operating_account, dict):
+        return None
+    state = _clean_line(str(operating_account.get("state") or ""))
+    name = _clean_line(str(operating_account.get("name") or ""))
+    if state and name:
+        return f"{name}({state})"
+    return state or name or None
+
+
+class PersonaPromptCompiler:
+    """Compile static Layer 0 identity, dynamic Layer 1 skills, and ephemeral Layer 2 directives."""
+
+    def __init__(
+        self,
+        rules: FSMRules | None = None,
+        *,
+        skills_base_dir: Path | None = None,
+    ) -> None:
+        self.rules = rules or load_fsm_rules()
+        self._skills_base_dir = skills_base_dir
+
+    def compile_core_identity(self, character: dict[str, Any]) -> str:
+        """Layer 0 (< 300 tokens): static cacheable identity + voice anchor + 3 concise boundaries."""
+        profile = resident_character_profile(character)
+        core = character.get("core") if isinstance(character.get("core"), dict) else {}
+        style = character.get("style") if isinstance(character.get("style"), dict) else {}
+
+        name = _clean_line(profile.get("name") or character.get("name") or "角色")
+        aliases = [
+            _clean_line(a) for a in (profile.get("aliases") or ()) if _clean_line(a) and _clean_line(a) != name
+        ]
+        identity_raw = profile.get("self_description") or core.get("identity") or ""
+        identity_line = _truncate_clause(str(identity_raw), 110)
+
+        voice_raw = profile.get("speaking_style") or style.get("instructions") or ""
+        voice_line = _truncate_clause(str(voice_raw), 95)
+        catchphrases = [
+            _clean_line(c) for c in (style.get("catchphrases") or ()) if _clean_line(c)
+        ][:3]
+
+        header = f"角色：{name}" + (f"（别名：{'、'.join(aliases[:3])}）" if aliases else "")
+        lines = [header]
+        if identity_line:
+            lines.append(f"定位：{identity_line}")
+        if voice_line:
+            voice_suffix = f"（常用词：{'、'.join(catchphrases)}）" if catchphrases else ""
+            lines.append(f"声线：{voice_line}{voice_suffix}")
+        elif catchphrases:
+            lines.append(f"声线：自然口语（常用词：{'、'.join(catchphrases)}）")
+
+        lines.extend(
+            [
+                "硬边界：",
+                "1. 分清本人视角与作品剧情或他人经历，仅凭可核实记录作答，未查到直说不知道。",
+                "2. 仅输出自然纯文本，不混入 JSON、内部字段名或脏话，不把草稿当作已送达。",
+                "3. 依当前场景自然接话，不编造未核实的近况、外观或外部承诺。",
+            ]
+        )
+        return "\n".join(lines)
+
+    def compile_mounted_skills(
+        self,
+        character: dict[str, Any],
+        scene_key: str | None = None,
+        tier: RelationshipTier = "STRANGER",
+        channel: str | None = None,
+    ) -> str:
+        """Layer 1 (~150-300 tokens): mount ONLY the matched Scene Skill + Tier Skill."""
+        char_id = _clean_line(str(character.get("id") or "")) or None
+        resolved_scene = resolve_scene_skill_name(scene_key, channel, self.rules)
+        scene_md = load_skill_markdown(
+            "scenes",
+            resolved_scene,
+            character_id=char_id,
+            base_dir=self._skills_base_dir,
+        )
+        tier_md = load_skill_markdown(
+            "tiers",
+            tier.lower(),
+            character_id=char_id,
+            base_dir=self._skills_base_dir,
+        )
+        blocks = [block for block in (scene_md, tier_md) if block]
+        return "\n\n".join(blocks)
+
+    def compile_ephemeral_directive(
+        self,
+        *,
+        tier: RelationshipTier = "STRANGER",
+        affect_projection: AffectProjection | None = None,
+        speaker: dict[str, Any] | None = None,
+        actor_identity: dict[str, Any] | None = None,
+        operating_account: dict[str, Any] | None = None,
+        local_clock: str | None = None,
+        activity_state: str | None = None,
+        unreadable_media: bool = False,
+    ) -> str:
+        """Layer 2 (~60-80 tokens): ephemeral per-turn runtime_directive with zero raw floats."""
+        tier_rule = self.rules.tiers[tier]
+        strategy = _strip_raw_floats(tier_rule.strategy_hint)
+        lines = [f"关系({tier_rule.label})：{strategy}"]
+
+        if affect_projection is not None:
+            hint = _strip_raw_floats(_clean_line(affect_projection.tone_hint))
+            if hint:
+                tag = f"[{affect_projection.override_skill}]" if affect_projection.override_skill else ""
+                lines.append(f"情绪{tag}：{hint}")
+            elif affect_projection.override_skill:
+                lines.append(f"覆盖：{affect_projection.override_skill}")
+
+        meta_parts: list[str] = []
+        if speaker_summary := _format_speaker_summary(speaker, actor_identity):
+            meta_parts.append(f"对话方={speaker_summary}")
+        if account_summary := _format_operating_account(operating_account):
+            meta_parts.append(f"账号={account_summary}")
+        if clock := _clean_line(local_clock or ""):
+            meta_parts.append(f"时间={clock}")
+        if activity := _clean_line(activity_state or ""):
+            meta_parts.append(f"活动={activity}")
+        if meta_parts:
+            lines.append("；".join(meta_parts))
+
+        if unreadable_media:
+            lines.append("媒体不可读：仅依字幕/文本回应，勿臆测画面。")
+
+        return "<runtime_directive>\n" + "\n".join(lines) + "\n</runtime_directive>"
+
+    @staticmethod
+    def strip_runtime_directives(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Remove ephemeral <runtime_directive> blocks from prior/stored messages without mutating input."""
+        cleaned: list[dict[str, Any]] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            item = deepcopy(message)
+            content = item.get("content")
+            if isinstance(content, str):
+                stripped = _DIRECTIVE_BLOCK_RE.sub("\n", content).strip()
+                if not stripped:
+                    continue
+                item["content"] = stripped
+                cleaned.append(item)
+            elif isinstance(content, list):
+                new_parts: list[Any] = []
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") in {"text", "input_text"} and isinstance(part.get("text"), str):
+                        text = _DIRECTIVE_BLOCK_RE.sub("\n", part["text"]).strip()
+                        if not text:
+                            continue
+                        new_parts.append({**part, "text": text})
+                    else:
+                        new_parts.append(part)
+                if not new_parts:
+                    continue
+                item["content"] = new_parts
+                cleaned.append(item)
+            else:
+                cleaned.append(item)
+        return cleaned
+
+    def compile_messages(
+        self,
+        character: dict[str, Any],
+        history_messages: Sequence[dict[str, Any]],
+        user_message: dict[str, Any] | str,
+        *,
+        scene_key: str | None = None,
+        tier: RelationshipTier = "STRANGER",
+        channel: str | None = None,
+        affect_projection: AffectProjection | None = None,
+        speaker: dict[str, Any] | None = None,
+        actor_identity: dict[str, Any] | None = None,
+        operating_account: dict[str, Any] | None = None,
+        local_clock: str | None = None,
+        activity_state: str | None = None,
+        unreadable_media: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Assemble cache-friendly messages with Layer 2 directive right before the latest user message."""
+        layer0 = self.compile_core_identity(character)
+        layer1 = self.compile_mounted_skills(character, scene_key=scene_key, tier=tier, channel=channel)
+        system_content = f"{layer0}\n\n{layer1}" if layer1 else layer0
+
+        prior = self.strip_runtime_directives(history_messages)
+        directive = self.compile_ephemeral_directive(
+            tier=tier,
+            affect_projection=affect_projection,
+            speaker=speaker,
+            actor_identity=actor_identity,
+            operating_account=operating_account,
+            local_clock=local_clock,
+            activity_state=activity_state,
+            unreadable_media=unreadable_media,
+        )
+        latest_msg = (
+            {"role": "user", "content": user_message}
+            if isinstance(user_message, str)
+            else deepcopy(user_message)
+        )
+        return [
+            {"role": "system", "content": system_content},
+            *prior,
+            {"role": "system", "content": directive},
+            latest_msg,
+        ]
+
+    def compile_voice_instructions(
+        self,
+        character: dict[str, Any],
+        *,
+        scene_key: str = "chat",
+        tier: RelationshipTier = "ACQUAINTANCE",
+        channel: str | None = "private_call",
+        affect_projection: AffectProjection | None = None,
+        local_clock: str | None = None,
+        activity_state: str | None = None,
+        verified_beliefs: Sequence[EpistemicBelief] = (),
+        owner_address: str | None = None,
+    ) -> str:
+        """Compile concise realtime voice session instructions without raw floats or boilerplate."""
+        core_block = self.compile_core_identity(character)
+        mounted = self.compile_mounted_skills(
+            character,
+            scene_key=scene_key,
+            tier=tier,
+            channel=channel,
+        )
+        tier_rule = self.rules.tiers[tier]
+        voice_lines = [
+            core_block,
+            "",
+            mounted,
+            "",
+            f"语音通话补充：关系={tier_rule.label}（{_strip_raw_floats(tier_rule.strategy_hint)}）。口语短句自然接话。",
+        ]
+        if owner_address:
+            voice_lines.append(f"对方称呼：可自然称呼对方为「{_clean_line(owner_address)}」。")
+        if affect_projection is not None and affect_projection.tone_hint:
+            voice_lines.append(f"当下语气：{_strip_raw_floats(_clean_line(affect_projection.tone_hint))}")
+        context_bits: list[str] = []
+        if local_clock:
+            context_bits.append(f"时间={_clean_line(local_clock)}")
+        if activity_state:
+            context_bits.append(f"状态={_clean_line(activity_state)}")
+        if context_bits:
+            voice_lines.append("现场：" + "；".join(context_bits))
+        verified_claims = [
+            _clean_line(b.claim)
+            for b in verified_beliefs
+            if getattr(b, "status", None) == "verified" and _clean_line(b.claim)
+        ][:5]
+        if verified_claims:
+            voice_lines.append("已核实线索：" + "；".join(verified_claims))
+        return "\n".join(line for line in voice_lines if line is not None).strip()

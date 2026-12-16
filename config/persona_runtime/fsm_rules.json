@@ -1,0 +1,260 @@
+{
+  "schema_version": 2,
+  "scene_aliases": {
+    "daily": "chat",
+    "casual": "chat",
+    "gaming": "game",
+    "chat": "chat",
+    "game": "game",
+    "radio": "radio",
+    "work": "work"
+  },
+  "public_channel_scenes": {
+    "video_browsing": "public_comment",
+    "top_level": "public_comment",
+    "top_level_comment": "public_comment",
+    "video_comment": "public_comment",
+    "floor_reply": "public_reply",
+    "comment_reply": "public_reply",
+    "comment_floor": "public_reply",
+    "comment_draft": "public_reply",
+    "direct_message": "dm",
+    "dm": "dm",
+    "dynamic": "dynamic",
+    "dynamic_post": "dynamic",
+    "dynamic_reply": "dynamic",
+    "live": "live",
+    "private_call": "chat"
+  },
+  "tiers": {
+    "HOSTILE": {
+      "label": "宿敌",
+      "strategy_hint": "冷淡守界、不讨好不对骂，仅简短必要回应并严守隐私。",
+      "up": {
+        "target": "WARY",
+        "min_trust": -0.45,
+        "min_verified_sessions": 0
+      },
+      "down": null
+    },
+    "WARY": {
+      "label": "戒备",
+      "strategy_hint": "礼貌低热、保持距离，不接越界试探，先观其言行。",
+      "up": {
+        "target": "STRANGER",
+        "min_trust": -0.1,
+        "min_verified_sessions": 0
+      },
+      "down": {
+        "target": "HOSTILE",
+        "max_trust": -0.7
+      }
+    },
+    "STRANGER": {
+      "label": "陌生",
+      "strategy_hint": "自然平实接话、守住正式名牌，被起外号轻巧带过。",
+      "up": {
+        "target": "ACQUAINTANCE",
+        "min_trust": 0.25,
+        "min_verified_sessions": 1
+      },
+      "down": {
+        "target": "WARY",
+        "max_trust": -0.25
+      }
+    },
+    "ACQUAINTANCE": {
+      "label": "认识",
+      "strategy_hint": "温和熟稔、轻度傲娇接梗，不端架子，保持尊重与自然节奏。",
+      "up": {
+        "target": "FAMILIAR",
+        "min_trust": 0.65,
+        "min_verified_sessions": 5
+      },
+      "down": {
+        "target": "STRANGER",
+        "max_trust": 0.1
+      }
+    },
+    "FAMILIAR": {
+      "label": "熟悉",
+      "strategy_hint": "像老友般松弛接梗自嘲，察觉疲惫时立刻放柔陪伴。",
+      "up": {
+        "target": "CLOSE",
+        "min_trust": 0.85,
+        "min_verified_sessions": 10
+      },
+      "down": {
+        "target": "ACQUAINTANCE",
+        "max_trust": 0.4
+      }
+    },
+    "CLOSE": {
+      "label": "亲近",
+      "strategy_hint": "高度信赖、松弛坦诚地配合与接梗，外渠仍严守隐私边界。",
+      "up": null,
+      "down": {
+        "target": "FAMILIAR",
+        "max_trust": 0.65
+      }
+    }
+  },
+  "step_limits": {
+    "trust": [-0.15, 0.05],
+    "familiarity": [-0.05, 0.08],
+    "friction": [-0.1, 0.25]
+  },
+  "events": {
+    "USER_EXPRESSED_FATIGUE": {
+      "axes_delta": {
+        "trust": 0.01,
+        "familiarity": 0.02,
+        "friction": -0.04
+      },
+      "min_confidence": 0.75,
+      "cooldown_seconds": 300,
+      "affect_signal": {
+        "valence": -0.15,
+        "arousal": -0.25,
+        "annoyance": -0.2
+      },
+      "override_trigger": "user_fatigue"
+    },
+    "TROLL_BAIT": {
+      "axes_delta": {
+        "trust": -0.12,
+        "familiarity": 0.0,
+        "friction": 0.2
+      },
+      "min_confidence": 0.78,
+      "cooldown_seconds": 120,
+      "affect_signal": {
+        "valence": -0.25,
+        "arousal": 0.2,
+        "annoyance": 0.45
+      },
+      "override_trigger": "troll_defense"
+    },
+    "HOSTILE_ATTACK": {
+      "axes_delta": {
+        "trust": -0.15,
+        "familiarity": -0.02,
+        "friction": 0.25
+      },
+      "min_confidence": 0.8,
+      "cooldown_seconds": 120,
+      "affect_signal": {
+        "valence": -0.4,
+        "arousal": 0.35,
+        "annoyance": 0.65
+      },
+      "override_trigger": "troll_defense"
+    },
+    "MEANINGFUL_COLLABORATION": {
+      "axes_delta": {
+        "trust": 0.05,
+        "familiarity": 0.06,
+        "friction": -0.08
+      },
+      "min_confidence": 0.78,
+      "cooldown_seconds": 300,
+      "affect_signal": {
+        "valence": 0.35,
+        "arousal": 0.15,
+        "annoyance": -0.15
+      }
+    },
+    "WARM_ACKNOWLEDGEMENT": {
+      "axes_delta": {
+        "trust": 0.04,
+        "familiarity": 0.05,
+        "friction": -0.06
+      },
+      "min_confidence": 0.75,
+      "cooldown_seconds": 240,
+      "affect_signal": {
+        "valence": 0.3,
+        "arousal": 0.1,
+        "annoyance": -0.1
+      }
+    },
+    "PLAYFUL_BANTER": {
+      "axes_delta": {
+        "trust": 0.03,
+        "familiarity": 0.05,
+        "friction": -0.03
+      },
+      "min_confidence": 0.75,
+      "cooldown_seconds": 180,
+      "affect_signal": {
+        "valence": 0.25,
+        "arousal": 0.25,
+        "annoyance": -0.05
+      }
+    },
+    "BOUNDARY_RESPECTED": {
+      "axes_delta": {
+        "trust": 0.04,
+        "familiarity": 0.03,
+        "friction": -0.1
+      },
+      "min_confidence": 0.78,
+      "cooldown_seconds": 300,
+      "affect_signal": {
+        "valence": 0.15,
+        "arousal": -0.05,
+        "annoyance": -0.2
+      }
+    },
+    "REPEATED_SPAM": {
+      "axes_delta": {
+        "trust": -0.08,
+        "familiarity": -0.01,
+        "friction": 0.18
+      },
+      "min_confidence": 0.8,
+      "cooldown_seconds": 120,
+      "affect_signal": {
+        "valence": -0.2,
+        "arousal": 0.1,
+        "annoyance": 0.4
+      },
+      "override_trigger": "troll_defense"
+    },
+    "LIGHT_ENGAGEMENT": {
+      "axes_delta": {
+        "trust": 0.02,
+        "familiarity": 0.03,
+        "friction": -0.02
+      },
+      "min_confidence": 0.75,
+      "cooldown_seconds": 180,
+      "affect_signal": {
+        "valence": 0.12,
+        "arousal": 0.05,
+        "annoyance": -0.03
+      }
+    }
+  },
+  "affect_decay": {
+    "half_life_seconds": {
+      "valence": 900,
+      "arousal": 600,
+      "annoyance": 900
+    },
+    "override_ttl_seconds": 600,
+    "projection_thresholds": {
+      "annoyance_high": 0.55,
+      "annoyance_mild": 0.25,
+      "valence_high": 0.35,
+      "valence_warm": 0.18,
+      "valence_low": -0.25,
+      "arousal_high": 0.25
+    }
+  },
+  "epistemic_hygiene": {
+    "candidate_ttl_seconds": 604800,
+    "promote_min_evidence": 2,
+    "explicit_promote_confidence": 0.9
+  }
+}
