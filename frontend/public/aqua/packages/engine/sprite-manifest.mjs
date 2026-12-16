@@ -4,6 +4,7 @@ export const DESKTOP_CLIPS = Object.freeze([
   ...CORE_CLIPS,
   'pet_head', 'poke_body', 'tap_tail', 'drag_dangle',
   'nap', 'walk', 'sit', 'eat', 'read', 'sulk',
+  'sit_in', 'sit_out', 'nap_in', 'nap_out', 'read_in', 'read_out', 'eat_in', 'eat_out',
 ]);
 
 export const EMOTIONS = Object.freeze(['neutral', 'joy', 'fun', 'angry', 'sorrow', 'surprised']);

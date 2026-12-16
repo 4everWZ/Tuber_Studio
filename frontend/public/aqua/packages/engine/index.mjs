@@ -10,6 +10,12 @@ export { PluginRegistry } from './plugins.mjs';
 const ACTIVITIES = new Set(['idle', 'thinking', 'speaking', 'working', 'listening', 'success']);
 const EMOTIONS_SET = new Set(EMOTIONS);
 const VISEMES_SET = new Set(VISEMES);
+
+function normalizeBehaviorMode(mode) {
+  if (mode === 'lively') return 'lively';
+  if (mode === 'quiet' || mode === 'autonomous') return 'quiet';
+  return 'reactive';
+}
 const SIGNED_FIELDS = new Set(['yaw', 'pitch', 'turn', 'gazeX', 'gazeY', 'lean', 'lift', 'tail']);
 const UNIT_FIELDS = new Set(['blink', 'speech']);
 const FORM_REUSE_MS = 1800;
@@ -143,7 +149,7 @@ export async function mountAvatar(canvas, options = {}) {
   const getLoadImage = () => (loadImage ??= imageLoader(assetBase, resolveAsset, window.Image, document.baseURI));
   const loadResource = resourceLoader(assetBase, resolveResource, document.baseURI);
   const fetchImpl = customFetch ?? (typeof window.fetch === 'function' ? window.fetch.bind(window) : globalThis.fetch);
-  const resolvedBehaviorMode = behaviorMode === 'autonomous' ? 'autonomous' : 'reactive';
+  let resolvedBehaviorMode = normalizeBehaviorMode(behaviorMode);
   const resolvedMaxCachedAtlases = Number.isInteger(maxCachedAtlases) && maxCachedAtlases >= 1 ? maxCachedAtlases : 3;
   const reuseBoundForms = options.reuseBoundForms === true && !resolveAsset && Boolean(sourcePlan);
   const createCanvas = (width, height) => {
@@ -238,6 +244,7 @@ export async function mountAvatar(canvas, options = {}) {
   function frameContext(dt) {
     return {
       time: elapsed, dt, pose: poseAt(elapsed), poseAt, form: scene.form, rig: scene.rig, images: scene.assets.images,
+      behaviorMode: resolvedBehaviorMode,
       expression: { ...expression },
       behaviorTrigger,
       touch: touch && elapsed >= touch.at ? { ...touch, age: elapsed - touch.at } : null,
@@ -383,6 +390,13 @@ export async function mountAvatar(canvas, options = {}) {
         else if (VISEMES_SET.has(updates.viseme)) expression.viseme = updates.viseme;
       }
     }
+    forceNextRender = true;
+    if (!active) seek(elapsed);
+  }
+
+  function setBehaviorMode(mode) {
+    if (disposed) return;
+    resolvedBehaviorMode = normalizeBehaviorMode(mode);
     forceNextRender = true;
     if (!active) seek(elapsed);
   }
@@ -779,7 +793,7 @@ export async function mountAvatar(canvas, options = {}) {
   }
   if (autoplay) resume();
   return {
-    setForm, setPose, setActivity, setExpression, triggerBehavior, setLookTarget, react, contact, pause, resume, seek, dispose,
+    setForm, setPose, setActivity, setExpression, setBehaviorMode, triggerBehavior, setLookTarget, react, contact, pause, resume, seek, dispose,
     health: () => scene?.session.health() ?? [],
     get form() { return scene?.form; },
     get time() { return elapsed; },
