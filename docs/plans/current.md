@@ -27,3 +27,9 @@
 
 - 已落地全仓 `Everything-Plugin` L0 基础与 7 域隔离装配（`core/plugins.py` / `app/plugin_wiring.py` / `/api/v1/system/plugins*`）、具身观察源与双轨日报（`agent/observations/*` / `agent/heartbeat/{observation_hook,digest}.py`）、图库 FTS5 语用检索与插件化收割（`persona/assets/{gallery_search,harvester/*}`）、`VisualDirector` 与 `OmniGatewayImageBackend` LoRA/`reference_only` 自适应绑定（`persona/assets/visual_director.py` / `persona/characters/embodiment.py`），以及插件化 Remotion 视频模板与 9:16 竖屏支持（`agent/skills/video_plugins/*` / `remotion-studio/src/templates/{manifest.json,registry.ts}`）。
 - 新增离线隔离综合验收集 `evaluations/operations/grounded_sightings_eval.py`（零平台写入、零真实联网），覆盖防刷屏门控、系统演化脱敏翻译、回执归因与 `scope="owner"` 跨接口隔离、FTS5 语用与冷却、`VisualDirector` 渠道约束与 LoRA 降级，以及观察/视频插件零耦合与故障隔离共 6 项套件。工作站实机 `/v1/images/capabilities` LoRA 联调、B 站真实投稿与长稳日报触发仍以上述待闭环表为准。
+
+## 2026-12-17 人设运行时正交重构与耦合退役
+
+- 落地声明式规则与模块化技能树（`config/persona_runtime/fsm_rules.json` + 18 份 `skills/{scenes,tiers,overrides}/*.md`）及 L2 运行时包 `src/tuber_studio/persona/runtime/`（`models.py`、`rules_loader.py`、`reducer.py`、`affect.py`、`observer.py`、`compiler.py`、`bootstrap.py`），确立「四切片世界状态 + 中性内核 / 拟人边缘 + 三层前缀缓存友好型上下文编译（`Layer 0 < 300 tokens` / `Layer 1` 挂载技能与不可变 `Base` / `Layer 2` 瞬态 `<runtime_directive>` 并在历史中自动剥离）」。
+- 将关系状态从 `[-100, 100]` 单维标量好感度升级为正交有界轴（`trust`/`familiarity`/`friction`）与带迟滞离散 `tier`（`HOSTILE`..`CLOSE`，兼容旧行迁移），配套 `candidate`/`verified` 认知卫生 TTL、`AffectRingBuffer` 分钟级衰减与 `NeutralObserverService`（`run_isolated` 故障隔离，`persona.observer.enabled` T0 控制），严禁向 LLM 暴露任何原始数值；`SceneState` 收敛为 `chat`/`game`/`radio`/`work`（兼容 `daily`/`casual`/`gaming` 别名）。
+- 永久清除 `config/characters.json` 中的 34 条 `core.blacklist`、冗余 `core.variants` 与静态好感度条件分支，退役 `persona_instructions()` 整卡 JSON 灌注、`AVALON_CLICHE_TICS` / `detect_cliche_tic()` 及防御性八股文条款；同步完成 `persona/context/tree.py`（拆出 `video_segments.py`）与 `persona/control_specs.py`（拆出 `control_overrides.py`）模块化拆分，全仓模块均收敛至 1,000 行以内。

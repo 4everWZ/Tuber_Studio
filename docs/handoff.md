@@ -18,18 +18,6 @@
   - 四域控制面（`live`/`operations`/`persona`/`system`）、Everything-Plugin 9 个注册域（`errors = []`）、6 套 `VisualChannelProfile`、双轨日报、FTS5 表情包检索、`VisualDirector` 分层路由、桌面感知接口与 `Aqua 0.3.0` 共享运行包已在线运行。
   - 已完成实机切换后只读验收：容器内环回 `GET /healthz` 返回 `200`，`GET /dafeiyu/static/aqua/version.json` 与工作站 HTTPS `https://<workstation-ip>:<port>/dafeiyu/static/aqua/version.json` 均返回 `version = "0.3.0"`、`sourceRevision = "6fbdbcae74cec34a4bd71ea2447b2c27f4314222"`，`GET /dafeiyu/` 返回 `200`，`GET /api/v1/operations/automation` 返回 `state = "off"`（`policy.enabled = False`），`GET /api/v1/system/plugins` 返回 `200`（`domains = 9`、`errors = None`），`GET /api/v1/persona/embodiment/whale`（`active_form = "q"`、`active_outfit_id = "default_q_maid"`）与 `GET /api/v1/agent/observations` 均返回 `200`；只读 SQLite 复核 `PRAGMA quick_check = ok`、`account_writes = 2457`。
 
-## 已知人设与状态耦合问题（待后续重构，暂不写方案）
-
-以下为当前主线 `Tuber_Studio` 代码与配置中仍残留的旧式人设/状态写法（仅作问题登记，待后续独立重设计）：
-
-1. **过时 `blacklist` 词表与相关死/活跃链路并存：** `config/characters.json`（`8,531` 字节，L63–97）仍保留 34 条 `core.blacklist`（含「首先」「其次」「最后」「作为一个AI」「总的来说」「综上所述」「有效」等）；`src/tuber_studio/operations/kernel/browsing_turns.py:616-622` 仍在将该列表传入 `src/tuber_studio/core/text.py:97-160` 的 `detect_cliche_tic()`（同文件另硬编码 `AVALON_CLICHE_TICS`、`AVALON_COMBATIVE_WORDS` 与 `_SAMPLING_JARGON_TERMS`）；同时 `src/tuber_studio/persona/self_model.py:581` 仍导出 `character_blacklist_terms()`，但在 `src/` 内已无调用方。
-2. **防御性八股文与去重补丁残留：** `src/tuber_studio/persona/self_model.py:20-29`（`SITUATION_EVIDENCE_BOUNDARIES`）与 `_BOUNDARY_TOPICS` 去重补丁（L393–415）、`src/tuber_studio/operations/kernel/models.py:523`、`src/tuber_studio/persona/context/temporal.py:16-21`（`VOLATILE_RULE_ANCHOR` / `MEDIA_ANTI_HALLUCINATION_CUE`）以及 `src/tuber_studio/persona/context/anti_template.py` 兼容转发壳仍保留防御性声明条款。
-3. **整块巨石角色卡 JSON 仍被多处调用：** `src/tuber_studio/persona/characters/front_persona.py:35-47` 的 `persona_instructions()` 仍将完整 `core`/`style`/`rules`/`lore`（含 `blacklist` 原样数组）序列化为整块 JSON 灌入 Prompt，目前在 `src/tuber_studio/agent/tasks/tools/factory.py:182`、`src/tuber_studio/agent/voice/private_call.py:194`、`src/tuber_studio/live/session/voice_bridge.py:122` 与 `src/tuber_studio/persona/context/message_builder.py:50` 四处仍被直接调用。
-4. **单维标量好感度与原始分值暴露：** `src/tuber_studio/persona/memory/relationships.py:141-180` 仍使用 `[-100, 100]` 单维 `affinity` 与无迟滞硬阈值分段（`-60 / -20 / 30 / 60 / 90`），且 `src/tuber_studio/operations/channels/comments/turns.py:141` 直接把原始 `affinity` 数值带入上下文结构。
-5. **静态角色文本硬编码好感度分支：** `config/characters.json` 的 `identity`、`rules` 与 `lore` 中仍直接在静态文本里写死按好感度分支的条件回应逻辑。
-6. **前缀缓存破坏与兜底分支：** `src/tuber_studio/persona/self_model.py:461-510` 与 `src/tuber_studio/agent/chat/l2_bridge.py:112-121` 仍将高频动态字段（`speaker`、`actor_identity`、`operating_account`、`scene_mode`、`activity_state`、`memories` 等）混入 `system` / `Base` 节点；`src/tuber_studio/agent/chat/l2_bridge.py:138-160` 仍保留旧 `build_messages` 兜底分支。
-- *说明（非话术黑名单）：* `src/tuber_studio/operations/control_specs.py:321`（屏蔽 UP 主 UID）、`src/tuber_studio/operations/channels/direct_messages/models.py:24`（业务状态标识）及 `src/tuber_studio/persona/assets/harvester/kernel.py:170`（`rejected_blacklist`）属于正常业务/素材过滤字段，非对话话术黑名单。
-
 ## 后续接手运维提示
 
 1. **沙盒阅读器镜像：** 若后续调整 `deploy/omni/reading-worker/` 或 `src/tuber_studio/agent/creative/browser_chromium.py`，继续随 `workstation` 目标镜像同步重构建 `reading-worker`。

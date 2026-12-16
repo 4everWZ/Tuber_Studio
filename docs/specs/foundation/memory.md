@@ -26,17 +26,31 @@
 | --- | --- | --- |
 | MEM-01 | P0 | MUST 分开保存／引用固定角色、全局 Lore、用户关系、会话摘要、活动对话和任务暂存。 |
 | MEM-02 | P0 | MUST 按 (platform, platform_user_id) 识别用户；账号运营中的关系及私密会话另以已核验account_id隔离，同账号评论／私信按OC共享关系。未知ID仅匿名／临时状态，不按昵称合并，旧未绑定账号的数据不自动迁移至新账号。 |
-| MEM-03 | P1 | MUST 保存称呼、好感度／阶段、重要事件、明确偏好、上次互动、字段来源及更新时间。 |
-| MEM-04 | P1 | MUST 好感度按事件类型、每日上限、冷却和反刷屏更新，不等于打赏总额，观众不能直接指定数值。 |
-| MEM-07 | P1 | SHOULD 用结构化关系事件和确定性规则；不确定事实先候选，验证／审核后持久化，模型不直接改库。 |
+| MEM-03 | P1 | MUST 保存称呼、正交关系状态（`tier` 与 `axes`）、已验证信念、重要事件、明确偏好、上次互动、字段来源及更新时间。 |
+| MEM-04 | P1 | MUST 关系状态按语义事件类型、置信度门限、步幅上限（`step_limits`）、事件冷却和反刷屏去重更新，不等于打赏总额，观众不能直接指定数值。 |
+| MEM-07 | P1 | SHOULD 用结构化 `SemanticEvent` 和确定性 Reducer（`reducer.py`）推进状态；不确定事实先作 `candidate`（带 TTL），经 `reconcile_beliefs()` 归并复核后晋升 `verified`，模型不直接改库。 |
 | MEM-08 | P1 | MUST 可查看、编辑、清除记忆及设留存期限；删除失效记忆／清空用户关联档案，不永久存每条弹幕。 |
 | MEM-09 | P0 | MUST 同一认证账号在网页、手机及文字／语音会话使用同一份 Agent 记忆。通过来源和接收权限控制取用，公开交付沿业务授权。 |
 
 UC-03：观众再次出现时读取必要称呼、关系阶段及确认偏好；有意义互动产生候选关系事件，经规则或审核持久化。昵称变更只改展示，不改身份。模型产生的“事实”保存来源、时间和确认状态，不把玩笑／扮演直接当真实身份。
 
-评论和私信在同一账号、OC 和平台 UID 下共享好感度。范围为 −100 至 +100，新关系从 0 开始。来源 ID 或近期内容重复时不再次计分，正负变化共用 60 秒冷却，各方向滚动 24 小时最多变化 10 分。礼物金额与好感分开。
+### 正交关系状态、双速摄取与情绪缓冲
 
-评论详情和私信会话可打开同一用户档案。操作者确认称呼、偏好和重要互动后，记录确认时间与来源，供该用户后续评论和私信使用。退出个性化后停用档案并暂停累计好感度；该楼或私信会话原文仍用于当前对话。清空档案重置确认内容、上次互动和好感度，保留个性化开关、来源去重账本和运营记录。模型不会自动确认偏好。
+评论、私信与互动通道在同一账号、角色与平台 UID 下共享持久化关系状态（`RelationshipState`，`schema_version=2`，存储于 `relations` / `account_relations` 的 JSON 数据列；历史无 `schema_version` 的整数 `affinity` 行在读取时通过 `migrate_legacy_affinity()` 自动平滑迁移，彻底退役 `[-100, 100]` 单维标量好感度计分）：
+
+- **正交有界坐标轴（`RelationshipAxes`）与离散阶梯（`RelationshipTier`）：** 关系状态由 3 个正交有界轴（`trust` ∈ `[-1.0, 1.0]`，`familiarity` 与 `friction` 经 Reducer 钳制于 `[0.0, 1.0]`）、累计已核实会话数 `verified_sessions` 与 6 级离散 `tier`（`HOSTILE` 宿敌 / `WARY` 戒备 / `STRANGER` 陌生 / `ACQUAINTANCE` 认识 / `FAMILIAR` 熟悉 / `CLOSE` 亲近）表达，新关系默认从 `STRANGER`（全零轴）起步。礼物金额与关系状态严格分离。
+- **确定性 Reducer（`src/tuber_studio/persona/runtime/reducer.py`）：**
+  - `apply_semantic_event(state, event, rules, now)` 仅接受满足 `min_confidence`（配置为 `0.75–0.80`）且未处于同事件类型冷却期（`cooldown_seconds`，`120s–300s`）的 `SemanticEvent`（`USER_EXPRESSED_FATIGUE`、`TROLL_BAIT`、`HOSTILE_ATTACK`、`MEANINGFUL_COLLABORATION`、`WARM_ACKNOWLEDGEMENT`、`PLAYFUL_BANTER`、`BOUNDARY_RESPECTED`、`REPEATED_SPAM`、`LIGHT_ENGAGEMENT`）。
+  - 单步轴变化严格受 `step_limits` 钳制（`trust: [-0.15, 0.05]`、`familiarity: [-0.05, 0.08]`、`friction: [-0.10, 0.25]`）。
+  - 阶梯跃迁实行**迟滞阈值（Hysteresis）与会话门槛**：例如 `ACQUAINTANCE → FAMILIAR` 需 `trust >= 0.65` 且 `verified_sessions >= 5`，而回退 `FAMILIAR → ACQUAINTANCE` 仅在 `trust <= 0.40` 时触发；`FAMILIAR → CLOSE` 需 `trust >= 0.85` 且 `verified_sessions >= 10`，回退阈值 `trust <= 0.65`（配置定义于 `config/persona_runtime/fsm_rules.json`），杜绝边界震荡与刷屏暴涨。
+- **认知卫生（Epistemic Hygiene，`candidate` / `verified` 与 TTL）：** 从轮次中抽取的待核实事实封装为 `EpistemicBelief`，默认以 `status="candidate"` 入库并附带 `candidate_ttl_seconds = 604800`（7 天）过期时间；`reconcile_beliefs()` 按归一化 `(subject, claim)` 去重累积 `evidence_count` 与 `source_ids`，过期候选自动清理，仅当跨多条证据累积达到 `promote_min_evidence = 2` 或用户明确陈述且 `confidence >= explicit_promote_confidence (0.9)` 时晋升为永久 `verified` 信念。
+- **短时情绪环形缓冲区（`AffectRingBuffer`，`affect.py`）：** 线程安全有界 LRU 缓冲（默认 `max_keys = 256`）维护分钟级指数半衰期衰减坐标（`valence` 半衰期 `900s`、`arousal` `600s`、`annoyance` `900s`）及限时瞬态覆盖技能（`override_ttl_seconds = 600s`，支持 `user_fatigue` / `troll_defense` / `barge_in_recovery`）。每次读取先按真实时间差衰减，再经 `project_directive()` 按 `projection_thresholds` 投影为离散 `AffectProjection`（1 句 `tone_hint`、可选 `override_skill` 与 `avatar_emotion`/`avatar_animation`）。
+- **双速摄取（Dual-Speed Ingestion）：**
+  - **快路径（Fast-Path）：** 对实时发言与明确信号（如正负向规则命中、用户疲惫或打断恢复）即时通过 `AffectRingBuffer.ingest_event()` / `trigger_override()` 与 `Relationships.observe()` / `observe_live()` 经确定性 Reducer 生效，去重账本沿用 `source_id` 与文本摘要防重。
+  - **慢路径（Slow-Path）：** 零人设后台服务 `NeutralObserverService`（`src/tuber_studio/persona/runtime/observer.py`，`plugin_id="neutral_observer"`，注册于 `"observation"` 域）受 `persona.observer.enabled`（T0）与交互渠道白名单（`owner_chat`、`operator_chat`、`direct_message`、`comment_reply`、`live`）门控，通过 `PluginRegistry.arun_isolated` / `run_isolated` 故障隔离异步调度 `schedule_post_turn()`（故障降级为 `degraded` 健康态而不阻断主回复），以零人设系统提示与 `OBSERVER_JSON_SCHEMA` 结构化提取 `SemanticEvent` 与 `CandidateBelief` 并交由 `Relationships` 确定性写回。
+- **零原始数值暴露原则：** `Relationships.prompt_directive_view()`、`Relationships.view()`、`AffectRingBuffer.project_directive()` 与 `PersonaPromptCompiler.compile_ephemeral_directive()` 仅向模型与前端指令路径传递离散 `tier`、`stage`（中文阶段名）、`strategy_hint`、`tone_hint`、`verified_sessions`、`verified_beliefs`、`nickname` 及已确认偏好/事件，**严禁向任何 LLM 暴露原始 `affinity` 或浮点坐标数值**。
+
+评论详情和私信会话可打开同一用户档案。操作者确认称呼、偏好和重要互动后，记录确认时间与来源，供该用户后续评论和私信使用。退出个性化后停用档案并暂停累计关系事件与状态变更；该楼或私信会话原文仍用于当前对话。清空档案重置确认内容、上次互动和关系状态，保留个性化开关、来源去重账本和运营记录。模型不会自动确认偏好。
 
 同一账号与 Agent 拥有一份记忆。桌面网页、移动网页、文字和语音都使用该身份。角色卡更新保留 Agent 身份，历史保留生成所用的角色版本。绑定号主、运营登录与观众分别核验身份。平台来源保留真实账号、参与者和访问权限，换绑时重核原来源和批准。
 
