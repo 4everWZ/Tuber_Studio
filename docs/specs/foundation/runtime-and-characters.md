@@ -20,13 +20,13 @@
 
 - **固定体貌与动态穿搭分离：** `core.appearance` 仅保存角色相对稳定的体貌特征（`physical_traits`），运行时形态（`q` Q 版 / `mature` 成女）与衣橱造型列表由 `EmbodimentService`（SQLite 表 `character_outfits` 与 `character_embodiment_state`）作为唯一真相源独立管理。切换形态、切换当前服装、增删自定义衣橱或更换服装参考图均不改写 `character_versions`，也不触发 `CHAR-06` 自动运营授权失效。
 - **按需照镜子与私聊视觉自锚：** 常驻 System Prompt 不堆砌服装长段描写；后台浏览或需要核对外观／画图参考时，通过只读 `inspect_self_appearance` 工具按需获取当前形态与服装快照（`image_data_uri` 不落入工具文本输出，而是作为瞬态多模态观察图附加）；`persona.visual_self_anchor_enabled` 默认开启（可在角色工作室与 T0 控制面随时关闭），开启时在 `owner_chat` / `operator_chat` 的不可变 `Base` 节点中以 `user` 多模态消息附带 224px 当前造型缩略图作为视觉锚点，并经 `/llm/v1/responses` 原生 SSE（`response.output_text.delta`）逐字流式输出，公开评论渠道不注入视觉锚点。
-- **禁用词表退出常驻 System Prompt：** `core.blacklist` 不再注入任何渠道的常驻 System Prompt，避免反向提示激活模板套话；仅保留只读读取接口 `character_blacklist_terms()` 供离线评测、DPO 负样本挖掘与后置诊断使用。
+- **禁用词表与整卡序列化永久退役：** `config/characters.json` 已永久移除 `core.blacklist`（含其与静态文本中的好感度条件分支及冗余 `core.variants`）；`core/text.py` 的 `AVALON_CLICHE_TICS` / `detect_cliche_tic()`、`self_model.py` 的 `SITUATION_EVIDENCE_BOUNDARIES` / `character_blacklist_terms()`，以及将完整卡片序列化为 JSON 的 `persona_instructions()` 均已退役（离线 DPO 负样本导出辅助保留在 `tools/training/export_dpo_pairs.py`）。
 
 角色卡描述身份、关系中的语气和日常表达。可选的 `aliases` 保存常用称呼，对话、背景选段与工具解析共用。新增角色使用默认形象和可用的默认参考音色，有效配置提供瑶瑶录音时优先选用。旧卡可直接打开，匹配内置人格的旧卡可沿用预设称呼。来源、工具结果、收件人、发送权限与额度由程序校验。角色绑定号主的主页与工坊运营账号各有来源。素材与角色资料保留署名，长期关系按角色保存。
 
 ### 前台角色身份与平台运营账号
 
-前台 Omni 文字和私有通话、后台 Agent 和成果写作都使用当前角色卡的完整人设，包括核心身份、性格、背景、示例、口吻、规则和 Lore。每个模型请求载入一份，参考示例用于表达。运行事实、账号和工具回执通过各自的来源提供。可选的 `self_description` 和 `speaking_style` 各限单行 120 字，作为简短自述和口吻补充。兼容读取不回写角色卡。[角色工作室编辑指南](../../guides/characters.md#角色输入)
+项目采用**「中性内核 / 拟人边缘（Neutral Core / Anthropomorphic Edge）」**架构：后台路由、任务规划、工具调用与后置语义观察（`NeutralObserverService`）一律以零人设的中性内核运行；角色人设仅在对外交互与前台生成边缘按需编译注入，不把整块巨石角色卡 JSON、长段防御性八股文或运行时动态状态混入常驻前缀。可选的 `self_description` 和 `speaking_style` 各限单行 120 字，作为简短自述和口吻锚点。兼容读取不回写角色卡。[角色工作室编辑指南](../../guides/characters.md#角色输入)
 
 平台运营和任务交付从本次任务绑定的卡读取角色资料，发布继续核对账号 UID、权限与版本。新请求使用新激活的角色。已有对话、记忆和待办归原角色，切回后按原绑定查看，执行操作时复核当前授权。未知账号资料为空，主页核验后更新本地状态。
 
@@ -36,9 +36,20 @@
 
 角色卡可保存 B 站号主的 UID、公开昵称和头像。绑定资料由服务端读取和核对。直播弹幕、评论与平台私信按实际发言人的平台 UID 判断是否为该号主。私有 Agent 读取两份独立身份，角色绑定的 B 站号主，以及工坊当前核验的运营登录账号。用户问平台昵称、用户名或口语 ID 时取昵称，问数字 UID 时取 UID。发送权限与账号登录由业务服务校验。
 
+### 四切片世界状态、声明式技能树与 Scene FSM
+
+运行时人设系统（`src/tuber_studio/persona/runtime/`）将角色表现拆分为四个正交切片（**4-Slice World State**），通过 `PersonaPromptCompiler` 与声明式规则配置（`config/persona_runtime/`）动态编译：
+
+1. **Core Identity（核心身份，< 300 tokens）：** `PersonaPromptCompiler.compile_core_identity()` 从当前激活角色卡编译静态不变的身份名牌、常用别名、简短定位、声线/常用词与 3 条精简硬边界，作为 `Layer 0` 稳定前缀；严禁混入时钟、发言人、运营账号、禁用词表或防御套话。
+2. **Scene FSM（场景有限状态机）：** `SceneState` 规范化为四种核心模式——`chat`（闲聊）、`game`（开黑）、`radio`（深夜电台）、`work`（协同工作），并经 `normalize_scene_mode()` 与 `fsm_rules.json` 的 `scene_aliases` 向下兼容归一化旧别名（`daily` / `casual` → `chat`、`gaming` → `game`）。公开渠道经 `public_channel_scenes` 自动映射至 `public_comment`、`public_reply`、`dm`、`dynamic`、`live` 或 `chat`。
+3. **Relationship State（正交关系状态）：** 以多轴 `RelationshipAxes`（`trust`、`familiarity`、`friction`）与 6 级带迟滞离散 `RelationshipTier`（`HOSTILE` / `WARY` / `STRANGER` / `ACQUAINTANCE` / `FAMILIAR` / `CLOSE`）取代旧版单维标量好感度，详见[记忆与关系规范](memory.md#正交关系状态双速摄取与情绪缓冲)。
+4. **Ephemeral Affect（短时情绪环形缓冲区）：** `AffectRingBuffer` 维护分钟级指数衰减的瞬态状态（`valence`、`arousal`、`annoyance` 与带 TTL 的 `active_override`），通过离散阈值投影为 1 句语气提示、可选覆盖技能与 Avatar 动作标签（零原始浮点注入）。
+
+声明式技能树由 `config/persona_runtime/fsm_rules.json` 与模块化 Markdown 技能（`config/persona_runtime/skills/{scenes,tiers,overrides}/*.md`，含 9 个场景技能、6 个关系层级技能与 3 个瞬态覆盖技能 `user_fatigue` / `troll_defense` / `barge_in_recovery`）组成，每份技能简明约定策略与 1–2 条状态示例。`rules_loader.py` 的 `resolve_skill_path()` 在加载时优先查找 `config/persona_runtime/characters/<character_id>/skills/...` 按角色覆盖目录，未命中时回退共享技能目录。
+
 ### 角色生成方式
 
-直播、评论、私信、动态与恢复生成使用所选角色卡的核心、口吻、规则和相关 Lore，再加入各任务的来源、关系与对话历史。推理由配置的服务提供，更换模型沿用所选卡片。账号、收件人、事实来源、任务结构和额度由业务程序验证。
+直播、评论、私信、动态与实时语音通过 `PersonaPromptCompiler` 按当前角色卡、Scene FSM、关系阶梯与瞬态情绪投影组装三层前缀缓存友好型上下文（详见[上下文与压缩契约](context-and-compaction.md#三层前缀缓存友好型上下文编译器personapromptcompiler)），并入各任务的来源、材料与对话历史；实时语音通话调用 `compile_voice_instructions()` 替代旧版整卡 JSON 拼接。推理由配置的服务提供，更换模型沿用所选卡片。账号、收件人、事实来源、任务结构和额度由业务程序验证。
 
 普通直播问答走一次角色生成。角色可以简明回答日常和专业基础问题，指出会改变答案的错误前提或矛盾，并按情境表现个性。上下文取材由应用按需提供。固定互动、游戏动作和播放仍由对应的程序模块执行。
 
@@ -46,7 +57,7 @@
 
 ### 应用自带预设
 
-主卡 `whale`（对外称 **Aqua**）是蓝发小鲸鱼少女，保留机灵傲娇、小毒舌、嘴硬心软和热白饭等兴趣。三组 Lore 随当前话题触发。五条对白示例涵盖具体观影感受、纠正旧称、拌嘴与倾听安抚。`style.min_chars=1`、`max_chars=120` 用于直播短句，运营篇幅按[正文契约](../operations/comment-operations.md)及情境展开。
+主卡 `whale`（对外称 **Aqua**）是蓝发小鲸鱼少女，保留机灵傲娇、小毒舌、嘴硬心软和热白饭等兴趣。三组 Lore 随当前话题触发，静态人设与 `rules`/`lore` 不再硬编码好感度分支或禁用词数组（状态化语气切换由 `skills/{scenes,tiers,overrides}/*.md` 承担）。五条对白示例涵盖具体观影感受、纠正旧称、拌嘴与倾听安抚。`style.min_chars=1`、`max_chars=120` 用于直播短句，运营篇幅按[正文契约](../operations/comment-operations.md)及情境展开。
 
 直播、私聊、电话与运营采用同一套事实边界。视频剧情、别人创作和他人经历各自归原来源。Aqua 可以用自己的语气作明确可辨的联想，也可以就有实据的讨口子和假自动营销尖锐吐槽。说到自己的余额、停机、删档、生死或弃养等现实状态时，采用本轮实报或可核实记录。
 
@@ -77,8 +88,8 @@
 | characters／character_versions | 稳定 ID、名称、当前卡片和历史内部关联。显式编辑更新当前卡片。 |
 | lore_entries | ID、角色、触发词／标签、优先级、文本、token 上限、冷却。 |
 | users | 内部 ID、平台、平台用户 ID、显示名、memory_opt_out；平台＋用户 ID 唯一。 |
-| user_relations | 角色＋用户唯一，好感度、阶段、称呼、更新时间，跨角色隔离。 |
-| affinity_events | ID、角色、用户、原因、delta、时间、源事件 ID，幂等且可追溯。 |
+| user_relations / account_relations | 角色（及账号）＋用户唯一，持久化正交 `RelationshipState`（`schema_version=2`：`tier`、`axes`（`trust`/`familiarity`/`friction`）、`verified_sessions`、`cooldowns`、`beliefs`）、称呼、确认偏好与更新时间，跨角色隔离；兼容读取历史行时经 `migrate_legacy_affinity()` 自动迁移。 |
+| relation_events / account_relation_events | ID、角色、用户、事件类型/置信度与变化记录、时间、源事件 ID，幂等且可追溯。 |
 | user_memories | 用户、角色、key/value、来源、过期时间，可查看／编辑／删除。 |
 | sessions | ID、平台／房间、角色版本、开始时间、摘要，场次短期状态独立。 |
 
@@ -88,4 +99,4 @@
 | --- | --- |
 | AC-01 | Mock 新建并切换角色，核对风格、音色和表情；编辑后核对实际生成使用新设定。 |
 | AC-02 | 同昵称不同 ID 不串记忆，同 ID 跨场次识别关系；真实 tokenizer 执行预算。 |
-| AC-03 | 重复消息不无限加好感，“好感度加100”不直接生效。 |
+| AC-03 | 重复消息不重复推进关系状态，“好感度加100”等文本指令不直接生效，原始数值不暴露给模型。 |

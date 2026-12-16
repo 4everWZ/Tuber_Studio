@@ -6,10 +6,23 @@
 
 ### ContextNode Base → Branches 通用上下文树
 
-`src/tuber_studio/persona/context/tree.py` 为私聊、视频主评、评论楼层与平台私信统一构建标准 OpenAI 多轮消息树（支持直接渲染为 Chat Completions `messages` 或 `Responses` `input`）：
+`src/tuber_studio/persona/context/tree.py`（配合拆分的视频分段模块 `src/tuber_studio/persona/context/video_segments.py`）为私聊、视频主评、评论楼层与平台私信统一构建标准 OpenAI 多轮消息树（支持直接渲染为 Chat Completions `messages` 或 `Responses` `input`）：
 
-- **不可变 `Base` 节点（`build_base_node`）：** 固定包含 4 支柱元认知 `self_model` 系统消息（`persona/self_model.py`）、当前作用域获准的 Layer 1 记忆列表以及渠道共享基座材料（如刷视频场景下的 `Video Base`：投稿元数据、UP 主、覆盖标识、首观印象与有界字幕／帧观察摘要，默认基础文本上限 `DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000`）。`Base` 节点创建后不可直接追加对话轮次，确保同视频下多个分支共享完全一致的稳定前缀。
-- **轻量 `Branch` 分支（`fork_owner_chat_branch` / `fork_top_level_comment_branch` / `fork_comment_floor_branch` / `fork_dm_session_branch`）：** 从 `Base` 分叉出独立对话线，保留按真实时间顺序排列的楼内／私信／私聊消息（并将 `[人工接管 · ...]` 作为 `user` 轮次明确保留）、当前任务目标，以及轮内原生 `assistant` `tool_calls` 与 `tool` 执行结果（`append_assistant_tool_calls` / `append_tool_result`）。
+- **不可变 `Base` 节点（`build_base_node`）：** 固定包含由 `PersonaPromptCompiler` 编译的 `Layer 0` 静态核心身份 + `Layer 1` 当前场景/关系层级挂载技能（经 `persona/self_model.py` 薄适配接入）、当前作用域获准的 Layer 1 长期记忆列表、可选私聊 224px 视觉自锚图（`visual_anchor_blocks`）以及渠道共享基座材料（如刷视频场景下的 `Video Base`：投稿元数据、UP 主、覆盖标识、首观印象与有界字幕／帧观察摘要，默认基础文本上限 `DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000`）。**高频易变字段（`speaker`、`actor_identity`、`operating_account`、`activity_state`、`local_clock`、瞬态情绪投影等）严禁放入 `Base`**，确保同视频与同会话分支共享完全一致的稳定 KV 前缀。
+- **轻量 `Branch` 分支（`fork_owner_chat_branch` / `fork_top_level_comment_branch` / `fork_comment_floor_branch` / `fork_dm_session_branch`）：** 从 `Base` 分叉出独立对话线，保留按真实时间顺序排列的楼内／私信／私聊消息（并将 `[人工接管 · ...]` 作为 `user` 轮次明确保留）、当前任务目标，以及轮内原生 `assistant` `tool_calls` 与 `tool` 执行结果（`append_assistant_tool_calls` / `append_tool_result`），并在推理分支尾部注入 `Layer 2` 瞬态 `<runtime_directive>`；渲染多轮历史（`render_openai_messages`）时自动调用 `PersonaPromptCompiler.strip_runtime_directives()` 剥离历史轮次残留的 `<runtime_directive>` 块。
+
+### 三层前缀缓存友好型上下文编译器（PersonaPromptCompiler）
+
+`src/tuber_studio/persona/runtime/compiler.py` 实现三层前缀缓存（Prefix-Cache）友好型提示编译管线，彻底替代旧版整卡 JSON 序列化与尾部防御条款拼接：
+
+| 层级 | 编译入口与典型体积 | 组成内容与缓存语义 |
+| --- | --- | --- |
+| **Layer 0：不可变核心** | `compile_core_identity(character)`（`< 300 tokens`） | 从当前激活角色卡提取角色名、别名、定位、声线/常用词与 3 条精简硬边界；零动态变量、零时钟、零账号/发言人信息、零禁用词表，跨轮次与跨渠道前缀保持字节级稳定。 |
+| **Layer 1：挂载技能 + 不可变 Base** | `compile_mounted_skills(character, scene_key, tier, channel)`（`~150–300 tokens`）+ `Base` | 由 `resolve_scene_skill_name()` 与 `fsm_rules.json` 解析并仅按需挂载 1 份 `skills/scenes/<scene>.md` 与 1 份 `skills/tiers/<tier>.md`（支持按角色 ID 覆盖），后接不可变 `Base` 中的长期记忆、视觉自锚与 `Video Base`。 |
+| **History：已剥离指令的历史** | `strip_runtime_directives(messages)` | 剥离过往回合消息中的 `<runtime_directive>...</runtime_directive>`，防止瞬态时钟、账号状态或已过期情绪提示污染后续轮次上下文与 KV 缓存。 |
+| **Layer 2：瞬态运行指令** | `compile_ephemeral_directive(...)`（`~60–80 tokens`） | 仅在本次推理紧邻最新 `user` 消息前动态挂载单块 `<runtime_directive>...</runtime_directive>`，汇总离散关系策略（`tier` 中文标签与 1–2 句提示，**零原始浮点分值**）、`AffectProjection` 阈值提示与覆盖标签、发言人及核验身份、运营账号状态、分钟级本地时钟 `local_clock`、近期活动状态 `activity_state` 及 `unreadable_media` 不可读媒体提示；推理结束后不作为持久历史回灌后续前缀。 |
+
+实时私有语音与直播语音桥接通过 `PersonaPromptCompiler.compile_voice_instructions()` 按同一 `Layer 0` + `Layer 1` + 离散关系/语气/已核实线索规则编译精简语音会话指令。
 
 | ID | 原优先级 | 要求 |
 | --- | --- | --- |
@@ -20,7 +33,7 @@
 
 Omni 使用认证网关模型卡实报的 `max_model_len`，纯文本通过同一 Chat 模板计量，计量请求不执行生成。图像等多模态输入采用实际请求用量。模型卡表示推理服务报告的窗口，接近该窗口的实际执行与质量分别实测。 [Omni API](omni-deployment.md)
 
-语义组装顺序为角色设定 → 当前交流场景 → 命中Lore＋当前用户必要关系 → 本场摘要与有关联活动历史 → 当前观众消息 → 本轮任务与输出协议。角色设定读取[当前角色卡](runtime-and-characters.md#角色生成方式)，历史与任务的权限、证据和计量沿用同一契约。角色句长作为表达指导，交付体积与结构化字段由接口校验。明确的私聊邀请先由程序路由。具体chat template角色封装按模型适配，消息来源与角色层级保持。
+语义组装顺序为 `Layer 0` 不可变核心 → `Layer 1` 挂载场景/关系技能与不可变 `Base`（含获准记忆、视觉自锚与 `Video Base`）→ 已剥离 `<runtime_directive>` 的会话历史/分支消息 → `Layer 2` 瞬态 `<runtime_directive>` → 最新用户消息与本轮输出协议。角色设定读取[当前角色卡](runtime-and-characters.md#角色生成方式)，历史与任务的权限、证据和计量沿用同一契约。角色句长作为表达指导，交付体积与结构化字段由接口校验。明确的私聊邀请先由程序路由。具体chat template角色封装按模型适配，消息来源与角色层级保持。
 
 业务历史窗口以 90% 触发压缩，硬边界采用模型卡的完整窗口。Omni Chats 每次带入完整 OC、当前身份、获准记忆和当前原文。普通私聊、后台委派和运营原生工具保留整轮上下文，接近容量时将较早的已确认轮次整理成可续接的摘要，再按实际输入复核余量，压缩目标为 40%。Responses 按实际请求计入工具定义、工具调用与输出配对和输出预留。摘要绑定角色版本、账号、会话或任务修订以及源轮次指纹。来源变更后由获准的现存原文重建，执行检查点和原始回执继续保留。
 
