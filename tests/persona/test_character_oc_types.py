@@ -14,6 +14,7 @@ from tuber_studio.persona.context.message_builder import build_messages
 @pytest.mark.parametrize("mode", ["live", "comment_draft", "direct_message"])
 def test_runtime_reads_selected_card_with_legacy_metadata(store, mode):
     card = store.character() | {
+        "self_description": "",
         "core": {"identity": "新的角色设定"},
         "style": {"min_chars": 10, "max_chars": 80},
         "lore": [{"text": "珊瑚村的料理故事", "keywords": ["吃什么"]}],
@@ -45,7 +46,9 @@ def test_character_edit_overwrites_current_card_and_preserves_historical_sources
         previous_identity = identity_snapshot({}, current)
         runtime.operations.configure({"enabled": True}, account_id="100", character=current)
         saved = client.put(
-            "/api/v1/persona/characters/whale", json=current | {"core": {"identity": "更新后的角色"}}, headers=headers,
+            "/api/v1/persona/characters/whale",
+            json=current | {"self_description": "更新后的角色", "core": {"identity": "更新后的角色"}},
+            headers=headers,
         ).raise_for_status().json()
         assert "version" not in saved
         assert store.character()["version"] == current["version"] and len(store.versions("whale")) == 2

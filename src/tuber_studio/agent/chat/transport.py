@@ -715,6 +715,42 @@ class ChatTransport:
             if not recorded:
                 with ctx.store.db as database:
                     persist_turn(database, result)
+            if intent.action == "chat" and not data.temporary and not intent._identity_reply:
+                reply_text = str(result.get("reply_text") or "").strip()
+                persona_rt = getattr(runtime, "persona_runtime", None)
+                observer = getattr(persona_rt, "observer", None)
+                if reply_text and observer is not None and callable(getattr(observer, "schedule_post_turn", None)):
+                    affect_buf = getattr(persona_rt, "affect", None)
+                    relationships = getattr(runtime, "relationships", None)
+                    owner_uid = str((char.get("bilibili_owner") or {}).get("uid") or "").strip()
+                    rel_platform = "bilibili" if owner_uid else "studio"
+                    rel_uid = owner_uid or str(ctx.private_owner or "owner")
+                    affect_key = f"owner_chat:{char['id']}:{account or ''}"
+                    owner_name = owner_address_label(char)
+
+                    def _apply_observer_result(obs_res) -> None:
+                        if affect_buf is not None:
+                            for ev in obs_res.events:
+                                affect_buf.ingest_event(affect_key, ev)
+                        if relationships is not None and (obs_res.events or obs_res.candidate_beliefs):
+                            relationships.apply_semantic_events(
+                                char["id"],
+                                rel_platform,
+                                rel_uid,
+                                owner_name,
+                                obs_res.events,
+                                account_id=str(account or ""),
+                                source_id=f"owner_chat:{request_id}",
+                                candidate_beliefs=obs_res.candidate_beliefs,
+                            )
+
+                    observer.schedule_post_turn(
+                        channel="owner_chat",
+                        user_text=data.message,
+                        assistant_text=reply_text,
+                        source_id=f"owner_chat:{request_id}",
+                        on_result=_apply_observer_result,
+                    )
             return ctx.visible(result)
 
     async def clear(self):

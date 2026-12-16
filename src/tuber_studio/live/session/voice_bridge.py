@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import Field
 
+from ...core.identity import owner_address_label
 from ...core.models import StrictModel, content_hash
 from ...core.store import dump
 from ...infra.inference.realtime_voice import (
@@ -17,7 +18,8 @@ from ...infra.inference.realtime_voice import (
     private_service,
     verify_voice_origin,
 )
-from ...persona.characters.front_persona import persona_instructions
+from ...persona.control_specs import effective_scene_mode
+from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
 
 
 class VoiceBridgeStartOptions(StrictModel):
@@ -117,9 +119,31 @@ class LiveOwnerVoiceBridge:
         self._temporary = opts.temporary
         context_payload = self.build_context_payload()
         character = self.session.runtime.character
+        persona_rt = getattr(self.session.runtime, "persona_runtime", None)
+        compiler = getattr(persona_rt, "compiler", None) or PersonaPromptCompiler()
+        affect_buf = getattr(persona_rt, "affect", None)
+        store = getattr(self.session, "store", None)
+        scene_key = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
+        affect_proj = (
+            affect_buf.project_directive(f"live:{self.session_id or self.session.session_id}")
+            if affect_buf is not None
+            else None
+        )
+        owner_addr = (
+            owner_address_label(character)
+            if (character.get("owner_address") or character.get("bilibili_owner"))
+            else None
+        )
         instructions = "\n".join(
             [
-                persona_instructions(character),
+                compiler.compile_voice_instructions(
+                    character,
+                    scene_key=scene_key,
+                    tier="CLOSE",
+                    channel="private_call",
+                    affect_projection=affect_proj,
+                    owner_address=owner_addr,
+                ),
                 "当前场景：号主的私有实时导播与同游通话。保持自然简洁口语配合。",
                 "实时直播态势：" + dump(context_payload),
             ]

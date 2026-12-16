@@ -12,14 +12,15 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from ...core.identity import operating_account_facts, private_participant_instructions
+from ...core.identity import operating_account_facts, owner_address_label, private_participant_instructions
 from ...core.models import content_hash
 from ...core.store import dump
 from ...infra.inference import realtime_voice as _realtime_voice
-from ...persona.characters.front_persona import persona_instructions
 from ...persona.characters.performance import performance
+from ...persona.control_specs import effective_scene_mode
 from ...persona.memory.daily import contains_memory_credential
 from ...persona.memory.sources import original_turn
+from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
 from ..memory_organizer import is_chat_turn
 from ..memory_organizer.owner_memory import citation, correctable_preference, private_rows, read_stamp
 from ..tasks.history import build_shared_task_summary, history_preference
@@ -190,8 +191,38 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
         }
     # A retained headline or source quote may contain the superseded preference.
     notes = [row["anecdote"] for row in rows]
+    persona_rt = getattr(runtime, "persona_runtime", None)
+    compiler = getattr(persona_rt, "compiler", None) or PersonaPromptCompiler()
+    affect_buf = getattr(persona_rt, "affect", None)
+    store = getattr(runtime, "store", None)
+    scene_key = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
+    owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "").strip()
+    relationships = getattr(runtime, "relationships", None)
+    tier = "ACQUAINTANCE"
+    verified_beliefs = ()
+    if not options.temporary and relationships is not None:
+        rel_platform = "bilibili" if owner_uid else "studio"
+        rel_uid = owner_uid or "owner"
+        rel_state = relationships.state_for(character["id"], rel_platform, rel_uid)
+        if rel_state.tier != "STRANGER":
+            tier = rel_state.tier
+        verified_beliefs = tuple(b for b in rel_state.beliefs if b.status == "verified")
+    affect_proj = (
+        affect_buf.project_directive(f"owner_chat:{character['id']}:{grant[0] or ''}")
+        if affect_buf is not None
+        else None
+    )
+    owner_addr = owner_address_label(character) if (character.get("owner_address") or character.get("bilibili_owner")) else None
     instructions = [
-        persona_instructions(character),
+        compiler.compile_voice_instructions(
+            character,
+            scene_key=scene_key,
+            tier=tier,
+            channel="private_call",
+            affect_projection=affect_proj,
+            verified_beliefs=verified_beliefs,
+            owner_address=owner_addr,
+        ),
         private_participant_instructions(
             character, operating_account=operating_account_facts(runtime.account.status())
         ),

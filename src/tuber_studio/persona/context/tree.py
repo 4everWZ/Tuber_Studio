@@ -9,8 +9,21 @@ from typing import Any
 from uuid import uuid4
 
 from ...core.agent_types import ContextNode, ContextTree, MemoryItem, MemoryScope, parse_memory_scope
-from ..self_model import build_metacognitive_profile, render_self_model_prompt
-from .temporal import build_volatile_tail
+from ...core.text import operation_character
+from ..runtime.compiler import PersonaPromptCompiler
+from ..runtime.models import AffectProjection, RelationshipTier, normalize_scene_mode
+from .branch_helpers import (
+    classify_floor_speaker,
+    comment_fields,
+    detect_unreadable_comment_media,
+    detect_unreadable_dm_media,
+    format_anecdotes_block,
+    format_memories_block,
+    has_runtime_directive,
+    normalize_tool_call,
+    resolve_tier,
+    sanitize_extra_context,
+)
 from .video_segments import (
     DEFAULT_SEGMENT_SLICE_MAX_CHARS,
     DEFAULT_VIDEO_BASE_TOKEN_LIMIT,
@@ -24,79 +37,65 @@ from .video_segments import (
     slice_video_segments,
 )
 
+_COMPILER: PersonaPromptCompiler | None = None
 
-def _format_memories_block(memories: Iterable[MemoryItem | dict[str, Any] | str], scope: MemoryScope) -> str:
-    lines: list[str] = []
-    for item in memories:
-        if isinstance(item, MemoryItem):
-            if not item.active:
-                continue
-            text = item.content.strip()
-        elif isinstance(item, dict):
-            if item.get("active") is False:
-                continue
-            text = str(item.get("content") or item.get("text") or "").strip()
-        else:
-            text = str(item or "").strip()
-        if text:
-            lines.append(f"- {text}")
-    if not lines:
-        return ""
-    heading = "【已保存的私有长期记忆】" if scope == MemoryScope.OWNER else "【已保存的公开长期记忆】"
-    return (
-        f"{heading}\n"
-        + "\n".join(lines)
-        + "\n（作为自然背景参考即可，勿生硬复读。）"
+
+def _compiler() -> PersonaPromptCompiler:
+    global _COMPILER
+    if _COMPILER is None:
+        _COMPILER = PersonaPromptCompiler()
+    return _COMPILER
+
+
+def _branch_defaults(tree: ContextTree, parent_id: str | None) -> dict[str, Any]:
+    node = tree.get(parent_id) if parent_id else None
+    if node is None:
+        node = tree.get(tree.root_id)
+    if node is None or not isinstance(node.metadata, dict):
+        return {}
+    defaults = node.metadata.get("_branch_defaults")
+    return dict(defaults) if isinstance(defaults, dict) else {}
+
+
+def _build_directive(
+    *,
+    tree: ContextTree,
+    parent_id: str | None,
+    tier: RelationshipTier | str | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
+    local_clock: str = "",
+    activity_state: str = "",
+    activity_recency: str = "",
+    unreadable_media: bool = False,
+    extra_context: dict[str, Any] | None = None,
+) -> str:
+    defaults = _branch_defaults(tree, parent_id)
+    resolved_speaker = speaker if speaker is not None else defaults.get("speaker")
+    resolved_identity = actor_identity if actor_identity is not None else defaults.get("actor_identity")
+    resolved_account = operating_account if operating_account is not None else defaults.get("operating_account")
+    resolved_tier = resolve_tier(
+        tier or defaults.get("tier"),
+        speaker=resolved_speaker,
+        extra_context=extra_context,
     )
-
-
-def _format_anecdotes_block(anecdotes: Sequence[Any]) -> str:
-    items: list[str] = []
-    for entry in anecdotes or ():
-        if isinstance(entry, dict):
-            text = str(entry.get("anecdote") or entry.get("content") or entry.get("text") or "").strip()
-        else:
-            text = str(entry or "").strip()
-        if text:
-            items.append(f"- {text}")
-    if not items:
-        return ""
-    return "近期生活与社群新鲜事：\n" + "\n".join(items)
-
-
-def _detect_unreadable_comment_media(extra_context: dict[str, Any] | None) -> bool:
-    if not isinstance(extra_context, dict):
-        return False
-    if extra_context.get("unreadable_media") or extra_context.get("media_unreadable"):
-        return True
-    for key in ("comment_materials", "materials", "comment_attachments"):
-        items = extra_context.get(key)
-        if isinstance(items, (list, tuple)):
-            for item in items:
-                if isinstance(item, dict) and str(item.get("status") or "").strip().lower() == "unavailable":
-                    return True
-    for card_key in ("forwarded_card", "orig_card", "origin_dynamic", "dynamic_card"):
-        card = extra_context.get(card_key)
-        if isinstance(card, dict):
-            if card.get("media_unreadable"):
-                return True
-            body = str(card.get("text") or card.get("content") or card.get("body") or card.get("desc") or "").strip()
-            if not body:
-                return True
-    return False
-
-
-def _detect_unreadable_dm_media(items: Sequence[dict[str, Any]]) -> bool:
-    for item in items or ():
-        if not isinstance(item, dict):
-            continue
-        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        if item.get("media_unreadable") or meta.get("media_unreadable"):
-            return True
-        text = str(item.get("text") if item.get("text") is not None else (item.get("content") or "")).strip()
-        if "[图片消息·当前无法查看画面]" in text or "[分享卡片·当前无法读取正文]" in text:
-            return True
-    return False
+    act_parts = [
+        part.strip()
+        for part in (activity_state or defaults.get("activity_state") or "", activity_recency)
+        if isinstance(part, str) and part.strip()
+    ]
+    return _compiler().compile_ephemeral_directive(
+        tier=resolved_tier,
+        affect_projection=affect_projection,
+        speaker=resolved_speaker,
+        actor_identity=resolved_identity,
+        operating_account=resolved_account,
+        local_clock=local_clock,
+        activity_state="；".join(act_parts) if act_parts else None,
+        unreadable_media=unreadable_media,
+    )
 
 
 def build_base_node(
@@ -125,35 +124,31 @@ def build_base_node(
     scope: str = "",
     title: str = "",
     scene: str | None = None,
+    scene_mode: str | None = None,
+    tier: RelationshipTier = "STRANGER",
     task_intent: str | None = None,
     include_persona_shell: bool = True,
     compact: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> ContextNode:
-    """Create an immutable Base ContextNode shared identically across all child branches."""
+    """Create an immutable Base ContextNode (Layer 0 + Layer 1 + stable session/video base only)."""
+    del situation, extra_boundaries, include_persona_shell, compact, task_intent
     resolved_scope = parse_memory_scope(memory_scope)
-    profile = build_metacognitive_profile(
-        character,
+    card = operation_character(character) if channel not in {"live", "owner_chat", "operator_chat"} else character
+    compiler = _compiler()
+
+    resolved_tier = resolve_tier(tier, speaker=speaker, extra_context=extra_context)
+    resolved_scene = normalize_scene_mode(scene_mode or scene, default="chat") if (scene_mode or scene) else None
+    layer0 = compiler.compile_core_identity(card)
+    layer1 = compiler.compile_mounted_skills(
+        card,
+        scene_key=resolved_scene,
+        tier=resolved_tier,
         channel=channel,
-        scene=scene,
-        task_intent=task_intent,
-        self_actor=self_actor,
-        operating_account=operating_account,
-        speaker=speaker,
-        actor_identity=actor_identity,
-        situation=situation,
-        extra_boundaries=extra_boundaries,
-        extra_context=extra_context,
     )
-    sys_parts = [
-        render_self_model_prompt(
-            profile,
-            character=character,
-            include_persona_shell=include_persona_shell,
-            compact=compact,
-        )
-    ]
-    mem_block = _format_memories_block(memories, resolved_scope)
+    sys_parts = [part for part in (layer0, layer1) if part]
+
+    mem_block = format_memories_block(memories, resolved_scope)
     if mem_block and not memories_in_user:
         sys_parts.append(mem_block)
     for block in extra_base_blocks:
@@ -165,20 +160,33 @@ def build_base_node(
         slow_user_parts: list[str] = []
         if mem_block:
             slow_user_parts.append(mem_block)
-        if anecdote_block := _format_anecdotes_block(anecdotes):
+        if anecdote_block := format_anecdotes_block(anecdotes):
             slow_user_parts.append(anecdote_block)
         if slow_user_parts:
             messages.append({"role": "user", "content": "\n\n".join(slow_user_parts)})
-    elif anecdote_block := _format_anecdotes_block(anecdotes):
+    elif anecdote_block := format_anecdotes_block(anecdotes):
         messages.append({"role": "user", "content": anecdote_block})
-    if activity_state and str(activity_state).strip():
-        messages.append({"role": "user", "content": str(activity_state).strip()})
+
     if channel in {"owner_chat", "operator_chat"} and visual_anchor_blocks:
         anchor_parts = [deepcopy(dict(part)) for part in visual_anchor_blocks if isinstance(part, dict)]
         if anchor_parts:
             messages.append({"role": "user", "content": anchor_parts})
+
     degraded = False
     meta = dict(metadata or {})
+    branch_defaults: dict[str, Any] = {}
+    if speaker is not None:
+        branch_defaults["speaker"] = deepcopy(speaker)
+    if actor_identity is not None:
+        branch_defaults["actor_identity"] = deepcopy(actor_identity)
+    if operating_account is not None or self_actor is not None:
+        branch_defaults["operating_account"] = deepcopy(operating_account or self_actor)
+    if activity_state and str(activity_state).strip():
+        branch_defaults["activity_state"] = str(activity_state).strip()
+    if resolved_tier != "STRANGER":
+        branch_defaults["tier"] = resolved_tier
+    if branch_defaults:
+        meta["_branch_defaults"] = branch_defaults
 
     if video_material is not None:
         video_text, degraded, video_tokens = format_video_base_text(
@@ -206,7 +214,7 @@ def build_base_node(
         parent_id=None,
         scope=scope or f"base:{channel}:{character.get('id', '')}",
         channel=channel,
-        title=title or profile.scene,
+        title=title or channel,
         messages=tuple(messages),
         metadata=meta,
         token_estimate=total_tokens,
@@ -266,13 +274,20 @@ def fork_top_level_comment_branch(
     objective: str = "",
     extra_context: dict[str, Any] | None = None,
     branch_id: str | None = None,
+    tier: RelationshipTier | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
     local_clock: str = "",
+    activity_state: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
-    """Fork a top-level video comment/reaction branch sharing the immutable Video Base."""
-    messages: list[dict[str, Any]] = []
+    """Fork a top-level video comment/reaction branch with Layer 2 directive at the branch tail."""
+    del include_rule_anchor
+    sanitized_extra = sanitize_extra_context(extra_context)
     lines = ["【当前分支：视频评论区主评】"]
     if existing_hot_comments:
         lines.append("当前评论区已有部分热门/近期评论（避免跟风复读相同内容）：")
@@ -283,22 +298,32 @@ def fork_top_level_comment_branch(
                 lines.append(f"{idx}. {author}：{text}")
             else:
                 lines.append(f"{idx}. {' '.join(str(item).split())[:160]}")
-    if extra_context:
-        lines.append("补充状态：" + json.dumps(extra_context, ensure_ascii=False, separators=(",", ":")))
+    if sanitized_extra:
+        lines.append("补充状态：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")))
     lines.append(
         objective.strip()
         or "请结合看过的视频内容，像真实 B 站观众一样决定是否发一条 1-2 句的自然短评（通常 15-55 字），"
         "抓一个具体细节或槽点直接开聊，别写复述全片的长评。"
         "想发就直接输出纯文本评论（或先按需调用工具查证/看帧/补读片段/点赞）；不发则调用 skip_reply。"
     )
-    messages.append({"role": "user", "content": "\n".join(lines)})
-    if tail := build_volatile_tail(
-        unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
+    directive = _build_directive(
+        tree=tree,
+        parent_id=parent_id,
+        tier=tier,
+        affect_projection=affect_projection,
+        speaker=speaker,
+        actor_identity=actor_identity,
+        operating_account=operating_account,
         local_clock=local_clock,
+        activity_state=activity_state,
         activity_recency=activity_recency,
-        include_rule_anchor=include_rule_anchor,
-    ):
-        messages.append({"role": "user", "content": tail})
+        unreadable_media=unreadable_media or detect_unreadable_comment_media(extra_context),
+        extra_context=sanitized_extra,
+    )
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": directive},
+        {"role": "user", "content": "\n".join(lines)},
+    ]
     return _branch_node(
         tree,
         parent_id=parent_id,
@@ -308,67 +333,6 @@ def fork_top_level_comment_branch(
         title="视频主评分支",
         messages=messages,
     )
-
-
-def _comment_fields(row: dict[str, Any]) -> dict[str, Any]:
-    cid = str(row.get("comment_id") or row.get("id") or "").strip()
-    root = str(row.get("thread_id") or row.get("root_id") or cid).strip()
-    parent = row.get("parent_comment_id") if "parent_comment_id" in row else row.get("parent_id")
-    parent_str = (
-        str(parent).strip()
-        if row.get("parent_verified") is not False and parent not in (None, "", 0, "0")
-        else None
-    )
-    uid = str(row.get("author_uid") or row.get("platform_user_id") or row.get("user_id") or "").strip()
-    name = str(row.get("author_name") or row.get("display_name") or row.get("username") or "").strip()
-    text = str(row.get("text") if row.get("text") is not None else (row.get("content") or "")).strip()
-    return {
-        "comment_id": cid,
-        "root_id": root,
-        "parent_id": parent_str,
-        "author_uid": uid,
-        "author_name": name or "评论者",
-        "text": text,
-    }
-
-
-def _classify_floor_speaker(
-    item: dict[str, Any],
-    *,
-    self_uid: str | None,
-    confirmed_ids: set[str],
-    uploader_uid: str | None,
-    owner_uid: str | None = None,
-    owner_uids: set[str] | frozenset[str] = (),
-    owner_address: str = "",
-    speaker_identities: dict[str, dict[str, Any]] | None = None,
-) -> tuple[str, str]:
-    cid = item["comment_id"]
-    uid = item["author_uid"]
-    if self_uid and uid == str(self_uid):
-        if cid in confirmed_ids:
-            return "assistant", "角色已发送"
-        return "user", "人工接管"
-    identity = (speaker_identities or {}).get(uid) or {}
-    owner_set = set(owner_uids)
-    if owner_uid:
-        owner_set.add(str(owner_uid))
-    is_uploader = bool(uploader_uid and uid == str(uploader_uid))
-    is_owner = bool(uid and (uid in owner_set or identity.get("tier") == "bound_owner"))
-    if is_owner:
-        addr = str(owner_address or identity.get("owner_address") or "").strip() or "号主"
-        label = f"主人({addr})·UP主" if is_uploader else f"主人({addr})"
-        return "user", label
-    tier = str(identity.get("tier") or "")
-    if tier == "trusted_circle":
-        return "user", "亲友/特别关注"
-    if is_uploader:
-        return "user", "UP主"
-    if tier == "mutual_or_following":
-        return "user", "互关好友" if identity.get("is_mutual") else "关注的UP"
-    if tier == "familiar_viewer":
-        return "user", "老熟人"
-    return "user", "评论者"
 
 
 def fork_comment_floor_branch(
@@ -390,12 +354,19 @@ def fork_comment_floor_branch(
     extra_context: dict[str, Any] | None = None,
     addressing: dict[str, Any] | None = None,
     video_author: dict[str, Any] | None = None,
+    tier: RelationshipTier | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
     local_clock: str = "",
+    activity_state: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
-    """Fork a per-root_id comment floor branch including owner manual takeover turns."""
+    """Fork a per-root_id comment floor branch with Layer 2 directive before the reply cue."""
+    del include_rule_anchor
     root_str = str(root_id).strip()
     confirmed = {str(cid) for cid in (confirmed_bot_comment_ids or ()) if str(cid).strip()}
     owner_uid_set = {str(u).strip() for u in (owner_uids or ()) if str(u or "").strip()}
@@ -403,12 +374,13 @@ def fork_comment_floor_branch(
         owner_uid_set.add(str(owner_uid).strip())
     identities_map = speaker_identities or {}
     normalized_items = [
-        _comment_fields(row)
+        comment_fields(row)
         for row in timeline
         if str(row.get("thread_id") or row.get("root_id") or root_str) == root_str
     ]
-    target = _comment_fields(reply_target) if reply_target else (normalized_items[-1] if normalized_items else None)
+    target = comment_fields(reply_target) if reply_target else (normalized_items[-1] if normalized_items else None)
     by_id = {item["comment_id"]: item for item in normalized_items if item["comment_id"]}
+    sanitized_extra = sanitize_extra_context(extra_context)
 
     messages: list[dict[str, Any]] = []
     header = [f"【当前分支：评论楼内对话 (root_id={root_str})】"]
@@ -459,8 +431,8 @@ def fork_comment_floor_branch(
             f"号主识别：本楼中已核验 UID 的绑定号主{addr_note}在场，可用自然熟络口吻认出对方；"
             "外部公开渠道安全边界：绝不泄露号主私有信息、后台配置、控制面板或任何内部运营状态。"
         )
-    if extra_context:
-        header.append("楼层上下文：" + json.dumps(extra_context, ensure_ascii=False, separators=(",", ":")))
+    if sanitized_extra:
+        header.append("楼层上下文：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")))
     header.append(
         "说明：下面按时间顺序列出本楼对话。你本人此前确认发出的回复会作为 assistant 轮次；"
         "同一账号下由维护者手动代回的发言会标记为 [人工接管]，不要把它当成你自己说过的话，也不要重复已经答过的内容。"
@@ -471,7 +443,7 @@ def fork_comment_floor_branch(
     for item in normalized_items:
         if item["comment_id"]:
             seen_ids.add(item["comment_id"])
-        role, role_label = _classify_floor_speaker(
+        role, role_label = classify_floor_speaker(
             item,
             self_uid=self_uid,
             confirmed_ids=confirmed,
@@ -487,10 +459,7 @@ def fork_comment_floor_branch(
         reply_hint = ""
         if item["parent_id"] and item["parent_id"] != item["comment_id"]:
             parent_row = by_id.get(item["parent_id"])
-            if parent_row:
-                reply_hint = f"(回复 {parent_row['author_name']}) "
-            else:
-                reply_hint = f"(回复 #{item['parent_id']}) "
+            reply_hint = f"(回复 {parent_row['author_name']}) " if parent_row else f"(回复 #{item['parent_id']}) "
         uid_note = f" (UID:{item['author_uid']})" if item["author_uid"] else ""
         target_flag = " [当前待回应]" if target and item["comment_id"] and item["comment_id"] == target["comment_id"] else ""
         messages.append(
@@ -501,7 +470,7 @@ def fork_comment_floor_branch(
         )
 
     if target and (not target["comment_id"] or target["comment_id"] not in seen_ids):
-        _, target_label = _classify_floor_speaker(
+        _, target_label = classify_floor_speaker(
             target,
             self_uid=self_uid,
             confirmed_ids=confirmed,
@@ -518,6 +487,30 @@ def fork_comment_floor_branch(
                 "content": f"[{target_label} · {target['author_name']}{uid_note}] [当前待回应] {target['text']}",
             }
         )
+
+    target_speaker = speaker
+    target_identity = actor_identity
+    if target is not None:
+        if target_speaker is None:
+            target_speaker = {"name": target["author_name"], "uid": target["author_uid"]}
+        if target_identity is None and target["author_uid"]:
+            target_identity = identities_map.get(target["author_uid"])
+
+    directive = _build_directive(
+        tree=tree,
+        parent_id=parent_id,
+        tier=tier,
+        affect_projection=affect_projection,
+        speaker=target_speaker,
+        actor_identity=target_identity,
+        operating_account=operating_account,
+        local_clock=local_clock,
+        activity_state=activity_state,
+        activity_recency=activity_recency,
+        unreadable_media=unreadable_media or detect_unreadable_comment_media(extra_context),
+        extra_context=sanitized_extra,
+    )
+    messages.append({"role": "user", "content": directive})
 
     cue_lines = []
     if target:
@@ -536,13 +529,6 @@ def fork_comment_floor_branch(
         "若需查证或跳过，调用对应工具（如 search_web、read_video_segment、inspect_video_frames、skip_reply、queue_dm_handoff）。"
     )
     messages.append({"role": "user", "content": "\n".join(cue_lines)})
-    if tail := build_volatile_tail(
-        unreadable_media=unreadable_media or _detect_unreadable_comment_media(extra_context),
-        local_clock=local_clock,
-        activity_recency=activity_recency,
-        include_rule_anchor=include_rule_anchor,
-    ):
-        messages.append({"role": "user", "content": tail})
 
     return _branch_node(
         tree,
@@ -570,16 +556,23 @@ def fork_dm_session_branch(
     parent_id: str | None = None,
     branch_id: str | None = None,
     objective: str = "",
+    tier: RelationshipTier | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
     local_clock: str = "",
+    activity_state: str = "",
     activity_recency: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = True,
 ) -> ContextNode:
-    """Fork a DM session branch including owner manual takeover turns and pending inbox items."""
+    """Fork a DM session branch with Layer 2 directive placed right before the latest prompt cue."""
+    del include_rule_anchor
     peer_uid_str = str(peer_uid).strip()
     peer_label = str(peer_name or "").strip() or "对方"
     owner_uid_set = {str(u).strip() for u in (owner_uids or ()) if str(u or "").strip()}
     peer_ident = dict(peer_identity or {})
+    peer_ident.pop("affinity", None)
     peer_tier = str(peer_ident.get("tier") or "")
     peer_is_owner = peer_tier == "bound_owner" or (bool(peer_uid_str) and peer_uid_str in owner_uid_set)
     addr_label = str(owner_address or peer_ident.get("owner_address") or "").strip()
@@ -607,8 +600,7 @@ def fork_dm_session_branch(
             "\n身份核验：对方是已核验的老熟人，可自然熟络回信；"
             "外部私信严禁泄露号主私有信息或后台控制面。"
         )
-    messages: list[dict[str, Any]] = []
-    messages.append(
+    messages: list[dict[str, Any]] = [
         {
             "role": "user",
             "content": (
@@ -618,7 +610,7 @@ def fork_dm_session_branch(
                 + tier_note
             ),
         }
-    )
+    ]
     if source_comment:
         src_bits = ["[触发本次私信的公开评论来源]"]
         if bvid := source_comment.get("bvid") or source_comment.get("video_id"):
@@ -636,13 +628,13 @@ def fork_dm_session_branch(
         msg_id = str(item.get("message_id") or item.get("id") or "").strip()
         if msg_id:
             seen_ids.add(msg_id)
-        speaker = str(item.get("origin") or item.get("speaker") or item.get("role") or "viewer").strip().lower()
+        speaker_role = str(item.get("origin") or item.get("speaker") or item.get("role") or "viewer").strip().lower()
         text = str(item.get("text") if item.get("text") is not None else (item.get("content") or "")).strip()
         if not text:
             continue
-        if speaker in {"oc", "assistant"}:
+        if speaker_role in {"oc", "assistant"}:
             messages.append({"role": "assistant", "content": text})
-        elif speaker == "operator":
+        elif speaker_role == "operator":
             messages.append({"role": "user", "content": f"[人工接管回复] {text}"})
         else:
             open_flag = "[待回复] " if item.get("open") else ""
@@ -656,6 +648,25 @@ def fork_dm_session_branch(
         if text:
             messages.append({"role": "user", "content": f"[私信 · {peer_label}] [待回复] {text}"})
 
+    detected_unreadable = (
+        unreadable_media
+        or detect_unreadable_dm_media(conversation)
+        or detect_unreadable_dm_media(open_messages)
+    )
+    directive = _build_directive(
+        tree=tree,
+        parent_id=parent_id,
+        tier=tier,
+        affect_projection=affect_projection,
+        speaker=speaker or {"name": peer_label, "uid": peer_uid_str},
+        actor_identity=peer_ident or None,
+        operating_account=operating_account,
+        local_clock=local_clock,
+        activity_state=activity_state,
+        activity_recency=activity_recency,
+        unreadable_media=detected_unreadable,
+    )
+    messages.append({"role": "user", "content": directive})
     messages.append(
         {
             "role": "user",
@@ -664,18 +675,6 @@ def fork_dm_session_branch(
             "若来信已由人工接管完整回答或无需回复，请调用 skip_reply。",
         }
     )
-    detected_unreadable = (
-        unreadable_media
-        or _detect_unreadable_dm_media(conversation)
-        or _detect_unreadable_dm_media(open_messages)
-    )
-    if tail := build_volatile_tail(
-        unreadable_media=detected_unreadable,
-        local_clock=local_clock,
-        activity_recency=activity_recency,
-        include_rule_anchor=include_rule_anchor,
-    ):
-        messages.append({"role": "user", "content": tail})
     return _branch_node(
         tree,
         parent_id=parent_id,
@@ -700,33 +699,49 @@ def fork_owner_chat_branch(
     extra_context: dict[str, Any] | None = None,
     parent_id: str | None = None,
     branch_id: str | None = None,
+    tier: RelationshipTier | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
     local_clock: str = "",
+    activity_state: str = "",
     unreadable_media: bool = False,
     include_rule_anchor: bool = False,
 ) -> ContextNode:
-    """Fork an owner chat branch from a Base node while keeping Base prefix byte-identical."""
-    messages: list[dict[str, Any]] = []
-    for item in history:
-        role = str(item.get("role") or "").strip()
-        if role not in {"user", "assistant", "tool"}:
-            continue
-        copied = deepcopy(dict(item))
-        messages.append(copied)
-    if extra_context:
+    """Fork an owner chat branch with stripped history and Layer 2 directive right before current_message."""
+    del include_rule_anchor
+    messages = PersonaPromptCompiler.strip_runtime_directives(
+        [
+            dict(item)
+            for item in history
+            if isinstance(item, dict) and str(item.get("role") or "").strip() in {"user", "assistant", "tool"}
+        ]
+    )
+    sanitized_extra = sanitize_extra_context(extra_context)
+    if sanitized_extra:
         messages.append(
             {
                 "role": "user",
-                "content": "补充上下文：" + json.dumps(extra_context, ensure_ascii=False, separators=(",", ":")),
+                "content": "补充上下文：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")),
             }
         )
+    directive = _build_directive(
+        tree=tree,
+        parent_id=parent_id,
+        tier=tier,
+        affect_projection=affect_projection,
+        speaker=speaker,
+        actor_identity=actor_identity,
+        operating_account=operating_account,
+        local_clock=local_clock,
+        activity_state=activity_state,
+        unreadable_media=unreadable_media,
+        extra_context=sanitized_extra,
+    )
+    messages.append({"role": "user", "content": directive})
     if current_message:
         messages.append({"role": "user", "content": current_message})
-    if tail := build_volatile_tail(
-        unreadable_media=unreadable_media,
-        local_clock=local_clock,
-        include_rule_anchor=include_rule_anchor,
-    ):
-        messages.append({"role": "user", "content": tail})
     return _branch_node(
         tree,
         parent_id=parent_id,
@@ -765,32 +780,6 @@ def append_branch_turn(tree: ContextTree, branch_id: str, message: dict[str, Any
     return tree.replace_branch(updated)
 
 
-def _normalize_tool_call(call: Any) -> dict[str, Any]:
-    if hasattr(call, "call_id") and hasattr(call, "name") and hasattr(call, "arguments"):
-        call_id = str(call.call_id)
-        name = str(call.name)
-        args = call.arguments
-    elif isinstance(call, dict):
-        if "function" in call and isinstance(call["function"], dict):
-            call_id = str(call.get("id") or call.get("call_id") or f"call_{uuid4().hex[:12]}")
-            name = str(call["function"].get("name") or "")
-            args = call["function"].get("arguments", "{}")
-        else:
-            call_id = str(call.get("call_id") or call.get("id") or f"call_{uuid4().hex[:12]}")
-            name = str(call.get("name") or "")
-            args = call.get("arguments", "{}")
-    else:
-        raise ValueError("Unsupported tool call structure")
-    if not name:
-        raise ValueError("Tool call missing function name")
-    args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, allow_nan=False)
-    return {
-        "id": call_id,
-        "type": "function",
-        "function": {"name": name, "arguments": args_str},
-    }
-
-
 def append_assistant_tool_calls(
     tree: ContextTree,
     branch_id: str,
@@ -799,7 +788,7 @@ def append_assistant_tool_calls(
     content: str = "",
 ) -> ContextNode:
     """Append an OpenAI assistant tool_calls turn onto a branch."""
-    normalized = [_normalize_tool_call(call) for call in tool_calls]
+    normalized = [normalize_tool_call(call) for call in tool_calls]
     if not normalized:
         raise ValueError("tool_calls cannot be empty")
     return append_branch_turn(
@@ -827,8 +816,24 @@ def append_tool_result(
 
 
 def render_openai_messages(tree: ContextTree, node_id: str | None = None) -> list[dict[str, Any]]:
-    """Render standard OpenAI Chat Completions multi-turn messages (system/user/assistant/tool)."""
-    return tree.render_messages(node_id)
+    """Render OpenAI messages while stripping historical <runtime_directive> blocks from prior turns."""
+    raw = tree.render_messages(node_id)
+    if not raw:
+        return raw
+    directive_indices = [idx for idx, msg in enumerate(raw) if has_runtime_directive(msg)]
+    if len(directive_indices) > 1:
+        cutoff = directive_indices[-1]
+        return [*PersonaPromptCompiler.strip_runtime_directives(raw[:cutoff]), *raw[cutoff:]]
+    last_reply_idx = -1
+    for idx, msg in enumerate(raw):
+        if msg.get("role") == "assistant" and not msg.get("tool_calls"):
+            last_reply_idx = idx
+    if last_reply_idx > 0:
+        return [
+            *PersonaPromptCompiler.strip_runtime_directives(raw[: last_reply_idx + 1]),
+            *raw[last_reply_idx + 1 :],
+        ]
+    return raw
 
 
 def to_responses_input(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:

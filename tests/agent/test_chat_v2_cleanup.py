@@ -55,7 +55,6 @@ def test_whale_preset_and_chat_prompts_drop_workshop_jargon():
             assert prop not in text
     assert "Aqua" in whale["self_description"]
     assert "白饭" in whale["core"]["background"] and "摸鱼" in whale["core"]["background"]
-    assert "讨白饭" in whale["core"]["blacklist"]
     assert len(whale["core"]["traits"]) == 4 and len(whale["core"]["examples"]) == 5
     assert len(whale["rules"]) == 2
     assert "大肥鱼" in whale["core"]["identity"] and "Aqua" in whale["core"]["identity"]
@@ -69,8 +68,9 @@ def test_whale_preset_and_chat_prompts_drop_workshop_jargon():
         history_enabled=False,
     )
     all_sys = "\n".join(msg["content"] for msg in sys_msgs)
-    assert "工坊" not in all_sys and "号主" not in all_sys
-    assert "船长" in sys_msgs[0]["content"] and "船长" in sys_msgs[1]["content"]
+    assert "工坊" not in all_sys and "工坊号主" not in all_sys
+    assert "船长" in sys_msgs[0]["content"] and "船长" in sys_msgs[-1]["content"]
+    assert "<runtime_directive>" in sys_msgs[-1]["content"]
 
     router_msgs = turn_router._build_router_messages(
         custom_char,

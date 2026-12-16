@@ -104,7 +104,8 @@ def test_operations_keep_long_text_but_live_schema_and_style_limits_are_independ
         assert "max_chars" not in payload[0]["content"] and "min_chars" not in payload[0]["content"]
         assert "按当前交流自然决定篇幅" in payload[-1]["content"]
     live = build_messages(card, {"event_id": "source", "text": "直播"}, {}, "live")
-    assert "max_chars" in live[0]["content"]
+    assert "max_chars" not in live[0]["content"]
+    assert "按当前交流自然决定篇幅" not in "\n".join(m["content"] for m in live)
     assert card == snapshot
     assert not operation_output_diagnostics("哈哈" * 3000)["needs_review"]
     repeated = (("这是同一整段意外循环的输出。" * 5) + "\n") * 80

@@ -41,7 +41,6 @@ from tuber_studio.persona.control_specs import (
 )
 from tuber_studio.persona.self_model import (
     build_metacognitive_profile,
-    character_blacklist_terms,
     render_self_model_prompt,
 )
 
@@ -346,10 +345,7 @@ def test_mirror_snapshot_visual_anchor_block_and_context_tree_multimodal(setting
 def test_self_model_zero_blacklist_priming_and_epistemic_boundary():
     raw = json.loads((ROOT / "config/characters.json").read_text(encoding="utf-8"))
     whale = next(item for item in raw if item["id"] == "whale")
-    terms = character_blacklist_terms(whale)
-    assert "白饭已经揭盖" in terms
-    assert "这设定太损了" in terms
-    assert character_blacklist_terms(None) == ()
+    assert "blacklist" not in whale.get("core", {})
 
     for channel in ("owner_chat", "video_comment", "floor_reply", "direct_message", "dynamic", "live"):
         profile = build_metacognitive_profile(whale, channel=channel)
@@ -357,7 +353,7 @@ def test_self_model_zero_blacklist_priming_and_epistemic_boundary():
         assert "禁用空洞套话与刷屏词" not in prompt
         for term in ("白饭已经揭盖", "这设定太损了", "哦鲸鲸", "赛博鱼塘"):
             assert term not in prompt
-        assert "不编造当前穿着、形态或外貌细节" in prompt
+        assert "不编造未核实的近况、外观或外部承诺" in prompt
 
 
 async def test_persona_control_specs_embodiment_and_visual_anchor_with_and_without_service(settings, store, monkeypatch):

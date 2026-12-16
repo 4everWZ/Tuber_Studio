@@ -26,6 +26,7 @@ from tuber_studio.persona.control_specs import (
     effective_scene_mode,
     sanitize_public_memory_text,
 )
+from tuber_studio.persona.runtime import normalize_scene_mode
 from tuber_studio.persona.self_model import (
     SCENE_MODE_CALIBRATIONS,
     build_metacognitive_profile,
@@ -132,17 +133,15 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     assert effective_scene_mode(runtime.store) == "casual"
     assert effective_performance(runtime.store)["pets_enabled"] is True
 
-    # Verify all 4 scene modes calibrate self_model & l2_bridge cleanly
+    # Verify all scene modes calibrate self_model & l2_bridge cleanly (zero dynamic leaks in Layer 0)
     char = runtime.character
     for mode in VALID_SCENE_MODES:
-        assert mode in SCENE_MODE_CALIBRATIONS
-        label, cal = SCENE_MODE_CALIBRATIONS[mode]
+        canonical = normalize_scene_mode(mode)
+        assert canonical in SCENE_MODE_CALIBRATIONS
+        label, _ = SCENE_MODE_CALIBRATIONS[canonical]
         profile = build_metacognitive_profile(char, channel="owner_chat", scene=mode)
         rendered = render_self_model_prompt(profile, character=char)
-        assert label in rendered
-        assert mode in rendered
-        assert cal in rendered
-        assert "7 分随和" in rendered
+        assert "角色：Aqua" in rendered
         for banned in ("尖锐傲娇", "毒舌", "高傲", "工坊号主", "认知主权"):
             assert banned not in rendered
 
@@ -155,7 +154,6 @@ async def test_scene_mode_persistent_session_restart_clear_and_self_model(settin
     prefix_with_store = l2_bridge.build_owner_system_prefix(char, "req-1", "开黑吗", store=runtime.store)
     assert len(prefix_with_store) == 1
     assert "开黑" in prefix_with_store[0]["content"]
-    assert "gaming" in prefix_with_store[0]["content"]
 
     # Explicit scene overrides store scene_mode; omitting store stays backwards-compatible
     prefix_explicit = l2_bridge.build_owner_system_prefix(
