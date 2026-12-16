@@ -630,3 +630,132 @@ def test_low_context_comment_filter_skips_noise_and_keeps_direct_replies():
     assert low_context_skip_reason("哈哈", is_direct_to_self=True) is None
     assert low_context_skip_reason("@小鲸鱼 [doge]", mentions=[{"uid": "100", "name": "小鲸鱼"}], self_uid="100") is None
     assert low_context_skip_reason("这个算法的时间复杂度是多少？") is None
+
+
+async def test_discrete_relationship_no_affinity_and_post_turn_observer_dispatch(runtime, store, monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from tests.support.operations_helpers import ControlledPlatform
+    from tuber_studio.core.models import OperationReply, ResponsesConfig
+    from tuber_studio.infra.inference.responses_provider import ResponseTurn
+    from tuber_studio.infra.platforms.bilibili.account import BilibiliAccount
+    from tuber_studio.operations.channels.comments import Comments
+    from tuber_studio.operations.channels.comments.turns import generate_native_comment_reply
+    from tuber_studio.operations.channels.direct_messages import DirectMessages
+    from tuber_studio.operations.kernel.browsing_turns import _build_browsing_tree
+
+    class _FakeObserverProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate_json(self, messages, schema, *, max_tokens):
+            self.calls.append((messages, schema, max_tokens))
+            return {
+                "events": [
+                    {"event_type": "WARM_ACKNOWLEDGEMENT", "confidence": 0.92, "evidence": "Thanked reply."}
+                ],
+                "candidate_beliefs": [],
+            }
+
+    obs_provider = _FakeObserverProvider()
+    runtime.persona_runtime.observer._provider = obs_provider
+
+    # 1. _build_browsing_tree strips raw affinity and keeps discrete tier/stage/strategy_hint
+    browsing_stub = SimpleNamespace(store=store, runtime=runtime, policy=lambda: {"business_timezone": "Asia/Taipei"})
+    engine_stub = SimpleNamespace(
+        browsing=browsing_stub,
+        _channel=lambda name: {
+            "resource_key": lambda tgt: "BV1rel",
+            "confirmed_bot_comment_ids": lambda *a: set(),
+            "model_comment_materials": lambda mats: mats,
+        }[name],
+    )
+    tree, branch_id = _build_browsing_tree(
+        engine_stub,
+        {"id": "r1", "account_id": "100", "character_id": runtime.character["id"]},
+        character=runtime.character,
+        bound={"self_actor": {"account_uid": "100"}},
+        material=None,
+        context={
+            "target": {"root": "10", "bvid": "BV1rel"},
+            "source": {"comment_id": "11", "author_uid": "200", "author_name": "观众", "text": "你好"},
+            "items": [],
+            "confirmed_relationship": {
+                "affinity": 75,
+                "tier": "FAMILIAR",
+                "stage": "熟悉",
+                "strategy_hint": "像老友般松弛接梗",
+            },
+        },
+        kind="reply_public",
+        recent=[],
+        comment_materials=[],
+        allow_public=True,
+        allow_comment_like=False,
+        dynamic_source=None,
+        video_actions=False,
+    )
+    branch_text = json.dumps([m for m in tree.get(branch_id).messages], ensure_ascii=False)
+    assert "FAMILIAR" in branch_text
+    assert "affinity" not in branch_text
+    assert "75" not in branch_text
+
+    # 2. comments/turns.py omits affinity and dispatches observer.schedule_post_turn
+    comments = Comments(runtime.settings, store, runtime, BilibiliAccount(runtime.settings, store))
+    try:
+        class _FakeResp:
+            config = ResponsesConfig(base_url="https://api.example.com/v1", model="test", max_output_tokens=1024)
+
+            async def create(self, *args, **kwargs):
+                return ResponseTurn("resp_c1", (), "谢谢你来逛评论区呀！", {"id": "resp_c1"})
+
+        monkeypatch.setattr(runtime, "operation_responses", _FakeResp(), raising=False)
+        store.execute(
+            "INSERT INTO comments(platform,video_id,thread_id,parent_comment_id,comment_id,platform_user_id,"
+            "display_name,content,category,created_at,imported_at) VALUES('bilibili','BV1rel','10',NULL,'11','200','观众','谢谢分享','normal',1,1)"
+        )
+        row = store.one("SELECT * FROM comments WHERE comment_id='11'")
+        reply, _ = await generate_native_comment_reply(
+            comments,
+            row,
+            runtime.character,
+            {"event_id": "comment:11", "text": "谢谢分享"},
+            {"affinity": 75, "tier": "FAMILIAR", "stage": "熟悉", "strategy_hint": "像老友般松弛接梗"},
+            "100",
+        )
+        assert reply is not None and reply.spoken_text == "谢谢你来逛评论区呀！"
+        await asyncio.gather(*list(runtime.persona_runtime.observer._pending_tasks), return_exceptions=True)
+        assert len(obs_provider.calls) == 1
+        assert runtime.persona_runtime.affect.get_snapshot(f"100:{runtime.character['id']}:bilibili:200").valence > 0.0
+    finally:
+        await comments.close()
+        await comments.account.close()
+
+    # 3. direct_messages/drafter.py dispatches observer.schedule_post_turn after completed DM generation
+    dm = DirectMessages(runtime.settings, store, runtime, comments, ControlledPlatform())
+    await dm.configure({"enabled": True})
+    try:
+        msg_id = dm.ingest(
+            {
+                "message_id": "dm_obs_1",
+                "account_id": "100",
+                "platform_user_id": "201",
+                "display_name": "听众",
+                "text": "今天多亏有你陪我聊",
+                "timestamp": 100.0,
+            }
+        )[0]
+        draft_id = dm.enqueue("message", msg_id, account_id="100", schedule=False)
+
+        async def fake_gen(scope, character, event, relationship, mode="direct_message"):
+            return OperationReply(spoken_text="我也一直在这里呀。", reply_to=[event["event_id"]]), {"output": {}}
+
+        monkeypatch.setattr(runtime, "generate_reply", fake_gen)
+        await dm._generate(draft_id, automatic=False)
+        await asyncio.gather(*list(runtime.persona_runtime.observer._pending_tasks), return_exceptions=True)
+        assert len(obs_provider.calls) == 2
+        assert runtime.persona_runtime.affect.get_snapshot(f"100:{runtime.character['id']}:bilibili:201").valence > 0.0
+    finally:
+        await dm.close()

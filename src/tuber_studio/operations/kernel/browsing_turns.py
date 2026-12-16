@@ -19,6 +19,7 @@ from ...persona.context.temporal import (
 )
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
+from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -292,7 +293,9 @@ def _build_browsing_tree(
         extra_ctx: dict[str, Any] = {}
         if context.get("confirmed_relationship"):
             rel = context["confirmed_relationship"]
-            extra_ctx["relationship"] = {k: rel[k] for k in ("affinity", "tone_hint", "interaction_count") if k in rel}
+            discrete_rel = {k: rel[k] for k in ("tier", "stage", "strategy_hint") if k in rel}
+            if discrete_rel:
+                extra_ctx["relationship"] = discrete_rel
         if comment_materials:
             extra_ctx["comment_attachments"] = engine._channel("model_comment_materials")(comment_materials)
         if context.get("grouped_comments"):
@@ -776,6 +779,20 @@ async def run_native_browsing_response(
             existing_selection.setdefault("pending_mentions", [])
             existing_selection["avalon_risk"] = avalon_risk
             decision._mention_selection = existing_selection
+
+    if comment_reply and decision.action == "reply_public" and decision.text:
+        schedule_runtime_post_turn(
+            engine.browsing.runtime,
+            channel="comment_reply",
+            character_id=str(row["character_id"]),
+            platform="bilibili",
+            uid=str(source.get("author_uid") or "") or None,
+            display_name=str(source.get("author_name") or ""),
+            account_id=str(row.get("account_id") or ""),
+            user_text=str(source.get("text") or ""),
+            assistant_text=decision.text,
+            source_id=str(source.get("comment_id") or "") or None,
+        )
 
     decision._memory_audit = memory_audit
     decision._generation_identity = binding["self_identity"]

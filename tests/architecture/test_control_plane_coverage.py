@@ -43,6 +43,7 @@ from tuber_studio.persona.control_specs import (
     PersonaControlProvider,
 )
 from tuber_studio.persona.memory.observations import ObservationPolicy
+from tuber_studio.persona.runtime.models import ObserverSettings
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,7 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
                 EmbodimentStatePatch,
                 VisualSelfAnchorSettings,
                 ObservationPolicy,
+                ObserverSettings,
             ),
             internal_only_export=PERSONA_INTERNAL_ONLY_FIELDS,
         ),

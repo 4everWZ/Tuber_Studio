@@ -15,6 +15,7 @@ from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme
 from ....persona.memory.relationships import detect_memory_opt_out_command
+from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.control import canonical_intent
 from ...kernel.feedback import (
     FeedbackPublication,
@@ -531,9 +532,11 @@ class DirectMessagesDrafterMixin:
             )
             with meter:
                 reflection = None
+                reused_proposal = False
                 snapshot = runtime_identity(self.runtime, character, draft["account_id"])
                 proposal_identity = json.loads(draft.get("proposal_identity") or "null")
                 if draft.get("proposed_text") and proposal_identity == snapshot:
+                    reused_proposal = True
                     reply = OperationReply(spoken_text=draft["proposed_text"], reply_to=[event["event_id"]])
                     generation_id = (json.loads(draft.get("video_evidence") or "null") or {}).get(
                         "generation_continuation_id"
@@ -636,6 +639,19 @@ class DirectMessagesDrafterMixin:
                     ("表情选择失败，正文已保存", identity),
                 )
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+        if not reused_proposal and reply and getattr(reply, "spoken_text", ""):
+            schedule_runtime_post_turn(
+                self.runtime,
+                channel="direct_message",
+                character_id=str(character["id"]),
+                platform=str(draft["platform"]),
+                uid=str(draft["platform_user_id"] or "") or None,
+                display_name=str(draft.get("display_name") or ""),
+                account_id=str(draft["account_id"] or ""),
+                user_text=str(event.get("text") or source.get("content") or ""),
+                assistant_text=reply.spoken_text,
+                source_id=dm_source_intent,
+            )
         if (
             automatic
             and self.policy()["auto_send"]
@@ -765,6 +781,19 @@ class DirectMessagesDrafterMixin:
                 else None
             ),
         )
+        if getattr(decision, "text", ""):
+            schedule_runtime_post_turn(
+                self.runtime,
+                channel="direct_message",
+                character_id=str(character["id"]),
+                platform=str(draft["platform"]),
+                uid=str(draft["platform_user_id"] or "") or None,
+                display_name=str(draft.get("display_name") or ""),
+                account_id=str(draft["account_id"] or ""),
+                user_text=str(event.get("text") or ""),
+                assistant_text=decision.text,
+                source_id=str(event.get("event_id") or "") or None,
+            )
         return decision, {
             "generation_identity": snapshot,
             "output": {

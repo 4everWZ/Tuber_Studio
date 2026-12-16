@@ -34,10 +34,12 @@ from .characters.performance import Performance, performance, save_performance
 from .control_overrides import (
     DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED,
     DEFAULT_MEMORY_DREAMING_ENABLED,
+    DEFAULT_OBSERVER_ENABLED,
     DEFAULT_SCENE_MODE,
     PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY,
     PERSONA_FICTIONAL_LIFE_ENABLED_KEY,
     PERSONA_MEMORY_DREAMING_ENABLED_KEY,
+    PERSONA_OBSERVER_ENABLED_KEY,
     PERSONA_SCENE_MODE_KEY,
     SCENE_MODE_LABELS,
     VALID_SCENE_MODES,
@@ -49,16 +51,19 @@ from .control_overrides import (
     active_persona_overrides,
     always_on_activity_enabled,
     base_scene_mode,
+    canonicalize_scene_mode,
     clear_persona_overrides,
     effective_embodiment_state,
     effective_performance,
     effective_scene_mode,
     fictional_life_enabled,
     memory_dreaming_enabled,
+    observer_enabled,
     sanitize_public_memory_text,
 )
 from .memory.observations import ObservationPolicy, observation_policy, save_observation_policy
 from .memory.unified import UnifiedMemoryStore, delete_memory, save_memory, update_memory
+from .runtime.models import ObserverSettings
 
 
 class FictionalLifeSettings(StrictModel):
@@ -260,8 +265,17 @@ def _build_specs() -> list[ControlFieldSpec]:
             "scene_mode",
             "对话场景模式",
             {"type": "string", "enum": list(VALID_SCENE_MODES)},
-            description="切换角色对话场景语气（daily 日常 / radio 深夜电台 / gaming 开黑 / casual 闲聊）",
+            description="切换角色对话场景语气（chat 闲聊 / game 开黑 / radio 深夜电台 / work 协作干活）",
             allowed_scopes=_PERSISTENT_AND_SESSION,
+        ),
+        _custom_spec(
+            "observer.enabled",
+            "中立语义观察器开关",
+            {"type": "boolean"},
+            description="开启或关闭回合后零人设语义事件与候选事实提取观察器",
+            risk_tier="T0",
+            allowed_scopes=_PERSISTENT_ONLY,
+            model_binding="ObserverSettings.enabled",
         ),
         _custom_spec(
             "always_on_activity_enabled",
@@ -434,10 +448,13 @@ _SPEC_BY_TARGET: dict[str, ControlFieldSpec] = {spec.target: spec for spec in _S
 
 def _validate_target_value(target: str, value: Any) -> Any:
     if target == "scene_mode":
-        mode = str(value or "").strip()
-        if mode not in VALID_SCENE_MODES:
-            raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
-        return mode
+        return canonicalize_scene_mode(value)
+    if target == "observer.enabled":
+        try:
+            parsed_obs = ObserverSettings(enabled=value)
+        except ValidationError as exc:
+            raise ValueError("observer.enabled 必须为布尔值") from exc
+        return bool(parsed_obs.enabled)
     if target == "visual_self_anchor_enabled":
         try:
             parsed_anchor = VisualSelfAnchorSettings(enabled=value)
@@ -537,7 +554,13 @@ class PersonaControlProvider:
         return spec.risk_tier
 
     def expand_macros(self, ops: list[ControlOp]) -> list[ControlOp]:
-        return list(ops)
+        expanded: list[ControlOp] = []
+        for op in ops:
+            if op.target == "scene_mode" and isinstance(op.value, str):
+                with contextlib.suppress(ValueError):
+                    op = op.model_copy(update={"value": canonicalize_scene_mode(op.value)})
+            expanded.append(op)
+        return expanded
 
     def preview_value(
         self,
@@ -617,6 +640,7 @@ class PersonaControlProvider:
                 "harvester": harvester_cfg,
             },
             "observations": observation_policy(store).model_dump(),
+            "observer": {"enabled": observer_enabled(store)},
             "active_overrides": active_persona_overrides(store)["flat_overrides"],
         }
 
@@ -829,6 +853,15 @@ class PersonaControlProvider:
             store.set(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, bool(val))
             return bool(val)
 
+        if op.target == "observer.enabled":
+            if store is None:
+                raise ValueError("当前运行时未挂载存储")
+            store.set(PERSONA_OBSERVER_ENABLED_KEY, bool(val))
+            observer = getattr(getattr(runtime, "persona_runtime", None), "observer", None)
+            if observer is not None and hasattr(observer, "settings"):
+                observer.settings = ObserverSettings(enabled=bool(val))
+            return bool(val)
+
         if op.target == "visual_self_anchor_enabled":
             if store is None:
                 raise ValueError("当前运行时未挂载存储")
@@ -929,11 +962,13 @@ class PersonaControlProvider:
 __all__ = [
     "DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED",
     "DEFAULT_MEMORY_DREAMING_ENABLED",
+    "DEFAULT_OBSERVER_ENABLED",
     "DEFAULT_SCENE_MODE",
     "DEFAULT_VISUAL_SELF_ANCHOR_ENABLED",
     "PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY",
     "PERSONA_INTERNAL_ONLY_FIELDS",
     "PERSONA_MEMORY_DREAMING_ENABLED_KEY",
+    "PERSONA_OBSERVER_ENABLED_KEY",
     "PERSONA_SCENE_MODE_KEY",
     "PERSONA_VISUAL_SELF_ANCHOR_KEY",
     "PersonaControlProvider",
@@ -943,11 +978,13 @@ __all__ = [
     "active_persona_overrides",
     "always_on_activity_enabled",
     "base_scene_mode",
+    "canonicalize_scene_mode",
     "clear_persona_overrides",
     "effective_embodiment_state",
     "effective_performance",
     "effective_scene_mode",
     "memory_dreaming_enabled",
+    "observer_enabled",
     "sanitize_public_memory_text",
     "visual_self_anchor_enabled",
 ]

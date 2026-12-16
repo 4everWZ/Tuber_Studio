@@ -5,11 +5,20 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from tuber_studio.core.control_plane import ControlOp
 from tuber_studio.core.models import Event, Reply
 from tuber_studio.infra.inference.settings import apply_settings
 from tuber_studio.persona.context.message_builder import build_messages
+from tuber_studio.persona.control_specs import (
+    PERSONA_OBSERVER_ENABLED_KEY,
+    PERSONA_SCENE_MODE_KEY,
+    PersonaControlProvider,
+    observer_enabled,
+)
+from tuber_studio.persona.runtime.bootstrap import build_persona_runtime
 
 
 async def until(predicate):
@@ -229,3 +238,50 @@ def test_prompt_is_layered_and_model_schema_has_no_tool_authority(store):
     ):
         with pytest.raises(ValidationError):
             Reply.model_validate(payload)
+
+
+async def test_persona_runtime_attached_scene_mode_and_observer_toggle(settings):
+    from tuber_studio.app import create_app
+
+    auth = {"Authorization": "Bearer " + settings.admin_token}
+    app = create_app(settings)
+    with TestClient(app) as client:
+        rt = app.state.runtime
+        assert hasattr(rt, "persona_runtime")
+        assert rt.persona_runtime.observer.settings.enabled is True
+        assert observer_enabled(rt.store) is True
+
+        # Canonical default scene_mode is "chat"
+        get_res = client.get("/api/v1/persona/scene-mode", headers=auth).raise_for_status().json()
+        assert get_res["scene_mode"] == "chat"
+        assert get_res["base_scene_mode"] == "chat"
+
+        # Canonical modes and legacy aliases normalize cleanly on PUT
+        for raw_mode, expected in (("work", "work"), ("gaming", "game"), ("daily", "chat"), ("casual", "chat"), ("radio", "radio")):
+            put_res = client.put(
+                "/api/v1/persona/scene-mode",
+                headers=auth,
+                json={"scene_mode": raw_mode, "scope": "persistent"},
+            ).raise_for_status().json()
+            assert put_res["scene_mode"] == expected
+            assert put_res["base_scene_mode"] == expected
+            assert rt.store.get(PERSONA_SCENE_MODE_KEY) == expected
+
+        # Legacy value already in store is normalized on read
+        rt.store.set(PERSONA_SCENE_MODE_KEY, "gaming")
+        legacy_res = client.get("/api/v1/persona/scene-mode", headers=auth).raise_for_status().json()
+        assert legacy_res["base_scene_mode"] == "game"
+        assert legacy_res["scene_mode"] == "game"
+
+        # T0 observer.enabled control op updates store + live observer settings + bootstrap on restart
+        provider = PersonaControlProvider()
+        await provider.apply_op(
+            rt, ControlOp(domain="persona", target="observer.enabled", value=False), scope="persistent"
+        )
+        assert rt.store.get(PERSONA_OBSERVER_ENABLED_KEY) is False
+        assert observer_enabled(rt.store) is False
+        assert provider.read_value(rt, "observer.enabled", scope="persistent") is False
+        assert rt.persona_runtime.observer.settings.enabled is False
+
+        rebuilt = build_persona_runtime(settings, rt.store)
+        assert rebuilt.observer.settings.enabled is False

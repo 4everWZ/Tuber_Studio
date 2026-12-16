@@ -17,6 +17,8 @@ from ..core.store import dump
 from .characters.embodiment import EmbodimentService, EmbodimentStatePatch
 from .characters.performance import Performance, performance
 from .memory.daily.models import contains_memory_credential
+from .runtime.bootstrap import DEFAULT_OBSERVER_ENABLED, OBSERVER_ENABLED_STORE_KEY, read_observer_enabled
+from .runtime.models import normalize_scene_mode
 
 PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
 PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY = "persona_always_on_activity_enabled"
@@ -24,16 +26,31 @@ DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED = True
 PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
 DEFAULT_MEMORY_DREAMING_ENABLED = True
 PERSONA_FICTIONAL_LIFE_ENABLED_KEY = "persona_fictional_life_enabled"
+PERSONA_OBSERVER_ENABLED_KEY = OBSERVER_ENABLED_STORE_KEY
 
-VALID_SCENE_MODES: tuple[str, ...] = ("daily", "radio", "gaming", "casual")
-SceneMode = Literal["daily", "radio", "gaming", "casual"]
-DEFAULT_SCENE_MODE: SceneMode = "daily"
+VALID_SCENE_MODES: tuple[str, ...] = ("chat", "game", "radio", "work")
+SceneMode = Literal["chat", "game", "radio", "work"]
+DEFAULT_SCENE_MODE: SceneMode = "chat"
 SCENE_MODE_LABELS: dict[str, str] = {
-    "daily": "日常",
+    "chat": "闲聊",
+    "game": "开黑",
     "radio": "深夜电台",
-    "gaming": "开黑",
-    "casual": "闲聊",
+    "work": "协作干活",
 }
+LEGACY_SCENE_MODE_ALIASES: dict[str, SceneMode] = {
+    "daily": "chat",
+    "casual": "chat",
+    "gaming": "game",
+}
+_VALID_OR_LEGACY_SCENE_MODES = frozenset(VALID_SCENE_MODES) | frozenset(LEGACY_SCENE_MODE_ALIASES)
+
+
+def canonicalize_scene_mode(raw: Any) -> SceneMode:
+    """Validate and normalize canonical or legacy scene_mode values into ('chat', 'game', 'radio', 'work')."""
+    cleaned = str(raw or "").strip().lower()
+    if cleaned not in _VALID_OR_LEGACY_SCENE_MODES:
+        raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
+    return normalize_scene_mode(cleaned)
 
 _ACTIVE_OVERRIDE_ROW_ID = "active"
 _ALLOWED_SESSION_OVERRIDE_KEYS = frozenset(
@@ -218,10 +235,7 @@ def _validate_session_override_patch(patch: dict[str, Any]) -> dict[str, Any]:
         if key not in _ALLOWED_SESSION_OVERRIDE_KEYS:
             raise ValueError(f"persona 会话覆盖不支持字段：{key}")
         if key == "scene_mode":
-            mode = str(value or "").strip()
-            if mode not in VALID_SCENE_MODES:
-                raise ValueError(f"scene_mode 仅支持 {', '.join(VALID_SCENE_MODES)}")
-            cleaned[key] = mode
+            cleaned[key] = canonicalize_scene_mode(value)
         elif key == "pets.enabled":
             if type(value) is not bool:
                 raise ValueError("pets.enabled 必须为布尔值")
@@ -265,12 +279,14 @@ def _write_session_override(store: Any, patch: dict[str, Any]) -> dict[str, Any]
 
 
 def base_scene_mode(store: Any) -> SceneMode:
-    """Return persistent base scene_mode from store, falling back to 'daily'."""
+    """Return persistent base scene_mode from store, normalizing legacy aliases and falling back to 'chat'."""
     if store is None or not callable(getattr(store, "get", None)):
         return DEFAULT_SCENE_MODE
     raw = store.get(PERSONA_SCENE_MODE_KEY, DEFAULT_SCENE_MODE)
-    if isinstance(raw, str) and raw in VALID_SCENE_MODES:
-        return raw  # type: ignore[return-value]
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in _VALID_OR_LEGACY_SCENE_MODES:
+            return normalize_scene_mode(cleaned)
     return DEFAULT_SCENE_MODE
 
 
@@ -279,8 +295,10 @@ def effective_scene_mode(store: Any) -> SceneMode:
     row = _read_active_override_row(store)
     if row is not None:
         override_val = row["flat_overrides"].get("scene_mode")
-        if isinstance(override_val, str) and override_val in VALID_SCENE_MODES:
-            return override_val  # type: ignore[return-value]
+        if isinstance(override_val, str):
+            cleaned = override_val.strip().lower()
+            if cleaned in _VALID_OR_LEGACY_SCENE_MODES:
+                return normalize_scene_mode(cleaned)
     return base_scene_mode(store)
 
 
@@ -303,6 +321,11 @@ def memory_dreaming_enabled(store: Any) -> bool:
 def fictional_life_enabled(store: Any) -> bool:
     raw = store.get(PERSONA_FICTIONAL_LIFE_ENABLED_KEY, False) if store is not None else False
     return raw if type(raw) is bool else False
+
+
+def observer_enabled(store: Any) -> bool:
+    """Return persistent persona_observer_enabled flag from store, defaulting to True."""
+    return read_observer_enabled(store)
 
 
 def effective_performance(store: Any) -> dict[str, Any]:
@@ -428,10 +451,13 @@ def sanitize_public_memory_text(
 __all__ = [
     "DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED",
     "DEFAULT_MEMORY_DREAMING_ENABLED",
+    "DEFAULT_OBSERVER_ENABLED",
     "DEFAULT_SCENE_MODE",
+    "LEGACY_SCENE_MODE_ALIASES",
     "PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY",
     "PERSONA_FICTIONAL_LIFE_ENABLED_KEY",
     "PERSONA_MEMORY_DREAMING_ENABLED_KEY",
+    "PERSONA_OBSERVER_ENABLED_KEY",
     "PERSONA_SCENE_MODE_KEY",
     "SCENE_MODE_LABELS",
     "SceneMode",
@@ -439,11 +465,13 @@ __all__ = [
     "active_persona_overrides",
     "always_on_activity_enabled",
     "base_scene_mode",
+    "canonicalize_scene_mode",
     "clear_persona_overrides",
     "effective_embodiment_state",
     "effective_performance",
     "effective_scene_mode",
     "fictional_life_enabled",
     "memory_dreaming_enabled",
+    "observer_enabled",
     "sanitize_public_memory_text",
 ]

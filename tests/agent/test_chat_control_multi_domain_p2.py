@@ -43,7 +43,7 @@ async def test_p2_multi_domain_compound_control_and_stop_clears_persona_override
     assert control_policy(rt.browsing)["enabled"] is True
     assert ops_fac.browsing_policy()["top_level_auto_publish"] is False
     assert live.oc_variant() == "mature"
-    assert effective_scene_mode(rt.store) == "daily"
+    assert effective_scene_mode(rt.store) == "chat"
 
     async def fake_router(**kwargs):
         tool_names = [t["name"] for t in kwargs["tools"]]
@@ -139,14 +139,14 @@ async def test_p2_multi_domain_compound_control_and_stop_clears_persona_override
 
         scene_mode_res = (await client.get("/api/v1/persona/scene-mode")).raise_for_status().json()
         assert scene_mode_res["scene_mode"] == "radio"
-        assert scene_mode_res["base_scene_mode"] == "daily"
+        assert scene_mode_res["base_scene_mode"] == "chat"
         assert scene_mode_res["active_overrides"]["active"] is True
 
         # Stopping live cleans up both live and persona session overrides.
         await live.control("stop")
         assert live.state() == "stopped"
         assert live.oc_variant() == "mature"
-        assert effective_scene_mode(rt.store) == "daily"
+        assert effective_scene_mode(rt.store) == "chat"
         assert active_persona_overrides(rt.store)["active"] is False
 
         # Deterministic fallback path (no LLM router) also spans live + persona + operations + T2 split.
@@ -310,3 +310,36 @@ def test_p2_capabilities_dynamically_includes_all_four_domains(settings):
     assert "系统状态与受限设置" in reply
     for sample_title in ("直播场次预设", "对话场景模式", "公开记忆", "系统健康与运行摘要"):
         assert sample_title in reply
+
+
+async def test_persona_scene_mode_fallback_aliases_and_live_chat_isolation(settings, monkeypatch):
+    from tuber_studio.agent.chat.dispatcher.control_handlers import _infer_domains
+    from tuber_studio.agent.control.compiler import compile_control_batch
+
+    app = create_app(settings, adapter=ControlledPlatform())
+    rt = app.state.runtime
+    monkeypatch.setattr(rt.llm, "uses_model_card", False, raising=False)
+    registry = ControlRegistry.for_runtime(rt)
+
+    cases = [
+        ("切换到工作模式", "work"),
+        ("开启协作干活模式", "work"),
+        ("切到开黑模式", "game"),
+        ("scene_mode 切到 gaming", "game"),
+        ("切回日常模式", "chat"),
+        ("切换闲聊模式", "chat"),
+        ("切到 casual", "chat"),
+        ("切换深夜电台模式", "radio"),
+    ]
+    for msg, expected in cases:
+        domains = _infer_domains(msg, [], runtime=rt)
+        assert "persona" in domains, msg
+        batch = await compile_control_batch(rt, registry, domains=domains, message=msg)
+        scene_ops = [op for op in batch.ops if op.domain == "persona" and op.target == "scene_mode"]
+        assert len(scene_ops) == 1 and scene_ops[0].value == expected, (msg, scene_ops)
+
+    # Live "只开 chat" must stay live.preset=chat_only without triggering persona.scene_mode
+    live_domains = _infer_domains("今晚直播只开 chat，换个音色", [], runtime=rt)
+    assert "live" in live_domains
+    live_batch = await compile_control_batch(rt, registry, domains=live_domains, message="今晚直播只开 chat")
+    assert all(op.target != "scene_mode" for op in live_batch.ops)

@@ -52,6 +52,7 @@ from ..persona.memory.fictional_life import FictionalLifeService
 from ..persona.memory.fts_index import EpisodicFtsIndex
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.unified import UnifiedMemoryStore
+from ..persona.runtime.bootstrap import build_persona_runtime
 from .live_frame import build_live_world_state_messages
 from .plugin_wiring import build_runtime_plugin_hub
 
@@ -175,6 +176,7 @@ class Runtime:
             runtime=self,
         )
         self.cache.meme_inbox_evicted_callback = self.meme_harvester.on_cache_evicted
+        self.persona_runtime = build_persona_runtime(settings, store, llm_provider=self.operation_llm)
 
     @property
     def character(self):
