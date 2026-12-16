@@ -24,10 +24,15 @@ for _path in (str(ROOT), str(SRC_ROOT)):
 from tools.check_release_privacy import SCRUBBED_PROFILE  # noqa: E402
 from tools.check_release_privacy import categories as privacy_categories  # noqa: E402
 from tuber_studio.core.text import (  # noqa: E402
-    AVALON_CLICHE_TICS,
-    detect_cliche_tic,
     detect_reasoning_leak,
     detect_sampling_jargon,
+)
+
+AVALON_CLICHE_TICS: tuple[str, ...] = (
+    "低功耗",
+    "散热风扇",
+    "节能模式",
+    "待机模式",
 )
 
 CHOSEN_STATUSES = frozenset({"published", "approved", "copied"})
@@ -328,11 +333,17 @@ def find_cliche_hits(
     recent_texts: Sequence[str],
     blacklist: Sequence[str],
 ) -> list[str]:
-    """Detect repeated cliché tics via tuber_studio.core.text plus direct character blacklist hits."""
+    """Detect repeated cliché tics in recent outputs plus direct character blacklist hits."""
     body = _clean_text(text)
     if not body:
         return []
-    hits = list(detect_cliche_tic(body, list(recent_texts), blacklist=blacklist))
+    recent = [_clean_text(item) for item in recent_texts if item]
+    candidates = list(AVALON_CLICHE_TICS)
+    for term in blacklist:
+        cleaned = _clean_text(term)
+        if len(cleaned) >= 2 and cleaned not in candidates:
+            candidates.append(cleaned)
+    hits = [tic for tic in candidates if tic in body and any(tic in prev for prev in recent)] if recent else []
     for term in blacklist:
         cleaned = _clean_text(term)
         if len(cleaned) >= 2 and cleaned in body and cleaned not in hits:

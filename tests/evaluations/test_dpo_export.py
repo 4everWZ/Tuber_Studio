@@ -13,7 +13,7 @@ import pytest
 
 from tools.check_release_privacy import categories as privacy_categories
 from tools.training import export_dpo_pairs as exporter
-from tuber_studio.core.text import AVALON_CLICHE_TICS
+from tools.training.export_dpo_pairs import AVALON_CLICHE_TICS
 
 
 def _sha256(path: Path) -> str:

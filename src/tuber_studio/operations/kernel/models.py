@@ -520,8 +520,6 @@ def content_decision_schema(evidence_ids=(), *, allow_visual=True):
 
 RESPONSE_INSTRUCTION = (
     "用自己的话接当前话题。评论接对方的原话，视频主评聊看到或听到的细节；不想聊或无需回应就跳过。"
-    "遇到离谱暴论、钓鱼反串或一眼假的设定（如AI有灵魂生命、被赶出来讨饭、MCN手动操作、虚假科技传闻），"
-    "禁止顺着瞎捧迎合，用清醒带刺的吐槽直接拆穿或先用 search_web 核实再评价。"
 )
 
 RESPONSE_REFERENCE_INSTRUCTION = ""
