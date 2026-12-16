@@ -16,7 +16,6 @@ from tuber_studio.operations.channels.dynamics.turns import (
     evaluate_native_dynamic,
 )
 from tuber_studio.persona.context.temporal import (
-    VOLATILE_RULE_ANCHOR,
     build_activity_recency_hint,
     build_volatile_tail,
     format_relative_elapsed,
@@ -174,16 +173,16 @@ def test_context_tree_video_pubdate_and_volatile_tail_recency():
 
     for branch_id in (top.node_id, floor.node_id, dm.node_id):
         msgs = render_openai_messages(tree, branch_id)
-        assert recency in msgs[-1]["content"]
-        assert VOLATILE_RULE_ANCHOR in msgs[-1]["content"]
+        assert recency in msgs[-2]["content"]
         assert recency not in msgs[0]["content"]
 
     tail = build_volatile_tail(local_clock="[当前时间] X", activity_recency=recency)
-    assert tail.index("[当前时间]") < tail.index(recency) < tail.index(VOLATILE_RULE_ANCHOR)
+    assert tail.index("[当前时间]") < tail.index(recency)
 
 
 async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_previous_copy(browsing):
     now = time.time()
+    eval_now = datetime.fromisoformat("2026-12-14T15:00:00+08:00").timestamp()
     char = dict(browsing.store.character())
     char.update({
         "id": "lantern_keeper",
@@ -207,9 +206,9 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
                 "[]",
                 "[]",
                 "published",
-                now - 15 * 86400,
-                now - 15 * 86400,
-                now - 15 * 86400,
+                eval_now - 15 * 86400,
+                eval_now - 15 * 86400,
+                eval_now - 15 * 86400,
                 "100",
                 json.dumps({"dynamic_id": "5566"}),
             ),
@@ -276,7 +275,7 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
             browsing.dynamics,
             char=char,
             evaluation_account="100",
-            recent_posts=[{"content": "上回发过的动态", "published_at": now - 15 * 86400}],
+            recent_posts=[{"content": "上回发过的动态", "published_at": eval_now - 15 * 86400}],
             related_posts=[],
             public_sources=[
                 {
@@ -299,7 +298,6 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
         assert "观看素材 BV1fresh1234 · 刚刚" in rendered_input
         assert "[当前时间]" in rendered_input
         assert "[近期活跃时间线]" not in rendered_input
-        assert VOLATILE_RULE_ANCHOR not in rendered_input
         assert "上回发过的动态" not in rendered_input
     finally:
         await client.client.aclose()

@@ -172,8 +172,8 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
         @staticmethod
         def view(char_id, platform, uid, *, account_id=""):
             if str(uid) == "4001":
-                return {"affinity": 65}
-            return {"affinity": 0}
+                return {"tier": "FAMILIAR"}
+            return {"tier": "STRANGER"}
 
     pulses: list[dict] = []
     runtime_stub = SimpleNamespace(

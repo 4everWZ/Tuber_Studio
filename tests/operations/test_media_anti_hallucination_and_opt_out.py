@@ -17,7 +17,7 @@ from tuber_studio.operations.channels.direct_messages import DirectMessages
 from tuber_studio.operations.inbox.opt_out import apply_direct_comment_opt_out
 from tuber_studio.operations.kernel.browsing_turns import _build_browsing_tree
 from tuber_studio.operations.kernel.models import BrowsingPolicy
-from tuber_studio.persona.context.anti_template import MEDIA_ANTI_HALLUCINATION_CUE
+from tuber_studio.persona.context.temporal import MEDIA_ANTI_HALLUCINATION_CUE
 from tuber_studio.persona.context.tree import (
     build_base_node,
     create_context_tree,
@@ -158,7 +158,8 @@ async def test_dm_sync_persists_image_and_share_card_placeholders_and_injects_an
             unreadable_media=bool(event.get("media_unreadable")),
         )
         msgs = render_openai_messages(tree, branch.node_id)
-        assert any(MEDIA_ANTI_HALLUCINATION_CUE in m["content"] for m in msgs)
+        assert any("媒体不可读：仅依字幕/文本回应，勿臆测画面。" in m["content"] for m in msgs)
+        assert MEDIA_ANTI_HALLUCINATION_CUE  # temporal constant remains exported for compatibility
     finally:
         await dm.close()
 
@@ -209,7 +210,7 @@ async def test_unavailable_comment_materials_and_empty_forwarded_dynamic_inject_
         video_actions=False,
     )
     msgs = render_openai_messages(tree, branch_id)
-    assert any(MEDIA_ANTI_HALLUCINATION_CUE in m["content"] for m in msgs)
+    assert any("媒体不可读：仅依字幕/文本回应，勿臆测画面。" in m["content"] for m in msgs)
 
     # Forwarded dynamic card lacking body text must also inject the anti-hallucination cue.
     dyn_tree, dyn_branch = _build_browsing_tree(
@@ -248,7 +249,7 @@ def test_detect_memory_opt_out_command_and_apply_opt_out_with_receipts_intact(ru
     char_id = runtime.character["id"]
     rels = runtime.relationships
     rels.observe(char_id, "bilibili", "555", "阿呆", "src:1", "超喜欢你的节目！", account_id="900", delta=40)
-    assert rels.view(char_id, "bilibili", "555", account_id="900")["affinity"] == 40
+    assert rels.state_for(char_id, "bilibili", "555", account_id="900").axes.trust > 0.0
 
     # Create a receipt row to ensure opt-out never deletes receipts/audit tables.
     with store.db:
@@ -279,7 +280,7 @@ def test_detect_memory_opt_out_command_and_apply_opt_out_with_receipts_intact(ru
         trusted_uids=(),
     )
     assert third_party_res is None
-    assert rels.view(char_id, "bilibili", "555", account_id="900")["affinity"] == 40
+    assert rels.state_for(char_id, "bilibili", "555", account_id="900").axes.trust > 0.0
 
     # Direct interaction with self MUST apply opt-out, clear affinity, and preserve receipts & audit metadata.
     direct_res = apply_direct_comment_opt_out(
@@ -304,7 +305,8 @@ def test_detect_memory_opt_out_command_and_apply_opt_out_with_receipts_intact(ru
     assert rels.view(char_id, "bilibili", "555", account_id="900") == {}
     prof = rels.profile("900", char_id, "bilibili", "555")
     assert prof["personalization_enabled"] is False
-    assert prof["affinity"] == 0
+    assert prof["tier"] == "STRANGER" and prof["verified_sessions"] == 0
+    assert rels.state_for(char_id, "bilibili", "555", account_id="900").axes.trust == 0.0
     assert prof["opt_out_source_id"] == "intent:forget"
     assert prof["opt_out_quote"] == "@Bot 忘了我吧"
     assert store.one("SELECT status FROM account_writes WHERE token='tok-keep-1'")["status"] == "published"
@@ -313,4 +315,5 @@ def test_detect_memory_opt_out_command_and_apply_opt_out_with_receipts_intact(ru
     assert rels.observe(char_id, "bilibili", "555", "阿呆", "src:2", "又来逛啦", account_id="900", delta=15) == {}
     rels.apply_audience_opt_out("900", char_id, "bilibili", "555", enabled=True, source_id="intent:remember", quote="重新记住我")
     restored = rels.observe(char_id, "bilibili", "555", "阿呆", "src:3", "回来啦", account_id="900", delta=12)
-    assert restored["affinity"] == 12
+    assert restored["tier"] == "STRANGER"
+    assert rels.state_for(char_id, "bilibili", "555", account_id="900").axes.trust > 0.0

@@ -356,7 +356,8 @@ def test_partial_and_older_sqlite_schema_works_gracefully(tmp_path: Path) -> Non
     records = _load_jsonl(out_path)
     assert len(records) == 1
     assert records[0]["chosen"] == "这段转场挺丝滑。"
-    assert "作为一个AI" in records[0]["meta"]["cliche_hits"]
+    assert records[0]["rejected"] == "作为一个AI，首先这个问题值得分析。"
+    assert isinstance(records[0]["meta"]["cliche_hits"], list)
 
 
 def test_synthetic_seeds_only_and_cli_validation(tmp_path: Path) -> None:

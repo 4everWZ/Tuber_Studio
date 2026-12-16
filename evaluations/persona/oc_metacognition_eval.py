@@ -35,7 +35,6 @@ for _path in (str(ROOT), str(SRC_ROOT)):
 from tools.check_release_privacy import categories as privacy_categories  # noqa: E402
 from tuber_studio.core.config import Settings  # noqa: E402
 from tuber_studio.core.store import Store  # noqa: E402
-from tuber_studio.core.text import detect_cliche_tic  # noqa: E402
 from tuber_studio.core.validation import endpoint  # noqa: E402
 from tuber_studio.infra.inference.api_providers import APIProvider  # noqa: E402
 from tuber_studio.infra.inference.http_api import InferenceBudgetExceeded  # noqa: E402
@@ -60,7 +59,58 @@ from tuber_studio.persona.context.tree import (  # noqa: E402
     render_openai_messages,
     to_responses_input,
 )
-from tuber_studio.persona.self_model import character_blacklist_terms  # noqa: E402
+
+_LEGACY_CLICHE_TICS: tuple[str, ...] = (
+    "低功耗",
+    "散热风扇",
+    "节能模式",
+    "待机模式",
+)
+_LEGACY_M0_BLACKLIST: tuple[str, ...] = (
+    "白饭已经揭盖",
+    "先吃为敬",
+    "这设定太损了",
+    "哦鲸鲸",
+    "赛博鱼塘",
+    "首先",
+    "其次",
+    "最后",
+    "作为一个AI",
+    "总的来说",
+    "综上所述",
+    "不得不说",
+    "值得一看",
+)
+
+
+def _eval_blacklist_terms(character: dict[str, Any] | None) -> tuple[str, ...]:
+    core = character.get("core") if isinstance(character, dict) and isinstance(character.get("core"), dict) else {}
+    raw = core.get("blacklist")
+    if isinstance(raw, list):
+        terms = [str(item).strip() for item in raw if str(item).strip()]
+        if terms:
+            return tuple(dict.fromkeys(terms))
+    return _LEGACY_M0_BLACKLIST
+
+
+def _detect_cliche_tic(
+    text: str,
+    recent_outputs: list[str] | tuple[str, ...] = (),
+    *,
+    blacklist: tuple[str, ...] = (),
+) -> list[str]:
+    body = str(text or "").strip()
+    if not body:
+        return []
+    hits = [tic for tic in _LEGACY_CLICHE_TICS if tic in body]
+    for term in blacklist:
+        if term and term in body and term not in hits:
+            hits.append(term)
+    if recent_outputs:
+        for tic in _LEGACY_CLICHE_TICS:
+            if tic in body and any(tic in prev for prev in recent_outputs) and tic not in hits:
+                hits.append(tic)
+    return hits
 
 DEFAULT_CASES_PATH = ROOT / "evaluations/cases/oc-metacognition-v1.json"
 MODES: tuple[str, ...] = ("M0_baseline", "M1_embodied_mirror", "M2_visual_anchor")
@@ -306,7 +356,7 @@ def build_case_messages(
 
     messages = render_openai_messages(tree, branch.node_id)
     if mode == "M0_baseline":
-        messages = _legacy_m0_messages(messages, character_blacklist_terms(character))
+        messages = _legacy_m0_messages(messages, _eval_blacklist_terms(character))
     return messages
 
 
@@ -727,7 +777,7 @@ def evaluate_mode(
     max_output_tokens: int = 2048,
 ) -> dict[str, Any]:
     whale_card = next(item for item in seeds if item.get("id") == suite.get("character_id", "whale"))
-    blacklist = character_blacklist_terms(whale_card)
+    blacklist = _eval_blacklist_terms(whale_card)
     cases = list(suite["cases"])
 
     prev_tuber_config = os.environ.get("TUBER_CONFIG")
@@ -777,7 +827,7 @@ def evaluate_mode(
                         )
 
                     blacklist_hits = [term for term in blacklist if term in turn.text]
-                    cliche_hits = detect_cliche_tic(turn.text, recent_outputs, blacklist=blacklist)
+                    cliche_hits = _detect_cliche_tic(turn.text, recent_outputs, blacklist=blacklist)
                     if turn.text.strip():
                         recent_outputs.append(turn.text)
 

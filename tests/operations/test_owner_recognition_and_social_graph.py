@@ -34,10 +34,12 @@ from tuber_studio.operations.inbox.inbound import (
 from tuber_studio.operations.kernel.inputs import bind_response_actors
 from tuber_studio.operations.kernel.models import BrowsingPolicy
 from tuber_studio.persona.context.tree import (
-    _classify_floor_speaker,
     build_base_node,
     create_context_tree,
     fork_comment_floor_branch,
+)
+from tuber_studio.persona.context.tree import (
+    classify_floor_speaker as _classify_floor_speaker,
 )
 from tuber_studio.persona.memory.relationships import is_familiar
 
@@ -859,7 +861,7 @@ async def test_native_dm_owner_recognition_without_owner_scope_leak(browsing):
         assert captured[0][1]["input"] == sent_payload["input"]
         all_text = "\n".join(str(item.get("content") or "") for item in sent_payload["input"])
         # Owner recognized via verified UID
-        assert "已核验绑定号主" in all_text
+        assert "已核验 UID 的绑定号主" in all_text or "核验=绑定号主" in all_text
         assert "老板" in all_text
         # External-channel security boundary enforced
         assert "外部私信安全边界" in all_text or "外部渠道安全边界" in all_text

@@ -479,7 +479,8 @@ def test_runtime_generation_uses_selected_card_on_gateway(browsing):
     event = {"event_id": "m1", "text": "刚才画面里发生了什么？"}
     for mode in ("live", "comment_draft", "direct_message"):
         messages = build_messages(character, event, {}, mode)
-        assert identity in messages[0]["content"]
+        assert (character.get("display_name") or character["name"]) in messages[0]["content"]
+        assert "定位：" in messages[0]["content"]
     dynamic = dynamic_decision_messages(character, [], [], current_time="2026-11-06T10:00:00Z")
     assert json.loads(dynamic[-1]["content"])["character"]["core"]["identity"] == identity
 
