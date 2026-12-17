@@ -131,14 +131,9 @@ def build(singing_only=False):
         "license": "大肥鱼项目署名许可 1.0",
         "license_path": "third_party/whale-avatar/LICENSE",
         "asset_license_path": "third_party/whale-avatar/ASSET_LICENSE.md",
-        "design_sources": [
-            "上善无形 https://space.bilibili.com/4456176",
-            "ZipZipPipe https://space.bilibili.com/4168597",
-        ],
         "note": (
-            "Modified by Tuber Studio: extracted complete-character atlas frames, resized to 384px, "
-            "and encoded six transparent GIF states. Talking is a greeting gesture, not lip sync. "
-            "Upstream author licenses their own contributions; underlying community references retain their rights."
+            "Tuber Studio cropped the source atlas and resized the frames to 384px for six transparent GIFs "
+            "and two singing PNGs. The talking GIF uses the greeting gesture."
         ),
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -43,3 +43,11 @@
 - 先核对 Git 状态和相关历史，保留用户已有改动。提交按逻辑拆分，推送以用户指令为准。处理运行库、模型资产和设备前核对实际目标及用户授权范围。
 - 凭据、真实私网地址、主机名、用户路径、账号标识和未脱敏的运行记录留在本地。公开示例用回环地址或标准示例地址。大型权重、可编辑交付工件和回退备份留在本机版本目录，Git 记录脱敏清单。临时探针放 `tmp/`，结束只清理本次生成的临时文件。
 - 接口或行为变化同步更新对应规范与指南。未完成事项放 [当前计划](docs/plans/current.md)，实测证据放 `evaluations/results/`，机器配置和接手状态放交接。已被替代的叙述用 Git 查历史，避免在主线留两份说明。
+
+## Copyright and Licensing
+
+- Determine licensing obligations from the actual provenance of each asset or dependency. Do not infer obligations from thematic similarity, character concepts, community conventions, or unverified third-party claims.
+- Preserve applicable licenses and attribution requirements for third-party materials actually used. Keep notices centralized where permitted.
+- Do not introduce speculative copyright claims, unsolicited disclaimers, non-commercial restrictions, or license inheritance.
+- Do not assign licenses to project-owned materials or change the project's licensing policy without explicit instruction.
+- Report unresolved licensing questions to the user instead of embedding defensive language throughout the codebase.

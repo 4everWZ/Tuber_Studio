@@ -7,15 +7,12 @@
       "license": "大肥鱼项目署名许可 1.0",
       "license_path": "third_party/whale-avatar/LICENSE",
       "asset_license_path": "third_party/whale-avatar/ASSET_LICENSE.md",
-      "design_sources": [
-        "上善无形 https://space.bilibili.com/4456176",
-        "ZipZipPipe https://space.bilibili.com/4168597"
-      ],
-      "note": "Modified by Tuber Studio: extracted complete-character atlas frames, resized to 384px, and encoded six transparent GIF states. Talking is a greeting gesture, not lip sync. Upstream author licenses their own contributions; underlying community references retain their rights."
+      "note": "Tuber Studio cropped the source atlas and resized the frames to 384px for six transparent GIFs and two singing PNGs. The talking GIF uses the greeting gesture."
     },
     "voice": {
+      "source": "https://www.modelscope.cn/datasets/sirmn6/da-fei-yu-gpt-sovits",
       "dataset": "https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh",
-      "note": "The original reference recording conditions Omni speech. The publisher's separate synthesized sample is a fixed preview.",
+      "note": "Both files come from sirmn6's GPT-SoVITS release trained on the YinZilu dataset. Omni uses ref/dafeiyu_ref.wav as a voice reference. The synthesized samples/sample1.wav is a fixed preview.",
       "author": "尹紫鹭幻想社（Bilibili）",
       "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
       "license": "CC BY-NC 4.0"

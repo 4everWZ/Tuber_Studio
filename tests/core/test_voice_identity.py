@@ -16,6 +16,13 @@ def bundled_cards():
     return json.loads((ROOT / "config/characters.json").read_text(encoding="utf-8"))
 
 
+def test_default_atlas_has_its_own_attribution():
+    manifest = json.loads((ROOT / "assets/whale/manifest.json").read_text(encoding="utf-8"))
+    artwork = manifest["attribution"]["images"]
+    assert artwork["author"] == "YunYueSama"
+    assert "design_sources" not in artwork
+
+
 def test_omni_references_and_fixed_sample_have_distinct_assets():
     voices = {v["id"]: v for v in json.loads((ROOT / "config/voices.json").read_text(encoding="utf-8"))}
     whale, yaoyao = voices["whale_reference"], voices["yaoyao_reference"]
@@ -28,6 +35,7 @@ def test_omni_references_and_fixed_sample_have_distinct_assets():
     assert external["provider"] == "openai_compatible"
     assert "reference_asset" not in sample and "reference_asset" not in external
     manifest = json.loads((ROOT / "assets/whale/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["attribution"]["voice"]["source"] == whale["source"] == sample["source"]
     entries = {entry["path"]: entry for entry in manifest["entries"]}
     for asset, text in ((whale["reference_asset"], whale["reference_text"]),
                         (sample["sample_asset"], sample["sample_text"])):

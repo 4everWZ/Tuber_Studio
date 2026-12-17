@@ -46,6 +46,6 @@
 
 唱歌的`sing_open`／`sing_closed`复用同一图集的现成张嘴／闭嘴帧；新OC可在自身manifest提供同名标签，缺失则回退待机。两张图按人声活动数据切换开合。仅重建这两帧可加`--singing-only`。
 
-大肥鱼录音署名尹紫鹭幻想社，使用时保留来源并遵守 CC BY-NC 4.0。瑶瑶参考另有来源、作者和权利人，清单中单独标注。打赏直播等商业用途须核对相应授权。[大肥鱼声音数据集](https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh) · [逐项来源、署名与条款](../../config/voices.json)
+大肥鱼的参考音频和固定试听均取自 [sirmn6 的 GPT-SoVITS 发布包](https://www.modelscope.cn/datasets/sirmn6/da-fei-yu-gpt-sovits)。其中 `ref/dafeiyu_ref.wav` 用作 Omni 参考，`samples/sample1.wav` 是合成试听。训练数据来自[尹紫鹭幻想社（Bilibili）](https://www.modelscope.cn/datasets/YinZilu/da-fei-yu-girl-voice-zh)，音频采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)。瑶瑶等其他音色各自的来源、署名与条款见[音色配置](../../config/voices.json)。
 
 音色在配置中分别记录来源和适用场景。更换声音时同步更新资料，并用目标场景试听。

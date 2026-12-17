@@ -261,7 +261,11 @@ export function LiveStandaloneApp() {
 
       {!embedded && (
         <footer className={styles.standaloneFooter}>
-          虚构 AI 同人角色 · 非官方{"\u3000/\u3000"}形象：YunYueSama{"\u3000/\u3000"}
+          虚构 AI 同人角色 · 非官方{"\u3000/\u3000"}默认 GIF 改编自{" "}
+          <a href="https://github.com/YunYueSama/codex-deepseek-pet" target="_blank" rel="noreferrer">
+            YunYueSama 的图集
+          </a>
+          {"\u3000/\u3000"}
           预览不输出声音，正式音频由单一 OBS 播放器输出。
         </footer>
       )}

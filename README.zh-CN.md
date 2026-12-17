@@ -98,4 +98,10 @@ pnpm --dir frontend test
 
 工坊自有代码和文档采用 [MIT 协议](LICENSE)。第三方代码、角色形象和声音各自沿用原许可。
 
-内置大肥鱼形象源于 YunYueSama 的作品。来源、许可与修改见[形象说明](third_party/whale-avatar/UPSTREAM.md)、[素材清单](assets/whale/manifest.json)和[音色配置](config/voices.json)。
+默认六种 GIF 从 [YunYueSama 的图集](https://github.com/YunYueSama/codex-deepseek-pet)裁帧、缩放并重新编码。具体来源和修改见[形象说明](third_party/whale-avatar/UPSTREAM.md)与[素材清单](assets/whale/manifest.json)。[可选 Live2D 模型](assets/whale/community-live2d.json)和[录音](config/voices.json)分别按各自的来源记录条款。
+
+## 大肥鱼的形象与署名
+
+我们认为，仅凭“确立了角色的视觉基础”就要求所有相似作品沿用非商业或相同方式共享条款，缺乏依据。蓝色渐变长发、鲸鳍耳、深蓝白色女仆装等共同特征，本身不能证明使用了某一幅画。判断许可义务时，我们逐项核对实际使用的作品、来源、修改和许可，保留适用的署名与声明。
+
+按美国版权局的说明，[角色的一般构想与具体表达有别](https://www.copyright.gov/comp3/chap900/ch900-visual-art.pdf#page=27)。具体造型的原创表达可能受保护。对于 [AI 辅助创作](https://www.copyright.gov/newsnet/2025/1060.html)，单靠提示词通常不足以确立对生成部分的人类作者身份。人类创作的表达、独创性的编排或修改可单独受到保护。

@@ -98,4 +98,10 @@ Tuber Studio's original code and documentation are licensed under the [MIT Licen
 
 See [Codex notices](third_party/openai-codex/NOTICE) for bundled third-party materials.
 
-The included Da-Fei-Yu character uses artwork by YunYueSama. Sources and terms are recorded in the [artwork notes](third_party/whale-avatar/UPSTREAM.md), [asset manifest](assets/whale/manifest.json), and [voice profiles](config/voices.json).
+We cropped, resized and animated frames from [YunYueSama’s atlas](https://github.com/YunYueSama/codex-deepseek-pet) for the six default GIFs. See the [artwork credits](third_party/whale-avatar/UPSTREAM.md) and [asset manifest](assets/whale/manifest.json). The [optional Live2D model](assets/whale/community-live2d.json) and [voice recordings](config/voices.json) have separate terms.
+
+## Aqua artwork and attribution
+
+We consider it unjustified to impose noncommercial or share-alike terms on every similar work solely because someone claims to have established a character’s visual identity. Shared features such as blue ombré hair, fin-shaped ears and a navy-and-white maid dress do not establish use of a specific work. We check each asset and dependency against its source, modifications and terms, and retain the applicable credits and notices.
+
+The U.S. Copyright Office [distinguishes a character concept from its original visual expression](https://www.copyright.gov/comp3/chap900/ch900-visual-art.pdf#page=27). For [AI-assisted work](https://www.copyright.gov/newsnet/2025/1060.html), prompting alone generally does not establish human authorship of generated material. Human-authored expression, creative arrangements and modifications can qualify for protection.
