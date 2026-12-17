@@ -26,6 +26,15 @@ from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
 from ..mentions import MENTION_REQUESTS, mention_requests
+from .dedup import (
+    apply_auto_source_dedup_guard,
+    build_recent_post_entries,
+    check_quiet_gate,
+    filter_auto_dynamic_sources,
+    find_related_posts,
+    has_enabled_closeout_schedule,
+    recent_consumed_source_ids,
+)
 from .materials import (
     MaterialFilter,
     bound_episodes,
@@ -359,60 +368,23 @@ class DynamicsEvaluatorMixin:
             "ORDER BY published_at DESC, id DESC LIMIT 12",
             (self._source_account(), character["id"], character["version"]),
         )
-        return [
-            {"published_at": post["published_at"]}
-            for post in map(self._decode, candidates)
-            if COMMENT_ID.fullmatch(str((post.get("receipt") or {}).get("dynamic_id")))
-            and not _has_legacy_chat_lineage(post)
-            and not json.loads(post.get("context_sources") or "[]")
-            and not any(
-                source.get("memory_version") or source.get("memory_dependencies")
-                or (source["id"].startswith(("memory:", "experience:", "incident:")) and (
-                    not preference["enabled"]
-                    or source.get("memory_preference_revision", 0) != preference["revision"]
-                ))
-                for source in post["sources"]
-            )
-        ][:5]
+        return build_recent_post_entries(
+            candidates,
+            decode_fn=self._decode,
+            has_legacy_lineage_fn=_has_legacy_chat_lineage,
+            preference=preference,
+        )
 
     def _related_posts(self, character, account, sources):
-        if not sources or not account:
-            return []
-        ids = _json([source["id"] for source in sources])
-        resources = _json(sorted({link.partition("#")[0] for source in sources for link in source_links(source)}))
-        history = []
-        for shared in (False, True):
-            candidates = self.store.all(
-                "SELECT * FROM dynamic_posts p WHERE account_id=? AND character_id=? "
-                "AND status IN ('pending_review','approved','publishing','publish_uncertain','published') "
-                "AND COALESCE(status='published',0)=? "
-                "AND (status!='published' OR json_extract(receipt,'$.dynamic_id') IS NOT NULL) "
-                "AND EXISTS (SELECT 1 FROM json_each(p.sources) s WHERE "
-                "json_extract(s.value,'$.id') IN (SELECT value FROM json_each(?)) OR "
-                "substr(json_extract(s.value,'$.source_url') || '#', 1, "
-                "instr(json_extract(s.value,'$.source_url') || '#','#')-1) IN (SELECT value FROM json_each(?)) OR "
-                "EXISTS (SELECT 1 FROM json_each(json_extract(s.value,'$.public_sources')) r "
-                "WHERE 'https://www.bilibili.com/video/'||json_extract(r.value,'$.bvid') "
-                "IN (SELECT value FROM json_each(?)))) ORDER BY updated_at DESC LIMIT 12",
-                (account, character["id"], int(shared), ids, resources, resources),
-            )
-            found = 0
-            for row in candidates:
-                row = self._decode(row)
-                if shared and not COMMENT_ID.fullmatch(str((row.get("receipt") or {}).get("dynamic_id"))):
-                    continue
-                if not self._valid_sources(row | {"character_version": character["version"]}):
-                    continue
-                history.append({
-                    "status": "shared" if shared else "pending",
-                    "occurred_at": row["published_at"] if shared else row["created_at"],
-                    "source_ids": row["source_ids"],
-                    "resources": sorted({link for source in row["sources"] for link in source_links(source)}),
-                })
-                found += 1
-                if found == 4:
-                    break
-        return history
+        return find_related_posts(
+            self.store,
+            character=character,
+            account=account,
+            sources=sources,
+            decode_fn=self._decode,
+            valid_sources_fn=self._valid_sources,
+            source_links_fn=source_links,
+        )
 
     @staticmethod
     def decision_schema(sources):
@@ -625,17 +597,30 @@ class DynamicsEvaluatorMixin:
                     raise ValueError("直播队列繁忙，原动态检查点已保留")
                 base["reason"] = "直播队列繁忙，延后动态评估"
                 return self._save_decision(char, manual, base, [])
-            if not manual:
+            if not manual and not _resume:
+                browsing = getattr(self.runtime, "browsing", None)
+                tz_name = str(
+                    (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
+                    or "Asia/Shanghai"
+                )
+                if quiet_gate := check_quiet_gate(policy, tz_name):
+                    base.update(**quiet_gate)
+                    return self._save_decision(char, manual, base, [])
                 blocked = None
+                reserve_closeout = has_enabled_closeout_schedule(self.store)
                 try:
-                    self._quota()
+                    self._quota(reserve_closeout=reserve_closeout)
                 except SendLimitReached as error:
                     blocked = error
-                browsing = getattr(self.runtime, "browsing", None)
+                eff_daily = (
+                    max(1, policy["max_posts_per_day"] - 1)
+                    if reserve_closeout and policy["max_posts_per_day"] >= 2
+                    else policy["max_posts_per_day"]
+                )
                 if policy["auto_publish"] and browsing:
                     shared = reservations.enter_context(browsing.sends.preparation_slot(
                         self.operations.policy()["account_id"], "dynamics",
-                        {"max_per_day": policy["max_posts_per_day"]},
+                        {"max_per_day": eff_daily},
                         retry_seconds=policy["evaluate_interval_seconds"],
                         min_interval=policy["min_post_interval_seconds"],
                     ))
@@ -656,8 +641,16 @@ class DynamicsEvaluatorMixin:
             )
             messages = identity_messages(messages, generation_identity)
             selected, selection_failed = None, False
+            consumed_ids: set[str] = set()
             try:
-                sources = saved_context["sources"] if _resume else recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
+                if _resume:
+                    sources = saved_context["sources"]
+                else:
+                    sources = recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
+                    if not manual:
+                        acct = evaluation_account or self.operations.policy().get("account_id") or ""
+                        consumed_ids = recent_consumed_source_ids(self.store, account_id=acct, character_id=char["id"])
+                        sources = filter_auto_dynamic_sources(sources, consumed_ids=consumed_ids)
                 async with self.runtime.offline_generation("background"):
                     check_story_generation(self.store, sources)
                     if not manual and self._live_busy():
@@ -823,6 +816,8 @@ class DynamicsEvaluatorMixin:
                             reuse_completed=True,
                             allow_web_fetch=True,
                         )
+                    if not manual and not _resume and consumed_ids:
+                        data = apply_auto_source_dedup_guard(data, consumed_ids)
                     data["presentation"] = await self._presentation(data, public_sources)
                     if not authorized(include_enabled=False):
                         raise ValueError("动态素材或账号已变化")

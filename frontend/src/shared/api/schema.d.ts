@@ -7299,6 +7299,11 @@ export interface components {
             start_local?: string | null;
             /** Start Time */
             start_time?: string | null;
+            /**
+             * Stop On End
+             * @default true
+             */
+            stop_on_end: boolean;
             /** Timezone */
             timezone?: string | null;
             /** Weekdays */
@@ -7361,6 +7366,8 @@ export interface components {
             session_override?: {
                 [key: string]: unknown;
             } | null;
+            /** Stop On End */
+            stop_on_end?: boolean | null;
         };
         /** OrganizedMemoryChange */
         OrganizedMemoryChange: {

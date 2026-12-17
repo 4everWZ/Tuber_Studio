@@ -22,6 +22,7 @@ MAX_SAFE_INTEGER = (1 << 53) - 1  # Exact integer range shared with browser JSON
 class DynamicsPolicy(StrictModel):
     enabled: bool = False
     auto_publish: bool = True
+    quiet_window_enabled: bool = False
     evaluate_interval_seconds: int = Field(default=1800, ge=1, le=MAX_SAFE_INTEGER)
     min_post_interval_seconds: int = Field(default=21600, ge=0, le=MAX_SAFE_INTEGER)
     max_posts_per_day: int = Field(default=2, ge=0, le=MAX_SAFE_INTEGER)
@@ -199,7 +200,7 @@ class DynamicsRepositoryMixin:
         if not isinstance(patch, dict) or not set(patch) <= set(DEFAULT_POLICY):
             raise ValueError("未知动态运营策略字段")
         data = self.base_policy() | patch
-        for name in ("enabled", "auto_publish"):
+        for name in ("enabled", "auto_publish", "quiet_window_enabled"):
             if type(data[name]) is not bool:
                 raise ValueError("运营开关须为布尔值")
         for name, minimum in (
@@ -359,7 +360,7 @@ class DynamicsRepositoryMixin:
         if self.memes and status in {"invalidated", "rejected"}:
             self.memes.release(f"dynamic-draft:{post_id}")
 
-    def _quota(self, exclude_post=None):
+    def _quota(self, exclude_post=None, *, reserve_closeout=False, is_closeout=False):
         now, policy = time.time(), self.policy()
         row = self.store.one(
             "SELECT MAX(attempted_at) AS last,"
@@ -369,9 +370,12 @@ class DynamicsRepositoryMixin:
             (now - 86400, *((exclude_post,) if exclude_post is not None else ())),
         )
         blocks = []
-        if row["last"] and (due := row["last"] + policy["min_post_interval_seconds"]) > now:
+        if not is_closeout and row["last"] and (due := row["last"] + policy["min_post_interval_seconds"]) > now:
             blocks.append(SendLimitReached("尚未达到动态最小发布间隔", due))
-        if (maximum := policy["max_posts_per_day"]) and (row["daily"] or 0) >= maximum:
+        maximum = policy["max_posts_per_day"]
+        if reserve_closeout and not is_closeout and maximum >= 2:
+            maximum -= 1
+        if maximum and (row["daily"] or 0) >= maximum:
             oldest = self.store.one(
                 "SELECT attempted_at FROM dynamic_posts WHERE attempted_at>?"
                 + (" AND id<>?" if exclude_post is not None else "")

@@ -183,3 +183,33 @@ def test_inventory_uses_interaction_age_and_preserves_source(browsing):
     assert inventory(browsing.store.db, now=now, apply=True)["visits"] == previews
     assert inventory(browsing.store.db, now=now, apply=True)["visits"] == {"retain": 1}
     assert browsing.store.one("SELECT payload FROM browsing_events WHERE id='merged'")["payload"] == data
+
+
+async def test_backlog_ignores_stale_7d_visits_and_unblocks_when_zero_ready_below_high(browsing, monkeypatch):
+    await enable_comment_choices(browsing, monkeypatch)
+    now = time.time()
+    # 6 deferred heads older than 7 days must not trigger discovery_paused.
+    for index in range(6):
+        identity = f"stale-{index}"
+        data = {"resource_type": "video", "oid": "42", "root": identity, "comment_id": identity, "character_id": "whale"}
+        browsing.store.execute(
+            "INSERT INTO browsing_events VALUES(?, '100','comment_visit',?,?,'received',?,NULL,?)",
+            (identity, identity, now - 8 * 86400, json.dumps(data), now - 8 * 86400),
+        )
+    status = browsing.backlog_status()
+    assert status["total_heads"] == 0 and not status["discovery_paused"]
+
+    # Even with recent deferred heads (ready_heads == 0, total < high=15) and stale persisted paused=True,
+    # backlog_status recovers instead of deadlocking Discovery.
+    for index in range(6):
+        identity = f"deferred-{index}"
+        data = {"resource_type": "video", "oid": "42", "root": identity, "comment_id": identity, "character_id": "whale"}
+        browsing.store.execute(
+            "INSERT INTO browsing_events VALUES(?, '100','comment_visit',?,?,'reply_deferred',?,?,?)",
+            (identity, identity, now - 60, json.dumps(data), json.dumps({"next_at": now + 600}), now - 60),
+        )
+    account, character, version = browsing.operation_scope()
+    browsing.store.set(f"operation_discovery_paused:{account}:{character}:{version}:", True)
+    recovered = browsing.backlog_status()
+    assert recovered["total_heads"] == 6 and recovered["ready_heads"] == 0
+    assert not recovered["discovery_paused"]

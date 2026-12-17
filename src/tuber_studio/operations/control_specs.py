@@ -204,6 +204,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
                     "timezone": {"type": "string"},
                     "scope_discovery": {"type": "boolean"},
                     "scope_inbox": {"type": "boolean"},
+                    "stop_on_end": {"type": "boolean"},
                     "closeout": {"type": "object"},
                     "session_override": {"type": "object"},
                 },
@@ -421,6 +422,13 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         description="动态自动发布属于高风险自动外发权限，仅可在自动化设置页修改",
         risk_tier="T2",
         allowed_scopes=_PERSISTENT_ONLY,
+    )
+    add_model(
+        "dynamics.quiet_window_enabled",
+        "动态夜间静默开关",
+        DynamicsPolicy,
+        "quiet_window_enabled",
+        description="开启后 23:30–09:00（业务时区）顺延日常自动动态评估，收尾与手动草稿不受限",
     )
     add_model("dynamics.evaluate_interval_seconds", "动态评估间隔 (秒)", DynamicsPolicy, "evaluate_interval_seconds")
     add_model("dynamics.min_post_interval_seconds", "动态最小发布间隔 (秒)", DynamicsPolicy, "min_post_interval_seconds")

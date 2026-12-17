@@ -194,7 +194,7 @@ def validate_operation_override(raw: dict[str, Any] | None) -> dict[str, Any]:
             else:
                 raise ValueError(f"session_override 包含不支持的私信字段: {key}")
         elif group == "dynamics":
-            if field == "enabled":
+            if field in {"enabled", "quiet_window_enabled"}:
                 _check_bool(key, val)
             elif field in _DYNAMICS_INT_BOUNDS:
                 low, high = _DYNAMICS_INT_BOUNDS[field]

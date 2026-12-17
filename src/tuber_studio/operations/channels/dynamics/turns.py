@@ -477,12 +477,24 @@ async def evaluate_native_dynamic(
     tree = create_context_tree(base)
     del unified_public  # Dynamic generation uses the canonical, source-bound public material pool.
     parts = []
-    if recent_posts and (age := format_relative_elapsed(recent_posts[0].get("published_at"), tz_name=tz_name, now=now)):
-        parts.append("上一条动态发布于" + age + "。")
+    if recent_posts:
+        recent_lines: list[str] = []
+        for idx, post in enumerate(recent_posts[:5]):
+            age = format_relative_elapsed(post.get("published_at"), tz_name=tz_name, now=now) or "近期"
+            summary = str(post.get("summary") or "").strip()
+            sids = [str(item) for item in (post.get("source_ids") or ()) if str(item)]
+            src_note = f" [来源: {', '.join(sids)}]" if sids else ""
+            if summary:
+                recent_lines.append(f"- {age}：{summary}{src_note}")
+            elif idx == 0:
+                recent_lines.append(f"- 上一条动态发布于{age}。")
+        if recent_lines:
+            parts.append("近期已发布动态（请勿重复同一素材或相似主题）：\n" + "\n".join(recent_lines))
     if related_posts:
         history = [
             {"状态": "已分享" if post["status"] == "shared" else "有待发稿",
              "距今": format_relative_elapsed(post.get("occurred_at"), tz_name=tz_name, now=now),
+             "来源ID": post.get("source_ids", []),
              "来源链接": post.get("resources", [])}
             for post in related_posts
         ]

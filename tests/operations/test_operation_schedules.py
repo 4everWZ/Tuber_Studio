@@ -292,7 +292,7 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
         sent.append(text)
         return {"dynamic_id": "100001"}
 
-    def check_quota(*_):
+    def check_quota(*_, **__):
         quotas.append(True)
         if len(quotas) == 1:
             raise SendLimitReached("动态最小发布间隔", limit_until)
@@ -557,3 +557,38 @@ def test_operation_schedule_rest_routes_crud(settings):
         assert res_del.status_code == 200
         assert res_del.json()["deleted"] == daily_id
         assert client.get("/api/v1/operations/automation/schedules").json()["items"][0]["status"] == "cancelled"
+
+
+async def test_daily_window_stop_on_end_false_preserves_24h_inbox(browsing, monkeypatch):
+    await browsing.configure({"discovery_enabled": False, "inbox_enabled": True})
+    await browsing.set_enabled(True)
+    assert browsing.operations.policy()["enabled"] is True
+    assert browsing.policy()["discovery_enabled"] is False
+    assert browsing.policy()["inbox_enabled"] is True
+
+    monkeypatch.setattr(browsing.schedules.closeouts, "kick", lambda _now=None: None)
+    schedule = await browsing.schedules.create(
+        {
+            "kind": "daily_window",
+            "start_time": "10:00",
+            "end_time": "22:30",
+            "timezone": "Asia/Shanghai",
+            "scope_discovery": True,
+            "scope_inbox": True,
+            "stop_on_end": False,
+            "closeout": {"dynamic_mode": "automatic"},
+        },
+        now=_at(12, 0),
+    )
+    assert schedule["status"] == "active"
+    assert schedule["stop_on_end"] is False
+    assert browsing.policy()["discovery_enabled"] is True
+    assert browsing.operations.policy()["enabled"] is True
+
+    # Window expires at 22:30 -> closeout queued, discovery_enabled reverts to False, 24h Inbox keeps running!
+    result = await browsing.schedules.tick(now=_at(22, 31))
+    assert schedule["id"] in result["expired"]
+    assert browsing.policy()["discovery_enabled"] is False
+    assert browsing.policy()["inbox_enabled"] is True
+    assert browsing.operations.policy()["enabled"] is True
+    assert len(browsing.schedules.closeouts.list(schedule["id"])) == 1

@@ -72,6 +72,7 @@ def backlog_status(svc, *, persist=True):
                AND json_extract(payload,'$.character_id')=:character
                AND json_extract(payload,'$.review_session_id') IS :review
                AND status IN ('received','source_verified','context_ready','reply_deferred')
+               AND created_at >= :now - 604800
              GROUP BY json_extract(payload,'$.resource_type'),
                COALESCE(CAST(json_extract(payload,'$.oid') AS TEXT),json_extract(payload,'$.bvid'),source_key,id),
                COALESCE(NULLIF(NULLIF(CAST(json_extract(payload,'$.root') AS TEXT),'0'),''),source_key,id)
@@ -89,10 +90,10 @@ def backlog_status(svc, *, persist=True):
     hourly_due = svc.comment_window_due(now=now)
     ready_sends = svc._ready_approved_comments(now=now)
     cooling = bool(hourly_due or svc.store.get(key + ":quota", False))
-    if cooling and not hourly_due and ready_sends == 0 and heads["count"] == 0 and heads["total"] <= low:
+    if cooling and not hourly_due and ready_sends == 0 and heads["count"] == 0 and (heads["total"] <= low or heads["total"] < high):
         cooling = False
     paused = (
-        (heads["total"] > low or ready_age > 120)
+        (heads["total"] >= high or ready_age > 120 or (heads["count"] > 0 and heads["total"] > low))
         if old
         else (heads["total"] >= high or heads["count"] >= high or ready_age >= 300)
     )

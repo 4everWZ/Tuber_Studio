@@ -9,7 +9,7 @@ from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from ...core.control_plane import merge_effective_dict
 from ...core.models import StrictModel
@@ -36,6 +36,7 @@ class OperationScheduleCreate(StrictModel):
     timezone: str | None = Field(default=None, min_length=1, max_length=80)
     scope_discovery: bool = True
     scope_inbox: bool = True
+    stop_on_end: StrictBool = True
     closeout: OperationCloseoutConfig = Field(default_factory=OperationCloseoutConfig)
     session_override: dict[str, Any] | None = None
 
@@ -94,6 +95,7 @@ class OperationScheduleUpdate(StrictModel):
     enabled: bool | None = Field(default=None, strict=True)
     action: Literal["cancel"] | None = None
     label: str | None = Field(default=None, max_length=120)
+    stop_on_end: StrictBool | None = None
     closeout: OperationCloseoutConfig | None = None
     session_override: dict[str, Any] | None = None
 
@@ -149,6 +151,8 @@ class OperationSchedules:
             self.store.execute("ALTER TABLE operation_schedules ADD COLUMN closeout TEXT NOT NULL DEFAULT '{}'")
         if "session_override" not in cols:
             self.store.execute("ALTER TABLE operation_schedules ADD COLUMN session_override TEXT NOT NULL DEFAULT '{}'")
+        if "stop_on_end" not in cols:
+            self.store.execute("ALTER TABLE operation_schedules ADD COLUMN stop_on_end INTEGER NOT NULL DEFAULT 1")
         self.closeouts = OperationCloseouts(service, daily_window_bounds)
 
     def _default_timezone(self) -> str:
@@ -274,6 +278,7 @@ class OperationSchedules:
             "enabled": bool(row["enabled"]),
             "scope_discovery": bool(row["scope_discovery"]),
             "scope_inbox": bool(row["scope_inbox"]),
+            "stop_on_end": bool(row.get("stop_on_end", 1)),
             "start_at": start_at,
             "end_at": end_at,
             "start_local_display": format_local_datetime(start_at, tz),
@@ -552,8 +557,8 @@ class OperationSchedules:
                     id, kind, label, status, enabled, scope_discovery, scope_inbox,
                     start_at, end_at, duration_minutes, start_time, end_time, weekdays,
                     timezone, account_id, character_id, character_version, last_run_key,
-                    last_error, created_at, updated_at, closeout, session_override
-                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)
+                    last_error, created_at, updated_at, closeout, session_override, stop_on_end
+                ) VALUES(?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)
                 """,
                 (
                     schedule_id,
@@ -577,6 +582,7 @@ class OperationSchedules:
                     now,
                     model.closeout.model_dump_json(),
                     dump(validated_override),
+                    int(model.stop_on_end),
                 ),
             )
         self._wake.set()
@@ -650,20 +656,22 @@ class OperationSchedules:
         next_disc = bool(pipelines["discovery_enabled"]) if "discovery_enabled" in pipelines else bool(row["scope_discovery"])
         next_inbox = bool(pipelines["inbox_enabled"]) if "inbox_enabled" in pipelines else bool(row["scope_inbox"])
 
+        next_stop_on_end = bool(row.get("stop_on_end", 1)) if model.stop_on_end is None else bool(model.stop_on_end)
         with self.store.db:
             self.store.db.execute(
                 "UPDATE operation_schedules SET label=?, enabled=?, status=?, scope_discovery=?, scope_inbox=?, "
-                "start_at=?, end_at=?, last_error=?, updated_at=?, closeout=?, session_override=? WHERE id=?",
+                "start_at=?, end_at=?, last_error=?, updated_at=?, closeout=?, session_override=?, stop_on_end=? WHERE id=?",
                 (next_label, int(next_enabled), next_status, int(next_disc), int(next_inbox),
                  next_start, next_end, next_error, now,
                  model.closeout.model_dump_json() if model.closeout else row["closeout"],
-                 dump(next_override), schedule_id),
+                 dump(next_override), int(next_stop_on_end), schedule_id),
             )
             if model.action == "cancel" or model.enabled is False:
                 self.closeouts.cancel(schedule_id)
         if was_active and next_status != "active":
-            await self._stop_service_if_no_active()
             self._clear_overrides_for_ended([row])
+            if next_stop_on_end:
+                await self._stop_service_if_no_active()
         elif was_active and model.session_override is not None:
             self._apply_schedule_override(
                 schedule_id, next_override, scope_discovery=next_disc, scope_inbox=next_inbox
@@ -686,8 +694,9 @@ class OperationSchedules:
             self.closeouts.cancel(schedule_id)
             self.store.db.execute("DELETE FROM operation_schedules WHERE id=?", (schedule_id,))
         if was_active:
-            await self._stop_service_if_no_active()
             self._clear_overrides_for_ended([row])
+            if bool(row.get("stop_on_end", 1)):
+                await self._stop_service_if_no_active()
         self._wake.set()
         return serialized
 
@@ -766,8 +775,9 @@ class OperationSchedules:
                             due_rows.append((row, active_key, act_s, act_e))
 
             if expired_ids:
-                await self._stop_service_if_no_active()
                 self._clear_overrides_for_ended(ended_rows)
+                if any(bool(r.get("stop_on_end", 1)) for r in ended_rows):
+                    await self._stop_service_if_no_active()
 
             for row, run_key, win_start, win_end in due_rows:
                 need_start = row["status"] != "active" or not self.service.operations.policy()["enabled"]

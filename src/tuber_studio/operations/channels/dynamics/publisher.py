@@ -36,6 +36,7 @@ from ..attachments import (
 from ..mentions import bind_mentions, rebase_mentions
 from .attachments import DynamicsAttachmentsMixin
 from .comment_card import render_comment_card
+from .dedup import has_enabled_closeout_schedule
 from .drafter import DynamicsDrafterMixin
 from .evaluator import DynamicsEvaluatorMixin
 from .repository import DynamicsRepositoryMixin, _content_hash, _delivery_key, _json
@@ -498,7 +499,15 @@ class Dynamics(
                 if self.memes and row.get("meme_id"):
                     self.memes.release(f"dynamic-draft:{post_id}")
                 return self._post(post_id)
-            self._quota(post_id if revision_ticket else None)
+            is_closeout = bool(
+                submission is not None and str(getattr(submission, "step_id", "")).startswith("schedule-closeout:")
+            )
+            reserve_closeout = bool(automatic and not is_closeout and has_enabled_closeout_schedule(self.store))
+            self._quota(
+                post_id if revision_ticket else None,
+                reserve_closeout=reserve_closeout,
+                is_closeout=is_closeout,
+            )
             prepared_images = []
 
             def record_uploaded(index, picture):
@@ -575,7 +584,11 @@ class Dynamics(
                     except ValueError:
                         raise PublishCancelled("当前配图已禁用、解绑或变化，取消发送") from None
                 try:
-                    self._quota(post_id if revision_ticket else None)
+                    self._quota(
+                        post_id if revision_ticket else None,
+                        reserve_closeout=reserve_closeout,
+                        is_closeout=is_closeout,
+                    )
                     if self._duplicate_delivery(post_id, str(account_id), delivery, row["content_hash"]):
                         raise ValueError("相同动态已有提交记录")
                 except ValueError:
