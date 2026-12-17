@@ -2,26 +2,27 @@
 
 > 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
 
-## 当前运行基线（`2026-12-16` · Persona Runtime 三层编译 / NeutralObserver / 24h Inbox + 每日 Discovery 排班上线 · `f4b14f10`）
+## 当前运行基线（`2026-12-17` · 动态 7 天三层去重 / 阻塞自愈 / `stop_on_end=False` 24h Inbox + `10:00–22:30` 活跃活人档上线 · `74c64727`）
 
 | 组件 / 目录 | 当前接手状态 |
 | --- | --- |
-| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步至 `f4b14f10`（合入 Persona Runtime FSM、Layer 0+1+2 三层 Prompt 编译、Zero-Persona `NeutralObserverService`、离散关系总览与控制面统一规格）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:f4b14f10`（保留 `tuber-studio-core:00b7c193` / `8aed2a3f` / `3c368275` 回退镜像标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
+| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步至 `74c64727`（新增动态 7 天三层防重与夜间静默窗 `09:00–23:30`、保留定时收尾动态配额、`dispatch.py` >7 天陈旧访问排除与 `ready_heads=0` 解锁、`stop_on_end` 排班模式、`24h Inbox + 每日 Discovery` 调度）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:74c64727`（保留 `tuber-studio-core:f4b14f10` / `00b7c193` / `8aed2a3f` / `3c368275` 回退镜像标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
 | **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`，工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
-| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA quick_check = ok`。本次 `f4b14f10` 切换前已停机确认无 `-wal`/`-shm` 后留存静止库冷备 `<state-root>/backups/pre-persona-runtime-00b7c193-20261216T183709Z.sqlite3`（`560,418,816` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2457`）及 `deployment.env-before-00b7c193-20261216T183651Z`（保留 `pre-aqua030-00b7c193-20261216T145157Z.sqlite3`、`pre-plugins-3c368275-20261215T074013Z.sqlite3` 等历史回退基线）。 |
+| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA integrity_check = ok`。切换 `74c64727` 前已停机留存静止库冷备 `<state-root>/backups/pre-active-ops-74c64727-20261217T144044Z.sqlite3`（`563,654,656` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2463`）及 `deployment.env-before-74c64727-20261217T144044Z`（保留 `pre-persona-runtime-00b7c193-20261216T183709Z.sqlite3`、`pre-aqua030-00b7c193-20261216T145157Z.sqlite3` 等历史回退基线）。停机离线完成一次性 >7 天积压安全归档（归档 `481` 条过期互动与 `240` 条 >7 天 `pending_review` 草案、跳过 `4205` 条 >7 天批次待看项、清理 `5` 条陈旧暂停键、`6` 条陈旧访问归档），`account_writes = 2463`、`browsing_video_progress = 499` 与 `2184` 条已发布回执 100% 完整保留。 |
 
 ## 运营与安全当前态
 
-- **自主运营与自动化排班（24h Inbox + 每日 Discovery 窗口）：**
-  - 调度器已启动（`state = "running"`、`policy.enabled = True`），24 小时常驻 Inbox 运行中：`pipelines.inbox_enabled = True`、`pipelines.discovery_enabled = False`（基础关闭，由每日排班激活）、`messages.enabled = True` / `auto_poll = True` / `poll_interval_seconds = 180`、`browsing.mentions_enabled = True` / `replies_enabled = True` / `notification_interval_seconds = 180`、`dynamics.enabled = True` / `max_posts_per_day = 2`。
-  - 每日排班 `sch-7a05eef49851`（`kind = "daily_window"`、`timezone = "Asia/Shanghai"`、`18:00–22:00`，对应工作站本地 UTC+4 `14:00–18:00`）：`scope_discovery = True`、`scope_inbox = True`、`closeout = {"dynamic_mode": "automatic"}`（已取消冲突旧排班 `sch-29834c33def1`）。
-- **配额、配图与 T2 自动外发边界：**
-  - 温和配额与风控：`max_per_hour = 5`、`max_per_day = 25`、`min_comment_interval_seconds = 180`、`max_replies_per_video = 3`、`daily_watch_limit = 15`、`interval_seconds = 600`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`。
+- **自主运营与自动化排班（24h Inbox + `10:00–22:30` 每日 Discovery 窗口）：**
+  - 调度器运行中（`state = "running"`），24 小时常驻 Inbox 实时响应提及、回复与私信：`browsing.inbox_enabled = True`、`discovery_enabled = False`（基础关闭，由每日排班激活）、`mentions_enabled = True` / `replies_enabled = True` / `notification_interval_seconds = 90`、`messages.enabled = True` / `auto_poll = True` / `poll_interval_seconds = 90`。
+  - 每日排班 `sch-346960d852fe`（`kind = "daily_window"`、`timezone = "Asia/Shanghai"`、`10:00–22:30`，对应工作站本地 UTC+4 `06:00–18:30`）：`scope_discovery = True`、`scope_inbox = True`、`stop_on_end = False`（日终收回 Discovery 权限并保留 24h Inbox 不断线）、`closeout = {"dynamic_mode": "automatic", "video_mode": "off"}`（已取消旧排班 `sch-7a05eef49851`）。
+- **活跃活人档配额、探索源、配图与 T2 自动外发边界：**
+  - 共享主配额：`max_per_hour = 15`、`max_per_day = 120`、`direct_quota_reserve = 4`、`min_comment_interval_seconds = 75`；私信独立限额 `messages.max_per_hour = 15` / `max_per_day = 80`。
+  - Browsing 与探索源：`sources = ["recommend", "following"]`、`autonomous_topics = True`、`follow_draft_enabled = True`、`daily_watch_limit = 60`、`max_replies_per_video = 6`、`interval_seconds = 240`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`。
+  - 动态策略：`dynamics.enabled = True`、`auto_publish = True`、`quiet_window_enabled = True`（`09:00–23:30`）、`evaluate_interval_seconds = 1800`、`min_post_interval_seconds = 10800`、`max_posts_per_day = 4`（保留日终收尾名额）。
   - 配图策略：`illustrations.use_memes = True`、`illustrations.generate_images = False`。
-  - 授权 T2 自动发布：`top_level_auto_publish = True`、`reply_auto_publish = True`、`comment_like_auto_publish = True`、`video_like_auto_publish = True`、`messages.auto_send = True`、`dynamics.auto_publish = True`；`video_coin_auto_publish = False` 保持关闭。
+  - 授权 T2 自动发布：`top_level_auto_publish = True`、`reply_auto_publish = True`、`comment_like_auto_publish = True`、`video_like_auto_publish = True`、`video_fav_auto_publish = True`、`dynamic_like_auto_publish = True`、`messages.auto_send = True`、`dynamics.auto_publish = True`；`video_coin_auto_publish = False` 保持关闭。
 - **上线后实机验收：**
-  - `GET /healthz` 返回 `200`；`GET /api/v1/system/plugins` 返回 `200`（`domains = 9`、`41` 个插件、`last_error = None`）；`GET /api/v1/persona/scene-mode` 返回 `scene_mode = "chat"`；在线 `/data/business/studio.sqlite3` 复核 `PRAGMA quick_check = ok`。
-  - 已完成 `POST /api/v1/agent/chat` 2 轮 `temporary: true` 对话核验（回复自然、无 `<runtime_directive>` 泄露，`llm-engine` Prefix Cache 命中），并验证 `NeutralObserverService` 在线结构化输出（`status = "ready"`，无 vLLM Structured Outputs schema 拒收）。
+  - `GET /healthz` 返回 `200 {"status":"ok"}`；`GET /api/v1/operations/automation` 返回 `state = "running"`、`backlog.total_heads = 0`、`backlog.discovery_paused = False`、`backlog.video_work.pending = 0`；全部配额、7 天动态去重、夜间静默窗、`stop_on_end = False` 排班与零错误日志均已在线核验通过。
 
 ## 下一轮规划：语义形态路由（`requested_form: "q" | "mature" | "auto"`）与双层 LoRA 解耦挂载
 
