@@ -16,7 +16,7 @@ from ...persona.characters.embodiment import visual_self_anchor_enabled
 from ...persona.context.temporal import format_volatile_clock
 from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
 from ...persona.memory.activity_state import AlwaysOnActivityService
-from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
+from ...persona.runtime import PersonaPromptCompiler, match_active_lore, normalize_scene_mode
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
 from ..tasks.history import history_preference
 from .assistant_output import AssistantTextStream, assistant_markdown, clock_readout, workbench_fields
@@ -169,6 +169,12 @@ def _thin_system_messages(
         messages.extend(PersonaPromptCompiler.strip_runtime_directives(history))
     if include_directive:
         resolved_ident = actor_identity or {"tier": "bound_owner", "owner_address": owner, "is_owner": True}
+        trigger_text = ""
+        for item in reversed(history or ()):
+            if isinstance(item, dict) and item.get("role") == "user":
+                c = item.get("content")
+                trigger_text = c if isinstance(c, str) else dump(c)
+                break
         directive = _append_owner_binding_to_directive(
             active_compiler.compile_ephemeral_directive(
                 tier=tier,
@@ -178,6 +184,7 @@ def _thin_system_messages(
                 operating_account=account_facts,
                 local_clock=clock_hint or local_clock or None,
                 activity_state=activity_state or None,
+                active_lore=match_active_lore(char, trigger_text, limit=2),
             ),
             char,
         )
@@ -313,6 +320,7 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
                 operating_account=account_facts,
                 local_clock=clock_hint or local_clock or None,
                 activity_state=activity_summary or None,
+                active_lore=match_active_lore(char, str(data.message or ""), limit=2),
             ),
             char,
         ),

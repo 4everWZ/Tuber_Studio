@@ -119,7 +119,6 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
         "电费",
         "散热风扇",
         "苦情剧本",
-        "MCN",
         "毒舌",
         "高傲",
         "尖锐傲娇",
@@ -135,7 +134,7 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert len(main["rules"]) == 2
     assert len(main["core"]["examples"]) == 5
     assert all("视频里 UP 主" not in ex["reply"] and "视频里UP主" not in ex["reply"] for ex in main["core"]["examples"])
-    assert len(main["lore"]) == 3
+    assert len(main["lore"]) == 4
     assert main["core"]["background"] and main["core"]["interaction"]
     for item in main["core"]["examples"]:
         assert item["viewer"]

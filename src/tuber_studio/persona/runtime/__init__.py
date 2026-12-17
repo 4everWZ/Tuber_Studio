@@ -2,7 +2,7 @@
 
 from .affect import AffectRingBuffer
 from .bootstrap import PersonaRuntime, build_persona_runtime, schedule_runtime_post_turn
-from .compiler import PersonaPromptCompiler
+from .compiler import PersonaPromptCompiler, match_active_lore
 from .models import (
     TIER_ORDER,
     AffectDecayRule,
@@ -51,6 +51,7 @@ __all__ = [
     "ObserverResult",
     "ObserverSettings",
     "PersonaPromptCompiler",
+    "match_active_lore",
     "PersonaRuntime",
     "RelationshipAxes",
     "RelationshipState",

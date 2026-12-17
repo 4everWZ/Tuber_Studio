@@ -40,6 +40,7 @@ _LEGACY = {
         "7d18b55dfb290aca906b2de929105a88f0bb7c8fa5ea8269899c187d822c5570",
         "821f4929f1f5ccc6651e56be2ecc41c498980557993a4df2c2b491614bc90e53",
         "96efa29c205fcd1bd53cb4f12a085b83a0dd630ec678feda6e2c75945fc81221",
+        "76ab38dcc0c3153895f75ece80688da494f0a7c3a68e7745d584f4b6dcf26bec",
     },
 }
 _REPLACEMENTS = {
@@ -59,6 +60,9 @@ _REPLACEMENTS = {
         "96efa29c205fcd1bd53cb4f12a085b83a0dd630ec678feda6e2c75945fc81221",
         "0fdbeb500e5adf5dfec84842abb81991e48f1dfec29f267a8182f2d6bfaa098d",
         "76ab38dcc0c3153895f75ece80688da494f0a7c3a68e7745d584f4b6dcf26bec",
+        "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b",
+        "29ed1ea17d584c1791733ee655a285d11646895316637fcd8d852fb65553a5ae",
+        "699be53c2b517f6cbe6802b731f1c2bc5d811b6c503da76d12be52798df097f1",
     },
 }
 # Fresh installations receive the full seed. Existing versions gain only the original upgrade fields.

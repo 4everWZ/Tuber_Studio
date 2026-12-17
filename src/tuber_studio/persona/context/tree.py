@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ...core.agent_types import ContextNode, ContextTree, MemoryItem, MemoryScope, parse_memory_scope
 from ...core.text import operation_character
-from ..runtime.compiler import PersonaPromptCompiler
+from ..runtime.compiler import PersonaPromptCompiler, match_active_lore
 from ..runtime.models import AffectProjection, RelationshipTier, normalize_scene_mode
 from .branch_helpers import (
     classify_floor_speaker,
@@ -71,6 +71,7 @@ def _build_directive(
     activity_recency: str = "",
     unreadable_media: bool = False,
     extra_context: dict[str, Any] | None = None,
+    trigger_text: str = "",
 ) -> str:
     defaults = _branch_defaults(tree, parent_id)
     resolved_speaker = speaker if speaker is not None else defaults.get("speaker")
@@ -86,6 +87,14 @@ def _build_directive(
         for part in (activity_state or defaults.get("activity_state") or "", activity_recency)
         if isinstance(part, str) and part.strip()
     ]
+    combined_trigger = "\n".join(
+        p for p in (defaults.get("base_trigger_text") or "", trigger_text) if isinstance(p, str) and p
+    )
+    matched_lore = (
+        match_active_lore(defaults.get("lore"), combined_trigger, limit=2)
+        if combined_trigger and defaults.get("lore")
+        else ()
+    )
     return _compiler().compile_ephemeral_directive(
         tier=resolved_tier,
         affect_projection=affect_projection,
@@ -95,6 +104,7 @@ def _build_directive(
         local_clock=local_clock,
         activity_state="；".join(act_parts) if act_parts else None,
         unreadable_media=unreadable_media,
+        active_lore=matched_lore,
     )
 
 
@@ -185,8 +195,8 @@ def build_base_node(
         branch_defaults["activity_state"] = str(activity_state).strip()
     if resolved_tier != "STRANGER":
         branch_defaults["tier"] = resolved_tier
-    if branch_defaults:
-        meta["_branch_defaults"] = branch_defaults
+    if isinstance(card.get("lore"), Sequence) and card.get("lore"):
+        branch_defaults["lore"] = deepcopy(list(card["lore"]))
 
     if video_material is not None:
         video_text, degraded, video_tokens = format_video_base_text(
@@ -196,6 +206,7 @@ def build_base_node(
             max_tokens=max_video_tokens,
             token_counter=token_counter,
         )
+        branch_defaults["base_trigger_text"] = video_text[:4000]
         messages.append({"role": "user", "content": video_text})
         vmeta = video_material.get("metadata") if isinstance(video_material.get("metadata"), dict) else {}
         meta.setdefault("bvid", vmeta.get("bvid", ""))
@@ -204,6 +215,8 @@ def build_base_node(
             title = str(vmeta.get("title") or vmeta.get("bvid") or "")
         if not scope and vmeta.get("bvid"):
             scope = f"video:{vmeta['bvid']}"
+    if branch_defaults:
+        meta["_branch_defaults"] = branch_defaults
     if first_impression and str(first_impression).strip():
         messages.append({"role": "assistant", "content": str(first_impression).strip()})
 
@@ -319,6 +332,7 @@ def fork_top_level_comment_branch(
         activity_recency=activity_recency,
         unreadable_media=unreadable_media or detect_unreadable_comment_media(extra_context),
         extra_context=sanitized_extra,
+        trigger_text="\n".join(lines),
     )
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": directive},
@@ -509,6 +523,7 @@ def fork_comment_floor_branch(
         activity_recency=activity_recency,
         unreadable_media=unreadable_media or detect_unreadable_comment_media(extra_context),
         extra_context=sanitized_extra,
+        trigger_text="\n".join(str(m.get("content") or "") for m in messages),
     )
     messages.append({"role": "user", "content": directive})
 
@@ -665,6 +680,7 @@ def fork_dm_session_branch(
         activity_state=activity_state,
         activity_recency=activity_recency,
         unreadable_media=detected_unreadable,
+        trigger_text="\n".join(str(m.get("content") or "") for m in messages),
     )
     messages.append({"role": "user", "content": directive})
     messages.append(
@@ -738,6 +754,7 @@ def fork_owner_chat_branch(
         activity_state=activity_state,
         unreadable_media=unreadable_media,
         extra_context=sanitized_extra,
+        trigger_text=current_message,
     )
     messages.append({"role": "user", "content": directive})
     if current_message:

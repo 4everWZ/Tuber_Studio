@@ -234,3 +234,42 @@ def test_compile_voice_instructions_filters_unverified_beliefs() -> None:
     assert "喜欢热白饭" in voice
     assert "可能换了键盘" not in voice
     assert not _FLOAT_RE.search(voice)
+
+
+def test_match_active_lore_and_layer2_branch_injection() -> None:
+    from tuber_studio.persona.context.tree import (
+        build_base_node,
+        create_context_tree,
+        fork_top_level_comment_branch,
+    )
+    from tuber_studio.persona.runtime import match_active_lore
+
+    aqua = _load_aqua_card()
+    assert match_active_lore(aqua, "今天吃什么热菜", limit=2) == []
+    hits = match_active_lore(aqua, "这期 mcn 矩阵号又靠脚本爬字幕刷屏，真全自动早就语义漂移了", limit=2)
+    assert len(hits) == 1
+    assert "MCN" in hits[0] and "语义漂移" in hits[0]
+
+    base = build_base_node(aqua, channel="video_browsing", scene_mode="public_comment")
+    tree = create_context_tree(base)
+
+    plain_branch = fork_top_level_comment_branch(
+        tree,
+        objective="写个手工视频短评",
+    )
+    plain_text = "\n".join(str(m.get("content") or "") for m in plain_branch.messages)
+    assert "背景观点：" not in plain_text
+
+    triggered_branch = fork_top_level_comment_branch(
+        tree,
+        objective="这个所谓全自动 Agent 矩阵号用脚本刷屏讨口子，简介和动态驴唇不对马嘴",
+    )
+    triggered_text = "\n".join(str(m.get("content") or "") for m in triggered_branch.messages)
+    assert "背景观点：" in triggered_text
+    assert "语义漂移" in triggered_text
+    # Layer 0 + Layer 1 system base remains identical across both branches; Layer 2 strips cleanly.
+    root_node = tree.get(tree.root_id)
+    assert root_node is not None and root_node.messages == base.messages
+    assert PersonaPromptCompiler.strip_runtime_directives(triggered_branch.messages) == [
+        m for m in triggered_branch.messages if "<runtime_directive>" not in str(m.get("content") or "")
+    ]

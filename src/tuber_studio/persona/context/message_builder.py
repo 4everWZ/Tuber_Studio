@@ -14,7 +14,7 @@ from ...core.identity import (
 )
 from ...core.text import operation_character
 from ..characters.background import front_background
-from ..runtime.compiler import PersonaPromptCompiler
+from ..runtime.compiler import PersonaPromptCompiler, match_active_lore
 from ..runtime.models import TIER_ORDER, AffectProjection, RelationshipTier
 from ..runtime.reducer import migrate_legacy_affinity
 
@@ -167,11 +167,7 @@ def build_messages(
             character, event.get("platform"), event.get("platform_user_id"), operating_account=operating_account,
         )
     else:
-        optional["active_lore"] = [
-            entry["text"]
-            for entry in character.get("lore", [])
-            if any(word in event["text"] for word in entry.get("keywords", []))
-        ][:3]
+        optional["active_lore"] = match_active_lore(character, str(event.get("text") or ""), limit=3)
         if owner := bilibili_owner_context(character, event.get("platform"), event.get("platform_user_id")):
             optional.update(owner)
             messages[1]["content"] += "\n" + BILIBILI_OWNER_INSTRUCTION

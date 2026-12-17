@@ -37,6 +37,42 @@ def _strip_raw_floats(text: str) -> str:
     return _FLOAT_TOKEN_RE.sub("", text).strip()
 
 
+def match_active_lore(
+    character_or_lore: dict[str, Any] | Sequence[dict[str, Any]] | None,
+    text: str,
+    *,
+    limit: int = 2,
+) -> list[str]:
+    """Match up to `limit` lore entries against `text` (case-insensitive substring match)."""
+    if limit <= 0 or not text or not isinstance(text, str):
+        return []
+    lore_entries = (
+        character_or_lore.get("lore")
+        if isinstance(character_or_lore, dict)
+        else character_or_lore
+    )
+    if not isinstance(lore_entries, Sequence) or isinstance(lore_entries, (str, bytes)):
+        return []
+    lowered = text.lower()
+    matched: list[str] = []
+    seen: set[str] = set()
+    for entry in lore_entries:
+        if not isinstance(entry, dict):
+            continue
+        body = _clean_line(entry.get("text"))
+        if not body or body in seen:
+            continue
+        keywords = entry.get("keywords")
+        if not isinstance(keywords, Sequence) or isinstance(keywords, (str, bytes)):
+            continue
+        if any(isinstance(kw, str) and kw.strip() and kw.strip().lower() in lowered for kw in keywords):
+            matched.append(body)
+            seen.add(body)
+            if len(matched) >= limit:
+                break
+    return matched
+
+
 def _format_speaker_summary(
     speaker: dict[str, Any] | None,
     actor_identity: dict[str, Any] | None,
@@ -161,6 +197,7 @@ class PersonaPromptCompiler:
         local_clock: str | None = None,
         activity_state: str | None = None,
         unreadable_media: bool = False,
+        active_lore: Sequence[str] = (),
     ) -> str:
         """Layer 2 (~60-80 tokens): ephemeral per-turn runtime_directive with zero raw floats."""
         tier_rule = self.rules.tiers[tier]
@@ -189,6 +226,15 @@ class PersonaPromptCompiler:
 
         if unreadable_media:
             lines.append("媒体不可读：仅依字幕/文本回应，勿臆测画面。")
+
+        lore_count = 0
+        for item in active_lore:
+            cleaned_lore = _clean_line(item)
+            if cleaned_lore:
+                lines.append(f"背景观点：{cleaned_lore}")
+                lore_count += 1
+                if lore_count >= 2:
+                    break
 
         return "<runtime_directive>\n" + "\n".join(lines) + "\n</runtime_directive>"
 
@@ -241,6 +287,7 @@ class PersonaPromptCompiler:
         local_clock: str | None = None,
         activity_state: str | None = None,
         unreadable_media: bool = False,
+        active_lore: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """Assemble cache-friendly messages with Layer 2 directive right before the latest user message."""
         layer0 = self.compile_core_identity(character)
@@ -248,6 +295,11 @@ class PersonaPromptCompiler:
         system_content = f"{layer0}\n\n{layer1}" if layer1 else layer0
 
         prior = self.strip_runtime_directives(history_messages)
+        latest_text = user_message if isinstance(user_message, str) else ""
+        if not latest_text and isinstance(user_message, dict):
+            c = user_message.get("content")
+            latest_text = c if isinstance(c, str) else ""
+        resolved_lore = list(active_lore) if active_lore else match_active_lore(character, latest_text, limit=2)
         directive = self.compile_ephemeral_directive(
             tier=tier,
             affect_projection=affect_projection,
@@ -257,6 +309,7 @@ class PersonaPromptCompiler:
             local_clock=local_clock,
             activity_state=activity_state,
             unreadable_media=unreadable_media,
+            active_lore=resolved_lore,
         )
         latest_msg = (
             {"role": "user", "content": user_message}

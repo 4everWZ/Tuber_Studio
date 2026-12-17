@@ -47,11 +47,11 @@ def test_whale_preset_and_chat_prompts_drop_workshop_jargon():
     whale = next(item for item in raw if item["id"] == "whale")
     assert whale["name"] == "Aqua" and whale["display_name"] == "Aqua"
     assert "大肥鱼" in whale["aliases"]
-    assert len(whale["lore"]) == 3
+    assert len(whale["lore"]) == 4
     for field in ("self_description", "speaking_style", "core", "style", "rules", "lore"):
         text = json.dumps(whale[field], ensure_ascii=False)
         assert "工坊" not in text and "号主" not in text and "认知主权" not in text
-        for prop in ("贝壳灯", "软垫", "女仆裙", "尾巴怕痒", "算力挂件", "电费", "散热风扇", "苦情剧本", "MCN"):
+        for prop in ("贝壳灯", "软垫", "女仆裙", "尾巴怕痒", "算力挂件", "电费", "散热风扇", "苦情剧本"):
             assert prop not in text
     assert "Aqua" in whale["self_description"]
     assert "白饭" in whale["core"]["background"] and "摸鱼" in whale["core"]["background"]
