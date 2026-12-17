@@ -1,6 +1,7 @@
 """SQLite ownership of versions, identities, events and delivered interactions."""
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 from .models import Character, canonical_voice_id
 
+logger = logging.getLogger(__name__)
 DELETED_CHARACTER = "角色工作室删除"
 
 
@@ -148,7 +150,13 @@ class Store:
             self.set("active_character", seeds[0]["id"])
 
     def close(self):
-        self.db.close()
+        with self._lock:
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error as exc:
+                logger.warning("Failed to checkpoint SQLite WAL on close: %s", exc)
+            finally:
+                self.db.close()
 
     def one(self, sql, args=()):
         with self._lock:

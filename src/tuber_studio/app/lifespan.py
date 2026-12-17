@@ -2,7 +2,38 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
+
+logger = logging.getLogger(__name__)
+SERVICE_CLOSE_BUDGET_SECONDS = 45
+
+
+async def _close_services(runtime, comments, account, dynamics, messages, browsing):
+    try:
+        try:
+            await runtime.meme_harvester.close()
+        finally:
+            try:
+                await runtime.tasks.close()
+            finally:
+                await runtime.memory_organizer.close()
+                await browsing.close()
+    finally:
+        try:
+            await messages.close()
+        finally:
+            try:
+                await dynamics.close()
+            finally:
+                try:
+                    try:
+                        await account.close()
+                    finally:
+                        await comments.close()
+                finally:
+                    await runtime.close()
 
 
 def build_lifespan(runtime, comments, account, dynamics, messages, browsing, store, release_writer):
@@ -23,32 +54,17 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
         finally:
             try:
                 try:
-                    await runtime.meme_harvester.close()
-                finally:
-                    try:
-                        await runtime.tasks.close()
-                    finally:
-                        await runtime.memory_organizer.close()
-                        await browsing.close()
+                    async with asyncio.timeout(SERVICE_CLOSE_BUDGET_SECONDS):
+                        await _close_services(runtime, comments, account, dynamics, messages, browsing)
+                except TimeoutError:
+                    logger.warning(
+                        "Service shutdown exceeded %.1fs budget; closing store and releasing writer lock",
+                        SERVICE_CLOSE_BUDGET_SECONDS,
+                    )
             finally:
                 try:
-                    await messages.close()
+                    store.close()
                 finally:
-                    try:
-                        await dynamics.close()
-                    finally:
-                        try:
-                            try:
-                                await account.close()
-                            finally:
-                                await comments.close()
-                        finally:
-                            try:
-                                await runtime.close()
-                            finally:
-                                try:
-                                    store.close()
-                                finally:
-                                    release_writer()
+                    release_writer()
 
     return lifespan

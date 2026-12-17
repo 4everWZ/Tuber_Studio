@@ -2,6 +2,7 @@
 services:
   tuber-core:
     image: ${TUBER_CORE_IMAGE:-tuber-studio-core:workstation}
+    stop_grace_period: 75s
     build:
       target: workstation
     environment:

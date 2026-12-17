@@ -92,4 +92,12 @@ if __name__ == "__main__":
         log_config["loggers"]["tuber_studio.agent.chat.service"] = {
             "handlers": ["default"], "level": "INFO", "propagate": False,
         }
-        uvicorn.run(build_app, factory=True, host="0.0.0.0", port=9020, ws="wsproto", log_config=log_config)
+        uvicorn.run(
+            build_app,
+            factory=True,
+            host="0.0.0.0",
+            port=9020,
+            ws="wsproto",
+            log_config=log_config,
+            timeout_graceful_shutdown=15,
+        )
