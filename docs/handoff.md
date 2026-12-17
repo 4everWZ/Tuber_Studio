@@ -2,13 +2,13 @@
 
 > 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
 
-## 当前运行基线（`2026-12-17` · 动态 7 天三层去重 / 阻塞自愈 / `stop_on_end=False` 24h Inbox + `10:00–22:30` 活跃活人档上线 · `74c64727`）
+## 当前运行基线（`2026-12-17` · Aqua 5/5 嘴硬串子性格升级 / 全渠道 Layer 2 `active_lore` 触发 · `9638c816`）
 
 | 组件 / 目录 | 当前接手状态 |
 | --- | --- |
-| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步至 `74c64727`（新增动态 7 天三层防重与夜间静默窗 `09:00–23:30`、保留定时收尾动态配额、`dispatch.py` >7 天陈旧访问排除与 `ready_heads=0` 解锁、`stop_on_end` 排班模式、`24h Inbox + 每日 Discovery` 调度）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:74c64727`（保留 `tuber-studio-core:f4b14f10` / `00b7c193` / `8aed2a3f` / `3c368275` 回退镜像标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
+| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步至 `9638c816`（在 `74c64727` 动态 7 天三层去重、积压自愈与 `stop_on_end=False` 排班基础上，升级 `whale` 预设为 5 分随和 + 5 分嘴硬串子，接入反假全自动/MCN 矩阵 `lore` 与 8 份技能卡，并在 `compiler.py` / `tree.py` / `front_dialogue.py` / `message_builder.py` 全渠道接入 Layer 2 关键词按需触发 `active_lore`）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:9638c816`（保留 `tuber-studio-core:74c64727` / `f4b14f10` / `00b7c193` 回退镜像标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
 | **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`，工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
-| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA integrity_check = ok`。切换 `74c64727` 前已停机留存静止库冷备 `<state-root>/backups/pre-active-ops-74c64727-20261217T144044Z.sqlite3`（`563,654,656` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2463`）及 `deployment.env-before-74c64727-20261217T144044Z`（保留 `pre-persona-runtime-00b7c193-20261216T183709Z.sqlite3`、`pre-aqua030-00b7c193-20261216T145157Z.sqlite3` 等历史回退基线）。停机离线完成一次性 >7 天积压安全归档（归档 `481` 条过期互动与 `240` 条 >7 天 `pending_review` 草案、跳过 `4205` 条 >7 天批次待看项、清理 `5` 条陈旧暂停键、`6` 条陈旧访问归档），`account_writes = 2463`、`browsing_video_progress = 499` 与 `2184` 条已发布回执 100% 完整保留。 |
+| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA integrity_check = ok`。切换 `9638c816` 前已停机留存静止库冷备 `<state-root>/backups/pre-persona-sarcasm-9638c816-20261217T151628Z.sqlite3`（`563,757,056` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`account_writes = 2464`）及 `deployment.env-before-9638c816-20261217T151628Z`（保留 `pre-active-ops-74c64727-20261217T144044Z.sqlite3`、`pre-persona-runtime-00b7c193-20261216T183709Z.sqlite3` 等历史回退基线）。此前已完成一次性 >7 天积压安全离线归档（归档 `481` 条过期互动与 `240` 条 >7 天 `pending_review` 草案、跳过 `4205` 条 >7 天批次待看项、清理 `5` 条陈旧暂停键），已发布回执与 `browsing_video_progress` 100% 完整保留。 |
 
 ## 运营与安全当前态
 
@@ -17,12 +17,13 @@
   - 每日排班 `sch-346960d852fe`（`kind = "daily_window"`、`timezone = "Asia/Shanghai"`、`10:00–22:30`，对应工作站本地 UTC+4 `06:00–18:30`）：`scope_discovery = True`、`scope_inbox = True`、`stop_on_end = False`（日终收回 Discovery 权限并保留 24h Inbox 不断线）、`closeout = {"dynamic_mode": "automatic", "video_mode": "off"}`（已取消旧排班 `sch-7a05eef49851`）。
 - **活跃活人档配额、探索源、配图与 T2 自动外发边界：**
   - 共享主配额：`max_per_hour = 15`、`max_per_day = 120`、`direct_quota_reserve = 4`、`min_comment_interval_seconds = 75`；私信独立限额 `messages.max_per_hour = 15` / `max_per_day = 80`。
-  - Browsing 与探索源：`sources = ["recommend", "following"]`、`autonomous_topics = True`、`follow_draft_enabled = True`、`daily_watch_limit = 60`、`max_replies_per_video = 6`、`interval_seconds = 240`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`。
+  - Browsing 与探索源：`sources = ["recommend", "following"]`、`autonomous_topics = True`、`follow_draft_enabled = True`、`daily_watch_limit = 60`、`max_replies_per_video = 6`、`interval_seconds = 240`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`；未将第三方账号写入全局黑名单，Discovery 刷到假全自动套壳矩阵时仅凭可核实穿帮事实发轻度阴阳短评。
   - 动态策略：`dynamics.enabled = True`、`auto_publish = True`、`quiet_window_enabled = True`（`09:00–23:30`）、`evaluate_interval_seconds = 1800`、`min_post_interval_seconds = 10800`、`max_posts_per_day = 4`（保留日终收尾名额）。
   - 配图策略：`illustrations.use_memes = True`、`illustrations.generate_images = False`。
   - 授权 T2 自动发布：`top_level_auto_publish = True`、`reply_auto_publish = True`、`comment_like_auto_publish = True`、`video_like_auto_publish = True`、`video_fav_auto_publish = True`、`dynamic_like_auto_publish = True`、`messages.auto_send = True`、`dynamics.auto_publish = True`；`video_coin_auto_publish = False` 保持关闭。
 - **上线后实机验收：**
-  - `GET /healthz` 返回 `200 {"status":"ok"}`；`GET /api/v1/operations/automation` 返回 `state = "running"`、`backlog.total_heads = 0`、`backlog.discovery_paused = False`、`backlog.video_work.pending = 0`；全部配额、7 天动态去重、夜间静默窗、`stop_on_end = False` 排班与零错误日志均已在线核验通过。
+  - `GET /healthz` 返回 `200 {"status":"ok"}`；已通过 Core API `PUT /api/v1/persona/characters/whale` 刷新线上激活的 `whale` 角色卡（`4` 条 `lore` 生效），`GET /api/v1/operations/automation` 维持 `state = "running"`、`discovery_paused = False`、`sch-346960d852fe` 正常排队。
+  - 已完成 4 组 `POST /api/v1/agent/chat`（`temporary = true`）实机对话验收：普通手工视频无跑偏吐槽、摸鱼抓包嘴硬反咬、假全自动 MCN 矩阵触发 `active_lore` 轻度反串点破（含人工抽卡 / 脚本爬字幕 / 长程语义漂移）、熟人疲惫立刻收刺安抚，全程零 `<runtime_directive>` 泄露、零脏话。
 
 ## 下一轮规划：语义形态路由（`requested_form: "q" | "mature" | "auto"`）与双层 LoRA 解耦挂载
 
