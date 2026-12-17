@@ -71,6 +71,30 @@ def _private_regular(path, *, create=False):
         os.close(descriptor)
 
 
+def _private_regular_existing(path):
+    """Validate an already-openable file without opening/closing an fd.
+
+    On POSIX, closing *any* descriptor to an inode drops all fcntl byte-range
+    locks held by this process on that file, which would silently strip SQLite's
+    WAL locks on an open Store connection.
+    """
+    path = Path(path)
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise ValueError("管理凭证或会话数据库不能使用符号链接")
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("管理凭证与会话数据库必须是普通文件")
+    if os.chmod in getattr(os, "supports_follow_symlinks", ()):
+        os.chmod(path, 0o600, follow_symlinks=False)
+    else:
+        if path.is_symlink():
+            raise ValueError("管理凭证或会话数据库不能使用符号链接")
+        path.chmod(0o600)
+
+
 class AuthSessions:
     @staticmethod
     def prepare_runtime(settings):
@@ -87,7 +111,7 @@ class AuthSessions:
         if not path or not Path(path).resolve().is_relative_to(settings.runtime.resolve()):
             raise ValueError("管理会话必须保存在当前runtime数据库")
         for suffix in ("", "-wal", "-shm"):
-            _private_regular(Path(path + suffix))
+            _private_regular_existing(Path(path + suffix))
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS admin_sessions(
                 session_hash TEXT PRIMARY KEY,token_fingerprint TEXT NOT NULL,
