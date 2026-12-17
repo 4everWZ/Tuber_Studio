@@ -308,7 +308,7 @@ export function OperationsWorkbench({
                     disabled={intentPending}
                     onClick={() => void handleBatchRejectErroredIntents()}
                   >
-                    清理异常草稿 (仅异常)
+                    清理异常/来源失效草稿
                   </button>
                 )}
               </>

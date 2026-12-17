@@ -1120,7 +1120,7 @@ export function CommentQueueSection({
         { items: QueueRow[]; total: number }
       >("/api/v1/operations/comments/workbench/selection", { query });
       if (!data.items.length) {
-        setBatchProgress("当前筛选没有报错的待审草稿。");
+        setBatchProgress("当前筛选没有报错或来源失效的待审草稿。");
         return;
       }
       const submitted = new Map<string, QueueRow>(data.items.map((row) => [keyOf(row), row]));
@@ -1208,7 +1208,7 @@ export function CommentQueueSection({
               disabled={busy || selectionLoading}
               onClick={() => void handleRejectErrored()}
             >
-              清理异常草稿 (仅异常)
+              清理异常/来源失效草稿
             </button>
           )}
           {generation && (

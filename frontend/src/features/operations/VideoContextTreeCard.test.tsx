@@ -279,8 +279,10 @@ describe("VideoContextTreeCard & Operations Phase B Enhancements", () => {
     await user.click(screen.getByRole("button", { name: "树形视图" }));
     await screen.findByText("测试视频 Base");
 
-    // Clean errored drafts scans selection?errored_only=true and batch-rejects
-    await user.click(document.getElementById("queue-reject-errored")!);
+    // Clean errored/stale drafts scans selection?errored_only=true and batch-rejects
+    const rejectBtn = document.getElementById("queue-reject-errored")!;
+    expect(rejectBtn.textContent).toContain("清理异常/来源失效草稿");
+    await user.click(rejectBtn);
     await waitFor(() => {
       expect(
         calls.some(
@@ -297,6 +299,20 @@ describe("VideoContextTreeCard & Operations Phase B Enhancements", () => {
         )
       ).toBe(true);
     });
+
+    // Empty errored/stale scan shows aligned message including unavailable materials
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/operations/comments/workbench/selection")) {
+          return jsonResponse({ items: [], total: 0 });
+        }
+        return jsonResponse({ items: [] });
+      })
+    );
+    await user.click(document.getElementById("queue-reject-errored")!);
+    await screen.findByText("当前筛选没有报错或来源失效的待审草稿。");
   });
 
   it("calls POST /api/v1/operations/intents/batch-reject with errored_only: true from OperationsWorkbench", async () => {
@@ -337,7 +353,9 @@ describe("VideoContextTreeCard & Operations Phase B Enhancements", () => {
       />
     );
 
-    await user.click(document.getElementById("op-btn-reject-errored-intents")!);
+    const opRejectBtn = document.getElementById("op-btn-reject-errored-intents")!;
+    expect(opRejectBtn.textContent).toContain("清理异常/来源失效草稿");
+    await user.click(opRejectBtn);
     await waitFor(() => {
       const rejectCall = calls.find((c) =>
         c.url.includes("/api/v1/operations/intents/batch-reject")

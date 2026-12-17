@@ -10,7 +10,7 @@ from tests.support.operations_helpers import Platform, draft
 from tests.support.operations_helpers import comments as comments
 from tuber_studio.app import create_app
 from tuber_studio.infra.platforms.bilibili.client import PublishUncertain
-from tuber_studio.operations.channels.comments.workbench import list_queue
+from tuber_studio.operations.channels.comments.workbench import list_queue, queue_selection
 
 
 async def test_current_generation_filters_out_old_selected_drafts_and_prioritizes_its_results(
@@ -206,3 +206,82 @@ def test_batch_reject_clears_errored_and_unpublishable_rows_across_comments_and_
         ).raise_for_status().json()
         assert batch_intents["items"] == [{"id": "err-intent-1", "status": "rejected"}]
         assert store.one("SELECT status FROM browsing_intents WHERE id='err-intent-1'")["status"] == "rejected"
+
+
+def test_errored_only_selection_and_batch_reject_include_unavailable_public_materials(settings):
+    app = create_app(settings, Platform())
+    with TestClient(app) as client:
+        client.post("/api/v1/system/auth/login", json={"token": settings.admin_token}).raise_for_status()
+        store = app.state.store
+        browsing = app.state.browsing
+        account_id = browsing.bilibili_account.display_account_id()
+        char_id = app.state.runtime.character["id"]
+        char_ver = app.state.runtime.character["version"]
+        now = time.time()
+
+        valid_key = "a" * 32
+        missing_key = "b" * 32
+        valid_file = browsing.evidence.directory / f"{valid_key}.json"
+        valid_file.parent.mkdir(parents=True, exist_ok=True)
+        valid_file.write_text(json.dumps({"metadata": {"bvid": "BV1d8pU6xEZX"}}), encoding="utf-8")
+        store.execute(
+            "INSERT INTO browsing_materials(id,bvid,path,bytes,expires_at,created_at) VALUES(?,?,?,?,?,?)",
+            (valid_key, "BV1d8pU6xEZX", str(valid_file), valid_file.stat().st_size, now + 3600, now),
+        )
+
+        rows = [
+            ("stale-reply", "reply_public", "approved", [missing_key], "1"),
+            ("valid-reply", "reply_public", "approved", [valid_key], "2"),
+            ("like-missing-mat", "video_like", "pending_review", [missing_key], "3"),
+        ]
+        for intent_id, kind, status, keys, parent in rows:
+            store.execute(
+                "INSERT INTO browsing_intents(id,account_id,character_id,character_version,source_key,kind,target,"
+                "reason,text,material_keys,status,error,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    intent_id,
+                    account_id,
+                    char_id,
+                    char_ver,
+                    f"{kind}:BV1d8pU6xEZX:{parent}",
+                    kind,
+                    json.dumps({"bvid": "BV1d8pU6xEZX", "parent": parent}),
+                    "测试",
+                    "测试回复正文",
+                    json.dumps(keys),
+                    status,
+                    None,
+                    now,
+                    now,
+                ),
+            )
+
+        # Without browsing passed, queue_selection keeps old send_error-only behaviour.
+        without_browsing = queue_selection(store, can_write=True, errored_only=True)
+        assert without_browsing["items"] == []
+
+        # With browsing passed, missing-material approved reply is selected; valid-material reply is not.
+        with_browsing = queue_selection(store, can_write=True, errored_only=True, browsing=browsing)
+        assert [item["id"] for item in with_browsing["items"]] == ["stale-reply"]
+        assert with_browsing["items"][0]["unavailable_materials"] == 1
+
+        # HTTP workbench selection route wires browsing and returns the stale intent.
+        http_sel = (
+            client.get("/api/v1/operations/comments/workbench/selection?errored_only=true")
+            .raise_for_status()
+            .json()
+        )
+        assert [item["id"] for item in http_sel["items"]] == ["stale-reply"]
+        assert http_sel["items"][0]["unavailable_materials"] == 1
+
+        # Intents batch-reject errored_only rejects stale public comment, skips valid reply and video_like.
+        rejected = (
+            client.post("/api/v1/operations/intents/batch-reject", json={"errored_only": True})
+            .raise_for_status()
+            .json()
+        )
+        assert rejected["items"] == [{"id": "stale-reply", "status": "rejected"}]
+        assert store.one("SELECT status FROM browsing_intents WHERE id='stale-reply'")["status"] == "rejected"
+        assert store.one("SELECT status FROM browsing_intents WHERE id='valid-reply'")["status"] == "approved"
+        assert store.one("SELECT status FROM browsing_intents WHERE id='like-missing-mat'")["status"] == "pending_review"

@@ -5,6 +5,7 @@ import json
 from ..channels.direct_messages.outreach import contact_state as outreach_contact_state
 from ..kernel.evidence import EvidenceUnavailable
 from ..kernel.feedback import continuation_view, generation_view
+from ..kernel.materials import inspect_materials, unavailable_material_count
 from ..kernel.telemetry import flow_window
 
 
@@ -182,6 +183,23 @@ def contact_state(browsing, row):
     return row
 
 
+def errored_review_intent_ids(browsing):
+    """Select pending/approved intent IDs that have an error or unavailable public-comment materials."""
+    rows = browsing.store.all(
+        "SELECT id, kind, error, material_keys FROM browsing_intents WHERE status IN ('pending_review','approved')"
+    )
+    selected = []
+    for row in rows:
+        if row.get("error"):
+            selected.append(row["id"])
+            continue
+        if row.get("kind") in {"top_level", "reply_public"}:
+            keys = json.loads(row.get("material_keys") or "[]")
+            if unavailable_material_count(browsing.evidence, keys) > 0:
+                selected.append(row["id"])
+    return selected
+
+
 def public_comment_intent(browsing, identity):
     row = contact_state(
         browsing, browsing.repo.decode(browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,)))
@@ -197,14 +215,14 @@ def public_comment_intent(browsing, identity):
             "private_draft_id": row["target"].get("private_draft_id"),
             "contact_state": row["target"].get("contact_state"),
         }
-    evidence, unavailable = [], 0
+    loaded, unavailable = inspect_materials(browsing.evidence, row["material_keys"])
     references = set(row["evidence"] or [])
-    for key in row["material_keys"] or []:
-        try:
-            material = browsing.evidence.load(key, allow_expired=True)
-            evidence.extend(segment for segment in browsing._segments(material) if segment["id"] in references)
-        except EvidenceUnavailable:
-            unavailable += 1
+    evidence = [
+        segment
+        for material in loaded
+        for segment in browsing._segments(material)
+        if segment["id"] in references
+    ]
     row["evidence_segments"] = evidence
     row["unavailable_materials"] = unavailable
     row["can_publish"] = browsing.bilibili_account.credentials_configured and not unavailable

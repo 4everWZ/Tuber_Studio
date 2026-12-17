@@ -9,6 +9,7 @@ from datetime import datetime
 from ....infra.inference.providers import public_error
 from ....infra.platforms.bilibili.client import PlatformReadError
 from ...kernel.feedback import continuation_view
+from ...kernel.materials import unavailable_material_count
 from ...kernel.sends import approved_version
 from ..attachments import (
     can_attach_comment_image,
@@ -187,19 +188,35 @@ def list_queue(store, view, limit, offset, *, video_id=None, comment_ids=None, t
     return result
 
 
-def queue_selection(store, *, can_write, include_unpublishable=False, errored_only=False, **scope):
+def queue_selection(store, *, can_write, include_unpublishable=False, errored_only=False, browsing=None, **scope):
     rows = list_queue(store, "review", -1, 0, can_write=can_write, **scope)["items"]
     fields = ("channel", "id", "comment_id", "excerpt", "updated_at", "illustration", "can_publish", "send_error")
-    items = [
-        {key: row[key] for key in fields if key in row}
-        for row in rows
-        if row["channel"] != "jobs"
-        and (
-            bool(row.get("send_error"))
-            if errored_only
-            else (include_unpublishable or row["can_publish"])
-        )
-    ]
+    material_keys_by_id = {}
+    if errored_only and browsing is not None:
+        browsing_ids = [row["id"] for row in rows if row["channel"] == "browsing"]
+        if browsing_ids:
+            placeholders = ",".join("?" for _ in browsing_ids)
+            for intent in store.all(
+                f"SELECT id, material_keys FROM browsing_intents WHERE id IN ({placeholders})",
+                tuple(browsing_ids),
+            ):
+                decoded = browsing.repo.decode(intent)
+                material_keys_by_id[intent["id"]] = decoded.get("material_keys") or []
+    items = []
+    for row in rows:
+        if row["channel"] == "jobs":
+            continue
+        item = {key: row[key] for key in fields if key in row}
+        if errored_only:
+            unavailable = 0
+            if browsing is not None and row["channel"] == "browsing":
+                unavailable = unavailable_material_count(browsing.evidence, material_keys_by_id.get(row["id"]))
+                item["unavailable_materials"] = unavailable
+            if not (bool(row.get("send_error")) or unavailable > 0):
+                continue
+        elif not (include_unpublishable or row["can_publish"]):
+            continue
+        items.append(item)
     return {"items": items, "total": len(items)}
 
 

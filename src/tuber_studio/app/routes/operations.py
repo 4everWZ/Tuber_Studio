@@ -545,10 +545,9 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
         if ids is None:
             if not errored_only:
                 raise ValueError("请指定要拒绝的意图 ID 或勾选 errored_only")
-            rows = browsing.store.all(
-                "SELECT id FROM browsing_intents WHERE status IN ('pending_review','approved') AND COALESCE(error,'')<>''"
-            )
-            ids = [row["id"] for row in rows]
+            from ...operations.discovery.history import errored_review_intent_ids
+
+            ids = errored_review_intent_ids(browsing)
         elif not isinstance(ids, list) or any(not isinstance(item, str) or not item for item in ids):
             raise ValueError("意图 ID 须为非空字符串列表")
         results = []
