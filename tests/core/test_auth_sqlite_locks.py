@@ -42,7 +42,7 @@ def test_auth_sessions_preserves_sqlite_wal_locks_across_external_close(settings
                 (
                     "import sqlite3, sys; "
                     "c = sqlite3.connect(sys.argv[1]); "
-                    "assert c.execute('SELECT 1').fetchall() == [(1,)]; "
+                    "assert c.execute('SELECT COUNT(*) FROM kv').fetchone()[0] >= 1; "
                     "c.close()"
                 ),
                 str(db_path),
