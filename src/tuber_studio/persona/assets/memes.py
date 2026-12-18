@@ -24,6 +24,7 @@ from pydantic import Field, field_validator
 from ...core.meme_plugins import MemeStyle
 from ...core.models import MAX_MEME_BYTES, Emotion, StrictModel
 from ...core.validation import linked
+from ...infra.media.creative_space import budget
 from .gallery_search import delete_gallery_fts_asset, sync_gallery_fts_asset
 from .meme_dhash import compute_dhash, dhash_matches
 
@@ -533,10 +534,11 @@ class MemeCatalog:
                     if hashlib.sha256(_file_bytes(path)).hexdigest() != digest:
                         raise ValueError("已有同名表情文件完整性异常")
                 else:
-                    with temporary.open("xb") as handle:
-                        handle.write(content)
-                    temporary.replace(path)
-                    created = True
+                    with budget(self.store, len(content), purpose="gallery"):
+                        with temporary.open("xb") as handle:
+                            handle.write(content)
+                        temporary.replace(path)
+                        created = True
                 self._insert(
                     asset_id,
                     title,

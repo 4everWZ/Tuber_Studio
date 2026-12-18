@@ -19,6 +19,7 @@ from ...core.editorial import CHANNEL_TRIAGE_GUIDANCE, DurationPreset, VideoMode
 from ...core.models import StrictModel, content_hash, tool_function
 from ...core.store import dump
 from ...core.validation import linked
+from ...infra.media.creative_space import budget
 from ...infra.web_client.fetch import fetch_excerpt
 from ...operations import facade as _ops
 from ...persona.memory.daily.models import contains_memory_credential
@@ -354,7 +355,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
         try:
             uploads_dir = _ra.safe_child_path(project_dir, "public/uploads")
             for item in uploaded_images:
-                safe_name, _ = _ra.save_job_upload_file(uploads_dir, filename=item.filename, data_base64=item.image_base64, mime_type=item.mime_type)
+                with budget(self.runtime, max(1, len(item.image_base64)), purpose="video:upload"):
+                    safe_name, _ = _ra.save_job_upload_file(uploads_dir, filename=item.filename, data_base64=item.image_base64, mime_type=item.mime_type)
                 rel = f"uploads/{safe_name}"
                 target_list = uploaded_videos_out if item.mime_type in _ra.VIDEO_MIME_EXTS else uploaded_images_out
                 if rel not in target_list:
@@ -382,7 +384,11 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
         existed = target_dir.exists()
         uploads_dir = _ra.safe_child_path(target_dir, "public/uploads")
         existing_count = len(_ra.list_job_upload_entries(target_dir, job_id))
-        updated_scenes, staged = stage_and_bind_watched_keyframes([sc.model_dump(mode="json") for sc in plan.scenes], keyframes, uploads_dir, existing_count=existing_count)
+        estimate = sum(len(frame.get("image_base64", "")) for frame in keyframes)
+        with budget(self.runtime, max(1, estimate), purpose="video:keyframes"):
+            updated_scenes, staged = stage_and_bind_watched_keyframes(
+                [sc.model_dump(mode="json") for sc in plan.scenes], keyframes, uploads_dir, existing_count=existing_count
+            )
         if not staged:
             if not existed and target_dir.exists() and not linked(target_dir):
                 shutil.rmtree(target_dir, ignore_errors=True)
@@ -559,7 +565,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
     def upload_job_image(self, job_id: str, *, filename: str, image_base64: str, mime_type: str) -> dict[str, Any]:
         job = self._require_editable_job(job_id, "上传媒体")
         project_dir = _ra.resolve_controlled_job_dir(self.renders_root, job, create=True)
-        safe_name, size_bytes = _ra.save_job_upload_file(_ra.safe_child_path(project_dir, "public/uploads"), filename=filename, data_base64=image_base64, mime_type=mime_type)
+        with budget(self.runtime, max(1, len(image_base64)), purpose="video:upload"):
+            safe_name, size_bytes = _ra.save_job_upload_file(_ra.safe_child_path(project_dir, "public/uploads"), filename=filename, data_base64=image_base64, mime_type=mime_type)
         if not str(job.get("project_dir") or "").strip():
             self._update_job(job_id, project_dir=str(project_dir))
         self._touch_video_cache(project_dir)
@@ -576,7 +583,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
     async def capture_job_ui_screenshots(self, job_id: str, *, base_url: str = "http://127.0.0.1:9020", routes: Sequence[str] | None = None, max_captures: int = 6) -> dict[str, Any]:
         job = self._require_editable_job(job_id, "写入截图")
         project_dir = _ra.resolve_controlled_job_dir(self.renders_root, job, create=True)
-        result = await _rr.capture_workbench_screenshots(_ra.safe_child_path(project_dir, "public/uploads"), base_url=base_url, routes=routes, max_captures=max_captures)
+        with budget(self.runtime, max(1, max_captures) * 8 * 1024**2, purpose="video:screenshots"):
+            result = await _rr.capture_workbench_screenshots(_ra.safe_child_path(project_dir, "public/uploads"), base_url=base_url, routes=routes, max_captures=max_captures)
         if not str(job.get("project_dir") or "").strip():
             self._update_job(job_id, project_dir=str(project_dir))
         self._touch_video_cache(project_dir)
@@ -593,7 +601,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
         scenes = manifest.get("scenes") or job["plan"].get("scenes") or []
         scene_frames: list[dict[str, Any]] = []
         if project_dir is not None and (not sheet_path or not sheet_path.is_file()) and (out_file := Path(job["output_path"]) if job.get("output_path") else project_dir / "output.mp4").is_file():
-            sheet_path, scene_frames = await _raqc.extract_scene_contact_sheet(out_file, scenes, fps=int(manifest.get("fps") or job["plan"].get("fps") or 30), project_dir=project_dir, run_exec=self._run_exec)
+            with budget(self.runtime, max(1, len(scenes)) * 4 * 1024**2, purpose="video:contact_sheet"):
+                sheet_path, scene_frames = await _raqc.extract_scene_contact_sheet(out_file, scenes, fps=int(manifest.get("fps") or job["plan"].get("fps") or 30), project_dir=project_dir, run_exec=self._run_exec)
         if not scene_frames:
             scene_frames = [{"scene_index": i, "template": s.get("template"), "heading": s.get("heading")} for i, s in enumerate(scenes, start=1) if isinstance(s, dict)]
         return await _raqc.run_vlm_visual_review(self.runtime, sheet_path, scene_frames, job["plan"])
@@ -699,6 +708,15 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
         if linked(self.renders_root):
             raise ValueError("渲染目录不能使用符号链接")
         project_dir = _ra.safe_child_path(self.renders_root, job_id)
+        # Allow for individual WAVs and the concatenated narration, plus the
+        # project scaffold, illustrations and music. Source assets stay charged.
+        words = sum(len(line.text) for scene in plan.scenes for line in scene.lines)
+        estimated_audio = (words + len(plan.scenes)) * 48_000 * 2
+        peak = (16 + len(plan.scenes) * 8) * 1024**2 + estimated_audio
+        with budget(self.runtime, peak, purpose="video:project"):
+            return await self._prepare_project(args, char, char_id, effective_char_id, job, job_id, project_dir, plan, hub, catalog)
+
+    async def _prepare_project(self, args, char, char_id, effective_char_id, job, job_id, project_dir, plan, hub, catalog):
         plan, _ = self._attach_watched_keyframes(job_id, project_dir, plan)
         self.active_job_ids.add(job_id)
         try:

@@ -8,6 +8,7 @@ from uuid import UUID
 import httpx
 
 from ...infra.inference.http_api import InferenceBudgetExceeded, InferenceQueueBusy
+from ...infra.media.creative_space import SpaceInsufficient, budget
 from ...infra.platforms.bilibili.browsing import BrowsingAdapter
 from ...infra.platforms.bilibili.client import PlatformReadError
 from .public_sources import video_read_restriction
@@ -26,7 +27,7 @@ def preview_times(start, end):
     return interior
 
 
-async def save_clip(adapter, metadata, part, start, end, request, granted, runtime_dir):
+async def save_clip(adapter, metadata, part, start, end, request, granted, runtime_dir, *, owner=None):
     try:
         clip = await adapter.video_stream_clip(metadata, cid=part["cid"], start=start, end=end)
         if not granted():
@@ -36,14 +37,17 @@ async def save_clip(adapter, metadata, part, start, end, request, granted, runti
         dest.parent.mkdir(parents=True, exist_ok=True)
         staged = None
         try:
-            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as file:
-                staged = Path(file.name)
-                file.write(movie)
-            staged.replace(dest)
+            with budget(owner, len(movie), purpose="browsing:private_clip"):
+                with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as file:
+                    staged = Path(file.name)
+                    file.write(movie)
+                staged.replace(dest)
         finally:
             if staged:
                 staged.unlink(missing_ok=True)
         return {"clip": {"bvid": metadata["bvid"], "part": part["page"], **clip}}
+    except SpaceInsufficient as error:
+        return {"clip_error": str(error)}
     except (PlatformReadError, httpx.HTTPError, TimeoutError, OSError) as error:
         if isinstance(error, PlatformReadError) and error.kind == "archive_window":
             return {"clip_error": str(error)}
@@ -53,7 +57,7 @@ async def save_clip(adapter, metadata, part, start, end, request, granted, runti
         return {"clip_error": f"该窗口未保存连续画面（{type(error).__name__}）。"}
 
 
-async def read_public_part(request, selection, vision, granted, runtime_dir=None, *, archive=None):
+async def read_public_part(request, selection, vision, granted, runtime_dir=None, *, archive=None, owner=None):
     if selection.part is None:
         return {"error": "匿名视频取材需要指定分 P。"}
     adapter = archive or BrowsingAdapter()
@@ -167,7 +171,7 @@ async def read_public_part(request, selection, vision, granted, runtime_dir=None
             gaps.append(restriction["message"])
         elif (runtime_dir is not None and selection.end is not None and end - start <= 10
                 and hasattr(adapter, "video_stream_clip")):
-            clip_receipt = await save_clip(adapter, metadata, part, start, end, request, granted, runtime_dir)
+            clip_receipt = await save_clip(adapter, metadata, part, start, end, request, granted, runtime_dir, owner=owner)
             if "error" in clip_receipt:
                 return clip_receipt
             if "clip_error" in clip_receipt:

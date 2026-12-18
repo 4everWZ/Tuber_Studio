@@ -194,7 +194,7 @@ def test_directory_links_are_rejected_before_following_or_filtering(runtime, dir
     assert sentinel.exists() and sentinel.stat().st_size == 29
 
 
-async def test_video_renders_atomic_lru_protection_and_preserves_job_rows(runtime, directory_link):
+async def test_video_renders_require_owner_scope_and_preserve_job_rows(runtime, directory_link):
     root = runtime.settings.runtime
     renders = root / "video_renders"
     j1 = put(renders / "rem_old", "output.mp4", 8 * MIB)
@@ -217,27 +217,29 @@ async def test_video_renders_atomic_lru_protection_and_preserves_job_rows(runtim
 
     runtime.cache.touch(j2.parent)
     status = runtime.cache.status()
-    assert status["categories"]["video"]["protected_bytes"] == 60 * MIB
-    assert status["categories"]["video"]["reclaimable_bytes"] == 20 * MIB
+    assert status["categories"]["video"]["protected_bytes"] == 80 * MIB
+    assert status["categories"]["video"]["reclaimable_bytes"] == 0
     assert status["summary"]["bytes"] >= 80 * MIB
 
-    # Protected rendering job (60 MiB) > 64 MiB fails? Wait: 60 MiB < 64 MiB -> lowering to 64 MiB evicts LRU rem_old + rem_mid?
-    # Let's test setting video_limit_mib to 70 MiB -> rem_old (12 MiB) evicted, rem_mid (8 MiB) & rem_active (60 MiB) kept (total 68 MiB <= 70 MiB).
-    await runtime.cache.configure({"video_limit_mib": 70, "speech_limit_mib": 320})
-    assert not (renders / "rem_old").exists()
-    assert (renders / "rem_mid").exists()
-    assert j3_active.exists()
-    # Partial configure preserves video_limit_mib when only speech_limit_mib is updated later:
+    # Lowering a limit or clearing the cache must never discard finished work.
+    with pytest.raises(ValueError, match="受保护"):
+        await runtime.cache.configure({"video_limit_mib": 70, "speech_limit_mib": 320})
+    assert not (await runtime.cache.clear("video"))["freed_bytes"]
+    assert not (await runtime.cache.clear_all())["freed_bytes"]
+    assert j1.exists() and j2.exists() and j3_active.exists()
+    await runtime.cache.configure({"video_limit_mib": 96})
     await runtime.cache.configure({"speech_limit_mib": 256})
-    assert runtime.cache.policy()["video_limit_mib"] == 70
-    assert runtime.cache.policy()["speech_limit_mib"] == 256
-    # SQLite job row & receipt metadata stay intact after cache eviction:
-    assert runtime.store.one("SELECT status FROM remotion_video_jobs WHERE id='rem_old'")["status"] == "published"
+    assert runtime.cache.policy()["video_limit_mib"] == 96
 
-    # Clear video removes remaining reclaimable job dirs while protecting rendering job:
-    res = await runtime.cache.clear("video")
-    assert not (renders / "rem_mid").exists()
-    assert j3_active.exists() and res["freed_bytes"] == 8 * MIB
+    from tuber_studio.infra.media.creative_space import SpaceCleanup
+
+    space = runtime.creative_space
+    view = space.status()
+    chosen = [a.id for a in view.assets if a.source == "rem_old" or a.source == "rem_active"]
+    result = space.cleanup(SpaceCleanup(revision=view.revision, asset_ids=chosen, confirm=True))
+    assert result.freed_bytes == 12 * MIB and len(result.skipped) == 1
+    assert not j1.exists() and j2.exists() and j3_active.exists()
+    assert runtime.store.one("SELECT status FROM remotion_video_jobs WHERE id='rem_old'")["status"] == "published"
 
     # Symlink rejection inside video_renders:
     sentinel = put(root / "unmanaged_vid", "secret.mp4", 42)

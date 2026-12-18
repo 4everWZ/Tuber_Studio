@@ -34,6 +34,7 @@ from ...core.meter import budgeted_call
 from ...core.models import DEFAULT_CHARACTER_MANIFEST, BilibiliOwner, Character, StrictModel, content_hash
 from ...core.store import character_card, dump, editable_character
 from ...infra.inference.providers import public_error
+from ...infra.media.creative_space import budget
 from ...infra.platforms.bilibili.account import space_uid
 from ...live.facade import live_facade
 from ...operations import facade as _ops_facade
@@ -832,8 +833,9 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         _refs._validate_upload(data)
         digest = hashlib.sha256(data).hexdigest()
         folder = _refs._selection(settings, character_id, variant)
-        atomic_bytes(folder / digest, data, private=True)
-        atomic_bytes(folder / "active", digest.encode("ascii"), private=True)
+        with budget(runtime, len(data) + len(digest), purpose="artwork:reference"):
+            atomic_bytes(folder / digest, data, private=True)
+            atomic_bytes(folder / "active", digest.encode("ascii"), private=True)
         return _refs.list_references_payload(settings, character_id)
 
     @app.delete(ref_route + "/{variant}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])

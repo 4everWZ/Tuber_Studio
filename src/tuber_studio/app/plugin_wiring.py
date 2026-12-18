@@ -14,6 +14,7 @@ from ..agent.skills.video_plugins import register_all_video_plugins
 from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
+from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..live.plugins.registry import LivePluginRegistryAdapter
@@ -73,6 +74,10 @@ def _runtime_snapshot(runtime: Any) -> dict[str, Any]:
         "mounted_adapters": adapters,
         "model_signals": _model_signals(runtime),
     }
+
+
+def wire_media_services(runtime):
+    runtime.creative_space = CreativeSpace(runtime)
 
 
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:

@@ -50,6 +50,7 @@ class RenderExecution:
     scheduled: bool
     paused: bool = False
     paused_revision: float | None = None
+    space_token: str | None = None
 
 
 async def _terminate_tree(proc: asyncio.subprocess.Process) -> None:
@@ -111,16 +112,32 @@ class VideoRenderMixin:
             raise ValueError("视频工程缺少 props.json")
         if not scheduled:
             self.check_render_slot(job)
-        self._update_job(args.job_id, status="rendering", qc_json=None, error=None)
-        self.active_job_ids.add(args.job_id)
-        task = asyncio.create_task(self._render(job, args, project_dir, props_path, scheduled))
-        execution = RenderExecution(task, scheduled)
+        space = getattr(self.runtime, "creative_space", None)
+        token = None
+        if space:
+            # At normalization both the encoded file and a second copy coexist.
+            # The project and an earlier output are already in the inventory.
+            seconds = max(1, math.ceil(float(job["manifest"].get("total_duration_seconds") or 1)))
+            encoded = min(_raqc.MAX_RENDERED_VIDEO_BYTES, seconds * 2 * 1024**2)
+            token = space.reserve(encoded * 2 + 16 * 1024**2, purpose="video:render")
+        try:
+            self._update_job(args.job_id, status="rendering", qc_json=None, error=None)
+            self.active_job_ids.add(args.job_id)
+            task = asyncio.create_task(self._render(job, args, project_dir, props_path, scheduled))
+        except BaseException:
+            if token:
+                space.release(token)
+            self.active_job_ids.discard(args.job_id)
+            raise
+        execution = RenderExecution(task, scheduled, space_token=token)
         self.render_executions[args.job_id] = execution
         task.add_done_callback(lambda done: self._release_render(args.job_id, execution))
         return execution
 
     def _release_render(self, job_id: str, execution: RenderExecution) -> None:
         # A task cancelled before its first await never runs its own finally block.
+        if execution.space_token:
+            self.runtime.creative_space.release(execution.space_token)
         self.render_executions.pop(job_id, None)
         self.active_job_ids.discard(job_id)
         task = execution.task

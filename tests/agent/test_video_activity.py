@@ -294,14 +294,23 @@ async def test_cancel_prestart_clears_reservation_and_retries_only_when_requeste
     await _stage(plugin, ctx)
     await _stage(plugin, ctx)
     job_id = plugin.inspect(ctx).checkpoint
+    space = skill.runtime.creative_space
+    hold = space.reserve(space.status().available_bytes, purpose="recording")
+    with pytest.raises(ValueError, match="创作空间不足"):
+        skill.enqueue_render({"job_id": job_id})
+    assert skill.get_job(job_id)["status"] == "project_ready"
+    assert not skill.active_job_ids and not skill.render_executions
+    space.release(hold)
     execution = skill.enqueue_render({"job_id": job_id})
+    assert space.status().reserved_bytes > 0
     execution.task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await execution.task
     assert skill.get_job(job_id)["status"] == "render_failed"
     assert not plugin.inspect(ctx).demand and not skill.active_job_ids
-    assert not skill.render_executions
+    assert not skill.render_executions and not space.status().reserved_bytes
     assert (await skill.render_remotion_video({"job_id": job_id}))["status"] == "ready_for_review"
+    assert not space.status().reserved_bytes
 
 
 async def test_fixed_show_and_autonomous_resume_share_the_real_agenda(studio):

@@ -51,6 +51,7 @@ class MediaCache:
         meme_inbox_evicted_callback=None,
     ):
         self.store = store
+        self.creative_space = None
         self.root = settings.runtime
         self._music_ids_provider = music_ids_provider or (lambda: set())
         self._active_speech_provider = active_speech_provider or (lambda: set())
@@ -129,6 +130,16 @@ class MediaCache:
         now = time.monotonic()
         self.leases = {path: expires for path, expires in self.leases.items() if expires > now}
 
+    def protected_video_jobs(self) -> set[str]:
+        self._prune_active_leases()
+        pinned = {str(item) for item in self._video_protected_provider()}
+        for raw in self.leases:
+            path = Path(raw)
+            base = self.root / "video_renders"
+            if path.is_relative_to(base) and path != base:
+                pinned.add(path.relative_to(base).parts[0])
+        return pinned
+
     def _scan_video(self):
         base = self.root / "video_renders"
         self._assert_safe_dir(base)
@@ -136,8 +147,10 @@ class MediaCache:
             entries = os.scandir(base)
         except FileNotFoundError:
             return
-        pinned = {str(item) for item in self._video_protected_provider()}
-        busy_video = "video" in self.writing
+        pinned = self.protected_video_jobs()
+        # Completed projects are owner-managed assets. Neither LRU nor clear-all
+        # can discard them, even when configured below their combined size.
+        busy_video = "video" in self.writing or self.creative_space is not None
         with entries:
             for entry in entries:
                 info = self._assert_entry_not_linked(entry)
@@ -182,7 +195,7 @@ class MediaCache:
                 if pattern is not None and not (pattern.fullmatch(entry.name) or transient):
                     continue
                 stem = os.path.splitext(entry.name)[0]
-                protected = entry.path in self.leases or stem in pinned or entry.name in speech
+                protected = entry.path in self.leases or stem in pinned or entry.name in speech or info.st_nlink > 1
                 protected |= transient and category in self.writing
                 protected |= busy_temp
                 yield {
@@ -366,6 +379,8 @@ class MediaCache:
             items_ok = clear is False and (max_items == 0 or remaining_count <= max_items)
             if not clear and bytes_ok and items_ok:
                 break
+            if not clear and not removed and self.creative_space and not self.creative_space.automatic_cleanup_allowed():
+                raise ValueError("创作空间账实不符，已暂停自动清理，请先核对素材")
             if row["is_dir"]:
                 deleted_count, failed = self._remove_dir_tree(row["path"])
                 removed_files += deleted_count
@@ -411,11 +426,15 @@ class MediaCache:
             if allowed <= 0:
                 raise ValueError("缓存空间不足，请清理可回收内容或调整容量")
             self.enforce(category, reserve=0 if (category == "meme_inbox" and limit_mib == 0) else allowed, policy=policy)
+            space = self.creative_space
+            token = space.reserve(allowed, purpose=f"cache:{category}") if space else None
             self.writing.add(category)
             try:
                 yield allowed
             finally:
                 self.writing.discard(category)
+                if token:
+                    space.release(token)
 
     async def configure(self, value):
         merged = {**self.policy(), **(value if isinstance(value, dict) else {})}

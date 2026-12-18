@@ -18,6 +18,7 @@ from pydantic import Field, StrictBool, field_validator
 
 from ...core.config import atomic_bytes
 from ...core.models import StrictModel
+from ...infra.media.creative_space import budget
 from . import references
 
 FormVariant = Literal["q", "mature"]
@@ -720,7 +721,8 @@ class EmbodimentService:
         _validate_wardrobe_upload(raw)
         digest = hashlib.sha256(raw).hexdigest()
         folder = self._wardrobe_dir(character_id)
-        atomic_bytes(folder / digest, raw, private=True)
+        with budget(self.store, len(raw), purpose="artwork:wardrobe"):
+            atomic_bytes(folder / digest, raw, private=True)
         self.store.execute(
             "UPDATE character_outfits SET reference_sha256=?, updated_at=? WHERE character_id=? AND outfit_id=?",
             (digest, time.time(), character_id, outfit_id),

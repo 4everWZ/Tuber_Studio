@@ -17,6 +17,7 @@ from ....core.meme_plugins import MemeCandidate, MemePullResult, MemeSourcePlugi
 from ....core.models import StrictModel
 from ....core.plugins import PluginRegistry
 from ....core.validation import linked
+from ....infra.media.creative_space import budget
 from ....infra.platforms.bilibili.comment_materials import comment_image_url
 from ..meme_dhash import compute_dhash, dhash_matches
 from ..memes import MAX_BYTES, MemeCatalog, MemeLabels, MemeLicense, MemeSource
@@ -206,9 +207,10 @@ class MemeHarvester:
             return
         tmp = self.inbox_dir / (".tmp-" + uuid4().hex)
         try:
-            with tmp.open("xb") as handle:
-                handle.write(content)
-            tmp.replace(target)
+            with budget(self.cache, len(content), purpose="meme_inbox"):
+                with tmp.open("xb") as handle:
+                    handle.write(content)
+                tmp.replace(target)
         finally:
             tmp.unlink(missing_ok=True)
 

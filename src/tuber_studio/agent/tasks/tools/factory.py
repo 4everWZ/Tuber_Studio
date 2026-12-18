@@ -566,7 +566,7 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
                 return await read_public_part(request, args, browsing_visual_provider(browsing, runtime),
                                               lambda: tasks.scope() == request.scope,
                                               getattr(runtime.settings, "runtime", None),
-                                              archive=archive.open() if archived else None)
+                                              archive=archive.open() if archived else None, owner=runtime)
         async with asyncio.timeout(20):
             try:
                 return await account_video(request, args)

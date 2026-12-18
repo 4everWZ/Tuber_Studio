@@ -290,7 +290,8 @@ async def test_archive_respects_granted_goal_and_works_across_account_bindings(
                 "https://example.org/ordinary"
             ]
 
-            async def read(request, selection, vision, granted, runtime_dir, *, archive):
+            async def read(request, selection, vision, granted, runtime_dir, *, archive, owner):
+                assert owner is app.state.runtime
                 return {"bound": archive.source["cid"]}
 
             monkeypatch.setattr(task_tools_factory, "read_public_part", read)

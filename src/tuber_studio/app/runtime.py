@@ -58,7 +58,7 @@ from ..persona.memory.unified import UnifiedMemoryStore
 from ..persona.runtime.bootstrap import build_persona_runtime
 from ..persona.world import WorldState
 from .live_frame import build_live_world_state_messages
-from .plugin_wiring import build_runtime_plugin_hub
+from .plugin_wiring import build_runtime_plugin_hub, wire_media_services
 
 
 def _comment_actor_formatter(event):
@@ -173,6 +173,7 @@ class Runtime:
             video_protected_provider=self._protected_video_jobs,
             song_blob_resolver=self.live.media.blob,
         )
+        wire_media_services(self)
         self.live.media.cache = self.cache
         self.voices.cache = self.cache
         self.meme_harvester = MemeHarvester(
@@ -312,10 +313,11 @@ class Runtime:
         return speech
 
     def _protected_video_jobs(self):
-        protected = set(getattr(getattr(self, "remotion_skill", None), "active_job_ids", ()))
+        skill = getattr(self, "remotion_skill", None)
+        protected = set(getattr(skill, "active_job_ids", ())).union(getattr(skill, "active_publication_ids", ()))
         if self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remotion_video_jobs'"):
             rows = self.store.all(
-                "SELECT id FROM remotion_video_jobs WHERE status IN ('rendering', 'publishing')"
+                "SELECT id FROM remotion_video_jobs WHERE status IN ('rendering', 'publishing', 'publish_uncertain', 'scheduled')"
             )
             protected.update(str(row["id"]) for row in rows if row.get("id"))
         return protected

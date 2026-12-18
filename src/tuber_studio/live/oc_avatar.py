@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from ..infra.media.creative_space import budget
 from ..persona.characters.references import resolve_reference
 
 OcVariant = Literal["mature", "q"]
@@ -671,7 +672,10 @@ class LiveOcAvatar:
         for state, frame in frames.items():
             target = targets[state]
             if not target.is_file():
-                _atomic_save_png(frame, target)
+                # RGBA bytes plus PNG scan lines and headers.
+                peak = frame.width * frame.height * 4 + frame.height + 65536
+                with budget(self.store, peak, purpose="avatar"):
+                    _atomic_save_png(frame, target)
         return cache_dir, digest
 
     def projection(self, character_id: str, *, variant_override: str | None = None) -> dict[str, Any]:
