@@ -88,11 +88,12 @@ def register_agent_routes(
     dynamics,
     comments,
     messages,
-    require_admin,
+    auth,
     *,
     call_guards: dict | None = None,
 ):
     """Register all `/api/v1/agent/*` routes and return the initialized OperatorChat instance."""
+    require_admin = auth.require_admin
     deps = [Depends(require_admin)]
     prefix = "/api/v1/agent"
     guards = call_guards if call_guards is not None else {}
@@ -115,7 +116,8 @@ def register_agent_routes(
         return operator_chat.sessions(limit)
 
     @app.post(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
-    async def chat_send(data: ChatTurn):
+    async def chat_send(data: ChatTurn, request: Request):
+        data._owner_authorized = auth.admin_guard(request)
         return await operator_chat.send(data)
 
     @app.delete(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
@@ -131,7 +133,8 @@ def register_agent_routes(
         )
 
     @app.post(prefix + "/chat/stream", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
-    async def chat_stream(data: ChatTurn):
+    async def chat_stream(data: ChatTurn, request: Request):
+        data._owner_authorized = auth.admin_guard(request)
         return StreamingResponse(
             operator_chat.stream(data),
             media_type="text/event-stream",

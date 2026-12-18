@@ -95,7 +95,7 @@ def register_all_routes(
         dynamics,
         comments,
         messages,
-        auth.require_admin,
+        auth,
         call_guards=call_guards,
     )
     app.state.operator_chat = operator_chat

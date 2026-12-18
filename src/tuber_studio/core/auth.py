@@ -157,12 +157,16 @@ class AuthSessions:
         self.settings.admin_token = token
         return token
 
-    def _authority(self):
+    def _read_authority(self):
         try:
             token = self._read_token()
             fingerprint = _fingerprint("tuber-admin-key-v1\0" + token)
         except (OSError, ValueError, UnicodeError):
             token, fingerprint = None, "unavailable"
+        return token, fingerprint
+
+    def _authority(self):
+        token, fingerprint = self._read_authority()
         previous = self.store.db.execute(
             "SELECT token_fingerprint FROM admin_session_authority WHERE singleton=1"
         ).fetchone()
@@ -205,6 +209,12 @@ class AuthSessions:
         with self._transaction():
             token, fingerprint = self._authority()
             return token is not None and self._valid(cookie, fingerprint)
+
+    def still_authorized(self, cookie, bearer):
+        """Recheck an admitted request even inside a business transaction, without committing it."""
+        with self.lock:
+            token, fingerprint = self._read_authority()
+            return token is not None and (self._valid(cookie, fingerprint) or self._matches(bearer, token))
 
     def issue(self, token, previous_cookie=None):
         session = None

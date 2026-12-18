@@ -74,6 +74,15 @@ class AuthContext:
             or (bearer.startswith("Bearer ") and self.sessions.authenticate(bearer[7:]))
         )
 
+    def admin_guard(self, connection):
+        """Only for requests already admitted by require_admin."""
+        if self.local_access(connection):
+            return lambda: self.local_access(connection)
+        cookie = connection.cookies.get(COOKIE_NAME)
+        auth = connection.headers.get("authorization", "")
+        bearer = auth[7:] if auth.startswith("Bearer ") else None
+        return lambda: self.sessions.still_authorized(cookie, bearer)
+
     def overlay_ok(self, connection) -> bool:
         return secrets.compare_digest(
             connection.cookies.get("tuber_overlay", ""), self.settings.overlay_token

@@ -33,6 +33,26 @@ def make_sessions(settings, name="auth.sqlite3"):
     return AuthSessions(settings, store), store
 
 
+def test_action_guard_observes_revocation_without_committing_business_writes(settings, monkeypatch):
+    monkeypatch.delenv("TUBER_ADMIN_TOKEN", raising=False)
+    auth, store = make_sessions(settings)
+    try:
+        token = settings.admin_token
+        cookie = auth.issue(token)
+        store.db.execute("BEGIN IMMEDIATE")
+        store.db.execute("INSERT INTO kv VALUES('action_probe','true')")
+        assert auth.still_authorized(cookie, None) and auth.still_authorized(None, token)
+        store.db.rollback()
+        assert not store.one("SELECT key FROM kv WHERE key='action_probe'")
+        auth.revoke(cookie)
+        assert not auth.still_authorized(cookie, None)
+        assert auth.still_authorized(None, token)
+        auth.reset_token(bearer=token)
+        assert not auth.still_authorized(None, token)
+    finally:
+        store.close()
+
+
 def test_only_hashes_are_stored_and_session_survives_reopening_and_years(settings, monkeypatch):
     auth, store = make_sessions(settings)
     cookie = auth.issue(settings.admin_token)

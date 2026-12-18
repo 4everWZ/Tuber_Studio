@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Literal
@@ -327,6 +328,7 @@ class OpenedArtifact(StrictModel):
 
 
 class ChatTurn(StrictModel):
+    _owner_authorized: Callable[[], bool] | None = PrivateAttr(default=None)
     opened_artifact: OpenedArtifact | None = Field(default=None, exclude_if=lambda value: value is None)
     request_id: UUID
     message: Text
