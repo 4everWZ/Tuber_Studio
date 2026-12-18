@@ -9,6 +9,7 @@ from typing import Any
 
 from ...core.agent_types import parse_memory_scope
 from ...core.time import coarse_period_for_hour, format_relative_elapsed, safe_zone
+from .live_receipts import public_playback_sql
 
 
 def _has_table(store: Any, table: str) -> bool:
@@ -183,6 +184,7 @@ class AlwaysOnActivityService:
         self,
         character_id: str,
         *,
+        account_id: str,
         tz_name: str,
         now_ts: float,
         limit: int,
@@ -195,6 +197,16 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("character_id = ?")
             params.append(character_id)
+        has_events = _has_table(self.store, "events")
+        live_account = (
+            "COALESCE(json_extract(e.payload, '$.metadata._live_account'), json_extract(e.payload, '$.account_id'), '')"
+        )
+        if has_events:
+            clauses.append(
+                "(NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id=sessions.id) OR "
+                f"EXISTS (SELECT 1 FROM events e WHERE e.session_id=sessions.id AND {live_account}=?))"
+            )
+            params.append(account_id)
         order_col = "started_at" if "started_at" in cols else "rowid"
         where = _as_of(clauses, params, order_col, now_ts)
         rows = self.store.all(
@@ -208,11 +220,11 @@ class AlwaysOnActivityService:
             started_at = float(_row_val(row, "started_at", 0.0) or 0.0)
             completed_turns = 0
             last_activity_at = started_at
-            if has_jobs and sid:
+            if has_jobs and has_events and sid:
                 stat = self.store.one(
-                    "SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM jobs "
-                    "WHERE session_id = ? AND status = 'completed' AND updated_at <= ?",
-                    (sid, now_ts),
+                    "SELECT COUNT(*) AS cnt, MAX(j.updated_at) AS last_at FROM jobs j JOIN events e ON e.id=j.event_id "
+                    f"WHERE j.session_id=? AND j.updated_at <= ? AND {live_account}=? AND {public_playback_sql()}",
+                    (sid, now_ts, account_id),
                 )
                 if stat:
                     completed_turns = int(_row_val(stat, "cnt", 0) or 0)
@@ -380,7 +392,7 @@ class AlwaysOnActivityService:
             else []
         )
         live_sessions = (
-            self._recent_live_sessions(character_id, tz_name=resolved_tz, now_ts=now_ts, limit=limit)
+            self._recent_live_sessions(character_id, account_id=account_id, tz_name=resolved_tz, now_ts=now_ts, limit=limit)
             if self.store is not None
             else []
         )

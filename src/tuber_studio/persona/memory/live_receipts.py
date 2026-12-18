@@ -10,6 +10,18 @@ def private_live_event_sql(payload_column: str) -> str:
     return f"COALESCE(json_extract({payload_column}, '$.platform'), '') IN ('{PRIVATE_LIVE_VOICE_PLATFORM}', '{HANDOFF_PLATFORM}')"
 
 
+def public_playback_sql() -> str:
+    """Predicate for jobs j joined to events e, shared by room recall and activity counts."""
+    return (
+        "j.status='completed' AND LENGTH(TRIM(j.text))>0 "
+        f"AND NOT ({private_live_event_sql('e.payload')}) "
+        "AND COALESCE(e.event_id, '') NOT GLOB 'voice:*' "
+        "AND COALESCE(json_extract(e.payload, '$.type'), '') != 'song' "
+        "AND (json_extract(j.answer_check, '$.fictional_life') IS NULL "
+        "OR json_type(j.answer_check, '$.fictional_life.public')='true')"
+    )
+
+
 def private_live_job_sql(job_id_column: str) -> str:
     return (
         "EXISTS (SELECT 1 FROM jobs private_job JOIN events private_event ON private_event.id=private_job.event_id "

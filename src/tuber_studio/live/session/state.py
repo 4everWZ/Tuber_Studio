@@ -18,6 +18,7 @@ from ...persona.memory.live_receipts import (
     HANDOFF_PLATFORM,
     private_live_event_sql,
     private_live_grounded_sql,
+    public_playback_sql,
 )
 
 try:
@@ -447,13 +448,12 @@ class LiveSessionState:
         character = self.runtime.character
         rows = self.store.all(
             "SELECT j.id AS job_id, j.text AS spoken_text, j.updated_at AS completed_at, "
+            "json_type(j.answer_check, '$.fictional_life.public')='true' AS fictional_context, "
             "e.event_id AS event_id, e.payload AS payload "
             "FROM jobs j JOIN events e ON e.id = j.event_id "
-            "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
-            f"AND NOT ({private_live_event_sql('e.payload')}) "
-            "AND (json_extract(j.answer_check, '$.fictional_life') IS NULL "
-            "OR json_type(j.answer_check, '$.fictional_life.public')='true') "
-            "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song')",
+            "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? "
+            f"AND {public_playback_sql()} "
+            "AND COALESCE(json_extract(e.payload, '$.type'), '') != 'idle'",
             (self.session_id, character["id"], character["version"]),
         )
         scored: list[tuple[int, float, dict[str, Any]]] = []
@@ -483,6 +483,7 @@ class LiveSessionState:
                         "speaker": speaker,
                         "user_text": user_text[:160],
                         "spoken_text": spoken_text[:160],
+                        "fictional_context": bool(row.get("fictional_context")),
                         "at": float(row.get("completed_at") or 0.0),
                     },
                 )

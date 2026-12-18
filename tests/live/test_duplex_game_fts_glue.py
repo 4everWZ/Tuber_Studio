@@ -134,6 +134,12 @@ async def test_confirmed_live_speech_indexes_into_episodic_fts_and_milestone_sch
     assert await live.acknowledge(owner, {"type": "ended", "job_id": job_id, "playback_token": token})
     await _wait_for(lambda: not live.busy)
 
+    turns = live.recall_session_history("防风草都浇好水")["turns"]
+    assert turns[0]["fictional_context"] is story and "北冰洋飞行" not in str(turns)
+    sessions = runtime.activity_state.snapshot(runtime.character["id"])["recent_live_sessions"]
+    assert next(s for s in sessions if s["session_id"] == live.session_id)["completed_turns"] == 1
+    other = runtime.activity_state.snapshot(runtime.character["id"], account_id="unrelated")
+    assert all(s["session_id"] != live.session_id for s in other["recent_live_sessions"])
     fts_hits = recall_history(runtime.store, query="防风草都浇好水", scope="public", limit=5)
     assert any(item["origin"] == "live_spoken_episode" for item in fts_hits["items"])
 
