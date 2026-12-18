@@ -16,6 +16,7 @@ from ...persona.control_specs import (
     fictional_life_enabled,
     memory_dreaming_enabled,
 )
+from ...persona.memory.projection import automatic_public_memory
 from .bus import HeartbeatEvent
 
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -808,15 +809,21 @@ async def run_always_on_maintenance(
             source_list.extend(LifeSource(id="game:" + str(item["game"]) + ":" + str(item["recorded_at"]),
                                           text=json.dumps(item, ensure_ascii=False), scope="public")
                                for item in factual.get("game_milestones", []) if item.get("game"))
-            memory = getattr(runtime, "unified_memory", None)
-            if memory is not None:
-                source_list.extend(LifeSource(id="public_memory:" + str(item["id"]),
-                                              text=str(item["content"]), scope="public")
-                                   for item in memory.for_prompt("public", character_id=char_id, limit=10))
+            projection = automatic_public_memory(
+                runtime, (account_id, char_id, character.get("version")), "fictional_life", limit=10,
+            )
+            source_list.extend(LifeSource(id="public_memory:" + str(item["id"]),
+                                          text=str(item["content"]), scope="public")
+                               for item in projection.items)
             sources = tuple(source for source in source_list
                             if service._source_current(source.model_dump(), account_id, char_id))
 
             def authorized():
+                if projection.audit:
+                    try:
+                        runtime.validate_memory_delivery(projection.audit)
+                    except ValueError:
+                        return False
                 current = getattr(runtime, "character", {}) or {}
                 account = str(getattr(getattr(runtime, "account", None), "display_account_id", lambda: "")() or "")
                 return (fictional_life_enabled(store) and current.get("id") == char_id

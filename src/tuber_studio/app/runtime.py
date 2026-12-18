@@ -48,10 +48,15 @@ from ..persona.context.tools import build_default_tool_registry
 from ..persona.control_specs import always_on_activity_enabled
 from ..persona.memory.activity_state import AlwaysOnActivityService
 from ..persona.memory.core_memory import missing_slots
-from ..persona.memory.daily import DailyMemoryService, MemoryChanged
+from ..persona.memory.daily import DailyMemoryService
 from ..persona.memory.dreaming import MemoryDreamingService
 from ..persona.memory.fictional_life import FictionalLifeService
 from ..persona.memory.fts_index import EpisodicFtsIndex
+from ..persona.memory.projection import (
+    active_memory_scope,
+    automatic_public_memory,
+    validate_memory_projection,
+)
 from ..persona.memory.relationships import Relationships
 from ..persona.memory.sharing import PrivateSharing
 from ..persona.memory.unified import UnifiedMemoryStore
@@ -618,10 +623,9 @@ class Runtime:
         operation = mode in {"comment_draft", "direct_message"}
         context = context or (self.operation_context if operation else self.context)
         provider = self.operation_llm if operation else self.llm
-        evidence = context.memory.retrieve(scope, character, event["text"])
         channel = {"operator_chat": "operator", "live": "live", "comment_draft": "comment",
                    "direct_message": "direct_message"}.get(mode)
-        memory_scope = self.memory_organizer.scope() if channel and hasattr(self, "browsing") else None
+        memory_scope = active_memory_scope(self) if channel else None
         organized = []
         if memory_scope and memory_scope[1:] != (character["id"], character["version"]):
             memory_scope = None
@@ -635,15 +639,19 @@ class Runtime:
                 account, _, resource, thread = comment_scope(scope) or (None, None, None, None)
                 if account != memory_scope[0]:
                     memory_scope = None
-            elif channel == "live" and event.get("account_id") and str(event["account_id"]) != memory_scope[0]:
-                memory_scope = None
-            if memory_scope and channel != "direct_message":
-                organized = self.daily_memory.recall_organized(
-                    memory_scope, channel, event["text"], resource=resource, thread=thread,
-                    participant=event.get("platform_user_id") or event.get("user_id"),
-                )
-        memory_refs = [self.daily_memory.organized_reference(row) for row in organized]
+            elif channel == "live":
+                live_account = (event.get("metadata") or {}).get("_live_account") or event.get("account_id")
+                if live_account and str(live_account) != memory_scope[0]:
+                    memory_scope = None
         preference = self.daily_memory.preference(memory_scope) if memory_scope else None
+        daily_memory_enabled = preference["enabled"] if preference else not hasattr(self, "browsing")
+        evidence = context.memory.retrieve(scope, character, event["text"], **({} if daily_memory_enabled else {"limit": 0}))
+        if memory_scope and daily_memory_enabled and channel != "direct_message":
+            organized = self.daily_memory.recall_organized(
+                memory_scope, channel, event["text"], resource=resource, thread=thread,
+                participant=event.get("platform_user_id") or event.get("user_id"),
+            )
+        memory_refs = [self.daily_memory.organized_reference(row) for row in organized]
         memory_audit = {"organized_memory": memory_refs, "memory_scope": memory_scope, "memory_channel": channel}
 
         def remember_dependency():
@@ -657,8 +665,9 @@ class Runtime:
             unified_items = owner_world.saved
             memory_audit.update(owner_world.audit or {})
         else:
-            unified_items = self.unified_memory.for_prompt("public", character_id=character["id"], limit=15)
-        daily_memory_enabled = preference["enabled"] if preference else not hasattr(self, "browsing")
+            projection = automatic_public_memory(self, memory_scope, channel)
+            unified_items = projection.items
+            memory_audit.update(projection.audit)
         is_live_world_state = (
             mode == "live"
             and isinstance(scope, str)
@@ -774,7 +783,7 @@ class Runtime:
             source_binding = reply_generation_binding(scope, character, event, mode)
             binding = dict(source_binding)
             binding["self_identity"] = generation_identity
-            for key in ("private_sharing", "memory_preference_revision"):
+            for key in ("private_sharing", "memory_preference_revision", "public_saved"):
                 if key in memory_audit:
                     binding[key] = memory_audit[key]
             if memory_refs:
@@ -843,6 +852,7 @@ class Runtime:
             )
         else:
             reply = None
+            self.validate_memory_delivery(memory_audit)
             if isinstance(scene, LiveScene) and scene.current(self.live.session_id):
                 visual = browsing_visual_provider(getattr(self, "browsing", None), self)
                 scene_reply = getattr(visual, "generate_live_reply", None)
@@ -975,17 +985,7 @@ class Runtime:
             self.world_state.validate_story(audit)
             if audit.get("owner_experiences") or audit.get("owner_saved"):
                 self.world_state.validate_owner(audit, self.character)
-        if not audit or not (audit.get("organized_memory") or "memory_preference_revision" in audit or audit.get("handoff")):
-            return
-        scope = tuple(audit["memory_scope"])
-        if scope != self.memory_organizer.scope():
-            raise ValueError("记忆所属账号或角色已切换，请重试")
-        preference = self.daily_memory.preference(scope)
-        if not historical and (audit.get("organized_memory") or "memory_preference_revision" in audit) and (
-            not preference["enabled"] or preference["revision"] != audit.get("memory_preference_revision", 0)
-        ):
-            raise MemoryChanged("生成使用的记忆设置已变更，请重试")
-        self.daily_memory.validate_organized(scope, audit["memory_channel"], audit.get("organized_memory", []))
+        validate_memory_projection(self, audit, historical=historical)
 
     async def control(self, action):
         return await self.live.control(action)

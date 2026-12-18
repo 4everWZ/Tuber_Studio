@@ -15,6 +15,7 @@ from ....persona.context.temporal import (
 )
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.projection import automatic_public_memory
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.comment_evidence import (
     comment_material,
@@ -74,7 +75,9 @@ async def generate_native_comment_reply(
     store = service.store
     self_actor = runtime.identity_snapshot(character, account_id)
     unified = getattr(runtime, "unified_memory", None)
-    unified_public = unified.for_prompt("public", character_id=character["id"], limit=15) if unified is not None else []
+    projection = automatic_public_memory(
+        runtime, (str(account_id or ""), character["id"], character["version"]), "comment",
+    )
     timeline_data = comment_thread(
         store,
         row["video_id"],
@@ -142,7 +145,7 @@ async def generate_native_comment_reply(
         self_actor=self_actor,
         operating_account=self_actor,
         actor_identity=bound.get("actor_identity"),
-        memories=unified_public,
+        memories=projection.items,
         memory_scope="public",
         activity_state=activity_summary,
         memories_in_user=True,
@@ -216,7 +219,11 @@ async def generate_native_comment_reply(
         "self_identity": generation_identity,
         "source_sha256": content_hash(event),
         "video_context": content_hash(video_context),
+        **projection.audit,
     }
+
+    def guard():
+        runtime.validate_memory_delivery(projection.audit)
 
     async def invoke_native(_packet, *, web_fetch=None):
         res = await run_tool_session(
@@ -227,6 +234,7 @@ async def generate_native_comment_reply(
             tool_names=tool_names,
             spoken_kind="comments",
             terminal_tool=comment_reply_tool(),
+            guard=guard,
             max_output_tokens=service.settings.data["omni"].get("operations_max_tokens", 1024),
         )
         if res.terminal_issue:
@@ -265,12 +273,13 @@ async def generate_native_comment_reply(
         validate=validate_result,
         diagnose=diagnose_result,
         max_tokens=service.settings.data["omni"].get("operations_max_tokens", 1024),
-        guard=lambda: None,
+        guard=guard,
         context_data={"source": rendered[-1]["content"]},
         reuse_completed=False,
         allow_web_fetch=False,
     )
 
+    guard()
     if result.get("action") == "skip":
         return None, {
             "generation_identity": generation_identity,
@@ -307,6 +316,7 @@ async def generate_native_comment_reply(
         ),
     )
     check = {
+        **projection.audit,
         "generation_identity": generation_identity,
         "output": diag,
         "video_context": video_context,

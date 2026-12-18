@@ -15,6 +15,7 @@ from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme
 from ....persona.interaction import Interaction
+from ....persona.memory.projection import automatic_public_memory
 from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
@@ -743,6 +744,18 @@ class DirectMessagesDrafterMixin:
         }
         snapshot = runtime_identity(self.runtime, character, draft["account_id"])
         binding["self_identity"] = snapshot
+        memory_scope = (str(draft["account_id"]), character["id"], character["version"])
+        projection = automatic_public_memory(self.runtime, memory_scope, "direct_message")
+        memory_audit = dict(projection.audit)
+
+        def record_dependency():
+            memory_audit.update(memory_scope=memory_scope, memory_channel="direct_message",
+                                memory_preference_revision=projection.revision)
+
+        extra = []
+        if projection.items:
+            extra.append({"role": "user", "kind": "context", "content": "已保存的公开记忆：\n" +
+                          "\n".join(f"- {item['content']}" for item in projection.items)})
         messages = await self.runtime.operation_context.prepare(
             scope,
             character,
@@ -750,7 +763,12 @@ class DirectMessagesDrafterMixin:
             relationship,
             "direct_message",
             output_tokens=maximum,
+            daily_memory_enabled=projection.enabled,
+            evidence=None if projection.enabled else {},
+            on_memory=record_dependency,
+            extra=extra,
         )
+        binding.update(memory_audit)
         sharing = getattr(self.runtime, "private_sharing", None)
         shared = sharing.project_message(character, event) if sharing else None
         if shared:
@@ -798,6 +816,7 @@ class DirectMessagesDrafterMixin:
             return result
 
         def guard():
+            self.runtime.validate_memory_delivery(memory_audit)
             if shared:
                 self._check_sharing(draft, binding)
             if (
@@ -838,6 +857,7 @@ class DirectMessagesDrafterMixin:
                 else None
             ),
         )
+        guard()
         if not shared and getattr(decision, "text", ""):
             schedule_runtime_post_turn(
                 self.runtime,
@@ -852,6 +872,7 @@ class DirectMessagesDrafterMixin:
                 source_id=str(event.get("event_id") or "") or None,
             )
         return decision, {
+            **memory_audit,
             **({"private_sharing": shared[1]} if shared else {}),
             "generation_identity": snapshot,
             "output": {

@@ -13,6 +13,7 @@ from ....persona.context.temporal import (
 )
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.projection import automatic_public_memory
 from ...kernel.control import resolve_operation_actor
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
@@ -85,7 +86,9 @@ async def generate_native_dm_reply(
     sharing = getattr(runtime, "private_sharing", None)
     shared = sharing.project_message(character, event) if sharing else None
     # The base stays public. An authorized item belongs only to the recipient branch.
-    unified_public = unified.for_prompt("public", character_id=character["id"], limit=15) if unified is not None else []
+    projection = automatic_public_memory(
+        runtime, (str(draft["account_id"]), character["id"], character["version"]), "direct_message",
+    )
     peer_uid = str(draft["platform_user_id"])
     peer_name = str(draft.get("display_name") or "")
     peer_identity = resolve_operation_actor(
@@ -118,7 +121,7 @@ async def generate_native_dm_reply(
         channel="direct_message",
         self_actor=snapshot,
         operating_account=snapshot,
-        memories=unified_public,
+        memories=projection.items,
         memory_scope="public",
         activity_state=activity_summary,
         memories_in_user=True,
@@ -168,11 +171,13 @@ async def generate_native_dm_reply(
         "conversation_sha256": event.get("conversation_sha256") or content_hash(event.get("conversation") or ()),
         "self_identity": snapshot,
         "peer_tier": peer_identity["tier"],
+        **projection.audit,
     }
     if shared:
         binding["private_sharing"] = shared[1]
 
     def guard():
+        runtime.validate_memory_delivery(projection.audit)
         if shared:
             service._check_sharing(draft, binding)
         if runtime.character["id"] != character["id"] or runtime_identity(runtime, character, draft["account_id"]) != snapshot:
@@ -187,6 +192,7 @@ async def generate_native_dm_reply(
             tool_names=("skip_reply",) if shared else DM_TOOL_NAMES,
             spoken_kind="direct_message",
             max_output_tokens=maximum,
+            guard=guard,
         )
         return {
             "action": res.action,
@@ -226,7 +232,9 @@ async def generate_native_dm_reply(
         reuse_completed=False,
         allow_web_fetch=False,
     )
+    guard()
     return decision, {
+        **projection.audit,
         **({"private_sharing": shared[1]} if shared else {}),
         "generation_identity": snapshot,
         "continuation": audit,

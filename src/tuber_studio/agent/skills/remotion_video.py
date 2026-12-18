@@ -22,6 +22,7 @@ from ...infra.media.creative_space import budget
 from ...infra.web_client.fetch import fetch_excerpt
 from ...operations import facade as _ops
 from ...persona.memory.daily.models import contains_memory_credential
+from ...persona.memory.projection import automatic_public_memory
 from ...persona.self_model import build_self_model_system_message
 from . import remotion_assets as _ra
 from . import remotion_audio_qc as _raqc
@@ -353,8 +354,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
         if candidate_bvids:
             by_bv = {item["bvid"]: item for item in candidates}
             candidates = [by_bv.get(bv) or {"bvid": bv, "title": f"视频 {bv}", "url": f"https://www.bilibili.com/video/{bv}", "summary": topic, "source_kind": "watched_video", "scope": "public"} for bv in candidate_bvids]
-        unified = getattr(self.runtime, "unified_memory", None)
-        return candidates, (unified.for_prompt("public", character_id=character_id, limit=10) if unified is not None else [])
+        scope = (self._account_id(), character_id, self._current_character().get("version"))
+        return candidates, list(automatic_public_memory(self.runtime, scope, "video", limit=10).items)
 
     @staticmethod
     def _validate_and_normalize_scene_memes(plan: VideoScriptPlan, catalog: list[dict[str, Any]]) -> VideoScriptPlan:

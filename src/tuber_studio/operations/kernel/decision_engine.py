@@ -14,6 +14,7 @@ from ...core.store import dump
 from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
+from ...persona.memory.projection import automatic_public_memory
 from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
 from .comment_evidence import cited_video_segments, comment_material, comment_video_context
@@ -189,15 +190,15 @@ class ResponseEngine:
         if participants_only:
             return bound
         root_id = (thread.get("addressing") or {}).get("source_root_comment_id") or target.get("root")
-        unified_store = getattr(self.browsing.runtime, "unified_memory", None)
-        unified = unified_store.for_prompt("public", character_id=character["id"], limit=15) if unified_store is not None else []
-        if unified:
-            bound["unified_public_memories"] = [item["content"] for item in unified]
         memory = self.browsing.runtime.daily_memory
         scope = (str(row.get("account_id") or ""), character["id"], character["version"])
-        preference = memory.preference(scope)
-        if not preference["enabled"]:
+        for key in ("unified_public_memories", "own_public_experiences", "_memory_audit"):
+            bound.pop(key, None)
+        projection = automatic_public_memory(self.browsing.runtime, scope, "comment")
+        if not projection.enabled:
             return bound
+        if projection.items:
+            bound["unified_public_memories"] = [item["content"] for item in projection.items]
         if target.get("bvid") and (root_id or source.get("comment_id")):
             bound["own_public_experiences"] = memory.context(
                 character, video_id=target["bvid"], thread_id=root_id, comment_id=source.get("comment_id")
@@ -222,11 +223,11 @@ class ResponseEngine:
                     }
                     for item in memories
                 )
-        if bound.get("own_public_experiences"):
-            bound["_memory_audit"] = {
+        if bound.get("own_public_experiences") or projection.items:
+            bound["_memory_audit"] = projection.audit | {
                 "memory_scope": scope,
                 "memory_channel": "comment",
-                "memory_preference_revision": preference["revision"],
+                "memory_preference_revision": projection.revision,
                 "organized_memory": [memory.organized_reference(item) for item in memories],
             }
         return bound

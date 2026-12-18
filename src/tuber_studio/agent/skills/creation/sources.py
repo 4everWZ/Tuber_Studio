@@ -7,6 +7,7 @@ from ....core.models import content_hash
 from ....core.plugins import PluginMeta
 from ....core.video_creation import Topic
 from ....operations.facade import latest_completed_video
+from ....persona.memory.projection import automatic_public_memory
 
 
 class Source:
@@ -67,7 +68,7 @@ class PublicExperiences(Source):
     meta = PluginMeta(id="public_experiences", domain="video_topic", name="角色公开经历与兴趣")
 
     def topics(self, scope, now):
-        memories = self.runtime.unified_memory.for_prompt("public", character_id=scope.character_id, limit=10)
+        memories = automatic_public_memory(self.runtime, scope.key(), "video", limit=10).items
         return [
             Topic(
                 id="memory:" + str(m["id"]),

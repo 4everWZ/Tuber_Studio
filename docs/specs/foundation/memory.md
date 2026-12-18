@@ -2,6 +2,8 @@
 
 ## 用户身份与长期记忆
 
+公开互动、外部私信、直播、虚构日常和视频选题从同一入口按当前账号、角色版本、用途与记忆设置自动引用公开条目。关闭自动引用后，已保存的条目仍可显式查询。公开评论和私信的生成与提交前、直播回复交付前，按生成时记录的偏好版本、来源 ID 和内容版本复核。撤回、改为私有、删除、切换账号或角色后，依赖旧条目的待发稿失效。已送达的回执和同一事件的防重记录保留。
+
 记忆系统采用严格隔离的**双层结构**：
 
 - **Layer 1（常驻精炼记忆，`UnifiedMemoryStore` / `memories` 表）：** 保存经筛选的长期核心事实与偏好，默认软上限 `DEFAULT_MEMORY_LIMIT = 100` 条（超限时界面提示，保留 `1–1000` 字符与防凭据校验）。每条强制绑定 `scope`（`owner` 仅号主私聊／私有任务可读，绝不进入评论、私信、动态或 Remotion 公开制片；`public` 仅公开互动与公开作品可读）及 `character_id`。支持模型通过原生工具（`save_memory` / `update_memory` / `delete_memory`）与前端「管理记忆」弹窗（`ManageMemoriesModal`，提供 `/api/v1/persona/memories` 列表、`N / 100` 容量条、作用域筛选、来源徽标筛选、增改停删、`POST /api/v1/persona/memories/clear` 与 `POST /api/v1/persona/memories/purge-migrated`）管理。启动时不自动迁移旧表，遗留 `mig:*` 条目仅在历史库存在时展示「清理历史遗留迁移记录」按钮。

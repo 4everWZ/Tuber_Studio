@@ -143,7 +143,7 @@ async def refresh_intent_identity(publisher, identity, automatic):
     model_target = {
         key: value
         for key, value in target.items()
-        if key not in {"generation_identity", "source_event", "source_discussion", "comment_materials"}
+        if key not in {"generation_identity", "source_event", "source_discussion", "comment_materials", "memory_audit"}
     }
     if row["kind"] == "reply_public":
         cited = set(row["evidence"])
@@ -190,12 +190,14 @@ async def refresh_intent_identity(publisher, identity, automatic):
             **({"comment_materials": comment_materials} if comment_materials else {}),
         },
     )
+    memory_audit = data.pop("_memory_audit", None)
     response_input = ResponseDecisionInput(data)
     _, messages, schema = engine._model_input(
         request, ResponseDecision, data, RESPONSE_INSTRUCTION, response_input=response_input
     )
 
     def guard():
+        browsing.runtime.validate_memory_delivery(memory_audit)
         fresh = browsing.repo.decode(browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,)))
         if not fresh or any(fresh[key] != row[key] for key in ("text", "status", "target")):
             raise ValueError("身份更新期间候选已变化，未覆盖")
@@ -218,7 +220,7 @@ async def refresh_intent_identity(publisher, identity, automatic):
         wire, audit = await generate_with_recovery(
             browsing.runtime,
             channel="generation.browsing_identity",
-            identity=identity + ":" + current["identity_version"],
+            identity=identity + ":" + current["identity_version"] + (":" + content_hash(memory_audit) if memory_audit else ""),
             binding={
                 "task": "generation",
                 "account_id": account,
@@ -227,6 +229,7 @@ async def refresh_intent_identity(publisher, identity, automatic):
                 if comment_materials
                 else content_hash(thread),
                 "self_identity": current,
+                **({"memory_audit": memory_audit} if memory_audit else {}),
             },
             character=character,
             messages=messages,
@@ -241,6 +244,9 @@ async def refresh_intent_identity(publisher, identity, automatic):
         if response.action != "reply_public":
             raise ValueError("身份更新后选择暂不发送：" + (response.explanation or response.reason))
         target = target | {"generation_identity": current}
+        target.pop("memory_audit", None)
+        if memory_audit:
+            target["memory_audit"] = memory_audit
         if target.get("mentions"):
             target["mentions"] = rebase_mentions(response.text, target["mentions"])
         if audit:
