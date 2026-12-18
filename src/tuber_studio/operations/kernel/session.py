@@ -102,6 +102,7 @@ async def _call_single_turn(
     tools: list[dict[str, Any]],
     *,
     tool_choice: str = "auto",
+    parallel_tool_calls: bool | None = None,
     max_output_tokens: int | None = None,
     thinking: bool = True,
     responses_client: Any = None,
@@ -111,6 +112,7 @@ async def _call_single_turn(
     """Dispatch one Responses-style model turn with clean test-stub compatibility."""
     messages = render_openai_messages(tree, branch_id)
     responses_input = to_responses_input(messages)
+    parallel = {} if parallel_tool_calls is None else {"parallel_tool_calls": parallel_tool_calls}
 
     async def create(client, budget):
         options = {
@@ -119,6 +121,7 @@ async def _call_single_turn(
             "store": False,
             "thinking": thinking,
             "max_output_tokens": budget,
+            **parallel,
         }
         wire = responses_input
         context = getattr(runtime, "operation_context", None)
@@ -168,6 +171,7 @@ async def _call_single_turn(
                     tool_choice=tool_choice,
                     messages=messages,
                     max_output_tokens=max_output_tokens,
+                    **parallel,
                 )
                 if inspect.isawaitable(res):
                     res = await res
@@ -281,6 +285,8 @@ async def run_tool_session(
                 branch_id,
                 available_tools,
                 tool_choice=tool_choice,
+                # A terminal submission must stand alone, including on the last round.
+                parallel_tool_calls=False if terminal_tool else None,
                 max_output_tokens=effective_max_output_tokens,
                 thinking=thinking,
                 responses_client=responses_client,
