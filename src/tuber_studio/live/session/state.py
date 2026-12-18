@@ -20,6 +20,7 @@ from ...persona.memory.live_receipts import (
     private_live_grounded_sql,
     public_playback_sql,
 )
+from ..replay.events import observe
 
 try:
     from ...persona.control_specs import clear_persona_overrides as _clear_persona_overrides
@@ -693,6 +694,7 @@ class LiveSessionState:
             if self.rundown.active and self.rundown.paused:
                 self.rundown.resume()
         elif action == "stop":
+            observe(self.runtime, "live_ended")
             self.state = "stopped"
             self.store.set(ACTIVE_LIVE_SESSION_KEY, None)
             self._wind_down = None

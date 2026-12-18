@@ -486,6 +486,7 @@ class Runtime:
 
     async def close(self):
         await self.agenda.close()
+        self.replays.release_hold()
         await self.heartbeat.close()
         await self.operation_images.close()
         tasks = [
@@ -528,6 +529,7 @@ class Runtime:
         while True:
             await asyncio.sleep(60)
             self.daily_memory.update_active_timestamp()
+            self.replays.maintain_safely()
             last = (self.retention.last_result or {}).get("completed_at", 0)
             if time.time() - last >= INTERVAL_SECONDS:
                 try:

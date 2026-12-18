@@ -14,10 +14,15 @@ from ..agent.skills.video_plugins import register_all_video_plugins
 from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
+from ..core.replay import HighlightSelector, ReplayMediaPlugin
 from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..live.plugins.registry import LivePluginRegistryAdapter
+from ..live.replay.activity import HighlightActivity
+from ..live.replay.extensions import LocalMedia
+from ..live.replay.highlights import RepeatedTopic
+from ..live.replay.service import ReplayService
 from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
@@ -78,6 +83,7 @@ def _runtime_snapshot(runtime: Any) -> dict[str, Any]:
 
 def wire_media_services(runtime):
     runtime.creative_space = CreativeSpace(runtime)
+    runtime.replays = ReplayService(runtime)
 
 
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
@@ -89,6 +95,13 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         activities.register(activity(runtime))
     if getattr(store, "db", None) is not None:
         activities.register(VideoActivityPlugin(runtime))
+        activities.register(HighlightActivity(runtime))
+    media: PluginRegistry[ReplayMediaPlugin] = PluginRegistry("replay_media", store=store)
+    media.register(LocalMedia())
+    hub.register_registry("replay_media", media)
+    highlights: PluginRegistry[HighlightSelector] = PluginRegistry("highlight_selector", store=store)
+    highlights.register(RepeatedTopic())
+    hub.register_registry("highlight_selector", highlights)
     hub.register_registry("activity", activities)
 
     channel_registry = ChannelPluginRegistry(store=store)

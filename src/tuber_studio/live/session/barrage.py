@@ -11,6 +11,7 @@ from ...core.identity import resolve_actor_identity
 from ...core.models import LiveReply, LiveSkipDecision, Reply
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..activity_filter import ActivitySummary, LiveActivityFilter
+from ..replay.events import observe
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
 
@@ -142,6 +143,7 @@ class LiveSessionBarrageMixin:
                 and event.platform not in {HANDOFF_PLATFORM, "game_delta"}
                 and (text := clean_barrage(event.text))
             ):
+                observe(self.runtime, "barrage", event, text)
                 self.recent_barrage.append({
                     "platform": event.platform,
                     "room_id": event.room_id,

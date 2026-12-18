@@ -32,6 +32,7 @@ from tuber_studio.live.facade import (
     SongRequestSettings,
     TurtleSoupRule,
 )
+from tuber_studio.live.replay.models import ReplayPolicy
 from tuber_studio.live.session.rundown import DrawAndGuessFineSettings, TurtleSoupFineSettings
 from tuber_studio.operations.facade import (
     OPERATIONS_INTERNAL_ONLY_FIELDS,
@@ -72,7 +73,7 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
         DomainCoverageSpec(
             domain="system",
             provider_factory=SystemControlProvider,
-            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy),
+            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy),
         ),
         DomainCoverageSpec(
             domain="live",
@@ -142,6 +143,8 @@ _PROTECTED_TARGETS = {
         "system.video.auto_publish_enabled": "VideoProductionPolicy.auto_publish_enabled",
         "system.video.submit": StageOrPublishVideoArgs.__name__,
         "system.cache.clear": None,
+        "system.replay.cleanup": None,
+        "system.replay.protect": None,
         "system.provider_credentials": None,
         "system.gateway_endpoint": None,
         "system.bilibili_login": None,

@@ -11,6 +11,7 @@ from ...core.models import Event
 from ...core.store import dump
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_episode
 from ..media import inspect_wav
+from ..replay.events import observe
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
 
@@ -171,10 +172,12 @@ class LiveSessionHandoffMixin:
                 **self.overlay_character(self.runtime.character),
             }
         )
+        observe(self.runtime, "connected")
         return owner
 
     async def detach_overlay(self, owner):
         if owner and owner == self.overlay_id:
+            observe(self.runtime, "disconnected")
             self.overlay, self.overlay_id = None, None
             await self.cancel_current("overlay断线，任务取消且不重播")
             self.wake.set()
@@ -212,8 +215,10 @@ class LiveSessionHandoffMixin:
                 self.timings["first_audio_ms"] = max(0, round((time.time() - received_at) * 1000))
             if self.playback:
                 self.playback["started"] = True
+                observe(self.runtime, "played", job["id"], self.playback, started=True)
             return True
         if data.get("type") == "ended" and job["status"] == "playing" and self.playback:
+            observe(self.runtime, "played", job["id"], self.playback, started=False)
             self.spoken_parts.append(self.playback["text"])
             if not self.playback["final_segment"]:
                 self.store.update_job(job["id"], status="synthesizing", playback_token=None)
@@ -329,6 +334,7 @@ class LiveSessionHandoffMixin:
             self.media_changed.set()
             return True
         if data.get("type") == "failed" and job["status"] not in TERMINAL:
+            observe(self.runtime, "playback_stopped")
             message = "浏览器播放失败，请检查自动播放权限／音频设备"
             self.store.update_job(
                 job["id"], status="failed", error=message

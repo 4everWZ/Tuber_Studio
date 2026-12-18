@@ -29,6 +29,8 @@ PluginDomain = Literal[
     "video_audio_pack",
     "skill",
     "activity",
+    "replay_media",
+    "highlight_selector",
     "live",
 ]
 PluginOrigin = Literal["builtin", "local_dir", "entry_point"]

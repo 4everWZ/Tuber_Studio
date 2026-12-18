@@ -12,6 +12,7 @@ from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
 from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
+from ..replay.events import observe
 from .state import (
     ACTIVE_LIVE_SESSION_KEY,
     HANDOFF_PLATFORM,
@@ -87,6 +88,7 @@ class LiveSessionRunnerMixin:
         if task and not task.done():
             task.cancel()
         self.playback_done.set()
+        observe(self.runtime, "playback_stopped")
         self.playback = None
         self.media_changed.set()
         self.online_songs.sync()
@@ -114,6 +116,7 @@ class LiveSessionRunnerMixin:
         if task and not task.done():
             task.cancel()
         self.playback_done.set()
+        observe(self.runtime, "playback_stopped")
         self.playback = None
         self.media_changed.set()
         self.online_songs.sync()
@@ -317,6 +320,7 @@ class LiveSessionRunnerMixin:
             await self.send_overlay({"type": "scene", "scene": after_scene})
 
     async def _finalize_wind_down(self) -> None:
+        observe(self.runtime, "live_ended")
         self.state = "stopped"
         self.store.set(ACTIVE_LIVE_SESSION_KEY, None)
         self.cognitive_brain.invalidate()

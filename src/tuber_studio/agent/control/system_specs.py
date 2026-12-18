@@ -15,7 +15,7 @@ from ...core.control_plane import (
     RiskTier,
 )
 from ...infra.media.control_specs import CACHE_CLEANUP_SPEC, CACHE_CONTROL_SPECS
-from ...live.facade import live_facade
+from ...live.facade import REPLAY_CONTROL_SPECS, REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
 from ..agenda.control_specs import AGENDA_CONTROL_SPECS
 from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
@@ -334,6 +334,19 @@ def _sanitized_operations_health(runtime: Any) -> tuple[dict[str, Any], dict[str
     return quotas, ops_health
 
 
+def _creative_capacity(runtime):
+    space = getattr(runtime, "creative_space", None)
+    if space is None:
+        return {}
+    try:
+        return space.status().model_dump(include={
+            "quota_bytes", "used_bytes", "reserved_bytes", "available_bytes", "protected_bytes",
+            "reclaimable_bytes", "over_quota_bytes",
+        })
+    except (OSError, ValueError):
+        return {"unavailable": True}
+
+
 def _health_summary(runtime: Any) -> dict[str, Any]:
     settings = getattr(runtime, "settings", None)
     data = getattr(settings, "data", None) if settings is not None else None
@@ -447,6 +460,7 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
         },
         "operations": operations_health,
         "quotas": quotas,
+        "creative_space": _creative_capacity(runtime),
         "overrides": {
             "live": live_overrides,
             "operations": operations_health["active_overrides"],
@@ -466,6 +480,7 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
 
 _POLICIES = {
     "agenda": AGENDA_CONTROL_SPECS,
+    "replays": REPLAY_CONTROL_SPECS,
     "heartbeat": HEARTBEAT_CONTROL_SPECS,
     "cache": CACHE_CONTROL_SPECS,
     "remotion_skill": VIDEO_CONTROL_SPECS,
@@ -493,6 +508,7 @@ _SPECS: tuple[ControlFieldSpec, ...] = (
     *(spec for specs in _POLICIES.values() for spec in specs),
     VIDEO_SUBMISSION_SPEC,
     CACHE_CLEANUP_SPEC,
+    *REPLAY_OWNER_ACTIONS,
     ControlFieldSpec(
         domain="system",
         target="system.health",

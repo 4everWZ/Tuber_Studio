@@ -51,6 +51,7 @@ from .music.singing import SingingResult
 from .music.song_component import SongComponent
 from .music.song_download import public_address
 from .options import LiveLookup, LiveOptions, WeatherLocation
+from .replay.control_specs import REPLAY_CONTROL_SPECS, REPLAY_OWNER_ACTIONS
 from .scene import LiveScene
 from .session import (
     HANDOFF_PLATFORM,
@@ -82,6 +83,8 @@ from .session.schedules import LiveScheduleCreate, LiveSchedules, LiveScheduleUp
 from .studio import room_feed
 
 __all__ = [
+    "REPLAY_CONTROL_SPECS",
+    "REPLAY_OWNER_ACTIONS",
     "ChatEntryConfig",
     "CognitiveBrief",
     "ColdRoomDirector",

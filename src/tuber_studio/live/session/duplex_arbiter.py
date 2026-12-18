@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from ...core.models import Event
+from ..replay.events import observe
 
 LOGGER = logging.getLogger(__name__)
 
@@ -375,6 +376,8 @@ class DuplexArbiter:
                         raise
                 finally:
                     self.session.current_id, self.session.task = None, None
+                    if self.session.playback:
+                        observe(self.session.runtime, "playback_stopped")
                     self.session.playback = None
                     self.session.online_songs.sync()
             if self.session.state == "winding_down":

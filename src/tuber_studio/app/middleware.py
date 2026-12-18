@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request
 
 from ..core.auth import COOKIE_MAX_AGE, COOKIE_NAME
+from ..core.replay import SEGMENT_BYTES
 from ..live.facade import MAX_UPLOAD
 from ..persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
 from ..persona.characters.references import MAX_BYTES as MAX_REFERENCE_BYTES
@@ -138,6 +139,8 @@ def register_http_middleware(app, auth: AuthContext, sessions, *, call_guards=No
                 if meme_upload
                 else DEFAULT_JSON_LIMIT
             )
+            if path == "/api/v1/live/replays/segments" and request.method == "POST":
+                uploading, limit = True, SEGMENT_BYTES
             reference_upload = request.method == "PUT" and path.startswith(REFERENCE_PREFIX + "/")
             if reference_upload:
                 limit = MAX_REFERENCE_BYTES
