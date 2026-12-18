@@ -112,7 +112,9 @@ def register_all_routes(
     register_control_routes(app, runtime, operator_chat, auth.require_admin)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_plugin_routes(app, runtime, auth)
-    register_persona_routes(app, settings, runtime, store, comments, memes, auth.require_admin)
+    register_persona_routes(
+        app, settings, runtime, store, comments, memes, auth.require_admin, admin_guard=auth.admin_guard,
+    )
     register_agenda_routes(app, runtime, auth.require_admin)
     register_replay_routes(app, runtime, auth.require_admin)
     register_interaction_routes(app, runtime, auth.require_admin)

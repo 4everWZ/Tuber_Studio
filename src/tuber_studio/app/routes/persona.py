@@ -31,11 +31,10 @@ from ...agent.tasks.history import history_preference
 from ...core.config import atomic_bytes
 from ...core.control_plane import ControlOp
 from ...core.meter import budgeted_call
-from ...core.models import DEFAULT_CHARACTER_MANIFEST, BilibiliOwner, Character, StrictModel, content_hash
-from ...core.store import character_card, dump, editable_character
+from ...core.models import DEFAULT_CHARACTER_MANIFEST, BilibiliOwner, StrictModel, content_hash
+from ...core.store import CharacterConflict, character_card, dump
 from ...infra.inference.providers import public_error
 from ...infra.media.creative_space import budget
-from ...infra.platforms.bilibili.account import space_uid
 from ...live.facade import live_facade
 from ...operations import facade as _ops_facade
 from ...persona.assets.harvester import (
@@ -59,6 +58,7 @@ from ...persona.assets.illustration_policy import (
 from ...persona.assets.memes import INTERACTION_LABEL_FIELDS, MemeLabelEdit, MemeLabels
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
 from ...persona.characters import references as _refs
+from ...persona.characters.editing import CharacterInputError, character_editor
 from ...persona.characters.pets import PetSelection
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
@@ -91,12 +91,13 @@ class SceneModeUpdate(StrictModel):
     scope: Literal["persistent", "session"] | None = None
 
 
-def register_persona_routes(app, settings, runtime, store, comments, memes, require_admin) -> None:
+def register_persona_routes(app, settings, runtime, store, comments, memes, require_admin, *, admin_guard=None) -> None:
     """Register all `/api/v1/persona/*` routes."""
     deps = [Depends(require_admin)]
     prefix = "/api/v1/persona"
     rk = {"dependencies": deps, "responses": ERROR_RESPONSES, "tags": ["persona"]}
-    character_writes = asyncio.Lock()
+    editor = character_editor(runtime)
+    character_writes = editor.lock
 
     def memory_scope(expected=None):
         scope = runtime.memory_organizer.scope()
@@ -202,8 +203,10 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         return [character_card(store.web_character(card)) for card in store.deleted_characters()]
 
     @app.get(prefix + "/characters/{character_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def get_character(character_id: str):
-        return character_card(store.web_character(store.persona_defaults(store.managed_character(character_id))))
+    async def get_character(character_id: str, response: Response):
+        card, revision = editor.read(character_id)
+        response.headers["ETag"] = f'"{revision}"'
+        return card
 
     @app.get(
         prefix + "/characters/{character_id}/bilibili-owner",
@@ -220,59 +223,28 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             raise HTTPException(422, str(error)) from error
 
     @app.put(prefix + "/characters/{character_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def save_character(character_id: str, data: dict = Body(...)):
-        async with character_writes:
-            current = store.managed_character(character_id)
-            card = editable_character(data)
-            card.pop("version", None)
-            card["id"] = character_id
-            if "display_name" in card and card["display_name"] is None:
-                card["display_name"] = ""
-            if isinstance(card.get("name"), str):
-                card["name"] = card["name"].strip()
-            previous_owner = current.get("bilibili_owner")
-            owner = card.get("bilibili_owner", previous_owner)
-            if owner is not None:
-                account = owner.get("uid") if isinstance(owner, dict) else owner
-                try:
-                    if not isinstance(account, str) or len(account) > 2048:
-                        raise ValueError("请输入 B 站 UID 或个人空间链接")
-                    uid = space_uid(account)
-                    alt_uids = owner.get("alt_uids") if isinstance(owner, dict) else None
-                    if owner == previous_owner:
-                        card["bilibili_owner"] = previous_owner
-                    elif isinstance(previous_owner, dict) and uid == previous_owner.get("uid"):
-                        verified_owner = dict(previous_owner)
-                        if alt_uids is not None:
-                            verified_owner["alt_uids"] = alt_uids
-                        else:
-                            verified_owner.pop("alt_uids", None)
-                        card["bilibili_owner"] = verified_owner
-                    else:
-                        verified_owner = (await runtime.account.owner_profile(uid)).model_dump()
-                        if alt_uids is not None:
-                            verified_owner["alt_uids"] = alt_uids
-                        card["bilibili_owner"] = verified_owner
-                except ValueError as error:
-                    raise HTTPException(422, [{"field": "bilibili_owner", "message": str(error)}]) from error
-            try:
-                validated = Character.model_validate(card).model_dump()
-            except ValidationError as error:
-                raise HTTPException(
-                    422, [{"field": item["loc"][0], "message": item["msg"]} for item in error.errors()]
-                ) from error
-            try:
-                settings.voice(validated["voice_profile"])
-            except ValueError as error:
-                raise HTTPException(422, [{"field": "voice_profile", "message": str(error)}]) from error
-            if not settings.assets(validated):
-                raise HTTPException(422, [{"field": "avatar_manifest", "message": "素材清单无效或为空"}])
-            active = runtime.character
-            result = store.replace_character(validated)
-            result = store.persona_defaults(result)
-            if active["id"] == character_id and character_card(active) != character_card(result):
-                await runtime.activate(character_id)
-            return character_card(store.web_character(result))
+    async def save_character(character_id: str, request: Request, response: Response, data: dict = Body(...)):
+        current = admin_guard(request) if admin_guard else None
+
+        def verify():
+            if current and not current():
+                raise HTTPException(403, "号主授权已撤回")
+
+        expected = request.headers.get("if-match")
+        if expected is not None:
+            expected = expected.strip().removeprefix('"').removesuffix('"')
+        try:
+            card, revision = await editor.save_manual(character_id, data, expected, verify=verify)
+        except CharacterConflict as error:
+            raise HTTPException(412, str(error)) from error
+        except CharacterInputError as error:
+            raise HTTPException(422, [{"field": error.field, "message": str(error)}]) from error
+        except ValidationError as error:
+            raise HTTPException(
+                422, [{"field": item["loc"][0], "message": item["msg"]} for item in error.errors()]
+            ) from error
+        response.headers["ETag"] = f'"{revision}"'
+        return card
 
     @app.post(
         prefix + "/characters/{character_id}/activate", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"]
