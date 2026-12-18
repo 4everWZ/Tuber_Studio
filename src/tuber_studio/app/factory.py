@@ -48,6 +48,7 @@ from .routes import (
 from .routes.agenda import register_agenda_routes
 from .routes.interactions import register_interaction_routes
 from .routes.replays import register_replay_routes
+from .routes.resources import register_resource_routes
 from .routes.social import register_social_routes
 from .runtime import Runtime
 from .web_mount import WebMount
@@ -110,6 +111,7 @@ def register_all_routes(
     app.state.operator_chat = operator_chat
     register_observation_routes(app, runtime, store, browsing, dynamics, auth.require_admin)
     register_control_routes(app, runtime, operator_chat, auth.require_admin)
+    register_resource_routes(app, runtime, auth)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_plugin_routes(app, runtime, auth)
     register_persona_routes(

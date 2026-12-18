@@ -5,10 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from ..agent.control.owner_command import OwnerSettingCommand
+from ..agent.control.resources import ResourceService
+from ..agent.control.updates import ControlUpdates
 from ..agent.observations.registry import (
     ObservationPluginRegistry,
     register_builtin_observation_plugins,
 )
+from ..agent.observations.resource_changes import ResourceChanges
 from ..agent.skills.comment_command import VideoCommentCommand
 from ..agent.skills.creation.factors import OpeningTrim, Timing
 from ..agent.skills.creation.service import VideoEvolution
@@ -20,6 +23,7 @@ from ..agent.skills.creation.sources import (
     PublicExperiences,
     PublicStories,
 )
+from ..agent.skills.resource_command import ResourceCommand
 from ..agent.skills.video_activity import VideoActivityPlugin
 from ..agent.skills.video_plugins import register_all_video_plugins
 from ..agent.social.service import SocialService
@@ -42,6 +46,8 @@ from ..live.replay.service import ReplayService
 from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
+from ..persona.characters.editing import character_editor
+from ..persona.characters.resource import CharacterResource
 from ..persona.memory.observations import ObservationLedger
 from .live_topics import public_roast_topics
 
@@ -50,6 +56,7 @@ _GENERIC_DOMAINS: tuple[PluginDomain, ...] = (
     "video_media_slot",
     "video_audio_pack",
     "skill",
+    "resource",
 )
 
 
@@ -108,6 +115,13 @@ def wire_media_services(runtime):
     runtime.replays = ReplayService(runtime)
     runtime.video_evolution = VideoEvolution(runtime)
     runtime.social = SocialService(runtime)
+    runtime.resources = ResourceService(runtime, command_id=ResourceCommand.meta.id)
+
+    async def character_changed(character_id: str):
+        ControlUpdates.for_runtime(runtime).notify(domains=["persona"], scope="persistent")
+
+    character_editor(runtime).on_change = character_changed
+
     def roast_topics():
         registry = runtime.live.plugin_registry
         if registry.get("roast_radio") is None or "roast_radio" not in registry.config().enabled_plugins:
@@ -178,6 +192,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         runtime_snapshot_provider=lambda: _runtime_snapshot(runtime),
         image_trials_provider=lambda: runtime.operation_images.trials,
     )
+    observation_registry.register(ResourceChanges(runtime))
     hub.register_registry("observation", observation_registry)
 
     meme_source_registry: PluginRegistry[Any] = PluginRegistry("meme_source", store=store)
@@ -195,9 +210,14 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     hub.register_registry("image_backend", image_backend_registry)
 
     for domain in _GENERIC_DOMAINS:
-        hub.register_registry(domain, PluginRegistry(domain, store=store))
+        hub.register_registry(domain, PluginRegistry(
+            domain, store=store, track_grants=domain in {"skill", "resource"},
+        ))
     hub.get_registry("skill").register(VideoCommentCommand(runtime))
     hub.get_registry("skill").register(OwnerSettingCommand(runtime))
+    if getattr(store, "db", None) is not None:
+        hub.get_registry("resource").register(CharacterResource(runtime))
+        hub.get_registry("skill").register(ResourceCommand(runtime))
 
     assets_root = getattr(getattr(runtime, "settings", None), "root", None)
     register_all_video_plugins(hub, assets_root=assets_root, store=store)

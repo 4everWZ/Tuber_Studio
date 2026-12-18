@@ -101,6 +101,13 @@ class ControlAuditStore:
             )
         return self.get_batch(resolved_id)  # type: ignore[return-value]
 
+    def applied_batch_id(self, request_id: str) -> str:
+        row = self.db.execute(
+            "SELECT batch_id FROM control_audit WHERE request_id=? AND status='applied' ORDER BY created_at DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        return row[0] if row else ""
+
     def get_batch(self, batch_id: str) -> dict[str, Any] | None:
         """Fetch a single audit record by batch_id."""
         row = self.db.execute(

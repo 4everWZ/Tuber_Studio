@@ -32,6 +32,8 @@ class _FakeSubService:
 class _FakeRuntime(_FakeSubService):
     def __init__(self, events, *, hang_sub=None):
         super().__init__("runtime", events, hang=(hang_sub == "runtime"))
+        self.resources = _FakeSubService("resources", events)
+        self.social = _FakeSubService("social", events)
         self.tasks = _FakeSubService("tasks", events, hang=(hang_sub == "tasks"))
         self.meme_harvester = _FakeSubService("meme_harvester", events, hang=(hang_sub == "meme_harvester"))
         self.memory_organizer = _FakeSubService(
@@ -73,6 +75,8 @@ def test_lifespan_closes_store_and_releases_writer_when_service_hangs(monkeypatc
     with caplog.at_level(logging.WARNING), TestClient(app):
         pass
 
+    assert events.index("resources.open") < events.index("tasks.start")
+    assert events.index("resources.close.end") < events.index("store.close")
     assert "store.close" in events and "release_writer" in events
     assert events.index("store.close") < events.index("release_writer")
     assert any("budget" in rec.getMessage() for rec in caplog.records)

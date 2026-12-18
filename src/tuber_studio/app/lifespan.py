@@ -43,6 +43,7 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
     async def lifespan(_app):
         try:
             await runtime.open()
+            await runtime.resources.open()
             await comments.open()
             await account.open()
             await dynamics.open()
@@ -56,6 +57,7 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
             try:
                 try:
                     async with asyncio.timeout(SERVICE_CLOSE_BUDGET_SECONDS):
+                        await runtime.resources.close()
                         await runtime.social.close()
                         await _close_services(runtime, comments, account, dynamics, messages, browsing)
                 except TimeoutError:
