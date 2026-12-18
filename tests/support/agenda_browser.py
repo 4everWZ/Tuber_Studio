@@ -9,7 +9,7 @@ from tests.support.fake_bilibili import ControlledPlatform
 from tuber_studio.app import create_app
 
 
-def run_schedule_studio(settings, monkeypatch, check, *args, live_enabled=False, verify=None):
+def run_schedule_studio(settings, monkeypatch, check, *args, live_enabled=False, verify=None, prepare=None):
     token = "isolated-schedule-browser"
     monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
     settings.admin_token = token
@@ -30,6 +30,8 @@ def run_schedule_studio(settings, monkeypatch, check, *args, live_enabled=False,
                         raise RuntimeError("Studio exited before accepting connections")
                     await asyncio.sleep(0.02)
                 origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+                if prepare:
+                    await prepare(app.state.runtime)
                 await asyncio.to_thread(check, origin, token, *args)
                 if verify:
                     verify(app.state.runtime)

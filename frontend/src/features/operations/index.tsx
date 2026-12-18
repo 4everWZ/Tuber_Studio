@@ -26,7 +26,13 @@ export function OperationsFeature({ route }: { route: ParsedRoute }) {
     case "videos":
       return (
         <>
-          <AgendaSummary />
+          <div className="panel-heading">
+            <AgendaSummary />
+            <div className="actions">
+              <a className="win-link-btn" href="#videos/replay">录播与高光</a>
+              <a className="win-link-btn" href="#videos/replay/space">创作空间</a>
+            </div>
+          </div>
           <VideoStudioPage route={route} />
         </>
       );

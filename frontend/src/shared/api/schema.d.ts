@@ -1894,6 +1894,193 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/live/replays": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_v1_live_replays_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Capture */
+        post: operations["capture_api_v1_live_replays_capture_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cleanup */
+        post: operations["cleanup_api_v1_live_replays_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/clips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Clip */
+        post: operations["save_clip_api_v1_live_replays_clips_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard */
+        post: operations["discard_api_v1_live_replays_discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish */
+        post: operations["finish_api_v1_live_replays_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/media/{asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Media */
+        get: operations["media_api_v1_live_replays_media__asset_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Policy */
+        put: operations["save_policy_api_v1_live_replays_policy_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/protect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Protect */
+        post: operations["protect_api_v1_live_replays_protect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/segments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload */
+        post: operations["upload_api_v1_live_replays_segments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/replays/signal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Signal */
+        get: operations["signal_api_v1_live_replays_signal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/live/room-status": {
         parameters: {
             query?: never;
@@ -6050,6 +6237,36 @@ export interface components {
             /** Weekday */
             weekday?: number | null;
         };
+        /** AssetStatus */
+        AssetStatus: {
+            /** Can Delete */
+            can_delete: boolean;
+            /** Can Protect */
+            can_protect: boolean;
+            /** Category */
+            category: string;
+            /** Expires At */
+            expires_at: number | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Protected */
+            protected: boolean;
+            /** Reclaimable */
+            reclaimable: boolean;
+            /** References */
+            references: string[];
+            /** Size Bytes */
+            size_bytes: number;
+            /** Source */
+            source: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "missing" | "unclassified" | "managed" | "writing" | "changed";
+        };
         /** AuthStatusResponse */
         AuthStatusResponse: {
             /** Authenticated */
@@ -6163,6 +6380,56 @@ export interface components {
             /** World Stamp */
             world_stamp?: string | null;
         };
+        /** CandidateDiscard */
+        CandidateDiscard: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Recording Id */
+            recording_id: string;
+        };
+        /** CandidateView */
+        CandidateView: {
+            /** End Ms */
+            end_ms: number;
+            /** Id */
+            id: string;
+            /** Ranges */
+            ranges?: components["schemas"]["ClipSpan"][];
+            /** Reason */
+            reason: string;
+            /** Start Ms */
+            start_ms: number;
+            /** State */
+            state: string;
+            /** Title */
+            title: string;
+        };
+        /** CaptureStart */
+        CaptureStart: {
+            /** Session Id */
+            session_id: string;
+        };
+        /** CaptureStop */
+        CaptureStop: {
+            /**
+             * Interrupted
+             * @default false
+             */
+            interrupted: boolean;
+            /** Recording Id */
+            recording_id: string;
+        };
+        /** CaptureTicket */
+        CaptureTicket: {
+            /** Max Bytes */
+            max_bytes: number;
+            /** Recording Id */
+            recording_id: string;
+            /** Segment Seconds */
+            segment_seconds: number;
+            /** Started At */
+            started_at: number;
+        };
         /**
          * ChannelProfilesResponse
          * @description Declared visual channel capability profiles from the channel registry.
@@ -6247,6 +6514,63 @@ export interface components {
             video_selection?: components["schemas"]["VideoSelection"] | null;
             /** Window */
             window?: components["schemas"]["TemporaryMessage"][];
+        };
+        /** CleanupResult */
+        CleanupResult: {
+            /** Freed Bytes */
+            freed_bytes: number;
+            /** Removed */
+            removed: string[];
+            /** Skipped */
+            skipped: string[];
+        };
+        /** ClipCreate */
+        ClipCreate: {
+            /**
+             * Candidate Id
+             * @default
+             */
+            candidate_id: string;
+            /** End Ms */
+            end_ms: number;
+            /** Ranges */
+            ranges?: components["schemas"]["ClipSpan"][];
+            /** Recording Id */
+            recording_id: string;
+            /** Start Ms */
+            start_ms: number;
+            /** Title */
+            title: string;
+        };
+        /** ClipSpan */
+        ClipSpan: {
+            /** End Ms */
+            end_ms: number;
+            /** Start Ms */
+            start_ms: number;
+        };
+        /** ClipView */
+        ClipView: {
+            /** Asset Id */
+            asset_id: string;
+            /** Duration Ms */
+            duration_ms: number;
+            /** End Ms */
+            end_ms: number;
+            /** Events */
+            events: components["schemas"]["ReplayEvent"][];
+            /** Id */
+            id: string;
+            /** Ranges */
+            ranges?: components["schemas"]["ClipSpan"][];
+            /** Recording Id */
+            recording_id: string;
+            /** Start Ms */
+            start_ms: number;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
         };
         /** Command */
         Command: {
@@ -8047,7 +8371,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
             /** Enabled */
             enabled: boolean;
             /** Last Error */
@@ -8071,7 +8395,7 @@ export interface components {
          */
         PluginListResponse: {
             /** Domains */
-            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live")[];
+            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live")[];
             /** Health */
             health: components["schemas"]["PluginHealth"][];
             /** Plugins */
@@ -8102,7 +8426,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
             /** Id */
             id: string;
             /** Name */
@@ -8177,6 +8501,15 @@ export interface components {
             turn_id?: string | null;
             voice_origin?: components["schemas"]["VoiceOrigin"] | null;
         };
+        /** Protection */
+        Protection: {
+            /** Asset Id */
+            asset_id: string;
+            /** Protected */
+            protected: boolean;
+            /** Revision */
+            revision: string;
+        };
         /** QuotaControlPatch */
         QuotaControlPatch: {
             /** Direct Quota Reserve */
@@ -8204,6 +8537,29 @@ export interface components {
             platform: string;
             /** Uid */
             uid: string;
+        };
+        /** RecordingView */
+        RecordingView: {
+            /** Candidates */
+            candidates: components["schemas"]["CandidateView"][];
+            /** Duration Ms */
+            duration_ms: number;
+            /** Events */
+            events: components["schemas"]["ReplayEvent"][];
+            /** Expires At */
+            expires_at: number | null;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Segments */
+            segments: components["schemas"]["SegmentView"][];
+            /** Session Id */
+            session_id: string;
+            /** Started At */
+            started_at: number;
+            /** State */
+            state: string;
         };
         /**
          * RelationshipAxes
@@ -8242,6 +8598,86 @@ export interface components {
             occurred_at: number;
             /** Source Id */
             source_id: string;
+        };
+        /** ReplayEvent */
+        ReplayEvent: {
+            /** At Ms */
+            at_ms: number;
+            /**
+             * Emotion
+             * @default
+             */
+            emotion: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "barrage" | "speech" | "emotion" | "gap";
+            /** Source At Ms */
+            source_at_ms?: number | null;
+            /**
+             * Speaker
+             * @default
+             */
+            speaker: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+        };
+        /** ReplayPolicy */
+        ReplayPolicy: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Quota Gib
+             * @default 50
+             */
+            quota_gib: number;
+            /**
+             * Retention Days
+             * @default 5
+             */
+            retention_days: number;
+        };
+        /** ReplayStatus */
+        ReplayStatus: {
+            /** Clips */
+            clips: components["schemas"]["ClipView"][];
+            /** Fields */
+            fields: components["schemas"]["ControlFieldSpec"][];
+            /** Live State */
+            live_state: string;
+            /** Max Drift Ms */
+            max_drift_ms: number;
+            /** Max Title Chars */
+            max_title_chars: number;
+            /** Min Clip Ms */
+            min_clip_ms: number;
+            /** Player Connected */
+            player_connected: boolean;
+            policy: components["schemas"]["ReplayPolicy"];
+            /** Recordings */
+            recordings: components["schemas"]["RecordingView"][];
+            /** Revision */
+            revision: string;
+            /** Session Id */
+            session_id: string;
+            space: components["schemas"]["SpaceStatus"];
+            /** Streaming */
+            streaming: boolean | null;
+            /** Warning */
+            warning: string;
+        };
+        /** ReplayUpdate */
+        ReplayUpdate: {
+            policy: components["schemas"]["ReplayPolicy"];
+            /** Revision */
+            revision: string;
         };
         /** ReplySelection */
         ReplySelection: {
@@ -8298,6 +8734,23 @@ export interface components {
         Search: {
             /** Query */
             query: string;
+        };
+        /** SegmentView */
+        SegmentView: {
+            /** Asset Id */
+            asset_id: string;
+            /** End Ms */
+            end_ms: number;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Start Ms */
+            start_ms: number;
+            /** State */
+            state: string;
+            /** Url */
+            url: string;
         };
         /** SharedItem */
         SharedItem: {
@@ -8403,6 +8856,42 @@ export interface components {
             id: number;
             /** Source Key */
             source_key?: string | null;
+        };
+        /** SpaceCleanup */
+        SpaceCleanup: {
+            /** Asset Ids */
+            asset_ids: string[];
+            /** Confirm */
+            confirm: boolean;
+            /** Revision */
+            revision: string;
+        };
+        /** SpaceStatus */
+        SpaceStatus: {
+            /** Assets */
+            assets: components["schemas"]["AssetStatus"][];
+            /** Available Bytes */
+            available_bytes: number;
+            /** Disk Free Bytes */
+            disk_free_bytes: number;
+            /** Missing Count */
+            missing_count: number;
+            /** Over Quota Bytes */
+            over_quota_bytes: number;
+            /** Protected Bytes */
+            protected_bytes: number;
+            /** Quota Bytes */
+            quota_bytes: number;
+            /** Reclaimable Bytes */
+            reclaimable_bytes: number;
+            /** Reserved Bytes */
+            reserved_bytes: number;
+            /** Revision */
+            revision: string;
+            /** Unclassified Count */
+            unclassified_count: number;
+            /** Used Bytes */
+            used_bytes: number;
         };
         /** StoryEvent */
         StoryEvent: {
@@ -21255,6 +21744,342 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    status_api_v1_live_replays_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+        };
+    };
+    capture_api_v1_live_replays_capture_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureTicket"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cleanup_api_v1_live_replays_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceCleanup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_clip_api_v1_live_replays_clips_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_api_v1_live_replays_discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateDiscard"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_api_v1_live_replays_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureStop"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    media_api_v1_live_replays_media__asset_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_policy_api_v1_live_replays_policy_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplayUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    protect_api_v1_live_replays_protect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Protection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_api_v1_live_replays_segments_post: {
+        parameters: {
+            query: {
+                recording_id: string;
+                sequence: number;
+                start_ms: number;
+                duration_ms: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    signal_api_v1_live_replays_signal_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };

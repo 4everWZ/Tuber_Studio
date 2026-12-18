@@ -22,7 +22,12 @@ export function LiveFeature({ route }: LiveFeatureProps) {
 
   return (
     <section data-section={route.page} className="win-page-view">
-      {(route.page === "live" || route.page === "live-interaction") && <AgendaSummary />}
+      {(route.page === "live" || route.page === "live-interaction") && (
+        <div className="panel-heading">
+          <AgendaSummary />
+          <a className="win-link-btn" href="#videos/replay">录播与高光</a>
+        </div>
+      )}
       {route.page === "live" && <LiveDesk settings={settings} mode="workbench" visible />}
       {route.page === "live-scene" && (
         <LiveScenePage visible showWorkbenchHeading onFeedback={handleFeedback} />

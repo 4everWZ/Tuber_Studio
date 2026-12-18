@@ -209,9 +209,12 @@ export function CachePanel({ className }: { className?: string }) {
     >
       <div className="panel-heading">
         <h2>媒体与资产缓存管理</h2>
-        <button type="button" data-refresh="" disabled={busy} onClick={() => void refresh()}>
-          刷新容量
-        </button>
+        <div className="actions">
+          <a className="win-link-btn" href="#videos/replay/space">查看创作空间</a>
+          <button type="button" data-refresh="" disabled={busy} onClick={() => void refresh()}>
+            刷新容量
+          </button>
+        </div>
       </div>
       <p className="hint">
         视频创作、音乐点歌、TTS 语音、浏览片段、临时产物与预览资产均在此统一设置缓存上限、查看占用并执行 LRU 回收。模型权重、原始角色立绘、上传表情包库、账号凭证及已发回执永不清理。

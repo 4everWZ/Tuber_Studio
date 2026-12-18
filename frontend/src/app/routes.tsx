@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ChatFeature } from "@/features/chat";
 import { WorkbenchCompanion } from "@/features/chat/WorkbenchCompanion";
 import { LiveFeature } from "@/features/live";
+import { ReplayStudio } from "@/features/live/replay/ReplayStudio";
 import { OperationsFeature } from "@/features/operations";
 import { operationsStore } from "@/shared/operations/operationsStore";
 import type { AutomationStatus } from "@/shared/operations/types";
@@ -29,7 +30,9 @@ export const WORKBENCH_ROUTE_SLOTS: Record<PageId, FeatureSlotRenderer> = {
   comments: (route) => <OperationsFeature route={route} />,
   messages: (route) => <OperationsFeature route={route} />,
   dynamics: (route) => <OperationsFeature route={route} />,
-  videos: (route) => <OperationsFeature route={route} />,
+  videos: (route) => route.routeKind === "replay"
+    ? <ReplayStudio showSpace={route.routeId === "space"} />
+    : <OperationsFeature route={route} />,
   issues: (route) => <OperationsFeature route={route} />,
   live: (route) => <LiveFeature route={route} />,
   "live-scene": (route) => <LiveFeature route={route} />,
