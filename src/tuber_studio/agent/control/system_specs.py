@@ -18,6 +18,7 @@ from ...infra.media.control_specs import CACHE_CLEANUP_SPEC
 from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
 from ..skills.control_specs import VIDEO_SUBMISSION_SPEC
+from ..social.control_specs import SOCIAL_OWNER_ACTIONS
 from .system_policies import POLICIES as _POLICIES
 from .system_policies import policy_snapshot as _policy_snapshot
 
@@ -483,6 +484,7 @@ _SPECS: tuple[ControlFieldSpec, ...] = (
     VIDEO_SUBMISSION_SPEC,
     CACHE_CLEANUP_SPEC,
     *REPLAY_OWNER_ACTIONS,
+    *SOCIAL_OWNER_ACTIONS,
     ControlFieldSpec(
         domain="system",
         target="system.health",

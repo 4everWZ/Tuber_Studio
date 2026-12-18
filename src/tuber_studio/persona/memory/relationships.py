@@ -226,6 +226,13 @@ class Relationships:
                     result[key] = data[key]
         return result
 
+    def sharing_status(self, account_id, character_id, platform, uid):
+        data = self._user_data(account_id, character_id, platform, uid)
+        return {
+            "enabled": data.get("personalization_enabled") is not False,
+            "revision": data.get("opt_out_updated_at"),
+        }
+
     def view(self, character_id, platform, uid, name="", *, account_id=""):
         if not uid:
             return {}
@@ -243,11 +250,15 @@ class Relationships:
         scoped = bool(uid and (account_id or channel != "live"))
         data = self._user_data(account_id, character_id, platform, uid) if scoped else {}
         peers = ()
+        linked_owner = False
         if account_id and character and character.get("id") == character_id and uid:
             peers = linked_actors(character, platform, uid, private_owner, self._channels)
+            linked_owner = bool(peers)
+            if not peers and hasattr(self._channels, "relationship_links"):
+                peers = self._channels.relationship_links(character).get((platform, uid), ())
         return self._project_actor(
             platform, uid, data, peers, lambda actor: self._user_data(account_id, character_id, *actor),
-            owner=owner, now=now, channel=channel,
+            owner=owner, linked_owner=linked_owner, now=now, channel=channel,
             live_key=(session_id, str(account_id), character_id, platform, uid) if session_id else None,
         )
 
@@ -273,17 +284,18 @@ class Relationships:
             data[key] = json.loads(row["data"])
             if row["platform"] != "studio":
                 names.setdefault(key, row["display_name"])
+        links = self._channels.relationship_links(character) if hasattr(self._channels, "relationship_links") else {}
         for key, name in names.items():
-            peers = [peer for peer in group if peer != key] if key in group else ()
+            peers = [peer for peer in group if peer != key] if key in group else links.get(key, ())
             view = self._project_actor(
                 *key, data.get(key, {}), peers, lambda actor: data.get(actor, {}),
-                owner=key == owner_key, now=now, channel="comment_reply",
+                owner=key == owner_key, linked_owner=key in group, now=now, channel="comment_reply",
             )
             if view["enabled"]:
                 platform, uid = key
                 yield name, platform, "" if platform == "studio" else uid, view
 
-    def _project_actor(self, platform, uid, data, peers, lookup, *, owner, now, channel, live_key=None):
+    def _project_actor(self, platform, uid, data, peers, lookup, *, owner, linked_owner, now, channel, live_key=None):
         if not uid or data.get("personalization_enabled") is False:
             return {
                 "enabled": False, "owner": owner, "tier": "", "stage": "", "cues": [],
@@ -303,7 +315,7 @@ class Relationships:
                 states.append(self._state_from_data(peer, actor_key=f"{peer_platform}:{peer_uid}"))
         return project_relationship(
             merge_relationship_states(states or [local], self._rules), self._rules,
-            owner=owner, linked_owner=bool(peers), now=time.time() if now is None else now,
+            owner=owner, linked_owner=linked_owner, now=time.time() if now is None else now,
             audience="owner" if owner else interaction_audience(channel), local=local,
         )
 

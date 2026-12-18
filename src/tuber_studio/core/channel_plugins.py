@@ -197,6 +197,24 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("channel", store=store)
 
+    def bind_social(self, directory):
+        self._social_directory = directory
+
+    def set_enabled(self, plugin_id: str, enabled: bool):
+        result = super().set_enabled(plugin_id, enabled)
+        directory = getattr(self, "_social_directory", None)
+        if not enabled and directory and directory.account(plugin_id):
+            directory.revoke(plugin_id)
+        return result
+
+    def private_endpoints(self, character):
+        directory = getattr(self, "_social_directory", None)
+        return directory.owner_endpoints(character) if directory else {}
+
+    def relationship_links(self, character):
+        directory = getattr(self, "_social_directory", None)
+        return directory.relationships(character) if directory else {}
+
     def private_actors(self, character: dict) -> tuple[tuple[str, str], ...]:
         def read(plugin: PrivateIdentityChannel):
             try:
@@ -217,6 +235,7 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
             outcome = self.run_isolated(meta.id, read, self.get(meta.id))
             if outcome.ok:
                 result.extend(outcome.result)
+        result.extend(self.private_endpoints(character))
         return tuple(dict.fromkeys(result))
 
     def delivery_capabilities(self, channel_id: str) -> ChannelCapabilities:

@@ -50,11 +50,13 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
             await browsing.open()
             runtime.tasks.start()
             runtime.meme_harvester.start()
+            runtime.social.start()
             yield
         finally:
             try:
                 try:
                     async with asyncio.timeout(SERVICE_CLOSE_BUDGET_SECONDS):
+                        await runtime.social.close()
                         await _close_services(runtime, comments, account, dynamics, messages, browsing)
                 except TimeoutError:
                     logger.warning(

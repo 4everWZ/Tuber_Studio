@@ -82,6 +82,7 @@ class PrivateSharing:
 
     def _recipients(self, scope, character):
         account, role = scope[:2]
+        endpoints = self.registry.private_endpoints(character) if hasattr(self.registry, "private_endpoints") else {}
         for platform, uid in linked_actors(character, "studio", scope[-2], scope[-2], self.registry):
             row = self.store.one(
                 """SELECT r.data FROM account_relations r JOIN users u ON u.id=r.user_id
@@ -90,7 +91,10 @@ class PrivateSharing:
             )
             data = json.loads(row["data"]) if row else {}
             if data.get("personalization_enabled") is not False:
-                yield Recipient(platform=platform, uid=uid), data.get("opt_out_updated_at")
+                stamp = data.get("opt_out_updated_at")
+                if revision := endpoints.get((platform, uid)):
+                    stamp = [stamp, revision]
+                yield Recipient(platform=platform, uid=uid), stamp
 
     def _record(self, binding):
         return self.store.one(

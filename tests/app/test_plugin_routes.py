@@ -190,17 +190,11 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
     client, runtime = client_with_runtime
     _login(client, settings.admin_token)
 
-    expected_domains = {
-        "channel",
-        "observation",
-        "meme_source",
-        "image_backend",
-        "video_template",
-        "video_media_slot",
-        "video_audio_pack",
-        "skill",
-        "live",
-    }
+    from typing import get_args
+
+    from tuber_studio.core.plugins import PluginDomain
+
+    expected_domains = set(get_args(PluginDomain))
     assert set(runtime.plugins.domains()) == expected_domains
 
     channel_reg = runtime.plugins.get_registry("channel")
@@ -215,7 +209,7 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
     all_resp = client.get("/api/v1/system/plugins").raise_for_status().json()
     assert set(all_resp["domains"]) == expected_domains
     channel_ids = {item["id"] for item in all_resp["plugins"] if item["domain"] == "channel"}
-    assert channel_ids == set(BUILTIN_VISUAL_CHANNEL_PROFILES)
+    assert channel_ids == set(BUILTIN_VISUAL_CHANNEL_PROFILES) | {"qq", "weixin", "weixin_ilink"}
     live_ids = {item["id"] for item in all_resp["plugins"] if item["domain"] == "live"}
     assert {"ambient_chat", "draw_and_guess", "turtle_soup", "roast_radio"} <= live_ids
 
@@ -229,7 +223,7 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
 
     profiles_resp = client.get("/api/v1/system/channels/profiles").raise_for_status().json()
     by_id = {item["channel_id"]: item for item in profiles_resp["profiles"]}
-    assert set(by_id) == set(BUILTIN_VISUAL_CHANNEL_PROFILES)
+    assert set(by_id) == channel_ids
     assert by_id["bilibili_dynamic"]["max_attachments"] == 9
     assert by_id["code_video"]["default_aspect_ratio"] == "16:9"
 

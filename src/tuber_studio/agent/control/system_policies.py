@@ -7,11 +7,12 @@ from ...live.facade import REPLAY_CONTROL_SPECS
 from ..agenda.control_specs import AGENDA_CONTROL_SPECS
 from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
 from ..skills.control_specs import VIDEO_CONTROL_SPECS
-
+from ..social.control_specs import SOCIAL_CONTROL_SPECS
 
 POLICIES = {
     "agenda": AGENDA_CONTROL_SPECS,
     "replays": REPLAY_CONTROL_SPECS,
+    "social": SOCIAL_CONTROL_SPECS,
     "heartbeat": HEARTBEAT_CONTROL_SPECS,
     "cache": CACHE_CONTROL_SPECS,
     "remotion_skill": VIDEO_CONTROL_SPECS,

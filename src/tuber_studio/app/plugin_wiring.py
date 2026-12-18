@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..agent.control.owner_command import OwnerSettingCommand
 from ..agent.observations.registry import (
     ObservationPluginRegistry,
     register_builtin_observation_plugins,
@@ -21,6 +22,7 @@ from ..agent.skills.creation.sources import (
 )
 from ..agent.skills.video_activity import VideoActivityPlugin
 from ..agent.skills.video_plugins import register_all_video_plugins
+from ..agent.social.service import SocialService
 from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
@@ -30,6 +32,8 @@ from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..infra.platforms.bilibili.video_feedback import PublicVideoFeedback
+from ..infra.platforms.qq import register_builtin_qq_channels
+from ..infra.platforms.weixin import register_builtin_weixin_channels
 from ..live.plugins.registry import LivePluginRegistryAdapter
 from ..live.replay.activity import HighlightActivity
 from ..live.replay.extensions import LocalMedia
@@ -102,6 +106,7 @@ def wire_media_services(runtime):
     runtime.creative_space = CreativeSpace(runtime)
     runtime.replays = ReplayService(runtime)
     runtime.video_evolution = VideoEvolution(runtime)
+    runtime.social = SocialService(runtime)
 
 
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
@@ -147,6 +152,8 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         adapter_provider=lambda: getattr(getattr(runtime, "browsing", None), "adapter", None),
         read_provider=lambda: getattr(getattr(runtime, "browsing", None), "_read", None),
     )
+    register_builtin_qq_channels(channel_registry)
+    register_builtin_weixin_channels(channel_registry)
     hub.register_registry("channel", channel_registry)
 
     ledger = (
@@ -182,6 +189,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     for domain in _GENERIC_DOMAINS:
         hub.register_registry(domain, PluginRegistry(domain, store=store))
     hub.get_registry("skill").register(VideoCommentCommand(runtime))
+    hub.get_registry("skill").register(OwnerSettingCommand(runtime))
 
     assets_root = getattr(getattr(runtime, "settings", None), "root", None)
     register_all_video_plugins(hub, assets_root=assets_root, store=store)

@@ -1,0 +1,74 @@
+"""Durable local inbox/outbox, remote cursors and encrypted session material."""
+
+import base64
+import hashlib
+import json
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from ...core.store import dump
+
+
+def install(store):
+    with store._lock, store.db:
+        store.db.executescript("""
+        CREATE TABLE IF NOT EXISTS social_accounts(
+            channel TEXT PRIMARY KEY, platform TEXT NOT NULL, scope_key TEXT NOT NULL,
+            state TEXT NOT NULL, account_id TEXT NOT NULL, name TEXT NOT NULL,
+            token TEXT NOT NULL, caps TEXT NOT NULL, policy TEXT NOT NULL DEFAULT '{}',
+            epoch TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', binding TEXT NOT NULL DEFAULT '',
+            cursor TEXT NOT NULL DEFAULT '', qr TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+            last_sync REAL NOT NULL DEFAULT 0, granted_at REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS social_threads(
+            id TEXT PRIMARY KEY, channel TEXT NOT NULL, account_id TEXT NOT NULL, scope_key TEXT NOT NULL,
+            scope TEXT NOT NULL, peer TEXT NOT NULL, name TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0,
+            departed INTEGER NOT NULL DEFAULT 0, person_id TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(channel,account_id,scope_key,scope,peer)
+        );
+        CREATE TABLE IF NOT EXISTS social_challenges(
+            channel TEXT PRIMARY KEY, thread TEXT NOT NULL, code_hash TEXT NOT NULL, expires REAL NOT NULL,
+            epoch TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS social_messages(
+            id TEXT PRIMARY KEY, thread TEXT NOT NULL REFERENCES social_threads(id), direction TEXT NOT NULL,
+            wire_id TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL,
+            at REAL NOT NULL, mentioned INTEGER NOT NULL DEFAULT 0, forwarded INTEGER NOT NULL DEFAULT 0,
+            quote TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+            receipt TEXT NOT NULL DEFAULT '', reply_to TEXT NOT NULL DEFAULT '', context TEXT NOT NULL DEFAULT '',
+            grant TEXT NOT NULL DEFAULT '', audit TEXT NOT NULL DEFAULT '', request_hash TEXT NOT NULL DEFAULT '',
+            UNIQUE(thread,direction,wire_id)
+        );
+        CREATE TABLE IF NOT EXISTS social_shares(
+            message TEXT PRIMARY KEY REFERENCES social_messages(id) ON DELETE CASCADE,
+            stamp TEXT NOT NULL, nonce TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS social_messages_state ON social_messages(state,thread);
+        CREATE INDEX IF NOT EXISTS social_endpoints ON social_threads(scope_key,person_id);
+        UPDATE social_messages SET state='uncertain',reason='进程中断，只能核对原提交' WHERE state='sending';
+        UPDATE social_messages SET state='blocked',reason='处理已中断，请人工核对' WHERE state='processing';
+        """)
+
+
+class Secrets:
+    def __init__(self, settings):
+        self.settings = settings
+        self._box = None
+
+    @property
+    def box(self):
+        if self._box is None:
+            key = self.settings._secret("social-session-key").encode()
+            self._box = Fernet(base64.urlsafe_b64encode(hashlib.sha256(key).digest()))
+        return self._box
+
+    def seal(self, value):
+        return self.box.encrypt(dump(value).encode()).decode() if value else ""
+
+    def read(self, raw, empty=None):
+        if not raw:
+            return empty
+        try:
+            return json.loads(self.box.decrypt(raw.encode()))
+        except (InvalidToken, ValueError):
+            raise ValueError("无法还原渠道凭据，请核对本机密钥或重新登录") from None

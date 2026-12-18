@@ -14,6 +14,7 @@ from tuber_studio.agent.heartbeat import HeartbeatPolicy
 from tuber_studio.agent.skills import StageOrPublishVideoArgs, VideoProductionPolicy
 from tuber_studio.agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
 from tuber_studio.agent.skills.remotion_video import VideoScriptPlan
+from tuber_studio.agent.social.models import SocialAccess, SocialPolicy
 from tuber_studio.core.control_plane import ControlDomain
 from tuber_studio.core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig
 from tuber_studio.infra.media.cache import CachePolicy
@@ -73,7 +74,7 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
         DomainCoverageSpec(
             domain="system",
             provider_factory=SystemControlProvider,
-            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy),
+            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy, SocialAccess, SocialPolicy),
         ),
         DomainCoverageSpec(
             domain="live",
@@ -143,6 +144,16 @@ _PROTECTED_TARGETS = {
         "system.video.auto_publish_enabled": "VideoProductionPolicy.auto_publish_enabled",
         "system.video.submit": StageOrPublishVideoArgs.__name__,
         "system.cache.clear": None,
+        "system.social.channels": "SocialPolicy.channels",
+        "system.social.owner_commands": "SocialAccess.owner_commands",
+        "system.social.mode": "SocialAccess.mode",
+        "system.social.capabilities": "SocialAccess.capabilities",
+        "system.social.login": None,
+        "system.social.logout": None,
+        "system.social.owner": None,
+        "system.social.link": None,
+        "system.social.share": None,
+        "system.social.send": None,
         "system.replay.cleanup": None,
         "system.replay.protect": None,
         "system.provider_credentials": None,

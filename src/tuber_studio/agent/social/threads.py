@@ -1,0 +1,135 @@
+"""Conversations are keyed by transport, actual bot account, role and remote peer."""
+
+from uuid import uuid4
+
+from ...core.models import content_hash
+from .accounts import caps
+from .models import SocialConversation, SocialMessage, SocialThread
+
+
+def require_scope(t, a):
+    if t["scope"] not in caps(a).capabilities:
+        raise ValueError("尚未授权此类会话")
+    if t["muted"] or t["departed"]:
+        raise ValueError("会话已静音或已离开")
+
+
+def inbound_reason(t, a, event):
+    try:
+        require_scope(t, a)
+    except ValueError as exc:
+        return str(exc)
+    allowed = caps(a).capabilities
+    if event.scope == "group" and ("mentions" if event.mentioned else "unmentioned") not in allowed:
+        return "未授权该群消息类型"
+    if not event.text.strip():
+        return "暂不支持该消息内容"
+    return ""
+
+
+def public_message(m, sharing):
+    return SocialMessage.model_validate(
+        {**{field: m[field] for field in SocialMessage.model_fields if field in m}, **sharing}
+    )
+
+
+class Threads:
+    def guard_key(self, t, a):
+        return content_hash([a["epoch"], t["id"], t["revision"]])
+
+    def conversation(self, key):
+        t = self.store.one("SELECT * FROM social_threads WHERE id=?", (key,))
+        if not t:
+            raise ValueError("会话不存在")
+        a = self.connected(t["channel"])
+        if (a["account_id"], a["scope_key"]) != (t["account_id"], t["scope_key"]):
+            raise ValueError("该会话属于其他账号或角色")
+        return t, a
+
+    def find_or_create(self, db, a, scope, peer, name=""):
+        args = (a["channel"], a["account_id"], a["scope_key"], scope, peer)
+        db.execute(
+            """INSERT INTO social_threads (id,channel,account_id,scope_key,scope,peer,name)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel,account_id,scope_key,scope,peer) DO UPDATE SET
+            name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE name END""",
+            (uuid4().hex, *args, name if scope == "direct" else ""),
+        )
+        return self.store.one(
+            """SELECT * FROM social_threads WHERE channel=? AND account_id=?
+                    AND scope_key=? AND scope=? AND peer=?""",
+            args,
+        )
+
+    def open_thread(self, key, body):
+        a = self.connected(key)
+        allowed = caps(a).capabilities
+        if (
+            body.scope not in allowed
+            or "proactive_" + body.scope not in allowed
+            or body.peer == a["account_id"]
+        ):
+            raise ValueError("不允许主动联系该目标")
+        with self.store._lock, self.store.db as db:
+            self.find_or_create(db, a, body.scope, body.peer)
+
+    def conversations(self, scope, thread=""):
+        rows = self.store.all(
+            """SELECT t.*,a.owner AS verified_owner,m.text AS last_text,m.at,m.state
+            FROM social_threads t JOIN social_accounts a USING(channel,account_id,scope_key)
+            LEFT JOIN social_messages m ON m.rowid=(SELECT max(s.rowid) FROM social_messages s WHERE s.thread=t.id)
+            WHERE t.scope_key=? AND a.state='connected' AND (?='' OR t.id=?) ORDER BY m.rowid DESC""",
+            (scope, thread, thread),
+        )
+        return [
+            SocialConversation(
+                id=t["id"],
+                channel=t["channel"],
+                scope=t["scope"],
+                peer=t["peer"],
+                name=t["name"] or t["peer"],
+                last_text=(t["last_text"] or "")[:160],
+                updated_at=t["at"] or 0,
+                state=t["state"] or "empty",
+                muted=bool(t["muted"]),
+                left=bool(t["departed"]),
+                owner=t["scope"] == "direct" and t["peer"] == t["verified_owner"],
+                person_id=t["person_id"],
+            )
+            for t in rows
+            if self.registry.is_enabled(t["channel"])
+        ]
+
+    def thread(self, key):
+        t, a = self.conversation(key)
+        peers = self.peers(t)
+        rows = self.store.all(
+            """SELECT m.*,s.nonce,s.stamp FROM social_messages m
+            LEFT JOIN social_shares s ON s.message=m.id WHERE m.thread=? ORDER BY m.rowid""",
+            (key,),
+        )
+        view = self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {}
+        return SocialThread(
+            conversation=self.conversations(a["scope_key"], key)[0],
+            relationship=view.get("stage", ""),
+            messages=[public_message(m, self.sharing_state(m, peers)) for m in rows],
+        )
+
+    def message(self, key):
+        m = self.store.one("SELECT rowid AS seq,* FROM social_messages WHERE id=?", (key,))
+        if not m:
+            raise ValueError("消息不存在")
+        self.conversation(m["thread"])
+        return m
+
+    def mark(self, key, state, reason=""):
+        self.store.execute("UPDATE social_messages SET state=?,reason=? WHERE id=?", (state, reason, key))
+
+    def mute(self, key, enabled):
+        self.conversation(key)
+        self.store.execute("UPDATE social_threads SET muted=?,revision=revision+1 WHERE id=?", (enabled, key))
+
+    def discard(self, key):
+        m = self.message(key)
+        if m["state"] != "draft" or m["direction"] != "out":
+            raise ValueError("只能丢弃待审稿")
+        self.mark(key, "discarded")

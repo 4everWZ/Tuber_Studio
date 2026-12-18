@@ -1,0 +1,32 @@
+"""Composition root for a single runtime, independent receive and send lanes per channel."""
+
+import asyncio
+from collections import defaultdict
+
+from .accounts import Accounts
+from .decision import Decisions
+from .identity import Identities
+from .inbox import Inbox
+from .outbox import Outbox
+from .sharing import ContactSharing
+from .storage import Secrets, install
+from .threads import Threads
+
+
+class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, ContactSharing):
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.store = runtime.store
+        install(self.store)
+        self.secrets = Secrets(runtime.settings)
+        self.registry = runtime.plugins.get_registry("channel")
+        self.registry.bind_social(self)
+        self.login_locks = defaultdict(asyncio.Lock)
+        self.receiving = defaultdict(asyncio.Lock)
+        self.outgoing = defaultdict(asyncio.Lock)
+        self.drafting = defaultdict(asyncio.Lock)
+        self.worker = None
+        self.wake = asyncio.Event()
+        self.work = {}
+        self.next_poll = {}
+        self.command_model = None
