@@ -13,6 +13,7 @@ from ..agent.goals import AlwaysOnGoalRunner
 from ..agent.goals.execution import GoalExecutionService, GoalTaskControls
 from ..agent.heartbeat import HeartbeatService
 from ..agent.memory_organizer import MemoryOrganizer
+from ..agent.observations.registry import observe_capabilities
 from ..agent.skills import RemotionVideoSkill
 from ..core.identity import identity_messages, identity_snapshot, operating_account_facts
 from ..core.meter import budgeted_call
@@ -441,6 +442,7 @@ class Runtime:
         if self.connection_probe and not self.connection_probe.done():
             self.connection_probe.cancel()
         self.connection_probe = asyncio.create_task(self._probe_foreground(self.llm))
+        observe_capabilities(self)
 
     async def check_foreground_connection(self):
         if self.connection_probe is None or self.connection_probe.done():

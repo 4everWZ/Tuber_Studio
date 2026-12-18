@@ -5,13 +5,30 @@ from __future__ import annotations
 import time
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from .models import StrictModel
 from .plugins import PluginHealth, PluginMeta
 
 VisualRole = Literal["evidence", "reaction", "illustration", "text_only"]
 GalleryFit = Literal["strong", "moderate", "weak", "none"]
+
+
+IMAGE_REVIEW_CRITERIA = {
+    "hat": "帽子", "accessory": "配饰", "outfit": "服装", "likeness": "角色外观", "composition": "构图",
+}
+
+
+class ImageTrialReview(StrictModel):
+    criterion: str
+    matches: StrictBool | None
+
+    @field_validator("criterion")
+    @classmethod
+    def validate_criterion(cls, value: str) -> str:
+        if value not in IMAGE_REVIEW_CRITERIA:
+            raise ValueError("请选择已有核验目标")
+        return value
 
 
 class AdapterRef(StrictModel):

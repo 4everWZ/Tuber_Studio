@@ -119,6 +119,29 @@ class ObservationContext(StrictModel):
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
+class OwnerExperience(StrictModel):
+    """A private, verifiable fact. Source IDs are for Studio inspection only."""
+
+    source_id: str = Field(min_length=1, max_length=160)
+    occurred_at: float = Field(ge=0, allow_inf_nan=False)
+    kind: Literal["configuration", "probe", "trial", "comparison", "rollback", "capability"]
+    fact: str = Field(min_length=1, max_length=600)
+
+
+@runtime_checkable
+class OwnerExperienceSource(Protocol):
+    """Optional local read projection. Never collects or calls a remote service."""
+
+    def owner_experiences(self, ctx: ObservationContext) -> list[OwnerExperience]: ...
+
+
+@runtime_checkable
+class CapabilityObserver(Protocol):
+    """Optional observer for local provider and probe transitions."""
+
+    def capture_capabilities(self, ctx: ObservationContext) -> None: ...
+
+
 @runtime_checkable
 class ObservationSourcePlugin(Protocol):
     """Protocol implemented by all observation collector plugins."""

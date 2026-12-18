@@ -4,9 +4,16 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
+from fastapi.testclient import TestClient
+
+from tests.support.fake_bilibili import ControlledPlatform
+from tuber_studio.agent.observations.registry import ObservationPluginRegistry, observe_capabilities
 from tuber_studio.agent.observations.system_evolution import SystemEvolutionPlugin
+from tuber_studio.app import create_app
 from tuber_studio.app.plugin_wiring import _runtime_snapshot
-from tuber_studio.core.observations import ObservationContext
+from tuber_studio.core.observations import ObservationContext, OwnerExperience
+from tuber_studio.core.plugins import PluginHub
 from tuber_studio.persona.memory.observations import ObservationLedger
 
 
@@ -101,3 +108,114 @@ async def test_text_model_cannot_borrow_a_foreground_probe_or_a_stale_provider(s
     assert trial.evidence["lane"] == "text"
     assert await plugin.collect(ObservationContext(character_id="other", account_id="acct")) == []
     assert await plugin.collect(ObservationContext(character_id="whale", account_id="other")) == []
+
+
+async def test_provider_transitions_project_only_active_epoch_evidence_and_isolate_reads(store):
+    runtime = _runtime()
+    who = {"character_id": "whale", "account_id": "100"}
+    runtime.account = SimpleNamespace(display_account_id=lambda: "100")
+    runtime.character = {"id": who["character_id"]}
+    runtime.plugins = PluginHub()
+    registry = ObservationPluginRegistry(store=store)
+    runtime.plugins.register_registry("observation", registry)
+    ledger = ObservationLedger(store)
+    plugin = _observe(runtime, ledger)
+    registry.register(plugin)
+
+    def facts(**kwargs):
+        return registry.owner_experiences(**(who | kwargs))
+
+    observe_capabilities(runtime)
+    assert facts() == []
+    obsolete = runtime.connection_probe
+    runtime.settings.data["omni"]["model"] = "private-next"
+    runtime.llm = _provider("private-next")
+    runtime.connection_probe = asyncio.get_running_loop().create_future()
+    observe_capabilities(runtime)
+    obsolete.set_result({"available": True})
+    await asyncio.sleep(0)
+    changed, = facts()
+    assert changed["kind"] == "configuration" and "前台推理" in changed["fact"]
+    assert "private-next" not in str(changed) and "改善" not in str(changed)
+    assert facts(character_id="other") == facts(account_id="other") == facts(account_id="") == []
+    runtime.connection_probe.set_result({"available": False, "error": "private-error"})
+    await asyncio.sleep(0)
+    failed, original = facts()
+    assert original == changed and failed["kind"] == "probe" and "没通过" in failed["fact"]
+    assert "private-" not in str(failed)
+    runtime.llm.last_finish_reason = "stop"
+    runtime.llm.last_content_characters = 42
+    runtime.llm.last_usage = {"prompt_tokens": 37}
+    registry.capture_capabilities(**who)
+    trial, *_ = facts()
+    assert trial["kind"] == "trial" and "生成返回" in trial["fact"]
+    assert len(ledger.query_public(**who)) == 1
+    assert "private-" not in json.dumps(ledger.query_owner(**who))
+    runtime.settings.data["omni"]["model"] = "original"
+    runtime.llm = _provider("original")
+    runtime.connection_probe = asyncio.get_running_loop().create_future()
+    observe_capabilities(runtime)
+    rollback, = facts()
+    assert rollback["kind"] == "rollback" and "切回" in rollback["fact"]
+    assert ledger.archive(rollback["source_id"])
+    assert facts() == []
+    runtime.connection_probe.cancel()
+
+    class FaultySource:
+        meta = plugin.meta.model_copy(update={"id": "faulty_source", "capabilities": ["owner_experiences"]})
+
+        def owner_experiences(self, ctx):
+            raise RuntimeError("unavailable")
+
+    class OtherSource:
+        meta = plugin.meta.model_copy(update={"id": "other_source", "capabilities": ["owner_experiences"]})
+
+        def owner_experiences(self, ctx):
+            return [OwnerExperience(source_id=str(n), occurred_at=n, kind="trial", fact=f"完成了第 {n} 次。")
+                    for n in range(20)]
+
+    registry.register(FaultySource())
+    registry.register(OtherSource())
+    assert [item["source_id"] for item in facts(now=15)] == [str(n) for n in range(15, 7, -1)]
+    assert next(h for h in registry.list_health() if h.plugin_id == "faulty_source").status == "degraded"
+    store.set("persona_observation_policy", {"enabled": False})
+    assert facts() == []
+
+
+def test_verified_after_startup_provider_save_recheck_and_same_model_relocation(settings, monkeypatch):
+    async def models(client, request, **kwargs):
+        assert request.method == "GET" and request.url.path.endswith("/models")
+        return httpx.Response(
+            200, request=request, json={"data": [{"id": "private-model", "max_model_len": 8192}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", models)
+    platform = ControlledPlatform()
+    app = create_app(settings, adapter=platform)
+    runtime = app.state.runtime
+    who = {"character_id": "whale", "account_id": platform.account}
+    registry = runtime.plugins.get_registry("observation")
+    url = "/api/v1/system/settings/providers"
+    with TestClient(app, headers={"Authorization": f"Bearer {settings.admin_token}"}) as client:
+        client.portal.call(runtime.account.account_id)
+        assert registry.owner_experiences(**who) == []
+        body = {
+            "omni": {"base_url": "https://first.example/v1", "model": "private-model"},
+            "credentials": {"omni": "unit-key"},
+        }
+        client.put(url, json=body).raise_for_status()
+        client.portal.call(runtime.check_foreground_connection)
+        recorded = registry.owner_experiences(**who)
+        assert {item["kind"] for item in recorded} == {"probe", "configuration"}
+        assert any("通过了" in item["fact"] for item in recorded)
+        assert "private-model" not in str(recorded) and "unit-key" not in str(recorded)
+        assert "first.example" not in str(runtime.observation_ledger.get_evolution_snapshot("whale:100"))
+        body["omni"]["base_url"] = "https://second.example/v1"
+        client.put(url, json=body).raise_for_status()
+        client.portal.call(runtime.check_foreground_connection)
+        current = registry.owner_experiences(**who)
+        assert any("接入点" in item["fact"] for item in current)
+        assert not {item["source_id"] for item in current}.intersection(item["source_id"] for item in recorded)
+        assert client.put(url, json={"omni": {"base_url": "invalid"}}).status_code == 400
+        assert registry.owner_experiences(**who) == current
+        assert not platform.sent

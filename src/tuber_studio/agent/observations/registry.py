@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
 from ...core.observations import (
     DESKTOP_PERCEPTION,
+    CapabilityObserver,
     DesktopObservationEvent,
     ObservationContext,
     ObservationItem,
     ObservationSourcePlugin,
+    OwnerExperience,
+    OwnerExperienceSource,
     is_desktop_observation,
 )
 from ...core.plugins import PluginMeta, PluginRegistry
-from ...persona.memory.observations import ObservationLedger, observation_policy
+from ...persona.memory.observations import ObservationLedger, assert_safe_observation_text, observation_policy
 from .ai_feeds import AIFeedsPlugin
 from .bilibili_sightings import BilibiliSightingsPlugin
 from .desktop_perception import DesktopPerceptionPlugin
@@ -28,6 +32,39 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
 
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("observation", store=store)
+
+    def owner_experiences(
+        self, *, character_id: str, account_id: str, now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        if not character_id or not observation_policy(self.store).enabled:
+            return []
+        ctx = ObservationContext(
+            character_id=character_id, account_id=account_id, now_ts=time.time() if now is None else now,
+        )
+
+        def read(source: OwnerExperienceSource) -> list[OwnerExperience]:
+            items = [OwnerExperience.model_validate(row) for row in source.owner_experiences(ctx)]
+            for item in items:
+                assert_safe_observation_text(item.source_id, field_name="source_id")
+                assert_safe_observation_text(item.fact, field_name="fact")
+            return [item for item in items if item.occurred_at <= ctx.now_ts]
+
+        facts = []
+        for plugin in self.enabled_plugins():
+            if "owner_experiences" in plugin.meta.capabilities and isinstance(plugin, OwnerExperienceSource):
+                outcome = self.run_isolated(plugin.meta.id, read, plugin, timeout_seconds=None)
+                if outcome.ok:
+                    facts.extend(outcome.result)
+        facts.sort(key=lambda fact: (fact.occurred_at, fact.source_id), reverse=True)
+        return [fact.model_dump() for fact in facts[:8]]
+
+    def capture_capabilities(self, *, character_id: str, account_id: str) -> None:
+        if not character_id or not observation_policy(self.store).enabled:
+            return
+        ctx = ObservationContext(character_id=character_id, account_id=account_id)
+        for plugin in self.enabled_plugins():
+            if "capture_capabilities" in plugin.meta.capabilities and isinstance(plugin, CapabilityObserver):
+                self.run_isolated(plugin.meta.id, plugin.capture_capabilities, ctx, timeout_seconds=None)
 
     def ingest_desktop(
         self, event: DesktopObservationEvent, *, character_id: str, account_id: str,
@@ -120,6 +157,34 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
         }
 
 
+def observe_capabilities(runtime: Any, *, watch_probe: bool = True) -> None:
+    """Capture a settings change before its probe completes, then record only that probe's result."""
+    hub = getattr(runtime, "plugins", None)
+    registry = hub.get_registry("observation") if hub is not None else None
+    if not isinstance(registry, ObservationPluginRegistry):
+        return
+
+    def scope() -> tuple[str, str]:
+        account = getattr(runtime, "account", None)
+        account_id = getattr(account, "display_account_id", lambda: "")()
+        return str((getattr(runtime, "character", None) or {}).get("id") or ""), str(account_id or "")
+
+    character_id, account_id = scope()
+    registry.capture_capabilities(character_id=character_id, account_id=account_id)
+    probe = getattr(runtime, "connection_probe", None)
+    if not watch_probe or probe is None or probe.done():
+        return
+    provider = runtime.llm
+
+    def on_result(done):
+        if (done.cancelled() or done is not runtime.connection_probe or provider is not runtime.llm
+                or scope() != (character_id, account_id)):
+            return
+        registry.capture_capabilities(character_id=character_id, account_id=account_id)
+
+    probe.add_done_callback(on_result)
+
+
 def register_builtin_observation_plugins(
     registry: PluginRegistry[ObservationSourcePlugin],
     *,
@@ -128,6 +193,7 @@ def register_builtin_observation_plugins(
     browsing_provider: Any = None,
     settings: Any = None,
     runtime_snapshot_provider: Callable[[], dict[str, Any]] | None = None,
+    image_trials_provider: Callable[[], Any] | None = None,
     fetch_fn: Callable[[str], Any] | None = None,
     replace: bool = True,
 ) -> list[PluginMeta]:
@@ -149,6 +215,7 @@ def register_builtin_observation_plugins(
             store=resolved_store,
             settings=settings,
             runtime_snapshot_provider=runtime_snapshot_provider,
+            image_trials_provider=image_trials_provider,
         ),
         AIFeedsPlugin(
             ledger=resolved_ledger,
@@ -175,5 +242,6 @@ def register_builtin_observation_plugins(
 
 __all__ = [
     "ObservationPluginRegistry",
+    "observe_capabilities",
     "register_builtin_observation_plugins",
 ]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Response
 from pydantic import Field
 
 from ...agent.heartbeat.digest import get_daily_digest, list_daily_digest_history
@@ -13,8 +13,14 @@ from ...agent.heartbeat.observation_hook import collect_and_record_observations
 from ...agent.observations.operator_drop import OperatorDropPlugin
 from ...agent.skills.remotion_assets import PublicSourceKind, PublicSourceRef
 from ...agent.skills.remotion_video import PlanVideoScriptArgs
+from ...core.image_plugins import IMAGE_REVIEW_CRITERIA, ImageTrialReview
 from ...core.models import StrictModel
-from ...core.observations import DESKTOP_PERCEPTION, ObservationKind, is_desktop_observation
+from ...core.observations import (
+    DESKTOP_PERCEPTION,
+    ObservationContext,
+    ObservationKind,
+    is_desktop_observation,
+)
 from ...operations.facade import promote_observation_to_dynamic_draft
 from ...persona.memory.observations import ObservationLedger, observation_policy
 from .desktop_perception import current_desktop_scope, register_desktop_perception_route
@@ -24,6 +30,24 @@ __all__ = ["register_observation_routes"]
 
 _DAY_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BVID_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
+
+
+class ImageTrialVerdict(ImageTrialReview):
+    matches: bool
+    observed_at: float
+
+
+class ImageTrialItem(StrictModel):
+    artifact_id: str
+    created_at: float
+    preview_url: str
+    prior_artifact_id: str | None
+    review: ImageTrialVerdict | None
+
+
+class ImageTrialList(StrictModel):
+    criteria: list[dict[str, str]]
+    items: list[ImageTrialItem]
 
 
 class ObservationDropBody(StrictModel):
@@ -83,6 +107,48 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
     deps = [Depends(require_admin)]
     prefix = "/api/v1/agent"
     register_desktop_perception_route(app, runtime, store, require_admin)
+
+    image_trials = prefix + "/observations/image-trials"
+
+    def trial_context() -> ObservationContext | None:
+        scope = current_desktop_scope(runtime, store)
+        policy = observation_policy(store)
+        registry = runtime.plugins.get_registry("observation")
+        if (not scope or not policy.enabled or not policy.system_evolution_enabled
+                or registry is None
+                or not any("image_trials" in plugin.meta.capabilities for plugin in registry.enabled_plugins())):
+            return None
+        return ObservationContext(character_id=scope[0], account_id=scope[1])
+
+    @app.get(image_trials, dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def list_image_trials(response: Response) -> ImageTrialList:
+        response.headers["Cache-Control"] = "private, no-store"
+        ctx = trial_context()
+        items = runtime.operation_images.trials.items(ctx) if ctx else []
+        return ImageTrialList(
+            criteria=[{"id": key, "label": label} for key, label in IMAGE_REVIEW_CRITERIA.items()],
+            items=[ImageTrialItem(
+                **item, preview_url=f"{image_trials}/{item['artifact_id']}/preview",
+            ) for item in items],
+        )
+
+    @app.get(
+        image_trials + "/{artifact_id}/preview", dependencies=deps, tags=["agent"], response_class=Response,
+        responses={**ERROR_RESPONSES, 200: {"content": {"image/png": {}}}},
+    )
+    async def preview_image_trial(artifact_id: str) -> Response:
+        ctx = trial_context()
+        png = runtime.operation_images.trials.preview(ctx, artifact_id) if ctx else None
+        if png is None:
+            raise HTTPException(404, "找不到可核验的配图")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+    @app.put(image_trials + "/{artifact_id}/review", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def review_image_trial(artifact_id: str, review: ImageTrialReview, response: Response) -> ImageTrialList:
+        ctx = trial_context()
+        if not ctx or not runtime.operation_images.trials.review(ctx, artifact_id, review):
+            raise HTTPException(404, "找不到可核验的配图")
+        return await list_image_trials(response)
 
     @app.get(prefix + "/observations", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def list_observations(

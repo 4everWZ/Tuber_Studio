@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from ...agent.heartbeat.state import validate_hhmm
+from ...agent.observations.registry import observe_capabilities
 from ...core.auth import COOKIE_NAME, EnvironmentManagedToken, InvalidAdminCredential
 from ...core.models import StrictModel
 from ...infra.inference.diagnostics import check_provider_diagnostics, saved_provider_models
@@ -234,6 +235,8 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     @app.put(prefix + "/settings/providers", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
     async def provider_settings(data: dict = Body(...)):
         try:
+            # The account may have been verified after startup; bind its baseline before replacement.
+            observe_capabilities(runtime, watch_probe=False)
             result = await apply_settings(runtime, data)
             return result | {"omni": _effective_settings_payload()["omni"]}
         except ProviderConfigurationError as error:

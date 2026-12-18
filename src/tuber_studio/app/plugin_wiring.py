@@ -98,6 +98,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         browsing_provider=lambda: getattr(runtime, "browsing", None),
         settings=getattr(runtime, "settings", None),
         runtime_snapshot_provider=lambda: _runtime_snapshot(runtime),
+        image_trials_provider=lambda: runtime.operation_images.trials,
     )
     hub.register_registry("observation", observation_registry)
 

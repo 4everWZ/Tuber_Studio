@@ -11,7 +11,7 @@ from typing import Any
 
 from ...core.config import ROOT
 from ...core.models import content_hash
-from ...core.observations import ObservationContext, ObservationItem, SurfacePolicy
+from ...core.observations import ObservationContext, ObservationItem, OwnerExperience, SurfacePolicy
 from ...core.plugins import PluginHealth, PluginMeta
 from ...persona.characters.embodiment import EmbodimentService, visual_self_anchor_enabled
 from ...persona.memory.observations import (
@@ -123,9 +123,14 @@ def _model_states(snapshot):
     return {"foreground": {"fingerprint": content_hash(name)}} if name else {}
 
 
+def _deployment(omni) -> str:
+    return content_hash(str(omni.get("base_url") or "").strip().rstrip("/"))
+
+
 def _model_snapshot(previous, raw, omni):
     prior = _model_states(previous)
     states = dict(prior)
+    deployment = _deployment(omni)
     names = {
         "foreground": raw.get("model_display_name") or omni.get("model"),
         "text": omni.get("responses_model"),
@@ -135,14 +140,17 @@ def _model_snapshot(previous, raw, omni):
             continue
         fingerprint = content_hash(str(name).strip())
         old = prior.get(lane, {})
-        same = old.get("fingerprint") == fingerprint
+        same = old.get("fingerprint") == fingerprint and old.get("deployment", deployment) == deployment
         signal = (raw.get("model_signals") or {}).get(lane) or {}
         state = {
             "fingerprint": fingerprint,
+            "deployment": deployment,
             "previous": old.get("previous") if same else old.get("fingerprint"),
+            "previous_deployment": old.get("previous_deployment") if same else old.get("deployment", deployment),
             "reachable": old.get("reachable") if same else None,
             "generated": bool(same and old.get("generated")) or signal.get("generated") is True,
             "revision": old.get("revision", 0),
+            "epoch": old.get("epoch", 0) + int(bool(old) and not same),
         }
         if isinstance(signal.get("reachable"), bool):
             state["reachable"] = signal["reachable"]
@@ -158,17 +166,24 @@ def _model_diffs(previous, current):
         old = prior.get(lane)
         if not old or state == old:
             continue
-        changed = old["fingerprint"] != state["fingerprint"]
+        model_changed = old["fingerprint"] != state["fingerprint"]
+        moved = old.get("deployment", state.get("deployment")) != state.get("deployment")
+        changed = model_changed or moved
         # Baseline health and routine calls do not constitute an upgrade.
         if not changed and not state.get("previous"):
             continue
-        restored = changed and state["fingerprint"] == old.get("previous")
+        restored = (changed and state["fingerprint"] == old.get("previous")
+                    and old.get("previous_deployment", state.get("deployment")) == state.get("deployment"))
         label = _MODEL_LANES[lane]
         facts = []
-        evidence = {"lane": lane}
+        evidence = {"lane": lane, "epoch": state.get("epoch", 0)}
         if changed:
             evidence["configuration"] = "restored" if restored else "changed"
-            facts.append(f"我的{label}模型设置" + ("切回了上一次的选择。" if restored else "换了。"))
+            subject = "模型设置" if model_changed else "接入点"
+            facts.append(f"我的{label}{subject}" + ("切回了上一次的选择。" if restored else "换了。"))
+            if restored and old.get("reachable") is False:
+                evidence["previous_probe_failed"] = True
+                facts.append("切回之前，上一次连接检查没通过。")
         reachable = state.get("reachable")
         if reachable is not None and (changed or reachable != old.get("reachable")):
             evidence["reachable"] = reachable
@@ -184,7 +199,7 @@ def _model_diffs(previous, current):
             title = "已返回生成内容" if "generated" in evidence else "连接检查有结果了"
         yield {
             "change_key": f"model:{lane}:{state.get('revision', 0)}",
-            "scope": "owner" if restored or "generated" in evidence or "reachable" in evidence else "public",
+            "scope": "owner" if restored or moved or "generated" in evidence or "reachable" in evidence else "public",
             "title": f"{label}模型{title}",
             "plain_fact": "".join(facts),
             "evidence": evidence,
@@ -315,7 +330,7 @@ class SystemEvolutionPlugin:
         name="自身成长与能力演化",
         description="追踪衣橱、模型与工坊能力变化，并在首次建立基线后把真实升级翻译为自然第一人称事实。",
         default_enabled=True,
-        capabilities=["system_evolution", "milestones"],
+        capabilities=["system_evolution", "milestones", "owner_experiences", "capture_capabilities", "image_trials"],
         origin="builtin",
     )
 
@@ -326,6 +341,7 @@ class SystemEvolutionPlugin:
         store: Any = None,
         settings: Any = None,
         runtime_snapshot_provider: Callable[[], dict[str, Any]] | None = None,
+        image_trials_provider: Callable[[], Any] | None = None,
         milestones_path: Path | None = None,
     ) -> None:
         self._store = store if store is not None else getattr(ledger, "store", None)
@@ -336,16 +352,24 @@ class SystemEvolutionPlugin:
         )
         self._settings = settings
         self._snapshot_provider = runtime_snapshot_provider
+        self._image_trials_provider = image_trials_provider
         self._milestones_path = milestones_path or _DEFAULT_MILESTONES_PATH
         self._last_error: str | None = None
 
     def _build_snapshot(
         self, ctx: ObservationContext, milestones: dict[str, dict[str, Any]], previous: dict[str, Any],
+        *, models_only: bool = False,
     ) -> dict[str, Any]:
         raw = self._snapshot_provider() if callable(self._snapshot_provider) else {}
         if not isinstance(raw, dict):
             raw = {}
         omni = getattr(self._settings, "data", {}).get("omni", {}) if self._settings is not None else {}
+        models = _model_snapshot(previous, raw, omni)
+        if models_only:
+            # Leave wardrobe, milestones and plugin transitions for the normal heartbeat.
+            baseline = {**previous, "models": models}
+            baseline.pop("model_display_name", None)
+            return baseline
         outfit_names: list[str] = [str(x).strip() for x in (raw.get("outfit_names") or ()) if str(x).strip()]
         if not outfit_names and self._store is not None and ctx.character_id:
             try:
@@ -367,7 +391,7 @@ class SystemEvolutionPlugin:
             else sorted(milestones.keys())
         )
         return {
-            "models": _model_snapshot(previous, raw, omni),
+            "models": models,
             "enabled_plugins": sorted(
                 {str(p).strip() for p in (raw.get("enabled_plugins") or ()) if str(p).strip()}
             ),
@@ -379,20 +403,79 @@ class SystemEvolutionPlugin:
             "milestones": sorted(set(milestone_ids)),
         }
 
+    def owner_experiences(self, ctx: ObservationContext) -> list[OwnerExperience]:
+        """Read only current, unarchived evidence for this exact persona and account."""
+        policy = observation_policy(self._store)
+        if not policy.enabled or not policy.system_evolution_enabled or self._ledger is None:
+            return []
+        records = self._ledger.query_owner(
+            character_id=ctx.character_id, account_id=ctx.account_id, kinds=["system_evolution"], limit=48,
+        )
+        current = self._ledger.get_evolution_snapshot(f"{ctx.character_id}:{ctx.account_id}") or {}
+        states = _model_states(current)
+        omni = getattr(self._settings, "data", {}).get("omni", {})
+        # Settings may have changed while collection was disabled. Never carry old trials forward.
+        active = _model_snapshot(current, {}, omni) if omni else states
+        facts = []
+        seen = set()
+        for row in records:
+            if (row["character_id"] != ctx.character_id or row["account_id"] != ctx.account_id
+                    or row["source_plugin_id"] != self.meta.id or row["occurred_at"] > ctx.now_ts):
+                continue
+            evidence = row["evidence"]
+            lane = evidence.get("lane")
+            if lane:
+                if lane not in active or evidence.get("epoch") != active[lane].get("epoch"):
+                    continue
+                if evidence.get("configuration") == "restored":
+                    kind = "rollback"
+                elif evidence.get("generated"):
+                    kind = "trial"
+                elif "reachable" in evidence:
+                    kind = "probe"
+                else:
+                    kind = "configuration"
+                if (lane, kind) in seen:
+                    continue
+                seen.add((lane, kind))
+            elif evidence.get("capability"):
+                kind = "capability"
+            else:
+                # Legacy records can contain conclusions inferred from a version alone.
+                continue
+            facts.append(OwnerExperience(
+                source_id=row["id"], occurred_at=row["occurred_at"], kind=kind, fact=row["plain_fact"],
+            ))
+        if ctx.account_id and self._image_trials_provider is not None:
+            trials = self._image_trials_provider()
+            if trials is not None:
+                facts.extend(trials.owner_experiences(ctx))
+        return facts
+
+    def capture_capabilities(self, ctx: ObservationContext) -> None:
+        if self._ledger is not None:
+            self._ledger.record_many(self._collect(ctx, models_only=True))
+
     async def collect(self, ctx: ObservationContext) -> list[ObservationItem]:
+        return self._collect(ctx)
+
+    def _collect(self, ctx: ObservationContext, *, models_only: bool = False) -> list[ObservationItem]:
         policy = observation_policy(self._store)
         if not policy.enabled or not policy.system_evolution_enabled:
             return []
-        milestones = _load_milestones(self._milestones_path)
         scope_key = (
             f"{ctx.character_id}:{ctx.account_id}" if (ctx.character_id or ctx.account_id) else "global"
         )
         if self._ledger is None:
             return []
         prev_snapshot = self._ledger.get_evolution_snapshot(scope_key)
-        curr_snapshot = self._build_snapshot(ctx, milestones, prev_snapshot or {})
+        models_only = models_only and prev_snapshot is not None
+        milestones = {} if models_only else _load_milestones(self._milestones_path)
+        curr_snapshot = self._build_snapshot(ctx, milestones, prev_snapshot or {}, models_only=models_only)
         if prev_snapshot is None:
             self._ledger.save_evolution_snapshot(scope_key, curr_snapshot, updated_at=ctx.now_ts)
+            return []
+        if prev_snapshot == curr_snapshot:
             return []
         diffs = translate_capability_diff(prev_snapshot, curr_snapshot, milestones_by_id=milestones)
         self._ledger.save_evolution_snapshot(scope_key, curr_snapshot, updated_at=ctx.now_ts)
@@ -413,7 +496,7 @@ class SystemEvolutionPlugin:
                     fictional=False,
                     title=diff["title"],
                     plain_fact=diff["plain_fact"],
-                    evidence={"change_key": diff["change_key"], **diff.get("evidence", {})},
+                    evidence={"change_key": diff["change_key"], **diff.get("evidence", {"capability": True})},
                     self_relevance=float(diff["self_relevance"]),
                     novelty=float(diff["novelty"]),
                     surface_policy=surface_policy,

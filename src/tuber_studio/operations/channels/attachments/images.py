@@ -41,6 +41,7 @@ from ....persona.characters.embodiment import EmbodimentService
 from ....persona.characters.references import resolve_reference
 from ...kernel.overrides import effective_illustration_policy
 from .capabilities import comment_attachment_allowed, is_animated_image, video_top_level_images
+from .trials import ImageTrials
 
 _DEFAULT_RESOLVE_REFERENCE = resolve_reference
 _DEFAULT_GATEWAY = gateway
@@ -280,8 +281,10 @@ class OperationImages:
                 state TEXT NOT NULL, seed INTEGER, timing TEXT);
         """)
         job_cols = {row["name"] for row in store.all("PRAGMA table_info(operation_image_jobs)")}
-        if "plan_json" not in job_cols:
-            store.db.execute("ALTER TABLE operation_image_jobs ADD COLUMN plan_json TEXT")
+        for name, spec in (("plan_json", "TEXT"), ("trial_input", "TEXT"), ("finished_at", "REAL")):
+            if name not in job_cols:
+                store.db.execute(f"ALTER TABLE operation_image_jobs ADD COLUMN {name} {spec}")
+        self.trials = ImageTrials(store)
         art_cols = {row["name"] for row in store.all("PRAGMA table_info(operation_image_artifacts)")}
         for col_name, col_def in (
             ("width", "INTEGER NOT NULL DEFAULT 1024"),
@@ -319,10 +322,9 @@ class OperationImages:
     def _backend_capabilities(self, backend: ImageBackendPlugin | None):
         if backend is None:
             return None
-        try:
-            return backend.capabilities()
-        except Exception:
-            return None
+        registry = self.plugins.get_registry("image_backend")
+        outcome = registry.run_isolated(backend.meta.id, backend.capabilities, timeout_seconds=None)
+        return outcome.result if outcome.ok else None
 
     def _visual_director(self) -> VisualDirector:
         ch_reg = (
@@ -495,7 +497,7 @@ class OperationImages:
         ).rowcount:
             self.wake.set()
             return self.status(scope, job_id)
-        changed = self.store.execute("UPDATE operation_image_jobs SET status='queued',error=NULL,brief=NULL "
+        changed = self.store.execute("UPDATE operation_image_jobs SET status='queued',error=NULL,brief=NULL,trial_input=NULL "
                                      "WHERE job_id=? AND remote_id IS NULL", (job_id,))
         if not changed.rowcount:
             raise ValueError("已生成的图片保留原回执，可以手动换图或使用纯文字")
@@ -592,8 +594,8 @@ class OperationImages:
         if self.worker and not self.worker.done():
             return
         self.store.execute("UPDATE operation_image_jobs SET status='queued' WHERE status='deciding'")
-        self.store.execute("UPDATE operation_image_jobs SET status='failed',error='远端提交结果未确认，未重投' "
-                           "WHERE status='submitting'")
+        self.store.execute("UPDATE operation_image_jobs SET status='failed',finished_at=?,error='远端提交结果未确认，未重投' "
+                           "WHERE status='submitting'", (time.time(),))
         self.worker = asyncio.create_task(self._run())
 
     async def close(self):
@@ -626,8 +628,8 @@ class OperationImages:
                     message = str(error)[:240]
                 elif isinstance(error, TimeoutError):
                     message = "工作站配图等待超时"
-                self.store.execute("UPDATE operation_image_jobs SET status='failed',error=? WHERE job_id=?",
-                                   (message, job["job_id"]))
+                self.store.execute("UPDATE operation_image_jobs SET status='failed',finished_at=?,error=? WHERE job_id=?",
+                                   (time.time(), message, job["job_id"]))
 
     def _resolve_generation_inputs(self, scope: ImageScope, job: dict, brief: ImageBrief, binding: dict, caps: Any):
         material_data = json.loads(job["material"])
@@ -687,7 +689,7 @@ class OperationImages:
 
     async def _run_plugin_backend_job(self, identity: str, job: dict, backend: ImageBackendPlugin, req: ImageGenerationRequest):
         if not job["remote_id"]:
-            self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
+            self.trials.begin(identity, req.model_dump(mode="json", exclude={"request_id"}))
             receipt = await backend.submit_job(req)
             job["remote_id"] = receipt.job_id
             self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",
@@ -827,7 +829,22 @@ class OperationImages:
                 )
             else:
                 req = ImageGenerationRequest(request_id=identity, prompt=brief.prompt)
-            png, remote_meta = await self._run_plugin_backend_job(identity, job, backend, req)
+            registry = self.plugins.get_registry("image_backend")
+            failure = None
+
+            async def generate():
+                nonlocal failure
+                try:
+                    return await self._run_plugin_backend_job(identity, job, backend, req)
+                except Exception as exc:
+                    # Preserve local retry semantics without copying private HTTP details into plugin health.
+                    failure = exc
+                    raise RuntimeError("绘图后端未能完成任务") from None
+
+            outcome = await registry.arun_isolated(backend.meta.id, generate, timeout_seconds=None)
+            if not outcome.ok:
+                raise failure or RuntimeError("绘图后端未能完成任务")
+            png, remote_meta = outcome.result
         else:
             width = 1024
             height = 1024
@@ -847,7 +864,7 @@ class OperationImages:
                         height=height if (width, height) != (1024, 1024) else None,
                         trigger_words=trigger_words or None,
                     )
-                    self.store.execute("UPDATE operation_image_jobs SET status='submitting' WHERE job_id=?", (identity,))
+                    self.trials.begin(identity, payload)
                     job["remote_id"] = await submit(client, payload)
                     self.store.execute("UPDATE operation_image_jobs SET status='running',remote_id=? WHERE job_id=?",
                                        (job["remote_id"], identity))
@@ -903,5 +920,5 @@ class OperationImages:
                     dump(remote_meta["adapters_used"]),
                 ),
             )
-            db.execute("UPDATE operation_image_jobs SET status='ready',artifact_id=? WHERE job_id=?",
-                       (artifact_id, identity))
+            db.execute("UPDATE operation_image_jobs SET status='ready',finished_at=?,artifact_id=? WHERE job_id=?",
+                       (time.time(), artifact_id, identity))
