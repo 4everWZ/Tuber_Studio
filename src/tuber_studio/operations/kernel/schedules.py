@@ -5,114 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-from pydantic import Field, StrictBool, field_validator, model_validator
 
 from ...core.control_plane import merge_effective_dict
-from ...core.models import StrictModel
 from ...core.store import dump
-from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime, parse_local_datetime
+from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime
 from ...infra.inference.providers import public_error
-from .closeouts import OperationCloseoutConfig, OperationCloseouts
-from .overrides import restore_operation_override, validate_operation_override
-
-
-class OperationScheduleOptions(StrictModel):
-    """Run and expiry options shared by the scheduler and structured chat intents."""
-
-    scope_discovery: bool = True
-    scope_inbox: bool = True
-    stop_on_end: StrictBool = Field(
-        default=True,
-        description="到期后自动停止运营。明确要求结束后恢复基础设置、继续运营时填 false。",
-    )
-
-
-class OperationScheduleCreate(OperationScheduleOptions):
-    """Validated payload for creating a timed or recurring autonomous operation schedule."""
-
-    kind: Literal["duration", "once_window", "daily_window"]
-    label: str = Field(default="", max_length=120)
-    duration_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
-    start_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    end_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    start_local: str | None = Field(default=None, max_length=32)
-    end_local: str | None = Field(default=None, max_length=32)
-    start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    weekdays: list[int] = Field(default_factory=list, max_length=7)
-    timezone: str | None = Field(default=None, min_length=1, max_length=80)
-    closeout: OperationCloseoutConfig = Field(default_factory=OperationCloseoutConfig)
-    session_override: dict[str, Any] | None = None
-
-    @field_validator("session_override")
-    @classmethod
-    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        return validate_operation_override(value)
-
-    @model_validator(mode="after")
-    def validate_schedule(self):
-        self.label = " ".join(self.label.split())
-        if isinstance(self.session_override, dict):
-            pipelines = self.session_override.get("pipelines")
-            if isinstance(pipelines, dict):
-                if "discovery_enabled" in pipelines:
-                    self.scope_discovery = bool(pipelines["discovery_enabled"])
-                if "inbox_enabled" in pipelines:
-                    self.scope_inbox = bool(pipelines["inbox_enabled"])
-        if not self.scope_discovery and not self.scope_inbox:
-            raise ValueError("至少需要勾选主动探索（Discovery）或消息响应（Inbox）其中一项")
-        if self.timezone is not None:
-            self.timezone = self.timezone.strip()
-            try:
-                ZoneInfo(self.timezone)
-            except (ValueError, ZoneInfoNotFoundError) as error:
-                raise ValueError("请选择有效的 IANA 时区") from error
-        cleaned_days: list[int] = []
-        for day in self.weekdays:
-            if type(day) is not int or not 0 <= day <= 6:
-                raise ValueError("星期范围须在 0（周一）到 6（周日）之间")
-            if day not in cleaned_days:
-                cleaned_days.append(day)
-        self.weekdays = sorted(cleaned_days)
-
-        if self.kind == "duration":
-            if self.duration_minutes is None:
-                raise ValueError("按时长开启须填写持续分钟数（1–1440 分钟）")
-        elif self.kind == "once_window":
-            if self.start_at is None and not self.start_local:
-                raise ValueError("单次时间段须填写开始时间")
-            if self.end_at is None and not self.end_local and self.duration_minutes is None:
-                raise ValueError("单次时间段须填写结束时间或持续分钟数")
-        elif self.kind == "daily_window":
-            if not self.start_time or not self.end_time:
-                raise ValueError("每日定时须填写开始与结束时刻（HH:MM）")
-            if self.start_time == self.end_time:
-                raise ValueError("每日定时的开始与结束时刻不能相同")
-        return self
-
-
-class OperationScheduleUpdate(StrictModel):
-    """Validated payload for updating/enabling/cancelling an operation schedule."""
-
-    enabled: bool | None = Field(default=None, strict=True)
-    action: Literal["cancel"] | None = None
-    label: str | None = Field(default=None, max_length=120)
-    stop_on_end: StrictBool | None = None
-    closeout: OperationCloseoutConfig | None = None
-    session_override: dict[str, Any] | None = None
-
-    @field_validator("session_override")
-    @classmethod
-    def check_session_override(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        return validate_operation_override(value)
+from .closeouts import OperationCloseouts
+from .overrides import restore_operation_override
+from .schedule_rules import (
+    OperationScheduleCreate,
+    OperationScheduleUpdate,
+    merge_rule,
+    resolve_window,
+)
+from .schedule_rules import (
+    OperationScheduleOptions as OperationScheduleOptions,
+)
 
 
 class OperationSchedules:
@@ -174,6 +84,9 @@ class OperationSchedules:
 
     def start(self) -> None:
         """Start the background scheduler loop if not already running."""
+        if (agenda := getattr(self.service.runtime, "agenda", None)) is not None:
+            agenda.start(self)
+            return
         if self._task is not None and not self._task.done():
             self._wake.set()
             return
@@ -182,6 +95,8 @@ class OperationSchedules:
 
     async def close(self) -> None:
         """Stop the background scheduler loop cleanly."""
+        if (agenda := getattr(self.service.runtime, "agenda", None)) is not None:
+            agenda.detach(self)
         self._wake.set()
         task, self._task = self._task, None
         if task is not None:
@@ -214,6 +129,10 @@ class OperationSchedules:
                     candidates.append(next_start)
             for target in candidates:
                 delay = max(0.0, target - now)
+                if not delay and row.get("last_error") and row["status"] == "scheduled":
+                    # Failed activation is still due. Retry at the normal scheduler
+                    # heartbeat instead of spinning on the overdue start timestamp.
+                    delay = max(0.0, float(row["updated_at"]) + 15.0 - now)
                 if nearest is None or delay < nearest:
                     nearest = delay
         return nearest
@@ -278,8 +197,13 @@ class OperationSchedules:
                 else "定时时间段运营"
             )
         )
+        end_behavior = "stop_all"
+        if not row.get("stop_on_end", 1):
+            base = self.service.base_policy() if hasattr(self.service, "base_policy") else self.service.policy()
+            end_behavior = "inbox_only" if base.get("inbox_enabled") and not base.get("discovery_enabled") else "restore_base"
         return {
             "id": row["id"],
+            "end_behavior": end_behavior,
             "kind": row["kind"],
             "label": row["label"] or default_label,
             "status": row["status"],
@@ -358,6 +282,9 @@ class OperationSchedules:
         if patch:
             layer.apply_session_patch(patch, scope="schedule", schedule_id=schedule_id, replace=True)
             self._notify_override_change()
+        elif (layer.active() or {}).get("schedule_id") == schedule_id:
+            layer.clear()
+            self._notify_override_change()
 
     def _clear_overrides_for_ended(self, ended_rows: list[dict]) -> None:
         layer = getattr(self.service, "overrides", None)
@@ -396,13 +323,10 @@ class OperationSchedules:
             raise ValueError("找不到指定的定时运营计划")
         current = {} if replace else restore_operation_override(row.get("session_override"))
         candidate = merge_effective_dict(current, patch)
-        validated = validate_operation_override(candidate)
+        rule = merge_rule(row, OperationScheduleUpdate(session_override=candidate), self.closeouts.config(row))
+        validated = rule.session_override or {}
         now = time.time()
-        pipelines = validated.get("pipelines") if isinstance(validated.get("pipelines"), dict) else {}
-        next_disc = bool(pipelines["discovery_enabled"]) if "discovery_enabled" in pipelines else bool(row["scope_discovery"])
-        next_inbox = bool(pipelines["inbox_enabled"]) if "inbox_enabled" in pipelines else bool(row["scope_inbox"])
-        if not next_disc and not next_inbox:
-            raise ValueError("至少需要保留主动探索（Discovery）或消息响应（Inbox）其中一项")
+        next_disc, next_inbox = rule.scope_discovery, rule.scope_inbox
         with self.store.db:
             self.store.db.execute(
                 "UPDATE operation_schedules SET session_override=?, scope_discovery=?, scope_inbox=?, updated_at=? WHERE id=?",
@@ -424,13 +348,25 @@ class OperationSchedules:
         scheduled_rows = self.store.all(
             "SELECT * FROM operation_schedules WHERE status='scheduled' ORDER BY COALESCE(start_at, created_at) ASC"
         )
-        if not include_finished:
-            return [self._serialize(r, now=now) for r in (*active_rows, *scheduled_rows)]
-        other_rows = self.store.all(
-            "SELECT * FROM operation_schedules WHERE status NOT IN ('active','scheduled') "
-            "ORDER BY updated_at DESC LIMIT 15"
+        paused_rows = self.store.all(
+            "SELECT * FROM operation_schedules WHERE status='paused' ORDER BY updated_at DESC"
         )
-        return [self._serialize(r, now=now) for r in (*active_rows, *scheduled_rows, *other_rows)]
+        rows = [*active_rows, *scheduled_rows, *paused_rows]
+        if include_finished:
+            rows.extend(self.store.all(
+                "SELECT * FROM operation_schedules WHERE status NOT IN ('active','scheduled','paused') "
+                "ORDER BY updated_at DESC LIMIT 15"
+            ))
+        return [self._serialize(r, now=now) for r in rows]
+
+    def revisions(self) -> dict[str, float]:
+        """Guard pending chat confirmations against intervening UI edits and transitions."""
+        return {
+            row["id"]: row["updated_at"]
+            for row in self.store.all(
+                "SELECT id, updated_at FROM operation_schedules WHERE status IN ('active','paused','scheduled')"
+            )
+        }
 
     def active(self, *, now: float | None = None) -> dict | None:
         """Return the active timed/window schedule with nearest end timestamp, if any."""
@@ -493,48 +429,10 @@ class OperationSchedules:
         account_id, character_id, character_version = self._scope_snapshot()
         schedule_id = f"sch-{uuid4().hex[:12]}"
 
-        start_at: float | None = None
-        end_at: float | None = None
-        duration_minutes = model.duration_minutes
-        start_time = model.start_time
-        end_time = model.end_time
-        last_run_key = ""
-        activate_now = False
-
-        if model.kind == "duration":
-            start_at = now
-            end_at = now + int(model.duration_minutes or 0) * 60
-            activate_now = True
-        elif model.kind == "once_window":
-            start_at = (
-                float(model.start_at)
-                if model.start_at is not None
-                else parse_local_datetime(model.start_local or "", tz)
-            )
-            if model.end_at is not None:
-                end_at = float(model.end_at)
-            elif model.end_local:
-                end_at = parse_local_datetime(model.end_local, tz)
-            else:
-                end_at = start_at + int(model.duration_minutes or 0) * 60
-            if end_at <= start_at:
-                raise ValueError("结束时间必须晚于开始时间")
-            span_seconds = end_at - start_at
-            if span_seconds < 60 or span_seconds > 1440 * 60:
-                raise ValueError("单次时间段长度须在 1 分钟至 24 小时之间")
-            if end_at <= now:
-                raise ValueError("时间段结束时间已过，请选择未来的时间段")
-            duration_minutes = max(1, round(span_seconds / 60))
-            activate_now = start_at <= now < end_at
-        elif model.kind == "daily_window":
-            active_key, act_s, act_e, _, _ = daily_window_bounds(
-                now, start_time or "", end_time or "", tz, model.weekdays
-            )
-            if active_key and act_s is not None and act_e is not None:
-                activate_now = True
-                start_at, end_at = act_s, act_e
-                last_run_key = active_key
-
+        window = resolve_window(model, tz, now)
+        start_at, end_at, duration_minutes = window.start, window.end, window.minutes
+        start_time, end_time = model.start_time, model.end_time
+        activate_now, last_run_key = window.active, window.key
         validated_override = model.session_override or {}
         if activate_now:
             await self._activate_service(
@@ -596,6 +494,25 @@ class OperationSchedules:
             finally:
                 self._stopping_from_schedule = False
 
+    def preview_update(
+        self, schedule_id: str, payload: dict | OperationScheduleUpdate, *, now: float | None = None,
+    ):
+        """Check a complete proposed rule before either confirmation or persistence."""
+        row = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))
+        if row is None:
+            raise ValueError("找不到指定的定时运营计划")
+        changes = OperationScheduleUpdate.model_validate(payload)
+        rule = merge_rule(row, changes, self.closeouts.config(row))
+        cancelling = changes.action == "cancel" or changes.enabled is False
+        if changes.enabled is True and changes.action == "cancel":
+            raise ValueError("不能同时启用与取消同一排班")
+        enabled = not cancelling and (changes.enabled is True or bool(row["enabled"]))
+        window = resolve_window(
+            rule, rule.timezone or self._default_timezone(), time.time() if now is None else now,
+            anchor=row["start_at"], require_future=enabled,
+        )
+        return row, rule, window, enabled, cancelling
+
     async def update(
         self,
         schedule_id: str,
@@ -603,76 +520,50 @@ class OperationSchedules:
         *,
         now: float | None = None,
     ) -> dict:
-        """Update label, pause/resume, or cancel a schedule, stopping runtime if it was the last active one."""
-        row = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))
-        if row is None:
-            raise ValueError("找不到指定的定时运营计划")
-        model = (
-            payload
-            if isinstance(payload, OperationScheduleUpdate)
-            else OperationScheduleUpdate.model_validate(payload)
-        )
+        """Edit the rule in place and release a moved or disabled active occurrence."""
         now = time.time() if now is None else float(now)
+        changes = OperationScheduleUpdate.model_validate(payload)
+        row, rule, window, enabled, cancelling = self.preview_update(schedule_id, changes, now=now)
         was_active = row["status"] == "active"
-        if model.closeout is not None and row["status"] not in {"scheduled", "paused"}:
-            raise ValueError("只能修改待开始或暂停计划的收尾设置")
-
-        next_label = row["label"] if model.label is None else " ".join(model.label.split())
-        next_enabled = bool(row["enabled"])
-        next_status = row["status"]
-        next_error = row["last_error"]
-        next_start = row["start_at"]
-        next_end = row["end_at"]
-
-        if model.action == "cancel" or model.enabled is False:
-            if row["kind"] == "daily_window" and model.action != "cancel":
-                next_enabled = False
-                next_status = "paused"
-            else:
-                next_enabled = False
-                next_status = "cancelled"
-            if row["kind"] == "daily_window":
-                next_start = None
-                next_end = None
-            next_error = None
-        elif model.enabled is True:
-            if row["kind"] != "daily_window":
-                if row["end_at"] is None or float(row["end_at"]) <= now:
-                    raise ValueError("该一次性定时任务已结束或已过期，请新建计划")
-            next_enabled = True
-            next_status = "scheduled"
-            next_error = None
-
-        next_override = (
-            restore_operation_override(row.get("session_override"))
-            if model.session_override is None
-            else model.session_override
-        )
-        pipelines = next_override.get("pipelines") if isinstance(next_override.get("pipelines"), dict) else {}
-        next_disc = bool(pipelines["discovery_enabled"]) if "discovery_enabled" in pipelines else bool(row["scope_discovery"])
-        next_inbox = bool(pipelines["inbox_enabled"]) if "inbox_enabled" in pipelines else bool(row["scope_inbox"])
-
-        next_stop_on_end = bool(row.get("stop_on_end", 1)) if model.stop_on_end is None else bool(model.stop_on_end)
+        daily = rule.kind == "daily_window"
+        status = row["status"]
+        run_key = row["last_run_key"]
+        if cancelling:
+            status = "paused" if daily and not changes.action else "cancelled"
+        elif enabled:
+            status = "active" if was_active and window.active else "scheduled"
+            if daily and status == "active":
+                run_key = window.key
+            elif daily and row["status"] == "paused" and changes.enabled:
+                run_key = ""
+        # Keep the last occurrence key after a manual stop. Editing the rule
+        # must not quietly undo that stop in the same occurrence.
+        start, end = window.start, window.end
+        if daily and status != "active":
+            start = end = None
         with self.store.db:
             self.store.db.execute(
                 "UPDATE operation_schedules SET label=?, enabled=?, status=?, scope_discovery=?, scope_inbox=?, "
-                "start_at=?, end_at=?, last_error=?, updated_at=?, closeout=?, session_override=?, stop_on_end=? WHERE id=?",
-                (next_label, int(next_enabled), next_status, int(next_disc), int(next_inbox),
-                 next_start, next_end, next_error, now,
-                 model.closeout.model_dump_json() if model.closeout else row["closeout"],
-                 dump(next_override), int(next_stop_on_end), schedule_id),
+                "start_at=?, end_at=?, duration_minutes=?, start_time=?, end_time=?, weekdays=?, timezone=?, "
+                "last_run_key=?, last_error=NULL, updated_at=?, closeout=?, session_override=?, stop_on_end=? WHERE id=?",
+                (
+                    rule.label, int(enabled), status, int(rule.scope_discovery), int(rule.scope_inbox),
+                    start, end, window.minutes, rule.start_time, rule.end_time, dump(rule.weekdays),
+                    rule.timezone, run_key, now, rule.closeout.model_dump_json(),
+                    dump(rule.session_override or {}), int(rule.stop_on_end), schedule_id,
+                ),
             )
-            if model.action == "cancel" or model.enabled is False:
+            if cancelling:
                 self.closeouts.cancel(schedule_id)
-        if was_active and next_status != "active":
+        if was_active and status != "active":
             self._clear_overrides_for_ended([row])
-            if next_stop_on_end:
+            if rule.stop_on_end:
                 await self._stop_service_if_no_active()
-        elif was_active and model.session_override is not None:
+        elif was_active:
             self._apply_schedule_override(
-                schedule_id, next_override, scope_discovery=next_disc, scope_inbox=next_inbox
+                schedule_id, rule.session_override, scope_discovery=rule.scope_discovery, scope_inbox=rule.scope_inbox,
             )
-        if next_enabled and not was_active:
+        if enabled and not was_active:
             await self.tick(now=now)
         self._wake.set()
         updated = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))

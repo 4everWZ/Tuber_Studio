@@ -12,6 +12,7 @@ from ..infra.inference.providers import public_error
 from ..persona.assets.illustration_policy import illustration_policy as read_base_illustration_policy
 from ..persona.assets.illustration_policy import save_illustration_policy
 from .channels.direct_messages import MessagePolicy
+from .control_specs import schedule_override_fields
 from .kernel.evidence import BrowsingEvidence
 from .kernel.models import BrowsingPolicy
 from .kernel.overrides import (
@@ -364,6 +365,7 @@ def status(svc):
         "claims": svc.operations.claims.list_claims(),
         "active_schedule": svc.schedules.active(),
         "schedules": svc.schedules.list(),
+        "schedule_overrides": schedule_override_fields(),
     }
 
 

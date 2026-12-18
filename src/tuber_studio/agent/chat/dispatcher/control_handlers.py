@@ -24,6 +24,7 @@ from ....core.store import dump
 from ....live.facade import live_facade
 from ....operations.facade import browsing_status, list_operation_schedules
 from ...control import ControlClarificationNeeded, ControlConflictError, compile_control_batch
+from ...control.schedule_payload import bind_creation, schedule_changes
 from ..lookup import operator_facts
 from ..sse_events import calm_constraint_message
 
@@ -214,6 +215,9 @@ def schedule_display_fragment(sched: Any) -> str:
     if not isinstance(sched, dict):
         return ""
     label = str(sched.get("label") or "").strip()
+    if sched.get("status") in {"paused", "cancelled"}:
+        action = "暂停" if sched["status"] == "paused" else "取消"
+        return f"已{action}定时自主运营计划（{label}）。"
     if sched.get("status") == "active" and (sched.get("end_local_display") or sched.get("end_local")):
         end_disp = sched.get("end_local_display") or sched.get("end_local")
         return f"已开启自主运营（{label}），预计将于 {end_disp} {operator_facts.schedule_end_action(sched)}。"
@@ -240,7 +244,7 @@ def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool
     sched_msgs = [
         schedule_display_fragment(diff.after)
         for diff in receipt.diffs
-        if diff.target in {"schedules.create", "schedule.create"}
+        if diff.target in {"schedules.create", "schedules.update", "schedule.create"}
     ]
     sched_msgs = [m for m in sched_msgs if m]
     if sched_msgs:
@@ -674,12 +678,28 @@ async def handle_schedule_operations(
             }
         return res
 
+    fields = spec.model_dump(mode="json", exclude_unset=True, exclude_none=True)
+    if spec.operation == "update":
+        if not spec.schedule_id:
+            return {"reply_text": "请指定需要修改的排班编号。", "card": None, **clarification}
+        try:
+            batch = ControlBatch(
+                scope="schedule", scope_source="explicit",
+                optimistic_scope_hash=registry.scope_hash(ctx.runtime, ["operations"], scope="schedule"),
+                ops=[ControlOp(
+                    domain="operations", target="schedules.update",
+                    value={"schedule_id": spec.schedule_id, **schedule_changes(fields)},
+                )],
+            )
+            return await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
+        except ValueError as error:
+            return {"reply_text": calm_constraint_message(error), "card": None, **clarification}
+
     # spec.operation == "create"
     now_dt = operator_facts.now(ctx.browsing)
     compile_ctx = dict(task_context or {})
     compile_ctx["now_iso"] = now_dt.isoformat()
-    end_option = spec.model_dump(include={"stop_on_end"}, exclude_unset=True)
-    compile_ctx["operation_schedule"] = spec.model_dump(mode="json", exclude={"stop_on_end"}) | end_option
+    compile_ctx["operation_schedule"] = fields
 
     try:
         batch = await compile_control_batch(
@@ -701,19 +721,10 @@ async def handle_schedule_operations(
             "card": None,
             **clarification,
         }
-    # The compiler can omit a structured choice or reintroduce the default in params.
-    # Bind it once for both model and fallback batches before preview and persistence.
-    schedule_ref = batch.schedule_ref
-    if end_option:
-        schedule_ref = (schedule_ref or {}) | end_option
-        for index, op in enumerate(ops):
-            if op.target == "schedules.create" and isinstance(op.value, dict):
-                ops[index] = op.model_copy(update={
-                    "value": op.value | end_option,
-                    "params": {key: value for key, value in op.params.items() if key not in end_option},
-                })
-    batch = batch.model_copy(update={"ops": ops, "schedule_ref": schedule_ref})
     try:
+        ops = bind_creation(fields, now_dt, batch.schedule_ref, ops)
+        schedule_ref = next(op.value for op in ops if op.target == "schedules.create")
+        batch = batch.model_copy(update={"ops": ops, "schedule_ref": schedule_ref})
         return await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
     except ValueError as err:
         return {"reply_text": calm_constraint_message(err), "card": None}

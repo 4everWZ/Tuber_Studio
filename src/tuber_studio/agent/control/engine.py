@@ -178,6 +178,8 @@ _SAFE_SCHEDULE_DISPLAY_KEYS = (
     "scope_discovery",
     "scope_inbox",
     "stop_on_end",
+    "end_behavior",
+    "timezone",
     "session_override",
 )
 
@@ -250,7 +252,7 @@ def _sanitize_action_after(target: str, result: Any, fallback: Any) -> Any:
             return result
         return _safe_fallback(fallback)
 
-    if target in _SCHEDULE_CREATIONS:
+    if target in _SCHEDULE_CREATIONS or target == "schedules.update":
         if isinstance(result, dict) and any(
             k in result for k in ("id", "kind", "label", "status", "start_local_display", "end_local_display")
         ):

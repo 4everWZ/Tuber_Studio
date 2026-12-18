@@ -3,7 +3,6 @@
 import json
 
 from ....live.facade import live_facade
-from ....operations.facade import OperationScheduleOptions
 from ...memory_organizer import recall as recall_memory
 from ...tasks.delegation import function
 from ..lookup import workshop_lookup
@@ -16,6 +15,7 @@ from ..models import (
     _ROUTE_CHANGE_ACTIONS,
     _ROUTE_READ_ACTIONS,
     _TASK_CONTROLS,
+    OperationScheduleSpec,
     chat_model_provider,
 )
 
@@ -63,23 +63,20 @@ _COMPACT_ARRANGEMENT_SCHEMA = {
     "additionalProperties": False,
 }
 
-_OPERATION_SCHEDULE_SCHEMA = {
-    "type": "object",
-    "description": "当 action=schedule_operations 时填写，用于设置按时长开启、单次时间段、每日固定时间段自主运营，或列出/取消已有定时计划。",
-    "properties": {
-        "operation": {"type": "string", "enum": ["create", "list", "cancel"]},
-        "kind": {"type": "string", "enum": ["duration", "once_window", "daily_window"]},
-        "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
-        "local_date": {"type": "string", "maxLength": 10},
-        "start_time": {"type": "string", "pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d$"},
-        "end_time": {"type": "string", "pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d$"},
-        "weekdays": {"type": "array", "maxItems": 7, "items": {"type": "integer", "minimum": 0, "maximum": 6}},
-        **OperationScheduleOptions.model_json_schema()["properties"],
-        "label": {"type": "string", "maxLength": 120},
-        "schedule_id": {"type": "string", "maxLength": 64},
-    },
-    "additionalProperties": False,
-}
+
+def _schedule_schema() -> dict:
+    schema = OperationScheduleSpec.model_json_schema()
+    schema["description"] = (
+        "按时长、单次或工作日排班。修改用 update、指定 schedule_id 并只填需变更的项，"
+        "单次时间段用 start_local/end_local，重复日期周一为 0。"
+    )
+    definitions = schema.pop("$defs")
+    closeout = schema["properties"]["closeout"]
+    schema["properties"]["closeout"] = definitions[closeout["$ref"].rsplit("/", 1)[1]]
+    return schema
+
+
+_OPERATION_SCHEDULE_SCHEMA = _schedule_schema()
 
 
 def _as_str_list(value) -> list[str]:

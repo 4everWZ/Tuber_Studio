@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from ....core.store import dump
 from ....live.facade import live_facade
 from ....operations.facade import (
+    OperationsControlProvider,
     browsing_round,
     browsing_status,
     business_timezone,
@@ -28,6 +29,7 @@ from ....operations.facade import (
     update_full_video,
     update_operation_schedule,
 )
+from ...control.schedule_payload import create_schedule_payload
 from ...tasks.history import history_preference
 from ..lookup import operator_facts, workshop_lookup
 from ..lookup.dynamic_publication import PUBLICATION_TOOL, publication_progress
@@ -764,47 +766,17 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                     "values": {"cancelled_ids": [item["id"] for item in cancelled]},
                 },
             }
-        tz = business_timezone(ctx.browsing)
-        local_now = operator_facts.now(ctx.browsing)
-        schedule_kind = spec.kind or (
-            "duration"
-            if spec.duration_minutes is not None
-            else ("daily_window" if spec.start_time and spec.end_time else None)
-        )
-        if schedule_kind is None:
-            return {
-                "reply_text": "请告诉我持续时长（例如 1 小时）或具体的起止时间段。",
-                "card": None,
-                **clarification,
-            }
-        payload: dict = {
-            "kind": schedule_kind,
-            "timezone": tz,
-            "scope_discovery": spec.scope_discovery,
-            "scope_inbox": spec.scope_inbox,
-            "stop_on_end": spec.stop_on_end,
-        }
-        if spec.label:
-            payload["label"] = spec.label
-        if schedule_kind == "duration":
-            payload["duration_minutes"] = spec.duration_minutes
-            payload.setdefault("label", f"对话定时自主运营 {spec.duration_minutes} 分钟")
-        elif schedule_kind == "once_window":
-            if not spec.start_time or not spec.end_time:
-                return {"reply_text": "请说明单次时间段的开始与结束时间。", "card": None, **clarification}
-            target_date = spec.local_date or local_now.date()
-            if spec.local_date is None and spec.end_time <= local_now.strftime("%H:%M") and spec.start_time <= spec.end_time:
-                target_date = target_date + timedelta(days=1)
-            end_date = target_date + timedelta(days=1 if spec.end_time < spec.start_time else 0)
-            payload["start_local"] = f"{target_date.isoformat()} {spec.start_time}"
-            payload["end_local"] = f"{end_date.isoformat()} {spec.end_time}"
-        elif schedule_kind == "daily_window":
-            if not spec.start_time or not spec.end_time:
-                return {"reply_text": "请说明每日定时运营的开始与结束时间。", "card": None, **clarification}
-            payload["start_time"] = spec.start_time
-            payload["end_time"] = spec.end_time
-            payload["weekdays"] = spec.weekdays
+        if spec.operation == "update":
+            return {"reply_text": "排班修改需要确认，请到工作台操作。", "card": None}
         try:
+            payload = create_schedule_payload(
+                spec.model_dump(mode="json", exclude_unset=True),
+                now_dt=operator_facts.now(ctx.browsing), timezone=business_timezone(ctx.browsing),
+            )
+            if not payload:
+                return {"reply_text": "请告诉我持续时长或具体的起止时间段。", "card": None, **clarification}
+            if OperationsControlProvider().resolve_risk_tier("schedules.create", payload) == "T2":
+                raise ValueError("涉及自动对外发布的排班请在工作台操作")
             created = await create_operation_schedule(ctx.browsing, payload)
         except ValueError as error:
             return {

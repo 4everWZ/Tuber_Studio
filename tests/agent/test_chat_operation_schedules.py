@@ -242,3 +242,59 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
         reread = client.get("/api/v1/operations/automation").raise_for_status().json()["schedules"][0]
         assert reread["label"] == "跨日计划"
         assert reread["stop_on_end"] is False
+
+
+def test_chat_updates_http_schedule_after_confirmation_and_restart(settings, monkeypatch):
+    now = operator_facts.datetime(2026, 11, 27, 12, 0, tzinfo=operator_facts.ZoneInfo("Asia/Taipei"))
+    monkeypatch.setattr(operator_facts, "now", lambda _browsing: now)
+    monkeypatch.setattr(schedule_kernel, "time", SimpleNamespace(time=now.timestamp))
+    chat = "/api/v1/agent/chat"
+    status = "/api/v1/operations/automation"
+    schedules = status + "/schedules"
+    connection = dict(base_url="http://127.0.0.1:8020", client=("127.0.0.1", 52000))
+    with TestClient(create_app(settings, adapter=ControlledPlatform()), **connection) as client:
+        row = client.post(
+            schedules,
+            json={"kind": "daily_window", "start_time": "21:00", "end_time": "22:00", "weekdays": [5]},
+        ).raise_for_status().json()["schedule"]
+        sid = row["id"]
+        req = str(uuid4())
+        patch = {
+            "operation": "update", "schedule_id": sid, "start_time": "23:00", "end_time": "01:00",
+            "weekdays": [2, 4], "timezone": "Asia/Tokyo", "stop_on_end": False, "scope_discovery": False,
+            "session_override": {"quotas.max_per_hour": 0}, "closeout": {"dynamic_mode": "review"},
+        }
+        preview = client.post(chat, json={
+            "request_id": req, "message": "调整排班，周三和周五晚间只收件",
+            "intent": {"action": "schedule_operations", "operation_schedule": patch},
+        }).raise_for_status().json()
+        assert preview["card"]["type"] == "control_confirmation", preview["reply_text"]
+        assert client.get(schedules).json()["items"] == [row]
+        diffs = preview["card"]["data"]["diffs"]
+        assert len(diffs) == 1 and diffs[0]["target"] == "schedules.update"
+        assert diffs[0]["risk_tier"] == "T1"
+        result = client.post(
+            f"{chat}/turns/{req}/control-confirm", json={"selected_op_ids": [diffs[0]["op_id"]]},
+        ).raise_for_status().json()
+        assert result["card"]["type"] == "control_receipt"
+        assert "23:00–01:00" in result["reply_text"]
+        updated = client.get(status).json()["schedules"][0]
+        assert updated["id"] == sid and updated["weekdays"] == [2, 4] and updated["timezone"] == "Asia/Tokyo"
+        assert updated["scope_discovery"] is False and updated["scope_inbox"] is True
+        assert updated["stop_on_end"] is False
+        assert updated["session_override"] == {"quotas": {"max_per_hour": 0}}
+        assert updated["closeout"]["dynamic_mode"] == "review"
+        assert client.patch(f"{schedules}/{sid}", json={"end_time": "23:00"}).is_error
+        assert client.get(schedules).json()["items"] == [updated]
+        assert client.patch(f"{schedules}/{sid}", json={"enabled": False}).json()["schedule"]["status"] == "paused"
+
+    with TestClient(create_app(settings, adapter=ControlledPlatform()), **connection) as client:
+        restored = client.get(status).raise_for_status().json()
+        assert restored["schedules"][0]["status"] == "paused"
+        assert restored["schedules"][0]["weekdays"] == [2, 4]
+        assert any(field["key"] == "quotas.max_per_hour" for field in restored["schedule_overrides"])
+        result = client.post(chat, json={
+            "request_id": str(uuid4()), "message": "列出当前排班",
+            "intent": {"action": "schedule_operations", "operation_schedule": {"operation": "list"}},
+        }).raise_for_status().json()
+        assert "已暂停" in result["reply_text"] and sid in result["reply_text"]

@@ -614,7 +614,9 @@ async def route_to_chat_intent(context: ChatContext, route: TurnRoute, data, cha
                 decision.action = "schedule_operations"
             if decision.operation_schedule is None:
                 decision.operation_schedule = inferred_schedule
-            else:
+            elif decision.operation_schedule.operation == "create" and not (
+                decision.operation_schedule.start_local or decision.operation_schedule.start_at
+            ):
                 # Fill missing timing details without marking defaulted options as operator choices.
                 details = {
                     key: value for key, value in inferred_schedule.model_dump(exclude_unset=True).items()

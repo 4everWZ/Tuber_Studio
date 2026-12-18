@@ -22,7 +22,7 @@ from .kernel.closeouts import OperationCloseoutConfig
 from .kernel.control import OperationsPolicy
 from .kernel.models import BrowsingPolicy
 from .kernel.overrides import is_operation_t2_key, validate_operation_override
-from .kernel.schedules import OperationScheduleCreate
+from .kernel.schedules import OperationScheduleCreate, OperationScheduleUpdate
 
 OPERATIONS_INTERNAL_ONLY_FIELDS: dict[str, str] = {
     "OperationsPolicy.emergency": "紧急停止安全联锁状态由急停与显式解除接口控制，不通过通用控制项改写",
@@ -62,6 +62,7 @@ _ACTION_TARGETS = frozenset(
         "automation.start",
         "automation.stop",
         "schedules.create",
+        "schedules.update",
         "schedules.cancel",
         "overrides.clear",
     }
@@ -134,9 +135,12 @@ _CLOSEOUT_MODE_RISKS: dict[str, dict[str, RiskTier]] = {
 }
 
 
-def _schedule_schema() -> dict[str, Any]:
-    """Closeout settings are parameters of schedule creation, never writable standalone overrides."""
-    schema = OperationScheduleCreate.model_json_schema()
+def _schedule_schema(model=OperationScheduleCreate) -> dict[str, Any]:
+    """Expose typed rule fields with the same automatic publication risk gates."""
+    schema = model.model_json_schema()
+    if model is OperationScheduleUpdate:
+        schema["properties"]["schedule_id"] = {"type": "string", "minLength": 1, "maxLength": 64}
+        schema["required"] = ["schedule_id"]
     closeout = schema.pop("$defs")[OperationCloseoutConfig.__name__]
     for name, field in closeout["properties"].items():
         field["x-model-binding"] = f"{OperationCloseoutConfig.__name__}.{name}"
@@ -237,6 +241,18 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
             allowed_scopes=_SCHEDULE_ONLY,
             kind="action",
             model_binding=OperationScheduleCreate.__name__,
+        )
+    )
+    specs.append(
+        _custom_spec(
+            "schedules.update",
+            "修改定时运营计划",
+            _schedule_schema(OperationScheduleUpdate),
+            description="指定 schedule_id，合并后校验时区、起止、星期、结束动作、收尾与临时覆盖",
+            risk_tier="T1",
+            allowed_scopes=_SCHEDULE_ONLY,
+            kind="action",
+            model_binding=OperationScheduleUpdate.__name__,
         )
     )
     specs.append(
@@ -468,6 +484,26 @@ _SPECS, _FIELD_VALIDATORS = _build_specs_and_validators()
 _SPEC_BY_TARGET: dict[str, ControlFieldSpec] = {spec.target: spec for spec in _SPECS}
 
 
+def schedule_override_fields() -> list[dict[str, Any]]:
+    """Render editable scalar fields directly from the schedule control contract."""
+    fields = []
+    for spec in _SPECS:
+        if (
+            spec.kind != "field" or spec.read_only or "schedule" not in spec.allowed_scopes
+            or spec.risk_tier == "T2" or spec.target.startswith("pipelines.")
+        ):
+            continue
+        schema = spec.value_schema
+        kind = {"boolean": "bool", "integer": "number"}.get(schema.get("type"))
+        if not kind:
+            continue
+        field = dict(key=spec.target, label=spec.title, description=spec.description, kind=kind)
+        if kind == "number":
+            field.update(minimum=schema.get("minimum"), maximum=schema.get("maximum"))
+        fields.append(field)
+    return fields
+
+
 def _operations_service(runtime: Any) -> Any:
     browsing = getattr(runtime, "browsing", None)
     if browsing is not None:
@@ -533,9 +569,31 @@ class OperationsControlProvider:
 
     def bind_schedule(self, op: ControlOp, schedule_ref: dict[str, Any] | None) -> ControlOp:
         """Resolve the exact effective schedule before both risk checks and the displayed preview."""
+        if op.target == "schedules.update":
+            value = dict(schedule_ref or {}) | (op.value if isinstance(op.value, dict) else {}) | op.params
+            return op.model_copy(update={"value": value, "params": {}})
         if op.target != "schedules.create":
             return op
         return op.model_copy(update={"value": _schedule_payload(op.value, op.params, schedule_ref), "params": {}})
+
+    def _checked_update(self, svc, value):
+        patch = dict(value)
+        sid = str(patch.pop("schedule_id", "")).strip()
+        if not sid or not patch:
+            raise ValueError("修改运营排班时需提供编号和调整内容")
+        model = OperationScheduleUpdate.model_validate(patch)
+        row, rule, *_ = svc.schedules.preview_update(sid, model)
+        # A timing-only edit must not re-arm an existing automatic publication.
+        for closeout in (rule.closeout, svc.schedules.closeouts.config(row)):
+            if _schedule_risk({"closeout": closeout}) == "T2":
+                raise ValueError("包含自动发布收尾的排班请在工作台修改")
+        return sid, model
+
+    def preview_value(self, runtime, target, value, params, *, scope):
+        if target == "schedules.update":
+            sid, model = self._checked_update(_operations_service(runtime), value)
+            return {"schedule_id": sid, **model.model_dump(mode="json", exclude_unset=True)}
+        return None
 
     def schedule_batch(self, runtime):
         return _operations_service(runtime).overrides.schedule_batch()
@@ -551,7 +609,7 @@ class OperationsControlProvider:
             raise ValueError(f"未知运营控制项: {target}")
         if is_operation_t2_key(target) or spec.risk_tier == "T2":
             return "T2"
-        if target == "schedules.create":
+        if target in {"schedules.create", "schedules.update"}:
             return _schedule_risk(_schedule_payload(value, params))
         if target in _DYNAMIC_ENABLE_TARGETS:
             if type(value) is bool:
@@ -570,7 +628,9 @@ class OperationsControlProvider:
                 field_ops.append(op)
 
         ordered_actions = [op for op in actions if op.target in {"overrides.clear", "schedules.cancel"}]
-        ordered_actions.extend(op for op in actions if op.target == "schedules.create")
+        if any(op.target == "schedules.update" for op in actions) and len(ops) != 1:
+            raise ValueError("单次仅能修改一条运营排班，请将临时配置合并到排班中")
+        ordered_actions.extend(op for op in actions if op.target in {"schedules.create", "schedules.update"})
         ordered_actions.extend(op for op in actions if op.target in {"automation.start", "automation.stop"})
         return field_ops + ordered_actions
 
@@ -621,6 +681,7 @@ class OperationsControlProvider:
             "dynamics": dyn_pol,
             "illustrations": ill_pol,
             "active_overrides": svc.overrides.flat_overrides(),
+            **({"schedule_revisions": svc.schedules.revisions()} if scope == "schedule" else {}),
         }
 
     def read_value(self, runtime: Any, target: str, *, scope: ControlScope = "session") -> Any:
@@ -629,7 +690,7 @@ class OperationsControlProvider:
         svc = _operations_service(runtime)
         if target in {"automation.start", "automation.stop"}:
             return bool(svc.operations.policy().get("enabled", False))
-        if target == "schedules.create":
+        if target in {"schedules.create", "schedules.update"}:
             return None
         if target == "schedules.cancel":
             active = svc.schedules.active()
@@ -704,6 +765,9 @@ class OperationsControlProvider:
                 raise ValueError("当前没有正在运行或可取消的定时运营计划")
             return await svc.schedules.update(sid, {"action": "cancel"})
 
+        if op.target == "schedules.update":
+            sid, changes = self._checked_update(svc, val)
+            return await svc.schedules.update(sid, changes)
         if op.target == "schedules.create":
             raw_payload = dict(val)
             staged_override = svc.overrides.pop_staged_schedule_patch()

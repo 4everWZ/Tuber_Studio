@@ -21,6 +21,7 @@ from ...core.store import dump
 from ...live.facade import live_facade
 from ...operations import facade as ops_facade
 from .registry import ControlRegistry
+from .schedule_payload import create_schedule_payload
 
 _SCHEDULE_CUE = re.compile(
     r"(?:今天|今日|今晚|明天|明日|明晚|后天|每天|每日|天天|每周[一二三四五六日天]*)\s*"
@@ -327,66 +328,6 @@ def _parse_operation_schedule_cue(
     return None
 
 
-def _build_ops_schedule_payload_from_spec(
-    spec: dict[str, Any],
-    *,
-    scope_discovery: bool,
-    scope_inbox: bool,
-    now_dt: datetime,
-    timezone: str,
-) -> dict[str, Any] | None:
-    kind = spec.get("kind") or (
-        "duration"
-        if spec.get("duration_minutes") is not None
-        else ("daily_window" if spec.get("start_time") and spec.get("end_time") else None)
-    )
-    if kind is None:
-        return None
-    payload: dict[str, Any] = {
-        "kind": kind,
-        "timezone": timezone,
-        "scope_discovery": bool(spec.get("scope_discovery", scope_discovery)),
-        "scope_inbox": bool(spec.get("scope_inbox", scope_inbox)),
-    }
-    if spec.get("label"):
-        payload["label"] = str(spec["label"])
-    if kind == "duration":
-        mins = spec.get("duration_minutes")
-        if mins is None:
-            return None
-        payload["duration_minutes"] = int(mins)
-        payload.setdefault("label", f"对话定时自主运营 {int(mins)} 分钟")
-    elif kind == "once_window":
-        st = spec.get("start_time")
-        et = spec.get("end_time")
-        if spec.get("start_local") and spec.get("end_local"):
-            payload["start_local"] = spec["start_local"]
-            payload["end_local"] = spec["end_local"]
-        elif st and et:
-            raw_date = spec.get("local_date")
-            if isinstance(raw_date, str) and raw_date:
-                target_date = datetime.strptime(raw_date, "%Y-%m-%d").date()
-            else:
-                target_date = now_dt.date()
-                if et <= now_dt.strftime("%H:%M") and st <= et:
-                    target_date += timedelta(days=1)
-            end_date = target_date + timedelta(days=1 if et < st else 0)
-            payload["start_local"] = f"{target_date.isoformat()} {st}"
-            payload["end_local"] = f"{end_date.isoformat()} {et}"
-        else:
-            return None
-        payload.setdefault("label", "对话定时自主运营")
-    elif kind == "daily_window":
-        st = spec.get("start_time")
-        et = spec.get("end_time")
-        if not st or not et:
-            return None
-        payload["start_time"] = st
-        payload["end_time"] = et
-        payload["weekdays"] = list(spec.get("weekdays") or [])
-        payload.setdefault("label", "对话每日定时运营")
-    return payload
-
 
 def _compile_operations_fallback(
     runtime: Any,
@@ -475,7 +416,7 @@ def _compile_operations_fallback(
         scope_inb = inbox_val if inbox_val is not None else True
         sched_payload = None
         if isinstance(sched_spec, dict) and sched_spec.get("operation", "create") == "create":
-            sched_payload = _build_ops_schedule_payload_from_spec(
+            sched_payload = create_schedule_payload(
                 sched_spec,
                 scope_discovery=scope_disc,
                 scope_inbox=scope_inb,
@@ -871,7 +812,7 @@ async def compile_control_batch(
         "仅涉及永久/默认配置或只支持 persistent 的条目（如音色、记忆、图库配置）选 scope=persistent。\n"
         "3. 如含 live 预设（preset=chat_only/karaoke/game），将 preset 放在 ops 前面，再放显式覆盖项。\n"
         "4. 如含 operations 排班（如『今晚 10 点到 12 点只开 inbox，不开主动刷视频，每小时最多 3 条』），"
-        "先放 pipelines.inbox_enabled / pipelines.discovery_enabled / quotas.* / channels.* 等覆盖项，再放 schedules.create。\n"
+        "先放 pipelines.inbox_enabled / pipelines.discovery_enabled / quotas.* / channels.* 等覆盖项，再放 schedules.create。编辑既有运营排班用 schedules.update，value 内填 schedule_id 和仅需修改的字段（含 session_override），不另加覆盖项。\n"
         "5. 如含 persona 控制项：scene_mode（chat 闲聊 / game 开黑 / radio 深夜电台 / work 协作干活；"
         "兼容日常/daily/casual->chat、开黑/gaming->game、工作/干活->work）、"
         "observer.enabled（语义观察器开关）、"

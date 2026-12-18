@@ -21,6 +21,8 @@ def now(browsing):
 
 
 def schedule_end_action(item):
+    if item.get("end_behavior") == "inbox_only":
+        return "继续按基础设置运营，仅保留收件响应"
     return "继续按基础设置运营" if item.get("stop_on_end") is False else "自动停止"
 
 
@@ -37,7 +39,9 @@ def schedule_listing(items):
                 detail = f"{item['start_local_display']} 到 {item['end_local_display']}"
             if item.get("stop_on_end") is False:
                 detail += f"，到期后{schedule_end_action(item)}"
-        lines.append(f"{idx}. {item['label']}（{detail}）")
+        if item.get("status") == "paused":
+            detail = "已暂停，" + detail
+        lines.append(f"{idx}. {item['label']}（{detail}，{item['timezone']}） {item['id']}")
     return "\n".join(lines)
 
 

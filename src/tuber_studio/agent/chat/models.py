@@ -244,14 +244,10 @@ class IdentityRead(StrictModel):
 class OperationScheduleSpec(OperationScheduleOptions):
     """Structured timed or time-window schedule intent for autonomous operations."""
 
-    operation: Literal["create", "list", "cancel"] = "create"
+    operation: Literal["create", "update", "list", "cancel"] = "create"
     kind: Literal["duration", "once_window", "daily_window"] | None = None
-    duration_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
     local_date: date | None = None
-    start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    weekdays: list[int] = Field(default_factory=list, max_length=7)
-    label: str = Field(default="", max_length=120)
+    enabled: bool | None = Field(default=None, strict=True)
     schedule_id: str | None = Field(default=None, max_length=64)
 
 
