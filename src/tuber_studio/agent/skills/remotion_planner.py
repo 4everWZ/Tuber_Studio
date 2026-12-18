@@ -569,56 +569,30 @@ def pitch_video_ideas(
     *, candidates: Sequence[dict[str, Any]], public_memories: Sequence[dict[str, Any]], brief_hint: str = "", max_ideas: int = 5,
     character: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate concrete VideoIdeaPitch items triaged across video modes and dynamic posts."""
-    pitches: list[VideoIdeaPitch] = []
-    hint = str(brief_hint or "").strip()
-    char_name = str((character or {}).get("display_name") or (character or {}).get("name") or "").strip()
-    narrator_label = char_name or "角色"
-    if hint:
-        assessment = assess_editorial_channel(hint, brief_text=hint)
+    """Offer angles on available evidence without inventing a recent activity."""
+    narrator=(character or {}).get("display_name") or (character or {}).get("name") or "角色"
+    subjects=[]
+    if hint:=brief_hint.strip():
+        subjects.append((hint[:160],[ "operator_hint" ],hint[:500]))
+    for c in candidates:
+        if c.get("bvid") and c.get("title"):
+            subjects.append((str(c["title"])[:160],[str(c["bvid"])],str(c.get("summary") or "")[:500]))
+    for m in public_memories:
+        if text:=str(m.get("content") or "").strip():
+            subjects.append((text[:160],[str(m.get("id") or "public_memory")],text[:500]))
+    pitches=[]
+    for topic,refs,evidence in subjects:
+        assessment=assess_editorial_channel(topic,brief_text=evidence)
+        key=content_hash([topic,refs])[:16]
         pitches.append(VideoIdeaPitch(
-            idea_id="pitch_hint_focus", title=f"围绕「{hint[:24]}」做一期结构化实录", topic=hint[:160],
-            channel=assessment.recommended_channel, video_mode=assessment.video_mode, duration_preset=assessment.duration_preset,
-            hook="先把最戳人的前后变化甩出来，再拆开每一步操作细节。", visual_angle=f"UIShowcase + ChartCompare 前后对比 + {narrator_label}实况解说",
-            source_refs=["operator_hint"], why_this_channel=assessment.reasoning,
-        ))
-    if len(candidates) >= 2:
-        top_bvids = [str(c.get("bvid") or "") for c in candidates[:4] if c.get("bvid")]
-        titles = "、".join(str(c.get("title") or c.get("bvid"))[:18] for c in candidates[:3])
-        roundup_prefix = f"{char_name} " if char_name else ""
-        pitches.append(VideoIdeaPitch(
-            idea_id="pitch_watched_roundup", title=f"{roundup_prefix}近期看片盘点：这几部视频最值得拎出来聊",
-            topic=f"盘点近期看过的 {len(top_bvids)} 部视频（{titles}）", channel="video", video_mode="watched_roundup", duration_preset="standard",
-            hook="最近连刷了几部硬核视频，有几处反差细节不吐不快！", visual_angle="QuoteSpotlight 原句摘录 + ChartCompare 看点评分 + 表情包串场",
-            source_refs=top_bvids, why_this_channel="多部视频存在共同脉络与对比维度，适合做串联盘点视频。",
-        ))
-    elif len(candidates) == 1:
-        c0 = candidates[0]
-        bv = str(c0.get("bvid") or "")
-        pitches.append(VideoIdeaPitch(
-            idea_id="pitch_single_commentary", title=f"锐评「{str(c0.get('title') or bv)[:24]}」的隐藏槽点",
-            topic=f"围绕视频 {bv}（{c0.get('title', '')}）做短平快杂谈吐槽", channel="video", video_mode="commentary", duration_preset="short",
-            hook="三秒抛出一针见血的观后反差，顺便抓两个核心片段聊透。", visual_angle="TitleCard 痛点开场 + QuoteSpotlight 亮点拆解",
-            source_refs=[bv] if bv else [], why_this_channel="单个高信息量视频做 1 分钟短杂谈最容易完播。",
-        ))
-    if any(k in hint.lower() for k in ("lora", "微调", "训练", "日常")) or not hint:
-        pitches.append(VideoIdeaPitch(
-            idea_id="pitch_lora_daily_vlog", title="LoRA 微调与本地实验日志：调参前后到底差在哪",
-            topic="记录最近一次 LoRA 微调实验：数据集清理、前后效果对比与踩坑复盘", channel="video", video_mode="daily_vlog", duration_preset="standard",
-            hook="同样一段提示词，微调前像背书，微调后终于有点角色味了？", visual_angle="UIShowcase 样本截图 + ChartCompare 指标对比 + KineticStatement 结论",
-            source_refs=["daily_vlog"], why_this_channel="微调过程具备明确前后对比与实验曲线，视觉信息增益高。",
-        ))
-    pitches.append(VideoIdeaPitch(
-        idea_id="pitch_project_showcase", title="Tuber Studio 创作工坊：从脚本策划到音画帧对齐",
-        topic="展示 Tuber Studio 本地视频创作工坊架构、多模板 Remotion 引擎与角色协同流程", channel="video", video_mode="project_showcase", duration_preset="standard",
-        hook="为什么本地写代码也能做出会卡点、有运镜的二次元杂谈视频？", visual_angle="ArchitectureFlow 数据流动画 + CodeWalkthrough 高亮 + UIShowcase 工作台演示",
-        source_refs=["workspace_docs"], why_this_channel="项目架构与工作台界面需要流程图、代码与截图联动讲解。",
-    ))
-    mem_hint = str(public_memories[0].get("content") or "刚结束一轮高强度调参，正好冒泡歇会儿")[:48] if public_memories else "刚把脚本跑通，正好冒泡歇会儿"
-    pitches.append(VideoIdeaPitch(
-        idea_id="pitch_light_dynamic", title="轻量动态随想：一句日常冒泡或下期预告",
-        topic=f"发一条轻量动态分享：{mem_hint}", channel="dynamic", video_mode="commentary", duration_preset="short",
-        hook="一句话交代当下状态与下期预告，配一张表情包直接发。", visual_angle="单图动态卡片（无需做多镜视频）",
-        source_refs=["public_memory"] if public_memories else [], why_this_channel="单点生活感或预告无需铺开多镜脚本，发动态更轻快自然。",
-    ))
-    return [item.model_dump(mode="json") for item in pitches[:max(1, min(10, int(max_ideas)))]]
+            idea_id="video_"+key,title=topic[:80],topic=topic,channel="video",video_mode=assessment.video_mode,
+            duration_preset=assessment.duration_preset,hook=f"「{topic[:48]}」里最值得验证的是什么？",
+            visual_angle=f"{narrator}从可看见的细节切入，先展示依据，再说自己的判断。",
+            source_refs=refs,why_this_channel=assessment.reasoning))
+        if len(pitches)==1:
+            pitches.append(VideoIdeaPitch(
+                idea_id="thought_"+key,title=f"只谈一个细节 · {topic[:44]}",topic=topic,channel="dynamic",
+                video_mode=assessment.video_mode,duration_preset="short",hook=topic[:80],
+                visual_angle="选一张能说明这处细节的图。",source_refs=refs,
+                why_this_channel="只有一个感受或疑问时，可以留作短动态。"))
+    return [item.model_dump(mode="json") for item in pitches[:max(1,min(max_ideas,10))]]

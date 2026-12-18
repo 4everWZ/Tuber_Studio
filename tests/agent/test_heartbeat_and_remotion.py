@@ -721,7 +721,7 @@ def test_remotion_planner_uses_operation_llm_without_provider_key_and_records_di
     asyncio.run(scenario())
 
 
-def test_remotion_skill_registers_project_and_evicts_old_renders_with_media_cache(settings, tmp_path):
+def test_remotion_skill_preserves_unclassified_renders_with_media_cache(settings, tmp_path):
     async def scenario():
         app = create_app(settings, adapter=ControlledPlatform())
         runtime = app.state.runtime
@@ -733,18 +733,15 @@ def test_remotion_skill_registers_project_and_evicts_old_renders_with_media_cach
         old_mp4.write_bytes(b"0" * (65 * 1024 * 1024))
         os.utime(old_mp4, (1, 1))
 
-        await runtime.cache.configure({"video_limit_mib": 64})
-        assert not old_dir.exists()
-
-        # Re-create an oversized old render dir (> 64 MiB limit when combined with new job), ensure generate_remotion_project keeps new active job & evicts old:
-        old_dir.mkdir(parents=True, exist_ok=True)
-        old_mp4.write_bytes(b"1" * (65 * 1024 * 1024))
-        os.utime(old_mp4, (1, 1))
+        # Unclassified old directories never grant the cache permission to delete them.
+        with pytest.raises(ValueError,match="受保护"):
+            await runtime.cache.configure({"video_limit_mib": 64})
+        assert old_mp4.is_file()
         planned = await plan_video_script(skill, {"topic": "缓存联动测试", "max_scenes": 2})
         gen = await generate_remotion_project(skill, {"job_id": planned["job_id"], "tts_mode": "dry_run"})
         assert gen["ok"] is True
         assert Path(gen["project_dir"]).exists()
-        assert not old_dir.exists()
+        assert old_mp4.is_file()
 
     asyncio.run(scenario())
 

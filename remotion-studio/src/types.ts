@@ -116,7 +116,18 @@ export interface SceneVisualProps {
   aspect_ratio?: string;
 }
 
+export interface OriginalCut {
+  video_file: string;
+  events: Array<{
+    kind: "speech" | "barrage" | "emotion" | "gap";
+    at_ms: number;
+    text: string;
+    emotion: string;
+  }>;
+}
+
 export interface AquaSceneProp {
+  original?: OriginalCut;
   scene_id: string;
   template: TemplateId | string;
   heading: string;

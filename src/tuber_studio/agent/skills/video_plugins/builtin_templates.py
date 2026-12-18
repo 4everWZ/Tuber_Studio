@@ -23,11 +23,13 @@ class _BuiltinTemplateSpec:
     supports_media_slot: bool
     required_visual_fields: tuple[str, ...]
     rotation_pool: bool
+    automatic_assets: tuple[str, ...] = ()
 
 
 _BUILTIN_SPECS: tuple[_BuiltinTemplateSpec, ...] = (
     _BuiltinTemplateSpec(
         plugin_id="title_card",
+        automatic_assets=("auto_meme",),
         composition_id="TitleCard",
         name="开场封面卡",
         description="开场主标题、副标题、亮点标签与表情贴纸封面卡。",
@@ -41,6 +43,7 @@ _BUILTIN_SPECS: tuple[_BuiltinTemplateSpec, ...] = (
     ),
     _BuiltinTemplateSpec(
         plugin_id="code_walkthrough",
+        automatic_assets=("auto_meme",),
         composition_id="CodeWalkthrough",
         name="代码逐行讲解",
         description="Tokyo Night 语法高亮代码块与分步讲解高亮。",
@@ -67,6 +70,7 @@ _BUILTIN_SPECS: tuple[_BuiltinTemplateSpec, ...] = (
     ),
     _BuiltinTemplateSpec(
         plugin_id="meme_cutaway",
+        automatic_assets=("auto_meme",),
         composition_id="MemeCutaway",
         name="表情槽点切镜",
         description="全渠道表情包反应卡、情绪标语与配图插播。",
@@ -80,6 +84,7 @@ _BUILTIN_SPECS: tuple[_BuiltinTemplateSpec, ...] = (
     ),
     _BuiltinTemplateSpec(
         plugin_id="quote_spotlight",
+        automatic_assets=("auto_meme", "watch_frame"),
         composition_id="QuoteSpotlight",
         name="原话焦点引述",
         description="核心观点引述卡片、出处署名与要点展开。",
@@ -132,6 +137,7 @@ _BUILTIN_SPECS: tuple[_BuiltinTemplateSpec, ...] = (
     ),
     _BuiltinTemplateSpec(
         plugin_id="ui_showcase",
+        automatic_assets=("uploaded_video", "watch_frame"),
         composition_id="UIShowcase",
         name="工作台界面聚焦",
         description="浏览器画框内的截图/视频片段聚焦与光标引导。",
@@ -173,6 +179,7 @@ class BuiltinVideoTemplatePlugin:
             capabilities=[
                 "16:9",
                 "9:16",
+                *spec.automatic_assets,
                 *(["media_slot"] if spec.supports_media_slot else []),
             ],
         )

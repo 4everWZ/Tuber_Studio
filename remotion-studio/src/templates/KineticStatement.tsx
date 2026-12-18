@@ -49,9 +49,11 @@ export const KineticStatement: React.FC<SceneTemplateProps> = ({
   if (numericMatch) {
     const rawNum = Number(numericMatch[1]);
     const suffix = numericMatch[2] || "";
-    const hasDecimal = numericMatch[1].includes(".");
-    const animated = interpolate(statPop, [0, 1], [0, rawNum]);
-    renderedStat = `${hasDecimal ? animated.toFixed(1) : Math.round(animated)}${suffix}`;
+    const precision = numericMatch[1].split(".")[1]?.length ?? 0;
+    const animated = interpolate(Math.min(1, statPop), [0, 1], [0, rawNum]);
+    if (frame < fps && statPop < 1 && Number.isSafeInteger(Math.trunc(rawNum))) {
+      renderedStat = animated.toFixed(precision) + suffix;
+    }
   }
 
   return (

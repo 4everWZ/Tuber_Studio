@@ -7,6 +7,7 @@ from typing import Any
 
 from ....core.plugins import PluginHub, PluginMeta, PluginRegistry
 from .builtin_templates import BuiltinVideoTemplatePlugin, register_builtin_video_templates
+from .highlight import HighlightSlot
 from .hub import (
     ALL_TEMPLATES,
     VideoPluginHub,
@@ -69,6 +70,7 @@ def register_all_video_plugins(
 
     metas = register_builtin_video_templates(video_hub)
     metas.extend(register_showcase_video_plugins(video_hub, assets_root=assets_root))
+    metas.append(video_hub.register_media_slot(HighlightSlot(), replace=True))
     return metas
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import os
@@ -15,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import Field
 
@@ -23,6 +23,8 @@ from ...core.store import dump
 from ...core.validation import linked
 from . import remotion_assets as _ra
 from . import remotion_audio_qc as _raqc
+from .remotion_inputs import inspect_render_inputs
+from .remotion_review import cut_version, file_digest
 
 
 class RenderRemotionVideoArgs(StrictModel):
@@ -105,10 +107,14 @@ class VideoRenderMixin:
         if job is None or not job.get("project_dir") or not job.get("manifest"):
             raise ValueError("找不到已完成工程准备的视频任务")
         self.require_project_available(job)
+        if job.get("status") == "script_planned":
+            raise ValueError("脚本已变更，请先更新配音与工程")
+        self.verify_topic_source(job)
+        self.verify_original_media(job["plan"])
         project_dir = Path(job["project_dir"])
         if not project_dir.resolve().is_relative_to(self.renders_root.resolve()) or linked(project_dir):
             raise ValueError("视频工程目录不在受控范围内")
-        if not (props_path := project_dir / "props.json").is_file():
+        if not (props_path := project_dir / "props.json").is_file() or linked(props_path):
             raise ValueError("视频工程缺少 props.json")
         if not scheduled:
             self.check_render_slot(job)
@@ -318,6 +324,15 @@ class VideoRenderMixin:
     ) -> dict[str, Any]:
         is_preview = args.preset == "preview_720p"
         props_data = json.loads(props_path.read_text(encoding="utf-8"))
+        manifest = job["manifest"]
+        report = await asyncio.to_thread(inspect_render_inputs, project_dir, manifest, props_data)
+        report |= {
+            "render_version": uuid4().hex, "project_hash": job.get("project_hash"),
+            "composition_id": args.composition_id, "preset": args.preset, "dry_run": args.dry_run,
+            "generated": False, "passed": False,
+        }
+        if report["issues"]:
+            return self._failed_qc(args.job_id, report)
         base_w, base_h = int(props_data.get("width") or 1920), int(props_data.get("height") or 1080)
         prev_w, prev_h = (720, 1280) if base_h > base_w else (1280, 720)
         effective_props_path = props_path
@@ -371,7 +386,6 @@ class VideoRenderMixin:
                 err_msg = _ra._sanitize_diagnostic(stderr) or "Remotion 渲染失败"
                 self._update_job(args.job_id, status="render_failed", error=err_msg)
                 raise ValueError(f"Remotion 渲染失败: {err_msg[:200]}")
-        manifest = job["manifest"]
         expected = float(manifest.get("total_duration_seconds") or 0.0)
         scenes_meta = manifest.get("scenes") or (job.get("plan") or {}).get("scenes") or ()
         if not args.dry_run and not callable(self.subprocess_runner):
@@ -384,45 +398,42 @@ class VideoRenderMixin:
             )
         else:
             loudnorm_applied, cover_path, sheet_path, scene_frames = False, None, None, []
-        probe = await _raqc.probe_rendered_video(
-            output_path,
-            expected_duration=expected,
-            dry_run=args.dry_run,
-            ffprobe_runner=self.ffprobe_runner,
-            run_exec=self._run_exec,
-            width=prev_w if is_preview else base_w,
-            height=prev_h if is_preview else base_h,
-        )
-        qc_report = _raqc.validate_qc_probe(probe, output_path, expected)
+        try:
+            probe = await _raqc.probe_rendered_video(
+                output_path,
+                expected_duration=expected,
+                dry_run=args.dry_run,
+                ffprobe_runner=self.ffprobe_runner,
+                run_exec=self._run_exec,
+                width=prev_w if is_preview else base_w,
+                height=prev_h if is_preview else base_h,
+            )
+            qc_report = report | _raqc.validate_qc_probe(
+                probe, output_path, expected, expected_frames=manifest["total_frames"],
+            )
+        except (OSError, ValueError, TimeoutError) as error:
+            # The encoder completed. Keep this cut available for diagnosis if the probe failed.
+            detail = _ra._sanitize_diagnostic(str(error)) or "质检未完成"
+            qc_report = report | {
+                "issues": [detail], "size_bytes": output_path.stat().st_size if output_path.is_file() else 0,
+            }
         qc_report |= {
-            "dry_run": args.dry_run,
-            "preset": args.preset,
+            "generated": not args.dry_run and qc_report["size_bytes"] > 0,
+            "cover_hash": file_digest(cover_path) if cover_path else None,
             "loudnorm_applied": loudnorm_applied,
             "cover_generated": cover_path is not None,
             "contact_sheet_generated": sheet_path is not None,
             "scene_frames": len(scene_frames),
         }
+        self.verify_topic_source(job)
+        self.verify_original_media(job["plan"])
+        file_sha256 = ""
         if output_path.is_file():
+            file_sha256 = await asyncio.to_thread(file_digest, output_path)
             output_path.replace(finished_path)
             output_path = finished_path
         if not qc_report["passed"]:
-            self._update_job(
-                args.job_id,
-                status="qc_failed",
-                qc_json=dump(qc_report),
-                output_path=str(output_path),
-                cover_path=str(cover_path or ""),
-                error="；".join(qc_report["issues"]),
-            )
-            return {
-                "ok": False,
-                "job_id": args.job_id,
-                "status": "qc_failed",
-                "output_path": str(output_path),
-                "cover_path": str(cover_path or ""),
-                "qc_report": qc_report,
-            }
-        file_sha256 = hashlib.sha256(output_path.read_bytes()).hexdigest()
+            return self._failed_qc(args.job_id, qc_report, output_path, cover_path, file_sha256)
         next_status = (
             "ready_for_review" if scheduled or policy.publish_mode == "preview_review" else "rendered"
         )
@@ -443,5 +454,17 @@ class VideoRenderMixin:
             "output_path": str(output_path),
             "cover_path": str(cover_path or ""),
             "content_hash": file_sha256,
+            "version": cut_version(self.get_job(args.job_id)),
             "qc_report": qc_report,
+        }
+
+    def _failed_qc(self, job_id, report, output=None, cover=None, digest=""):
+        error = "；".join(report["issues"])
+        self._update_job(
+            job_id, status="qc_failed", qc_json=dump(report), content_hash=digest,
+            output_path=str(output or ""), cover_path=str(cover or ""), error=error,
+        )
+        return {
+            "ok": False, "job_id": job_id, "status": "qc_failed", "qc_report": report, "error": error,
+            "output_path": str(output or ""), "cover_path": str(cover or ""),
         }

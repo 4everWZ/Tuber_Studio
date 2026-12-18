@@ -339,32 +339,58 @@ async def probe_rendered_video(
         "width": int(video_fields.get("width") or 0),
         "height": int(video_fields.get("height") or 0),
     }
-    if (ffmpeg := shutil.which("ffmpeg")) and audio is not None:
-        fcode, _, ferr = await _invoke_exec(
-            run_exec, [ffmpeg, "-hide_banner", "-i", str(output_path), "-af", "volumedetect", "-f", "null", "-"],
-            cwd=output_path.parent, timeout=30.0,
-        )
-        if fcode == 0 and (match := re.search(r"mean_volume:\s*([-\d.]+)\s*dB", ferr)):
-            mean_volume = float(match.group(1))
-            probe |= {"mean_volume_db": mean_volume, "silent_audio": mean_volume <= -60.0}
+    if audio is None or video is None:
+        return probe
+    if not (ffmpeg := shutil.which("ffmpeg")):
+        raise ValueError("未安装 ffmpeg，无法核对帧数和音轨")
+    # Decode both tracks once. Passthrough prevents the muxer filling missing frames.
+    fcode, progress, stats = await _invoke_exec(
+        run_exec, [ffmpeg, "-hide_banner", "-nostats", "-progress", "pipe:1", "-xerror",
+                   "-i", str(output_path), "-map", "0:v:0", "-map", "0:a:0", "-fps_mode", "passthrough",
+                   "-af", "astats=measure_perchannel=none:measure_overall=Peak_level+RMS_level", "-f", "null", "-"],
+        cwd=output_path.parent, timeout=max(30.0, expected_duration),
+    )
+    counts = re.findall(r"^frame=\s*(\d+)", progress, flags=re.MULTILINE)
+    mean = re.search(r"RMS level dB:\s*(-inf|[-\d.]+)", stats)
+    peak = re.search(r"Peak level dB:\s*(-inf|[-\d.]+)", stats)
+    if fcode or not counts or "progress=end" not in progress or not mean or not peak:
+        probe["decode_failed"] = True
+    else:
+        # Silence is -inf. Use null for its level so stored reports remain valid JSON.
+        rms_db, peak_db = float(mean[1]), float(peak[1])
+        probe |= {
+            "decoded_frames": int(counts[-1]), "silent_audio": rms_db <= -60,
+            "mean_volume_db": rms_db if math.isfinite(rms_db) else None,
+            "peak_db": peak_db if math.isfinite(peak_db) else None, "clipped_audio": peak_db >= 0,
+        }
     return probe
 
 
-def validate_qc_probe(probe, output_path, expected_duration):
+def validate_qc_probe(probe, output_path, expected_duration, *, expected_frames=None):
     size = output_path.stat().st_size if output_path.is_file() else 0
     probed_duration = float(probe.get("duration_seconds") or 0.0)
     drift, mean_db = abs(probed_duration - float(expected_duration)), probe.get("mean_volume_db")
+    decoded = probe.get("decoded_frames")
+    peak = probe.get("peak_db")
+    clipped = bool(probe.get("clipped_audio") or (peak is not None and float(peak) >= 0))
+    silent = bool(probe.get("silent_audio") or (mean_db is not None and float(mean_db) <= -60))
     issues = [msg for condition, msg in (
         (size <= 0 or size > MAX_RENDERED_VIDEO_BYTES, "成片文件大小无效或超出平台限制"),
         (not probe.get("has_video"), "成片缺少有效视频轨"),
         (not probe.get("has_audio"), "成片缺少音频轨"),
-        (probe.get("silent_audio") or (mean_db is not None and float(mean_db) <= -60.0), "成片音轨为全静音"),
+        (probe.get("decode_failed"), "成片解码不完整，无法确认帧数和音轨"),
+        (decoded is not None and expected_frames and decoded != expected_frames,
+         f"成片帧数不符，预期 {expected_frames} 帧，实测 {decoded} 帧"),
+        (silent, "成片音轨为全静音"),
+        (clipped, "成片音轨峰值达到或超过 0 dBFS，存在削波风险"),
         (drift > MAX_DURATION_DRIFT_SECONDS, f"音画时长偏差 {drift:.2f}s 超过 0.5s 上限"),
     ) if condition]
     return {
         "passed": not issues, "issues": issues, "size_bytes": size, "expected_duration_seconds": expected_duration,
         "probed_duration_seconds": probed_duration, "duration_drift_seconds": round(drift, 4),
         "width": int(probe.get("width") or 0), "height": int(probe.get("height") or 0),
+        "expected_frames": expected_frames, "decoded_frames": decoded, "mean_volume_db": mean_db,
+        "silent_audio": silent, "clipped_audio": clipped, "peak_db": peak,
     }
 
 

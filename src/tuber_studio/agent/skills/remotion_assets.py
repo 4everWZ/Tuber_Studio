@@ -22,11 +22,12 @@ from urllib.parse import urldefrag
 
 import httpx
 from PIL import Image, ImageSequence
-from pydantic import Field, StringConstraints, ValidationInfo, field_validator
+from pydantic import Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
 from ...core.editorial import DurationPreset as DurationPreset
 from ...core.editorial import VideoMode as VideoMode
 from ...core.models import StrictModel
+from ...core.replay import ClipSpan
 from ...core.validation import linked
 from ...infra.inference.validation import validate_image
 from ...infra.web_client.fetch import MAX_URL, fetch_excerpt, public_https_address, public_ip
@@ -44,7 +45,7 @@ TemplateId = Literal[
 ]
 PublicSourceKind = Literal[
     "watched_video", "public_incident", "operator_topic", "web_research",
-    "public_memory", "public_comment", "observation",
+    "public_memory", "public_comment", "observation", "highlight",
 ]
 AvatarCue = Literal["idle", "cheerful", "curious", "proud", "thinking", "surprised", "calm"]
 SceneTheme = Literal["dark_tech", "aqua_light", "cinema"]
@@ -167,6 +168,10 @@ class VideoLineSpec(StrictModel):
         return value
 
 
+class OriginalMedia(ClipSpan):
+    clip_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,96}$")
+
+
 class VideoSceneSpec(StrictModel):
     scene_id: str = Field(min_length=1, max_length=40, pattern=r"^[a-zA-Z0-9_-]{1,40}$")
     template: str = Field(min_length=1, max_length=64)
@@ -177,8 +182,17 @@ class VideoSceneSpec(StrictModel):
     camera_motion: CameraMotion = "static"
     avatar_layout: AvatarLayout | None = None
     visual_props: SceneVisualProps = Field(default_factory=SceneVisualProps)
-    lines: list[VideoLineSpec] = Field(min_length=1, max_length=16)
+    lines: list[VideoLineSpec] = Field(max_length=16)
+    original: OriginalMedia | None = None
     avatar_cue: AvatarCue = "idle"
+
+    @model_validator(mode="after")
+    def validate_audio(self):
+        if bool(self.original) == bool(self.lines):
+            raise ValueError("每个分镜须选择原声片段或讲述台词，两者不能同时设置")
+        if self.original and (self.visual_props.uploaded_video_file or self.visual_props.uploaded_image_file):
+            raise ValueError("原声分镜不能替换高光原画")
+        return self
 
     @field_validator("template")
     @classmethod
@@ -652,34 +666,6 @@ def _build_dry_run_wav_bytes(text: str, *, sample_rate: int = 16000) -> bytes:
         wf.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
         wf.writeframes(samples)
     return buf.getvalue()
-
-
-def _read_wav_pcm(wav_bytes: bytes) -> tuple[tuple[int, int, int], bytes, float]:
-    with wave.open(io.BytesIO(wav_bytes), "rb") as r:
-        p, pcm = r.getparams(), r.readframes(r.getnframes())
-        if p.nframes <= 0 or len(pcm) != p.nframes * p.nchannels * p.sampwidth:
-            raise ValueError("合成音频帧长度无效或被截断")
-        return (p.nchannels, p.sampwidth, p.framerate), pcm, p.nframes / float(p.framerate)
-
-
-def _concat_wav_pcm(spec: tuple[int, int, int], chunks: list[bytes]) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setparams((spec[0], spec[1], spec[2], 0, "NONE", "not compressed"))
-        for pcm in chunks:
-            w.writeframes(pcm)
-    return buf.getvalue()
-
-
-def _silence_pcm_for_frames(spec: tuple[int, int, int], frames: int, fps: int) -> bytes:
-    return b"" if (frames <= 0 or fps <= 0) else b"\x00" * (max(0, int(round((frames / float(fps)) * spec[2]))) * spec[0] * spec[1])
-
-
-def _pad_pcm_to_frames(spec: tuple[int, int, int], pcm: bytes, target_frames: int, fps: int) -> bytes:
-    if target_frames <= 0 or fps <= 0:
-        return pcm
-    target_bytes = int(round((target_frames / float(fps)) * spec[2])) * spec[0] * spec[1]
-    return pcm + b"\x00" * (target_bytes - len(pcm)) if len(pcm) < target_bytes else pcm
 
 
 def _resolve_studio_dir(runtime, explicit: Path | None = None) -> Path:

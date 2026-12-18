@@ -86,6 +86,13 @@ class VideoMediaSlotPlugin(Protocol):
 
 
 @runtime_checkable
+class OriginalMediaSlotPlugin(VideoMediaSlotPlugin, Protocol):
+    """Look up an immutable public cut before resolving its media for rendering."""
+
+    def describe_clip(self, runtime: Any, clip_id: str, *, automatic: bool = False) -> dict[str, Any]: ...
+
+
+@runtime_checkable
 class VideoAudioPackPlugin(Protocol):
     """Protocol implemented by curated video BGM and sound effect packs."""
 

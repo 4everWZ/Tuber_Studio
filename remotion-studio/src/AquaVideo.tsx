@@ -2,6 +2,7 @@ import React from "react";
 import { Audio, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { AquaOverlay } from "./components/AquaOverlay";
 import { CameraRig } from "./components/CameraRig";
+import { OriginalScene } from "./components/OriginalScene";
 import { SceneCanvas } from "./components/SceneCanvas";
 import { SubtitleBar } from "./components/SubtitleBar";
 import { TransitionLayer } from "./components/TransitionLayer";
@@ -41,6 +42,7 @@ const SceneRenderer: React.FC<{
   avatarLayout,
   memeAssets,
 }) => {
+  if (scene.original) return <OriginalScene cut={scene.original} />;
   const templateProps: SceneTemplateProps = {
     scene,
     activeCue,
@@ -155,6 +157,7 @@ export const AquaVideo: React.FC<AquaVideoProps> = ({
     const sceneAtF = scenes.find(
       (s) => f >= s.start_frame && f < s.start_frame + s.duration_frames
     );
+    if (sceneAtF?.original) return 0;
     const cueAtF = cues.find(
       (c) => f >= c.start_frame && f < c.start_frame + c.duration_frames
     );
@@ -238,7 +241,7 @@ export const AquaVideo: React.FC<AquaVideoProps> = ({
           const lineIdx = getActiveLineIndex(scene, activeCue, sceneCues, frame);
           const avatarLayout = resolveAvatarLayout(scene, includeAvatar);
           const transSfx =
-            idx > 0
+            idx > 0 && !scene.original
               ? resolveTransitionSfx(scene, sfxFiles, transitionSfxFile, bgmEnabled)
               : null;
 
@@ -279,7 +282,7 @@ export const AquaVideo: React.FC<AquaVideoProps> = ({
       <AquaOverlay
         cue={activeAvatarCue}
         speaking={Boolean(activeCue)}
-        includeAvatar={includeAvatar}
+        includeAvatar={includeAvatar && !activeScene?.original}
         avatarLayout={activeAvatarLayout}
         avatarAssets={avatarAssets}
         audioEnvelope={audioEnvelope}

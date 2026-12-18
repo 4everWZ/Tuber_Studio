@@ -2,11 +2,18 @@
 
 from typing import Any
 
-from pydantic import create_model
+from pydantic import Field, create_model
 
 from ...core.models import StrictModel
+from ...core.replay import ClipSpan
 from .control_specs import VIDEO_CONTROL_SPECS
 from .remotion_video import VideoProductionPolicy, VideoScriptPlan
+
+
+class HighlightPlanArgs(StrictModel):
+    clip_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(default="", max_length=80)
+    ranges: list[ClipSpan] = Field(default_factory=list, max_length=24)
 
 
 def _optional_fields(model, names):

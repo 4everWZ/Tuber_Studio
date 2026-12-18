@@ -11,6 +11,7 @@ from ....core.plugins import PluginHub, PluginMeta, PluginRegistry
 from ....core.video_plugins import (
     ASPECT_PRESETS,
     AspectPreset,
+    OriginalMediaSlotPlugin,
     VideoAudioPackPlugin,
     VideoMediaSlotPlugin,
     VideoTemplatePlugin,
@@ -204,6 +205,10 @@ class VideoPluginHub:
         manifest = self.template_manifest(template_id, include_disabled=True)
         return str((manifest or {}).get("default_avatar_layout") or fallback)
 
+    def template_supports(self, template_id: str, capability: str) -> bool:
+        template = self.resolve_template(template_id)
+        return bool(template and capability in template.meta.capabilities)
+
     def supports_media_slot(self, template_id: str) -> bool:
         manifest = self.template_manifest(template_id, include_disabled=True)
         return bool((manifest or {}).get("supports_media_slot", False))
@@ -276,6 +281,30 @@ class VideoPluginHub:
 
         return [t for t in collected if t]
 
+    def _original_slot(self) -> OriginalMediaSlotPlugin:
+        for slot in self.media_slots.enabled_plugins():
+            if isinstance(slot, OriginalMediaSlotPlugin):
+                return slot
+        raise ValueError("未启用原声视频素材插件")
+
+    def describe_clip(self, runtime, clip_id, *, automatic=False):
+        slot = self._original_slot()
+        result = self.media_slots.run_isolated(
+            slot.meta.id, slot.describe_clip, runtime, clip_id, automatic=automatic, timeout_seconds=None
+        )
+        if not result.ok:
+            raise ValueError("高光不存在、已失效或不属于当前账号和角色")
+        return result.result
+
+    async def stage_originals(self, **request):
+        slot = self._original_slot()
+        outcome = await self.media_slots.arun_isolated(
+            slot.meta.id, slot.resolve_media, request, timeout_seconds=None
+        )
+        if not outcome.ok or not isinstance(outcome.result, dict):
+            raise ValueError("原声片段处理失败，请检查原素材、入出点和录播媒体插件")
+        return outcome.result
+
     async def resolve_media_slots(
         self,
         *,
@@ -288,21 +317,22 @@ class VideoPluginHub:
         generate_images: bool | None = None,
     ) -> tuple[Any, bool]:
         """Invoke enabled VideoMediaSlotPlugins safely; attach resolved images to empty media slots."""
-        plugins = list(self.media_slots.enabled_plugins())
-        if not plugins and self._fallback_hub is not None and self._fallback_hub is not self:
-            plugins = list(self._fallback_hub.media_slots.enabled_plugins())
+        registry = self.media_slots
+        if not registry.list_meta() and self._fallback_hub is not None and self._fallback_hub is not self:
+            registry = self._fallback_hub.media_slots
+        plugins = [p for p in registry.enabled_plugins() if not isinstance(p, OriginalMediaSlotPlugin)]
         if not plugins:
             return plan, False
 
         plan_dict = plan.model_dump(mode="json") if hasattr(plan, "model_dump") else deepcopy(dict(plan))
-        scenes = plan_dict.get("scenes") or []
+        scenes = [scene for scene in plan_dict.get("scenes", []) if not scene.get("original")]
         if not scenes:
             return plan, False
 
         request = {
             "job_id": job_id,
             "project_dir": project_dir,
-            "plan": plan_dict,
+            "plan": {**plan_dict, "scenes": scenes},
             "runtime": runtime,
             "store": store,
             "character": character or {},
@@ -316,17 +346,10 @@ class VideoPluginHub:
         changed = False
         by_scene_id = {str(sc.get("scene_id") or ""): sc for sc in scenes if isinstance(sc, dict)}
         for plugin in plugins:
-            reg = self.media_slots if self.media_slots.get(plugin.meta.id) is not None else None
-            if reg is not None:
-                outcome = await reg.arun_isolated(
-                    plugin.meta.id, plugin.resolve_media, request, timeout_seconds=120.0
-                )
-                result = outcome.result if outcome.ok else None
-            else:
-                try:
-                    result = await plugin.resolve_media(request)
-                except Exception:
-                    result = None
+            outcome = await registry.arun_isolated(
+                plugin.meta.id, plugin.resolve_media, request, timeout_seconds=120.0
+            )
+            result = outcome.result if outcome.ok else None
             if not isinstance(result, dict) or result.get("skipped"):
                 continue
             for item in result.get("attachments") or ():
@@ -383,7 +406,8 @@ def get_video_plugin_hub(runtime: Any = None, *, store: Any = None) -> VideoPlug
     """Return the runtime-scoped VideoPluginHub (backed by runtime.plugins) or default global hub."""
     global _DEFAULT_VIDEO_PLUGIN_HUB
     if _DEFAULT_VIDEO_PLUGIN_HUB is None:
-        _DEFAULT_VIDEO_PLUGIN_HUB = VideoPluginHub(store=store)
+        # The process-wide schema fallback outlives individual Studio databases.
+        _DEFAULT_VIDEO_PLUGIN_HUB = VideoPluginHub()
         if _HUB_BOOTSTRAPPER is not None:
             _HUB_BOOTSTRAPPER(_DEFAULT_VIDEO_PLUGIN_HUB)
 
