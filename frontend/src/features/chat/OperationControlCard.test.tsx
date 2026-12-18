@@ -1,3 +1,4 @@
+import { agendaFixture } from "@/shared/operations/agenda.fixture";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
@@ -57,7 +58,8 @@ describe("OperationControlCard (P1 T2 boundary)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("updates the end behavior from shared status after an edit elsewhere", () => {
+  it("updates the end behavior from shared status after an edit elsewhere", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(agendaFixture())));
     const props = {
       requestId: "schedule-flag", initialStatus: makeStatus({ active_schedule: { label: "日间探索" } }),
       controlsPending: false, onControlsPendingChange: vi.fn(), onReflectAutomation: vi.fn(),
@@ -73,6 +75,9 @@ describe("OperationControlCard (P1 T2 boundary)", () => {
     rerender(view(makeStatus({ active_schedule: { label: "日间探索", stop_on_end: false } })));
     expect(screen.getByText(/日间探索.*继续按基础设置运营/)).toBeInTheDocument();
     expect(screen.queryByText(/自动停止/)).not.toBeInTheDocument();
+    rerender(view(makeStatus({ active_schedule: { label: "日间探索", stop_on_end: false, end_behavior: "inbox_only" } })));
+    expect(screen.getByText(/日间探索.*停止探索，继续收件/)).toBeInTheDocument();
+    expect(await screen.findByText(/绘画.*停止探索，继续收件/)).toBeInTheDocument();
   });
 
   it("removes all auto_publish/auto_send toggle options, renders read-only status badges with #automation link, and only saves safe enabled flags", async () => {
@@ -81,6 +86,7 @@ describe("OperationControlCard (P1 T2 boundary)", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/automation/agenda")) return Response.json(agendaFixture());
         if (url === "/api/v1/operations/automation") {
           return new Response(JSON.stringify(makeStatus()), {
             status: 200,

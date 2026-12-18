@@ -6,6 +6,7 @@ import type { ParsedRoute } from "@/shell/navigation";
 import { DiscoveryProgressDetails } from "./DiscoveryPanel";
 import { IssuesPanel } from "./IssuesPage";
 import { MessagesCenterPanel } from "./MessagesCenterPanel";
+import { AgendaPanel } from "./AgendaPanel";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
 import { OperationsActivityFeed } from "./OperationsActivityFeed";
 import { OperationsQuickBar, automationHomeStateLabel } from "./OperationsQuickBar";
@@ -238,6 +239,7 @@ export function AutomationDashboardPage({ route }: { route: ParsedRoute }) {
             onToggleMaster={() => void control.toggleMasterAutomation()}
           />
 
+          <AgendaPanel />
           <OperationSchedulePanel
             status={syncedStatus}
             controlPending={control.controlPending}

@@ -11,6 +11,7 @@ import {
 import { ActivityRoutingSettingsSection } from "./ActivityRoutingSettingsSection";
 import { DiscoverySourceForm } from "./DiscoveryPanel";
 import { OperationRecoveryPolicyForm } from "./OperationRecoveryPolicyForm";
+import { AgendaPanel } from "./AgendaPanel";
 import { OperationSchedulePanel } from "./OperationSchedulePanel";
 import { deriveAutomaticSendingWarning, PermissionMatrix } from "./PermissionMatrix";
 import { DynamicPolicyForm, MessagePolicyForm } from "./PolicyForms";
@@ -336,6 +337,7 @@ export function AutomationSettingsPage() {
         </div>
       </section>
 
+      <AgendaPanel />
       <OperationSchedulePanel
         status={status}
         controlPending={control.controlPending}

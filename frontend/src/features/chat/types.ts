@@ -308,7 +308,7 @@ export interface AutomationControlStatus extends OperationCapabilityStatus {
     flat_overrides?: Record<string, unknown>;
   } | null;
   active_schedule?: Partial<Pick<
-    OperationScheduleItem, "id" | "label" | "end_local_display" | "remaining_seconds" | "stop_on_end"
+    OperationScheduleItem, "id" | "label" | "end_local_display" | "remaining_seconds" | "stop_on_end" | "end_behavior"
   >> | null;
 }
 

@@ -2648,6 +2648,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/automation/agenda": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Agenda */
+        get: operations["get_agenda_api_v1_operations_automation_agenda_get"];
+        /** Update Agenda */
+        put: operations["update_agenda_api_v1_operations_automation_agenda_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/automation/agenda/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Skip Agenda Occurrence */
+        post: operations["skip_agenda_occurrence_api_v1_operations_automation_agenda_skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/automation/enable": {
         parameters: {
             query?: never;
@@ -5812,6 +5847,180 @@ export interface components {
             /** Memory Dreaming Enabled */
             memory_dreaming_enabled?: boolean | null;
         };
+        /** ActivityStatus */
+        ActivityStatus: {
+            /**
+             * Active
+             * @default false
+             */
+            active: boolean;
+            /** Available */
+            available: boolean;
+            /**
+             * Checkpoint
+             * @default
+             */
+            checkpoint: string;
+            /**
+             * Demand
+             * @default true
+             */
+            demand: boolean;
+            /** Description */
+            description: string;
+            /** Id */
+            id: string;
+            /**
+             * Manual
+             * @default false
+             */
+            manual: boolean;
+            /**
+             * Minimum Seconds
+             * @default 0
+             */
+            minimum_seconds: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "off" | "fixed" | "auto";
+            /** Name */
+            name: string;
+            /**
+             * Pausable
+             * @default true
+             */
+            pausable: boolean;
+            /**
+             * Phase
+             * @default idle
+             */
+            phase: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Resources */
+            resources?: string[];
+        };
+        /** AgendaPolicy */
+        AgendaPolicy: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Late Minutes
+             * @default 45
+             */
+            late_minutes: number;
+            /**
+             * Late Nights Per Week
+             * @default 1
+             */
+            late_nights_per_week: number;
+            /** Modes */
+            modes?: {
+                [key: string]: "off" | "fixed" | "auto";
+            };
+            /**
+             * Paused
+             * @default false
+             */
+            paused: boolean;
+            /**
+             * Sleep Start
+             * @default 23:30
+             */
+            sleep_start: string;
+            /**
+             * Wake Time
+             * @default 08:00
+             */
+            wake_time: string;
+            /** Windows */
+            windows?: components["schemas"]["AgendaWindow"][];
+        };
+        /** AgendaSkip */
+        AgendaSkip: {
+            /** Occurrence */
+            occurrence: string;
+            /** Revision */
+            revision: string;
+        };
+        /** AgendaStatus */
+        AgendaStatus: {
+            /** Activities */
+            activities: components["schemas"]["ActivityStatus"][];
+            /** Current */
+            current: string;
+            /** Discovery */
+            discovery: boolean;
+            /** Fields */
+            fields: components["schemas"]["ControlFieldSpec"][];
+            /** Inbox */
+            inbox: boolean;
+            /** Now */
+            now: number;
+            /** Operations Enabled */
+            operations_enabled: boolean;
+            /** Paused */
+            paused: boolean;
+            policy: components["schemas"]["AgendaPolicy"];
+            /** Reason */
+            reason: string;
+            /** Revision */
+            revision: string;
+            /** Sleeping */
+            sleeping: boolean;
+            /** Timezone */
+            timezone: string;
+            /** Until */
+            until: number | null;
+            window_defaults: components["schemas"]["AgendaWindow"];
+            /** Windows */
+            windows: components["schemas"]["WindowStatus"][];
+        };
+        /** AgendaUpdate */
+        AgendaUpdate: {
+            policy: components["schemas"]["AgendaPolicy"];
+            /** Revision */
+            revision: string;
+        };
+        /** AgendaWindow */
+        AgendaWindow: {
+            /** Activity */
+            activity: string;
+            /** Date */
+            date?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * End Time
+             * @default 20:00
+             */
+            end_time: string;
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Start Time
+             * @default 19:00
+             */
+            start_time: string;
+            /** Weekdays */
+            weekdays?: number[];
+        };
         /** Arrangement */
         Arrangement: {
             /**
@@ -6130,6 +6339,56 @@ export interface components {
             /** Messages */
             messages?: {
                 [key: string]: boolean;
+            };
+        };
+        /**
+         * ControlFieldSpec
+         * @description Schema, risk tier, scope constraints, and model binding for a controllable item.
+         */
+        ControlFieldSpec: {
+            /** Allowed Scopes */
+            allowed_scopes?: ("persistent" | "session" | "schedule")[];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Domain
+             * @enum {string}
+             */
+            domain: "live" | "operations" | "persona" | "system";
+            /**
+             * Kind
+             * @default field
+             * @enum {string}
+             */
+            kind: "field" | "preset" | "action";
+            /** Model Binding */
+            model_binding?: string | null;
+            /**
+             * Read Only
+             * @default false
+             */
+            read_only: boolean;
+            /**
+             * Risk Tier
+             * @default T0
+             * @enum {string}
+             */
+            risk_tier: "T0" | "T1" | "T2";
+            /**
+             * Settings Href
+             * @default
+             */
+            settings_href: string;
+            /** Target */
+            target: string;
+            /** Title */
+            title: string;
+            /** Value Schema */
+            value_schema?: {
+                [key: string]: unknown;
             };
         };
         /** DelegationBrief */
@@ -7382,7 +7641,7 @@ export interface components {
         };
         /**
          * OperationScheduleCreate
-         * @description Validated payload for creating a timed or recurring autonomous operation schedule.
+         * @description Complete rule used both on creation and after applying a partial edit.
          */
         OperationScheduleCreate: {
             closeout?: components["schemas"]["OperationCloseoutConfig"];
@@ -7440,8 +7699,15 @@ export interface components {
          * @description Structured timed or time-window schedule intent for autonomous operations.
          */
         OperationScheduleSpec: {
+            closeout?: components["schemas"]["OperationCloseoutConfig"];
             /** Duration Minutes */
             duration_minutes?: number | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** End At */
+            end_at?: number | null;
+            /** End Local */
+            end_local?: string | null;
             /** End Time */
             end_time?: string | null;
             /** Kind */
@@ -7458,7 +7724,7 @@ export interface components {
              * @default create
              * @enum {string}
              */
-            operation: "create" | "list" | "cancel";
+            operation: "create" | "update" | "list" | "cancel";
             /** Schedule Id */
             schedule_id?: string | null;
             /**
@@ -7471,6 +7737,14 @@ export interface components {
              * @default true
              */
             scope_inbox: boolean;
+            /** Session Override */
+            session_override?: {
+                [key: string]: unknown;
+            } | null;
+            /** Start At */
+            start_at?: number | null;
+            /** Start Local */
+            start_local?: string | null;
             /** Start Time */
             start_time?: string | null;
             /**
@@ -7479,27 +7753,51 @@ export interface components {
              * @default true
              */
             stop_on_end: boolean;
+            /** Timezone */
+            timezone?: string | null;
             /** Weekdays */
             weekdays?: number[];
         };
         /**
          * OperationScheduleUpdate
-         * @description Validated payload for updating/enabling/cancelling an operation schedule.
+         * @description Apply only explicitly supplied values. Keep the original kind and time anchor.
          */
         OperationScheduleUpdate: {
             /** Action */
             action?: "cancel" | null;
             closeout?: components["schemas"]["OperationCloseoutConfig"] | null;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** End At */
+            end_at?: number | null;
+            /** End Local */
+            end_local?: string | null;
+            /** End Time */
+            end_time?: string | null;
             /** Label */
             label?: string | null;
+            /** Scope Discovery */
+            scope_discovery?: boolean | null;
+            /** Scope Inbox */
+            scope_inbox?: boolean | null;
             /** Session Override */
             session_override?: {
                 [key: string]: unknown;
             } | null;
+            /** Start At */
+            start_at?: number | null;
+            /** Start Local */
+            start_local?: string | null;
+            /** Start Time */
+            start_time?: string | null;
             /** Stop On End */
             stop_on_end?: boolean | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Weekdays */
+            weekdays?: number[];
         };
         /** OrganizedMemoryChange */
         OrganizedMemoryChange: {
@@ -7749,7 +8047,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live";
             /** Enabled */
             enabled: boolean;
             /** Last Error */
@@ -7773,7 +8071,7 @@ export interface components {
          */
         PluginListResponse: {
             /** Domains */
-            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live")[];
+            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live")[];
             /** Health */
             health: components["schemas"]["PluginHealth"][];
             /** Plugins */
@@ -7804,7 +8102,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "live";
             /** Id */
             id: string;
             /** Name */
@@ -8606,6 +8904,33 @@ export interface components {
             longitude: number;
             /** Name */
             name: string;
+        };
+        /** WindowStatus */
+        WindowStatus: {
+            /** Activity */
+            activity: string;
+            /** End At */
+            end_at: number | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Occurrence */
+            occurrence: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "agenda" | "operations" | "live";
+            /** Start At */
+            start_at: number | null;
+            /** Status */
+            status: string;
         };
         /** WorldOverview */
         WorldOverview: {
@@ -25680,6 +26005,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_agenda_api_v1_operations_automation_agenda_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgendaStatus"];
+                };
+            };
+        };
+    };
+    update_agenda_api_v1_operations_automation_agenda_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgendaUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgendaStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skip_agenda_occurrence_api_v1_operations_automation_agenda_skip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgendaSkip"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgendaStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

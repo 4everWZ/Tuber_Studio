@@ -1,3 +1,4 @@
+import { AgendaSummary } from "@/shared/operations/AgendaSummary";
 import { useCallback } from "react";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice } from "@/shared/lib/errors";
@@ -21,6 +22,7 @@ export function LiveFeature({ route }: LiveFeatureProps) {
 
   return (
     <section data-section={route.page} className="win-page-view">
+      {(route.page === "live" || route.page === "live-interaction") && <AgendaSummary />}
       {route.page === "live" && <LiveDesk settings={settings} mode="workbench" visible />}
       {route.page === "live-scene" && (
         <LiveScenePage visible showWorkbenchHeading onFeedback={handleFeedback} />

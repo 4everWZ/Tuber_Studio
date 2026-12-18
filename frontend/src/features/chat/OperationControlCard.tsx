@@ -1,8 +1,9 @@
+import { AgendaSummary } from "@/shared/operations/AgendaSummary";
 import { useEffect, useState } from "react";
 import { ApiError, apiGet, apiPost } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { errorMessage } from "@/shared/lib/errors";
-import { scheduleEndLabel } from "@/shared/operations/schedule";
+import { scheduleResultLabel } from "@/shared/operations/schedule";
 import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { StatusPill, type StatusPillTone } from "@/shared/ui/StatusPill";
 import {
@@ -300,10 +301,11 @@ export function OperationControlCard({
           )}
         </div>
       </div>
+      <AgendaSummary />
       {status.active_schedule && (
         <p className="hint">
           定时计划：{status.active_schedule.label || "限时运行中"} · 预计{" "}
-          {status.active_schedule.end_local_display || "到期"} {scheduleEndLabel(status.active_schedule.stop_on_end)}
+          {status.active_schedule.end_local_display || "到期"} {scheduleResultLabel(status.active_schedule)}
         </p>
       )}
       {blockerText && <p className="hint">{blockerText}</p>}

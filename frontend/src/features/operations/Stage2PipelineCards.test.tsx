@@ -1,3 +1,4 @@
+import { agendaFixture } from "@/shared/operations/agenda.fixture";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -224,6 +225,9 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         calls.push({ url, method, body });
 
+        if (url.endsWith("/automation/agenda")) return jsonResponse(agendaFixture({
+          discovery: Boolean(currentStatus.discovery?.enabled), inbox: Boolean(currentStatus.inbox?.enabled),
+        }));
         if (url === "/api/v1/operations/automation") return jsonResponse(currentStatus);
         if (url === "/api/v1/operations/account/bilibili")
           return jsonResponse({ state: "logged_in", profile: { name: "鱼宝" } });
@@ -284,12 +288,16 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
     expect(calls.some((c) => c.url === "/api/v1/operations/inbox/enable" && (c.body as { enabled: boolean }).enabled)).toBe(true);
     expect(calls.some((c) => c.url === "/api/v1/operations/discovery/enable")).toBe(false);
 
+    await waitFor(() => expect(document.querySelector("[data-agenda-summary]")).toHaveTextContent("停止探索，继续收件"));
+
     // Enabling Discovery independently
     await user.click(discoverySwitch);
     await waitFor(() => {
       expect(discoverySwitch).toHaveAttribute("aria-checked", "true");
     });
     expect(calls.some((c) => c.url === "/api/v1/operations/discovery/enable" && (c.body as { enabled: boolean }).enabled)).toBe(true);
+
+    await waitFor(() => expect(document.querySelector("[data-agenda-summary]")).toHaveTextContent("探索与收件"));
 
     // Reserve = 0 saves and shows unreserved / shared quota
     const reserveInput = screen.getByLabelText(/direct_quota_reserve/);
@@ -322,6 +330,10 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         const method = (init?.method || "GET").toUpperCase();
+        if (url.endsWith("/automation/agenda")) return jsonResponse(agendaFixture({
+          paused: Boolean(statusState.policy?.emergency), operations_enabled: Boolean(statusState.policy?.enabled),
+          discovery: Boolean(statusState.discovery?.enabled), inbox: Boolean(statusState.inbox?.enabled),
+        }));
         if (url === "/api/v1/operations/automation") return jsonResponse(statusState);
         if (url === "/api/v1/operations/account/bilibili")
           return jsonResponse({ state: "logged_in", profile: { name: "鱼宝" } });
@@ -369,6 +381,7 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
 
     const resetBtn = await screen.findByRole("button", { name: "恢复急停" });
     expect(resetBtn).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector("[data-agenda-summary]")).toHaveTextContent("日程已暂停"));
     expect(screen.getByRole("switch", { name: "消息响应（Inbox）开关" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "主动探索（Discovery）开关" })).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("全局紧急停止已生效");

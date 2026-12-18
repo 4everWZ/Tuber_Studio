@@ -1,0 +1,68 @@
+.headline {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.list,
+.group {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.group {
+  padding: 10px 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--win-border-light);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(0, 2fr) minmax(120px, 1fr);
+  align-items: center;
+  gap: 8px 14px;
+  padding-block: 8px;
+  border-top: 1px solid var(--win-border-light);
+  overflow-wrap: anywhere;
+}
+
+.row > div {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 3px;
+}
+
+.editor h3 {
+  margin: 6px 0 0;
+  font-size: 1em;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  align-items: end;
+  gap: 10px;
+}
+
+.fields label {
+  min-width: 0;
+  margin: 0;
+}
+
+.fields input:not([type="checkbox"]),
+.fields select {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  margin-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,3 +1,4 @@
+import { AgendaSummary } from "@/shared/operations/AgendaSummary";
 import type { ParsedRoute } from "@/shell/navigation";
 import { AutomationDashboardPage } from "./AutomationDashboardPage";
 import { AutomationRecordsPage } from "./AutomationRecordsPage";
@@ -23,7 +24,12 @@ export function OperationsFeature({ route }: { route: ParsedRoute }) {
     case "dynamics":
       return <DynamicsPage route={route} />;
     case "videos":
-      return <VideoStudioPage route={route} />;
+      return (
+        <>
+          <AgendaSummary />
+          <VideoStudioPage route={route} />
+        </>
+      );
     case "issues":
       return <IssuesPage />;
     default:

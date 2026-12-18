@@ -240,6 +240,8 @@ export interface OperationScheduleItem {
   enabled: boolean;
   scope_discovery: boolean;
   scope_inbox: boolean;
+  end_behavior?: "stop_all" | "inbox_only" | "restore_base";
+  session_override?: components["schemas"]["OperationScheduleCreate"]["session_override"];
   stop_on_end?: components["schemas"]["OperationScheduleCreate"]["stop_on_end"];
   start_at?: number | null;
   end_at?: number | null;
@@ -263,33 +265,21 @@ export interface OperationScheduleItem {
   updated_at: number;
 }
 
-export interface OperationScheduleCreateInput {
-  kind: "duration" | "once_window" | "daily_window";
-  label?: string;
-  duration_minutes?: number | null;
-  start_at?: number | null;
-  end_at?: number | null;
-  start_local?: string | null;
-  end_local?: string | null;
-  start_time?: string | null;
-  end_time?: string | null;
-  weekdays?: number[];
-  timezone?: string | null;
-  scope_discovery?: boolean;
-  scope_inbox?: boolean;
-  stop_on_end?: OperationScheduleItem["stop_on_end"];
-  closeout?: OperationScheduleCloseout;
-}
+type ScheduleCreate = components["schemas"]["OperationScheduleCreate"];
+export type OperationScheduleCreateInput = Pick<ScheduleCreate, "kind"> & Partial<ScheduleCreate>;
+export type OperationScheduleUpdateInput = components["schemas"]["OperationScheduleUpdate"];
 
-export interface OperationScheduleUpdateInput {
-  enabled?: boolean | null;
-  action?: "cancel" | null;
-  label?: string | null;
-  stop_on_end?: components["schemas"]["OperationScheduleUpdate"]["stop_on_end"];
-  closeout?: OperationScheduleCloseout | null;
+export interface ScheduleOverrideField {
+  key: string;
+  label: string;
+  kind: "bool" | "number";
+  minimum?: number | null;
+  maximum?: number | null;
+  description: string;
 }
 
 export interface AutomationStatus extends OperationCapabilityStatus {
+  schedule_overrides?: ScheduleOverrideField[];
   status_sequence?: number;
   started_at?: number;
   error?: string | null;

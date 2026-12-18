@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { agendaFixture } from "@/shared/operations/agenda.fixture";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
@@ -62,6 +63,7 @@ describe("OperationsQuickBar & operationsStore", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
     localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
     setDisplayTimezone("");
@@ -70,7 +72,8 @@ describe("OperationsQuickBar & operationsStore", () => {
     clearDirtyRegistry();
   });
 
-  it("renders stopping state, active rounds vs waiting rounds, and detailed backlog summary", () => {
+  it("renders stopping state, active rounds vs waiting rounds, and detailed backlog summary", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(agendaFixture())));
     const status = makeStatus({
       state: "stopping",
       policy: { enabled: true, emergency: false },
@@ -97,6 +100,7 @@ describe("OperationsQuickBar & operationsStore", () => {
       <OperationsQuickBar status={status} onToggleMaster={vi.fn()} />
     );
 
+    expect(await screen.findByText(/绘画.*停止探索，继续收件/)).toBeInTheDocument();
     expect(container.querySelector("#op-home-state")?.textContent).toBe("正在停止自主运营");
     expect(container.querySelector("#op-toggle-auto")).toBeDisabled();
     expect(container.querySelector("#op-active-schedule")?.textContent).toContain(
@@ -113,7 +117,8 @@ describe("OperationsQuickBar & operationsStore", () => {
     );
   });
 
-  it("reflects changes to expiry on the same active plan and reads the upcoming plan separately", () => {
+  it("reflects changes to expiry on the same active plan and reads the upcoming plan separately", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ detail: "未连接" }, 503)));
     const active = {
       id: "plan", kind: "daily_window" as const, label: "日间探索", status: "active", enabled: true,
       scope_discovery: true, scope_inbox: false, stop_on_end: true,
@@ -123,11 +128,23 @@ describe("OperationsQuickBar & operationsStore", () => {
     operationsStore.applyAutomationStatus(status);
     const { rerender } = render(<OperationsQuickBar status={status} onToggleMaster={vi.fn()} />);
     expect(document.getElementById("op-active-schedule")).toHaveTextContent("自动停止");
-    operationsStore.applyLiveStatus({ state: "running", active_schedule: { ...active, stop_on_end: false } });
+    await act(async () => operationsStore.applyLiveStatus({ state: "running", active_schedule: { ...active, stop_on_end: false } }));
     const next = operationsStore.getSnapshot().status;
     expect(next?.schedules?.[0].stop_on_end).toBe(false);
     rerender(<OperationsQuickBar status={next} onToggleMaster={vi.fn()} />);
     expect(document.getElementById("op-active-schedule")).toHaveTextContent("继续按基础设置运营");
+    await act(async () => operationsStore.applyLiveStatus({
+      state: "running", active_schedule: { ...active, stop_on_end: false, end_behavior: "inbox_only" },
+    }));
+    const onlyInbox = operationsStore.getSnapshot().status;
+    expect(onlyInbox?.schedules?.[0].end_behavior).toBe("inbox_only");
+    rerender(<OperationsQuickBar status={onlyInbox} onToggleMaster={vi.fn()} />);
+    expect(document.getElementById("op-active-schedule")).toHaveTextContent("停止探索，继续收件");
+    expect(await screen.findByText(/日程读取失败/)).toBeInTheDocument();
+    await act(async () => operationsStore.applyLiveStatus({
+      state: "running", active_schedule: { ...active, stop_on_end: false, end_behavior: "inbox_only", label: "调整后的日间探索", updated_at: 15 },
+    }));
+    expect(operationsStore.getSnapshot().status?.schedules?.[0].label).toBe("调整后的日间探索");
     const upcoming = makeStatus({ schedules: [{ ...active, status: "scheduled", stop_on_end: false }] });
     rerender(<OperationsQuickBar status={upcoming} onToggleMaster={vi.fn()} />);
     expect(document.getElementById("op-active-schedule")).toHaveTextContent(/下一次定时计划.*继续按基础设置运营/);
@@ -414,6 +431,7 @@ describe("IssuesPage", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
     issueLogStore.reset();
   });
@@ -488,6 +506,7 @@ describe("IssuesPage", () => {
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.endsWith("/automation/agenda")) return Promise.resolve(jsonResponse(agendaFixture()));
         if (url.endsWith("/api/v1/operations/account/bilibili")) {
           return new Promise<Response>((resolve) => {
             resolveAccount = resolve;

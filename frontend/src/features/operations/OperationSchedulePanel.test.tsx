@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DISPLAY_TIMEZONE_STORAGE_KEY, setDisplayTimezone } from "@/shared/lib/displayTimezone";
@@ -40,6 +40,7 @@ function actions() {
 
 describe("OperationSchedulePanel", () => {
   afterEach(() => {
+    cleanup();
     localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
     setDisplayTimezone("");
   });
@@ -317,5 +318,96 @@ describe("OperationSchedulePanel", () => {
     expect(screen.getByText(/预计 2026-12-01 17:00 自动停止/)).toBeInTheDocument();
     expect(screen.getByText(/2026-12-01 16:00 ~ 2026-12-01 17:00/)).toBeInTheDocument();
     expect(screen.getByText(/界面显示：UTC/)).toBeInTheDocument();
+  });
+
+  it("updates only the selected daily rule and keeps zero quotas and unrelated overrides", async () => {
+    const user = userEvent.setup();
+    const handlers = actions();
+    const status = makeStatus({
+      schedules: [{
+        ...savedSchedule, end_behavior: "inbox_only", stop_on_end: false,
+        session_override: { quotas: { per_day: 4 }, filters: { safe: true } },
+      }],
+      schedule_overrides: [
+        { key: "quotas.per_day", label: "每日上限", description: "0 表示不限", kind: "number", minimum: 0, maximum: 20 },
+        { key: "filters.safe", label: "过滤", description: "", kind: "bool" },
+      ],
+    });
+    render(<OperationSchedulePanel status={status} {...handlers} />);
+    expect(document.getElementById("operation-schedule-list")).toHaveTextContent("停止探索，继续收件");
+    await user.click(screen.getByRole("button", { name: "编辑排班" }));
+    const editor = within(screen.getByRole("form", { name: "编辑排班" }));
+    fireEvent.change(editor.getByLabelText("结束时间"), { target: { value: "21:40" } });
+    await user.click(editor.getByRole("button", { name: "周二" }));
+    await user.click(editor.getByLabelText("主动探索"));
+    await user.click(editor.getByText(/本时段临时设置/));
+    await user.selectOptions(editor.getByLabelText("选择临时设置"), "quotas.per_day");
+    expect(editor.getByLabelText("每日上限")).toHaveValue(4);
+    fireEvent.change(editor.getByLabelText("每日上限"), { target: { value: "0" } });
+    await user.click(editor.getByRole("button", { name: "加入本时段" }));
+    await user.click(editor.getByRole("button", { name: "保存排班" }));
+    expect(handlers.onUpdateSchedule).toHaveBeenCalledWith(savedSchedule.id, {
+      end_time: "21:40", weekdays: [1], scope_discovery: false, session_override: { "quotas.per_day": 0, "filters.safe": true },
+    });
+    expect(screen.queryByRole("form", { name: "编辑排班" })).toBeNull();
+  });
+
+  it("keeps a failed one-off edit for correction, cancels without writing and clears overrides explicitly", async () => {
+    const user = userEvent.setup();
+    const handlers = actions();
+    handlers.onUpdateSchedule.mockResolvedValueOnce(null);
+    const status = makeStatus({
+      schedules: [{
+        ...savedSchedule, kind: "once_window", start_at: 1796140800, end_at: 1796144400,
+        session_override: { filters: { safe: false } },
+      }],
+      schedule_overrides: [{ key: "filters.safe", label: "过滤", description: "", kind: "bool" }],
+    });
+    render(<OperationSchedulePanel status={status} {...handlers} />);
+    await user.click(screen.getByRole("button", { name: "编辑排班" }));
+    const editor = within(screen.getByRole("form", { name: "编辑排班" }));
+    expect(editor.getByLabelText("开始日期与时间")).toHaveValue("2026-12-02T00:00");
+    fireEvent.change(editor.getByLabelText("结束日期与时间"), { target: { value: "2026-12-02T02:00" } });
+    await user.click(editor.getByText(/本时段临时设置/));
+    await user.click(editor.getByRole("button", { name: "移除" }));
+    await user.click(editor.getByRole("button", { name: "保存排班" }));
+    expect(handlers.onUpdateSchedule).toHaveBeenCalledWith(savedSchedule.id, {
+      end_local: "2026-12-02 02:00", session_override: {},
+    });
+    expect(editor.getByLabelText("结束日期与时间")).toHaveValue("2026-12-02T02:00");
+    await user.click(editor.getByRole("button", { name: "取消编辑" }));
+    await user.click(screen.getByRole("button", { name: "编辑排班" }));
+    expect(screen.getByLabelText("结束日期与时间")).toHaveValue("2026-12-02T01:00");
+    expect(handlers.onUpdateSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the same scope, timezone and overrides for immediate and recurring plans, and can edit active durations", async () => {
+    const user = userEvent.setup();
+    const handlers = actions();
+    const status = makeStatus({
+      schedules: [{ ...savedSchedule, kind: "duration", status: "active", duration_minutes: 60 }],
+      schedule_overrides: [{ key: "filters.safe", label: "过滤", description: "", kind: "bool" }],
+    });
+    render(<OperationSchedulePanel status={status} {...handlers} />);
+    await user.type(screen.getByLabelText("新计划时区"), "UTC");
+    await user.click(screen.getByLabelText("包含主动探索（刷视频）"));
+    await user.click(screen.getByText(/本时段临时设置/));
+    await user.selectOptions(screen.getByLabelText("选择临时设置"), "filters.safe");
+    await user.selectOptions(screen.getByLabelText("过滤"), "false");
+    await user.click(screen.getByRole("button", { name: "加入本时段" }));
+    await user.click(screen.getByRole("button", { name: "刷 30 分钟" }));
+    await user.click(screen.getByText("预约时间段／每日定时排班"));
+    await user.click(screen.getByRole("tab", { name: "每日定时" }));
+    await user.click(screen.getByRole("button", { name: "添加每日计划" }));
+    expect(handlers.onCreateSchedule).toHaveBeenCalledTimes(2);
+    for (const [payload] of handlers.onCreateSchedule.mock.calls) {
+      expect(payload).toMatchObject({
+        timezone: "UTC", scope_discovery: false, scope_inbox: true, session_override: { "filters.safe": false },
+      });
+    }
+    await user.click(screen.getByRole("button", { name: "编辑排班" }));
+    fireEvent.change(screen.getByLabelText("总时长（分钟）"), { target: { value: "90" } });
+    await user.click(screen.getByRole("button", { name: "保存排班" }));
+    expect(handlers.onUpdateSchedule).toHaveBeenCalledWith(savedSchedule.id, { duration_minutes: 90 });
   });
 });

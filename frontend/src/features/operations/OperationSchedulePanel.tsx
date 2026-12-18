@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { StatusPill, type StatusPillTone } from "@/shared";
 import { getDisplayTimezoneLabel, useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { formatTimestamp } from "@/shared/lib/formatters";
-import { scheduleEndLabel } from "@/shared/operations/schedule";
+import { scheduleEndLabel, scheduleResultLabel } from "@/shared/operations/schedule";
 import type {
   OperationScheduleCloseout,
   OperationScheduleCreateInput,
@@ -19,18 +19,10 @@ import {
   closeoutTimeError,
   needsCloseoutFollowup,
 } from "./ScheduleCloseout";
+import { ScheduleEditor, ScheduleOverrides, scheduleOverrides } from "./ScheduleEditor";
+import { WeekdayPicker } from "./WeekdayPicker";
 import styles from "./operations.module.css";
 import type { AutomationStatus } from "./types";
-
-const WEEKDAYS: ReadonlyArray<readonly [number, string]> = [
-  [0, "一"],
-  [1, "二"],
-  [2, "三"],
-  [3, "四"],
-  [4, "五"],
-  [5, "六"],
-  [6, "日"],
-];
 
 const SCHEDULE_STATUS_META: Record<string, { label: string; tone: StatusPillTone }> = {
   active: { label: "运行中", tone: "good" },
@@ -49,14 +41,6 @@ export function formatRemainingMinutes(seconds: number | null | undefined): stri
     return rem > 0 ? `约 ${hrs} 小时 ${rem} 分钟` : `约 ${hrs} 小时`;
   }
   return mins >= 1 ? `约 ${mins} 分钟` : `约 ${Math.ceil(seconds)} 秒`;
-}
-
-function todayLocalDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
 }
 
 function ScheduleEndSelect({ label, value, disabled, onChange }: {
@@ -97,7 +81,10 @@ export function OperationSchedulePanel({
 }: OperationSchedulePanelProps) {
   const [customMinutes, setCustomMinutes] = useState("60");
   const [mode, setMode] = useState<"once_window" | "daily_window">("once_window");
-  const [onceDate, setOnceDate] = useState(todayLocalDate);
+  const [specifiedDate, setOnceDate] = useState<string>();
+  const [customTimezone, setCustomTimezone] = useState("");
+  const [override, setOverride] = useState<Record<string, unknown>>({});
+  const [editor, setEditor] = useState<string | null>(null);
   const [startTime, setStartTime] = useState("20:00");
   const [endTime, setEndTime] = useState("22:00");
   const [weekdays, setWeekdays] = useState<number[]>([]);
@@ -112,11 +99,15 @@ export function OperationSchedulePanel({
   const displayTimezone = useDisplayTimezone();
   const displayTzLabel = getDisplayTimezoneLabel(displayTimezone);
   const emergency = Boolean(status?.policy?.emergency);
-  const timezone = status?.settings?.business_timezone || "Asia/Taipei";
+  const timezone = customTimezone.trim() || status?.settings?.business_timezone || "";
+  const onceDate = specifiedDate ?? formatTimestamp(Date.now(), { timeZone: timezone || undefined }).slice(0, 10);
+  const invalidScope = !scopeDiscovery && !scopeInbox;
   const activeSchedule = status?.active_schedule ?? null;
   const schedules = status?.schedules;
   const invalidCloseout = Boolean(closeoutTimeError(closeout));
   const endSettings = {
+    ...(Object.keys(override).length ? { session_override: override } : {}),
+    ...(timezone ? { timezone } : {}),
     ...(stopOnEnd === undefined ? {} : { stop_on_end: stopOnEnd }),
     ...(closeoutHasWork(closeout) ? { closeout: closeoutRequest(closeout, timezone) } : {}),
   };
@@ -134,19 +125,12 @@ export function OperationSchedulePanel({
     return { pendingOrActive: open, finished: done };
   }, [schedules]);
 
-  function toggleWeekday(day: number) {
-    setWeekdays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b)
-    );
-  }
-
   async function handleQuickDuration(minutes: number) {
-    if (controlPending || emergency || invalidCloseout || !Number.isFinite(minutes) || minutes < 1) return;
+    if (controlPending || emergency || invalidCloseout || invalidScope || !Number.isFinite(minutes) || minutes < 1) return;
     await onCreateSchedule({
       kind: "duration",
       duration_minutes: Math.min(1440, Math.round(minutes)),
       label: `限时自主运营 ${Math.min(1440, Math.round(minutes))} 分钟`,
-      timezone,
       scope_discovery: scopeDiscovery,
       scope_inbox: scopeInbox,
       ...endSettings,
@@ -168,18 +152,15 @@ export function OperationSchedulePanel({
       const startIso = `${onceDate} ${startTime}`;
       let endDateStr = onceDate;
       if (endTime < startTime) {
-        const dt = new Date(`${onceDate}T00:00:00`);
-        dt.setDate(dt.getDate() + 1);
-        endDateStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
-          dt.getDate()
-        ).padStart(2, "0")}`;
+        const dt = new Date(`${onceDate}T00:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() + 1);
+        endDateStr = dt.toISOString().slice(0, 10);
       }
       const saved = await onCreateSchedule({
         kind: "once_window",
         label: label.trim() || undefined,
         start_local: startIso,
         end_local: `${endDateStr} ${endTime}`,
-        timezone,
         scope_discovery: scopeDiscovery,
         scope_inbox: scopeInbox,
         ...endSettings,
@@ -194,7 +175,6 @@ export function OperationSchedulePanel({
       start_time: startTime,
       end_time: endTime,
       weekdays,
-      timezone,
       scope_discovery: scopeDiscovery,
       scope_inbox: scopeInbox,
       ...endSettings,
@@ -223,7 +203,7 @@ export function OperationSchedulePanel({
             定时与时间段运营
           </h2>
           <p className="hint" style={{ margin: "2px 0 0" }}>
-            支持直接对话或在此预约固定时长（如刷 1 小时视频）与每日／单次运营时间段（排班时区：{timezone} · 界面显示：{displayTzLabel}）。
+            定时运营独立于共用日程。以下设置适用于新建的限时运营和时间段计划（界面显示：{displayTzLabel}）。
           </p>
         </div>
         {activeSchedule && (
@@ -243,7 +223,7 @@ export function OperationSchedulePanel({
               {activeSchedule.end_at != null
                 ? formatTimestamp(activeSchedule.end_at, { timeZone: displayTimezone })
                 : activeSchedule.end_local_display || "到期"}{" "}
-              {scheduleEndLabel(activeSchedule.stop_on_end)}
+              {scheduleResultLabel(activeSchedule)}
             </span>
           </div>
           <button
@@ -252,7 +232,7 @@ export function OperationSchedulePanel({
             disabled={controlPending}
             onClick={() => void onUpdateSchedule(activeSchedule.id, { action: "cancel" })}
           >
-            提前取消定时
+            {activeSchedule.kind === "daily_window" ? "取消整个每日计划" : "提前取消定时"}
           </button>
         </div>
       )}
@@ -262,8 +242,35 @@ export function OperationSchedulePanel({
           新计划到期后
           <ScheduleEndSelect label="新计划到期后" value={stopOnEnd} disabled={controlPending} onChange={setStopOnEnd} />
         </label>
-        <span className="hint">继续运营会撤销本时段设置。若另有排班运行，按该排班执行。</span>
+        <label className={styles.scopeCheckbox}>
+          新计划时区
+          <input placeholder={status?.settings?.business_timezone || "服务端默认"}
+            value={customTimezone} onChange={(event) => setCustomTimezone(event.target.value)} />
+        </label>
       </div>
+      <div className={styles.scheduleScopeRow}>
+        <label className={styles.scopeCheckbox}>
+          <input
+            id="schedule-scope-discovery"
+            type="checkbox"
+            checked={scopeDiscovery}
+            onChange={(e) => setScopeDiscovery(e.target.checked)}
+          />
+          <span>包含主动探索（刷视频）</span>
+        </label>
+        <label className={styles.scopeCheckbox}>
+          <input
+            id="schedule-scope-inbox"
+            type="checkbox"
+            checked={scopeInbox}
+            onChange={(e) => setScopeInbox(e.target.checked)}
+          />
+          <span>包含消息响应（通知与私信）</span>
+        </label>
+        {invalidScope && <span role="alert">请至少选择一项运营范围。</span>}
+      </div>
+      <p className="hint" style={{ margin: 0 }}>自动停止会同时关闭探索与收件。选择恢复基础设置时，若基础设置仅开启收件，则停止探索，继续收件。另有排班运行时按该班执行。</p>
+      <ScheduleOverrides fields={status?.schedule_overrides} values={override} onChange={setOverride} />
 
       <details className={styles.scheduleCreatorDetails}>
         <summary>收尾设置（{closeoutHasWork(closeout) ? closeoutModeSummary(closeout) : "默认关闭"}）</summary>
@@ -279,7 +286,7 @@ export function OperationSchedulePanel({
           id="schedule-quick-30m"
           type="button"
           className="win-btn"
-          disabled={!status || emergency || controlPending || invalidCloseout}
+          disabled={!status || emergency || controlPending || invalidCloseout || invalidScope}
           onClick={() => void handleQuickDuration(30)}
         >
           刷 30 分钟
@@ -288,7 +295,7 @@ export function OperationSchedulePanel({
           id="schedule-quick-1h"
           type="button"
           className="primary"
-          disabled={!status || emergency || controlPending || invalidCloseout}
+          disabled={!status || emergency || controlPending || invalidCloseout || invalidScope}
           onClick={() => void handleQuickDuration(60)}
         >
           刷 1 小时
@@ -297,7 +304,7 @@ export function OperationSchedulePanel({
           id="schedule-quick-2h"
           type="button"
           className="win-btn"
-          disabled={!status || emergency || controlPending || invalidCloseout}
+          disabled={!status || emergency || controlPending || invalidCloseout || invalidScope}
           onClick={() => void handleQuickDuration(120)}
         >
           刷 2 小时
@@ -318,7 +325,7 @@ export function OperationSchedulePanel({
             id="schedule-custom-submit"
             type="submit"
             className="win-btn"
-            disabled={!status || emergency || controlPending || invalidCloseout}
+            disabled={!status || emergency || controlPending || invalidCloseout || invalidScope}
           >
             定时启动
           </button>
@@ -395,48 +402,14 @@ export function OperationSchedulePanel({
             </label>
           </div>
           <p className="hint" style={{ margin: 0 }}>
-            请按 24 小时制填写时间并提交至排班时区（{timezone}）；下方列表统一按界面显示时区（{displayTzLabel}）展示。
+            按排班时区（{timezone || "服务端默认"}）填写。跨夜时结束时间顺延至次日，列表中的日期按 {displayTzLabel} 显示。
           </p>
 
           {mode === "daily_window" && (
-            <div className={styles.weekdayRow} aria-label="重复星期">
-              <span className="hint">星期（不选则每天执行）：</span>
-              {WEEKDAYS.map(([day, title]) => {
-                const selected = weekdays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    aria-pressed={selected}
-                    className={selected ? "primary" : "win-btn"}
-                    onClick={() => toggleWeekday(day)}
-                  >
-                    周{title}
-                  </button>
-                );
-              })}
-            </div>
+            <WeekdayPicker weekdays={weekdays} onChange={setWeekdays} />
           )}
 
           <div className={styles.scheduleScopeRow}>
-            <label className={styles.scopeCheckbox}>
-              <input
-                id="schedule-scope-discovery"
-                type="checkbox"
-                checked={scopeDiscovery}
-                onChange={(e) => setScopeDiscovery(e.target.checked)}
-              />
-              <span>包含主动探索（刷视频）</span>
-            </label>
-            <label className={styles.scopeCheckbox}>
-              <input
-                id="schedule-scope-inbox"
-                type="checkbox"
-                checked={scopeInbox}
-                onChange={(e) => setScopeInbox(e.target.checked)}
-              />
-              <span>包含消息响应（通知与私信）</span>
-            </label>
             <button
               id="schedule-window-submit"
               type="submit"
@@ -456,6 +429,8 @@ export function OperationSchedulePanel({
               label: item.status,
               tone: "neutral" as StatusPillTone,
             };
+            const editable = ["active", "scheduled", "paused"].includes(item.status);
+            const overrideCount = Object.keys(scheduleOverrides(item)).length;
             const nextStartText =
               item.next_start_at != null
                 ? formatTimestamp(item.next_start_at, { timeZone: displayTimezone })
@@ -494,10 +469,17 @@ export function OperationSchedulePanel({
                     {item.status === "active" && item.remaining_seconds != null
                       ? ` · 剩余 ${formatRemainingMinutes(item.remaining_seconds)}`
                       : ""}
+                    {item.kind === "daily_window" && " · 排班时区 " + item.timezone}
+                    {overrideCount > 0 && " · 临时设置 " + overrideCount + " 项"}
+                    {editable && item.end_behavior && " · 到期后" + scheduleResultLabel(item)}
                     {item.last_error ? ` · ${item.last_error}` : ""}
                   </p>
                   {(closeoutHasWork(item.closeout) || Boolean(item.closeout_runs?.length)) && (
                     <ScheduleCloseoutRuns schedule={item} disabled={controlPending} onPrepareVideo={onPrepareVideo} />
+                  )}
+                  {editor === item.id && editable && (
+                    <ScheduleEditor item={item} fields={status?.schedule_overrides} pending={controlPending}
+                      onSubmit={onUpdateSchedule} onCancel={() => setEditor(null)} />
                   )}
                   {closeoutEdit?.id === item.id && (
                     <form className={styles.scheduleCreatorForm} onSubmit={(event) => void handleSaveCloseout(event, item)}>
@@ -513,7 +495,12 @@ export function OperationSchedulePanel({
                   )}
                 </div>
                 <div className={styles.scheduleItemActions}>
-                  {["active", "scheduled", "paused"].includes(item.status) ? (
+                  {editable && editor !== item.id && (
+                    <button type="button" className="win-btn" disabled={controlPending} onClick={() => setEditor(item.id)}>
+                      编辑排班
+                    </button>
+                  )}
+                  {editable ? (
                     <label className={styles.scopeCheckbox}>
                       到期后
                       <ScheduleEndSelect
@@ -524,7 +511,7 @@ export function OperationSchedulePanel({
                       />
                     </label>
                   ) : (
-                    <span className="hint">到期后{scheduleEndLabel(item.stop_on_end)}</span>
+                    <span className="hint">到期后{scheduleResultLabel(item)}</span>
                   )}
                   {(item.status === "scheduled" || item.status === "paused") && closeoutEdit?.id !== item.id && (
                     <button type="button" className="win-btn" disabled={controlPending}
@@ -532,7 +519,7 @@ export function OperationSchedulePanel({
                       编辑收尾
                     </button>
                   )}
-                  {item.kind === "daily_window" && (item.status === "scheduled" || item.status === "paused") && (
+                  {item.kind === "daily_window" && editable && (
                     <button
                       type="button"
                       className="win-btn"
@@ -544,14 +531,14 @@ export function OperationSchedulePanel({
                       {item.status === "paused" ? "启用" : "暂停"}
                     </button>
                   )}
-                  {(item.status === "active" || item.status === "scheduled") && (
+                  {editable && (
                     <button
                       type="button"
                       className="win-btn"
                       disabled={controlPending}
                       onClick={() => void onUpdateSchedule(item.id, { action: "cancel" })}
                     >
-                      取消
+                      {item.kind === "daily_window" ? "取消每日计划" : "取消"}
                     </button>
                   )}
                   {item.status !== "active" && (
@@ -559,7 +546,9 @@ export function OperationSchedulePanel({
                       type="button"
                       className="win-btn"
                       disabled={controlPending}
-                      onClick={() => void onDeleteSchedule(item.id)}
+                      onClick={() => {
+                        if (window.confirm("确定删除排班「" + item.label + "」吗？")) void onDeleteSchedule(item.id);
+                      }}
                     >
                       删除
                     </button>

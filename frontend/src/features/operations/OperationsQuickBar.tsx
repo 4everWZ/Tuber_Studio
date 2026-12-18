@@ -1,6 +1,7 @@
+import { AgendaSummary } from "@/shared/operations/AgendaSummary";
 import { CapabilityStrip } from "@/shared";
 import { safeMessage } from "@/shared/lib/errors";
-import { scheduleEndLabel } from "@/shared/operations/schedule";
+import { scheduleResultLabel } from "@/shared/operations/schedule";
 import { formatRemainingMinutes } from "./OperationSchedulePanel";
 import styles from "./operations.module.css";
 import type { AutomationBacklog, AutomationStatus } from "./types";
@@ -126,18 +127,19 @@ export function OperationsQuickBar({
       </div>
 
       <CapabilityStrip status={status} showLegend showBlocker />
+      <AgendaSummary />
 
       {activeSchedule ? (
         <p id="op-active-schedule" className="hint" role="status">
           定时计划「{activeSchedule.label}」运行中 · 剩余{" "}
           {formatRemainingMinutes(activeSchedule.remaining_seconds)}（预计{" "}
-          {activeSchedule.end_local_display || "到期"} {scheduleEndLabel(activeSchedule.stop_on_end)}）
+          {activeSchedule.end_local_display || "到期"} {scheduleResultLabel(activeSchedule)}）
         </p>
       ) : nextScheduled ? (
         <p id="op-active-schedule" className="hint" role="status">
           下一次定时计划：{nextScheduled.label}（
           {nextScheduled.next_start_local_display || nextScheduled.start_local_display || "即将开始"}）
-          · 到期后{scheduleEndLabel(nextScheduled.stop_on_end)}
+          · 到期后{scheduleResultLabel(nextScheduled)}
         </p>
       ) : null}
 

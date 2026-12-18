@@ -42,7 +42,7 @@ export interface SessionOverrideBannerProps {
   className?: string;
 }
 
-function flattenOverrides(
+export function flattenOverrides(
   value: unknown,
   prefix = "",
   out: Record<string, unknown> = {}
