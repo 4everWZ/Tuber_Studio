@@ -58,12 +58,14 @@ export function SourceItemsList({
   if (!sources.length) {
     return <p className="hint">暂无参考来源记录。</p>;
   }
+  const shown = new Set(excludedBvids);
   return (
     <ul className={styles.recordList}>
       {sources.map((src, idx) => {
         const safeUrl = safeHttpsUrl(src.source_url);
         const bvid = safeUrl ? extractBvid(safeUrl) : null;
-        const hideUrl = Boolean(bvid && excludedBvids?.has(bvid));
+        const hideUrl = Boolean(bvid && shown.has(bvid));
+        if (bvid) shown.add(bvid);
         return (
           <li key={src.id || `${idx}`} className={styles.recordListItem}>
             <div className={styles.recordMeta}>

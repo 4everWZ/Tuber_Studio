@@ -73,6 +73,14 @@ export function DynamicPostEvidence({
     () => collectDeduplicatedCardLinks(cardData),
     [cardData]
   );
+  // Preserve the server's footer order, including historic submissions with
+  // multiple anchors on one video. Only deduplicate the supporting previews.
+  const outgoing = (activePost.outgoing_links || []).map(safeHttpsUrl).filter((url): url is string => !!url);
+  const sourceExclusions = new Set(linkedBvids);
+  for (const url of outgoing) {
+    const bvid = extractBvid(url);
+    if (bvid) sourceExclusions.add(bvid);
+  }
 
   const selectedMemeAsset =
     activePost?.meme_id ? memeAssets.get(activePost.meme_id) ?? null : null;
@@ -301,22 +309,18 @@ export function DynamicPostEvidence({
           <h3>引用来源与外链</h3>
           <SourceItemsList
             sources={activePost.sources || []}
-            excludedBvids={linkedBvids}
+            excludedBvids={sourceExclusions}
           />
-          {(activePost.outgoing_links || [])
-            .map((u) => safeHttpsUrl(u))
-            .filter((u): u is string => {
-              if (!u) return false;
-              const bv = extractBvid(u);
-              return !(bv && linkedBvids.has(bv));
-            })
-            .map((u) => (
-              <p key={u} style={{ margin: "4px 0" }}>
-                <a href={u} target="_blank" rel="noopener noreferrer">
-                  {u}
-                </a>
-              </p>
-            ))}
+          {outgoing.length > 0 && (
+            <div data-dynamic-footer="">
+              <strong>文末链接</strong>
+              {outgoing.map((url, index) => (
+                <p key={index} style={{ margin: "4px 0" }}>
+                  <a href={url} target="_blank" rel="noopener noreferrer">{url}</a>
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       ) : null}
     </>

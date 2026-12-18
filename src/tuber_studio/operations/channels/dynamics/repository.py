@@ -14,7 +14,7 @@ from ....persona.memory import recall as recall_memory
 from ...kernel.feedback import FeedbackPublication, continuation_view, generation_view
 from ..attachments import decision, image_choice, row_ref, uploads
 from .comment_card import comment_card
-from .materials import ensure_reflections
+from .materials import ensure_reflections, recorded_source_links
 
 MAX_SAFE_INTEGER = (1 << 53) - 1  # Exact integer range shared with browser JSON.
 
@@ -94,6 +94,7 @@ class DynamicsRepositoryMixin:
             " error TEXT)",
             "CREATE UNIQUE INDEX IF NOT EXISTS dynamic_edits_inflight ON dynamic_edits(post_id)"
             " WHERE status IN ('submitting','pending_verification')",
+            "CREATE INDEX IF NOT EXISTS dynamic_edits_applied ON dynamic_edits(post_id) WHERE status='applied'",
         ):
             store.execute(sql)
         if "image_ref" not in {r[1] for r in store.db.execute("PRAGMA table_info(dynamic_posts)")}:
@@ -292,9 +293,34 @@ class DynamicsRepositoryMixin:
     def _post(self, post_id):
         return self._post_view(self.store.one("SELECT * FROM dynamic_posts WHERE id=?", (post_id,)))
 
+    def _view_links(self, post, send_payload):
+        """Read what was submitted. New drafts and edit previews use today's link selection."""
+        if post["status"] not in {"published", "publishing", "publish_uncertain"}:
+            return self._comment_links(post)
+        receipt = post.get("receipt") or {}
+        if post["status"] == "published" and receipt.get("dynamic_id"):
+            edit = self.store.one(
+                "SELECT outgoing FROM dynamic_edits WHERE post_id IN (?,?) AND account_id=? AND character_id=? "
+                "AND platform_id=? AND caption=? AND status='applied' ORDER BY rowid DESC LIMIT 1",
+                (post["id"], post.get("duplicate_of"), post["account_id"], post["character_id"],
+                 str(receipt["dynamic_id"]), post["content"]),
+            )
+            if edit:
+                return recorded_source_links(edit["outgoing"], post["content"])
+        outgoing = receipt.get("text")
+        if not isinstance(outgoing, str) and send_payload:
+            try:
+                outgoing = json.loads(send_payload)["payload"]["text"]
+            except (KeyError, TypeError, ValueError):
+                outgoing = None
+        if isinstance(outgoing, str):
+            return recorded_source_links(outgoing, post["content"])
+        # Older rows only kept the selected sources. Do not collapse their distinct floors.
+        return self._selected_links(post)
+
     def _post_view(self, row):
         post = self._decode(row)
-        post.pop("send_payload", None)
+        send_payload = post.pop("send_payload", None)
         post["image_ref"] = row_ref(post)
         mode = (post.get("presentation") or {}).get("image_choice")
         snapshot = post.pop("comment_card_snapshot", None)
@@ -336,13 +362,18 @@ class DynamicsRepositoryMixin:
             "sources", "meme_id", "illustration", "illustration_choice", "comment_card", "presentation")])
         post["mentions"] = (post.get("presentation") or {}).get("mentions", [])
         post["pending_mentions"] = (post.get("presentation") or {}).get("pending_mentions", [])
-        post["outgoing_links"] = [url for url in self._comment_links(post) if url.startswith("https://")]
         if post.get("duplicate_of"):
-            original = self.store.one("SELECT status,receipt,error FROM dynamic_posts WHERE id=?", (post["duplicate_of"],))
+            original = self.store.one(
+                "SELECT status,receipt,send_payload FROM dynamic_posts WHERE id=? AND account_id IS ?",
+                (post["duplicate_of"], post["account_id"]),
+            )
+            if original:
+                send_payload = original["send_payload"]
             if original and original["status"] == "published":
                 post.update(status="published", receipt=json.loads(original["receipt"]), error=None)
             else:
                 post.update(status="publish_uncertain", error="相同内容的原提交待核对")
+        post["outgoing_links"] = [url for url in self._view_links(post, send_payload) if url.startswith("https://")]
         return continuation_view(self.runtime, "dynamics", post)
 
     def _status(self, post_id, status, error=None, receipt=None):

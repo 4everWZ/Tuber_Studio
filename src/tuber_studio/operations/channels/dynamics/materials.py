@@ -18,6 +18,7 @@ __all__ = [
     "public_reads",
     "public_source_links",
     "published_reply_resource",
+    "recorded_source_links",
     "reflections",
     "source_links",
 ]
@@ -177,13 +178,23 @@ def published_reply_resource(source):
     return None
 
 
+def _inline_urls(text):
+    return [url.rstrip(".,!;:)]") for url in re.findall(r'https?://[^\s<>"“”‘’「」『』《》【】（），。！？；、]+', text)]
+
+
+def recorded_source_links(outgoing, caption):
+    """The caption is already displayed separately. Keep the stored footer in its original order."""
+    return re.findall(r"https?://[^\s]+", outgoing.removeprefix(caption or ""))
+
+
 def _representative_links(pairs, *, caption=""):
     """One displayed URL per video, preferring the first specific comment."""
     inline = inline_video_ids(caption)
+    inline_urls = set(_inline_urls(caption))
     selected = {}
     for source_id, url in pairs:
         video = video_link_id(url)
-        if video in inline or (not video and url in caption):
+        if video in inline or (not video and url in inline_urls):
             continue
         key = video or url
         previous = selected.get(key)

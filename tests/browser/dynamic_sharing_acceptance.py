@@ -61,6 +61,7 @@ def review_in_browser(origin, token, check_mention):
                 assert reviewed["presentation"]["mention_origin"] == "operator"
                 assert len(reviewed["outgoing_links"]) == 1
                 assert len(reviewed["sources"]) == 2
+                expect(page.locator("[data-dynamic-footer] a")).to_have_count(1)
                 mention = page.get_by_role("link", name="@珊瑚")
                 expect(mention).to_have_attribute("href", "https://space.bilibili.com/73")
                 with page.expect_popup() as destination:
@@ -71,6 +72,7 @@ def review_in_browser(origin, token, check_mention):
             with page.expect_response(lambda response: response.url.endswith("/publish")) as submitted:
                 page.locator("[data-publish-dynamic]").click()
             assert submitted.value.ok and submitted.value.json()["status"] == "published"
+            context.close()
             return posted
         finally:
             browser.close()

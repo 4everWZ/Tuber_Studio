@@ -254,6 +254,11 @@ describe("DynamicsPage", () => {
                   text: "另一个来源视频",
                   source_url: "https://www.bilibili.com/video/BV1other2",
                 },
+                {
+                  type: "comment",
+                  text: "同一视频的补充材料仍展示",
+                  source_url: "https://www.bilibili.com/video/BV1other2#reply7",
+                },
               ],
             }),
           ]);
@@ -285,6 +290,7 @@ describe("DynamicsPage", () => {
     // Duplicate BV1card1 source_url suppressed inside sources list, while BV1other2 renders
     expect(container.querySelectorAll('[data-dynamic-sources] a[href*="BV1card1"]')).toHaveLength(0);
     expect(container.querySelectorAll('[data-dynamic-sources] a[href*="BV1other2"]')).toHaveLength(1);
+    expect(container.querySelector("[data-dynamic-sources]")).toHaveTextContent("同一视频的补充材料仍展示");
 
     // Comment card image error displays accessible fallback
     const cardImg = container.querySelector("img.commentCardImage, img[src*='comment-card']") as HTMLImageElement;
@@ -317,6 +323,10 @@ describe("DynamicsPage", () => {
       makePost(21, {
         status: "published",
         content: "十袋米当日常？白饭刚揭盖。",
+        outgoing_links: [
+          "https://www.bilibili.com/video/BV1q5WZ6HEFD#reply325013871744",
+          "https://www.bilibili.com/video/BV1q5WZ6HEFD#reply325013871745",
+        ],
         source_comment_card: {
           page_count: 1,
           comments: [{ author: "风月星云的大肥鱼", uid: 3747587614050633, quote: "十袋米也就我一天的量吧" }],
@@ -384,6 +394,8 @@ describe("DynamicsPage", () => {
     // 2. Switch to 历史 and open post #21 for inline edit and redraft
     await user.click(screen.getByRole("radio", { name: "历史" }));
     await user.click(await screen.findByText(/#21 · 已发布/));
+    expect(Array.from(container.querySelectorAll("[data-dynamic-footer] a"), (a) => a.getAttribute("href")))
+      .toEqual(currentPosts[1].outgoing_links);
 
     const editTextarea = container.querySelector("[data-published-edit-textarea]") as HTMLTextAreaElement;
     const linksCheckbox = container.querySelector("[data-published-include-links]") as HTMLInputElement;
