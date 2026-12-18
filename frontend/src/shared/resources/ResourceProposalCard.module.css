@@ -1,0 +1,77 @@
+.card {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.card p, .card ul {
+  margin-block: 0;
+}
+
+.changes {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.comparison > div {
+  border: 1px solid var(--win-border, #cbd5e1);
+  border-radius: 4px;
+  padding: 6px 9px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comparison p {
+  margin: 4px 0;
+}
+
+.comparison small {
+  color: var(--muted, #64748b);
+}
+
+.editorPanel {
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--win-border, #cbd5e1);
+  border-radius: 4px;
+}
+
+.editorPanel > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.editorPanel[open] > .card {
+  margin-top: 12px;
+}
+
+.fieldset {
+  border: 1px solid var(--win-border, #cbd5e1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+}
+
+.fieldset button {
+  align-self: center;
+}
+
+.fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (max-width: 640px) {
+  .comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

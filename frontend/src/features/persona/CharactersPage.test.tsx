@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSessionProvider, type AppSessionValue } from "@/shared/hooks/useAppSession";
 import { clearDirtyRegistry, hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { CharactersPage } from "./CharactersPage";
 import type { CharacterCard, EmbodimentStateResponse } from "./types";
 
@@ -70,6 +71,49 @@ describe("CharactersPage", () => {
     clearDirtyRegistry();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps a local draft on a concurrent revision and submits its original ETag", async () => {
+    const user = userEvent.setup();
+    let stored = { ...WHALE_FIXTURE };
+    let tag = '"r1"';
+    let submittedTag: string | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/persona/characters")) return Response.json([stored]);
+      if (url.endsWith("/api/v1/persona/characters/whale")) {
+        if (init?.method === "PUT") {
+          submittedTag = new Headers(init.headers).get("If-Match");
+          if (submittedTag !== tag) return Response.json({ detail: "版本已变化" }, { status: 412 });
+          stored = JSON.parse(String(init.body));
+          tag = '"r3"';
+        }
+        return Response.json(stored, { headers: { ETag: tag } });
+      }
+      if (url.endsWith("/api/v1/control/resources") || url.endsWith("/api/v1/persona/voices")) {
+        return Response.json([]);
+      }
+      return Response.json({});
+    }));
+    render(<AppSessionProvider value={makeSession()}><CharactersPage /></AppSessionProvider>);
+    const style = await screen.findByLabelText("说话风格（常驻）");
+    await waitFor(() => expect(style).toHaveValue(WHALE_FIXTURE.speaking_style));
+    fireEvent.change(style, { target: { value: "未保存的局部修改" } });
+    stored = { ...stored, speaking_style: "从 Chat 改动" };
+    tag = '"r2"';
+    act(() => dispatchControlSync({ domains: ["persona"], refresh: true }));
+    await screen.findByText(/本地草稿仍保留/);
+    expect(style).toHaveValue("未保存的局部修改");
+    await user.click(screen.getByRole("button", { name: "保存角色" }));
+    await waitFor(() => expect(submittedTag).toBe('"r1"'));
+    expect(style).toHaveValue("未保存的局部修改");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "放弃未保存修改" }));
+    await waitFor(() => expect(style).toHaveValue("从 Chat 改动"));
+    fireEvent.change(style, { target: { value: "核对后编辑" } });
+    await user.click(screen.getByRole("button", { name: "保存角色" }));
+    await waitFor(() => expect(submittedTag).toBe('"r2"'));
+    expect(stored.speaking_style).toBe("核对后编辑");
   });
 
   it("switches OC tabs including keyboard navigation and preserves rest of saved persona on visual edits", async () => {

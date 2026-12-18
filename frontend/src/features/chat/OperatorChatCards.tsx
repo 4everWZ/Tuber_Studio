@@ -5,6 +5,7 @@ import { illustrationStatus, illustrationUrl, type IllustrationRef } from "@/sha
 import { MarkdownText } from "@/shared/ui/MarkdownText";
 import { MentionLinks, type PublicMention } from "@/shared/ui/MentionLinksAndEditor";
 import { StatusPill, type StatusPillTone } from "@/shared/ui/StatusPill";
+import { ResourceProposalCard, type ResourceProposal } from "@/shared/resources/ResourceProposalCard";
 import { AssistantAnswer, MemoryUpdatedPill } from "./AssistantAnswer";
 import { ControlBatchCard } from "./ControlBatchCard";
 import { DynamicPublicationApproval } from "./DynamicPublicationApproval";
@@ -1328,6 +1329,16 @@ export function OperatorChatCards({
 
   if (type === "live_studio_hud" || type === "live_confirmation") {
     return <LiveCard requestId={turn.request_id} type={type} initial={data as LiveCardData} />;
+  }
+
+  if (type === "resource_proposal") {
+    return (
+      <ResourceProposalCard
+        key={String(data.id)}
+        initial={data as unknown as ResourceProposal}
+        onUpdated={() => onChatChanged()}
+      />
+    );
   }
 
   if (

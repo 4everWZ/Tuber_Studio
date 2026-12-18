@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { apiDelete, apiGet, apiPost, apiPut, studioPath } from "@/shared/api/client";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut, studioPath } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { list } from "@/shared/lib/display";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
+import { ResourceEditorPanel } from "@/shared/resources/ResourceEditorPanel";
+import { CONTROL_SYNC_EVENT, dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import styles from "./CharactersPage.module.css";
 import { RecentEventsDialog, clipSummaryText } from "./RecentEventsDialog";
 import { WardrobePanel } from "./WardrobePanel";
@@ -313,6 +315,7 @@ export function CharactersPage() {
   const [ownerPreview, setOwnerPreview] = useState<BilibiliOwnerProfile | null>(null);
   const [ownerStatus, setOwnerStatus] = useState("");
   const [dirtyStatusNote, setDirtyStatusNote] = useState<string | null>(null);
+  const [externalChange, setExternalChange] = useState(false);
   const [invalidFieldId, setInvalidFieldId] = useState<string | null>(null);
 
   const [newName, setNewName] = useState("");
@@ -337,6 +340,8 @@ export function CharactersPage() {
   const ownerSeqRef = useRef(0);
   const recentSeqRef = useRef(0);
   const characterRef = useRef<CharacterCard | null>(null);
+  const revisionRef = useRef<string | null>(null);
+  const refreshSeqRef = useRef(0);
   const characterIdRef = useRef<string | null>(null);
   const editorTextRef = useRef("");
   const ownerInputValueRef = useRef("");
@@ -355,9 +360,10 @@ export function CharactersPage() {
 
   useUnsavedGuard("character-studio", characterDirty);
 
-  const applyCharacterEditor = useCallback((nextCard: CharacterCard) => {
+  const applyCharacterEditor = useCallback((nextCard: CharacterCard, revision = revisionRef.current) => {
     const serialized = JSON.stringify(editableCard(nextCard), null, 2);
     characterRef.current = nextCard;
+    revisionRef.current = revision;
     editorTextRef.current = serialized;
     setCharacter(nextCard);
     setEditorText(serialized);
@@ -366,6 +372,7 @@ export function CharactersPage() {
     setOwnerStatus("");
     setInvalidFieldId(null);
     setDirtyStatusNote(null);
+    setExternalChange(false);
   }, []);
 
   const selectCharacter = useCallback(
@@ -373,15 +380,16 @@ export function CharactersPage() {
       const requestSeq = ++selectionSeqRef.current;
       selectionInFlightIdRef.current = id;
       try {
-        const loaded = await apiGet<"/api/v1/persona/characters/{character_id}", CharacterCard>(
+        const response = await apiGet<"/api/v1/persona/characters/{character_id}", Response>(
           "/api/v1/persona/characters/{character_id}",
-          { pathParams: { character_id: id } }
+          { pathParams: { character_id: id }, responseType: "response" }
         );
+        const loaded = await response.json() as CharacterCard;
         if (requestSeq !== selectionSeqRef.current) return;
         if (!loaded) throw new Error("角色配置不可用");
         characterIdRef.current = id;
         setCharacterId(id);
-        applyCharacterEditor(loaded);
+        applyCharacterEditor(loaded, response.headers.get("ETag"));
       } finally {
         if (requestSeq === selectionSeqRef.current) {
           selectionInFlightIdRef.current = null;
@@ -413,7 +421,7 @@ export function CharactersPage() {
         if (!characterRef.current) {
           characterIdRef.current = target.id;
           setCharacterId(target.id);
-          applyCharacterEditor(target);
+          applyCharacterEditor(target, null);
         }
         throw error;
       }
@@ -469,6 +477,47 @@ export function CharactersPage() {
       loadRecentEvents(),
     ]);
   }, [loadCharacters, loadVoices, loadRecentEvents]);
+
+  const syncCharacter = useCallback(async () => {
+    const id = characterIdRef.current;
+    const baseline = characterRef.current;
+    if (!id || !baseline || selectionInFlightIdRef.current) return;
+    const requestSeq = ++refreshSeqRef.current;
+    const selSeq = selectionSeqRef.current;
+    const response = await apiGet<"/api/v1/persona/characters/{character_id}", Response>(
+      "/api/v1/persona/characters/{character_id}",
+      { pathParams: { character_id: id }, responseType: "response" }
+    );
+    const next = await response.json() as CharacterCard;
+    if (requestSeq !== refreshSeqRef.current || selSeq !== selectionSeqRef.current ||
+        characterRef.current !== baseline) return;
+    const nextRevision = response.headers.get("ETag");
+    const previousText = JSON.stringify(editableCard(baseline), null, 2);
+    const nextText = JSON.stringify(editableCard(next), null, 2);
+    if (nextText !== previousText || nextRevision !== revisionRef.current) {
+      if (editorTextRef.current !== previousText) {
+        setExternalChange(true);
+      } else {
+        applyCharacterEditor(next, nextRevision);
+      }
+    }
+    await loadCharacters();
+  }, [applyCharacterEditor, loadCharacters]);
+
+  useEffect(() => {
+    const sync = () => {
+      void syncCharacter().catch((error) => emitNotice(errorMessage(error), true));
+    };
+    window.addEventListener(CONTROL_SYNC_EVENT, sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      // Invalidate any currently outstanding read.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      ++refreshSeqRef.current;
+      window.removeEventListener(CONTROL_SYNC_EVENT, sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [syncCharacter]);
 
   useEffect(() => {
     if (characters.length === 0) return;
@@ -688,15 +737,22 @@ export function CharactersPage() {
   async function saveCard(id: string, card: CharacterCard): Promise<boolean> {
     const selSeq = selectionSeqRef.current;
     const inputAtStart = editorTextRef.current;
-    const result = await apiPut<"/api/v1/persona/characters/{character_id}", CharacterCard, CharacterCard>(
+    ++refreshSeqRef.current;
+    const response = await apiPut<"/api/v1/persona/characters/{character_id}", Response, CharacterCard>(
       "/api/v1/persona/characters/{character_id}",
-      { pathParams: { character_id: id }, body: card }
+      {
+        pathParams: { character_id: id }, body: card, responseType: "response",
+        headers: revisionRef.current ? { "If-Match": revisionRef.current } : undefined,
+      }
     );
+    const result = await response.json() as CharacterCard;
+    const revision = response.headers.get("ETag");
     const sameEditor = selectionSeqRef.current === selSeq && editorTextRef.current === inputAtStart;
     if (sameEditor) {
-      applyCharacterEditor(result);
+      applyCharacterEditor(result, revision);
     } else if (selectionSeqRef.current === selSeq) {
       characterRef.current = result;
+      revisionRef.current = revision;
       setCharacter(result);
     }
     return sameEditor;
@@ -709,6 +765,9 @@ export function CharactersPage() {
     try {
       await action();
     } catch (error) {
+      if (["save", "activate"].includes(key) && error instanceof ApiError && [409, 412].includes(error.status)) {
+        setExternalChange(true);
+      }
       const validationErrors = extractValidationErrors(error);
       const first = validationErrors[0];
       const fieldError = (error as { field?: string }).field;
@@ -803,6 +862,7 @@ export function CharactersPage() {
         document.dispatchEvent(new Event("studio-character-change"));
       }
       await loadCharacters();
+      dispatchControlSync({ domains: ["persona"], refresh: true });
     });
   }
 
@@ -839,6 +899,7 @@ export function CharactersPage() {
       await refreshStatus();
       document.dispatchEvent(new Event("studio-character-change"));
       await loadCharacters();
+      dispatchControlSync({ domains: ["persona"], refresh: true });
       emitNotice(card && alreadyActive ? "角色已保存。" : "角色已激活。");
     });
   }
@@ -846,7 +907,11 @@ export function CharactersPage() {
   function handleResetClick() {
     if (!character) return;
     if (!characterDirty || window.confirm("放弃未保存的角色修改？")) {
-      applyCharacterEditor(character);
+      if (externalChange) {
+        void selectCharacter(character.id).catch((error) => emitNotice(errorMessage(error), true));
+      } else {
+        applyCharacterEditor(character);
+      }
     }
   }
 
@@ -1168,6 +1233,14 @@ export function CharactersPage() {
               {activateLabel}
             </button>
           </div>
+
+          {character && (
+            <ResourceEditorPanel key={character.id} pluginId="character_card" resourceId={character.id} />
+          )}
+
+          {externalChange && (
+            <p role="alert">角色卡已在其他入口修改，本地草稿仍保留。请先备份所需内容，再放弃未保存修改以读取最新版本。</p>
+          )}
 
           <div className={`oc-tab-nav win-property-tabs ${styles.tabNav}`} role="tablist" aria-label="角色卡编辑栏目">
             {OC_TABS.map((tab, index) => {
