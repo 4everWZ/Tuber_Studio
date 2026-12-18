@@ -4,8 +4,11 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from tests.support.operations_helpers import browsing as browsing
 from tests.support.operations_helpers import service as service
+from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import dump
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.operations.channels.dynamics.dedup import (
@@ -68,10 +71,10 @@ def _watch(browsing, video, title, start):
     )
 
 
-async def _closeout(browsing, start, video=None, title=None):
+async def _closeout(browsing, start, video=None, title=None, *, mode="review"):
     schedule = await browsing.schedules.create({
         "kind": "duration", "duration_minutes": 30, "scope_discovery": False,
-        "closeout": {"dynamic_mode": "review", "video_mode": "off"},
+        "closeout": {"dynamic_mode": mode, "video_mode": "off"},
     }, now=start)
     if video:
         _watch(browsing, video, title, start)
@@ -111,6 +114,70 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
     assert "近期已发布动态" in prompts[-1] and "相关分享记录" in prompts[-1]
     assert f"watch:{video}" in prompts[-1] and first not in prompts[-1]
     assert browsing.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 1
+
+
+@pytest.mark.parametrize("action", ["mention", "image", "edit", "approve", "reject", "reopen", "cancel"])
+async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_operator(browsing, monkeypatch, action):
+    browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
+    await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
+    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": True})
+    dynamics = browsing.dynamics
+    start = time.time() - 1800
+    caption = "《盐水实验》里漂起来的蛋，把 @小林 也看愣了。"
+    calls = []
+
+    async def respond(inputs, **_):
+        return ResponseTurn("first", (), caption, {})
+
+    def quota(*args, **kwargs):
+        raise SendLimitReached("稍后重试", start + 3600)
+
+    publish = dynamics.publish
+
+    async def track_publish(post_id, **kwargs):
+        calls.append(post_id)
+        return await publish(post_id, **kwargs)
+
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
+    monkeypatch.setattr(dynamics, "_quota", quota)
+    monkeypatch.setattr(dynamics, "publish", track_publish)
+    run = await _closeout(browsing, start, "BV1d8pU6xEZX", "盐水实验", mode="automatic")
+    closeouts = browsing.schedules.closeouts
+    schedule = closeouts._row(run["id"])["schedule_id"]
+    post_id = run["dynamic_id"]
+    assert run["dynamic_status"] == "pending" and calls == [post_id]
+    if action == "mention":
+        offset = caption.index("@小林")
+        selection = {
+            "mentions": [{"uid": "20", "name": "小林", "start": offset, "end": offset + 3}],
+            "pending_mentions": [],
+        }
+        dynamics.review(post_id, "edit", mention_selection=selection)
+    elif action == "image":
+        dynamics.memes = SimpleNamespace(
+            resolve=lambda *_: {"sha256": "a" * 64}, pin=lambda *_: None, release=lambda *_, **__: None,
+        )
+        dynamics.review(post_id, "edit", meme_id="test-image")
+    elif action == "edit":
+        dynamics.review(post_id, "edit", text="《盐水实验》里漂起来的蛋，居然晃了好一会儿。")
+    elif action == "reopen":
+        dynamics.review(post_id, "reject")
+        dynamics.review(post_id, "edit", text=caption)
+    elif action == "cancel":
+        closeouts.cancel(schedule)
+    else:
+        dynamics.review(post_id, action)
+    saved = dynamics._post(post_id)
+    await browsing.schedules.tick(now=start + 3601)
+    if worker := closeouts._worker:
+        await worker
+    result = closeouts.list(schedule)[0]
+    assert calls == [post_id]
+    assert result["dynamic_status"] == {"cancel": "cancelled", "reject": "rejected"}.get(action, "review")
+    assert result["dynamic_id"] == post_id
+    after = dynamics._post(post_id)
+    assert (after["status"], after["review_key"]) == (saved["status"], saved["review_key"])
+    assert not after["attempted_at"] and not after["receipt"]
 
 
 def test_cooldown_tracks_every_selected_comment_not_just_displayed_links(service):

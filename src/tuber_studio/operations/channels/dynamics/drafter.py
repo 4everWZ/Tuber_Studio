@@ -44,6 +44,10 @@ class CloseoutSubmission:
     check: Callable
 
 
+def _closeout_presentation(source_id):
+    return {"image_choice": "text_only", "link_source_ids": [source_id]}
+
+
 class DynamicsDrafterMixin:
     def _valid_sources(self, row):
         if _has_legacy_chat_lineage(row):
@@ -158,7 +162,7 @@ class DynamicsDrafterMixin:
                 "references": [item for item in events if item["id"] in link_ids],
             }
             data["source_ids"] = [source_id]
-            data["presentation"] = {"image_choice": "text_only", "link_source_ids": [source_id]}
+            data["presentation"] = _closeout_presentation(source_id)
             decision = self._save_decision(
                 character, False, data, [snapshot], schedule=False, account_id=run["account_id"], decide_image=False,
                 continuation_id=audit["id"] if audit else None,
@@ -168,17 +172,25 @@ class DynamicsDrafterMixin:
             return self._post(decision["post_id"])
 
     async def publish_schedule_closeout(self, draft, scheduled_guard):
-        character = scheduled_guard()
-        if len(draft["sources"]) != 1 or draft["content"] != draft["sources"][0].get("text"):
-            raise ValueError("收尾正文已编辑，请人工确认后发布")
-        if not draft["sources"][0].get("closeout_id") or operation_output_diagnostics(draft["content"])["needs_review"]:
+        # A quota delay changes only the schedule. Any subsequent draft revision,
+        # including reopening a rejection with identical text, belongs to the reviewer.
+        source = draft["sources"][0] if len(draft["sources"]) == 1 else {}
+        if (
+            draft["status"] != "pending_review" or draft.get("attempted_at")
+            or draft["updated_at"] != draft["created_at"]
+            or not source.get("closeout_id") or draft["content"] != source.get("text")
+            or draft["presentation"] != _closeout_presentation(source["id"])
+            or draft.get("image_ref") or draft.get("meme_id") or draft.get("comment_card")
+            or operation_output_diagnostics(draft["content"])["needs_review"]
+        ):
             return draft
+        character = scheduled_guard()
         binding = self._publication_binding(draft, draft["account_id"], character)
         payload = self._outgoing(draft, character)
 
         def check(row, *, publishing=False):
             current = scheduled_guard()
-            allowed = {"publishing"} if publishing else {"pending_review", "approved"}
+            allowed = {"publishing"} if publishing else {"pending_review"}
             policy = self.policy()["base"]
             if (not policy["enabled"] or not policy["auto_publish"] or row["status"] not in allowed
                     or (not publishing and row["review_key"] != draft["review_key"]) or not self._valid_sources(row)
