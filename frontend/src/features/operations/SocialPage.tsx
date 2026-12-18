@@ -4,6 +4,7 @@ import { errorMessage } from "@/shared/lib/errors";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import type { ParsedRoute } from "@/shell/navigation";
+import { InteractionHistory } from "./InteractionHistory";
 import { SocialAccountSettings } from "./SocialAccountSettings";
 import { EMPTY_EDIT, SocialConversationInspector, SocialThreadPanel, type SocialEdit } from "./SocialThreadPanel";
 import { accountLabel, accessFor, scopeLabel, type SocialMutation, type SocialOverview, type SocialThread } from "./socialModel";
@@ -11,6 +12,7 @@ import styles from "./SocialPage.module.css";
 
 export function SocialPage({ route }: { route: ParsedRoute }) {
   const { status } = useAppSession();
+  const history = route.routeKind === "history";
   const settings = route.routeKind === "accounts";
   const [overview, setOverview] = useState<SocialOverview | null>(null);
   const [channel, setChannel] = useState("");
@@ -50,7 +52,7 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
   const edit = edits[editKey] || EMPTY_EDIT;
   const canOpen = account?.state === "connected" && account.enabled && [openScope, `proactive_${openScope}`].every((capability) => access.capabilities.includes(capability) && account.capabilities.includes(capability));
 
-  useUnsavedGuard("social-composer", Object.values(edits).some((value) => Boolean(value.text.trim())));
+  useUnsavedGuard("social-composer", Object.values(edits).some((value) => Boolean(value.text.trim() || value.meme)));
 
   const invalidateRequests = useCallback(() => {
     overviewSeq.current++;
@@ -160,7 +162,8 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
           {overview && <p className={styles.minor}>当前角色 · {overview.character}</p>}
         </div>
         <nav aria-label="社交会话工作区" className={styles.tabs}>
-          <a href="#social" aria-current={!settings ? "page" : undefined}>消息</a>
+          <a href="#social" aria-current={!settings && !history ? "page" : undefined}>消息</a>
+          <a href="#social/history" aria-current={history ? "page" : undefined}>互动判断</a>
           <a href="#social/accounts" aria-current={settings ? "page" : undefined}>连接与权限</a>
           <button type="button" className="win-btn" disabled={loading || busy} onClick={() => void refresh()}>刷新</button>
         </nav>
@@ -169,7 +172,8 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
       {notice && <p className={styles.minor} role="status">{notice}</p>}
       {loading && !overview && <p role="status">正在读取渠道…</p>}
       {overview && !accounts.length && <p className={styles.empty}>尚未安装可用的社交渠道插件。</p>}
-      {account && overview && <>
+      {history && overview && <InteractionHistory key={currentContext} overview={overview} />}
+      {!history && account && overview && <>
         <div className={styles.accountBar} aria-label="社交渠道">
           {accounts.map((item) => <button key={item.profile.id} type="button" className={styles.accountButton} aria-pressed={item.profile.id === activeId} disabled={busy} onClick={() => {
             setChannel(item.profile.id);

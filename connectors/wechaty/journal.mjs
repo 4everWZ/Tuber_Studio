@@ -63,7 +63,9 @@ export function openJournal(path, token, accountId) {
     },
     attempt(message, reserve) {
       const key = digest(message.id);
-      const fingerprint = digest([message.scope, message.peer, message.text, message.reply_to, message.mention]);
+      const fields = [message.scope, message.peer, message.text, message.reply_to, message.mention];
+      if (message.image) fields.push(message.image.meme_id, message.image.mime, message.image.sha256);
+      const fingerprint = digest(fields);
       const row = db.prepare("SELECT fingerprint,data FROM attempts WHERE key=?").get(key);
       if (row) return row.fingerprint === fingerprint ? read(row.data) : {state:"rejected"};
       if (!reserve) return;

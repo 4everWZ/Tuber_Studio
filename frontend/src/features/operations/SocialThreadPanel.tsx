@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { apiDelete, apiPost, apiPut } from "@/shared/api/client";
+import { SocialMemePicker } from "./SocialMemePicker";
+import { apiDelete, apiPost, apiPut, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import { accessFor, messageLabel, scopeLabel, socialTime, type SocialAccount, type SocialConversation, type SocialMessage, type SocialMutation, type SocialOverview, type SocialThread } from "./socialModel";
 import styles from "./SocialPage.module.css";
 
 export interface SocialEdit {
   text: string;
+  meme: string;
   source: string;
   draft: string;
   quote: boolean;
@@ -13,7 +15,7 @@ export interface SocialEdit {
   request?: { key: string; id: string };
 }
 
-export const EMPTY_EDIT: SocialEdit = { text: "", source: "", draft: "", quote: false, mention: "" };
+export const EMPTY_EDIT: SocialEdit = { text: "", meme: "", source: "", draft: "", quote: false, mention: "" };
 
 export function SocialThreadPanel({ thread, conversation, account, overview, busy, edit, changeEdit, mutate, refresh }: {
   thread: SocialThread | null;
@@ -37,8 +39,13 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
   const replyable = (message: SocialMessage) => Boolean(message.text) && !submitted(message.id) && !["handled", "command", "discarded", "processing"].includes(message.state);
   const unresolved = messages.some((message) => message.direction === "out" && message.reply_to === edit.source && ["sending", "uncertain"].includes(message.state));
   const sourceReady = source && replyable(source);
-  const allowSend = writable && !unresolved && Boolean(edit.text.trim()) && (!draft || draft.state === "draft") && (sourceReady || (!edit.source && capable(`proactive_${conversation.scope}`)));
-  const proactive = writable && !edit.source && !edit.draft && capable(`proactive_${conversation.scope}`);
+  const hasText = Boolean(edit.text.trim());
+  const availableImage = current?.media?.candidates?.some((item) => item.meme_id === edit.meme);
+  const compatible = edit.meme
+    ? availableImage && (hasText ? current?.media?.bundled : current?.media?.standalone)
+    : hasText;
+  const allowSend = current && writable && !unresolved && compatible && (!edit.draft || draft?.state === "draft") && (sourceReady || (!edit.source && capable(`proactive_${conversation.scope}`)));
+  const proactive = writable && !edit.meme && !edit.source && !edit.draft && capable(`proactive_${conversation.scope}`);
   const scroller = useRef<HTMLDivElement | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const lastMessage = messages.at(-1)?.id;
@@ -48,10 +55,10 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
   }, [lastMessage, atBottom]);
 
   const chooseReply = (message: SocialMessage) => {
-    changeEdit({ ...edit, source: message.id, draft: "", quote: false, mention: "" });
+    changeEdit({ ...(edit.draft ? EMPTY_EDIT : edit), source: message.id, draft: "", quote: false, mention: "" });
   };
   const chooseDraft = (message: SocialMessage) => {
-    changeEdit({ ...EMPTY_EDIT, draft: message.id, source: message.reply_to, text: message.text });
+    changeEdit({ ...EMPTY_EDIT, draft: message.id, source: message.reply_to, text: message.text, meme: message.meme_id || "" });
   };
 
   function requestFor(key: string) {
@@ -65,7 +72,7 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
 
   async function send() {
     if (!allowSend || busy) return;
-    const payload = { text: edit.text, reply_to: edit.source || undefined, draft_id: edit.draft || undefined, quote: capable("quote") && edit.quote, mention: capable("mention_send") ? edit.mention || undefined : undefined };
+    const payload = { text: edit.text, meme_id: edit.meme || undefined, reply_to: edit.source || undefined, draft_id: edit.draft || undefined, quote: capable("quote") && edit.quote, mention: capable("mention_send") ? edit.mention || undefined : undefined };
     const id = requestFor(JSON.stringify(payload));
     if (await mutate(() => apiPost("/api/v1/operations/social/conversations/{key}/send", {
       pathParams: { key: conversation.id }, body: { ...payload, request_id: id },
@@ -113,6 +120,9 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
               {message.forwarded && <span className={styles.badge}>转发</span>}
             </div>
             {message.quote && <p className={styles.minor}>引用 · {message.quote}</p>}
+            {message.meme_id && (message.meme_url
+              ? <img className={styles.sentImage} src={studioPath(message.meme_url)} alt="消息表情" loading="lazy" />
+              : <span className={styles.minor}>表情预览不可用</span>)}
             {message.text && <div className={styles.bubble}>{message.text}</div>}
             <div className={styles.line}>
               <span className={styles.badge}>{message.direction === "in" && message.state === "draft" ? "已生成草稿" : messageLabel(message.state)}</span>
@@ -146,17 +156,22 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
       <div className={styles.composer}>
         {(source || draft) && <div className={styles.summary}>
           <span className={styles.truncate}>{draft ? "正在编辑草稿" : "回复 " + (source?.name || source?.sender)} · {source?.text || draft?.text}</span>
-          <button type="button" className="win-link-btn" disabled={busy} onClick={() => changeEdit({ ...edit, source: "", draft: "", quote: false, mention: "" })}>取消关联</button>
+          <button type="button" className="win-link-btn" disabled={busy} onClick={() => changeEdit(draft ? EMPTY_EDIT : { ...edit, source: "", quote: false, mention: "" })}>取消关联</button>
         </div>}
         {unresolved && <p className={styles.warning}>有发送结果待核对。请先核对回执，再继续发送。</p>}
         {!writable && <p className={styles.minor}>当前会话没有生效的发送权限。</p>}
+        {writable && <SocialMemePicker media={current?.media} selected={edit.meme} locked={Boolean(edit.draft)} busy={busy}
+          onSelect={(meme) => changeEdit({ ...edit, meme, mention: "", quote: false })} />}
+        {edit.meme && availableImage && !compatible && <p className={styles.warning}>
+          {hasText ? "这个位置只能单发表情，请移除表情或清空正文。" : "这个位置需要同时填写正文。"}
+        </p>}
         <textarea aria-label="回复正文" placeholder={source ? "输入回复内容…" : proactive ? "输入拟发送正文，或填写希望她判断的联系缘由…" : "选择消息回复…"} value={edit.text} disabled={busy || !writable || !current}
           onChange={(event) => changeEdit({ ...edit, text: event.target.value })} />
         {proactive && <p className={styles.minor}>选择「让她判断是否主动联系」时，输入内容作为私下缘由交给她，生成草稿后才可审核发送。</p>}
         <div className={styles.summary}>
           <div className={styles.line}>
-            {source && capable("quote") && <label><input type="checkbox" checked={edit.quote} onChange={(event) => changeEdit({ ...edit, quote: event.target.checked })} disabled={busy} /> 引用原消息</label>}
-            {source && conversation.scope === "group" && capable("mention_send") && <label><input type="checkbox" checked={edit.mention === source.sender} disabled={busy} onChange={(event) => changeEdit({ ...edit, mention: event.target.checked ? source.sender : "" })} /> 提及发言者</label>}
+            {source && !edit.meme && capable("quote") && <label><input type="checkbox" checked={edit.quote} onChange={(event) => changeEdit({ ...edit, quote: event.target.checked })} disabled={busy} /> 引用原消息</label>}
+            {source && !edit.meme && conversation.scope === "group" && capable("mention_send") && <label><input type="checkbox" checked={edit.mention === source.sender} disabled={busy} onChange={(event) => changeEdit({ ...edit, mention: event.target.checked ? source.sender : "" })} /> 提及发言者</label>}
             <button className="win-link-btn" type="button" disabled={busy} onClick={() => void refresh()}>刷新消息</button>
           </div>
           <div className={styles.actions}>

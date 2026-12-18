@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -157,4 +157,30 @@ test("a login transition during contact lookup cancels the external write", asyn
   };
   await api("send",{message:outgoing},token,401);
   assert.deepEqual(writes,[]);
+});
+
+test("FileBox media binds capability, scope, bytes and receipt independently of text", async t => {
+  const {bot, writes} = fixture();
+  const capabilities = [...config.capabilities, "gif_group", "image_direct", "readback"];
+  const options = {...config, capabilities, verifyReceipt:async () => true};
+  await assert.rejects(attachWechaty(bot, options));
+  const FileBox = {fromBuffer:(bytes,name) => ({bytes,name})};
+  const server = await attachWechaty(bot, {...options,FileBox});
+  t.after(() => server.close());
+  const api = client(server.port);
+  await api("connect");
+  const bytes = readFileSync(new URL("../../assets/whale/cheerful.gif",import.meta.url));
+  const image = {meme_id:"registered",mime:"image/gif",data:bytes.toString("base64"),
+    sha256:createHash("sha256").update(bytes).digest("hex")};
+  const message = {...outgoing, text:"", scope:"group", peer:"room", image};
+  for (const change of [{scope:"direct",peer:"friend"}, {text:"caption"}, {mention:"friend"},
+    {image:{...image,data:"https://example.com/file.gif"}}, {image:{...image,sha256:"0".repeat(64)}}]) {
+    assert.equal((await api("send",{message:{...message,...change}})).state,"rejected");
+  }
+  assert.deepEqual(writes,[]);
+  assert.equal((await api("send",{message})).state,"accepted");
+  assert.equal((await api("send",{message})).state,"accepted");
+  assert.equal((await api("send",{message:{...message,image:{...image,meme_id:"other"}}})).state,"rejected");
+  assert.equal((await api("readback",{message:{...message,image:{...image,data:undefined}}})).state,"accepted");
+  assert.deepEqual(writes,[[{bytes,name:"image.gif"}]]);
 });

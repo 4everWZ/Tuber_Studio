@@ -1,22 +1,35 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { openJournal } from "./journal.mjs";
 
 const id = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,256}$/u.test(value);
-const allowed = new Set(["direct", "group", "mentions", "unmentioned", "mention_send",
+const mediaCaps = ["image_direct", "image_group", "gif_direct", "gif_group"];
+const allowed = new Set([...mediaCaps, "direct", "group", "mentions", "unmentioned", "mention_send",
   "proactive_direct", "proactive_group", "readback"]);
 const routes = new Set(["/v1/connect", "/v1/poll", "/v1/send", "/v1/readback", "/v1/logout"]);
 const rejected = {state:"rejected"};
 const uncertain = {state:"uncertain"};
+const imageLimit = 8 * 1024 * 1024;
+
+function decodeImage({data, mime, sha256}) {
+  if (typeof data !== "string" || !data || data.length > 4 * Math.ceil(imageLimit / 3)) return;
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > imageLimit || bytes.toString("base64") !== data ||
+      createHash("sha256").update(bytes).digest("hex") !== sha256) return;
+  if (mime === "image/png" && bytes.subarray(0,8).toString("hex") === "89504e470d0a1a0a") return bytes;
+  if (mime === "image/jpeg" && bytes.subarray(0,3).toString("hex") === "ffd8ff") return bytes;
+  if (mime === "image/gif" && ["GIF87a","GIF89a"].includes(bytes.subarray(0,6).toString("latin1"))) return bytes;
+}
 
 // Attach only after the proprietor has authenticated the dedicated Weixin account.
 export async function attachWechaty(bot, {
-  accountId, token, port = 17851, database, capabilities = [], verifyReceipt,
+  accountId, token, port = 17851, database, capabilities = [], verifyReceipt, FileBox, verifyImageReceipt,
 }) {
   const caps = new Set(capabilities);
   const online = () => bot.isLoggedIn === true && bot.currentUser?.id === accountId;
   if (!id(accountId) || !online() || !database || typeof token !== "string"
       || !/^[a-zA-Z0-9_-]{43,128}$/.test(token) || !Number.isInteger(port) || port < 0 || port > 65535
+      || (mediaCaps.some(cap => caps.has(cap)) && typeof FileBox?.fromBuffer !== "function")
       || [...caps].some(cap => !allowed.has(cap)) || (caps.has("readback") && typeof verifyReceipt !== "function")) {
     throw new Error("Invalid Wechaty identity or bridge configuration");
   }
@@ -66,17 +79,31 @@ export async function attachWechaty(bot, {
   };
 
   async function send(session, message, check, disconnected) {
-    const {scope, peer, text, mention, reply_to: reply} = message;
+    const {scope, peer, text, mention, image, reply_to: reply} = message;
     if (!["direct","group"].includes(scope) || !caps.has(scope) || !id(peer) || peer === accountId
-        || !id(message.id) || typeof text !== "string" || !text.trim() || text.length > 4000
+        || !id(message.id) || typeof text !== "string" || text.length > 4000
         || (mention !== "" && !id(mention)) || (reply !== "" && !id(reply)) || message.quote !== false) {
       return rejected;
     }
+    let content = text;
+    if (image !== undefined) {
+      if (!image || text || mention || !id(image.meme_id) || !/^[a-f0-9]{64}$/.test(image.sha256)
+          || !caps.has((image.mime === "image/gif" ? "gif_" : "image_") + scope)) return rejected;
+      if (!check) {
+        const bytes = decodeImage(image);
+        if (!bytes) return rejected;
+        const ext = image.mime === "image/jpeg" ? "jpg" : image.mime.slice(6);
+        content = FileBox.fromBuffer(bytes, "image." + ext);
+        if (!content || typeof content !== "object") return rejected;
+      }
+    } else if (!text.trim()) return rejected;
     const previous = journal.attempt(message, false);
     if (check) {
       if (!previous) return uncertain;
       if (!caps.has("readback") || previous.state !== "accepted" || !previous.receipt) return previous;
-      const proof = await verifyReceipt({accountId, scope, peer, text, mention, receipt:previous.receipt});
+      const verify = image ? verifyImageReceipt : verifyReceipt;
+      if (typeof verify !== "function") return previous;
+      const proof = await verify({accountId, scope, peer, text, mention, image, receipt:previous.receipt});
       if (proof === true && active(session)) {
         return journal.finish(message.id, {...previous, state:"verified"});
       }
@@ -100,7 +127,7 @@ export async function attachWechaty(bot, {
     const duplicate = journal.attempt(message, true);
     if (duplicate) return duplicate;
     try {
-      const result = await target.say(text, ...extra);
+      const result = await target.say(content, ...extra);
       if (!active(session) || !id(result?.id) || result.self() !== true
           || (group ? result.room()?.id !== peer : result.room() || result.listener()?.id !== peer)) {
         return uncertain;
@@ -119,11 +146,13 @@ export async function attachWechaty(bot, {
     const auth = Buffer.from(req.headers.authorization || "");
     if (req.method !== "POST" || !routes.has(req.url) || req.headers.origin
         || auth.length !== authorization.length || !timingSafeEqual(auth, authorization)) return done(403);
+    const limit = 65536 + (req.url === "/v1/send" && mediaCaps.some(cap => caps.has(cap))
+      ? 4 * Math.ceil(imageLimit / 3) : 0);
     const chunks = [];
     let length = 0;
     for await (const chunk of req) {
       length += chunk.length;
-      if (length > 65536) return done(413);
+      if (length > limit) return done(413);
       chunks.push(chunk);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString());

@@ -7,6 +7,7 @@ from ...core.identity import without_model_identity
 from ...core.models import content_hash
 from ...core.skill_plugins import OwnerTurn, execute_command, matching_commands
 from ...core.store import dump
+from ...persona.interaction import Interaction
 from ...persona.self_model import build_self_model_system_message
 from .accounts import caps
 from .models import Decision, Send
@@ -19,7 +20,15 @@ class Decisions:
             self.runtime.character,
             channel="dynamic",
             scene="社交会话",
-            task_intent="根据当下意愿、对方和话题决定是否接话。群里注意对话对象，有新信息、情绪变化或未答问题时再加入。没有想说的可以选 silence。outreach 是号主提供的私下联系缘由，根据对方和实际情况决定是否主动联系，不转述内部要求。只生成此处能直接发送的文本。",
+            task_intent=(
+                "按当前心情、关系和话题决定是否回应。先看有没有找自己、未答的问题或没完成的约定。"
+                "用 signals 描述这次有没有新信息、情绪变化、表达欲和相关性。topic 用能承接前文的简短主题。"
+                "pending 表示仍欠答复或行动，resolved 只在原问题或约定确实已解决时使用。"
+                "普通附和无需回敬，群里别抢别人的话。silence 表示自然收尾。"
+                "在 available_actions 内选动作。meme 只选一个候选 meme_id，不写字；reply_meme 才搭配正文。"
+                "按候选的动作、情绪、关系与互动方向选图，避免连续重复。"
+                "outreach 是号主私下提供的联系缘由，由你决定是否主动联系，不转述内部要求。"
+            ),
         )
         async with self.runtime.offline_generation("background" if "outreach" in payload else "direct"):
             with without_model_identity():
@@ -29,6 +38,53 @@ class Decisions:
                     max_tokens=768,
                 )
         return Decision.model_validate(output)
+
+    async def choose(self, t, a, payload, audit, *, event, manual=False):
+        service = Interaction(self.store)
+        options = self.media_options(t, a, payload.get("input", payload.get("outreach", "")))
+        allowed = ["reply"]
+        if options.candidates and options.standalone:
+            allowed.append("meme")
+        if options.candidates and options.bundled:
+            allowed.append("reply_meme")
+        actor = (payload.get("sender") or {}).get("id", t["peer"])
+        params = dict(
+            channel=t["channel"],
+            account=self.scope()[0],
+            character=self.runtime.character["id"],
+            thread=t["id"],
+            actor=actor,
+            event=event,
+            addressed=bool(payload.get("addressed", True)),
+            relationship=payload.get("relationship"),
+            world=payload.get("story"),
+            allowed=allowed,
+            text=payload.get("input", payload.get("outreach", "")),
+        )
+        payload["interaction"] = service.context(**params)
+        if options.candidates:
+            payload["memes"] = [item.model_dump(exclude={"url"}) for item in options.candidates]
+        decision = Decision.model_validate(await self.decide(payload))
+        self.check_audit(t, a, audit)
+        image = decision.action in ("meme", "reply_meme")
+        if image and decision.meme_id not in {item.meme_id for item in options.candidates}:
+            allowed.clear()
+        if decision.action == "meme" and decision.text.strip() or not image and decision.meme_id:
+            allowed.clear()
+        outcome = service.decide(
+            **params,
+            proposed=decision.action,
+            reply=decision.text,
+            signals=decision.signals,
+            preview=manual,
+            defer=True,
+        )
+        if outcome.action == "silence":
+            return "", "", outcome.reason
+        audit["interaction"] = outcome.id
+        if image:
+            audit["meme_id"] = decision.meme_id
+        return decision.text.strip(), decision.meme_id, outcome.reason
 
     def check_audit(self, t, a, audit):
         self.current(a)
@@ -148,8 +204,7 @@ class Decisions:
                 "story": story,
                 "relationship": self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {},
             }
-            choice = Decision.model_validate(await self.decide(payload))
-            self.check_audit(t, a, audit)
+            text, meme_id, reason = await self.choose(t, a, payload, audit, event=action_id)
             # A linked conversation may already be handling this same occasion.
             if self.store.one(
                 """SELECT 1 FROM social_messages WHERE json_extract(NULLIF(audit,''),'$.outreach')=?
@@ -157,10 +212,11 @@ class Decisions:
                 (digest,),
             ):
                 raise ValueError("同一联系人已在另一渠道处理此事")
-            if choice.action == "silence" or not choice.text.strip():
-                self.retain(t, a, "", "", audit, action_id=action_id, digest=digest, state="silent")
+            if not text and not meme_id:
+                mid = self.retain(t, a, "", "", audit, action_id=action_id, digest=digest, state="silent")
+                self.mark(mid, "silent", reason)
             else:
-                self.retain(t, a, "", choice.text.strip(), audit, action_id=action_id, digest=digest)
+                self.retain(t, a, "", text, audit, action_id=action_id, digest=digest)
 
     async def draft(self, key, mid, *, automatic=False):
         async with self.drafting[key]:
@@ -178,14 +234,20 @@ class Decisions:
             if automatic and (not policy["enabled"] or policy["emergency"]):
                 raise ValueError("自动运营未开启")
             payload, audit = self.context(t, a, m)
-            decision = Decision.model_validate(await self.decide(payload))
-            self.check_audit(t, a, audit)
+            text, meme_id, reason = await self.choose(
+                t,
+                a,
+                payload,
+                audit,
+                event=m["wire_id"],
+                manual=not automatic and m["state"] in ("silent", "draft"),
+            )
             if self.message(mid)["state"] != m["state"]:
                 raise ValueError("原消息已有变化")
-            if decision.action == "silence" or not decision.text.strip():
-                self.mark(mid, "silent", "本次选择不回复")
+            if not text and not meme_id:
+                self.mark(mid, "silent", reason)
                 return
-            draft = self.retain(t, a, mid, decision.text.strip(), audit)
+            draft = self.retain(t, a, mid, text, audit)
             self.mark(mid, "draft", "已生成待审回复")
             if (
                 automatic
@@ -194,7 +256,7 @@ class Decisions:
             ):
                 await self.send(
                     key,
-                    Send(text=decision.text, request_id=draft, draft_id=draft, reply_to=mid),
+                    Send(text=text, meme_id=meme_id, request_id=draft, draft_id=draft, reply_to=mid),
                     automatic=True,
                 )
 

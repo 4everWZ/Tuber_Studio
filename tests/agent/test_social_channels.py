@@ -11,6 +11,7 @@ from tuber_studio.agent.social.service import SocialService
 from tuber_studio.app import create_app
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import Batch, Delivery, Inbound, Login, SocialAdapter, SocialProfile, Webhook
+from tuber_studio.persona.interaction import Interaction
 
 
 class Wire(SocialAdapter):
@@ -307,3 +308,166 @@ async def test_owner_setting_uses_control_engine_without_authorizing_social_or_p
         assert "不能" in wire.calls[-1].text
     assert not runtime.remotion_skill.policy().auto_publish_enabled
     assert s.policy().channels["wire"].mode == "manual"
+
+
+@pytest.fixture
+async def images(ready):
+    state, s, wire, _ = ready
+    await s.close()
+    wire.image_mimes = ("image/png", "image/gif")
+    wire.abilities = [*Wire.abilities, "gif_direct", "image_group"]
+    await s.logout("wire")
+    await s.login("wire", {})
+    set_access(s, capabilities=wire.abilities)
+    catalog = s.runtime.pets.catalog
+    content = (s.runtime.settings.root / "assets/whale/cheerful.gif").read_bytes()
+    asset = await catalog.register(
+        s.runtime.character,
+        content,
+        title="开心",
+        emotions=["cheerful"],
+        source={"kind": "user_upload", "author": "fixture"},
+        license={"name": "fixture"},
+    )
+    return s, wire, asset["asset_id"], content
+
+
+async def test_social_image_scope_draft_receipt_and_cooldown(images, monkeypatch):
+    s, wire, image, content = images
+    key, mid = receive(s, direct(text="开心"))
+    other, group = receive(
+        s, direct().model_copy(update={"scope": "group", "peer": "room", "mentioned": True})
+    )
+    assert s.thread(other).media.mimes == ["image/png"]
+    with pytest.raises(ValueError):
+        await s.send(other, Send(request_id="wrong", reply_to=group, meme_id=image))
+    with pytest.raises(ValueError):
+        await s.send(key, Send(request_id="combo", reply_to=mid, meme_id=image, text="禁止拆分"))
+    with pytest.raises(ValueError):
+        await s.send(key, Send(request_id="url", reply_to=mid, meme_id="https://example.com/file.gif"))
+    assert not wire.calls
+
+    async def decide(payload):
+        assert any(item["meme_id"] == image and "url" not in item for item in payload["memes"])
+        return Decision(action="meme", meme_id=image, signals={"novelty": True})
+
+    monkeypatch.setattr(s, "decide", decide)
+    await s.draft(key, mid)
+    draft = s.thread(key).messages[-1]
+    assert draft.state == "draft" and draft.meme_id == image and draft.meme_url and not draft.text
+    with monkeypatch.context() as override:
+        override.setattr("tuber_studio.agent.social.media.shortlist", lambda *args, **kwargs: [])
+        assert [item.meme_id for item in s.thread(key).media.candidates] == [image]
+    with pytest.raises(ValueError):
+        await s.send(key, Send(request_id="replace", draft_id=draft.id, reply_to=mid, text="替换为文字"))
+    request = Send(request_id="image", reply_to=mid, draft_id=draft.id, meme_id=image)
+    await s.send(key, request)
+    await s.send(key, request)
+    (packet,) = wire.calls
+    assert packet.image.content == content and not packet.text
+    result = s.thread(key)
+    assert result.messages[-1].meme_url == draft.meme_url and result.messages[-1].state == "verified"
+    assert result.conversation.last_text == "［表情］"
+    assert image not in {item.meme_id for item in result.media.candidates}
+    (usage,) = s.runtime.pets.catalog.recent_usage(session_key=key)
+    assert usage["asset_id"] == image and usage["channel"] == "wire"
+
+
+async def test_media_restart_unknown_and_revoked_send(images, monkeypatch):
+    s, wire, image, _ = images
+    key, mid = receive(s, direct())
+    req = Send(request_id="timeout", reply_to=mid, meme_id=image)
+    wire.result = "timeout"
+    await s.send(key, req)
+    restart = SocialService(s.runtime)
+    last = restart.thread(key).messages[-1]
+    assert last.state == "uncertain" and last.meme_id == image
+    await restart.send(key, req)
+    with pytest.raises(ValueError):
+        await restart.send(key, Send(request_id="fallback", reply_to=mid, text="补发"))
+    assert not s.runtime.pets.catalog.recent_usage(session_key=key)
+
+    async def readback(session, packet, receipt):
+        assert packet.image.meme_id == image and not packet.image.content
+        assert packet.image.sha256 == wire.calls[0].image.sha256
+        return Delivery(state="verified", receipt="checked")
+
+    monkeypatch.setattr(wire, "readback", readback)
+    await restart.recheck(last.id)
+    assert len(s.runtime.pets.catalog.recent_usage(session_key=key)) == 1
+    _, mid = receive(restart, direct("next"))
+    wire.change = lambda: set_access(restart)
+    await restart.send(key, Send(request_id="revoked", reply_to=mid, meme_id=image))
+    assert restart.thread(key).messages[-1].state == "rejected"
+    assert not restart.thread(key).media.standalone and len(wire.calls) == 1
+
+
+@pytest.mark.parametrize("state", ["rejected", "uncertain", "verified"])
+async def test_automatic_image_never_adds_text_or_replays_event(images, monkeypatch, state):
+    s, wire, image, content = images
+    wire.result = state
+    set_access(s, mode="auto", capabilities=wire.abilities)
+    s.runtime.operations.configure({"enabled": True}, account_id=s.scope()[0], character=s.runtime.character)
+
+    async def choose(payload):
+        assert any(item["meme_id"] == image for item in payload["memes"])
+        return Decision(action="meme", meme_id=image, signals={"novelty": True})
+
+    monkeypatch.setattr(s, "decide", choose)
+    event = direct(text="我今天很开心")
+    key, mid = receive(s, event)
+    await s.process(mid)
+    assert receive(s, event) == (key, mid)
+    await s.process(mid)
+    (packet,) = wire.calls
+    assert packet.image.content == content and not packet.text
+    last = s.thread(key).messages[-1]
+    assert last.state == state and last.meme_id == image and not last.text
+    assert bool(s.runtime.pets.catalog.recent_usage(session_key=key)) == (state == "verified")
+
+
+async def test_scoped_media_profile_is_rechecked_at_submission(images, monkeypatch):
+    s, wire, image, _ = images
+    calls = []
+
+    def scoped(*, account_id, position):
+        calls.append((account_id, position))
+        return wire.visual_profile()
+
+    monkeypatch.setattr(wire, "visual_profile_for", scoped, raising=False)
+    key, mid = receive(s, direct())
+    assert s.thread(key).media.standalone
+    wire.change = lambda: setattr(wire, "image_mimes", ())
+    await s.send(key, Send(request_id="expired", reply_to=mid, meme_id=image))
+    assert not wire.calls and s.thread(key).messages[-1].state == "rejected"
+    assert set(calls) == {("bot", "direct")}
+    assert not s.thread(key).media.standalone
+
+
+@pytest.mark.parametrize("state", ["verified", "uncertain", "rejected"])
+async def test_pending_answer_is_settled_only_by_verified_delivery(ready, monkeypatch, state):
+    _, s, wire, _ = ready
+    key, mid = receive(s, direct(text="结果出来了吗？"))
+    scope = dict(
+        channel="wire", account=s.scope()[0], character=s.runtime.character["id"], thread=key, actor="visitor"
+    )
+
+    async def answer(payload):
+        return Decision(action="reply", text="结果出来了", signals={"question": True, "resolved": True})
+
+    monkeypatch.setattr(s, "decide", answer)
+    await s.draft(key, mid)
+    draft = s.thread(key).messages[-1]
+    assert Interaction(s.store).context(**scope)["pending"]
+    wire.result = state
+    await s.send(key, Send(request_id=draft.id, draft_id=draft.id, reply_to=mid, text=draft.text))
+    last = s.thread(key).messages[-1]
+    assert last.state == state
+    assert Interaction(s.store).context(**scope)["pending"] == (state != "verified")
+    if state == "uncertain":
+        restart = SocialService(s.runtime)
+        assert Interaction(restart.store).context(**scope)["pending"]
+        await restart.recheck(last.id)
+        assert restart.message(last.id)["state"] == "verified"
+        assert not Interaction(restart.store).context(**scope)["pending"]
+    assert len(wire.calls) == 1

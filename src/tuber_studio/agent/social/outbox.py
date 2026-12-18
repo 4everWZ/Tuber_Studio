@@ -7,11 +7,17 @@ from uuid import uuid4
 
 from ...core.models import content_hash
 from ...core.social import Delivery, Outbound, SessionExpired
+from ...core.store import dump
+from ...persona.interaction import Interaction
 from .accounts import caps
 from .threads import require_scope
 
 
 class Outbox:
+    def _confirm_interaction(self, audit):
+        if decision := json.loads(audit or "{}").get("interaction"):
+            Interaction(self.store).confirm(decision)
+
     def authorize(self, t, a, *, automatic=False, epoch=None):
         self.current(a)
         fresh, _ = self.conversation(t["id"])
@@ -42,7 +48,7 @@ class Outbox:
             raise ValueError("原消息不适用于此会话或其授权已变化")
         return m
 
-    def outbound(self, t, mid, body, m):
+    def outbound(self, t, a, mid, body, m):
         return Outbound(
             id=mid,
             scope=t["scope"],
@@ -52,6 +58,7 @@ class Outbox:
             quote=body.quote,
             mention=body.mention,
             context=self.secrets.read(m["context"], {}) if m else {},
+            image=self.image_for_send(t, a, body),
         )
 
     def check_draft(self, t, a, body):
@@ -64,13 +71,17 @@ class Outbox:
             or draft["grant"] != self.guard_key(t, a)
         ):
             raise ValueError("草稿过期、已处理或与会话不符")
-        self.check_audit(t, a, json.loads(draft["audit"]))
+        audit = json.loads(draft["audit"])
+        if audit.get("meme_id", "") != body.meme_id:
+            raise ValueError("草稿图片已变化，请重新起草")
+        self.check_audit(t, a, audit)
         return draft
 
     async def send(self, key, body, *, automatic=False):
         async with self.outgoing[key]:
             t, a = self.conversation(key)
-            digest = content_hash(body.model_dump())
+            # Keep the request hash of text-only submissions from previous versions.
+            digest = content_hash(body.model_dump(exclude=set() if body.meme_id else {"meme_id"}))
             previous = self.store.one(
                 "SELECT request_hash FROM social_messages WHERE thread=? AND direction='out' AND wire_id=?",
                 (key, body.request_id),
@@ -101,7 +112,10 @@ class Outbox:
             epoch = self.runtime.operations.policy()["epoch"] if automatic else None
             self.authorize(t, a, automatic=automatic, epoch=epoch)
             mid = uuid4().hex
-            packet = self.outbound(t, mid, body, m)
+            packet = self.outbound(t, a, mid, body, m)
+            character_id = self.runtime.character["id"]
+            plugin = self.registry.get(a["channel"])
+            audit = draft["audit"] if draft else dump({"meme_id": body.meme_id}) if body.meme_id else ""
             session = self.secrets.read(a["token"])
             snapshot = packet.model_dump()
             self.store.execute(
@@ -121,20 +135,27 @@ class Outbox:
                     self.guard_key(t, a),
                     digest,
                     self.secrets.seal(snapshot),
-                    draft["audit"] if draft else "",
+                    audit,
                 ),
             )
             entered = False
             closed = False
 
-            def before_send():
+            def before_send(*, upload=False):
                 nonlocal entered
-                if entered or closed or packet.model_dump() != snapshot:
+                if (
+                    entered
+                    or closed
+                    or packet.model_dump() != snapshot
+                    or self.registry.get(a["channel"]) is not plugin
+                ):
                     raise ValueError("提交目标已变化")
                 self.authorize(t, a, automatic=automatic, epoch=epoch)
                 if draft:
                     self.check_draft(t, a, body)
-                entered = True
+                if packet.image != self.image_for_send(t, a, body):
+                    raise ValueError("待发图片已变化")
+                entered = not upload
 
             try:
                 result = await self.invoke(a["channel"], "send", session, packet, before_send, model=Delivery)
@@ -174,6 +195,10 @@ class Outbox:
                             "UPDATE social_messages SET state='handled' WHERE id=? AND state<>'command'",
                             (m["id"],),
                         )
+                if result.state == "verified":
+                    self._confirm_interaction(audit)
+            if result.state == "verified":
+                self.record_image(t, packet, character_id)
 
     async def recheck(self, mid):
         m = self.message(mid)
@@ -195,9 +220,18 @@ class Outbox:
         if m["receipt"] and result.receipt and m["receipt"] != result.receipt:
             raise ValueError("回执不符")
         if result.state == "verified" and result.receipt:
-            self.store.execute(
-                "UPDATE social_messages SET state=?,receipt=?,reason='' WHERE id=?",
-                (result.state, result.receipt, mid),
-            )
+            with self.store._lock, self.store.db as db:
+                if not db.execute(
+                    """UPDATE social_messages SET state=?,receipt=?,reason=''
+                    WHERE id=? AND state IN ('accepted','uncertain')""",
+                    (result.state, result.receipt, mid),
+                ).rowcount:
+                    return
+                self._confirm_interaction(m["audit"])
+            self.record_image(t, packet, self.runtime.character["id"])
         elif result.state == "rejected":
-            self.mark(mid, "rejected", result.reason)
+            self.store.execute(
+                """UPDATE social_messages SET state='rejected',reason=?
+                WHERE id=? AND state IN ('accepted','uncertain')""",
+                (result.reason, mid),
+            )

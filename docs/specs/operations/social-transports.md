@@ -1,12 +1,24 @@
 # QQ 与微信的连接和验收
 
-三个渠道都通过 `ChannelPlugin` 接入。下表说明已实现并有离线回放的文本能力。真实账号、真实好友、入群邀请、平台收件与终端显示均待独立实测。登录后仍须在「渠道权限」逐项授权，未核实的项目保持关闭。
+三个渠道都通过 `ChannelPlugin` 接入。下表说明已实现并有离线回放的会话能力。真实账号、真实好友、入群邀请、平台收件与终端显示均待独立实测。登录后仍须在「渠道权限」逐项授权，未核实的项目保持关闭。
 
 | 渠道与身份 | 私聊与群聊 | 主动发送、提及与引用 | 回执 |
 | --- | --- | --- | --- |
 | `qq` QQ 开放平台机器人 | 单聊、群 @、获准的全量群事件 | 支持主动单聊和群聊，受接收方设置与限额约束。可识别群 @，有原消息索引时可引用。关闭主动 @ | 成功响应须含消息 ID 和发送时间。缺项、超时或提示去重留待核对 |
 | `weixin` Aqua 专用普通微信号 | 经本机 Wechaty 连接，仅限已确认好友与已加入的群 | 按底层适配器实测声明主动私聊、主动群聊、群 @、非 @ 消息及 @ 原发送人。普通回复不带原生引用 | 有本人及目标匹配的消息 ID 才记已受理。另接可靠的原回执查询后才能核实 |
 | `weixin_ilink` 微信绑定机器人 | 仅扫码者与机器人的私聊 | 仅凭原会话令牌回复。普通联系人、群聊、主动发送、引用及 @ 均关闭 | 单独的 `ret=0` 不能证明送达，保留待核对 |
+
+## 单发表情
+
+图片从[共享图库](memes.md)选择。账号授权与 `VisualChannelProfile` 共同限定可用格式。旧会话需重新连接才能取得新能力，连接后按需要授权 `image_direct`（私聊静图）、`gif_direct`（私聊 GIF）、`image_group`（群聊静图）或 `gif_group`（群聊 GIF）。主动联系、群聊和私聊权限仍单独检查。
+
+| 渠道 | 单图 | 发送与限制 |
+| --- | --- | --- |
+| QQ | PNG、JPEG，每张最多 5 MiB | 按原目标走[单聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_files.post.html)或[群聊上传](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_files.post.html)。`srv_send_msg=false` 仅取文件凭证，使用该凭证提交一次 `msg_type=7`。图文卡片是另一个消息类型 |
+| 普通微信 | PNG、JPEG、GIF | 仅当本机适配器对相应账号和位置声明支持，使用 FileBox 向原联系人或群发送 |
+| 微信 iLink | PNG、JPEG、GIF | 仅限回应绑定者。[腾讯客户端的图片分流](https://github.com/Tencent/openclaw-weixin/blob/main/src/messaging/send-media.ts)覆盖 [GIF](https://github.com/Tencent/openclaw-weixin/blob/main/src/media/mime.ts)。按协议取上传参数、加密上传到 `novac2c.cdn.weixin.qq.com/c2c/upload`，再用原会话令牌提交图片。其他上传地址暂不开放 |
+
+这三个适配器均未开放单次图文、原生表情或点赞。iLink 的[图片说明文字](https://github.com/Tencent/openclaw-weixin/blob/main/src/messaging/send.ts)需要单独发一条消息。自动决策和工作台均只提供可用的动作，不将图文拆成多次提交。图片不能同时引用或提及。单图不填占位正文，被拒或未取得回执时不补发文字。只有核实成功的图片才记入图库使用记录，动图是否播放仍需在接收端检查。
 
 ## QQ 开放平台
 
@@ -37,12 +49,13 @@ const bridge = await attachWechaty(bot, {
 - 先用已获准的真实对象验证[普通好友](https://wechaty.js.org/docs/api/contact)双向私聊，再按结果声明 `direct`、`proactive_direct`。不主动申请或自动通过好友。
 - 单独验证普通群邀请、人工入群与退群，确认[群成员](https://wechaty.js.org/docs/api/room)与[消息](https://wechaty.js.org/docs/api/message)身份后，才声明 `group`，并分别核实 `mentions`、`unmentioned`、`mention_send`、`proactive_group`。仅使用原生提及 ID。桥接不邀请、不自动接受邀请。修改声明后重新连接并授权。
 - 仅当宿主能按平台原记录核实账号、对象、正文、提及及回执时，才配置 `readback` 并传入 `async verifyReceipt({accountId, scope, peer, text, mention, receipt})`。查询核实后返回 `true`。无返回 ID、连接中断或记录不全时，禁止通过重发验证。
+- 若宿主已验证微信适配器可使用 [FileBox](https://github.com/huan/file-box) 发送图片，从宿主的 `file-box` 导入 `FileBox`，连同已验证的图片权限传入 `attachWechaty`。桥接只接收图像字节，不读取路径或远程 URL。回查图片另需 `async verifyImageReceipt({accountId, scope, peer, image, receipt})`，用原平台记录核对图片指纹 `image.sha256`、目标和回执后返回 `true`。文本回查不能核实图片，没有图片回查能力时保持原状态。
 
 ## 微信 iLink
 
 按[腾讯公布的绑定与消息协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md)走本人扫码绑定，点击「检查验证状态」，仅在手机提示时输入配对数字。长轮询保存游标，断开时通知服务端停止。扫码者、机器人、普通账号各自绑定，不能凭扫码获得号主权限。协议类型中的 `group_id` 不构成普通微信群能力证明。
 
-离线验收用 `uv run --locked pytest tests/infra/test_social_transports.py` 和 `node --test connectors/wechaty/bridge.test.mjs`。平台确认发送与接收端实际显示、播放需分开记录。
+离线验收用 `uv run --locked pytest tests/infra/test_social_transports.py tests/agent/test_social_channels.py tests/app/test_social_identity.py` 和 `node --test connectors/wechaty/bridge.test.mjs`。平台确认发送与接收端实际显示、播放需分开记录。
 
 ## 工作台与接口
 
@@ -57,6 +70,8 @@ const bridge = await attachWechaty(bot, {
 | 会话详情与联系人关联 | `GET /conversations/{key}`，对该路径下的 `/link` 使用 POST 关联、DELETE 解除 |
 | 静音、起草、主动联系判断、提交 | 会话路径下分别 POST 到 `/mute`、`/draft`、`/outreach`、`/send` |
 | 共享本人原话、弃稿、核对原回执 | `PUT /messages/{key}/sharing`、`POST /messages/{key}/discard`、`POST /messages/{key}/recheck` |
+
+会话详情的 `media` 字段包含单图与图文开关、允许的 MIME 类型及候选列表。发送时提交 `request_id` 和 `meme_id`，被动回复带上 `reply_to`，接受待审稿时同时提交 `draft_id`，保留原图编号。发送接口不接受文件路径、图片地址或字节。消息记录中的 `meme_url` 用于查看仍可用的原图。
 
 接入由渠道插件报告能力。授权取账号已核实能力与号主勾选项的交集。普通来信可手动处理、自动起草或自动回复。自动处理同时受运营总开关、紧急停止和互动时段约束。主动联系判断可选择沉默或生成待审稿。未知回执不自动重发，进程中断时正在发送的消息也转入待核对。
 

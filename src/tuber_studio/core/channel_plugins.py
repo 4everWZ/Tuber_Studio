@@ -37,7 +37,18 @@ class VisualChannelProfile(StrictModel):
     supports_comment_card: bool = False
     supports_evidence_plus_reaction: bool = False
     supports_generated_illustration: bool = True
+    supports_image_only: bool = False
+    supports_image_with_text: bool = True
+    supports_native_emoji: bool = False
+    supports_like: bool = False
     default_aspect_ratio: AspectRatio = "1:1"
+
+    def allows_image(self, mime: str, *, with_text: bool, size: int = 0) -> bool:
+        return (
+            self.max_attachments > 0 and self.max_bytes > 0 and 0 <= size <= self.max_bytes
+            and mime in self.allowed_mimes
+            and (self.supports_image_with_text if with_text else self.supports_image_only)
+        )
 
 
 @runtime_checkable
@@ -54,6 +65,12 @@ class PrivateIdentityChannel(ChannelPlugin, Protocol):
     """An opt-in private channel reads only the role's verified account bindings."""
 
     def bound_owner_uids(self, character: dict) -> tuple[str, ...]: ...
+
+
+class ScopedVisualChannel(ChannelPlugin, Protocol):
+    """An optional destination-specific restriction on the static visual profile."""
+
+    def visual_profile_for(self, *, account_id: str, position: str) -> VisualChannelProfile: ...
 
 
 class ChannelCapabilities(StrictModel):
@@ -140,6 +157,7 @@ BUILTIN_VISUAL_CHANNEL_PROFILES: dict[str, VisualChannelProfile] = {
     ),
     "bilibili_dynamic": VisualChannelProfile(
         channel_id="bilibili_dynamic",
+        supports_like=True,
         platform="bilibili",
         latency_budget="async_ok",
         deferred_generation_allowed=False,
@@ -152,6 +170,7 @@ BUILTIN_VISUAL_CHANNEL_PROFILES: dict[str, VisualChannelProfile] = {
     ),
     VIDEO_COMMENT_CHANNEL: VisualChannelProfile(
         channel_id=VIDEO_COMMENT_CHANNEL,
+        supports_like=True,
         platform="bilibili",
         latency_budget="async_ok",
         deferred_generation_allowed=False,
@@ -161,6 +180,7 @@ BUILTIN_VISUAL_CHANNEL_PROFILES: dict[str, VisualChannelProfile] = {
     ),
     "bilibili_dm": VisualChannelProfile(
         channel_id="bilibili_dm",
+        supports_image_only=True,
         platform="bilibili",
         latency_budget="fast_preferred",
         deferred_generation_allowed=True,
@@ -379,11 +399,22 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
             author_uid=author_uid, text=text, started_at=started_at, receipt=deepcopy(receipt),
         )
 
-    def read_visual_profile(self, plugin_id: str) -> VisualChannelProfile | None:
+    def read_visual_profile(
+        self, plugin_id: str, *, account_id: str = "", position: str = "",
+    ) -> VisualChannelProfile | None:
         """Keep invalid plugin output inside the same isolation boundary as raised errors."""
+        if position and not self.is_enabled(plugin_id):
+            return None
+
         def read():
             try:
-                return VisualChannelProfile.model_validate(self.get(plugin_id).visual_profile())
+                plugin = self.get(plugin_id)
+                scoped = getattr(plugin, "visual_profile_for", None)
+                if position and scoped:
+                    value = scoped(account_id=account_id, position=position)
+                else:
+                    value = plugin.visual_profile()
+                return VisualChannelProfile.model_validate(value)
             except Exception:
                 raise ValueError("invalid channel profile") from None
 

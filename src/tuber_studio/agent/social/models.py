@@ -2,9 +2,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictBool, StringConstraints
+from pydantic import Field, StrictBool, StringConstraints, model_validator
 
-from ...core.models import StrictModel
+from ...core.interaction import Action
+from ...core.models import InteractionSignals, StrictModel
 from ...core.social import Scope, SocialProfile
 
 Key = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
@@ -89,12 +90,30 @@ class SocialMessage(StrictModel):
     reason: str
     receipt: str
     reply_to: str
+    meme_id: str = ""
+    meme_url: str = ""
+
+
+class SocialMeme(StrictModel):
+    meme_id: str
+    url: str
+    mime: str
+    label: str
+    labels: dict
+
+
+class SocialMediaOptions(StrictModel):
+    standalone: bool = False
+    bundled: bool = False
+    mimes: list[str] = Field(default_factory=list)
+    candidates: list[SocialMeme] = Field(default_factory=list)
 
 
 class SocialThread(StrictModel):
     conversation: SocialConversation
     messages: list[SocialMessage]
     relationship: str
+    media: SocialMediaOptions = Field(default_factory=SocialMediaOptions)
 
 
 class OpenThread(StrictModel):
@@ -124,16 +143,30 @@ class Outreach(StrictModel):
     request_id: Key
 
 
+MemeId = Annotated[str, StringConstraints(strip_whitespace=True, max_length=256)]
+
+
 class Send(StrictModel):
     request_id: Key
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] = ""
+    meme_id: MemeId = ""
     reply_to: str = ""
     draft_id: str = ""
     quote: StrictBool = False
     mention: str = ""
 
+    @model_validator(mode="after")
+    def check_content(self):
+        if not self.text and not self.meme_id:
+            raise ValueError("请选择表情或填写正文")
+        if self.meme_id and (self.mention or self.quote):
+            raise ValueError("此处图片不能附带引用或提及")
+        return self
+
 
 class Decision(StrictModel):
-    action: Literal["reply", "silence"]
+    action: Action
+    signals: InteractionSignals = Field(default_factory=InteractionSignals)
+    meme_id: MemeId = ""
     text: str = Field(default="", max_length=4000)
     reason: str = Field(default="", max_length=300)

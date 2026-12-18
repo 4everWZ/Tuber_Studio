@@ -35,6 +35,15 @@ export interface MemeAsset {
   bytes?: number;
   tags?: string[];
   description?: string | null;
+  caption_text?: string;
+  usage_triggers?: string[];
+  meme_style?: string;
+  action_description?: string;
+  emotion_progression?: string;
+  interaction_direction?: string;
+  relationship_context?: string;
+  manual_fields?: string[];
+  retagged_at?: number | null;
   emotions?: string[];
   source?: MemeSourceInfo | null;
   license?: MemeLicenseInfo | null;
@@ -67,6 +76,8 @@ export const SOURCE_KIND_LABELS: Record<string, string> = {
   remote_feed: "远程订阅源",
   bilibili_comment: "B站评论区",
   bilibili_creator: "B站二创追踪",
+  local_pack: "本地图包",
+  external_channel_ingest: "外部渠道导入",
 };
 
 export function usageScopeLabel(scope?: string | null): string {

@@ -1,5 +1,6 @@
 """Run the Studio's social workspace in Edge against isolated channel adapters."""
 
+import asyncio
 import os
 import time
 
@@ -13,7 +14,17 @@ from tuber_studio.core.social import Batch, Delivery, Inbound, Login, LoginField
 
 
 class FixtureSocial(SocialAdapter):
-    capabilities = ["direct", "group", "mentions", "quote", "mention_send", "readback", "proactive_direct"]
+    image_mimes = ("image/gif",)
+    capabilities = [
+        "direct",
+        "group",
+        "mentions",
+        "quote",
+        "mention_send",
+        "readback",
+        "proactive_direct",
+        "gif_direct",
+    ]
 
     def __init__(self, channel, name, platform, account):
         self.meta = PluginMeta(id=channel, domain="channel", name=name, capabilities=["social"])
@@ -126,6 +137,7 @@ def exercise(origin, token, first, other):
                 "发送提及",
                 "发送回执核对",
                 "主动私聊",
+                "私聊 GIF",
             ):
                 permissions.get_by_role("checkbox", name=label, exact=True).check()
             permissions.get_by_role("button", name="保存权限", exact=True).click()
@@ -299,6 +311,23 @@ def exercise(origin, token, first, other):
             inbox.get_by_label("会话类型").select_option("direct")
             inbox.get_by_role("button", name="测试人物甲", exact=False).click()
             expect(inspector).to_contain_text("已验证号主")
+            thread.get_by_text("选择表情", exact=False).first.click()
+            thread.get_by_role("button", name="开心 GIF").click()
+            expect(thread.get_by_role("img", name="开心")).to_be_visible()
+            thread.get_by_label("回复正文").fill("这条不该拆成两次提交")
+            expect(thread.get_by_role("button", name="发送消息", exact=True)).to_be_disabled()
+            thread.get_by_label("回复正文").fill("")
+            thread.get_by_role("button", name="发送消息", exact=True).click()
+            expect(thread.get_by_role("img", name="消息表情")).to_be_visible()
+            page.wait_for_function(
+                """[...document.querySelectorAll('img[alt="消息表情"]')].some(el => el.naturalWidth > 0)"""
+            )
+            page.get_by_role("link", name="互动判断").click()
+            history = page.get_by_role("region", name="互动判断记录")
+            expect(history).to_contain_text("自然收尾")
+            expect(history).not_to_contain_text("测试纪念册")
+            page.go_back()
+            expect(inspector).to_contain_text("已验证号主")
             inspector.get_by_role("button", name="撤回号主绑定", exact=True).click()
             expect(inspector.get_by_role("button", name="生成号主验证码")).to_be_visible()
             page.get_by_role("link", name="连接与权限", exact=True).click()
@@ -317,6 +346,19 @@ def test_social_browser(settings, monkeypatch):
     async def prepare(runtime):
         runtime.unified_memory.add_memory("测试纪念册放在书房", character_id=runtime.character["id"])
 
+        # The Windows selector loop running Edge sockets cannot launch the inspector.
+        await asyncio.to_thread(
+            asyncio.run,
+            runtime.pets.catalog.register(
+                runtime.character,
+                (runtime.settings.root / "assets/whale/cheerful.gif").read_bytes(),
+                title="开心",
+                emotions=["cheerful"],
+                source={"kind": "user_upload", "author": "fixture"},
+                license={"name": "fixture"},
+            ),
+        )
+
         async def decide(payload):
             if payload.get("outreach") == "暂不打扰":
                 return Decision(action="silence", reason="本地回放：暂不需要讲话")
@@ -328,7 +370,8 @@ def test_social_browser(settings, monkeypatch):
         registry.register(other)
 
     def verify(runtime):
-        assert len(first.sent) == 3
+        assert len(first.sent) == 4
+        assert first.sent[3].image and not first.sent[3].text
         assert first.sent[0].quote
         assert first.sent[1].mention == "member-test"
         assert first.sent[2].text == "我看到了这条测试消息。" and not first.sent[2].reply_to
@@ -336,6 +379,13 @@ def test_social_browser(settings, monkeypatch):
         assert first.logouts == 1
 
     run_browser_studio(
-        settings, monkeypatch, bilibili, exercise, first, other,
-        bind=bind_studio, prepare=prepare, verify=verify,
+        settings,
+        monkeypatch,
+        bilibili,
+        exercise,
+        first,
+        other,
+        bind=bind_studio,
+        prepare=prepare,
+        verify=verify,
     )

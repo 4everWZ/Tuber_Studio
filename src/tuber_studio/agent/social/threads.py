@@ -1,5 +1,6 @@
 """Conversations are keyed by transport, actual bot account, role and remote peer."""
 
+import json
 from uuid import uuid4
 
 from ...core.models import content_hash
@@ -27,9 +28,15 @@ def inbound_reason(t, a, event):
     return ""
 
 
-def public_message(m, sharing):
+def public_message(m, sharing, previews):
+    image = json.loads(m["audit"] or "{}").get("meme_id", "")
     return SocialMessage.model_validate(
-        {**{field: m[field] for field in SocialMessage.model_fields if field in m}, **sharing}
+        {
+            **{field: m[field] for field in SocialMessage.model_fields if field in m},
+            **sharing,
+            "meme_id": image,
+            "meme_url": previews.get(image, ""),
+        }
     )
 
 
@@ -74,7 +81,9 @@ class Threads:
 
     def conversations(self, scope, thread=""):
         rows = self.store.all(
-            """SELECT t.*,a.owner AS verified_owner,m.text AS last_text,m.at,m.state
+            """SELECT t.*,a.owner AS verified_owner,
+            CASE WHEN m.text='' AND json_extract(NULLIF(m.audit,''),'$.meme_id')<>''
+                THEN '［表情］' ELSE m.text END AS last_text,m.at,m.state
             FROM social_threads t JOIN social_accounts a USING(channel,account_id,scope_key)
             LEFT JOIN social_messages m ON m.rowid=(SELECT max(s.rowid) FROM social_messages s WHERE s.thread=t.id)
             WHERE t.scope_key=? AND a.state='connected' AND (?='' OR t.id=?) ORDER BY m.rowid DESC""",
@@ -108,10 +117,15 @@ class Threads:
             (key,),
         )
         view = self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {}
+        previews = self.media_previews(rows)
+        context = next((m["text"] for m in reversed(rows) if m["direction"] == "in"), "")
+        messages = [public_message(m, self.sharing_state(m, peers), previews) for m in rows]
+        drafts = {m.meme_id for m in messages if m.direction == "out" and m.state == "draft" and m.meme_url}
         return SocialThread(
             conversation=self.conversations(a["scope_key"], key)[0],
             relationship=view.get("stage", ""),
-            messages=[public_message(m, self.sharing_state(m, peers)) for m in rows],
+            messages=messages,
+            media=self.media_options(t, a, context, drafts=drafts),
         )
 
     def message(self, key):

@@ -1,12 +1,11 @@
 """Conversation transports extend the channel registry, independently of visual delivery."""
 
-from collections.abc import Callable
 from typing import Any, Literal, Protocol
 
 from pydantic import Field, model_validator
 
 from .channel_plugins import ChannelPlugin, VisualChannelProfile
-from .models import StrictModel
+from .models import MAX_MEME_BYTES, StrictModel
 from .plugins import PluginHealth, PluginMeta
 
 Scope = Literal["direct", "group"]
@@ -77,6 +76,21 @@ class Webhook(StrictModel):
     body: dict = Field(default_factory=dict)
 
 
+class SocialImage(StrictModel):
+    """Only the registered identity and fingerprint survive for receipt lookup."""
+
+    meme_id: str = Field(min_length=1)
+    mime: str
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    content: bytes = Field(default=b"", exclude=True, repr=False, max_length=MAX_MEME_BYTES)
+
+
+class BeforeSend(Protocol):
+    """Revalidate before staging media. Only the final submit consumes the write."""
+
+    def __call__(self, *, upload: bool = False) -> None: ...
+
+
 class Outbound(StrictModel):
     id: str
     scope: Scope
@@ -86,6 +100,7 @@ class Outbound(StrictModel):
     quote: bool = False
     mention: str = ""
     context: dict = Field(default_factory=dict)
+    image: SocialImage | None = None
 
 
 class Delivery(StrictModel):
@@ -99,7 +114,7 @@ class SocialChannel(ChannelPlugin, Protocol):
     async def login(self, fields: dict[str, str], session: dict) -> Login: ...
     async def poll(self, session: dict, cursor: str) -> Batch: ...
     async def callback(self, session: dict, headers: dict[str, str], body: bytes) -> Webhook: ...
-    async def send(self, session: dict, message: Outbound, before_send: Callable[[], None]) -> Delivery: ...
+    async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery: ...
     async def readback(self, session: dict, message: Outbound, receipt: str) -> Delivery: ...
     async def logout(self, session: dict) -> None: ...
 
@@ -108,6 +123,8 @@ class SocialAdapter:
     """Safe defaults for optional transport capabilities."""
 
     meta: PluginMeta
+    image_mimes: tuple[str, ...] = ()
+    image_bytes: int = MAX_MEME_BYTES
 
     def social_profile(self) -> SocialProfile:
         raise NotImplementedError
@@ -118,9 +135,25 @@ class SocialAdapter:
             channel_id=self.meta.id,
             platform=profile.platform,
             latency_budget="fast_preferred",
-            max_attachments=0,
-            allowed_mimes=[],
+            max_attachments=int(bool(self.image_mimes)),
+            allowed_mimes=list(self.image_mimes),
+            max_bytes=self.image_bytes,
+            supports_image_only=bool(self.image_mimes),
+            supports_image_with_text=False,
             supports_generated_illustration=False,
+        )
+
+    def accepts_content(self, message: Outbound) -> bool:
+        image = message.image
+        if not image:
+            return bool(message.text.strip())
+        return bool(
+            image.content
+            and not message.mention
+            and not message.quote
+            and self.visual_profile().allows_image(
+                image.mime, with_text=bool(message.text), size=len(image.content)
+            )
         )
 
     def health(self) -> PluginHealth:

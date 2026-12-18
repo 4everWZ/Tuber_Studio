@@ -7,13 +7,14 @@ from .accounts import Accounts
 from .decision import Decisions
 from .identity import Identities
 from .inbox import Inbox
+from .media import Media
 from .outbox import Outbox
 from .sharing import ContactSharing
 from .storage import Secrets, install
 from .threads import Threads
 
 
-class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, ContactSharing):
+class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, ContactSharing, Media):
     def __init__(self, runtime):
         self.runtime = runtime
         self.store = runtime.store

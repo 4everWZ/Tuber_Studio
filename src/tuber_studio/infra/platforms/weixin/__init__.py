@@ -5,11 +5,11 @@ from __future__ import annotations
 import base64
 import re
 import secrets
-from collections.abc import Callable
 
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import (
     Batch,
+    BeforeSend,
     Delivery,
     Inbound,
     Login,
@@ -21,6 +21,7 @@ from tuber_studio.core.social import (
 )
 
 from ..social_http import SocialHTTP, TransportError, required
+from .ilink_media import stage_image
 from .personal import WeixinChannel
 
 _BASE = "https://ilinkai.weixin.qq.com"
@@ -77,6 +78,7 @@ def _event(session: dict, msg: dict) -> Inbound | None:
 
 
 class WeixinILinkChannel(SocialAdapter):
+    image_mimes = ("image/png", "image/jpeg", "image/gif")
     meta = PluginMeta(
         id="weixin_ilink", name="微信 iLink 绑定机器人", domain="channel", capabilities=["social"]
     )
@@ -93,7 +95,7 @@ class WeixinILinkChannel(SocialAdapter):
             fields=[
                 LoginField(key="verify_code", label="手机要求配对时填写数字", secret=True, required=False)
             ],
-            capabilities=["direct"],
+            capabilities=["direct", "image_direct", "gif_direct"],
             polling=True,
         )
 
@@ -182,7 +184,7 @@ class WeixinILinkChannel(SocialAdapter):
         )
         if status == 401 or -14 in (result.get("ret"), result.get("errcode")):
             raise SessionExpired
-        if status != 200 or type(result.get("ret")) is not int:
+        if status != 200 or type(result.get("ret", 0 if path == "getuploadurl" else None)) is not int:
             raise TransportError("微信响应不完整")
         return result
 
@@ -193,11 +195,12 @@ class WeixinILinkChannel(SocialAdapter):
         events = [event for msg in data.get("msgs") or [] if (event := _event(session, msg))]
         return Batch(events=events, cursor=data.get("get_updates_buf") or cursor)
 
-    async def send(self, session: dict, message: Outbound, before_send: Callable[[], None]) -> Delivery:
+    async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
         context = message.context
         token = context.get("context_token")
         if (
             message.scope != "direct"
+            or not self.accepts_content(message)
             or message.mention
             or message.quote
             or not message.reply_to
@@ -209,6 +212,13 @@ class WeixinILinkChannel(SocialAdapter):
             or message.peer != session["user_id"]
         ):
             return Delivery(state="rejected", reason="仅可带原会话凭据回复微信绑定者")
+        if message.image:
+            try:
+                item = await stage_image(self, session, message, before_send)
+            except TransportError:
+                return Delivery(state="rejected", reason="微信图片上传失败，未提交消息")
+        else:
+            item = {"type": 1, "text_item": {"text": message.text}}
         msg = {
             "from_user_id": "",
             "to_user_id": message.peer,
@@ -216,7 +226,7 @@ class WeixinILinkChannel(SocialAdapter):
             "message_type": 2,
             "message_state": 2,
             "context_token": token,
-            "item_list": [{"type": 1, "text_item": {"text": message.text}}],
+            "item_list": [item],
         }
         try:
             result = await self._post(session, "sendmessage", {"msg": msg}, before_send=before_send)

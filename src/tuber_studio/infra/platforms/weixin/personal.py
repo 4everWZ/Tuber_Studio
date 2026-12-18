@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import re
-from collections.abc import Callable
 
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import (
     Batch,
+    BeforeSend,
     Delivery,
     Login,
     LoginField,
@@ -28,6 +29,7 @@ def _endpoint(port: str) -> str:
 
 class WeixinChannel(SocialAdapter):
     meta = PluginMeta(id="weixin", name="微信独立账号", domain="channel", capabilities=["social"])
+    image_mimes = ("image/png", "image/jpeg", "image/gif")
 
     def __init__(self, transport=None):
         self.http = SocialHTTP(transport)
@@ -52,6 +54,10 @@ class WeixinChannel(SocialAdapter):
                 "proactive_direct",
                 "proactive_group",
                 "readback",
+                "image_direct",
+                "image_group",
+                "gif_direct",
+                "gif_group",
             ],
             polling=True,
         )
@@ -97,20 +103,26 @@ class WeixinChannel(SocialAdapter):
             raise ValueError("微信游标异常")
         return batch
 
-    async def send(self, session: dict, message: Outbound, before_send: Callable[[], None]) -> Delivery:
-        if message.quote or message.peer == session["account_id"]:
+    async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
+        if message.quote or message.peer == session["account_id"] or not self.accepts_content(message):
             return Delivery(state="rejected", reason="微信发送目标或引用不可用")
+        payload = message.model_dump(exclude={"context"}, exclude_none=True)
+        if message.image:
+            payload["image"]["data"] = base64.b64encode(message.image.content).decode("ascii")
         try:
-            data = await self._request(
-                session, "send", before_send, message=message.model_dump(exclude={"context"})
-            )
+            data = await self._request(session, "send", before_send, message=payload)
         except TransportError:
             return Delivery(state="uncertain", reason="微信桥接发送结果待核对")
         return _delivery(data)
 
     async def readback(self, session: dict, message: Outbound, receipt: str) -> Delivery:
-        data = await self._request(session, "readback", message=message.model_dump(exclude={"context"}))
+        data = await self._request(
+            session, "readback", message=message.model_dump(exclude={"context"}, exclude_none=True)
+        )
         result = _delivery(data)
+        if result.state == "rejected":
+            # An unavailable bridge capability or mismatched journal is no proof of a failed send.
+            return Delivery(state="uncertain", receipt=receipt, reason="微信桥接无法核对原提交")
         if receipt and receipt != result.receipt:
             return Delivery(state="uncertain", receipt=receipt, reason="微信回执不匹配")
         return result

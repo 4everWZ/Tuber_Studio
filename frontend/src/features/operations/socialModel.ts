@@ -24,6 +24,10 @@ const CAPABILITIES: Record<string, string> = {
   proactive_direct: "主动私聊",
   proactive_group: "主动群聊",
   readback: "发送回执核对",
+  image_direct: "私聊静图",
+  gif_direct: "私聊 GIF",
+  image_group: "群聊静图",
+  gif_group: "群聊 GIF",
 };
 
 const ACCOUNT_STATES: Record<string, string> = {

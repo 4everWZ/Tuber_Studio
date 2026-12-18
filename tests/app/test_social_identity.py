@@ -19,6 +19,8 @@ COMMAND = "核对鱼缸"
 
 
 class LocalChannel(SocialAdapter):
+    capabilities = CAPS
+
     def __init__(self, key, sent):
         self.meta = PluginMeta(id=key, name=key, domain="channel", capabilities=["social"])
         self.sent = sent
@@ -29,11 +31,13 @@ class LocalChannel(SocialAdapter):
             name=self.meta.name,
             platform=self.meta.id,
             description="测试渠道",
-            capabilities=CAPS,
+            capabilities=self.capabilities,
         )
 
     async def login(self, fields, session):
-        return Login(state="connected", session={"local": True}, account_id="bot", capabilities=CAPS)
+        return Login(
+            state="connected", session={"local": True}, account_id="bot", capabilities=self.capabilities
+        )
 
     async def send(self, session, message, before_send):
         before_send()
@@ -148,6 +152,50 @@ async def studio(settings, monkeypatch):
         await runtime.close()
         await channel.close()
         runtime.store.close()
+
+
+async def test_gallery_send_api_rechecks_account_and_returns_receipt_preview(studio, monkeypatch):
+    channel = studio.social.registry.get("alpha")
+    monkeypatch.setattr(channel, "image_mimes", ("image/gif",))
+    monkeypatch.setattr(channel, "capabilities", [*CAPS, "gif_direct"])
+    await studio.social.logout("alpha")
+    await studio.social.login("alpha", {})
+    data = await studio.get()
+    data["policy"]["channels"]["alpha"]["capabilities"] = channel.capabilities
+    (
+        await studio.client.put(
+            SOCIAL + "/policy",
+            json={
+                "policy": data["policy"],
+                "revision": data["revision"],
+            },
+        )
+    ).raise_for_status()
+    runtime = studio.runtime
+    content = (runtime.settings.root / "assets/whale/cheerful.gif").read_bytes()
+    item = await runtime.pets.catalog.register(
+        runtime.character,
+        content,
+        title="开心",
+        emotions=["cheerful"],
+        source={"kind": "user_upload", "author": "fixture"},
+        license={"name": "fixture"},
+    )
+    key, source = studio.receive("开心")
+    path = f"{SOCIAL}/conversations/{key}"
+    media = (await studio.get(path))["media"]
+    assert media["standalone"] and not media["bundled"] and media["mimes"] == ["image/gif"]
+    assert any(candidate["meme_id"] == item["asset_id"] for candidate in media["candidates"])
+    req = {"request_id": "img", "reply_to": source.id}
+    assert (await studio.client.post(path + "/send", json=req)).status_code == 422
+    req["meme_id"] = item["asset_id"]
+    assert (await studio.client.post(path + "/send", json={**req, "text": "一起发"})).status_code == 409
+    (await studio.client.post(path + "/send", json=req)).raise_for_status()
+    out = (await studio.get(path))["messages"][-1]
+    assert out["state"] == "verified" and out["text"] == "" and out["meme_id"] == item["asset_id"]
+    assert (await studio.client.get(out["meme_url"])).content == content
+    (packet,) = studio.sent
+    assert packet.image.content == content
 
 
 async def test_proof_and_shared_memory_are_bound_to_one_direct_endpoint(studio):

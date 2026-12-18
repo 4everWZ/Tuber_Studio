@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from tuber_studio.core.channel_plugins import ChannelPluginRegistry
-from tuber_studio.core.social import Outbound, SessionExpired
+from tuber_studio.core.social import Outbound, SessionExpired, SocialImage
 from tuber_studio.infra.platforms.qq import QQChannel, register_builtin_qq_channels, webhook
 from tuber_studio.infra.platforms.weixin import (
     WeixinChannel,
@@ -23,15 +24,133 @@ _STAMP = "1725442341"
 _WX = {"base": "https://ilinkai.weixin.qq.com", "bot_id": "bot", "user_id": "scanner", "token": "test"}
 
 
+def _image(mime, data):
+    return SocialImage(meme_id="fixture", mime=mime, content=data, sha256=hashlib.sha256(data).hexdigest())
+
+
+@pytest.mark.parametrize(("scope", "kind"), [("direct", "users"), ("group", "groups")])
+async def test_qq_image_one_upload_and_one_guarded_message(scope, kind):
+    image = _image("image/png", b"image")
+    calls = []
+    phases = []
+
+    def handle(request):
+        assert request.url.host == "api.bot.qq.com"
+        if request.url.path.startswith("/app/"):
+            return httpx.Response(200, json={"access_token": "test"})
+        assert request.headers["authorization"] == "QQBot test"
+        data = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == f"/v2/{kind}/peer/files":
+            assert phases == [True]
+            assert not data["srv_send_msg"] and data["file_type"] == 1
+            assert base64.b64decode(data["file_data"]) == image.content and data["file_name"].endswith(".png")
+            return httpx.Response(200, json={"file_info": "staged"})
+        assert request.url.path == f"/v2/{kind}/peer/messages"
+        assert phases == [True, False]
+        assert data == {"msg_type": 7, "media": {"file_info": "staged"}, "msg_id": "wire", "msg_seq": 1}
+        return httpx.Response(200, json={"id": "out", "timestamp": "2026-07-21T10:00:00+08:00"})
+
+    channel = QQChannel(httpx.MockTransport(handle))
+    message = Outbound(
+        id="once",
+        scope=scope,
+        peer="peer",
+        reply_to="wire",
+        image=image,
+        text="",
+        context={"msg_id": "wire", "peer": "peer", "group": scope == "group"},
+    )
+    for changes in ({"text": "caption"}, {"image": _image("image/gif", b"gif")}, {"peer": "other"}):
+        assert (await channel.send(_QQ, message.model_copy(update=changes), pytest.fail)).state == "rejected"
+    assert calls == []
+    result = await channel.send(_QQ, message, lambda upload=False: phases.append(upload))
+    assert result.state == "verified" and len(calls) == 2
+
+
+@pytest.mark.parametrize("mode", ["ok", "missing", "redirect", "revoked"])
+async def test_ilink_encrypted_upload_and_guarded_image_reply(mode):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    image = _image("image/gif", (Path(__file__).parents[2] / "assets/whale/cheerful.gif").read_bytes())
+    message = Outbound(
+        id="once",
+        scope="direct",
+        peer="scanner",
+        reply_to="original",
+        text="",
+        image=image,
+        context={"message_id": "original", "user_id": "scanner", "bot_id": "bot", "context_token": "bound"},
+    )
+    stages = []
+    metadata = {}
+    sent = []
+
+    def handle(request):
+        if request.url.host == "novac2c.cdn.weixin.qq.com":
+            assert "authorization" not in request.headers and stages == [True, True]
+            assert request.url.params["filekey"] == metadata["filekey"]
+            assert request.url.params["encrypted_query_param"] == "token+/"
+            assert len(request.content) == metadata["filesize"]
+            decryptor = Cipher(algorithms.AES(bytes.fromhex(metadata["aeskey"])), modes.ECB()).decryptor()
+            padded = decryptor.update(request.content) + decryptor.finalize()
+            assert padded[: -padded[-1]] == image.content
+            return httpx.Response(200, headers={} if mode == "missing" else {"x-encrypted-param": "download"})
+        assert (
+            request.url.host == "ilinkai.weixin.qq.com" and request.headers["authorization"] == "Bearer test"
+        )
+        if request.url.path.endswith("/getuploadurl"):
+            metadata.update(json.loads(request.content))
+            assert stages == [True] and metadata["media_type"] == 1 and metadata["to_user_id"] == "scanner"
+            if mode == "redirect":
+                return httpx.Response(200, json={"upload_full_url": "https://example.org/c2c/upload"})
+            return httpx.Response(200, json={"upload_param": "token+/"})
+        assert request.url.path.endswith("/sendmessage") and stages == [True, True, False]
+        sent.append(json.loads(request.content)["msg"])
+        return httpx.Response(200, json={"ret": 0})
+
+    channel = WeixinILinkChannel(httpx.MockTransport(handle))
+
+    def gate(upload=False):
+        if mode == "revoked" and not upload:
+            raise ValueError("withdrawn")
+        stages.append(upload)
+
+    if mode in ("redirect", "revoked"):
+        with pytest.raises(ValueError):
+            await channel.send(_WX, message, gate)
+    else:
+        delivery = await channel.send(_WX, message, gate)
+        assert delivery.state == ("uncertain" if mode == "ok" else "rejected")
+    if mode == "ok":
+        (msg,) = sent
+        (item,) = msg["item_list"]
+        assert msg["context_token"] == "bound" and item["type"] == 2 and "text_item" not in item
+        media = item["image_item"]["media"]
+        assert item["image_item"]["mid_size"] == metadata["filesize"]
+        assert base64.b64decode(media["aes_key"]).decode() == metadata["aeskey"]
+        assert media["encrypt_query_param"] == "download"
+    else:
+        assert not sent
+
+
 def test_registered_profiles_separate_bound_bot_from_personal_account():
     registry = ChannelPluginRegistry()
     register_builtin_qq_channels(registry)
     register_builtin_weixin_channels(registry)
-    assert registry.get("weixin_ilink").social_profile().capabilities == ["direct"]
+    assert registry.get("weixin_ilink").social_profile().capabilities == [
+        "direct",
+        "image_direct",
+        "gif_direct",
+    ]
     assert "group" in registry.get("weixin").social_profile().capabilities
     for channel in ("qq", "weixin", "weixin_ilink"):
         assert "social" in registry.get_meta(channel).capabilities
-        assert registry.resolve_visual_profile(channel).max_attachments == 0
+        profile = registry.resolve_visual_profile(channel)
+        assert profile.max_attachments == 1 and profile.supports_image_only
+        assert not profile.supports_image_with_text and not profile.supports_like
+        assert not profile.supports_native_emoji
+        assert ("image/gif" in profile.allowed_mimes) == (channel != "qq")
         assert registry.get(channel).social_profile().platform == channel
 
 
@@ -332,7 +451,10 @@ async def test_personal_weixin_loopback_contract():
         const bot = Object.assign(new EventEmitter(), {currentUser:owner, isLoggedIn:true,
             Contact:{find:async () => friend}, Message:{Type:{Text:7}}});
         const server = await attachWechaty(bot,{accountId:'aqua', database:':memory:', port:0,
-            token:'x'.repeat(43), capabilities:['direct','readback'],verifyReceipt:async proof =>
+            token:'x'.repeat(43), capabilities:['direct','readback','gif_direct'],
+            FileBox:{fromBuffer:(buffer,name) => ({buffer,name})},
+            verifyImageReceipt:async proof => proof.image.mime === "image/gif" && !proof.image.data,
+            verifyReceipt:async proof =>
                 proof.receipt === 'receipt' && proof.peer === friend.id && proof.text === 'hi'});
         process.stdin.once('data', () => {
             bot.emit('message', {id:'wire',type:() => 7,self:() => false,room:() => undefined,
@@ -357,7 +479,7 @@ async def test_personal_weixin_loopback_contract():
         with pytest.raises(SessionExpired):
             await channel.login({**fields, "account_id": "other"}, {})
         login = await channel.login(fields, {})
-        assert login.account_id == "aqua" and login.capabilities == ["direct", "readback"]
+        assert login.account_id == "aqua" and login.capabilities == ["direct", "gif_direct", "readback"]
         child.stdin.write(b"receive\n")
         await child.stdin.drain()
         assert await asyncio.wait_for(child.stdout.readline(), 5) == b"sent\n"
@@ -375,6 +497,13 @@ async def test_personal_weixin_loopback_contract():
         result = await channel.send(login.session, reply, lambda: None)
         assert result.state == "accepted" and result.receipt == "receipt"
         assert (await channel.readback(login.session, reply, result.receipt)).state == "verified"
+        image = _image("image/gif", (Path(__file__).parents[2] / "assets/whale/cheerful.gif").read_bytes())
+        media = reply.model_copy(update={"text": "", "image": image, "id": "image"})
+        result = await channel.send(login.session, media, lambda: None)
+        assert result.state == "accepted"
+        history = Outbound.model_validate(media.model_dump())
+        assert not history.image.content
+        assert (await channel.readback(login.session, history, result.receipt)).state == "verified"
         await channel.logout(login.session)
         with pytest.raises(SessionExpired):
             await channel.poll(login.session, batch.cursor)
@@ -401,3 +530,14 @@ async def test_personal_weixin_rejects_redirects_and_user_supplied_urls():
     with pytest.raises(ValueError):
         await channel.login({**fields, "port": "17851"}, {})
     assert len(calls) == 1
+
+
+async def test_bridge_refused_lookup_does_not_unlock_an_unknown_submission():
+    def refused(request):
+        assert request.url.path == "/v1/readback"
+        return httpx.Response(200, json={"account_id": "aqua", "state": "rejected"})
+
+    channel = WeixinChannel(httpx.MockTransport(refused))
+    session = {"account_id": "aqua", "port": "17851", "token": "x" * 43}
+    packet = Outbound(id="attempt", scope="direct", peer="friend", text="", image=_image("image/gif", b""))
+    assert (await channel.readback(session, packet, "")).state == "uncertain"

@@ -1,13 +1,14 @@
-"""QQ Bot API v2, text-only webhook transport."""
+"""QQ Bot API v2. Stage the file for the exact peer before a single rich-media submit."""
 
 from __future__ import annotations
 
+import base64
 import re
-from collections.abc import Callable
 from datetime import datetime
 
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import (
+    BeforeSend,
     Delivery,
     Login,
     LoginField,
@@ -29,7 +30,7 @@ def _content(message: Outbound) -> dict:
         raise ValueError
     if message.mention or "<@" in message.text:
         raise ValueError
-    body = {"msg_type": 0, "content": message.text}
+    body = {"msg_type": 7} if message.image else {"msg_type": 0, "content": message.text}
     if message.reply_to:
         context = message.context
         wire_id = required(context, "msg_id")
@@ -68,6 +69,8 @@ def _outcome(status: int, data: dict) -> Delivery:
 
 class QQChannel(SocialAdapter):
     meta = PluginMeta(id="qq", name="QQ 机器人", domain="channel", capabilities=["social"])
+    image_mimes = ("image/png", "image/jpeg")
+    image_bytes = 5 * 1024 * 1024
 
     def __init__(self, transport=None):
         self.http = SocialHTTP(transport)
@@ -90,6 +93,8 @@ class QQChannel(SocialAdapter):
                 "unmentioned",
                 "proactive_direct",
                 "proactive_group",
+                "image_direct",
+                "image_group",
             ],
             webhook=True,
         )
@@ -123,17 +128,36 @@ class QQChannel(SocialAdapter):
     async def callback(self, session: dict, headers: dict[str, str], body: bytes) -> Webhook:
         return verify(session, headers, body)
 
-    async def send(self, session: dict, message: Outbound, before_send: Callable[[], None]) -> Delivery:
+    async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
+        if not self.accepts_content(message):
+            return Delivery(state="rejected", reason="QQ 只支持单发 PNG、JPEG 或正文")
         try:
             body = _content(message)
         except ValueError:
             return Delivery(state="rejected", reason="QQ 目标、引用或提及不可用")
         headers = await self._authorize(session)
         kind = "groups" if message.scope == "group" else "users"
+        endpoint = f"{_API}/v2/{kind}/{message.peer}"
+        if image := message.image:
+            status, data = await self.http.request(
+                "POST",
+                endpoint + "/files",
+                headers=headers,
+                data={
+                    "file_type": 1,
+                    "srv_send_msg": False,
+                    "file_name": "image.png" if image.mime == "image/png" else "image.jpg",
+                    "file_data": base64.b64encode(image.content).decode("ascii"),
+                },
+                before_send=lambda: before_send(upload=True),
+            )
+            if status != 200 or data.get("code") or not data.get("file_info"):
+                return Delivery(state="rejected", reason="QQ 图片上传失败，未提交消息")
+            body["media"] = {"file_info": required(data, "file_info")}
         try:
             status, response = await self.http.request(
                 "POST",
-                f"{_API}/v2/{kind}/{message.peer}/messages",
+                endpoint + "/messages",
                 headers=headers,
                 data=body,
                 before_send=before_send,

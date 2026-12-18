@@ -18,7 +18,7 @@ function fixture(): { overview: SocialOverview; threads: Record<string, SocialTh
     peer: "11", name: channel.profile.name + "对话", last_text: "来信", updated_at: 100, state: "received", muted: false, left: false, owner: false, person_id: "" }));
   const overview: SocialOverview = { channels, conversations, character: "Aqua", revision: "initial", policy: { channels: { alpha: { capabilities: ["direct", "quote"], mode: "manual", owner_commands: false } } } };
   const threads = Object.fromEntries(conversations.map((conversation) => [conversation.id, { conversation, relationship: "初识", messages: [
-    { id: "in-" + conversation.id, sender: "11", direction: "in" as const, name: conversation.name, text: "来信", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "" },
+    { id: "in-" + conversation.id, sender: "11", direction: "in" as const, name: conversation.name, text: "来信", meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "" },
   ] }]));
   return { overview, threads };
 }
