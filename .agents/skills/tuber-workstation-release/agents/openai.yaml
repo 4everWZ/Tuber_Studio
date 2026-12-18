@@ -1,0 +1,4 @@
+interface:
+  display_name: "工坊工作站同步与回退"
+  short_description: "按实际 Compose 栈同步已提交版本，备份业务卷并核对健康、权限与回执。"
+  default_prompt: "请使用 $tuber-workstation-release 核实当前工作站、构建可回退版本并按已有授权同步，记录部署验证与遗留测试。"

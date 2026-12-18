@@ -1,0 +1,4 @@
+interface:
+  display_name: "工坊控制面与多入口联验"
+  short_description: "让 Chat、工作台和 API 共用业务控制的声明、风险分级、授权和生效周期。"
+  default_prompt: "请使用 $tuber-control-plane 把指定设置接入统一控制面并验证页面、Chat、API 和持久化状态。"

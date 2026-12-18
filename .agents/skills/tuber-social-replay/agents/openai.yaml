@@ -1,0 +1,4 @@
+interface:
+  display_name: "社交互动与回执回放"
+  short_description: "跨渠道复现自然收尾、关系记忆、单图和回执问题，隔离验证重复、越权与恢复。"
+  default_prompt: "请使用 $tuber-social-replay 检查这次真实互动问题，给出最小复现、跨入口验证和可追溯证据。"
