@@ -30,6 +30,14 @@ export function AccountsPage() {
 
       <BilibiliAccountPanel showSettings />
 
+      <section className="panel" aria-label="社交渠道账号">
+        <div className="panel-heading">
+          <h2>社交渠道账号</h2>
+          <a className="win-link-btn" href="#social/accounts">管理连接与权限</a>
+        </div>
+        <p className="hint">附加社交渠道的连接、会话与授权统一在社交会话工作区管理。</p>
+      </section>
+
       <p id="comment-base-settings" data-workspace-anchor="" className="hint" style={{ marginTop: 14 }}>
         视频来源、监控频率和回复数量统一在<a href="#automation-settings">运营设置</a>中配置。
       </p>

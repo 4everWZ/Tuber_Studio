@@ -266,15 +266,22 @@ function Snapshot() {
 }
 
 export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => window.location.hash === "#world-state");
   const [version, reload] = useState(0);
   useEffect(() => {
     const refresh = () => reload((v) => v + 1);
+    const openAnchor = () => {
+      if (window.location.hash === "#world-state") setOpen(true);
+    };
     window.addEventListener(MEMORIES_CHANGED_EVENT, refresh);
-    return () => window.removeEventListener(MEMORIES_CHANGED_EVENT, refresh);
+    window.addEventListener("hashchange", openAnchor);
+    return () => {
+      window.removeEventListener(MEMORIES_CHANGED_EVENT, refresh);
+      window.removeEventListener("hashchange", openAnchor);
+    };
   }, []);
   return (
-    <section className={styles.panel} aria-label="世界状态">
+    <section id="world-state" data-workspace-anchor="" className={styles.panel} aria-label="世界状态">
       <div className={styles.header}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span aria-hidden="true">{open ? "▾" : "▸"}</span> 世界状态

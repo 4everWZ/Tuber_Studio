@@ -4185,6 +4185,296 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/social": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Social Overview */
+        get: operations["social_overview_api_v1_operations_social_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/channels/{channel}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Login */
+        post: operations["social_login_api_v1_operations_social_channels__channel__login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/channels/{channel}/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Logout */
+        post: operations["social_logout_api_v1_operations_social_channels__channel__logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/channels/{channel}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Open */
+        post: operations["social_open_api_v1_operations_social_channels__channel__open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/channels/{channel}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Social Unbind */
+        delete: operations["social_unbind_api_v1_operations_social_channels__channel__owner_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/channels/{channel}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Sync */
+        post: operations["social_sync_api_v1_operations_social_channels__channel__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Social Conversation */
+        get: operations["social_conversation_api_v1_operations_social_conversations__key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Challenge */
+        post: operations["social_challenge_api_v1_operations_social_conversations__key__challenge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Draft */
+        post: operations["social_draft_api_v1_operations_social_conversations__key__draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Link */
+        post: operations["social_link_api_v1_operations_social_conversations__key__link_post"];
+        /** Social Unlink */
+        delete: operations["social_unlink_api_v1_operations_social_conversations__key__link_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/mute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Mute */
+        post: operations["social_mute_api_v1_operations_social_conversations__key__mute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/outreach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Outreach */
+        post: operations["social_outreach_api_v1_operations_social_conversations__key__outreach_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/conversations/{key}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Send */
+        post: operations["social_send_api_v1_operations_social_conversations__key__send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/messages/{key}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Discard */
+        post: operations["social_discard_api_v1_operations_social_messages__key__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/messages/{key}/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Recheck */
+        post: operations["social_recheck_api_v1_operations_social_messages__key__recheck_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/messages/{key}/sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Social Share Message */
+        put: operations["social_share_message_api_v1_operations_social_messages__key__sharing_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Social Access */
+        put: operations["social_access_api_v1_operations_social_policy_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/tasks": {
         parameters: {
             query?: never;
@@ -6607,6 +6897,13 @@ export interface components {
             /** Started At */
             started_at: number;
         };
+        /** Challenge */
+        Challenge: {
+            /** Code */
+            code: string;
+            /** Expires At */
+            expires_at: number;
+        };
         /**
          * ChannelProfilesResponse
          * @description Declared visual channel capability profiles from the channel registry.
@@ -6964,6 +7261,11 @@ export interface components {
             session: string;
             /** Target */
             target?: string | null;
+        };
+        /** Draft */
+        Draft: {
+            /** Message Id */
+            message_id: string;
         };
         /** EditionEdit */
         EditionEdit: {
@@ -7552,6 +7854,11 @@ export interface components {
             /** Updated At */
             updated_at: number;
         };
+        /** Link */
+        Link: {
+            /** Other Id */
+            other_id: string;
+        };
         /** LiveOptions */
         LiveOptions: {
             /**
@@ -7733,6 +8040,35 @@ export interface components {
             session_override?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** LoginField */
+        LoginField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Placeholder
+             * @default
+             */
+            placeholder: string;
+            /**
+             * Required
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Secret
+             * @default false
+             */
+            secret: boolean;
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Fields */
+            fields?: {
+                [key: string]: string;
+            };
         };
         /** MemeAvailability */
         MemeAvailability: {
@@ -8152,6 +8488,11 @@ export interface components {
              */
             volume: number;
         };
+        /** Mute */
+        Mute: {
+            /** Muted */
+            muted: boolean;
+        };
         /** NewCharacter */
         NewCharacter: {
             /** Name */
@@ -8195,6 +8536,16 @@ export interface components {
              * @enum {string}
              */
             variant: "mature" | "q";
+        };
+        /** OpenThread */
+        OpenThread: {
+            /** Peer */
+            peer: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "direct" | "group";
         };
         /** OpenedArtifact */
         OpenedArtifact: {
@@ -8457,6 +8808,13 @@ export interface components {
             trigger_words?: string | null;
             /** Visual Guidance */
             visual_guidance?: string | null;
+        };
+        /** Outreach */
+        Outreach: {
+            /** Reason */
+            reason: string;
+            /** Request Id */
+            request_id: string;
         };
         /**
          * OwnerExperience
@@ -9025,6 +9383,40 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** Send */
+        Send: {
+            /**
+             * Draft Id
+             * @default
+             */
+            draft_id: string;
+            /**
+             * Mention
+             * @default
+             */
+            mention: string;
+            /**
+             * Quote
+             * @default false
+             */
+            quote: boolean;
+            /**
+             * Reply To
+             * @default
+             */
+            reply_to: string;
+            /** Request Id */
+            request_id: string;
+            /** Text */
+            text: string;
+        };
+        /** ShareMessage */
+        ShareMessage: {
+            /** Enabled */
+            enabled: boolean;
+            /** Revision */
+            revision: string;
+        };
         /** SharedItem */
         SharedItem: {
             /** Content */
@@ -9060,6 +9452,171 @@ export interface components {
             grants: components["schemas"]["SharingGrant"][];
             /** Revision */
             revision: string;
+        };
+        /** SocialAccess */
+        SocialAccess: {
+            /** Capabilities */
+            capabilities?: string[];
+            /**
+             * Mode
+             * @default manual
+             * @enum {string}
+             */
+            mode: "manual" | "draft" | "auto";
+            /**
+             * Owner Commands
+             * @default false
+             */
+            owner_commands: boolean;
+        };
+        /** SocialAccount */
+        SocialAccount: {
+            /** Account Id */
+            account_id: string;
+            /** Callback Path */
+            callback_path: string;
+            /** Capabilities */
+            capabilities: string[];
+            /** Enabled */
+            enabled: boolean;
+            /** Last Sync */
+            last_sync: number;
+            /** Name */
+            name: string;
+            /** Owner Uid */
+            owner_uid: string;
+            profile: components["schemas"]["SocialProfile"];
+            /** Qr Image */
+            qr_image: string;
+            /** Reason */
+            reason: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "connected" | "offline" | "pending" | "revoked";
+        };
+        /** SocialConversation */
+        SocialConversation: {
+            /** Channel */
+            channel: string;
+            /** Id */
+            id: string;
+            /** Last Text */
+            last_text: string;
+            /** Left */
+            left: boolean;
+            /** Muted */
+            muted: boolean;
+            /** Name */
+            name: string;
+            /** Owner */
+            owner: boolean;
+            /** Peer */
+            peer: string;
+            /** Person Id */
+            person_id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "direct" | "group";
+            /** State */
+            state: string;
+            /** Updated At */
+            updated_at: number;
+        };
+        /** SocialMessage */
+        SocialMessage: {
+            /** At */
+            at: number;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "in" | "out";
+            /** Forwarded */
+            forwarded: boolean;
+            /** Id */
+            id: string;
+            /** Mentioned */
+            mentioned: boolean;
+            /** Name */
+            name: string;
+            /** Quote */
+            quote: string;
+            /** Reason */
+            reason: string;
+            /** Receipt */
+            receipt: string;
+            /** Reply To */
+            reply_to: string;
+            /** Sender */
+            sender: string;
+            /** Share Targets */
+            share_targets: string[];
+            /** Shareable */
+            shareable: boolean;
+            /** Shared */
+            shared: boolean;
+            /** Sharing Revision */
+            sharing_revision: string;
+            /** State */
+            state: string;
+            /** Text */
+            text: string;
+        };
+        /** SocialOverview */
+        SocialOverview: {
+            /** Channels */
+            channels: components["schemas"]["SocialAccount"][];
+            /** Character */
+            character: string;
+            /** Conversations */
+            conversations: components["schemas"]["SocialConversation"][];
+            policy: components["schemas"]["SocialPolicy"];
+            /** Revision */
+            revision: string;
+        };
+        /** SocialPolicy */
+        SocialPolicy: {
+            /** Channels */
+            channels?: {
+                [key: string]: components["schemas"]["SocialAccess"];
+            };
+        };
+        /** SocialProfile */
+        SocialProfile: {
+            /** Capabilities */
+            capabilities?: string[];
+            /** Description */
+            description: string;
+            /** Fields */
+            fields?: components["schemas"]["LoginField"][];
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Platform */
+            platform: string;
+            /**
+             * Polling
+             * @default false
+             */
+            polling: boolean;
+            /**
+             * Webhook
+             * @default false
+             */
+            webhook: boolean;
+        };
+        /** SocialThread */
+        SocialThread: {
+            conversation: components["schemas"]["SocialConversation"];
+            /** Messages */
+            messages: components["schemas"]["SocialMessage"][];
+            /** Relationship */
+            relationship: string;
         };
         /** SongRequestSettings */
         SongRequestSettings: {
@@ -9334,6 +9891,12 @@ export interface components {
             scope?: ("owner" | "public") | null;
             /** Tags */
             tags?: string[] | null;
+        };
+        /** Update */
+        Update: {
+            policy: components["schemas"]["SocialPolicy"];
+            /** Revision */
+            revision: string;
         };
         /** UserProfile */
         UserProfile: {
@@ -35256,6 +35819,587 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    social_overview_api_v1_operations_social_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+        };
+    };
+    social_login_api_v1_operations_social_channels__channel__login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_logout_api_v1_operations_social_channels__channel__logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_open_api_v1_operations_social_channels__channel__open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenThread"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_unbind_api_v1_operations_social_channels__channel__owner_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_sync_api_v1_operations_social_channels__channel__sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_conversation_api_v1_operations_social_conversations__key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialThread"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_challenge_api_v1_operations_social_conversations__key__challenge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Challenge"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_draft_api_v1_operations_social_conversations__key__draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Draft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_link_api_v1_operations_social_conversations__key__link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Link"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_unlink_api_v1_operations_social_conversations__key__link_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_mute_api_v1_operations_social_conversations__key__mute_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Mute"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_outreach_api_v1_operations_social_conversations__key__outreach_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Outreach"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_send_api_v1_operations_social_conversations__key__send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Send"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_discard_api_v1_operations_social_messages__key__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_recheck_api_v1_operations_social_messages__key__recheck_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_share_message_api_v1_operations_social_messages__key__sharing_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_access_api_v1_operations_social_policy_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Update"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

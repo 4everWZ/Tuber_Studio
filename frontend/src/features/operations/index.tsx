@@ -7,6 +7,7 @@ import { CommentsPage } from "./CommentsPage";
 import { DynamicsPage } from "./DynamicsPage";
 import { IssuesPage } from "./IssuesPage";
 import { MessagesPage } from "./MessagesPage";
+import { SocialPage } from "./SocialPage";
 import { VideoStudioPage } from "./VideoStudioPage";
 
 export function OperationsFeature({ route }: { route: ParsedRoute }) {
@@ -21,6 +22,8 @@ export function OperationsFeature({ route }: { route: ParsedRoute }) {
       return <CommentsPage route={route} />;
     case "messages":
       return <MessagesPage route={route} />;
+    case "social":
+      return <SocialPage route={route} />;
     case "dynamics":
       return <DynamicsPage route={route} />;
     case "videos":

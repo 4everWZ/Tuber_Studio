@@ -3,6 +3,7 @@ export type PageId =
   | "automation"
   | "comments"
   | "messages"
+  | "social"
   | "dynamics"
   | "videos"
   | "automation-records"
@@ -53,6 +54,7 @@ export const WORKSPACE_SECTIONS: Record<WorkspaceSection, readonly PageId[]> = {
     "automation",
     "comments",
     "messages",
+    "social",
     "dynamics",
     "videos",
     "automation-records",
@@ -68,6 +70,7 @@ export const PAGE_TITLES: Record<PageId, string> = {
   comments: "评论与草稿",
   automation: "渠道活动",
   messages: "私信",
+  social: "社交会话",
   dynamics: "动态",
   videos: "视频创作",
   "automation-records": "运行记录",
@@ -100,6 +103,7 @@ export const SUB_NAV_TABS: Record<WorkspaceSection, readonly SubNavTab[]> = {
     { tab: "overview", page: "automation", href: "#automation", label: "活动", isOperationsTab: true },
     { tab: "comments", page: "comments", href: "#comments", label: "评论处理", isOperationsTab: true },
     { tab: "messages", page: "messages", href: "#messages", label: "私信", isOperationsTab: true },
+    { tab: "social", page: "social", href: "#social", label: "社交会话", isOperationsTab: true },
     { tab: "dynamics", page: "dynamics", href: "#dynamics", label: "动态", isOperationsTab: true },
     { tab: "videos", page: "videos", href: "#videos", label: "视频创作", isOperationsTab: true },
     {
@@ -161,6 +165,7 @@ const WORKSPACE_ANCHOR_PAGES: Record<string, PageId> = {
   "interactive-rules-card": "live-interaction",
   "cache-panel": "overview",
   "daily-memory-card": "personalization",
+  "world-state": "personalization",
   "providers-panel": "settings",
 };
 

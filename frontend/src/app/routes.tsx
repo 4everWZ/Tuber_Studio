@@ -29,6 +29,7 @@ export const WORKBENCH_ROUTE_SLOTS: Record<PageId, FeatureSlotRenderer> = {
   "automation-settings": (route) => <OperationsFeature route={route} />,
   comments: (route) => <OperationsFeature route={route} />,
   messages: (route) => <OperationsFeature route={route} />,
+  social: (route) => <OperationsFeature route={route} />,
   dynamics: (route) => <OperationsFeature route={route} />,
   videos: (route) => route.routeKind === "replay"
     ? <ReplayStudio showSpace={route.routeId === "space"} />
