@@ -21,6 +21,9 @@ SemanticEventType = Literal[
     "BOUNDARY_RESPECTED",
     "REPEATED_SPAM",
     "LIGHT_ENGAGEMENT",
+    "CORRECTION_RECEIVED",
+    "AGREEMENT_MADE",
+    "AGREEMENT_KEPT",
 ]
 
 TIER_ORDER: tuple[RelationshipTier, ...] = (
@@ -88,18 +91,30 @@ class EpistemicBelief(StrictModel):
     last_seen_at: float
     expires_at: float | None = None
     source_ids: list[str] = Field(default_factory=list, max_length=32)
+    audience: Literal["legacy", "owner", "private", "public"] = "legacy"
+
+
+class RelationshipEvidence(StrictModel):
+    """Provenance for the operator view. Never retain quoted messages or a raw platform target."""
+
+    source_id: str = Field(min_length=1, max_length=32)
+    event_type: SemanticEventType
+    channel: str = Field(max_length=40)
+    occurred_at: float
 
 
 class RelationshipState(StrictModel):
     """Versioned relationship FSM state for a single speaker/actor key."""
 
     schema_version: int = 2
-    actor_key: str = Field(default="default", min_length=1, max_length=120)
+    actor_key: str = Field(default="default", min_length=1, max_length=384)
     tier: RelationshipTier = "STRANGER"
     axes: RelationshipAxes = Field(default_factory=RelationshipAxes)
     verified_sessions: int = Field(default=0, ge=0)
     cooldowns: dict[str, float] = Field(default_factory=dict)
     beliefs: list[EpistemicBelief] = Field(default_factory=list)
+    evidence: list[RelationshipEvidence] = Field(default_factory=list, max_length=24)
+    last_verified_at: float | None = None
     updated_at: float = Field(default_factory=time.time)
 
 
@@ -255,3 +270,4 @@ class FSMRules(StrictModel):
     events: dict[SemanticEventType, EventRule]
     affect_decay: AffectDecayRule
     epistemic_hygiene: EpistemicHygieneRule
+    session_idle_seconds: float = Field(default=1800.0, gt=0.0)

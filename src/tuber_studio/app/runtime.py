@@ -52,6 +52,7 @@ from ..persona.memory.dreaming import MemoryDreamingService
 from ..persona.memory.fictional_life import FictionalLifeService
 from ..persona.memory.fts_index import EpisodicFtsIndex
 from ..persona.memory.relationships import Relationships
+from ..persona.memory.sharing import PrivateSharing
 from ..persona.memory.unified import UnifiedMemoryStore
 from ..persona.runtime.bootstrap import build_persona_runtime
 from .live_frame import build_live_world_state_messages
@@ -106,6 +107,7 @@ class Runtime:
         self.activity_state = AlwaysOnActivityService(store)
         self.fictional_life = FictionalLifeService(store)
         self.unified_memory = UnifiedMemoryStore(store)
+        self.private_sharing = PrivateSharing(store, self.daily_memory, self.unified_memory)
         self.episodic_fts = EpisodicFtsIndex(store)
         self.memory_dreaming = MemoryDreamingService(
             store, unified=self.unified_memory, fts_index=self.episodic_fts
@@ -731,7 +733,11 @@ class Runtime:
                 activity_state=activity_summary,
                 local_clock=local_clock,
             )
-        if mode == "comment_draft":
+        if mode == "direct_message" and memory_scope and (shared := self.private_sharing.project_message(character, event)):
+            messages.insert(-1, {"role": "user", "content": shared[0]})
+            memory_audit["private_sharing"] = shared[1]
+            remember_dependency()
+        elif mode == "comment_draft":
             from ..operations.channels.mentions import MENTION_INSTRUCTION
 
             messages.append({"role": "system", "content": MENTION_INSTRUCTION})
@@ -753,10 +759,11 @@ class Runtime:
             source_binding = reply_generation_binding(scope, character, event, mode)
             binding = dict(source_binding)
             binding["self_identity"] = generation_identity
+            for key in ("private_sharing", "memory_preference_revision"):
+                if key in memory_audit:
+                    binding[key] = memory_audit[key]
             if memory_refs:
                 binding["organized_memory"] = memory_refs
-            if "memory_preference_revision" in memory_audit or "fictional_life" in memory_audit:
-                binding["memory_preference_revision"] = memory_audit["memory_preference_revision"]
             profile_revision = self.relationships.event_profile_revision(character["id"], event)
             if profile_revision is not None:
                 binding["profile_revision"] = profile_revision
@@ -817,7 +824,7 @@ class Runtime:
                     "memory_evidence": evidence,
                     "history": context.history_for_model(scope, character),
                 },
-                allow_web_fetch=True,
+                allow_web_fetch="private_sharing" not in memory_audit,
             )
         else:
             reply = None
@@ -957,6 +964,7 @@ class Runtime:
         }
 
     def validate_memory_delivery(self, audit, *, historical=False):
+        self.private_sharing.validate((audit or {}).get("private_sharing"), self.character)
         if audit and not historical and (fictional := audit.get("fictional_life")):
             if not fictional_life_enabled(self.store):
                 raise MemoryChanged("角色故事当前已关闭，请重新生成")

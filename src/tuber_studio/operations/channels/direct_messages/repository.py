@@ -7,6 +7,7 @@ import time
 
 from ....core.store import dump
 from ....infra.platforms.bilibili.messages import message_sequence, parse_dm_history_row
+from ....persona.memory.daily.models import MemoryChanged
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
@@ -289,7 +290,33 @@ class DirectMessagesRepositoryMixin:
             "private_continuations": private_generation_views(self.runtime, account_id, character),
         }
 
+    def _check_sharing(self, row, audit=None):
+        if audit is None:
+            audit = json.loads(row.get("answer_check") or "{}")
+        shared = audit.get("private_sharing")
+        if shared is None:
+            return False
+        if row["source_kind"] != "message" or (
+            shared.get("platform"), shared.get("uid"), shared.get("account_id")
+        ) != (row["platform"], row["platform_user_id"], row["account_id"]) or (
+            shared.get("character_id"), shared.get("character_version")
+        ) != (row["character_id"], row["character_version"]):
+            raise MemoryChanged("私信的记忆授权与收件人不匹配，请重新生成")
+        self.runtime.private_sharing.validate(shared, self.runtime.character)
+        return True
+
+    def _expired_sharing(self, row):
+        # Never replace a receipt or a pending reconciliation with a retry.
+        if row and row["status"] in {"pending_review", "approved", "copied"}:
+            try:
+                self._check_sharing(row)
+            except MemoryChanged as exc:
+                return str(exc)
+        return None
+
     def _draft_view(self, row):
+        if expired := self._expired_sharing(row):
+            row = row | {"status": "failed", "text": "", "error": expired}
         ref = row_ref(row)
         attachment = image_decision(self.runtime, "messages", row, ref)
         row = row | {"illustration": attachment,
@@ -384,7 +411,8 @@ class DirectMessagesRepositoryMixin:
         row = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
         check = json.loads(row.get("outreach_check") or "{}") if row else {}
         agreement = row and row["status"] == "waiting" and check.get("state") == "awaiting_completion" and check.get("invitation_verified") is True and not row.get("receipt") and not row.get("contact_key")
-        if not row or row["status"] not in {"failed", "cancelled"} and not agreement:
+        expired = self._expired_sharing(row)
+        if not row or row["status"] not in {"failed", "cancelled"} and not agreement and not expired:
             raise ValueError("只可重试未发送的生成失败任务；不重发结果不确定的私信")
         if self.store.one(
             "SELECT 1 FROM character_archives WHERE character_id=? AND version=?",
@@ -393,6 +421,8 @@ class DirectMessagesRepositoryMixin:
             raise ValueError("角色版本已归档，保留原稿与来源，请使用当前角色重新准备回复")
         if self.queue.full():
             raise ValueError("私信生成队列已满")
+        if expired and (browsing := getattr(self.runtime, "browsing", None)):
+            browsing.sends.withdraw("messages", identity)
         if row.get("video_evidence"):
             evidence = json.loads(row["video_evidence"])
             evidence.pop("origin_round_id", None)

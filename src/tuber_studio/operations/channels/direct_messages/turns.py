@@ -82,7 +82,9 @@ async def generate_native_dm_reply(
     runtime = service.runtime
     snapshot = runtime_identity(runtime, character, draft["account_id"])
     unified = getattr(runtime, "unified_memory", None)
-    # Strict scope isolation: DM never reads scope="owner" operator private chats.
+    sharing = getattr(runtime, "private_sharing", None)
+    shared = sharing.project_message(character, event) if sharing else None
+    # The base stays public. An authorized item belongs only to the recipient branch.
     unified_public = unified.for_prompt("public", character_id=character["id"], limit=15) if unified is not None else []
     peer_uid = str(draft["platform_user_id"])
     peer_name = str(draft.get("display_name") or "")
@@ -124,7 +126,7 @@ async def generate_native_dm_reply(
         actor_identity=peer_identity,
     )
     tree = create_context_tree(base)
-    objective = (
+    objective = "".join((relationship or {}).get("cues", ())) + (
         "请直接自然地回应对方尚未答复的私信（不要使用JSON包裹）。"
         "如果对话里号主人工接管已经替你回复完、或对方只是客套无需继续回复，请调用 skip_reply。"
     )
@@ -138,7 +140,7 @@ async def generate_native_dm_reply(
         owner_uids=owner_uids(character),
         owner_address=owner_address_label(character),
         peer_identity=peer_identity,
-        objective=objective,
+        objective=objective + ("\n" + shared[0] if shared else ""),
         local_clock=local_clock,
         activity_recency=activity_recency,
         unreadable_media=bool(event.get("media_unreadable")),
@@ -153,7 +155,7 @@ async def generate_native_dm_reply(
         unified_memory=unified,
         settings=service.settings,
         self_uid=str(draft["account_id"]),
-        web_search_allowed=True,
+        web_search_allowed=not shared,
     )
 
     maximum = service.settings.data["omni"].get("operations_max_tokens", 8192)
@@ -167,8 +169,12 @@ async def generate_native_dm_reply(
         "self_identity": snapshot,
         "peer_tier": peer_identity["tier"],
     }
+    if shared:
+        binding["private_sharing"] = shared[1]
 
     def guard():
+        if shared:
+            service._check_sharing(draft, binding)
         if runtime.character["id"] != character["id"] or runtime_identity(runtime, character, draft["account_id"]) != snapshot:
             raise ValueError("私信生成期间账号或角色已变化")
 
@@ -178,7 +184,7 @@ async def generate_native_dm_reply(
             tree,
             branch.node_id,
             tool_session,
-            tool_names=DM_TOOL_NAMES,
+            tool_names=("skip_reply",) if shared else DM_TOOL_NAMES,
             spoken_kind="direct_message",
             max_output_tokens=maximum,
         )
@@ -220,4 +226,8 @@ async def generate_native_dm_reply(
         reuse_completed=False,
         allow_web_fetch=False,
     )
-    return decision, {"generation_identity": snapshot, "continuation": audit}
+    return decision, {
+        **({"private_sharing": shared[1]} if shared else {}),
+        "generation_identity": snapshot,
+        "continuation": audit,
+    }

@@ -14,6 +14,7 @@ from ...core.store import dump
 from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
+from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import run_native_browsing_response
 from .comment_topics import TOPIC_INSTRUCTION, topic_history
 from .control import social_lookup_for_account, trusted_uids_for_host
@@ -680,8 +681,9 @@ class ResponseEngine:
                 return invitation
         if uid := (context.get("source") or {}).get("author_uid"):
             context = context | {
-                "confirmed_relationship": self.browsing.runtime.relationships.view(
-                    row["character_id"], "bilibili", str(uid), account_id=row["account_id"]
+                "confirmed_relationship": interaction_view(
+                    self.browsing.runtime, self.browsing.store.character(row["character_id"], row["character_version"]),
+                    row["account_id"], "bilibili", str(uid), channel="comment_reply",
                 )
             }
         comment_reply = kind == "reply_public"

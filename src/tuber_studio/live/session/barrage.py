@@ -342,6 +342,12 @@ class LiveSessionBarrageMixin:
         if event.type == "song":
             self.store.update_job(job_id, media=media)
         self.queue.append(job_id)
+        if original_type == "chat" and event.type == "chat" and event.platform_user_id:
+            self.runtime.relationships.observe_live_topic(
+                self.session_id, character["id"], event.platform, event.room_id,
+                event.platform_user_id, event.event_id, original_text,
+                account_id=event.metadata.get("_live_account", ""),
+            )
         if hasattr(self, "arbiter"):
             prio = self.arbiter.register_job_priority(job_id, event)
             if event.type == "gift" and prio == 1:

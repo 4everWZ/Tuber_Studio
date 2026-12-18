@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 from ...core.plugins import PluginHealth, PluginMeta, PluginRegistry
 from .models import FSMRules, ObserverResult, ObserverSettings, SemanticEventType
@@ -15,22 +15,15 @@ INTERACTIVE_CHANNEL_ALLOWLIST: frozenset[str] = frozenset(
     {"owner_chat", "operator_chat", "direct_message", "comment_reply", "live"}
 )
 
-_EVENT_ENUM: tuple[SemanticEventType, ...] = (
-    "USER_EXPRESSED_FATIGUE",
-    "TROLL_BAIT",
-    "HOSTILE_ATTACK",
-    "MEANINGFUL_COLLABORATION",
-    "WARM_ACKNOWLEDGEMENT",
-    "PLAYFUL_BANTER",
-    "BOUNDARY_RESPECTED",
-    "REPEATED_SPAM",
-    "LIGHT_ENGAGEMENT",
-)
+_EVENT_ENUM: tuple[SemanticEventType, ...] = get_args(SemanticEventType)
 
 OBSERVER_SYSTEM_PROMPT = (
     "You are an objective post-turn interaction analyst. "
     "Analyze the conversation turn neutrally without any character persona, roleplay, or style quirks. "
     "Extract only predefined semantic interaction events and candidate factual beliefs about the speaker. "
+    "Evidence must quote the user's exact words. A correction of a past mistake is CORRECTION_RECEIVED. "
+    "AGREEMENT_MADE requires an explicit mutual agreement, AGREEMENT_KEPT requires the user's confirmation "
+    "of its fulfillment. Omit guesses, requests alone, draft actions and third-party statements. "
     "Output a single JSON object conforming strictly to the provided JSON Schema."
 )
 

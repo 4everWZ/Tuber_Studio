@@ -237,7 +237,9 @@ async def test_transport_schedules_neutral_observer_for_non_temporary_owner_chat
         assert len(observed_calls) == 1
         owner_uid = runtime.character["bilibili_owner"]["uid"]
         rel_dir = runtime.relationships.prompt_directive_view(runtime.character["id"], "bilibili", owner_uid)
-        assert any(b["claim"] == "喜欢深夜听歌" for b in rel_dir["verified_beliefs"])
+        assert not rel_dir["verified_beliefs"]
+        owner = runtime.relationships.owner_view(runtime.character, "", runtime.daily_memory)
+        assert any(b.claim == "喜欢深夜听歌" for b in owner.verified_beliefs)
     finally:
         await app.state.bilibili_account.adapter.close()
         app.state.store.close()

@@ -14,6 +14,7 @@ from ....core.text import operation_output_diagnostics, validate_operation_text
 from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme
+from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.control import canonical_intent
@@ -517,7 +518,7 @@ class DirectMessagesDrafterMixin:
                         source_id=dm_source_intent,
                         quote=event["text"],
                     )
-            relationship = self.runtime.relationships.observe(
+            self.runtime.relationships.observe(
                 character["id"],
                 draft["platform"],
                 draft["platform_user_id"],
@@ -525,6 +526,11 @@ class DirectMessagesDrafterMixin:
                 dm_source_intent,
                 event["text"],
                 account_id=draft["account_id"],
+                channel="direct_message" if draft["source_kind"] == "message" else "comment_reply",
+            )
+            relationship = interaction_view(
+                self.runtime, character, draft["account_id"], draft["platform"],
+                draft["platform_user_id"], channel="direct_message",
             )
             meter = (
                 GenerationMeter(self.runtime.browsing_repository, origin["id"])
@@ -564,9 +570,13 @@ class DirectMessagesDrafterMixin:
                             reply_ids = list(refs.values())
                         if ambiguous_order:
                             check.setdefault("output", {})["needs_review"] = True
-                        reflection = getattr(reply, "public_reflection", None)
+                        if not check.get("private_sharing"):
+                            reflection = getattr(reply, "public_reflection", None)
                 selected, selection_failed = None, False
-                if (reply and not preserve_attachments and effective_illustration_policy(self.store).use_memes and self.memes
+                shared = self._check_sharing(draft, check)
+                if shared:
+                    preserve_attachments = False
+                if (reply and not shared and not preserve_attachments and effective_illustration_policy(self.store).use_memes and self.memes
                         and not workstation_image_decisions(self.runtime)):
                     try:
                         selected = await select_meme(
@@ -600,7 +610,7 @@ class DirectMessagesDrafterMixin:
                 if not reply:
                     return
             ref = row_ref(draft) if preserve_attachments else None
-            if not preserve_attachments and not selected and not selection_failed:
+            if not shared and not preserve_attachments and not selected and not selection_failed:
                 ref = queue_image(self.runtime, "messages", draft,
                                   {("incoming" if draft["source_kind"] == "message" else "public_comment"): source["content"],
                                    "recipient_uid": draft["platform_user_id"],
@@ -639,7 +649,7 @@ class DirectMessagesDrafterMixin:
                     ("表情选择失败，正文已保存", identity),
                 )
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
-        if not reused_proposal and reply and getattr(reply, "spoken_text", ""):
+        if not shared and not reused_proposal and reply and getattr(reply, "spoken_text", ""):
             schedule_runtime_post_turn(
                 self.runtime,
                 channel="direct_message",
@@ -702,6 +712,11 @@ class DirectMessagesDrafterMixin:
             "direct_message",
             output_tokens=maximum,
         )
+        sharing = getattr(self.runtime, "private_sharing", None)
+        shared = sharing.project_message(character, event) if sharing else None
+        if shared:
+            messages.insert(-1, {"role": "user", "content": shared[0]})
+            binding["private_sharing"] = shared[1]
         messages.append(
             {
                 "role": "system",
@@ -709,7 +724,8 @@ class DirectMessagesDrafterMixin:
                     "conversation依次列出用户、号主和你已发送的话。open是待处理来信。"
                     "把相近的来信一起自然接话，正文放text，实际回复的来信编号放reply_to。"
                     "号主答过的放handled，填来信incoming、号主发言outgoing和对应原话quote。"
-                    "待判断的来信留在open，在reason说明原因。全答过时text留空。" + REFLECTION_INSTRUCTION
+                    "待判断的来信留在open，在reason说明原因。全答过时text留空。"
+                    + ("" if shared else REFLECTION_INSTRUCTION)
                 ),
             }
         )
@@ -743,6 +759,8 @@ class DirectMessagesDrafterMixin:
             return result
 
         def guard():
+            if shared:
+                self._check_sharing(draft, binding)
             if (
                 self.runtime.character["id"] != character["id"]
                 or runtime_identity(
@@ -774,14 +792,14 @@ class DirectMessagesDrafterMixin:
             max_tokens=maximum,
             guard=guard,
             reuse_completed=True,
-            allow_web_fetch=True,
+            allow_web_fetch=not shared,
             diagnose=lambda value: (
                 "正文包含大量重复内容，保留原文待审"
                 if value.text and operation_output_diagnostics(value.text)["needs_review"]
                 else None
             ),
         )
-        if getattr(decision, "text", ""):
+        if not shared and getattr(decision, "text", ""):
             schedule_runtime_post_turn(
                 self.runtime,
                 channel="direct_message",
@@ -795,6 +813,7 @@ class DirectMessagesDrafterMixin:
                 source_id=str(event.get("event_id") or "") or None,
             )
         return decision, {
+            **({"private_sharing": shared[1]} if shared else {}),
             "generation_identity": snapshot,
             "output": {
                 "needs_review": any(value is None for value in links.values())
@@ -831,6 +850,7 @@ class DirectMessagesDrafterMixin:
             if not row or row.get("generation_continuation_id") != continuation_id:
                 raise ValueError("生成恢复任务与私信不匹配")
             continuation = self.runtime.continuations.get(continuation_id)
+            self._check_sharing(row, continuation["binding"])
             if (
                 continuation["binding"]["character"]
                 != {key: self.runtime.character[key] for key in ("id", "version")}

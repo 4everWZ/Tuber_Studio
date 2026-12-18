@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -79,54 +79,40 @@ def schedule_runtime_post_turn(
     assistant_text: str,
     source_id: str | None = None,
     context_summary: str | None = None,
+    authorized: Callable[[], bool] | None = None,
+    affect_key: str | None = None,
 ) -> asyncio.Task[ObserverResult | None] | None:
-    """Dispatch non-blocking post-turn neutral observation when persona_runtime is attached."""
-    if not (assistant_text or "").strip():
+    """Observe authenticated inbound evidence only. An operation draft has no delivery receipt."""
+    uid_str = str(uid or "").strip()
+    if not (uid_str and source_id and user_text.strip() and assistant_text.strip()):
         return None
     persona_rt = getattr(runtime, "persona_runtime", None)
     observer = getattr(persona_rt, "observer", None)
     if observer is None or not callable(getattr(observer, "schedule_post_turn", None)):
         return None
-
+    rels = runtime.relationships
+    scope = (account_id, character_id, platform, uid_str)
+    revision = rels.profile_revision(*scope)
+    if (authorized and not authorized()) or not rels.view(character_id, platform, uid_str, account_id=account_id):
+        return None
     affect = getattr(persona_rt, "affect", None)
-    rules = getattr(persona_rt, "rules", None) or getattr(observer, "rules", None)
-    uid_str = str(uid or "").strip()
-    affect_key = f"{account_id or ''}:{character_id}:{platform}:{uid_str}"
+    key = affect_key or f"{account_id or ''}:{character_id}:{platform}:{uid_str}"
 
     def _on_result(result: ObserverResult) -> None:
-        if affect is not None and result.events:
-            for ev in result.events:
-                affect.ingest_event(affect_key, ev, rules=rules)
-        rels = getattr(runtime, "relationships", None)
-        apply_fn = getattr(rels, "apply_semantic_events", None)
-        if not (uid_str and callable(apply_fn) and (result.events or result.candidate_beliefs)):
+        if (authorized and not authorized()) or revision != rels.profile_revision(*scope):
             return
-        kwargs: dict[str, Any] = {
-            "account_id": str(account_id or ""),
-            "source_id": str(source_id or ""),
-        }
-        try:
-            params = inspect.signature(apply_fn).parameters
-            accepts_candidates = "candidate_beliefs" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        if result.events or result.candidate_beliefs or (channel == "owner_chat" and authorized):
+            rels.apply_semantic_events(
+                character_id, platform, uid_str, display_name, result.events,
+                account_id=account_id, source_id=source_id, channel=channel, user_text=user_text,
+                candidate_beliefs=result.candidate_beliefs,
+                on_accepted=(lambda event: affect.ingest_event(key, event)) if affect is not None else None,
             )
-        except (TypeError, ValueError):
-            accepts_candidates = False
-        if accepts_candidates:
-            kwargs["candidate_beliefs"] = result.candidate_beliefs
-        apply_fn(
-            character_id,
-            platform,
-            uid_str,
-            display_name,
-            result.events,
-            **kwargs,
-        )
 
     return observer.schedule_post_turn(
         channel=channel,
         user_text=user_text,
-        assistant_text=assistant_text,
+        assistant_text=assistant_text if channel == "owner_chat" and authorized is not None else "",
         source_id=source_id,
         context_summary=context_summary,
         on_result=_on_result,

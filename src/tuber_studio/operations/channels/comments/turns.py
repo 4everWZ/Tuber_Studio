@@ -8,6 +8,7 @@ from typing import Any
 from ....core.identity import owner_address_label, owner_uids, runtime_identity
 from ....core.models import Reply, content_hash
 from ....core.text import operation_output_diagnostics, validate_comment_body
+from ....persona.context.branch_helpers import sanitize_relationship
 from ....persona.context.temporal import (
     build_activity_recency_hint,
     format_volatile_clock,
@@ -15,7 +16,7 @@ from ....persona.context.temporal import (
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
-from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
+from ...kernel.control import canonical_intent, social_lookup_for_account, trusted_uids_for_host
 from ...kernel.generation import generate_with_recovery, hold_comment_body
 from ...kernel.inputs import bind_response_actors
 from ...kernel.l2_bridge import (
@@ -137,10 +138,8 @@ async def generate_native_comment_reply(
     tree = create_context_tree(base)
 
     extra_ctx: dict[str, Any] = {}
-    if relationship:
-        discrete_rel = {k: relationship[k] for k in ("tier", "stage", "strategy_hint") if k in relationship}
-        if discrete_rel:
-            extra_ctx["relationship"] = discrete_rel
+    if discrete_rel := sanitize_relationship(relationship, include_profile=False):
+        extra_ctx["relationship"] = discrete_rel
     extra_ctx["actor_roles"] = actor_roles
     if materials:
         extra_ctx["comment_materials"] = materials
@@ -277,7 +276,9 @@ async def generate_native_comment_reply(
         account_id=str(account_id or ""),
         user_text=str(event.get("text") or row.get("content") or ""),
         assistant_text=text,
-        source_id=str(event.get("event_id") or f"comment:{row.get('comment_id') or row.get('id')}"),
+        source_id=canonical_intent(
+            row.get("platform") or "bilibili", row.get("video_id"), row.get("comment_id") or row.get("id"), character["id"],
+        ),
     )
     check = {
         "generation_identity": generation_identity,

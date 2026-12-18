@@ -66,6 +66,10 @@ class ChatContext:
         self.private_owner = runtime.tasks.identity.principal
         self.task_history = TaskHistory(runtime)
         runtime.daily_memory.private_owner = self.private_owner
+        if sharing := getattr(runtime, "private_sharing", None):
+            registry = runtime.plugins.get_registry("channel")
+            sharing.bind_authority(runtime.tasks.identity, registry)
+            runtime.relationships.bind_channels(registry)
         self.lock = asyncio.Lock()
         self.pending = {}
         store.execute(

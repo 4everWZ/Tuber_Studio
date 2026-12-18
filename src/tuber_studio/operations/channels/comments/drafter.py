@@ -7,6 +7,7 @@ import time
 from ....core.identity import runtime_identity
 from ....core.store import dump
 from ....infra.platforms.bilibili.account import cached_account_actor
+from ....persona.memory.relationship_world import interaction_view
 from ...kernel.control import canonical_intent
 from ...kernel.inputs import bind_response_actors
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
@@ -171,7 +172,7 @@ class CommentsDrafterMixin:
                 )
                 event.update(self._comment_actors(row, character, account_id))
                 try:
-                    relationship = self.runtime.relationships.observe(
+                    self.runtime.relationships.observe(
                         character["id"],
                         row["platform"],
                         row["platform_user_id"],
@@ -181,6 +182,10 @@ class CommentsDrafterMixin:
                         ),
                         row["content"],
                         account_id=account_id,
+                    )
+                    relationship = interaction_view(
+                        self.runtime, character, account_id, row["platform"], row["platform_user_id"],
+                        channel="comment_reply",
                     )
                     generation_identity = runtime_identity(self.runtime, character, account_id or None)
                     if should_use_native_comment_turns(self):

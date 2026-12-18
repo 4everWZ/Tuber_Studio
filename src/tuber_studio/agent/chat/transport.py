@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from ...core.identity import operating_account_facts, owner_address_label
 from ...core.sse import encode_event
 from ...core.store import dump
+from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from ..memory_organizer.owner_memory import private_rows
 from ..tasks.delivery import DelegationError
 from ..tasks.history import history_preference, reason_reply, select_reason_lines
@@ -744,42 +745,20 @@ class ChatTransport:
                     persist_turn(database, result)
             if owner_scope and intent.action == "chat" and not intent._identity_reply:
                 reply_text = str(result.get("reply_text") or "").strip()
-                persona_rt = getattr(runtime, "persona_runtime", None)
-                observer = getattr(persona_rt, "observer", None)
 
                 def observer_authorized():
                     return owner_scope == runtime.relationships.owner_scope(
                         runtime.character, ctx.account(), runtime.daily_memory,
                     )
 
-                if reply_text and callable(getattr(observer, "schedule_post_turn", None)) and observer_authorized():
-                    affect_buf = getattr(persona_rt, "affect", None)
+                if reply_text and observer_authorized():
                     owner_name = owner_address_label(char)
-
-                    def _apply_observer_result(obs_res) -> None:
-                        if not observer_authorized():
-                            return
-                        if affect_buf is not None:
-                            for ev in obs_res.events:
-                                affect_buf.ingest_event(owner_scope.affect_key, ev)
-                        if obs_res.events or obs_res.candidate_beliefs:
-                            runtime.relationships.apply_semantic_events(
-                                owner_scope.character_id,
-                                owner_scope.platform,
-                                owner_scope.uid,
-                                owner_name,
-                                obs_res.events,
-                                account_id=owner_scope.account_id,
-                                source_id=f"owner_chat:{request_id}",
-                                candidate_beliefs=obs_res.candidate_beliefs,
-                            )
-
-                    observer.schedule_post_turn(
-                        channel="owner_chat",
-                        user_text=data.message,
-                        assistant_text=reply_text,
-                        source_id=f"owner_chat:{request_id}",
-                        on_result=_apply_observer_result,
+                    source_id = f"owner_chat:{request_id}"
+                    schedule_runtime_post_turn(
+                        runtime, channel="owner_chat", character_id=owner_scope.character_id,
+                        platform=owner_scope.platform, uid=owner_scope.uid, display_name=owner_name,
+                        account_id=owner_scope.account_id, user_text=data.message, assistant_text=reply_text,
+                        source_id=source_id, authorized=observer_authorized, affect_key=owner_scope.affect_key,
                     )
             return ctx.visible(result)
 

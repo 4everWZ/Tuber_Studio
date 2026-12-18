@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 from pydantic import Field, StrictBool, StringConstraints, field_validator
 
-from ...core.identity import owner_uids
 from ...core.models import StrictModel
 from ...core.store import dump
+from ..runtime.live_topics import LiveTopicMood
 from ..runtime.models import (
     TIER_ORDER,
     AffectProjection,
@@ -27,12 +26,29 @@ from ..runtime.models import (
     SemanticEvent,
 )
 from ..runtime.reducer import (
+    admit_verified_interaction,
     apply_semantic_event,
+    event_receipt_id,
+    merge_relationship_states,
     migrate_legacy_affinity,
     reconcile_beliefs,
     record_verified_session,
 )
 from ..runtime.rules_loader import load_fsm_rules
+from .relationship_signals import (
+    _signal_to_semantic_event,
+)
+from .relationship_signals import (
+    detect_memory_opt_out_command as detect_memory_opt_out_command,
+)
+from .relationship_signals import (
+    detect_negative_sentiment as detect_negative_sentiment,
+)
+from .relationship_signals import (
+    detect_positive_sentiment as detect_positive_sentiment,
+)
+from .relationship_world import DEFAULT_OWNER_TIER, audience_for, interaction_audience, project_relationship
+from .sharing import linked_actors
 
 LIVE_SCORE_TTL = 7200
 LIVE_SCORE_LIMIT = 2000
@@ -40,7 +56,6 @@ SCORE_COOLDOWN = 10
 SCORE_DAILY_LIMIT = 50
 FAMILIAR_AFFINITY_THRESHOLD = 60
 FAMILIAR_TIERS = frozenset({"FAMILIAR", "CLOSE"})
-DEFAULT_OWNER_TIER: RelationshipTier = "FAMILIAR"
 
 
 class OwnerRelationshipScope(NamedTuple):
@@ -64,6 +79,7 @@ class OwnerRelationshipView:
     tier: RelationshipTier = DEFAULT_OWNER_TIER
     affect_projection: AffectProjection | None = None
     verified_beliefs: tuple[EpistemicBelief, ...] = ()
+    cues: tuple[str, ...] = ()
 
 _DEFAULT_RULES: FSMRules | None = None
 _STATE_FIELDS = frozenset(RelationshipState.model_fields)
@@ -96,194 +112,6 @@ def is_familiar(view_or_val: Any) -> bool:
         return False
 
 
-_OPT_OUT_QUOTE_MARKERS_RE = re.compile(r"[「」『』“”‘’\"']")
-_OPT_OUT_INDIRECT_RE = re.compile(
-    r"(?:他说|她说|TA说|有人说|别人说|评论里?说|朋友说|网友说|假如|如果|比如|举例|例句|开玩笑|试着说|不是让你|别真)"
-)
-_OPT_OUT_FORGET_RE = re.compile(
-    r"^(?:(?:麻烦|请|帮我|希望|以后|从现在起|能不能|可以)\s*)*"
-    r"(?:忘了我(?:吧|好吗|行吗)?|忘记我(?:吧|好吗|行吗)?|"
-    r"(?:清除|清空|删除|抹掉|取消)(?:对我)?的?记忆|"
-    r"(?:请)?(?:别|不要)(?:再)?记住我(?:了|吧)?|"
-    r"取消记住我)"
-    r"(?:[，,、\s]*(?:谢谢|感谢|拜托了?|好吗|了))*$"
-)
-_OPT_OUT_REMEMBER_RE = re.compile(
-    r"^(?:(?:麻烦|请|帮我|希望|可以)\s*)*"
-    r"(?:重新记住我(?:吧|好吗)?|恢复记住我(?:吧|好吗)?|"
-    r"再记住我(?:吧|好吗)?|恢复对我的记忆|取消遗忘)"
-    r"(?:[，,、\s]*(?:谢谢|感谢|好吗|了))*$"
-)
-
-
-def detect_memory_opt_out_command(text: str) -> Literal["forget", "remember"] | None:
-    """Deterministically detect explicit direct opt-out/opt-in memory commands while ignoring quotes/indirect speech."""
-    raw = " ".join(str(text or "").split()).strip()
-    if not raw or len(raw) > 80:
-        return None
-    if _OPT_OUT_QUOTE_MARKERS_RE.search(raw) or _OPT_OUT_INDIRECT_RE.search(raw):
-        return None
-    stripped = re.sub(r"^(?:@\S+\s+)+", "", raw).strip()
-    stripped = stripped.rstrip("！!。.~～呀啊吧啦呢嘛")
-    stripped = re.sub(r"^(?:麻烦|请|帮我)\s*", "", stripped).strip()
-    stripped = stripped.rstrip("！!。.~～呀啊吧啦呢嘛").strip()
-    if not stripped or len(stripped) > 48:
-        return None
-    if _OPT_OUT_FORGET_RE.fullmatch(stripped):
-        return "forget"
-    if _OPT_OUT_REMEMBER_RE.fullmatch(stripped):
-        return "remember"
-    return None
-
-
-def detect_negative_sentiment(text: str) -> int:
-    """Detect hostile, toxic, or abusive input in live chat or comments.
-
-    Returns a widened negative signal (-12 or -30) or 0 if neutral/positive.
-    """
-    text_clean = "".join(text.casefold().split())
-    severe = ("去死", "滚出去", "nmsl", "cnm", "傻逼", "弱智", "恶心死了", "垃圾主播", "废物")
-    if any(pattern in text_clean for pattern in severe):
-        return -30
-    mild = (
-        "真菜", "好菜", "真下饭", "退订", "取关", "别叫了", "闭嘴", "真无聊", "关播吧",
-        "人工智障", "智障", "讨饭",
-    )
-    if any(pattern in text_clean for pattern in mild):
-        return -12
-    return 0
-
-
-def detect_positive_sentiment(text: str) -> int:
-    """Detect positive engagement strength for deterministic interaction signals."""
-    if detect_negative_sentiment(text) < 0:
-        return 0
-    stripped = text.strip()
-    if len(set(stripped)) <= 1:
-        return 0
-    text_clean = "".join(stripped.casefold().split())
-    warm = ("喜欢", "可爱", "支持", "谢谢", "感谢", "真棒", "太棒", "好听", "厉害", "有趣", "贴心", "辛苦", "宝藏", "神回")
-    has_warm = any(pattern in text_clean for pattern in warm)
-    if has_warm and (len(stripped) >= 40 or any(k in text_clean for k in ("超喜欢", "太喜欢", "太棒了", "一直支持", "宝藏", "神回"))):
-        return 25
-    if has_warm or len(stripped) >= 40:
-        return 15
-    return 5
-
-
-def _signal_to_semantic_event(
-    text: str,
-    *,
-    source_id: str | None = None,
-    delta: int | None = None,
-    now: float,
-    live: bool = False,
-) -> tuple[SemanticEvent | None, int]:
-    """Map deterministic text sentiment or explicit delta into a bounded SemanticEvent."""
-    if delta is not None:
-        score = int(delta)
-        if score == 0:
-            return None, 0
-        if score <= -25:
-            ev_type = "HOSTILE_ATTACK"
-            conf = 0.95
-        elif score < 0:
-            ev_type = "TROLL_BAIT"
-            conf = 0.85
-        elif score >= 20:
-            ev_type = "WARM_ACKNOWLEDGEMENT"
-            conf = 0.9
-        else:
-            ev_type = "LIGHT_ENGAGEMENT"
-            conf = 0.85
-        return (
-            SemanticEvent(
-                event_type=ev_type,
-                confidence=conf,
-                evidence="explicit_signal",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            score,
-        )
-
-    neg = detect_negative_sentiment(text)
-    if neg <= -25:
-        return (
-            SemanticEvent(
-                event_type="HOSTILE_ATTACK",
-                confidence=0.95,
-                evidence="deterministic_severe_negative",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            neg,
-        )
-    if neg < 0:
-        return (
-            SemanticEvent(
-                event_type="TROLL_BAIT",
-                confidence=0.85,
-                evidence="deterministic_mild_negative",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            neg,
-        )
-
-    stripped = text.strip()
-    if len(stripped) >= 4 and len(set(stripped)) <= 1:
-        return (
-            SemanticEvent(
-                event_type="REPEATED_SPAM",
-                confidence=0.85,
-                evidence="deterministic_repeated_spam",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            -10,
-        )
-
-    if live and len(set(stripped)) < 4:
-        return None, 0
-
-    pos = detect_positive_sentiment(text)
-    if pos >= 25:
-        return (
-            SemanticEvent(
-                event_type="WARM_ACKNOWLEDGEMENT",
-                confidence=0.9,
-                evidence="deterministic_warm_positive",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            pos,
-        )
-    if pos >= 15:
-        return (
-            SemanticEvent(
-                event_type="WARM_ACKNOWLEDGEMENT",
-                confidence=0.82,
-                evidence="deterministic_positive",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            pos,
-        )
-    if pos > 0:
-        return (
-            SemanticEvent(
-                event_type="LIGHT_ENGAGEMENT",
-                confidence=0.8,
-                evidence="deterministic_light_engagement",
-                source_id=source_id,
-                timestamp=now,
-            ),
-            pos,
-        )
-    return None, 0
-
-
 ProfileEntry = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
@@ -306,6 +134,8 @@ class Relationships:
         self.store = store
         self._live_scores: OrderedDict[tuple[str, ...], dict[str, Any]] = OrderedDict()
         self._rules = rules or _default_rules()
+        self._live_topics = LiveTopicMood(self._rules)
+        self._channels = None
         store.execute(
             "CREATE TABLE IF NOT EXISTS relation_events(character_id TEXT,user_id INTEGER,source_id TEXT,content_hash TEXT,delta INTEGER,created_at REAL,PRIMARY KEY(character_id,user_id,source_id))"
         )
@@ -315,6 +145,9 @@ class Relationships:
         store.execute(
             "CREATE TABLE IF NOT EXISTS account_relation_events(account_id TEXT,character_id TEXT,user_id INTEGER,source_id TEXT,content_hash TEXT,delta INTEGER,created_at REAL,PRIMARY KEY(account_id,character_id,user_id,source_id))"
         )
+
+    def bind_channels(self, registry):
+        self._channels = registry
 
     @staticmethod
     def stage(tier_or_affinity: str | int) -> str:
@@ -377,7 +210,7 @@ class Relationships:
                 "status": b.status,
             }
             for b in state.beliefs
-            if b.status == "verified"
+            if b.status == "verified" and b.audience == "public"
         ]
         result: dict[str, Any] = {
             "tier": state.tier,
@@ -402,6 +235,40 @@ class Relationships:
         state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
         return self._view_from_state(state, data)
 
+    def world_view(
+        self, character_id, platform, uid, *, account_id="", owner=False, now=None,
+        character=None, private_owner=None, channel="comment_reply", session_id=None,
+    ) -> dict:
+        """Resolve current, authorized bindings on read. Never merge stored per-channel profiles."""
+        scoped = bool(uid and (account_id or channel != "live"))
+        data = self._user_data(account_id, character_id, platform, uid) if scoped else {}
+        if not uid or data.get("personalization_enabled") is False:
+            return {
+                "enabled": False, "owner": owner, "tier": "", "stage": "", "cues": [],
+                "axes": {}, "verified_sessions": 0, "sources": [],
+            }
+        local = self._state_from_data(data, actor_key=f"{platform}:{uid}")
+        states = [local] if "schema_version" in data or "affinity" in data else []
+        if session_id and channel == "live" and not data:
+            key = (session_id, str(account_id), character_id, platform, uid)
+            entry = self._live_record(key, time.time() if now is None else now, actor_key=local.actor_key)
+            if entry["recent"]:
+                states.append(entry["state"])
+        peers = ()
+        if account_id and character and character.get("id") == character_id:
+            peers = linked_actors(character, platform, uid, private_owner, self._channels)
+            for peer_platform, peer_uid in dict.fromkeys(peers):
+                peer = self._user_data(account_id, character_id, peer_platform, peer_uid)
+                if peer.get("personalization_enabled") is False:
+                    continue
+                if "schema_version" in peer or "affinity" in peer:
+                    states.append(self._state_from_data(peer, actor_key=f"{peer_platform}:{peer_uid}"))
+        return project_relationship(
+            merge_relationship_states(states or [local], self._rules), self._rules,
+            owner=owner, linked_owner=bool(peers), now=time.time() if now is None else now,
+            audience="owner" if owner else interaction_audience(channel), local=local,
+        )
+
     def prompt_directive_view(
         self,
         character_id: str,
@@ -409,6 +276,9 @@ class Relationships:
         uid: str | None,
         *,
         account_id: str = "",
+        character=None,
+        private_owner=None,
+        channel="comment_reply",
     ) -> dict[str, Any]:
         """Return discrete prompt-safe relationship summary (ZERO raw floats or numeric scores)."""
         if not uid:
@@ -417,14 +287,20 @@ class Relationships:
         if data.get("personalization_enabled") is False:
             return {}
         state = self._state_from_data(data, actor_key=f"{platform}:{uid}")
-        tier_rule = self._rules.tiers[state.tier]
+        projection = self.world_view(
+            character_id, platform, uid, account_id=account_id, channel=channel,
+            character=character, private_owner=private_owner,
+        )
+        tier_rule = self._rules.tiers[projection["tier"]]
+        audience = interaction_audience(channel)
         verified_beliefs = [
             {"subject": b.subject, "claim": b.claim}
             for b in state.beliefs
-            if b.status == "verified"
+            if b.status == "verified" and b.audience in {"public", audience}
         ]
         result: dict[str, Any] = {
-            "tier": state.tier,
+            "tier": projection["tier"],
+            "cues": projection["cues"],
             "stage": tier_rule.label,
             "strategy_hint": tier_rule.strategy_hint,
             "nickname": data.get("nickname", ""),
@@ -464,8 +340,9 @@ class Relationships:
         preference = memory.preference((account_id, character_id, version))
         if not preference["enabled"]:
             return None, {}
-        owners = owner_uids(character)
-        platform, uid = ("bilibili", owners[0]) if owners else ("studio", memory.private_owner)
+        local = ("studio", memory.private_owner)
+        endpoints = linked_actors(character, *local, memory.private_owner, self._channels)
+        platform, uid = endpoints[0] if endpoints else local
         data = self._user_data(account_id, character_id, platform, uid)
         if data.get("personalization_enabled") is False:
             return None, {}
@@ -487,11 +364,18 @@ class Relationships:
         if scope is None:
             return OwnerRelationshipView()
         state = self._state_from_data(data, actor_key=f"{scope.platform}:{scope.uid}")
+        projection = self.world_view(
+            scope.character_id, scope.platform, scope.uid, account_id=scope.account_id,
+            character=character, private_owner=memory.private_owner, owner=True,
+        )
         return OwnerRelationshipView(
             scope=scope,
-            tier=state.tier if state.tier != "STRANGER" else DEFAULT_OWNER_TIER,
+            tier=projection["tier"],
+            cues=tuple(projection["cues"]),
             affect_projection=affect.project_directive(scope.affect_key) if affect is not None else None,
-            verified_beliefs=tuple(b for b in state.beliefs if b.status == "verified"),
+            verified_beliefs=tuple(
+                b for b in state.beliefs if b.status == "verified" and b.audience in {"owner", "public"}
+            ),
         )
 
     def profile(self, account_id, character_id, platform, uid):
@@ -560,6 +444,7 @@ class Relationships:
             )
         if profile is None or not profile.personalization_enabled:
             prefix = (str(account_id), character_id, platform, uid)
+            self._live_topics.forget(*prefix)
             for key in [key for key in self._live_scores if key[1:] == prefix]:
                 del self._live_scores[key]
         return self.profile(account_id, character_id, platform, uid)
@@ -602,6 +487,7 @@ class Relationships:
             )
         if not enabled:
             prefix = (acct, character_id, platform, uid_str)
+            self._live_topics.forget(*prefix)
             for key in [key for key in self._live_scores if key[1:] == prefix]:
                 del self._live_scores[key]
         return self.profile(acct, character_id, platform, uid_str)
@@ -630,14 +516,20 @@ class Relationships:
         account_id: str = "",
         source_id: str = "",
         candidate_beliefs: Sequence[CandidateBelief | dict[str, Any]] = (),
+        channel: str = "comment_reply",
+        user_text: str = "",
+        on_accepted: Callable[[SemanticEvent], None] | None = None,
     ) -> dict[str, Any]:
         """Slow-path writeback for NeutralObserverService using reducer + epistemic hygiene."""
-        if not uid:
+        if not uid or not source_id or audience_for(channel) == "legacy":
             return {}
         user_id = self.store.ensure_user(platform, uid, name)
         now = time.time()
-        where, values = self._scope(account_id, character_id, user_id)
+        _, values = self._scope(account_id, character_id, user_id)
         relation_table = "account_relations" if account_id else "relations"
+        events_table = "account_relation_events" if account_id else "relation_events"
+        accepted = []
+        receipt = event_receipt_id(source_id)
         actor_key = f"{platform}:{uid}"
         with self.store.db:
             self.store.db.execute("BEGIN IMMEDIATE")
@@ -645,24 +537,42 @@ class Relationships:
             if data.get("personalization_enabled") is False:
                 return {}
             state = self._state_from_data(data, actor_key=actor_key)
+            # One provider result per original inbound source, even after cooldown expiry or restart.
+            row = (*values, "observation:" + receipt, "", 0, now)
+            inserted = self.store.db.execute(
+                f"INSERT OR IGNORE INTO {events_table} VALUES({','.join('?' for _ in row)})", row,
+            )
+            if not inserted.rowcount:
+                return self._view_from_state(state, data)
+            if channel == "owner_chat":
+                state = admit_verified_interaction(state, self._rules, now)
             for raw_ev in events or ():
                 ev = raw_ev if isinstance(raw_ev, SemanticEvent) else SemanticEvent.model_validate(raw_ev)
-                if source_id and not ev.source_id:
-                    ev = ev.model_copy(update={"source_id": source_id})
-                state = apply_semantic_event(state, ev, self._rules, now)
+                if ev.event_type in {"AGREEMENT_MADE", "CORRECTION_RECEIVED", "AGREEMENT_KEPT"}:
+                    quote = ev.evidence.strip()
+                    if not quote or quote not in user_text:
+                        continue
+                ev = ev.model_copy(update={"source_id": source_id, "channel": channel, "timestamp": now})
+                updated_state = apply_semantic_event(state, ev, self._rules, now)
+                if updated_state != state:
+                    accepted.append(ev)
+                    state = updated_state
             if candidate_beliefs:
                 normalized_candidates: list[CandidateBelief] = []
                 for raw_cand in candidate_beliefs:
                     cand = raw_cand if isinstance(raw_cand, CandidateBelief) else CandidateBelief.model_validate(raw_cand)
-                    if source_id and not cand.source_id:
-                        cand = cand.model_copy(update={"source_id": source_id})
-                    normalized_candidates.append(cand)
-                state = reconcile_beliefs(state, normalized_candidates, now, self._rules)
+                    normalized_candidates.append(cand.model_copy(update={"source_id": receipt, "belief_id": None}))
+                state = reconcile_beliefs(
+                    state, normalized_candidates, now, self._rules, audience=audience_for(channel),
+                )
             updated = self._dump_state(data, state)
             self.store.db.execute(
                 f"INSERT OR REPLACE INTO {relation_table} VALUES({','.join('?' for _ in (*values, ''))})",
                 (*values, dump(updated)),
             )
+        if on_accepted is not None:
+            for event in accepted:
+                on_accepted(event)
         return self._view_from_state(state, updated)
 
     def record_verified_session(
@@ -707,8 +617,9 @@ class Relationships:
         *,
         account_id="",
         delta=None,
+        channel="comment_reply",
     ):
-        if not uid:
+        if not uid or not source_id:
             return {}
         user_id = self.store.ensure_user(platform, uid, name)
         now = time.time()
@@ -735,10 +646,13 @@ class Relationships:
                 for row in recent
             )
             ev, signal_delta = _signal_to_semantic_event(
-                text, source_id=source_id, delta=delta, now=now, live=False
+                text, delta=delta, now=now, live=False,
             )
             applied_delta = 0
+            if account_id:
+                state = admit_verified_interaction(state, self._rules, now)
             if ev is not None and not is_dup_content:
+                ev = ev.model_copy(update={"source_id": source_id, "channel": channel})
                 new_state = apply_semantic_event(state, ev, self._rules, now)
                 if new_state != state:
                     state = new_state
@@ -760,6 +674,21 @@ class Relationships:
 
     def clear_live(self):
         self._live_scores.clear()
+        self._live_topics.clear()
+
+    def observe_live_topic(
+        self, session_id, character_id, platform, room_id, uid, source_id, text, *, account_id="", now=None,
+    ):
+        if not uid or not session_id or not platform or not room_id:
+            return
+        if self._user_data(account_id, character_id, platform, uid).get("personalization_enabled") is False:
+            return
+        key = (session_id, str(account_id), character_id, platform, str(room_id))
+        self._live_topics.admit(key, str(uid), str(source_id or ""), text, time.time() if now is None else now)
+
+    def live_topic_cue(self, session_id, character_id, platform, room_id, *, account_id="", now=None):
+        key = (session_id, str(account_id), character_id, platform, str(room_id))
+        return self._live_topics.cue(key, time.time() if now is None else now)
 
     def _live_record(self, key: tuple[str, ...], now: float, *, actor_key: str = "default") -> dict[str, Any]:
         record = self._live_scores.get(key)
@@ -808,8 +737,10 @@ class Relationships:
         ev, signal_delta = (
             (None, 0)
             if support
-            else _signal_to_semantic_event(text, source_id=source_id, delta=delta, now=now, live=True)
+            else _signal_to_semantic_event(text, delta=delta, now=now, live=True)
         )
+        if ev is not None:
+            ev = ev.model_copy(update={"source_id": source_id, "channel": "live"})
         if account_id:
             user = self.store.one("SELECT id FROM users WHERE platform=? AND platform_user_id=?", (platform, uid))
             data = self._data(account_id, character_id, user["id"]) if user else {}
@@ -875,17 +806,14 @@ class Relationships:
                 f"DELETE FROM account_relation_events WHERE {where} AND source_id LIKE 'live:%' AND created_at<=?",
                 (*values, now - 86400),
             )
-            base_state = (
-                self._state_from_data(data, actor_key=actor_key)
-                if data
-                else record["state"]
-            )
+            base_state = self._state_from_data(data, actor_key=actor_key)
             seen_sources = {r["source_id"] for r in rows}
             seen_hashes = {r["content_hash"] for r in rows}
             state = base_state
             for item in live_recent:
                 at, old_source, old_hash, old_delta, old_ev = item
                 if old_source not in seen_sources and old_hash not in seen_hashes and old_ev is not None:
+                    state = admit_verified_interaction(state, self._rules, at)
                     state = apply_semantic_event(state, old_ev, self._rules, at)
                     seen_sources.add(old_source)
                     seen_hashes.add(old_hash)
@@ -893,7 +821,7 @@ class Relationships:
             if ev is not None and source_id not in seen_sources and text_hash not in seen_hashes:
                 new_state = apply_semantic_event(state, ev, self._rules, now)
                 if new_state != state:
-                    state = new_state
+                    state = admit_verified_interaction(new_state, self._rules, now)
                     applied = True
             self.store.db.executemany(
                 "INSERT OR IGNORE INTO account_relation_events VALUES(?,?,?,?,?,?,?)",
@@ -904,7 +832,7 @@ class Relationships:
                     "INSERT OR IGNORE INTO account_relation_events VALUES(?,?,?,?,?,?,?)",
                     (*values, source_id, text_hash, signal_delta, now),
                 )
-            if applied or "schema_version" not in data:
+            if state != base_state or "schema_version" not in data:
                 updated = self._dump_state(data, state)
                 updated["updated_at"] = now
                 self.store.db.execute(

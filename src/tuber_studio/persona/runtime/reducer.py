@@ -14,6 +14,7 @@ from .models import (
     EpistemicBelief,
     FSMRules,
     RelationshipAxes,
+    RelationshipEvidence,
     RelationshipState,
     RelationshipTier,
     SemanticEvent,
@@ -85,15 +86,57 @@ def apply_semantic_event(
     new_tier = _evaluate_tier_transition(state.tier, new_axes, state.verified_sessions, rules)
     new_cooldowns = dict(state.cooldowns)
     new_cooldowns[event.event_type] = float(now)
+    evidence = list(state.evidence)
+    if event.source_id:
+        receipt = event_receipt_id(event.source_id)
+        if any(item.source_id == receipt and item.event_type == event.event_type for item in evidence):
+            return state.model_copy(deep=True)
+        evidence.append(RelationshipEvidence(
+            source_id=receipt, channel=event.channel or "interaction",
+            event_type=event.event_type, occurred_at=now,
+        ))
 
     return state.model_copy(
         update={
             "tier": new_tier,
             "axes": new_axes,
             "cooldowns": new_cooldowns,
+            "evidence": evidence[-24:],
             "updated_at": float(now),
         },
         deep=True,
+    )
+
+
+def event_receipt_id(source_id: str) -> str:
+    """Opaque pointer shared by the receipt and operator audit, including for long live event IDs."""
+    return hashlib.sha256(source_id.encode()).hexdigest()[:24]
+
+
+def admit_verified_interaction(state: RelationshipState, rules: FSMRules, now: float) -> RelationshipState:
+    """Count one session across uninterrupted, authenticated inbound interactions."""
+    if state.last_verified_at is None or now - state.last_verified_at >= rules.session_idle_seconds:
+        # A neutral receipt alone must never undo distrust or demote a migrated profile.
+        state = state.model_copy(update={"verified_sessions": state.verified_sessions + 1})
+    return state.model_copy(update={"last_verified_at": now, "updated_at": now})
+
+
+def merge_relationship_states(states: list[RelationshipState], rules: FSMRules) -> RelationshipState:
+    """Compute a reversible projection for linked actors without copying claims or profile fields."""
+    if len(states) == 1:
+        return states[0]
+    axes = RelationshipAxes(
+        trust=_clamp_trust(sum(state.axes.trust for state in states)),
+        familiarity=_clamp_unit_non_negative(sum(state.axes.familiarity for state in states)),
+        friction=_clamp_unit_non_negative(sum(state.axes.friction for state in states)),
+    )
+    sessions = sum(state.verified_sessions for state in states)
+    evidence = sorted(
+        (item for state in states for item in state.evidence), key=lambda item: item.occurred_at,
+    )
+    return RelationshipState(
+        tier=_evaluate_tier_transition("STRANGER", axes, sessions, rules), axes=axes,
+        verified_sessions=sessions, evidence=evidence[-24:],
     )
 
 
@@ -145,6 +188,8 @@ def reconcile_beliefs(
     candidates: Sequence[CandidateBelief | EpistemicBelief | dict[str, Any]],
     now: float,
     rules: FSMRules,
+    *,
+    audience: str = "legacy",
 ) -> RelationshipState:
     """Prune expired candidate beliefs, deduplicate evidence, and promote only verified beliefs."""
     hygiene = rules.epistemic_hygiene
@@ -156,16 +201,19 @@ def reconcile_beliefs(
             continue
         copy = belief.model_copy(deep=True)
         kept[copy.belief_id] = copy
-        key_index[_normalize_belief_key(copy.subject, copy.claim)] = copy.belief_id
+        if copy.audience == audience:
+            key_index[_normalize_belief_key(copy.subject, copy.claim)] = copy.belief_id
 
     for raw_candidate in candidates:
         cand = _coerce_candidate(raw_candidate)
         norm_key = _normalize_belief_key(cand.subject, cand.claim)
-        existing_id = cand.belief_id if cand.belief_id and cand.belief_id in kept else key_index.get(norm_key)
+        existing_id = key_index.get(norm_key)
         source_list = [cand.source_id] if cand.source_id else []
 
         if existing_id is not None:
             existing = kept[existing_id]
+            if cand.source_id and cand.source_id in existing.source_ids:
+                continue
             merged_sources = list(dict.fromkeys([*existing.source_ids, *source_list]))[:32]
             new_count = existing.evidence_count + 1
             new_conf = max(existing.confidence, cand.confidence)
@@ -187,7 +235,7 @@ def reconcile_beliefs(
                 }
             )
         else:
-            belief_id = cand.belief_id or f"bel_{norm_key}"
+            belief_id = cand.belief_id if cand.belief_id and cand.belief_id not in kept else f"bel_{audience}_{norm_key}"
             should_promote = (
                 hygiene.promote_min_evidence <= 1
                 or (cand.explicit_user_stated and cand.confidence >= hygiene.explicit_promote_confidence)
@@ -205,6 +253,7 @@ def reconcile_beliefs(
                 last_seen_at=float(now),
                 expires_at=expires_at,
                 source_ids=source_list,
+                audience=audience,
             )
             key_index[norm_key] = belief_id
 

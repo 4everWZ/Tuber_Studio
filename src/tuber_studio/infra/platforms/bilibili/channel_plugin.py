@@ -15,6 +15,7 @@ from ....core.channel_plugins import (
     ChannelSource,
     VisualChannelProfile,
 )
+from ....core.identity import owner_uids
 from ....core.plugins import PluginHealth, PluginMeta
 from ....core.text import validate_comment_body
 from .client import _BV
@@ -113,6 +114,15 @@ class BilibiliChannelPlugin(BuiltinChannelPlugin):
             version=version,
             default_enabled=default_enabled,
         )
+
+
+class BilibiliDMChannel(BilibiliChannelPlugin):
+    def __init__(self, profile):
+        super().__init__(profile)
+        self.meta.capabilities.append("owner_private_identity")
+
+    def bound_owner_uids(self, character):
+        return tuple(uid for uid in owner_uids(character) if UID.fullmatch(uid))
 
 
 class BilibiliCommentChannel(BilibiliChannelPlugin):
@@ -248,6 +258,8 @@ def build_builtin_channel_plugin(
     profile: VisualChannelProfile, *, adapter_provider: Callable | None = None, read_provider: Callable | None = None,
 ) -> ChannelPlugin:
     """Instantiate the appropriate ChannelPlugin implementation for a built-in profile."""
+    if profile.channel_id == "bilibili_dm":
+        return BilibiliDMChannel(profile)
     if profile.channel_id == VIDEO_COMMENT_CHANNEL:
         return BilibiliCommentChannel(
             profile, adapter_provider=adapter_provider or (lambda: None), read_provider=read_provider,

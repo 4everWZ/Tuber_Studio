@@ -50,6 +50,12 @@ class ChannelPlugin(Protocol):
     def health(self) -> PluginHealth: ...
 
 
+class PrivateIdentityChannel(ChannelPlugin, Protocol):
+    """An opt-in private channel reads only the role's verified account bindings."""
+
+    def bound_owner_uids(self, character: dict) -> tuple[str, ...]: ...
+
+
 class ChannelCapabilities(StrictModel):
     """Declared delivery operations. Availability still requires a live preflight."""
 
@@ -190,6 +196,28 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
 
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("channel", store=store)
+
+    def private_actors(self, character: dict) -> tuple[tuple[str, str], ...]:
+        def read(plugin: PrivateIdentityChannel):
+            try:
+                platform = VisualChannelProfile.model_validate(plugin.visual_profile()).platform
+                uids = plugin.bound_owner_uids(deepcopy(character))
+                if not isinstance(uids, tuple) or not all(
+                    isinstance(uid, str) and 0 < len(uid) <= 256 and uid.strip() == uid for uid in uids
+                ):
+                    raise ValueError
+                return [(platform, uid) for uid in uids]
+            except Exception:
+                raise ValueError("invalid private channel binding") from None
+
+        result = []
+        for meta in self.list_meta():
+            if "owner_private_identity" not in meta.capabilities or not self.is_enabled(meta.id):
+                continue
+            outcome = self.run_isolated(meta.id, read, self.get(meta.id))
+            if outcome.ok:
+                result.extend(outcome.result)
+        return tuple(dict.fromkeys(result))
 
     def delivery_capabilities(self, channel_id: str) -> ChannelCapabilities:
         meta = self.get_meta(channel_id)

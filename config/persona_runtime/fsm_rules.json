@@ -1,5 +1,6 @@
 {
   "schema_version": 2,
+  "session_idle_seconds": 1800,
   "scene_aliases": {
     "daily": "chat",
     "casual": "chat",
@@ -105,6 +106,23 @@
     "friction": [-0.1, 0.25]
   },
   "events": {
+    "CORRECTION_RECEIVED": {
+      "axes_delta": {"trust": 0, "familiarity": 0.02, "friction": 0},
+      "min_confidence": 0.9,
+      "cooldown_seconds": 300,
+      "affect_signal": {"valence": -0.05, "arousal": 0.1, "annoyance": 0}
+    },
+    "AGREEMENT_MADE": {
+      "axes_delta": {"trust": 0, "familiarity": 0.03, "friction": 0},
+      "min_confidence": 0.9,
+      "cooldown_seconds": 300
+    },
+    "AGREEMENT_KEPT": {
+      "axes_delta": {"trust": 0.04, "familiarity": 0.03, "friction": -0.06},
+      "min_confidence": 0.9,
+      "cooldown_seconds": 600,
+      "affect_signal": {"valence": 0.2, "arousal": 0.05, "annoyance": -0.15}
+    },
     "USER_EXPRESSED_FATIGUE": {
       "axes_delta": {
         "trust": 0.01,

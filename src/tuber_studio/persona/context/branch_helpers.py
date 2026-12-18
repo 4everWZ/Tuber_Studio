@@ -13,11 +13,13 @@ from ..runtime.models import TIER_ORDER, RelationshipTier
 from ..runtime.reducer import migrate_legacy_affinity
 
 
-def sanitize_relationship(rel: Any) -> dict[str, Any] | None:
+def sanitize_relationship(rel: Any, *, include_profile: bool = True) -> dict[str, Any] | None:
     if not isinstance(rel, dict):
         return None
-    forbidden = {"affinity", "trust", "familiarity", "friction"}
-    return {k: v for k, v in rel.items() if k not in forbidden}
+    allowed = ("tier", "stage", "strategy_hint", "cues")
+    if include_profile:
+        allowed += ("nickname", "verified_beliefs", "preferences", "important_events")
+    return {key: rel[key] for key in allowed if key in rel}
 
 
 def sanitize_extra_context(extra_context: dict[str, Any] | None) -> dict[str, Any] | None:

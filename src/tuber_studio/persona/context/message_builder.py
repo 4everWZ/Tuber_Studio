@@ -17,6 +17,7 @@ from ..characters.background import front_background
 from ..runtime.compiler import PersonaPromptCompiler, match_active_lore
 from ..runtime.models import TIER_ORDER, AffectProjection, RelationshipTier
 from ..runtime.reducer import migrate_legacy_affinity
+from .branch_helpers import sanitize_relationship
 
 SYSTEM_RULES = (
     "以当前角色的第一人称接话，语气随说话对象和话题变化。"
@@ -57,8 +58,7 @@ def _resolve_tier_and_clean_rel(
     else:
         tier = "ACQUAINTANCE" if operator_chat else "STRANGER"
 
-    forbidden = {"affinity", "trust", "familiarity", "friction"}
-    clean_rel = {k: v for k, v in relationship.items() if k not in forbidden}
+    clean_rel = sanitize_relationship(relationship) or {}
     if clean_rel and "tier" not in clean_rel:
         clean_rel["tier"] = tier
     return tier, clean_rel

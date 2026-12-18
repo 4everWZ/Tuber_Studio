@@ -13,6 +13,7 @@ from ...core.meter import GenerationMeter
 from ...core.models import content_hash, tool_function
 from ...core.store import dump
 from ...core.text import assess_avalon_risk, operation_output_diagnostics
+from ...persona.context.branch_helpers import sanitize_relationship
 from ...persona.context.temporal import (
     build_activity_recency_hint,
     build_volatile_tail,
@@ -22,6 +23,7 @@ from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from .comment_topics import TOPIC_INSTRUCTION
+from .control import canonical_intent
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -293,11 +295,8 @@ def _build_browsing_tree(
         uploader_uid = context.get("resource_author_uid") or (bound.get("video_source") or {}).get("owner_uid")
         owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
         extra_ctx: dict[str, Any] = {}
-        if context.get("confirmed_relationship"):
-            rel = context["confirmed_relationship"]
-            discrete_rel = {k: rel[k] for k in ("tier", "stage", "strategy_hint") if k in rel}
-            if discrete_rel:
-                extra_ctx["relationship"] = discrete_rel
+        if discrete_rel := sanitize_relationship(context.get("confirmed_relationship"), include_profile=False):
+            extra_ctx["relationship"] = discrete_rel
         if comment_materials:
             extra_ctx["comment_attachments"] = engine._channel("model_comment_materials")(comment_materials)
         if context.get("grouped_comments"):
@@ -805,7 +804,8 @@ async def run_native_browsing_response(
             account_id=str(row.get("account_id") or ""),
             user_text=str(source.get("text") or ""),
             assistant_text=decision.text,
-            source_id=str(source.get("comment_id") or "") or None,
+            source_id=canonical_intent("bilibili", resource, source["comment_id"], row["character_id"])
+            if source.get("comment_id") else None,
         )
 
     decision._memory_audit = memory_audit
