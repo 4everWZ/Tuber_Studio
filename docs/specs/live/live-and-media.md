@@ -69,6 +69,8 @@ P1可调建议为普通弹幕60%／礼物25%／主动话题15%，以实际音频
 
 ## 事件与播放状态
 
+同一场直播中，重复话题的短时情绪与逐人关系分开。实时读取只传入公开的相处线索。播完回执与历史重建共用 `spoken_episode`。使用了公开角色故事的真实台词可以按原话检索，索引标记 `fictional_context`，不把故事背景或未播出的计划写成经历。后台记忆整理跳过带故事标记的播报，私有导播和接管内容不进入公开索引。
+
 PlatformConnector.events() → AsyncIterator[NormalizedEvent]。事件至少包含 event_id／platform／room_id／session_id／type／platform_user_id／display_name／timestamp／text／metadata，时间含时区。平台无稳定ID时生成注明来源的组合去重键，不假设绝对唯一；昵称不决定身份。Scheduler.submit(event) → JobID 不承诺每条消息获得Speech Slot。
 
 会话目标：stopped → connecting → ready → live ↔ paused → winding_down → stopped，故障可为degraded／error。paused可收录但不启动后续生成／播放；排班到期、加班耗尽或执行 `control("wind_down")` / `request_wind_down()` 进入 `winding_down`：立即阻止新开局、新点歌与插件轮换，按 `wind_down_timeout_minutes`（默认 `0` 表示等待当前活跃插件任务到达 `graceful_boundary`：`immediate` \| `round_end` \| `song_end` \| `step_end`）完成收尾后触发自然告别（内部 `Event.type="farewell"`，与 `"idle"` 同级内部守卫），再迁至 `stopped` 并执行 `schedules.on_wind_down_completed()`、清理临时覆盖（`live_session_overrides` 与激活的 `persona_session_overrides`）及恢复运营状态。人工 `stop`、`mute`（及 `stopping` 路径）保持立即停音／取消，不等待插件任务边界。
