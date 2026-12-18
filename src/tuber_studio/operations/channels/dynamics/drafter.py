@@ -16,9 +16,17 @@ from ....persona.memory.observations import ObservationLedger
 from ...kernel.closeout_material import closeout_dynamic_sources, public_period_brief
 from ...kernel.feedback import FeedbackPublication
 from ...kernel.generation import generate_with_recovery
-from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, bind_mentions, rebase_mentions
+from ..mentions import (
+    MENTION_INSTRUCTION,
+    MENTION_REQUESTS,
+    bind_mentions,
+    rebase_mentions,
+    retained_mentions,
+)
+from .dedup import filter_auto_dynamic_sources, guard_auto_dynamic, recent_consumed_source_ids
 from .evaluator import dynamic_decision_messages
 from .materials import default_link_source_ids
+from .mention_intent import draft_mention_selection, retained_selection, validate_dynamic_mentions
 from .repository import _content_hash, _has_legacy_chat_lineage, _json
 from .turns import (
     check_story_generation,
@@ -26,11 +34,6 @@ from .turns import (
     revise_native_dynamic_caption,
     should_use_native_dynamic_turns,
 )
-
-
-def _safe_rebase_mentions(text: str, mentions: list[dict]) -> list[dict]:
-    kept = [item for item in (mentions or []) if item.get("name") and f"@{item['name']}" in text]
-    return rebase_mentions(text, kept) if kept else []
 
 
 @dataclass(frozen=True)
@@ -118,16 +121,27 @@ class DynamicsDrafterMixin:
             binding = previous["binding"] if previous else None
             if binding and binding["source_sha256"] != content_hash(sources):
                 raise ValueError("收尾动态原取材已变化")
+            account = run["account_id"]
+            consumed = recent_consumed_source_ids(self.store, account_id=account, character_id=character["id"])
+            # Keep the entire frozen pool for follow-ups and continuation bindings.
+            if not filter_auto_dynamic_sources(sources, consumed_ids=consumed):
+                return None
             async with self.runtime.offline_generation("background"):
                 data, audit = await evaluate_native_dynamic(
-                    self, char=character, evaluation_account=run["account_id"], recent_posts=[], related_posts=[],
+                    self, char=character, evaluation_account=account,
+                    recent_posts=self._recent_public_posts(character, account_id=account),
+                    related_posts=self._related_posts(character, account, sources),
                     public_sources=sources, unified_public=[], current_time=datetime.now().astimezone().isoformat(),
                     evaluation_id=source_id, history_allowed=False, guard=guard,
                     resume_binding=binding,
-                    editorial_intent="从这段时间真实发生的一件事里，挑一个你还想和关注者聊的细节。",
+                    editorial_intent="排班到点只给你一次分享机会。这里的经历里，有哪件事到现在还让你惦记？"
+                                     "有就从那个细节聊起，旧事有后续就说说哪里变了。没有就用 skip_reply。",
                     source_binding=False,
                 )
             guard()
+            data = guard_auto_dynamic(
+                self.store, data, account_id=account, character_id=character["id"], sources=sources,
+            )
             if data["action"] != "post":
                 return None
             source_ids = set(data["source_ids"])
@@ -286,8 +300,6 @@ class DynamicsDrafterMixin:
             caption = self._edit_caption(row, raw_caption)
             if pending:
                 raise ValueError("请在编辑要求中提供要 @ 的 B 站 UID 和当前昵称")
-            if not mentions and original.get("mentions"):
-                mentions = rebase_mentions(caption, original.get("mentions", []))
         else:
             async with self.runtime.offline_generation("background"):
                 check_story_generation(self.store, row["sources"])
@@ -318,7 +330,7 @@ class DynamicsDrafterMixin:
                 if pending:
                     raise ValueError("请在编辑要求中提供要 @ 的 B 站 UID 和当前昵称")
             else:
-                mentions = rebase_mentions(caption, original.get("mentions", []))
+                mentions = retained_mentions(caption, original.get("mentions", []))
         check_story_generation(self.store, row["sources"])
         if adapter is not self.account.adapter or self._post(row["id"]) != row:
             raise ValueError("核对提及期间账号或动态已变化")
@@ -370,7 +382,7 @@ class DynamicsDrafterMixin:
         if leak := detect_reasoning_leak(cleaned):
             raise ValueError(leak)
         outgoing = self._outgoing_text(row, cleaned, link_source_ids=link_ids)
-        mentions = _safe_rebase_mentions(cleaned, original.get("mentions", []))
+        mentions = retained_mentions(cleaned, original.get("mentions", []))
         self.store.execute(
             "INSERT INTO dynamic_edits(request_id,post_id,account_id,character_id,platform_id,original,caption,outgoing,status,mentions,link_source_ids,include_comment_card)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -398,7 +410,7 @@ class DynamicsDrafterMixin:
         if leak := detect_reasoning_leak(content):
             raise ValueError(leak)
         link_ids = default_link_source_ids(row["sources"]) if include_source_links else []
-        mentions = _safe_rebase_mentions(content, row.get("mentions", []))
+        prior = row.get("presentation") or {}
         has_comment_card = any(
             (s.get("type") or s.get("kind")) in {"published_reply", "public_incident", "public_comment"}
             for s in row["sources"]
@@ -413,7 +425,8 @@ class DynamicsDrafterMixin:
             "illustration": "comment_card" if has_comment_card else "none",
             "presentation": {
                 "link_source_ids": link_ids,
-                "mentions": mentions,
+                **retained_selection(content, prior),
+                "mention_origin": prior.get("mention_origin"),
                 "pending_mentions": [],
                 "points": [{"summary": content[:60], "source_ids": list(row["source_ids"])}] if row["source_ids"] else [],
             },
@@ -432,20 +445,11 @@ class DynamicsDrafterMixin:
         return self._post(saved["post_id"])
 
     async def _presentation(self, data, sources):
-        participants = [person for source in sources for person in source.get("participants", [])]
-        participants.extend(source["original_author"] for source in sources if source.get("original_author"))
-        mentions, pending = await bind_mentions(self.account.adapter, data["content"], data["mentions"], participants)
-        ambiguous = [item for item in pending if item.get("candidates")]
-        demoted = [item for item in pending if not item.get("candidates")]
-        presentation = {
+        return {
             "link_source_ids": data["link_source_ids"],
-            "mentions": mentions,
-            "pending_mentions": ambiguous,
+            **await draft_mention_selection(self, data, sources),
             "points": data["points"],
         }
-        if demoted:
-            presentation["demoted_mentions"] = demoted
-        return presentation
 
     async def _refresh_post_identity(self, post_id, automatic, epoch):
         refresh = getattr(self.runtime, "refresh_identity", None)
@@ -547,13 +551,19 @@ class DynamicsDrafterMixin:
                 self._status(post_id, "rejected", data["reason"])
                 raise ValueError("身份更新后模型决定暂不发布：" + data["reason"])
             selected = [source for source in row["sources"] if source["id"] in data["source_ids"]]
+            if data.get("invitations") and data["invitations"] != (row.get("presentation") or {}).get("invitations"):
+                self._status(post_id, "pending_review", "身份更新后的正文需要重新确认邀请")
+                raise ValueError("请重新确认动态的邀请对象")
             if row.get("presentation") is not None:
                 try:
                     mentions = rebase_mentions(data["content"], row["mentions"])
+                    presentation = row["presentation"] | {"mentions": mentions}
+                    validate_dynamic_mentions(
+                        self, row | {"content": data["content"], "sources": selected, "presentation": presentation},
+                    )
                 except ValueError:
                     self._status(post_id, "pending_review", "身份更新后的正文需要重新确认提及")
                     raise
-                presentation = row["presentation"] | {"mentions": mentions}
                 if data["points"]:
                     presentation["points"] = data["points"]
                 if presentation.get("link_source_ids") is not None:
@@ -605,7 +615,7 @@ class DynamicsDrafterMixin:
         row = self._post(post_id)
         presentation = row.get("presentation")
         if presentation is not None:
-            presentation = presentation | {"mentions": rebase_mentions(text, row["mentions"]), "points": []}
+            presentation = presentation | retained_selection(text, presentation) | {"points": []}
         self.store.execute(
             "UPDATE dynamic_posts SET content=?,content_hash=?,presentation=?,status='pending_review',error=NULL,updated_at=? WHERE id=?",
             (text, _content_hash(text), _json(presentation) if presentation is not None else None, time.time(), post_id),

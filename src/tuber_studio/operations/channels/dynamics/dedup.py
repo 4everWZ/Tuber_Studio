@@ -9,6 +9,8 @@ from typing import Any
 
 from ....core.time import safe_zone
 from ....infra.platforms.bilibili.urls import COMMENT_ID
+from .materials import published_reply_resource
+from .repository import _content_hash
 
 DYNAMIC_SOURCE_COOLDOWN_SECONDS = 7 * 86400
 DYNAMIC_ACTIVE_START = (9, 0)
@@ -66,6 +68,35 @@ def has_enabled_closeout_schedule(store: Any) -> bool:
     return False
 
 
+def _source_events(sources):
+    """Expose the selected events for matching, regardless of which links were displayed."""
+    for source in sources:
+        yield source
+        if isinstance(source, dict) and source.get("type") == "operations_closeout":
+            yield from source.get("events") or ()
+
+
+def _history_source_ids(post):
+    ids = list(post.get("source_ids") or ())
+    ids.extend(item["id"] for item in _source_events(post["sources"]) if isinstance(item, dict) and item.get("id"))
+    return list(dict.fromkeys(ids))
+
+
+def _source_keys(source: str | dict[str, Any]) -> set[str]:
+    """Match a public event across everyday and scheduled projections, never a whole thread."""
+    sid = source if isinstance(source, str) else str(source.get("id") or "")
+    keys = {sid} if sid else set()
+    kind, _, resource = sid.partition(":")
+    if resource and kind in {"video", "watch"}:
+        keys.update((f"video:{resource}", f"watch:{resource}"))
+    if isinstance(source, dict) and source.get("type") == "published_reply":
+        resource = published_reply_resource(source)
+        receipt = str(source.get("receipt_id") or "")
+        if resource and COMMENT_ID.fullmatch(receipt):
+            keys.update((f"public_reply:{resource}:{receipt}", f"public_comment:{resource}:{receipt}"))
+    return keys
+
+
 def recent_consumed_source_ids(
     store: Any,
     *,
@@ -81,12 +112,15 @@ def recent_consumed_source_ids(
     cutoff = ref_now - max(0.0, float(cooldown_seconds))
     placeholders = ",".join("?" for _ in _ACTIVE_DYNAMIC_STATUSES)
     rows = store.all(
-        f"SELECT source_ids, sources FROM dynamic_posts "
-        f"WHERE account_id=? AND character_id=? AND status IN ({placeholders}) AND created_at>=?",
+        f"SELECT source_ids, sources, json_extract(receipt,'$.dynamic_id') AS dynamic_id FROM dynamic_posts "
+        f"WHERE account_id=? AND character_id=? AND status IN ({placeholders}) "
+        "AND COALESCE(published_at, attempted_at, created_at)>=?",
         (str(account_id), str(character_id), *_ACTIVE_DYNAMIC_STATUSES, cutoff),
     )
     consumed: set[str] = set()
     for row in rows:
+        if COMMENT_ID.fullmatch(str(row["dynamic_id"] or "")):
+            consumed.add(f"dynamic:{row['dynamic_id']}")
         for field in ("source_ids", "sources"):
             raw = row.get(field) if isinstance(row, dict) else row[field]
             if not raw:
@@ -97,11 +131,9 @@ def recent_consumed_source_ids(
                 continue
             if not isinstance(parsed, list):
                 continue
-            for item in parsed:
-                if isinstance(item, str) and item:
-                    consumed.add(item)
-                elif isinstance(item, dict) and item.get("id"):
-                    consumed.add(str(item["id"]))
+            for item in _source_events(parsed):
+                if isinstance(item, (str, dict)):
+                    consumed.update(_source_keys(item))
     return consumed
 
 
@@ -121,18 +153,10 @@ def filter_auto_dynamic_sources(
             continue
         if source.get("type") == "public_observation" and source.get("observation_kind") == "system_evolution":
             continue
-        if sid and sid in consumed_ids:
+        if _source_keys(source) & consumed_ids:
             continue
         kept.append(source)
     return kept
-
-
-def summarize_dynamic_text(text: str, *, max_chars: int = 80) -> str:
-    """Return a single-line compact preview of a published dynamic post."""
-    clean = " ".join(str(text or "").split()).strip()
-    if len(clean) <= max_chars:
-        return clean
-    return clean[: max_chars - 1].rstrip() + "…"
 
 
 def build_recent_post_entries(
@@ -143,7 +167,7 @@ def build_recent_post_entries(
     preference: dict[str, Any],
     limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Filter eligible published posts and project timestamp, summary, and source_ids."""
+    """Provide delivery time and provenance only. Even a short preview can expose an entire old caption."""
     entries: list[dict[str, Any]] = []
     for raw in candidates:
         post = decode_fn(raw)
@@ -167,8 +191,7 @@ def build_recent_post_entries(
         entries.append(
             {
                 "published_at": post["published_at"],
-                "summary": summarize_dynamic_text(post.get("content", "")),
-                "source_ids": list(post.get("source_ids") or ()),
+                "source_ids": _history_source_ids(post),
             }
         )
         if len(entries) >= limit:
@@ -190,14 +213,19 @@ def check_quiet_gate(policy: dict[str, Any], tz_name: str, *, now: float | None 
     }
 
 
-def apply_auto_source_dedup_guard(data: dict[str, Any], consumed_ids: set[str]) -> dict[str, Any]:
-    """Convert an auto dynamic post into wait if all chosen source_ids were recently posted."""
+def apply_auto_source_dedup_guard(
+    data: dict[str, Any], consumed_ids: set[str], *, sources=(), repeated_caption=False,
+) -> dict[str, Any]:
+    """A new event may build on a prior one. Repeating only old events adds nothing."""
+    if data.get("action") != "post":
+        return data
     source_ids = [str(item) for item in (data.get("source_ids") or ()) if str(item)]
-    if data.get("action") == "post" and source_ids and all(sid in consumed_ids for sid in source_ids):
+    by_id = {source["id"]: source for source in sources}
+    if repeated_caption or (source_ids and all(_source_keys(by_id.get(sid, sid)) & consumed_ids for sid in source_ids)):
         return {
             **data,
             "action": "wait",
-            "reason": "所选素材近期已发布过动态，跳过重复分享",
+            "reason": "近期已有相同正文，跳过重复分享" if repeated_caption else "所选素材近期已有动态或待发稿，跳过重复分享",
             "content": "",
             "source_ids": [],
             "link_source_ids": [],
@@ -206,6 +234,22 @@ def apply_auto_source_dedup_guard(data: dict[str, Any], consumed_ids: set[str]) 
             "illustration": "none",
         }
     return data
+
+
+def guard_auto_dynamic(store, data, *, account_id, character_id, sources):
+    """Recheck after generation, including resumed runs. Keep the original generation in its audit."""
+    if data.get("action") != "post" or not account_id:
+        return data
+    now = time.time()
+    consumed = recent_consumed_source_ids(store, account_id=account_id, character_id=character_id, now=now)
+    placeholders = ",".join("?" for _ in _ACTIVE_DYNAMIC_STATUSES)
+    repeated = store.one(
+        f"SELECT 1 FROM dynamic_posts WHERE account_id=? AND character_id=? AND status IN ({placeholders}) "
+        "AND COALESCE(published_at, attempted_at, created_at)>=? AND content_hash=? LIMIT 1",
+        (account_id, character_id, *_ACTIVE_DYNAMIC_STATUSES, now - DYNAMIC_SOURCE_COOLDOWN_SECONDS,
+         _content_hash(data["content"])),
+    )
+    return apply_auto_source_dedup_guard(data, consumed, sources=sources, repeated_caption=bool(repeated))
 
 
 def find_related_posts(
@@ -221,7 +265,7 @@ def find_related_posts(
     """Find pending or published dynamics sharing source IDs or links with candidate sources."""
     if not sources or not account:
         return []
-    ids = json.dumps([source["id"] for source in sources], ensure_ascii=False, sort_keys=True)
+    ids = json.dumps(sorted({key for source in sources for key in _source_keys(source)}), ensure_ascii=False)
     resources = json.dumps(
         sorted({link.partition("#")[0] for source in sources for link in source_links_fn(source)}),
         ensure_ascii=False,
@@ -234,7 +278,8 @@ def find_related_posts(
             "AND status IN ('pending_review','approved','publishing','publish_uncertain','published') "
             "AND COALESCE(status='published',0)=? "
             "AND (status!='published' OR json_extract(receipt,'$.dynamic_id') IS NOT NULL) "
-            "AND EXISTS (SELECT 1 FROM json_each(p.sources) s WHERE "
+            "AND EXISTS (SELECT 1 FROM json_each(p.sources) outer_source, "
+            "json_each(COALESCE(json_extract(outer_source.value,'$.events'),json_array(outer_source.value))) s WHERE "
             "json_extract(s.value,'$.id') IN (SELECT value FROM json_each(?)) OR "
             "substr(json_extract(s.value,'$.source_url') || '#', 1, "
             "instr(json_extract(s.value,'$.source_url') || '#','#')-1) IN (SELECT value FROM json_each(?)) OR "
@@ -254,8 +299,8 @@ def find_related_posts(
                 {
                     "status": "shared" if shared else "pending",
                     "occurred_at": row["published_at"] if shared else row["created_at"],
-                    "source_ids": row["source_ids"],
-                    "resources": sorted({link for source in row["sources"] for link in source_links_fn(source)}),
+                    "source_ids": _history_source_ids(row),
+                    "resources": sorted({link for source in _source_events(row["sources"]) for link in source_links_fn(source)}),
                 }
             )
             found += 1

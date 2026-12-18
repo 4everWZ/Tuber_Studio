@@ -2,11 +2,25 @@
 
 from tuber_studio.operations.channels.dynamics.materials import default_link_source_ids, source_links
 from tuber_studio.operations.channels.dynamics.publisher import Dynamics
+from tuber_studio.operations.channels.dynamics.turns import _match_grounded_sources
+from tuber_studio.operations.kernel.closeout_material import closeout_dynamic_sources
 
 VIDEO = "https://www.bilibili.com/video/BV13S4i6fE82"
 FIRST = VIDEO + "#reply31"
 SECOND = VIDEO + "#reply42"
 OTHER = "https://www.bilibili.com/video/BV1d8pU6xEZX#reply53"
+
+
+def test_closeout_video_title_alone_cannot_bind_unrelated_floors():
+    title = "这场古装戏里的时间到底是怎么管理的"
+    quotes = ["拿扇子的手始终压着袖口", "角落还有个群演忘记摘眼镜", ""]
+    events = closeout_dynamic_sources({"editorial_items": [
+        {"source_id": str(i), "kind": "public_comment", "title": title, "excerpt": text,
+         "url": f"{VIDEO}#reply{i+1}", "status": "public_visible", "occurred_at": 1}
+        for i, text in enumerate(quotes)
+    ]})
+    assert _match_grounded_sources(title, events)[:2] == ([], [])
+    assert _match_grounded_sources(f"《{title}》{quotes[1]}", events)[:2] == (["1"], ["1"])
 
 
 def test_default_slots_prefer_one_permalink_per_video_and_preserve_source_order():

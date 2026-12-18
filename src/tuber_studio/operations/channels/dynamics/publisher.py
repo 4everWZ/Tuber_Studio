@@ -39,6 +39,7 @@ from .comment_card import render_comment_card
 from .dedup import has_enabled_closeout_schedule
 from .drafter import DynamicsDrafterMixin
 from .evaluator import DynamicsEvaluatorMixin
+from .mention_intent import retained_selection, validate_dynamic_mentions
 from .repository import DynamicsRepositoryMixin, _content_hash, _delivery_key, _json
 
 
@@ -147,12 +148,13 @@ class Dynamics(
             raise ValueError("正文已修改，请先保存并查看新稿的配图决定")
         if selection is not None:
             presentation = (presentation if presentation is not None else {"link_source_ids": None}) | selection
+            presentation.update(invitations=[], mention_review="", mention_origin="operator")
         elif presentation and content != row["content"] and action != "reject":
-            presentation = presentation | {"mentions": rebase_mentions(content, row["mentions"])}
+            presentation = presentation | retained_selection(content, presentation)
         if presentation and _content_hash(content) != row["content_hash"]:
             presentation = presentation | {"points": []}
-        if action == "approve" and (presentation or {}).get("pending_mentions"):
-            raise ValueError("请先选择这条动态要 @ 的账号")
+        if action == "approve":
+            validate_dynamic_mentions(self, row | {"content": content, "presentation": presentation})
         owner = f"dynamic-draft:{post_id}"
         if meme_id and action != "reject":
             if not self.memes:
@@ -319,7 +321,8 @@ class Dynamics(
 
         def revised(value):
             text = validate_text(value)
-            return self._outgoing(row | {"content": text, "mentions": rebase_mentions(text, row["mentions"])}, character)
+            selection = retained_selection(text, row.get("presentation") or {})
+            return self._outgoing(row | {"content": text, "mentions": selection["mentions"]}, character)
 
         return PublicationContext(
             binding,
@@ -463,8 +466,7 @@ class Dynamics(
             if not self._valid_sources(row):
                 self._status(post_id, "invalidated", "人物版本或公开来源已变化")
                 raise ValueError("人物版本或公开来源已变化，需重新评估")
-            if row["pending_mentions"]:
-                raise ValueError("请先选择这条动态要 @ 的账号")
+            validate_dynamic_mentions(self, row)
             card = row["comment_card"]
             pages = self._publication_images(row)
             image = (pages if len(pages) > 1 else pages[0]) if pages else None
@@ -554,6 +556,10 @@ class Dynamics(
                 ):
                     raise PublishCancelled("运营已停止或账号已变化，取消发送")
                 fresh = self._post(post_id)
+                try:
+                    validate_dynamic_mentions(self, fresh)
+                except ValueError as exc:
+                    raise PublishCancelled(str(exc)) from None
                 if submission is not None:
                     try:
                         submission.check(fresh, publishing=True)
@@ -864,6 +870,8 @@ class Dynamics(
                     }
                 elif presentation is not None or mentions:
                     presentation = (presentation or {"link_source_ids": None}) | {"mentions": mentions, "points": []}
+                if presentation is not None:
+                    presentation.update(invitations=[], mention_review="", mention_origin="operator")
                 has_ready_image = bool(
                     row.get("meme_id")
                     or (isinstance(row.get("illustration"), dict) and "job_id" not in row["illustration"])

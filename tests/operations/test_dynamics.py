@@ -750,7 +750,7 @@ def test_confirmed_dynamic_thread_reply_preserves_both_authors_and_real_permalin
     assert source_links(public) == ["https://t.bilibili.com/12345#reply42"]
     assert public["source_url"] == "https://t.bilibili.com/12345#reply77"
     rendered = _format_dynamic_sources([public], self_uid="100")
-    assert '@观众（UID 215）的评论 42，原话 "我昨天做了一锅海鲜饭"' in rendered
+    assert '观众（UID 215）的评论 42，原话 "我昨天做了一锅海鲜饭"' in rendered
     assert '你已发布的回复 77："下次想放点虾仁"' in rendered
     assert "你已发布的回复" not in _format_dynamic_sources([public], self_uid="101")
     card = service._comment_card([source], {"account_uid": "100", "character_id": char["id"]})

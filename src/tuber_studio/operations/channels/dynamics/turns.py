@@ -47,8 +47,9 @@ from ...kernel.l2_bridge import (
 )
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
-from ..mentions import MENTION_INSTRUCTION, bind_mentions, detect_plain_mentions
+from ..mentions import retained_mentions
 from .materials import default_link_source_ids, dynamic_model_material, recalled_source_ids, source_links
+from .mention_intent import DynamicInvitation, bind_invitations, invitation_options
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
@@ -64,6 +65,9 @@ class DynamicSourceEvidence(StrictModel):
 class DynamicDraftSubmission(StrictModel):
     content: str = Field(min_length=1, description="准备分享的完整动态正文")
     sources: list[DynamicSourceEvidence] = Field(max_length=12, description="真正用到的素材和对应片段，未使用素材时填空列表")
+    invitations: list[DynamicInvitation] = Field(
+        default_factory=list, description="想请当事人参与这次话题时，从可邀请对象中选择并说明缘由。仅引用或署名填 []。",
+    )
 
 
 DYNAMIC_DRAFT_TOOL = tool_function(
@@ -72,6 +76,14 @@ DYNAMIC_DRAFT_TOOL = tool_function(
     "不列未用候选。独立随想未取材时 sources 填 []。与取材或等待工具分开调用。",
     DynamicDraftSubmission,
 )
+
+
+_EDITORIAL_FOCUS = (
+    "先想想此刻真想跟关注你的人说什么。抓住一个让你在意的细节，聊你的反应、疑问或发现，篇幅由你决定。"
+    "素材只用得上的才讲，省去刷过哪些视频、看过哪些楼层的过程。"
+    "聊过的事也可以再说，讲清这回的新变化、新理解，或者当初那件事后来怎样了。"
+)
+_EVERYDAY_TOPICS = "兴趣、创作、日常观察、角色小故事、心情或一句随想都能独立成稿，不必从视频或评论说起。"
 
 
 def dynamic_decision_messages(character, recent_posts, public_sources, *, current_time):
@@ -86,20 +98,17 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
         {
             "role": "system",
             "content": (
-                "用自己的口吻和关注你的人分享。今天想聊什么、想聊多长，由你决定。"
+                f"{_EDITORIAL_FOCUS}{_EVERYDAY_TOPICS}"
                 "public_incident是公开经历和原评论。published_reply 的 text 是带回执的回复，"
                 "original_comment 是来评，original_author 对应来评作者，reply_account_uid 对应回复账号。"
                 "public_comment 是读到的评论，watched_video 是读到的视频内容。"
                 "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
                 "有虚构标记的角色故事沿设定表达。"
-                "随想、创作、兴趣、日常观察、角色小故事或公开互动都可以独立成稿，篇幅随话题。"
-                "动态适合轻量单点分享、心情随想或视频预告；遇到多幕前后对比、系统架构图解或界面实操演示等高信息密度专题，动态里只做简短预热，完整展开留给视频成片。"
-                "看过的视频、读到的公开评论和自己的心情都能单独分享，也可以自然地一起聊。"
-                "几条素材在讲同一件事时可以合成一条。points 记录这次聊到的各个要点和对应的 source_ids。"
-                "相关记录的来源和状态用于判断是否有后续。有新发现或进展可以接着分享。"
+                "几条素材在讲同一件事时可以一起聊。points 记录要点和对应的 source_ids。"
+                "适合用多镜头展示的内容可以留给视频。暂时没想说的就选 wait。"
                 "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
                 "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
-                + MENTION_INSTRUCTION +
+                "想请当事人来聊时，在 invitations 填这次的受邀人和缘由。引用、署名可直接写在正文里。"
                 "分享时选post，content写动态正文。暂缓时选wait，content留空。"
                 "reason说明决定，next_evaluation_seconds是下次评估间隔。"
             ),
@@ -169,7 +178,7 @@ def _format_dynamic_sources(
         if stype == "published_reply":
             orig = src.get("original_comment") or {}
             uid, author = _source_author(src)
-            actor = f"@{author}" if author else "来评作者"
+            actor = author or "来评作者"
             if uid:
                 actor += f"（UID {uid}）"
             quote = orig.get("text") or src.get("comment") or ""
@@ -184,7 +193,7 @@ def _format_dynamic_sources(
         elif stype == "public_comment":
             uid, author = _source_author(src)
             text = str(src.get("text") or src.get("quote") or "").strip()
-            actor = f"@{author}" if author else "资料缺失"
+            actor = author or "资料缺失"
             if uid:
                 actor += f"（UID {uid}）"
             relation = "旁观到的他人评论" if uid else "读到的公开评论"
@@ -198,7 +207,7 @@ def _format_dynamic_sources(
             if material_kind:
                 uid, name = _source_author(src)
                 label = "收录的第三方评论" if material_kind == "comment" else "收录的视频字幕"
-                author = f"作者 @{name}" if name else "作者资料未保存"
+                author = f"作者 {name}" if name else "作者资料未保存"
                 if uid:
                     author += f"（UID {uid}）"
                 text = str(src.get("text") or "").strip()
@@ -319,7 +328,8 @@ def _source_evidence_text(source: dict[str, Any]) -> list[str]:
 
 
 def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict]) -> list[DynamicSourceEvidence]:
-    submitted = DynamicDraftSubmission.model_validate(arguments)
+    # Malformed invitations should not erase an independently verified citation.
+    submitted = DynamicDraftSubmission.model_validate({k: v for k, v in arguments.items() if k != "invitations"})
     for claim in submitted.sources:
         source = candidates.get(claim.source_id)
         if (
@@ -359,6 +369,9 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
         orig = src.get("original_comment") or {}
         _, author = _source_author(src)
         quote = str(orig.get("text") or src.get("text") or "").strip()
+        if stype == "closeout_event" and discussion and title:
+            # The projected title belongs to every floor, not to this specific comment.
+            quote = "" if quote == title else quote.removeprefix(title + "\n")
         incident_texts = [
             src.get("headline") or "",
             src.get("anecdote") or "",
@@ -368,8 +381,8 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
             (not discussion and bvid and bvid.casefold() in lowered)
             or any(re.search(re.escape(link) + r"(?![0-9A-Za-z_/#])", content) for link in links)
             or (author and f"@{author}" in content)
-                or (not discussion and len(title) >= (2 if stype == "closeout_event" else 6)
-                    and (f"《{title}》" in content or len(title) >= 6 and title.casefold() in lowered))
+            or (not discussion and len(title) >= (2 if stype == "closeout_event" else 6)
+                and (f"《{title}》" in content or len(title) >= 6 and title.casefold() in lowered))
             or _has_distinctive_author_ref(content, author)
             or _has_fragment_match(content, quote)
             or _has_fragment_match(content, src.get("reply") or "")
@@ -381,31 +394,6 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
                 illustration = "comment_card"
 
     return matched_ids, default_link_source_ids(public_sources, matched_ids), illustration
-
-
-def _detect_dynamic_mentions(content: str, public_sources: list[dict[str, Any]], source_ids: list[str]) -> list[dict[str, Any]]:
-    wanted = set(source_ids)
-    names: dict[str, set[str]] = {}
-
-    def add_candidate(raw_uid: Any, raw_name: Any) -> None:
-        uid = str(raw_uid or "").strip()
-        name = str(raw_name or "").strip()
-        if uid and name:
-            names.setdefault(name, set()).add(uid)
-
-    for src in public_sources:
-        if wanted and src.get("id") not in wanted:
-            continue
-        add_candidate(*_source_author(src))
-        ref = src.get("reference") or {}
-        add_candidate(ref.get("author_uid"), ref.get("author_name"))
-        for person in src.get("participants") or ():
-            if isinstance(person, dict):
-                add_candidate(person.get("uid"), person.get("name"))
-        video = src.get("video") or {}
-        add_candidate(video.get("owner_uid"), video.get("owner"))
-    candidates = [{"name": name, "uid": next(iter(uids)) if len(uids) == 1 else None} for name, uids in names.items()]
-    return detect_plain_mentions(content, candidates)
 
 
 def check_story_generation(store, sources):
@@ -474,17 +462,12 @@ async def evaluate_native_dynamic(
     parts = []
     if recent_posts:
         recent_lines: list[str] = []
-        for idx, post in enumerate(recent_posts[:5]):
+        for post in recent_posts[:5]:
             age = format_relative_elapsed(post.get("published_at"), tz_name=tz_name, now=now) or "近期"
-            summary = str(post.get("summary") or "").strip()
             sids = [str(item) for item in (post.get("source_ids") or ()) if str(item)]
             src_note = f" [来源: {', '.join(sids)}]" if sids else ""
-            if summary:
-                recent_lines.append(f"- {age}：{summary}{src_note}")
-            elif idx == 0:
-                recent_lines.append(f"- 上一条动态发布于{age}。")
-        if recent_lines:
-            parts.append("近期已发布动态（请勿重复同一素材或相似主题）：\n" + "\n".join(recent_lines))
+            recent_lines.append(f"- {age}{src_note}")
+        parts.append("近期已发布动态的时间和来源：\n" + "\n".join(recent_lines))
     if related_posts:
         history = [
             {"状态": "已分享" if post["status"] == "shared" else "有待发稿",
@@ -493,7 +476,7 @@ async def evaluate_native_dynamic(
              "来源链接": post.get("resources", [])}
             for post in related_posts
         ]
-        parts.append("这些来源已有分享记录。看到新的变化再接着聊。\n" + json.dumps(history, ensure_ascii=False))
+        parts.append("相关分享记录。待发稿还没确认发布。\n" + json.dumps(history, ensure_ascii=False))
     if topic:
         parts.append(f"本次指定分享主题：{topic}")
     if editorial_intent:
@@ -504,10 +487,14 @@ async def evaluate_native_dynamic(
         if source_binding and public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
     parts.append("可用公开经历与互动参考：\n" + source_text)
+    if source_binding and not resume_binding:
+        options = invitation_options(service, public_sources, evaluation_account, char)
+        if options:
+            parts.append("可邀请参与话题的当事人：\n" + json.dumps(options, ensure_ascii=False))
+    parts.append(_EDITORIAL_FOCUS)
+    if source_binding and not topic:
+        parts.append(_EVERYDAY_TOPICS)
     parts.append(
-        "挑一件此刻想和关注你的人聊的事，直接写出 B 站动态正文。"
-        "用自己的视角讲出触发感想的那一个细节和你的反应。"
-        "也可以单独聊兴趣、日常发现、角色小故事或一个随想。"
         "提到别人的话时说明是谁在什么地方说的，链接由工坊关联。"
         "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
     )
@@ -592,7 +579,10 @@ async def evaluate_native_dynamic(
             raise ValueError("回查过的公开来源已变化")
         recalled.update({source["id"]: source for source in sources})
         recalled_materials.update({item["id"]: item for item in items})
-        return {"ok": True, "scope": "public", "items": items, "count": len(items)}
+        result = {"ok": True, "scope": "public", "items": items, "count": len(items)}
+        if options := invitation_options(service, items, evaluation_account, char):
+            result["invitation_options"] = options
+        return result
 
     tool_session = OperationToolSession(
         channel="dynamic_post",
@@ -684,13 +674,19 @@ async def evaluate_native_dynamic(
                 source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
             link_ids = default_link_source_ids(candidates.values(), source_ids)
             illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
-            mention_sources = [candidates[key] for key in source_ids]
         else:
             source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
             if source_binding and any(_is_public_interaction(source) for source in candidates.values()):
                 review = "动态原稿没有结构化素材回执，保留原文待审"
-            mention_sources = list(candidates.values())
-        mentions = _detect_dynamic_mentions(text, mention_sources, source_ids)
+        invitations = (arguments or {}).get("invitations", [])
+        mentions, mention_review = [], ""
+        try:
+            bound = bind_invitations(
+                service, text, invitations, [candidates[key] for key in source_ids], evaluation_account, char,
+            )
+            mentions = [{"label": "@" + item["name"], "account": item["uid"]} for item in bound]
+        except ValueError as error:
+            mention_review = str(error)
         return {
             "action": "post",
             "reason": "分享近期经历与互动" if source_ids else "分享当下随想与观察",
@@ -699,6 +695,8 @@ async def evaluate_native_dynamic(
             "points": [{"text": item.caption_excerpt, "source_ids": [item.source_id]} for item in evidence],
             "link_source_ids": link_ids,
             "mentions": mentions,
+            "invitations": invitations,
+            "mention_review": mention_review,
             "illustration": illustration,
             "next_evaluation_seconds": default_interval,
             "search_queries": [],
@@ -712,6 +710,8 @@ async def evaluate_native_dynamic(
             if leak := detect_reasoning_leak(content):
                 return leak
             if review := decision.get("source_review"):
+                return review
+            if review := decision.get("mention_review"):
                 return review
             if operation_output_diagnostics(content)["needs_review"]:
                 return "正文包含大量重复内容，保留原文待审"
@@ -759,7 +759,7 @@ async def revise_native_dynamic_caption(
     if not source_block:
         card = row.get("source_comment_card") or row.get("comment_card") or {}
         card_quotes = [
-            f"- @{item.get('author') or '路人'}：{item.get('quote')}"
+            f"- {item.get('author') or '路人'}：{item.get('quote')}"
             for item in (card.get("comments") or ())
             if isinstance(item, dict) and item.get("quote")
         ]
@@ -803,7 +803,4 @@ async def revise_native_dynamic_caption(
     )
     check_story_generation(service.store, sources)
     caption = validate_operation_text(sanitize_spoken_text(res.text), label="动态正文")
-    participants = original.get("mentions") or []
-    mentioned = detect_plain_mentions(caption, participants)
-    mentions, pending = await bind_mentions(service.account.adapter, caption, mentioned, participants)
-    return caption, mentions, pending
+    return caption, retained_mentions(caption, original.get("mentions") or []), []

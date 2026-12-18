@@ -526,7 +526,7 @@ async def test_dynamics_dual_track_grounded_and_standalone_native_posts(browsing
         assert grounded["source_ids"] == ["src-1"]
         assert grounded["link_source_ids"] == ["src-1"]
         assert grounded["illustration"] == "comment_card"
-        assert grounded["mentions"] == [{"label": "@盐水实验室", "account": "200"}]
+        assert "@盐水实验室" in grounded["content"] and grounded["mentions"] == []
         prompt = json.dumps(captured[0], ensure_ascii=False)
         assert "有待发稿" in prompt and "海面上的旧草稿" not in prompt
         assert "已分享" in prompt and "海面上的已发记录" not in prompt

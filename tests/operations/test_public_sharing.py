@@ -98,8 +98,9 @@ async def test_same_name_requires_selection_and_new_target_requires_review(servi
     mentions, pending = await bind_mentions(object(), TEXT, [REQUESTS[0]], people)
     assert not pending and mentions[0]["uid"] == "71"
     payload = {"action": "post", "reason": "感想", "source_ids": [], "content": TEXT, "next_evaluation_seconds": 1800,
-               "presentation": {"link_source_ids": [], "mentions": mentions, "pending_mentions": []}}
+               "presentation": {"link_source_ids": [], "mentions": [], "pending_mentions": []}}
     post_id = service._save_decision(service._character(), True, payload, [])["post_id"]
+    service.review(post_id, "edit", mention_selection={"mentions": mentions, "pending_mentions": []})
     reviewed = service.review(post_id, "approve")
     new_mentions, _ = await bind_mentions(object(), TEXT, [{"label": "@阿蓝", "account": "81"}], people)
     edited = service.review(post_id, "edit", mention_selection={"mentions": new_mentions, "pending_mentions": []})
@@ -210,6 +211,9 @@ async def test_mention_timeout_reconciles_original_once_after_service_restart(se
         "action": "post", "reason": "约大家一起看日出", "source_ids": [], "content": TEXT,
         "next_evaluation_seconds": 1800, "presentation": {"mentions": mentions, "link_source_ids": []},
     }, [])["post_id"]
+    with pytest.raises(ValueError, match="重新选择"):
+        service.review(post, "approve")
+    service.review(post, "edit", mention_selection={"mentions": mentions, "pending_mentions": []})
     service.review(post, "approve")
     with pytest.raises(UnknownPublication):
         await service.publish(post)

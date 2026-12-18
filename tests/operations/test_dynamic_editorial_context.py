@@ -1,0 +1,144 @@
+"""Editorial choices and cooldowns across everyday and scheduled dynamics."""
+
+import json
+import time
+from types import SimpleNamespace
+
+from tests.support.operations_helpers import browsing as browsing
+from tests.support.operations_helpers import service as service
+from tuber_studio.core.store import dump
+from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
+from tuber_studio.operations.channels.dynamics.dedup import (
+    filter_auto_dynamic_sources,
+    guard_auto_dynamic,
+    recent_consumed_source_ids,
+)
+
+
+def _skip():
+    return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "还没想好"}),), "", {})
+
+
+async def test_daily_thought_can_stand_alone_skip_or_revisit_without_repeating(service):
+    service.account.display_account_id = lambda: "injected-test-account"
+    await service.set_policy({"enabled": True, "auto_publish": False, "min_post_interval_seconds": 0})
+    first = "潮水凉得像刚拆开的薄荷糖。"
+    follow_up = "薄荷糖化了，才发现我想念的是拆开糖纸那一声。"
+    replies = iter([
+        ResponseTurn("first", (), first, {}),
+        ResponseTurn("repeat", (), first[:-1] + "！", {}),
+        _skip(),
+        ResponseTurn("follow-up", (), follow_up, {}),
+    ])
+
+    async def respond(inputs, **_):
+        assert first not in json.dumps(inputs, ensure_ascii=False)
+        return next(replies)
+
+    service.runtime.operation_responses = SimpleNamespace(create=respond)
+    decisions = []
+    for _ in range(4):
+        service.store.set("dynamic_schedule", {"next_evaluation_at": 0, "backoff_until": None, "last_error": None})
+        decisions.append(await service.evaluate())
+    assert [item["action"] for item in decisions] == ["post", "wait", "wait", "post"]
+    assert "相同正文" in decisions[1]["reason"]
+    assert decisions[2]["continuation"]["state"] == "deferred"
+    drafts = service.store.all("SELECT content,source_ids,status FROM dynamic_posts ORDER BY id")
+    assert [(row["content"], json.loads(row["source_ids"]), row["status"]) for row in drafts] == [
+        (first, [], "pending_review"), (follow_up, [], "pending_review"),
+    ]
+    assert not service.sent
+
+
+def _watch(browsing, video, title, start):
+    scope = (browsing.account, browsing.runtime.character["id"])
+    browsing.store.execute(
+        "INSERT INTO browsing_rounds(id,account_id,character_id,preview,status,config,created_at) "
+        "VALUES(?,?,?,0,'completed','{}',?)", (video, *scope, start),
+    )
+    browsing.store.execute(
+        "INSERT INTO browsing_video_progress(account_id,character_id,bvid,material,decisions,updated_at,read_state) "
+        "VALUES(?,?,?,?,'[]',?,'viewed')",
+        (*scope, video, dump({"metadata": {"bvid": video, "title": title, "owner": "实验员"}}), start + 30),
+    )
+    browsing.store.execute(
+        "INSERT INTO browsing_tasks(id,round_id,bvid,status,payload,material_key,updated_at) "
+        "VALUES(?,?,?,'selected',?,'preserved-material',?)",
+        (video, video, video, dump({"task_kind": "new_video"}), start + 30),
+    )
+
+
+async def _closeout(browsing, start, video=None, title=None):
+    schedule = await browsing.schedules.create({
+        "kind": "duration", "duration_minutes": 30, "scope_discovery": False,
+        "closeout": {"dynamic_mode": "review", "video_mode": "off"},
+    }, now=start)
+    if video:
+        _watch(browsing, video, title, start)
+    await browsing.schedules.tick(now=start + 1800)
+    if worker := browsing.schedules.closeouts._worker:
+        await worker
+    return browsing.schedules.closeouts.list(schedule["id"])[0]
+
+
+async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_material(browsing, monkeypatch):
+    browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
+    await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
+    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": False})
+    prompts = []
+    first = "《盐水实验》里那颗蛋终于浮起来了，我也跟着松了口气。"
+
+    async def respond(inputs, **_):
+        prompts.append(json.dumps(inputs, ensure_ascii=False))
+        return ResponseTurn("first", (), first, {}) if len(prompts) == 1 else _skip()
+
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
+    start = time.time() - 10800
+    video = "BV1d8pU6xEZX"
+    run = await _closeout(browsing, start, video, "盐水实验")
+    assert run["dynamic_id"], run
+    post = browsing.dynamics._post(run["dynamic_id"])
+    assert [event["id"] for event in post["sources"][0]["events"]] == [f"watch:{video}"]
+    browsing.store.execute(
+        "UPDATE dynamic_posts SET status='published',receipt=?,published_at=? WHERE id=?",
+        (dump({"dynamic_id": "88123"}), start + 1900, post["id"]),
+    )
+    unchanged = await _closeout(browsing, start + 3600)
+    assert unchanged["dynamic_status"] == "skipped" and len(prompts) == 1
+    skipped = await _closeout(browsing, start + 7200, "BV1HVsm6KEWp", "糖水实验")
+    assert skipped["dynamic_status"] == "skipped" and not skipped["dynamic_id"]
+    assert len(prompts) == 2
+    assert "近期已发布动态" in prompts[-1] and "相关分享记录" in prompts[-1]
+    assert f"watch:{video}" in prompts[-1] and first not in prompts[-1]
+    assert browsing.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 1
+
+
+def test_cooldown_tracks_every_selected_comment_not_just_displayed_links(service):
+    char = service.store.character()
+    scope = {"account_id": "scope", "character_id": char["id"]}
+    video = "BV1d8pU6xEZX"
+    events = [{"id": f"public_reply:{video}:{rpid}"} for rpid in (111, 222)]
+    snapshot = {
+        "id": "operations-closeout:run", "type": "operations_closeout",
+        "events": [*events, {"id": f"watch:{video}"}], "references": events[:1],
+    }
+    now = time.time()
+    service.store.execute(
+        "INSERT INTO dynamic_posts(character_id,character_version,model,content,status,receipt,created_at,"
+        "published_at,updated_at,source_ids,sources,account_id) VALUES(?,?,'m','旧文','published',?,?,?,?,?,?,?)",
+        (char["id"], char["version"], dump({"dynamic_id": "999"}), now - 8 * 86400, now, now,
+         dump([snapshot["id"]]), dump([snapshot]), scope["account_id"]),
+    )
+    consumed = recent_consumed_source_ids(service.store, **scope)
+    assert not recent_consumed_source_ids(service.store, account_id="other", character_id=char["id"])
+    replies = [
+        {"id": f"reply:browsing:{i}", "type": "published_reply", "receipt_id": str(rpid),
+         "reference": {"resource": video}}
+        for i, rpid in enumerate((111, 222, 333))
+    ]
+    pool = [*replies, {"id": f"video:{video}"}, {"id": "dynamic:999"}]
+    assert filter_auto_dynamic_sources(pool, consumed_ids=consumed) == [replies[2]]
+    data = {"action": "post", "content": "想起了那颗浮起来的蛋。", "source_ids": [replies[1]["id"]]}
+    assert guard_auto_dynamic(service.store, data, **scope, sources=pool)["action"] == "wait"
+    follow_up = {**data, "source_ids": [replies[1]["id"], replies[2]["id"]]}
+    assert guard_auto_dynamic(service.store, follow_up, **scope, sources=pool) == follow_up

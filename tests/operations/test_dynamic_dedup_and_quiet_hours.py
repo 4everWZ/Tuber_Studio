@@ -224,7 +224,7 @@ def test_closeout_reserves_one_daily_slot_and_bypasses_min_interval(settings, st
     service._quota(reserve_closeout=False, is_closeout=True)
 
 
-def test_recent_dynamic_summaries_injected_into_native_prompt(settings, store, monkeypatch):
+def test_recent_dynamic_provenance_without_caption_in_native_prompt(settings, store, monkeypatch):
     service = _make_dynamics(settings, store)
     char = store.character()
     now = time.time()
@@ -248,7 +248,7 @@ def test_recent_dynamic_summaries_injected_into_native_prompt(settings, store, m
 
     recent = service._recent_public_posts(char)
     assert len(recent) == 1
-    assert "刚看完一个手工视频太好玩了！" in recent[0]["summary"]
+    assert set(recent[0]) == {"published_at", "source_ids"}
     assert recent[0]["source_ids"] == ["video:BV1xx411c7mD"]
 
     captured = {}
@@ -280,5 +280,5 @@ def test_recent_dynamic_summaries_injected_into_native_prompt(settings, store, m
         )
     )
     assert "近期已发布动态" in captured["prompt_text"]
-    assert "刚看完一个手工视频太好玩了！" in captured["prompt_text"]
+    assert "刚看完一个手工视频" not in captured["prompt_text"]
     assert "video:BV1xx411c7mD" in captured["prompt_text"]

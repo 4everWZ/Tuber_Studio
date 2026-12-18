@@ -25,13 +25,13 @@ from ....persona.memory.fictional_life import FictionalLifeService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
-from ..mentions import MENTION_REQUESTS, mention_requests
+from ..mentions import mention_requests
 from .dedup import (
-    apply_auto_source_dedup_guard,
     build_recent_post_entries,
     check_quiet_gate,
     filter_auto_dynamic_sources,
     find_related_posts,
+    guard_auto_dynamic,
     has_enabled_closeout_schedule,
     recent_consumed_source_ids,
 )
@@ -44,6 +44,7 @@ from .materials import (
     reflections,
     source_links,
 )
+from .mention_intent import invitation_options
 from .observation_sources import public_observation_sources
 from .repository import (
     MAX_SAFE_INTEGER,
@@ -52,6 +53,7 @@ from .repository import (
     _json,
 )
 from .turns import (
+    DYNAMIC_DRAFT_TOOL,
     check_story_generation,
     dynamic_decision_messages,
     evaluate_native_dynamic,
@@ -361,13 +363,13 @@ class DynamicsEvaluatorMixin:
             raise ValueError("列表数量超出范围")
         return value
 
-    def _recent_public_posts(self, character):
+    def _recent_public_posts(self, character, *, account_id=None):
         _, preference = self._memory_preference()
         candidates = self.store.all(
             "SELECT * FROM dynamic_posts WHERE status='published' AND account_id=? "
             "AND character_id=? AND character_version=? AND json_extract(receipt,'$.dynamic_id') IS NOT NULL "
             "ORDER BY published_at DESC, id DESC LIMIT 12",
-            (self._source_account(), character["id"], character["version"]),
+            (self._source_account() if account_id is None else account_id, character["id"], character["version"]),
         )
         return build_recent_post_entries(
             candidates,
@@ -403,7 +405,7 @@ class DynamicsEvaluatorMixin:
                     "items": {"type": "string", **({"enum": [source["id"] for source in sources]} if sources else {})},
                 },
                 "link_source_ids": {"type": "array", "items": {"type": "string"}},
-                "mentions": MENTION_REQUESTS,
+                "invitations": DYNAMIC_DRAFT_TOOL["parameters"]["properties"]["invitations"],
                 "points": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                            "required": ["text", "source_ids"], "properties": {
                                "text": {"type": "string", "minLength": 1, "maxLength": 300},
@@ -424,7 +426,8 @@ class DynamicsEvaluatorMixin:
             "source_ids",
             "next_evaluation_seconds",
         }
-        if not required <= data.keys() or data.keys() - required - {"link_source_ids", "illustration", "mentions", "points"}:
+        optional = {"link_source_ids", "illustration", "mentions", "invitations", "points"}
+        if not required <= data.keys() or data.keys() - required - optional:
             raise ValueError("模型决定字段无效")
         if data["action"] not in {"post", "wait"}:
             raise ValueError("模型决定动作无效")
@@ -460,7 +463,7 @@ class DynamicsEvaluatorMixin:
             raise ValueError("模型下次评估间隔无效")
         if data["action"] == "post":
             data["content"] = validate_text(data["content"])
-        elif data["content"] != "" or links or mentions or points or illustration not in (None, "none"):
+        elif data["content"] != "" or links or mentions or data.get("invitations") or points or illustration not in (None, "none"):
             raise ValueError("等待决定不得包含待发布正文")
         return data | {"link_source_ids": links, "illustration": illustration, "mentions": mentions, "points": points}
 
@@ -634,15 +637,15 @@ class DynamicsEvaluatorMixin:
                     return self._save_decision(char, manual, base, [])
             current_time = saved_context.get("current_time") or datetime.now().astimezone().isoformat()
             memory_preference = authorization["memory_preference"]
+            recent_posts = self._recent_public_posts(char, account_id=evaluation_account)
             messages = dynamic_decision_messages(
                 char,
-                self._recent_public_posts(char),
+                recent_posts,
                 [],
                 current_time=current_time,
             )
             messages = identity_messages(messages, generation_identity)
             selected, selection_failed = None, False
-            consumed_ids: set[str] = set()
             try:
                 if _resume:
                     sources = saved_context["sources"]
@@ -730,7 +733,7 @@ class DynamicsEvaluatorMixin:
                             self,
                             char=char,
                             evaluation_account=evaluation_account,
-                            recent_posts=self._recent_public_posts(char),
+                            recent_posts=recent_posts,
                             related_posts=self._related_posts(char, evaluation_account, sources),
                             public_sources=public_sources,
                             unified_public=[],
@@ -768,6 +771,8 @@ class DynamicsEvaluatorMixin:
                             ):
                                 payload["activity_state"] = activity_summary
                         payload["public_sources"] = public_sources
+                        if options := invitation_options(self, public_sources, evaluation_account, char):
+                            payload["invitation_options"] = options
                         account = getattr(self.account, "display_account_id", lambda: "")()
                         payload["related_posts"] = self._related_posts(char, account, sources)
                         messages[1]["content"] = _json(payload)
@@ -817,8 +822,10 @@ class DynamicsEvaluatorMixin:
                             reuse_completed=True,
                             allow_web_fetch=True,
                         )
-                    if not manual and not _resume and consumed_ids:
-                        data = apply_auto_source_dedup_guard(data, consumed_ids)
+                    if not manual:
+                        data = guard_auto_dynamic(
+                            self.store, data, account_id=evaluation_account, character_id=char["id"], sources=sources,
+                        )
                     data["presentation"] = await self._presentation(data, public_sources)
                     if not authorized(include_enabled=False):
                         raise ValueError("动态素材或账号已变化")
@@ -847,7 +854,9 @@ class DynamicsEvaluatorMixin:
                 data["evaluation_account_id"] = evaluation_account
                 if self._character()["id"] != char["id"] or self._character()["version"] != char["version"]:
                     raise ValueError("人物版本已变化")
-                output_review = data.get("source_review")
+                output_review = "；".join(filter(None, (
+                    data.get("source_review"), data["presentation"].get("mention_review"),
+                ))) or None
                 if data["action"] == "post" and operation_output_diagnostics(data["content"])["needs_review"]:
                     repetition = "长正文含大量重复段落，保留原文待审"
                     output_review = "；".join(filter(None, (output_review, repetition)))
@@ -911,6 +920,7 @@ class DynamicsEvaluatorMixin:
                 and self.policy()["auto_publish"]
                 and not selection_failed
                 and not output_review
+                and not data["presentation"].get("mention_review")
                 and not data["presentation"]["pending_mentions"]
             ):
                 self._automatic_post_id = decision["post_id"]

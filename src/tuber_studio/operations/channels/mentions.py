@@ -17,6 +17,7 @@ __all__ = [
     "mention_participants",
     "mention_requests",
     "rebase_mentions",
+    "retained_mentions",
     "revision_payload",
 ]
 
@@ -100,6 +101,21 @@ def rebase_mentions(text, mentions):
     requests = [{"label": "@" + item["name"], "account": item["uid"]} for item in mentions]
     return [original | {"start": start, "end": end}
             for original, (_, start, end) in zip(mentions, _ranges(text, requests), strict=True)]
+
+
+def retained_mentions(text, mentions):
+    """A caption edit may keep or remove previous targets. New names are plain text."""
+    retained = []
+    for item in mentions:
+        label = "@" + item["name"]
+        occurrences = list(re.finditer(rf"{re.escape(label)}(?!\w)", text))
+        if not occurrences:
+            continue
+        if len(occurrences) > 1:
+            raise ValueError("改稿中同一个 @ 昵称出现多次，请重新确认提及位置")
+        match = occurrences[0]
+        retained.append(item | {"start": match.start(), "end": match.end()})
+    return sorted(retained, key=lambda item: item["start"])
 
 
 def revision_payload(payload, text):
