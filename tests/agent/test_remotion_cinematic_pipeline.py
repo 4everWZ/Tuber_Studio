@@ -38,10 +38,12 @@ from tuber_studio.agent.skills.remotion_video import (
     assert_public_video_sources,
     generate_remotion_project,
     plan_video_script,
+    remotion_tool_schemas,
 )
 from tuber_studio.app import create_app
 from tuber_studio.core.editorial import assess_editorial_channel
 from tuber_studio.operations.channels.dynamics import dynamic_decision_messages
+from tuber_studio.operations.channels.dynamics.turns import DYNAMIC_DRAFT_TOOL, DYNAMIC_TOOL_NAMES
 
 
 def _make_png_bytes(color: tuple[int, int, int] = (56, 189, 248), size: tuple[int, int] = (64, 36)) -> bytes:
@@ -220,7 +222,11 @@ def test_editorial_channel_triage_and_prompt_boundaries(settings):
         [],
         current_time="2026-11-26T12:00:00Z",
     )
-    assert "视频成片" in dyn_msgs[0]["content"]
+    # The compatibility prompt chooses publication or deferral. Native dynamic
+    # drafting must have no access to the video planner, renderer or submitter.
+    assert all(action in dyn_msgs[0]["content"] for action in ("post", "wait"))
+    video_tools = {tool["name"] for tool in remotion_tool_schemas()}
+    assert video_tools and video_tools.isdisjoint({*DYNAMIC_TOOL_NAMES, DYNAMIC_DRAFT_TOOL["name"]})
 
 
 def test_deep_research_allowlist_and_loopback_capture_guard(tmp_path):
