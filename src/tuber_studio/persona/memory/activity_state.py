@@ -50,6 +50,13 @@ def _snippet(text: Any, limit: int = 80) -> str:
     return cleaned[: max(1, limit - 1)].rstrip() + "…"
 
 
+def _as_of(clauses, params, timestamp, now):
+    if timestamp != "rowid":
+        clauses.append(f"{timestamp} <= ?")
+        params.append(now)
+    return f"WHERE {' AND '.join(clauses)} " if clauses else ""
+
+
 class AlwaysOnActivityService:
     """Builds factual, scope-isolated activity snapshots and concise prompt summaries from SQLite."""
 
@@ -75,11 +82,11 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("character_id = ?")
             params.append(character_id)
-        if account_id and "account_id" in cols:
+        if "account_id" in cols:
             clauses.append("account_id = ?")
             params.append(account_id)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         order_col = "updated_at" if "updated_at" in cols else "rowid"
+        where = _as_of(clauses, params, order_col, now_ts)
         rows = self.store.all(
             f"SELECT * FROM browsing_video_progress {where}ORDER BY {order_col} DESC LIMIT ?",
             (*params, max(1, int(limit))),
@@ -131,7 +138,7 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("character_id = ?")
             params.append(character_id)
-        if account_id and "account_id" in cols:
+        if "account_id" in cols:
             clauses.append("account_id = ?")
             params.append(account_id)
         ts_expr = "COALESCE(published_at, updated_at, created_at)" if {
@@ -139,8 +146,9 @@ class AlwaysOnActivityService:
             "updated_at",
             "created_at",
         } <= cols else "rowid"
+        where = _as_of(clauses, params, ts_expr, now_ts)
         rows = self.store.all(
-            f"SELECT * FROM dynamic_posts WHERE {' AND '.join(clauses)} ORDER BY {ts_expr} DESC LIMIT ?",
+            f"SELECT * FROM dynamic_posts {where}ORDER BY {ts_expr} DESC LIMIT ?",
             (*params, max(1, int(limit))),
         )
         items: list[dict[str, Any]] = []
@@ -187,8 +195,8 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("character_id = ?")
             params.append(character_id)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         order_col = "started_at" if "started_at" in cols else "rowid"
+        where = _as_of(clauses, params, order_col, now_ts)
         rows = self.store.all(
             f"SELECT * FROM sessions {where}ORDER BY {order_col} DESC LIMIT ?",
             (*params, max(1, int(limit))),
@@ -203,8 +211,8 @@ class AlwaysOnActivityService:
             if has_jobs and sid:
                 stat = self.store.one(
                     "SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM jobs "
-                    "WHERE session_id = ? AND status = 'completed'",
-                    (sid,),
+                    "WHERE session_id = ? AND status = 'completed' AND updated_at <= ?",
+                    (sid, now_ts),
                 )
                 if stat:
                     completed_turns = int(_row_val(stat, "cnt", 0) or 0)
@@ -251,11 +259,11 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("(character_id = ? OR character_id = '')")
             params.append(character_id)
-        if account_id and "account_id" in cols:
+        if "account_id" in cols:
             clauses.append("(account_id = ? OR account_id = '')")
             params.append(account_id)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         ts_col = next((c for c in ("updated_at", "created_at", "recorded_at", "at") if c in cols), "rowid")
+        where = _as_of(clauses, params, ts_col, now_ts)
         rows = self.store.all(
             f"SELECT * FROM game_milestones {where}ORDER BY {ts_col} DESC LIMIT ?",
             (*params, max(1, int(limit))),
@@ -310,11 +318,11 @@ class AlwaysOnActivityService:
         if character_id and "character_id" in cols:
             clauses.append("character_id = ?")
             params.append(character_id)
-        if account_id and "account_id" in cols:
+        if "account_id" in cols:
             clauses.append("account_id = ?")
             params.append(account_id)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         ts_col = next((c for c in ("updated_at", "created_at") if c in cols), "rowid")
+        where = _as_of(clauses, params, ts_col, now_ts)
         rows = self.store.all(
             f"SELECT * FROM always_on_goals {where}ORDER BY {ts_col} DESC LIMIT ?",
             (*params, max(1, int(limit))),

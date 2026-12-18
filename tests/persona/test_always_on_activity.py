@@ -298,6 +298,12 @@ def test_always_on_activity_service_owner_vs_public_isolation(store):
 
     owner_snap = svc.snapshot("star_host", scope="owner", account_id="acc1", tz_name="Asia/Taipei", now=fixed_ts)
     assert owner_snap["scope"] == "owner"
+    no_account = svc.snapshot("star_host", scope="owner", account_id="", now=fixed_ts)
+    assert not any(no_account[key] for key in ("recent_watches", "recent_dynamics", "active_goals", "game_milestones"))
+    earlier = svc.snapshot("star_host", scope="owner", account_id="acc1", now=fixed_ts - 86400)
+    assert not any(earlier[key] for key in (
+        "recent_watches", "recent_dynamics", "active_goals", "game_milestones", "recent_live_sessions",
+    ))
     assert len(owner_snap["active_goals"]) == 1
     assert owner_snap["active_goals"][0]["title"] == "号主私有目标：筹备下周联动企划"
     assert "号主私有目标：筹备下周联动企划" in owner_snap["summary"]
