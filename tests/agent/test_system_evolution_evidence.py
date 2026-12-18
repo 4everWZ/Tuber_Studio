@@ -136,27 +136,35 @@ async def test_provider_transitions_project_only_active_epoch_evidence_and_isola
     await asyncio.sleep(0)
     changed, = facts()
     assert changed["kind"] == "configuration" and "前台推理" in changed["fact"]
+    assert "只确认了设置变化" in changed["fact"] and "速度未知" in changed["fact"]
     assert "private-next" not in str(changed) and "改善" not in str(changed)
     assert facts(character_id="other") == facts(account_id="other") == facts(account_id="") == []
     runtime.connection_probe.set_result({"available": False, "error": "private-error"})
     await asyncio.sleep(0)
     failed, original = facts()
-    assert original == changed and failed["kind"] == "probe" and "没通过" in failed["fact"]
+    assert original["source_id"] == changed["source_id"] and "只确认" not in original["fact"]
+    assert failed["kind"] == "probe" and "当前这套" in failed["fact"] and "没通过" in failed["fact"]
+    assert "还没有成功生成" in failed["fact"]
     assert "private-" not in str(failed)
     runtime.llm.last_finish_reason = "stop"
     runtime.llm.last_content_characters = 42
     runtime.llm.last_usage = {"prompt_tokens": 37}
     registry.capture_capabilities(**who)
-    trial, *_ = facts()
+    trial, *past = facts()
+    assert all("还没有成功生成" not in item["fact"] for item in past)
+    assert "还没有拿同一道题" in trial["fact"]
     assert trial["kind"] == "trial" and "生成返回" in trial["fact"]
     assert len(ledger.query_public(**who)) == 1
     assert "private-" not in json.dumps(ledger.query_owner(**who))
+    assert ledger.archive(trial["source_id"])
+    assert "还没有成功生成" in facts()[0]["fact"]
     runtime.settings.data["omni"]["model"] = "original"
     runtime.llm = _provider("original")
     runtime.connection_probe = asyncio.get_running_loop().create_future()
     observe_capabilities(runtime)
     rollback, = facts()
     assert rollback["kind"] == "rollback" and "切回" in rollback["fact"]
+    assert "刚撤回的那套没通过" in rollback["fact"] and "没有写谁决定" in rollback["fact"]
     assert ledger.archive(rollback["source_id"])
     assert facts() == []
     runtime.connection_probe.cancel()

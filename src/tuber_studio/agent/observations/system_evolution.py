@@ -180,14 +180,18 @@ def _model_diffs(previous, current):
         if changed:
             evidence["configuration"] = "restored" if restored else "changed"
             subject = "模型设置" if model_changed else "接入点"
-            facts.append(f"我的{label}{subject}" + ("切回了上一次的选择。" if restored else "换了。"))
-            if restored and old.get("reachable") is False:
-                evidence["previous_probe_failed"] = True
-                facts.append("切回之前，上一次连接检查没通过。")
+            if restored:
+                facts.append(f"刚换上的{label}{subject}已撤回，现在切回了更换前的那套。")
+                if old.get("reachable") is False:
+                    evidence["previous_probe_failed"] = True
+                    facts.append("刚撤回的那套没通过连接检查。")
+                facts.append("记录里没有写谁决定切回、出于什么原因。")
+            else:
+                facts.append(f"我的{label}{subject}换了。")
         reachable = state.get("reachable")
         if reachable is not None and (changed or reachable != old.get("reachable")):
             evidence["reachable"] = reachable
-            facts.append(f"这次{label}连接检查" + ("通过了。" if reachable else "没通过。"))
+            facts.append(f"切换后，当前这套{label}设置的连接检查" + ("通过了。" if reachable else "没通过。"))
         if state.get("generated") and (changed or not old.get("generated")):
             evidence["generated"] = True
             facts.append(f"这套{label}设置下，已有一次实际生成返回了内容。")
@@ -208,6 +212,15 @@ def _model_diffs(previous, current):
             "surface_policy": "digest_only",
             "tags": ["model_change"],
         }
+
+
+def _verification_stage(events: list[dict[str, Any]]) -> str:
+    """Only live evidence within the requested time window can support a claim."""
+    if any(event.get("generated") is True for event in events):
+        return "还没有拿同一道题对照两套设置的输出和耗时。"
+    if not any("reachable" in event for event in events):
+        return "目前只确认了设置变化，连接和生成都还没有实测结果，效果和速度未知。"
+    return "当前设置还没有成功生成的记录，实际效果和速度未知。"
 
 
 def translate_capability_diff(
@@ -416,16 +429,17 @@ class SystemEvolutionPlugin:
         omni = getattr(self._settings, "data", {}).get("omni", {})
         # Settings may have changed while collection was disabled. Never carry old trials forward.
         active = _model_snapshot(current, {}, omni) if omni else states
+        records = [row for row in records if row["character_id"] == ctx.character_id
+                   and row["account_id"] == ctx.account_id and row["source_plugin_id"] == self.meta.id
+                   and row["occurred_at"] <= ctx.now_ts]
         facts = []
         seen = set()
         for row in records:
-            if (row["character_id"] != ctx.character_id or row["account_id"] != ctx.account_id
-                    or row["source_plugin_id"] != self.meta.id or row["occurred_at"] > ctx.now_ts):
-                continue
             evidence = row["evidence"]
             lane = evidence.get("lane")
+            fact = row["plain_fact"]
             if lane:
-                if lane not in active or evidence.get("epoch") != active[lane].get("epoch"):
+                if lane not in active or "epoch" not in evidence or evidence["epoch"] != active[lane].get("epoch"):
                     continue
                 if evidence.get("configuration") == "restored":
                     kind = "rollback"
@@ -437,6 +451,12 @@ class SystemEvolutionPlugin:
                     kind = "configuration"
                 if (lane, kind) in seen:
                     continue
+                if not any(previous == lane for previous, _ in seen):
+                    events = (item["evidence"] for item in records)
+                    fact += _verification_stage([
+                        event for event in events
+                        if event.get("lane") == lane and event.get("epoch") == evidence["epoch"]
+                    ])
                 seen.add((lane, kind))
             elif evidence.get("capability"):
                 kind = "capability"
@@ -444,7 +464,7 @@ class SystemEvolutionPlugin:
                 # Legacy records can contain conclusions inferred from a version alone.
                 continue
             facts.append(OwnerExperience(
-                source_id=row["id"], occurred_at=row["occurred_at"], kind=kind, fact=row["plain_fact"],
+                source_id=row["id"], occurred_at=row["occurred_at"], kind=kind, fact=fact,
             ))
         if ctx.account_id and self._image_trials_provider is not None:
             trials = self._image_trials_provider()
