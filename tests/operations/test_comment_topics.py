@@ -253,3 +253,24 @@ async def test_reread_of_published_comment_never_reuses_previous_main_decision_a
     await browsing.active[result["id"]]
     assert [i["id"] for i in browsing.intents()] == [first["id"]]
     assert len(browsing.adapter.sent) == 1
+
+
+async def test_changing_only_mention_or_editing_back_to_the_original_cannot_open_a_new_topic(browsing, session):
+    _, _, create = session
+    first = create(submission(0))
+    await publish(browsing, first)
+
+    duplicate = submission(1, first["id"])
+    duplicate.text = first["text"] + " @同学"
+    duplicate._mention_selection = {"mentions": [{
+        "start": len(first["text"]) + 1, "end": len(duplicate.text), "name": "同学", "uid": "25",
+    }]}
+    assert not create(duplicate)
+
+    second = create(submission(1, first["id"]))
+    browsing.review(second["id"], "edit", first["text"])
+    browsing.review(second["id"], "approve")
+    with pytest.raises(ValueError, match="相同评论正文"):
+        await browsing.publish(second["id"])
+    assert len(browsing.adapter.sent) == 1
+    assert len(browsing.store.all("SELECT token FROM account_writes")) == 1

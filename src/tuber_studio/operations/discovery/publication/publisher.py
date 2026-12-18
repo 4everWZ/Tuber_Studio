@@ -16,6 +16,7 @@ from ...channels.attachments.attachments import (
     row_ref,
     wait_decision,
 )
+from ...channels.comments.delivery import submit_delegated_comment
 from ...channels.comments.materials import (
     model_comment_materials,
     validate_comment_material_sources,
@@ -45,6 +46,7 @@ from .verification import (
 )
 
 PUBLICATION_CHANNELS = {
+    "submit_delegated_comment": submit_delegated_comment,
     "TEXT_ONLY_IMAGE": TEXT_ONLY_IMAGE,
     "checked_image": checked_image,
     "comment_attachment_allowed": comment_attachment_allowed,
@@ -82,7 +84,11 @@ class DiscoveryPublisher(IntentPublisher):
         )
 
     def _publication_binding(self, row, character, metadata):
-        return intent_publication_binding(self, row, character, metadata)
+        binding = intent_publication_binding(self, row, character, metadata)
+        if delegation := row["target"].get("delegation_id"):
+            binding["source"]["delegation_id"] = delegation
+            binding["target"]["bvid"] = row["target"]["bvid"]
+        return binding
 
     def _has_legacy_binding(self, intent):
         return has_legacy_binding(self, intent)

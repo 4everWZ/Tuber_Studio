@@ -41,6 +41,35 @@ def _object(raw):
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _wording(text, target):
+    # Changing only the bound mention cannot turn a comment into a new observation.
+    for mention in reversed(target.get("mentions") or []):
+        if not isinstance(mention, dict):
+            continue
+        start, end = mention.get("start"), mention.get("end")
+        if (type(start) is int and type(end) is int and 0 <= start < end <= len(text)
+                and text[start:end] == "@" + str(mention.get("name", ""))):
+            text = text[:start] + text[end:]
+    return _normalized(text)
+
+
+def _repeated(rows, target, text, *, exclude=None):
+    wording = _wording(text, target)
+    return any(
+        record["id"] != exclude and _wording(record["text"] or "", _object(record["target"])) == wording
+        for record in rows
+    )
+
+
+def verify_topic_copy(browsing, row):
+    """A replacement in manual review or recovery must still be distinct at admission."""
+    target = row["target"]
+    if target.get("topic") and target.get("bvid"):
+        rows = _rows(browsing, row, target["bvid"])
+        if _repeated(rows, target, row["text"], exclude=row["id"]):
+            raise ValueError("该视频已有相同评论正文，请核对原话题")
+
+
 def _history(rows, bvid):
     history = []
     for record in rows:
@@ -157,7 +186,7 @@ def plan_topic(browsing, row, target, response, segments):
         if claim and (claim.relation != "independent" or claim.previous_intent_id):
             return None
         return TopicPlan("top_level", "top-level", target, rows, content_hash(topic["anchor"]) if topic else "")
-    if any(_normalized(record["text"] or "") == _normalized(response.text) for record in rows):
+    if _repeated(rows, target, response.text):
         return None
     for record in rows:
         previous = _object(record["target"])

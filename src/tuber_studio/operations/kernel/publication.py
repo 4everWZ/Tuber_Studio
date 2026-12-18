@@ -13,8 +13,10 @@ from ...core.text import comment_body_issue, validate_comment_body, validate_ope
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import PublishUncertain
 from . import sends as _sends
+from .comment_topics import verify_topic_copy
 from .context import read_round
 from .control import canonical_intent
+from .delegation import SingleUseGrant, install_delegations
 from .feedback import FeedbackPublication, PublicationContext
 from .intent_creation import _COMMENT_KINDS, IntentCreationMixin
 from .quotas import send_coin_with_quota
@@ -33,6 +35,7 @@ class IntentPublisher(IntentCreationMixin):
         self.browsing = browsing
         self.channels = channels if channels is not None else getattr(browsing, "publication_channels", None) or {}
         self._visibility_tasks: dict[str, asyncio.Task] = {}
+        install_delegations(browsing.store.db)
         browsing.store.execute("""CREATE TABLE IF NOT EXISTS browsing_reply_coverage(
             account_id TEXT,character_id TEXT,source_key TEXT,intent_id TEXT NOT NULL REFERENCES browsing_intents(id) ON DELETE CASCADE,
             PRIMARY KEY(account_id,character_id,source_key))""")
@@ -429,7 +432,7 @@ class IntentPublisher(IntentCreationMixin):
     async def _reconcile(self, identity):
         raise NotImplementedError
 
-    async def publish(self, identity, *, automatic=False):
+    async def publish(self, identity, *, automatic=False, grant: SingleUseGrant | None = None):
         comment_payload = self._channel("comment_payload")
         require_comment_attachment = self._channel("require_comment_attachment")
         row_ref = self._channel("row_ref")
@@ -438,6 +441,10 @@ class IntentPublisher(IntentCreationMixin):
         row = self.browsing.repo.decode(
             self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
         )
+        if grant is not None:
+            if automatic or not row or row["kind"] not in _COMMENT_KINDS:
+                raise ValueError("单次委派只能用于指定评论")
+            grant.verify(self.browsing, row)
         if row and row["status"] in {"pending_review", "approved"}:
             require_comment_attachment("browsing", row, row_ref(row))
         if automatic and row:
@@ -472,6 +479,7 @@ class IntentPublisher(IntentCreationMixin):
                     prepare=lambda: self._publication_context(identity, automatic),
                     send=lambda ticket, binding, body_hash: self._publish_once(
                         identity,
+                        grant=grant,
                         automatic=automatic,
                         revision_ticket=ticket,
                         binding=binding,
@@ -528,7 +536,7 @@ class IntentPublisher(IntentCreationMixin):
         raise NotImplementedError
 
     async def _publish_once(
-        self, identity, *, automatic=False, revision_ticket=None, binding=None, body_hash=None
+        self, identity, *, automatic=False, revision_ticket=None, binding=None, body_hash=None, grant=None
     ):
         comment_image = self._channel("comment_image")
         comment_payload = self._channel("comment_payload")
@@ -543,9 +551,11 @@ class IntentPublisher(IntentCreationMixin):
             row = self.browsing.repo.decode(
                 self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
             )
-            required = "pending_review" if automatic else "approved"
+            required = "pending_review" if automatic or grant is not None else "approved"
             if not row or row["status"] != required:
                 raise ValueError("候选未获授权或已提交")
+            if grant is not None:
+                grant.verify(self.browsing, row)
             if automatic and not row["auto_authorized"]:
                 raise ValueError("该候选不能自动发送")
             is_like = row["kind"] == "comment_like"
@@ -650,6 +660,8 @@ class IntentPublisher(IntentCreationMixin):
                     raise ValueError("准备期间候选或审核状态已变化，保留最新状态")
                 if automatic:
                     self.browsing.sends.assert_ready("browsing", identity)
+                if grant is not None:
+                    grant.verify(self.browsing, fresh)
                 self.browsing.sends.assert_approval("browsing", identity, fresh, payload)
                 if automatic and not self._action_allowed(row["kind"], self.browsing.effective()):
                     raise ValueError("自动回应授权已停止")
@@ -676,6 +688,17 @@ class IntentPublisher(IntentCreationMixin):
                     )
                 return True
 
+            def admit(ticket):
+                verify_topic_copy(self.browsing, row)
+                self._reserve_daily_reply(ticket, row)
+                if grant is not None:
+                    grant.consume(self.browsing, row, ticket)
+                if not self.browsing.store.db.execute(
+                    "UPDATE browsing_intents SET status='publishing',updated_at=? WHERE id=? AND status=?",
+                    (time.time(), identity, required),
+                ).rowcount:
+                    raise ValueError("提交前候选状态已变化")
+
             def before_send():
                 nonlocal token
                 authorize()
@@ -691,11 +714,7 @@ class IntentPublisher(IntentCreationMixin):
                     binding=actual_binding,
                     content_hash=content_hash(payload),
                     revision_ticket=revision_ticket,
-                    admission_hook=lambda ticket: self._reserve_daily_reply(ticket, row),
-                )
-                self.browsing.store.execute(
-                    "UPDATE browsing_intents SET status='publishing',updated_at=? WHERE id=?",
-                    (time.time(), identity),
+                    admission_hook=admit,
                 )
 
             receipt = None
@@ -725,6 +744,10 @@ class IntentPublisher(IntentCreationMixin):
                         limit=int(eff.get("daily_coin_limit", 5)), timezone=str(eff.get("business_timezone") or "Asia/Taipei"),
                         before_send=before_send,
                     )
+                elif row["target"].get("delegation_id"):
+                    receipt = await self._channel("submit_delegated_comment")(
+                        self.browsing, row, payload, before_send=before_send
+                    )
                 elif row["kind"] == "top_level":
                     receipt = await self.browsing.adapter.publish_top_level(row["target"], row["text"], before_send=before_send, **options)
                 else:
@@ -738,20 +761,21 @@ class IntentPublisher(IntentCreationMixin):
                     raise PublishUncertain("没有有效一次提交回执")
                 if is_dynamic_like and not await self._verify_dynamic_like(row["target"]):
                     raise PublishUncertain("动态点赞已受理，等状态读回")
-                if payload.get("mentions"):
+                if payload.get("mentions") or row["target"].get("delegation_id"):
+                    pending = "评论已受理，提及待核对" if payload.get("mentions") else "委派评论已受理，待核对"
                     self.browsing.operations.finish(token, "uncertain", receipt=receipt)
                     self.browsing.store.execute(
                         "UPDATE browsing_intents SET status='publish_uncertain',receipt=?,error=?,updated_at=? WHERE id=?",
-                        (dump(receipt), "评论已受理，提及待核对", time.time(), identity),
+                        (dump(receipt), pending, time.time(), identity),
                     )
                     FeedbackPublication(
                         self.browsing.runtime, self.browsing.store, self.browsing.operations
-                    ).record_unknown("browsing", identity, token, actual_binding, payload, "评论已受理，提及待核对")
+                    ).record_unknown("browsing", identity, token, actual_binding, payload, pending)
                     if await self._reconcile(identity) is not None:
                         return self.browsing.repo.decode(
                             self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
                         )
-                    raise UnknownPublication("评论已受理，提及待核对", token)
+                    raise UnknownPublication(pending, token)
             except UnknownPublication:
                 raise
             except BaseException as error:

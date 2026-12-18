@@ -28,6 +28,10 @@ OperationsPolicy.max_recoveries默认8，可配置0..64，0关闭平台明确拒
 
 ## 回执与管理接口
 
+单次委派按原始请求号记录在 `operation_delegations`，绑定原话摘要、会话身份、候选快照及发送令牌。重复到达只读原记录。原始写入尝试保留当时状态，当前结论取 `operation_write_attempts.resolved_status`。真实提及须回读预期 UID，匿名复查得到 `public_visible` 后才报告公开可见。
+
+取消或重启不能凭数据库中的候选重建发送授权。准备阶段取消时也保留原请求号。发送过程中中断且还没写回续跑记录时，按原令牌、来源、目标和正文快照恢复只读核对。任何不一致保留待查。回退到不理解多话题或委派的版本前，先停止相关写入，核清在途提交与待审候选，备份运行库并保留原回执和新关联表。未核清的账号保持停写。
+
 主评生成检查点绑定当时的话题历史和原片依据。恢复时重新核对已发、待审、在途和未知记录，沿用[回访规则](autonomous-browsing.md#回访时怎样决定另开主评)。旧检查点不能越过后来取得的话题占位。缺少可核实依据时保留历史，不猜测其话题。
 
 认证管理API提供GET／PUT /api/operations/recovery-policy和POST /api/operations/continuations/{channel}/{local_id}/resume。恢复由原服务重新核验目标、来源与角色。未知发送分支只读核对原账号／目标／正文及真实回执；唯一正向命中追加resolution并完成本地记录，not_found、unsupported或核对失败保留未知。已保存正向resolution后本地记录失败，可再次只读核对并幂等完成本地记录，独立保留当前可见性。生成检查点可经原任务队列以只读预览继续。

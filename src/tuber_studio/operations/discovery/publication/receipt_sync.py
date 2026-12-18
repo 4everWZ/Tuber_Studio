@@ -2,8 +2,40 @@
 
 import time
 
+from ....core.channel_plugins import VIDEO_COMMENT_CHANNEL
 from ....core.store import dump
+from ...channels.comments.delivery import public_comment_target
+from ...kernel.delegation import submitted_snapshot
 from ...kernel.feedback import FeedbackPublication
+
+
+def _interrupted_attempt(publisher, row):
+    """Find the exact write if the process stopped before recording the continuation."""
+    browsing = publisher.browsing
+    delegation = row["target"].get("delegation_id")
+    if delegation:
+        saved = browsing.store.one(
+            "SELECT token,snapshot FROM operation_delegations "
+            "WHERE intent_id=? AND assignment=? AND state='submitted'",
+            (row["id"], delegation),
+        )
+        if not saved or saved["snapshot"] != submitted_snapshot(row):
+            return None
+    elif publisher._has_legacy_binding(row):
+        saved = browsing.store.one(
+            """SELECT token FROM operation_write_attempts WHERE account_id=? AND character_id=?
+               AND intent=? AND resolved_status='uncertain' ORDER BY started_at DESC LIMIT 1""",
+            (row["account_id"], row["character_id"], row["source_key"]),
+        )
+    else:
+        return None
+    attempt = browsing.operations.get_attempt(saved["token"]) if saved else None
+    if not attempt or attempt["resolved_status"] != "uncertain":
+        return None
+    source = (attempt.get("binding") or {}).get("source")
+    if not isinstance(source, dict) or source.get("local_id") != row["id"] or source.get("delegation_id") != delegation:
+        return None
+    return attempt
 
 
 async def reconcile_intent(publisher, identity):
@@ -11,25 +43,14 @@ async def reconcile_intent(publisher, identity):
     comment_payload = publisher._channel("comment_payload")
     feedback = FeedbackPublication(publisher.browsing.runtime, publisher.browsing.store, publisher.browsing.operations)
     if not feedback.coordinator.find("browsing", identity):
-        intent = publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
-        if intent and intent["status"] == "publish_uncertain" and publisher._has_legacy_binding(intent):
-            saved = publisher.browsing.store.one(
-                """SELECT token FROM operation_write_attempts WHERE account_id=? AND character_id=?
-                   AND intent=? AND resolved_status='uncertain' ORDER BY started_at DESC LIMIT 1""",
-                (intent["account_id"], intent["character_id"], intent["source_key"]),
+        intent = publisher.browsing.repo.decode(
+            publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
+        )
+        if intent and intent["status"] == "publish_uncertain" and (attempt := _interrupted_attempt(publisher, intent)):
+            feedback.record_unknown(
+                "browsing", identity, attempt["token"], attempt["binding"],
+                comment_payload(intent, publisher.browsing.runtime, "browsing"), "恢复发送回执核对",
             )
-            if saved:
-                attempt = publisher.browsing.operations.get_attempt(saved["token"])
-                source = ((attempt or {}).get("binding") or {}).get("source")
-                if isinstance(source, dict) and source.get("local_id") == identity:
-                    feedback.record_unknown(
-                        "browsing",
-                        identity,
-                        attempt["token"],
-                        attempt["binding"],
-                        comment_payload(publisher.browsing.repo.decode(intent), publisher.browsing.runtime, "browsing"),
-                        "恢复发送回执核对",
-                    )
 
     async def read(row, attempt):
         intent_row = publisher.browsing.repo.decode(
@@ -71,6 +92,22 @@ async def reconcile_intent(publisher, identity):
             and not (attempt["receipt"] or {}).get("rpid")
         ):
             return {"status": "unsupported", "reason": "image_receipt_required"}
+        if row["binding"].get("source", {}).get("delegation_id"):
+            registry = publisher.browsing.runtime.plugins.get_registry("channel")
+            if registry is None:
+                return {"status": "unsupported", "reason": "channel_unavailable"}
+            sent = row["feedback"]["sent_payload"]
+            target = public_comment_target(row["binding"]["target"] | {"mentions": sent.get("mentions", [])})
+            result = await registry.reconcile(
+                VIDEO_COMMENT_CHANNEL, target,
+                author_uid=row["binding"]["account_id"], text=sent["text"],
+                started_at=attempt["started_at"], receipt=attempt["receipt"],
+            )
+            if result.status == "verified":
+                verification = result.verification or {}
+                status = "not_visible" if verification.get("status") == "not_visible" else "visible"
+                return verification | {"status": status, "receipt": result.receipt}
+            return {"status": "check_failed", "reason": result.reason}
         if not hasattr(publisher.browsing.adapter, "reconcile_publication"):
             return {"status": "unsupported"}
         return await publisher.browsing.adapter.reconcile_publication(
@@ -82,18 +119,24 @@ async def reconcile_intent(publisher, identity):
         )
 
     def commit(receipt, verification):
-        intent_row = publisher.browsing.store.one("SELECT kind FROM browsing_intents WHERE id=?", (identity,))
+        intent_row = publisher.browsing.store.one(
+            "SELECT kind,json_extract(target,'$.delegation_id') AS delegation FROM browsing_intents WHERE id=?",
+            (identity,),
+        )
         is_comment = bool(intent_row and intent_row["kind"] in ("top_level", "reply_public"))
         has_verifier = callable(getattr(publisher.browsing.adapter, "verify_publication", None))
         status = verification["status"]
-        if is_comment and has_verifier and status == "visible":
-            status = "pending_recheck"
+        if is_comment and (status == "visible" or intent_row["delegation"]):
+            if has_verifier:
+                status = "pending_recheck"
+            elif intent_row["delegation"] and status == "visible":
+                status = "not_checked"
         publisher.browsing.store.execute(
             "UPDATE browsing_intents SET status='published',receipt=?,visibility=?,visibility_checked_at=?,visibility_detail=?,error=NULL,updated_at=? WHERE id=?",
             (
                 dump(receipt),
                 status,
-                None if status == "pending_recheck" else verification.get("checked_at") or time.time(),
+                None if status in {"pending_recheck", "not_checked"} else verification.get("checked_at") or time.time(),
                 dump(verification),
                 time.time(),
                 identity,
