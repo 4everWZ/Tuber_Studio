@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import datetime
 
+from ...core.live_plugins import LIVE_SOURCE_PROOF_KEY
 from ...core.models import Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
@@ -14,6 +15,7 @@ from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..replay.events import observe
 from .interaction import audience_reply
+from .source_validation import validate_event_sources
 from .state import (
     ACTIVE_LIVE_SESSION_KEY,
     HANDOFF_PLATFORM,
@@ -187,6 +189,7 @@ class LiveSessionRunnerMixin:
             self.cold_director.last_action_at = None
         self.idle_attempts.append(now_mono)
         custom_line = self.options().idle_text.strip()
+        proof = None
         if custom_line:
             line = custom_line
         else:
@@ -198,11 +201,12 @@ class LiveSessionRunnerMixin:
                 draw_and_guess=self.draw_and_guess,
                 turtle_soup=self.turtle_soup,
                 roast_radio=self.roast_radio,
-                store=self.store,
                 options=self.options(),
             )
             line = (segment or {}).get("spoken_text") or "想聊的话，随时在弹幕里说。"
-        await self._submit(Event(type="idle", text=_bounded_spoken(line)), internal=True)
+            proof = ((segment or {}).get("payload") or {}).get("source_proof")
+        await self._submit(Event(type="idle", text=_bounded_spoken(line),
+                                 metadata={LIVE_SOURCE_PROOF_KEY: proof} if proof is not None else {}), internal=True)
 
     async def _generate_headless_farewell(self) -> str:
         fallback = "今天的直播就到这里啦，感谢大家的陪伴，我们下次见！"
@@ -360,6 +364,11 @@ class LiveSessionRunnerMixin:
             job = self.store.job(job_id)
             row = self.store.event(job["event_id"])
             event = row["payload"]
+            if not validate_event_sources(self, event):
+                reason = "节目素材的授权或来源无法核验"
+                self.store.update_job(job_id, status="cancelled", error=reason)
+                self.store.execute("UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, row["id"]))
+                return
             if event.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
                 reason = "历史导播记录仅供来源审计"
                 self.store.update_job(job_id, status="cancelled", error=reason)

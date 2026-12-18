@@ -190,10 +190,10 @@ class ColdRoomDirector:
             return draw_and_guess.start_round(trigger_user="主播")
         return None
 
-    async def _run_roast_segment(self, llm: Any, roast_radio: Any, store: Any) -> dict[str, Any] | None:
+    async def _run_roast_segment(self, llm: Any, roast_radio: Any) -> dict[str, Any] | None:
         if roast_radio is None or not hasattr(roast_radio, "generate_roast_segment"):
             return None
-        return await _maybe_await(roast_radio.generate_roast_segment(llm, store))
+        return await _maybe_await(roast_radio.generate_roast_segment(llm))
 
     async def _run_turtle_teaser(self, llm: Any, turtle_soup: Any) -> dict[str, Any] | None:
         if turtle_soup is None:
@@ -214,7 +214,6 @@ class ColdRoomDirector:
         draw_and_guess: Any = None,
         turtle_soup: Any = None,
         roast_radio: Any = None,
-        store: Any = None,
         options: Any = None,
     ) -> dict[str, Any] | None:
         """Emit the next due cold-room segment for Tier 1..3, or None if not yet due."""
@@ -256,8 +255,8 @@ class ColdRoomDirector:
                     "payload": payload,
                 }
             elif slot == 1:
-                payload = await self._run_roast_segment(llm, roast_radio, store) or {}
-                spoken = payload.get("spoken_text") or "趁着弹幕在潜水，我翻了翻最近看过的公开视频，这槽不吐不快。"
+                payload = await self._run_roast_segment(llm, roast_radio) or {}
+                spoken = payload.get("spoken_text") or "趁着弹幕在潜水，我们来聊个轻松话题。"
                 segment = {
                     "tier": 2,
                     "kind": "show_rotation",
@@ -292,7 +291,7 @@ class ColdRoomDirector:
             elif slot == 1:
                 topic_info = None
                 if roast_radio is not None and hasattr(roast_radio, "pick_public_watch_topic"):
-                    topic_info = roast_radio.pick_public_watch_topic(store)
+                    topic_info = roast_radio.pick_public_watch_topic()
                 if topic_info:
                     spoken = f"顺手聊个公开小见闻：「{topic_info['topic']}」，就当深夜广播随缘听听啦。"
                 else:

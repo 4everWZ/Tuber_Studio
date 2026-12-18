@@ -14,6 +14,8 @@ from ...core.live_plugins import (
     LivePlugin,
     LivePluginSessionConfig,
     LiveSessionHost,
+    LiveSourceProof,
+    LiveSourceValidator,
     MutexConflictItem,
     MutexValidationResult,
     PluginEventOutcome,
@@ -21,7 +23,7 @@ from ...core.live_plugins import (
     PluginSlot,
     RotationTrigger,
 )
-from ...core.plugins import PluginDomain, PluginHealth, PluginHealthStatus, PluginMeta
+from ...core.plugins import PluginDomain, PluginHealth, PluginHealthStatus, PluginMeta, PluginRegistry
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -58,6 +60,7 @@ class LivePluginRegistry:
         self._runtime_active_slots: dict[str, str] = {}
         self._last_rotation_at: float = time.monotonic()
         self._action_receipts: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._source_validators = PluginRegistry("live")
 
     def register(self, plugin: LivePlugin, *, replace: bool = False) -> PluginManifest:
         """Register a LivePlugin instance after validating its PluginManifest."""
@@ -65,11 +68,16 @@ class LivePluginRegistry:
         if manifest.id in self._plugins and not replace:
             raise ValueError(f"插件已注册: {manifest.id}")
         self._plugins[manifest.id] = plugin
+        if isinstance(plugin, LiveSourceValidator):
+            self._source_validators.register(plugin, replace=replace)
+        elif replace:
+            self._source_validators.unregister(manifest.id)
         return manifest
 
     def unregister(self, plugin_id: str) -> bool:
         """Unregister a plugin by id; returns True if it existed."""
         removed = self._plugins.pop(plugin_id, None) is not None
+        self._source_validators.unregister(plugin_id)
         if removed:
             for slot, pid in list(self._runtime_active_slots.items()):
                 if pid == plugin_id:
@@ -78,6 +86,26 @@ class LivePluginRegistry:
 
     def get(self, plugin_id: str) -> LivePlugin | None:
         return self._plugins.get(plugin_id)
+
+    def validate_source_proofs(self, host: LiveSessionHost, proofs: list[Any]) -> bool:
+        """Check only the issuers actually named by the event's source proofs."""
+        enabled = set(self.config().enabled_plugins)
+        for raw in proofs:
+            try:
+                proof = LiveSourceProof.model_validate(raw)
+            except ValueError:
+                return False
+            plugin = self._source_validators.get(proof.plugin_id)
+            if plugin is None or proof.plugin_id not in enabled:
+                return False
+            result = self._source_validators.run_isolated(
+                proof.plugin_id, plugin.validate_source_proof, host, proof.digest, timeout_seconds=5.0,
+            )
+            if (not result.ok or result.result is not True
+                    or self.get(proof.plugin_id) is not plugin
+                    or proof.plugin_id not in self.config().enabled_plugins):
+                return False
+        return True
 
     def list_manifests(self) -> list[PluginManifest]:
         return [PluginManifest.model_validate(plugin.manifest) for plugin in self._plugins.values()]
@@ -90,6 +118,7 @@ class LivePluginRegistry:
         """Return unified PluginHealth snapshots for all registered live plugins."""
         cfg = self.config()
         enabled_set = set(cfg.enabled_plugins)
+        validation_health = {item.plugin_id: item for item in self._source_validators.list_health()}
         now = time.time()
         snapshots: list[PluginHealth] = []
         for pid, plugin in self._plugins.items():
@@ -118,6 +147,9 @@ class LivePluginRegistry:
                     status = "error"
                     reason = type(exc).__name__
                     last_error = f"{type(exc).__name__}: {exc}"
+            source_health = validation_health.get(pid)
+            if source_health is not None and source_health.status == "degraded":
+                status, reason, last_error = source_health.status, source_health.reason, source_health.last_error
             snapshots.append(
                 PluginHealth(
                     plugin_id=pid,

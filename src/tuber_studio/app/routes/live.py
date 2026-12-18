@@ -648,7 +648,6 @@ def register_live_routes(app, settings, runtime, auth, *, on_stardew_device=None
             draw_and_guess=runtime.live.draw_and_guess,
             turtle_soup=runtime.live.turtle_soup,
             roast_radio=runtime.live.roast_radio,
-            store=store,
             options=runtime.live.options(),
         )
         return {

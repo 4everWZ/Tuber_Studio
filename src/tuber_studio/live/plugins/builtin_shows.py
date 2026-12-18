@@ -420,6 +420,9 @@ class RoastRadioPlugin:
     def status(self, host: LiveSessionHost) -> dict[str, Any]:
         return host.roast_radio.get_overlay_state()
 
+    def validate_source_proof(self, host: LiveSessionHost, digest: str) -> bool:
+        return host.roast_radio.validate_source_proof(digest)
+
     def is_active(self, host: LiveSessionHost) -> bool:
         return bool(host.roast_radio.is_active())
 
@@ -492,7 +495,6 @@ class RoastRadioPlugin:
         if should_roast:
             roast_info = await host.roast_radio.generate_roast_segment(
                 host.runtime.llm,
-                host.store,
                 topic=roast_topic,
             )
             return PluginEventOutcome(
@@ -529,7 +531,7 @@ class RoastRadioPlugin:
             if host.state == "winding_down":
                 raise ValueError("直播正在收尾下播，不能开启新锐评")
             return await host.roast_radio.generate_roast_segment(
-                host.runtime.llm, host.store, topic=payload.get("topic")
+                host.runtime.llm, topic=payload.get("topic")
             )
         if action == "stop":
             return host.roast_radio.stop()

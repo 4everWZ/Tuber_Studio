@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import random
 import re
 import unicodedata
+from collections.abc import Callable
 from typing import Any, Literal
+
+from ...core.live_plugins import LiveSourceProof
+from ...core.models import content_hash
 
 _FALLBACK_TOPICS: list[dict[str, str]] = [
     {
-        "topic": "深夜刷到离谱科技测评却忍不住看完",
-        "detail": "标题写着改变世界，结果拆开里面是十块钱塑料壳，偏偏评论区还都在玩梗。",
+        "topic": "离谱的科技测评标题为什么吸引人",
+        "detail": "假设标题写着改变世界，结果拆开里面是十块钱塑料壳，评论区也许还会玩梗。",
     },
     {
         "topic": "半夜煮泡面加蛋算不算顶级夜宵",
@@ -30,7 +33,7 @@ _FALLBACK_TOPICS: list[dict[str, str]] = [
 _FALLBACK_ROAST_TEMPLATES: tuple[str, ...] = (
     "说到「{topic}」，你们是不是也干过这种离谱事？表面上冷静得一批，其实手已经诚实地双击点赞了，别装了。",
     "关于「{topic}」这事，本小姐必须锐评一句：槽点多到我小本本都记不下了，但偏偏又让人想再看两眼，真是拿你们没办法。",
-    "刚才翻到「{topic}」，看完我直接沉默三秒——到底是谁给的自信这么搞的啦？不过讲真，还挺下饭的。",
+    "聊到「{topic}」，我先沉默三秒——到底是谁给的自信这么搞的啦？不过讲真，还挺下饭的。",
 )
 
 _ROAST_SCHEMA: dict[str, Any] = {
@@ -49,35 +52,16 @@ def _normalize_vote_text(text: str) -> str:
     return cleaned
 
 
-def _table_exists(store: Any, name: str) -> bool:
-    if store is None or not hasattr(store, "all"):
-        return False
-    try:
-        rows = store.all(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (name,),
-        )
-        return bool(rows)
-    except Exception:
-        return False
-
-
-def _decode_json(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if not raw or not isinstance(raw, str):
-        return {}
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except (TypeError, ValueError):
-        return {}
+TopicScope = tuple[str, str, int, int]
+TopicProjection = Callable[[], tuple[TopicScope | None, list[dict[str, Any]]]]
 
 
 class RoastRadioService:
     """Strictly public-only video/memory roast & viewer debate radio."""
 
-    def __init__(self):
+    def __init__(self, public_topics: TopicProjection | None = None):
+        self._public_topics = public_topics
+        self._bound_topic: tuple[TopicScope, dict[str, Any]] | None = None
         self.state: Literal["idle", "roast", "debate"] = "idle"
         self.mode: Literal["roast", "debate"] = "roast"
         self.topic: str = ""
@@ -90,85 +74,55 @@ class RoastRadioService:
         self.source_bvid: str | None = None
         self.recent_topics: list[str] = []
 
+    def bind_public_topics(self, provider: TopicProjection) -> None:
+        self._public_topics = provider
+
+    def _topics(self):
+        return self._public_topics() if self._public_topics is not None else (None, [])
+
+    def _pick_public_topic(self):
+        scope, candidates = self._topics()
+        if scope is None or not candidates:
+            return None
+        ranked = sorted(candidates, key=lambda item: item["updated_at"], reverse=True)
+        fresh = [item for item in ranked if item["topic"] not in self.recent_topics[-5:]] or ranked
+        return scope, dict(fresh[0])
+
+    def _source_current(self, bound):
+        scope, candidates = self._topics()
+        return bound[0] == scope and any(bound[1] == item for item in candidates)
+
+    @staticmethod
+    def _digest(bound) -> str:
+        return content_hash([bound[0], bound[1]])
+
+    def _proof(self, bound) -> dict[str, str]:
+        return LiveSourceProof(plugin_id="roast_radio", digest=self._digest(bound)).model_dump()
+
+    def validate_source_proof(self, digest: str) -> bool:
+        scope, candidates = self._topics()
+        return scope is not None and any(digest == self._digest((scope, item)) for item in candidates)
+
+    def _clear_if_revoked(self):
+        if self._bound_topic is not None and not self._source_current(self._bound_topic):
+            self.state = "idle"
+            self.topic = ""
+            self.source_bvid = None
+            self.last_roast = ""
+            self._bound_topic = None
+
     def is_active(self) -> bool:
+        self._clear_if_revoked()
         return self.state in {"roast", "debate"}
 
-    def pick_public_watch_topic(self, store: Any) -> dict[str, Any] | None:
-        """Pick a roastable topic strictly from public watched videos or scope='public' memories."""
-        if store is None or not hasattr(store, "all"):
+    def pick_public_watch_topic(self) -> dict[str, Any] | None:
+        """Use the injected scope- and permission-checked public projection."""
+        selected = self._pick_public_topic()
+        if selected is None:
             return None
-
-        candidates: list[dict[str, Any]] = []
-
-        if _table_exists(store, "browsing_video_progress"):
-            rows = store.all(
-                "SELECT bvid, material, updated_at FROM browsing_video_progress "
-                "ORDER BY updated_at DESC LIMIT 20"
-            )
-            for row in rows:
-                bvid = str(row.get("bvid") or "").strip()
-                material = _decode_json(row.get("material"))
-                meta = material.get("metadata") if isinstance(material.get("metadata"), dict) else {}
-                title = str(meta.get("title") or "").strip()
-                if not bvid or not title:
-                    continue
-                tags = [str(t).strip() for t in (meta.get("tags") or ()) if str(t).strip()][:5]
-                desc = str(meta.get("description") or "").strip()[:160]
-                candidates.append(
-                    {
-                        "topic": title,
-                        "source_bvid": bvid,
-                        "source_kind": "watched_video",
-                        "title": title,
-                        "tags": tags,
-                        "summary": desc,
-                        "updated_at": float(row.get("updated_at") or 0.0),
-                    }
-                )
-
-        if _table_exists(store, "memories"):
-            rows = store.all(
-                "SELECT id, scope, content, tags, updated_at FROM memories "
-                "WHERE scope='public' AND active=1 ORDER BY updated_at DESC LIMIT 20"
-            )
-            for row in rows:
-                # Defense-in-depth: never allow non-public scope even from a mocked store.
-                if row.get("scope") != "public":
-                    continue
-                content = str(row.get("content") or "").strip()
-                if not content:
-                    continue
-                tags_raw = row.get("tags")
-                if isinstance(tags_raw, str):
-                    try:
-                        parsed_tags = json.loads(tags_raw)
-                        tags = [str(t).strip() for t in parsed_tags if str(t).strip()] if isinstance(parsed_tags, list) else []
-                    except (TypeError, ValueError):
-                        tags = []
-                elif isinstance(tags_raw, list):
-                    tags = [str(t).strip() for t in tags_raw if str(t).strip()]
-                else:
-                    tags = []
-                candidates.append(
-                    {
-                        "topic": content[:120],
-                        "source_bvid": None,
-                        "source_kind": "public_memory",
-                        "title": content[:80],
-                        "tags": tags[:5],
-                        "summary": content[:160],
-                        "updated_at": float(row.get("updated_at") or 0.0),
-                    }
-                )
-
-        if not candidates:
-            return None
-
-        candidates.sort(key=lambda item: item["updated_at"], reverse=True)
-        fresh = [c for c in candidates if c["topic"] not in self.recent_topics[-5:]] or candidates
-        picked = dict(fresh[0])
-        picked.pop("updated_at", None)
-        return picked
+        return {k: v for k, v in selected[1].items() if k != "updated_at"} | {
+            "source_proof": self._proof(selected),
+        }
 
     def start_debate(
         self,
@@ -180,6 +134,7 @@ class RoastRadioService:
     ) -> dict[str, Any]:
         """Start a viewer debate topic with two votable sides."""
         cleaned_topic = (topic or "").strip() or "今天夜宵吃面条还是烤串"
+        self._bound_topic = None
         self.state = "debate"
         self.mode = "debate"
         self.topic = cleaned_topic
@@ -252,13 +207,13 @@ class RoastRadioService:
     async def generate_roast_segment(
         self,
         llm: Any,
-        store: Any,
         *,
         topic: str | None = None,
     ) -> dict[str, Any]:
         """Produce a sharp civil host roast/commentary segment from public topics."""
+        self._clear_if_revoked()
         explicit_topic = (topic or "").strip()
-        picked = None
+        bound = None
         if explicit_topic:
             chosen_topic = explicit_topic
             source_bvid = None
@@ -270,8 +225,9 @@ class RoastRadioService:
             detail = f"当前投票 {self.side_a}:{self.votes_a} vs {self.side_b}:{self.votes_b}"
             mode = "debate"
         else:
-            picked = self.pick_public_watch_topic(store)
-            if picked:
+            bound = self._pick_public_topic()
+            if bound:
+                picked = bound[1]
                 chosen_topic = picked["topic"]
                 source_bvid = picked.get("source_bvid")
                 detail = picked.get("summary") or ""
@@ -283,8 +239,6 @@ class RoastRadioService:
                 detail = fb["detail"]
             mode = "roast"
 
-        self.recent_topics = (self.recent_topics + [chosen_topic])[-10:]
-
         spoken_text = ""
         if llm is not None and hasattr(llm, "generate_json"):
             messages = [
@@ -294,11 +248,13 @@ class RoastRadioService:
                         "你是正在主持电台的虚拟主播（机智有梗、有礼貌、爱护观众）。"
                         "请针对给定公开话题写一段2-3句的锐评/吐槽电台口播（spoken_text），"
                         "机智有梗、不脏话、不人身攻击、不捏造隐私。"
+                        "根据提供的来源说明叙述；一般话题不要声称实际观看过。"
                     ),
                 },
                 {
                     "role": "user",
-                    "content": f"模式：{mode}\n公开话题：{chosen_topic}\n补充背景：{detail or '无'}",
+                    "content": f"模式：{mode}\n公开话题：{chosen_topic}\n补充背景：{detail or '无'}"
+                               + ("\n来源：已完成公开观看" if source_bvid else "\n来源：一般话题或公开素材"),
                 },
             ]
             try:
@@ -308,10 +264,19 @@ class RoastRadioService:
             except Exception:
                 spoken_text = ""
 
+        # A model call can overlap a scope switch, revocation or source deletion.
+        if bound is not None and not self._source_current(bound):
+            bound = None
+            chosen_topic = "随便聊聊轻松话题"
+            source_bvid = None
+            spoken_text = "不着急，换个轻松话题吧。你们有什么想聊的吗？"
+
+        self.recent_topics = (self.recent_topics + [chosen_topic])[-10:]
         if not spoken_text:
             spoken_text = random.choice(_FALLBACK_ROAST_TEMPLATES).format(topic=chosen_topic)
 
         if mode == "roast":
+            self._bound_topic = bound
             self.state = "roast"
             self.mode = "roast"
             self.topic = chosen_topic
@@ -323,10 +288,12 @@ class RoastRadioService:
             "topic": chosen_topic,
             "source_bvid": source_bvid,
             "mode": mode,
+            **({"source_proof": self._proof(bound)} if bound else {}),
         }
 
     def stop(self) -> dict[str, Any]:
         """Stop the active roast or debate show."""
+        self._clear_if_revoked()
         prev_mode = self.mode if self.is_active() else "idle"
         prev_topic = self.topic
         votes_a, votes_b = self.votes_a, self.votes_b

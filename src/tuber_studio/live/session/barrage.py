@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from ...core.identity import resolve_actor_identity
+from ...core.live_plugins import LIVE_SOURCE_PROOF_KEY
 from ...core.models import LiveReply, LiveSkipDecision, Reply
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..activity_filter import ActivitySummary, LiveActivityFilter
@@ -72,6 +73,7 @@ class LiveSessionBarrageMixin:
         if not internal:
             metadata.pop("gift_context", None)
             metadata.pop("plugin_outcomes", None)
+            metadata.pop(LIVE_SOURCE_PROOF_KEY, None)
             metadata.pop("farewell_reason", None)
         for key in LIVE_OUTCOMES:
             metadata.pop(key, None)

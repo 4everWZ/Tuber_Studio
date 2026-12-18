@@ -43,6 +43,7 @@ from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.memory.observations import ObservationLedger
+from .live_topics import public_roast_topics
 
 _GENERIC_DOMAINS: tuple[PluginDomain, ...] = (
     "video_template",
@@ -107,6 +108,13 @@ def wire_media_services(runtime):
     runtime.replays = ReplayService(runtime)
     runtime.video_evolution = VideoEvolution(runtime)
     runtime.social = SocialService(runtime)
+    def roast_topics():
+        registry = runtime.live.plugin_registry
+        if registry.get("roast_radio") is None or "roast_radio" not in registry.config().enabled_plugins:
+            return None, []
+        return public_roast_topics(runtime)
+
+    runtime.live.roast_radio.bind_public_topics(roast_topics)
 
 
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:

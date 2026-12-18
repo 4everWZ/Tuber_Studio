@@ -375,7 +375,6 @@ class RundownManager:
                 else:
                     await self.session.roast_radio.generate_roast_segment(
                         self.session.runtime.llm,
-                        self.session.store,
                         topic=settings.get("topic"),
                     )
         elif segment.kind in {"stardew_valley", "pvz"}:

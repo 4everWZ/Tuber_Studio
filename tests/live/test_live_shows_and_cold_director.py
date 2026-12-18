@@ -1,23 +1,20 @@
 import json
-import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from tuber_studio.app.live_topics import public_roast_topics
+from tuber_studio.core.live_plugins import LIVE_SOURCE_PROOF_KEY, LiveSourceProof, PluginManifest
 from tuber_studio.live.games.roast_radio import RoastRadioService
 from tuber_studio.live.games.turtle_soup import PUZZLE_BANK, TurtleSoupService
+from tuber_studio.live.plugins.builtin_shows import RoastRadioPlugin
+from tuber_studio.live.plugins.registry import LivePluginRegistry
 from tuber_studio.live.session.cold_director import ColdRoomDirector
-
-
-class _DictStore:
-    """Minimal SQLite store matching Store.all(...) for isolated public-data tests."""
-
-    def __init__(self):
-        self.db = sqlite3.connect(":memory:")
-        self.db.row_factory = sqlite3.Row
-
-    def all(self, sql: str, args=()):
-        return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+from tuber_studio.live.session.source_validation import validate_event_sources
+from tuber_studio.operations.kernel.repository import BrowsingRepository
+from tuber_studio.persona.memory.daily import DailyMemoryService
+from tuber_studio.persona.memory.unified import UnifiedMemoryStore
 
 
 class _MockLLM:
@@ -175,56 +172,117 @@ async def test_turtle_soup_rule_fallback_when_llm_fails():
 # ---------------------------------------------------------------------------
 
 
-def test_roast_radio_strictly_public_only_isolation():
-    store = _DictStore()
-    store.db.executescript(
-        """
-        CREATE TABLE browsing_video_progress(
-            account_id TEXT, character_id TEXT, bvid TEXT, material TEXT, decisions TEXT, updated_at REAL
-        );
-        CREATE TABLE memories(
-            id TEXT PRIMARY KEY, scope TEXT, character_id TEXT, content TEXT,
-            source TEXT, source_key TEXT, tags TEXT, created_at REAL, updated_at REAL, active INTEGER
-        );
-        CREATE TABLE dm_inbox(id TEXT PRIMARY KEY, content TEXT);
-        CREATE TABLE operator_chat_turns(id TEXT PRIMARY KEY, content TEXT);
-        """
+def _public_runtime(store):
+    scope = ["acc1", "whale", 1]
+    runtime = SimpleNamespace(
+        browsing=object(), memory_organizer=SimpleNamespace(scope=lambda: tuple(scope)),
+        browsing_repository=BrowsingRepository(store), daily_memory=DailyMemoryService(store),
+        unified_memory=UnifiedMemoryStore(store),
     )
+    return runtime, scope
+
+
+def _watch(store, account, character, bvid, title, state, updated_at):
+    material = {"metadata": {"bvid": bvid, "title": title, "description": "公开视频摘要"},
+                "parts": [{"segments": [{"text": "实际阅读内容"}]}]}
+    store.execute(
+        "INSERT INTO browsing_video_progress(account_id,character_id,bvid,material,decisions,updated_at,read_state) "
+        "VALUES(?,?,?,?,?,?,?)", (account, character, bvid, json.dumps(material), "[]", updated_at, state),
+    )
+
+
+async def test_roast_radio_strictly_public_only_isolation(store):
+    runtime, scope = _public_runtime(store)
+    memory = runtime.unified_memory
+    memory.add_memory("OWNER_PRIVATE_MEMORY_789", scope="owner", character_id="whale")
+    public = memory.add_memory("公开趣闻：半夜电饭煲跳闸最香", scope="public", character_id="whale")
+    memory.add_memory("OTHER_ROLE_SECRET", scope="public", character_id="other")
     now = time.time()
-    # Populate private tables and owner memories with obvious sentinel secrets
-    store.db.execute("INSERT INTO dm_inbox VALUES('dm1', 'PRIVATE_DM_SECRET_123')")
-    store.db.execute("INSERT INTO operator_chat_turns VALUES('op1', 'OWNER_CHAT_SECRET_456')")
-    store.db.execute(
-        "INSERT INTO memories VALUES('m_owner', 'owner', 'whale', 'OWNER_PRIVATE_MEMORY_789', 'manual', '', '[]', ?, ?, 1)",
-        (now + 100, now + 100),
-    )
-    store.db.execute(
-        "INSERT INTO memories VALUES('m_pub', 'public', 'whale', '公开趣闻：半夜电饭煲跳闸最香', 'manual', '', '[\"夜宵\"]', ?, ?, 1)",
-        (now, now),
-    )
-    store.db.execute(
-        "INSERT INTO browsing_video_progress VALUES('acc1', 'whale', 'BV1PUBLIC001', ?, '[]', ?)",
-        (json.dumps({"metadata": {"title": "开源机械键盘评测", "tags": ["键盘"], "description": "公开视频摘要"}}), now + 10),
-    )
-    store.db.commit()
+    _watch(store, "acc1", "whale", "BV0000000001", "开源机械键盘评测", "complete", now - 1)
+    _watch(store, "acc1", "whale", "BV0000000002", "未完整读取", "viewed", now)
+    _watch(store, "acc2", "whale", "BV0000000003", "另一账号视频", "complete", now)
+    _watch(store, "acc1", "other", "BV0000000004", "另一角色视频", "complete", now)
+    radio = RoastRadioService(lambda: public_roast_topics(runtime))
+    _, candidates = public_roast_topics(runtime)
+    assert {item["topic"] for item in candidates} == {"开源机械键盘评测", public["content"]}
+    radio.recent_topics = [public["content"]]
+    first = await radio.generate_roast_segment(None)
+    assert first["source_bvid"] == "BV0000000001"
+    registry = LivePluginRegistry(store)
+    registry.register(RoastRadioPlugin())
+    host = SimpleNamespace(plugin_registry=registry, roast_radio=radio)
+    event = {"metadata": {LIVE_SOURCE_PROOF_KEY: first["source_proof"]}}
+    assert validate_event_sources(host, event)
 
-    radio = RoastRadioService()
-    first = radio.pick_public_watch_topic(store)
-    assert first is not None
-    assert first["source_bvid"] == "BV1PUBLIC001"
-    assert "开源机械键盘评测" in first["topic"]
-    radio.recent_topics.append(first["topic"])
+    scope[0] = "acc2"
+    assert radio.get_overlay_state()["topic"] == ""
+    assert not validate_event_sources(host, event)
+    assert {row["source_bvid"] for row in public_roast_topics(runtime)[1]} == {"BV0000000003", None}
+    scope[:] = ["acc1", "other", 1]
+    assert {row["topic"] for row in public_roast_topics(runtime)[1]} == {"另一角色视频", "OTHER_ROLE_SECRET"}
+    scope[:] = ["acc1", "whale", 1]
+    runtime.daily_memory.set_preference(tuple(scope), False)
+    assert radio.pick_public_watch_topic() is None
+    runtime.daily_memory.set_preference(tuple(scope), True)
+    memory.update_memory(public["id"], active=False)
+    store.execute("UPDATE browsing_video_progress SET read_state='viewed' WHERE bvid='BV0000000001'")
+    assert radio.pick_public_watch_topic() is None
+    fallback = await radio.generate_roast_segment(None)
+    assert fallback["source_bvid"] is None and "source_proof" not in fallback
+    assert "看完" not in fallback["spoken_text"]
 
-    second = radio.pick_public_watch_topic(store)
-    assert second is not None
-    assert "公开趣闻" in second["topic"]
 
-    # Remove public rows: must return None rather than leaking owner/dm/operator data
-    store.db.execute("DELETE FROM browsing_video_progress")
-    store.db.execute("DELETE FROM memories WHERE scope='public'")
-    store.db.commit()
-    radio.recent_topics.clear()
-    assert radio.pick_public_watch_topic(store) is None
+def test_live_source_proofs_fail_closed_without_affecting_unrelated_programmes(store):
+    class BrokenValidator:
+        manifest = PluginManifest(id="broken_source", name="故障来源", category="capability")
+
+        def validate_source_proof(self, host, digest):
+            raise RuntimeError("来源服务故障")
+
+        def is_active(self, host):
+            return False
+
+        def status(self, host):
+            return {}
+
+    class WorkingValidator(BrokenValidator):
+        manifest = PluginManifest(id="working_source", name="正常来源", category="capability")
+
+        def validate_source_proof(self, host, digest):
+            return digest == "a" * 64
+
+    registry = LivePluginRegistry(store)
+    registry.register(BrokenValidator())
+    registry.register(WorkingValidator())
+    host = SimpleNamespace(plugin_registry=registry)
+    good = LiveSourceProof(plugin_id="working_source", digest="a" * 64).model_dump()
+    bad = LiveSourceProof(plugin_id="broken_source", digest="a" * 64).model_dump()
+    assert not validate_event_sources(host, {"metadata": {LIVE_SOURCE_PROOF_KEY: bad}})
+    assert validate_event_sources(host, {"metadata": {LIVE_SOURCE_PROOF_KEY: good}})
+    assert validate_event_sources(host, {"metadata": {"plugin_outcomes": [{"plugin_id": "working_source", "data": {"source_proof": good}}]}})
+    assert not validate_event_sources(host, {"metadata": {"plugin_outcomes": [{"plugin_id": "broken_source", "data": {"source_proof": good}}]}})
+    assert validate_event_sources(host, {"metadata": {"plugin_outcomes": [{"data": {"other": 1}}]}})
+    assert not validate_event_sources(SimpleNamespace(), {"metadata": {LIVE_SOURCE_PROOF_KEY: good}})
+    health = {entry.plugin_id: entry for entry in registry.health_snapshot(host)}
+    assert health["broken_source"].status == "degraded"
+    store.set(registry.STORE_KEY, {"enabled_plugins": []})
+    assert not validate_event_sources(host, {"metadata": {LIVE_SOURCE_PROOF_KEY: good}})
+
+
+async def test_roast_source_revoked_while_model_generates(store):
+    runtime, scope = _public_runtime(store)
+    memory = runtime.unified_memory.add_memory("待撤回的公开素材", scope="public", character_id="whale")
+    radio = RoastRadioService(lambda: public_roast_topics(runtime))
+
+    class RevokingModel:
+        async def generate_json(self, messages, schema, *, max_tokens):
+            assert memory["content"] in messages[-1]["content"]
+            runtime.unified_memory.update_memory(memory["id"], active=False)
+            return {"spoken_text": memory["content"]}
+
+    result = await radio.generate_roast_segment(RevokingModel())
+    assert memory["content"] not in result["spoken_text"]
+    assert "source_proof" not in result
 
 
 async def test_roast_radio_debate_voting_and_roast_generation():
@@ -247,7 +305,7 @@ async def test_roast_radio_debate_voting_and_roast_generation():
     assert overlay["votes_b"] == 1
     assert overlay["mode"] == "debate"
 
-    roast_in_debate = await radio.generate_roast_segment(None, None)
+    roast_in_debate = await radio.generate_roast_segment(None)
     assert roast_in_debate["mode"] == "debate"
     assert roast_in_debate["spoken_text"]
 
@@ -257,7 +315,7 @@ async def test_roast_radio_debate_voting_and_roast_generation():
 
     # Standalone public roast with LLM fallback
     llm = _MockLLM([{"spoken_text": "买五百块键帽只为了敲666，你们这性价比算盘打得太响了吧！"}])
-    roast = await radio.generate_roast_segment(llm, None, topic="机械键盘只打弹幕")
+    roast = await radio.generate_roast_segment(llm, topic="机械键盘只打弹幕")
     assert roast["mode"] == "roast"
     assert roast["source_bvid"] is None
     assert "键帽" in roast["spoken_text"]

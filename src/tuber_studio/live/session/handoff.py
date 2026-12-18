@@ -13,6 +13,7 @@ from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_
 from ..media import inspect_wav
 from ..replay.events import observe
 from .interaction import confirm_audience_reply
+from .source_validation import validate_event_sources
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
 
@@ -92,6 +93,13 @@ class LiveSessionHandoffMixin:
             if time.monotonic() > deadline:
                 raise ValueError("没有overlay播放器，未播报；请打开OBS地址或浏览器播放器")
             await asyncio.sleep(0.1)
+        job = self.store.job(job_id)
+        event = self.store.event(job["event_id"])["payload"]
+        if not validate_event_sources(self, event):
+            reason = "节目素材的授权或来源无法核验"
+            self.store.update_job(job_id, status="cancelled", error=reason)
+            self.store.execute("UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, job["event_id"]))
+            return
         self.runtime.validate_memory_delivery(memory_audit)
         token = secrets.token_urlsafe(24)
         self.store.update_job(job_id, playback_token=token)

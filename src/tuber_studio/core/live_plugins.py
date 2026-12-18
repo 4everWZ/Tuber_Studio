@@ -15,6 +15,14 @@ GracefulBoundary = Literal["immediate", "round_end", "song_end", "step_end"]
 RotationTrigger = Literal["manual", "round_end", "duration", "vote"]
 GiftEffectKind = Literal["sentiment", "overtime_extend", "overtime_energy", "plugin_action", "custom"]
 RoomStatusSection = Literal["all", "time", "plugins", "schedule", "music", "gifts", "account"]
+LIVE_SOURCE_PROOF_KEY = "_live_source_proof"
+
+
+class LiveSourceProof(StrictModel):
+    """Opaque, plugin-owned evidence requiring validation before public delivery."""
+
+    plugin_id: str = Field(min_length=1, max_length=48)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PluginActionSpec(StrictModel):
@@ -225,3 +233,10 @@ class LivePlugin(Protocol):
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
     def prompt_context(self, host: LiveSessionHost, event: Any = None) -> dict[str, Any] | None: ...
+
+
+@runtime_checkable
+class LiveSourceValidator(Protocol):
+    """Optional plugin contract for revocable public evidence."""
+
+    def validate_source_proof(self, host: LiveSessionHost, digest: str) -> bool: ...

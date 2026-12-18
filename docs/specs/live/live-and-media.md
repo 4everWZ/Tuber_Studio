@@ -69,6 +69,8 @@ P1可调建议为普通弹幕60%／礼物25%／主动话题15%，以实际音频
 
 ## 事件与播放状态
 
+冷场导演、锐评节目与节目单按当前账号、角色和记忆偏好取材。由应用装配层提供已完成阅读且有可引用内容的视频及当前角色的公开记忆，关闭引用、无可用来源或未完整阅读时可用普通话题。依赖来源的口播在生成后与交付播放前复核，切号、换角、撤回或插件无法校验时停止相应播报。插件不得从直播模块直接查询运营历史。普通弹幕的[继续和收尾](../operations/social-interactions.md)与已经执行的游戏效果分开处理。
+
 同一场直播中，重复话题的短时情绪与逐人关系分开。实时读取只传入公开的相处线索。播完回执与历史重建共用 `spoken_episode`。使用了公开角色故事的真实台词可以按原话检索，索引标记 `fictional_context`，不把故事背景或未播出的计划写成经历。后台记忆整理跳过带故事标记的播报，私有导播和接管内容不进入公开索引。
 
 PlatformConnector.events() → AsyncIterator[NormalizedEvent]。事件至少包含 event_id／platform／room_id／session_id／type／platform_user_id／display_name／timestamp／text／metadata，时间含时区。平台无稳定ID时生成注明来源的组合去重键，不假设绝对唯一；昵称不决定身份。Scheduler.submit(event) → JobID 不承诺每条消息获得Speech Slot。
