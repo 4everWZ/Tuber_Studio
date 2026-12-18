@@ -185,6 +185,7 @@ async def test_live_schedules_daily_window_and_browsing_stagger(runtime):
     after_win = dt.datetime(2026, 11, 27, 21, 0, tzinfo=zone).timestamp()
 
     mock_browsing = SimpleNamespace(
+        policy=lambda: {"business_timezone": "Asia/Taipei"},
         stop=AsyncMock(side_effect=lambda **_: runtime.operations.configure({"enabled": False})),
         set_enabled=AsyncMock(
             side_effect=lambda enabled: runtime.operations.configure(
@@ -375,3 +376,116 @@ def test_live_phase2_rest_routes_contract(settings):
         sched_del = client.delete(f"/api/v1/live/schedules/{sched_id}")
         assert sched_del.status_code == 200
         assert sched_del.json()["deleted"] == sched_id
+
+
+@pytest.mark.asyncio
+async def test_shared_agenda_runs_legacy_live_without_revoking_operations(runtime, monkeypatch):
+    schedules = runtime.live.live_schedules
+    assert schedules._task is None and schedules._wake is runtime.agenda._wake
+    monkeypatch.setattr(runtime.agenda, "policy", lambda: SimpleNamespace(enabled=True))
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
+    before = runtime.operations.policy()
+    now = 2_000_000_000.0
+    created = await schedules.create({"kind": "duration", "duration_minutes": 5}, now=now)
+    assert created["status"] == "active" and not created["paused_operations"]
+    assert runtime.live.state == "live" and runtime.operations.policy() == before
+    await schedules.tick(now=now + 300)
+    assert runtime.live.state == "stopped" and runtime.operations.policy() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["account", "generation", "epoch", "role", "emergency"])
+async def test_legacy_live_does_not_restore_when_authorization_changes(runtime, changed, monkeypatch):
+    now = 2_000_000_000.0
+    schedules = runtime.live.live_schedules
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
+    browsing = SimpleNamespace(
+        policy=lambda: {}, account="900", control_generation=1,
+        stop=AsyncMock(side_effect=lambda **_: runtime.operations.configure({"enabled": False})),
+        set_enabled=AsyncMock(),
+    )
+    runtime.browsing = browsing
+    created = await schedules.create({"kind": "duration", "duration_minutes": 5}, now=now)
+    assert created["paused_operations"]
+    if changed == "account":
+        browsing.account = "901"
+    elif changed == "generation":
+        browsing.control_generation += 1
+    elif changed == "epoch":
+        runtime.operations.configure({"max_per_hour": runtime.operations.policy()["max_per_hour"] + 1})
+    elif changed == "role":
+        other = runtime.character | {"version": runtime.character["version"] + 1}
+        monkeypatch.setattr(type(runtime), "character", property(lambda _self: other))
+    else:
+        runtime.operations.configure({"emergency": True})
+    await schedules.tick(now=now + 300)
+    assert runtime.live.state == "stopped"
+    assert not runtime.operations.policy()["enabled"]
+    browsing.set_enabled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_start_failure_restores_authorization_and_overrides_and_retries_later(runtime, monkeypatch):
+    now = 2_000_000_000.0
+    schedules = runtime.live.live_schedules
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
+    runtime.live.overrides.apply_session_patch({"scene": {"oc_variant": "basic"}})
+    previous = runtime.live.overrides.effective_dict()
+    start = AsyncMock(side_effect=RuntimeError("演出初始化失败"))
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.live, "control", start)
+        await schedules.create({
+            "kind": "once_window", "start_at": now + 60, "end_at": now + 900,
+            "session_override": {"scene.oc_variant": "q"},
+        }, now=now)
+        await schedules.tick(now=now + 60)
+        assert runtime.operations.policy()["enabled"] and runtime.live.state == "stopped"
+        assert runtime.live.overrides.effective_dict() == previous
+        assert runtime.live.overrides.active()["scope"] == "session"
+        assert schedules.list(now=now + 60)[0]["last_error"]
+        assert schedules._next_wake_seconds(now=now + 60) > 0
+        await schedules.tick(now=now + 61)
+        start.assert_awaited_once_with("start")
+        await schedules.tick(now=now + 75)
+        assert start.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_emergency_pause_and_wind_down_do_not_trigger_automatic_restart(runtime):
+    now = 2_000_000_000.0
+    schedules = runtime.live.live_schedules
+    await schedules.create({"kind": "once_window", "start_at": now + 60, "end_at": now + 900}, now=now)
+    runtime.operations.configure({"emergency": True})
+    await schedules.tick(now=now + 60)
+    assert runtime.live.state == "stopped"
+    assert "紧急停止" in schedules.list(now=now + 60)[0]["last_error"]
+    runtime.operations.configure({"emergency": False})
+    await schedules.tick(now=now + 75)
+    assert runtime.live.state == "live"
+    await runtime.live.control("pause")
+    await schedules.tick(now=now + 76)
+    assert runtime.live.state == "paused"
+    await runtime.live.control("resume")
+    await runtime.live.request_wind_down(reason="人工提前下播", source="manual")
+    await schedules.tick(now=now + 77)
+    assert runtime.live.state == "winding_down"
+    schedules._wake.clear()
+    await runtime.live._complete_wind_down_immediately()
+    assert schedules._wake.is_set()
+    await schedules.tick(now=now + 78)
+    assert runtime.live.state == "stopped" and schedules.active(now=now + 78) is None
+
+
+@pytest.mark.asyncio
+async def test_overlap_carries_pause_authority_until_last_live_window(runtime):
+    now = 2_000_000_000.0
+    schedules = runtime.live.live_schedules
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
+    first = await schedules.create({"kind": "duration", "duration_minutes": 5}, now=now)
+    second = await schedules.create({"kind": "duration", "duration_minutes": 10}, now=now + 10)
+    await schedules.update(first["id"], {"action": "cancel"}, now=now + 20)
+    assert schedules.active(now=now + 20)["id"] == second["id"]
+    assert schedules.active(now=now + 20)["paused_operations"]
+    assert not runtime.operations.policy()["enabled"]
+    await schedules.tick(now=now + 610)
+    assert runtime.live.state == "stopped" and runtime.operations.policy()["enabled"]

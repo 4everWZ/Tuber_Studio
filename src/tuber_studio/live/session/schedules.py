@@ -78,6 +78,9 @@ class LiveSchedules:
     def start(self) -> None:
         """Start the background live schedule loop if not already running."""
         self._closed = False
+        if (agenda := getattr(self.runtime, "agenda", None)) is not None:
+            agenda.start(self)
+            return
         if self._task is not None and not self._task.done():
             self._wake.set()
             return
@@ -87,6 +90,8 @@ class LiveSchedules:
     async def close(self) -> None:
         """Stop the background live schedule loop cleanly without altering persisted schedule state."""
         self._closed = True
+        if (agenda := getattr(self.runtime, "agenda", None)) is not None:
+            agenda.detach(self)
         self._wake.set()
         task, self._task = self._task, None
         if task is not None:
@@ -120,6 +125,11 @@ class LiveSchedules:
                     candidates.append(next_start)
             for target in candidates:
                 delay = max(0.0, target - now)
+                if not delay and row["status"] == "scheduled":
+                    if self.live.state in {"paused", "winding_down"}:
+                        delay = 15.0
+                    elif row.get("last_error"):
+                        delay = max(0.0, float(row["updated_at"]) + 15.0 - now)
                 if nearest is None or delay < nearest:
                     nearest = delay
         if self.live.overtime_theater.active and self.live.overtime_theater.scheduled_end_at is not None:
@@ -354,7 +364,9 @@ class LiveSchedules:
         }
 
     async def _pause_operations_if_needed(self) -> tuple[bool, dict]:
-        """Pause running autonomous operations when a scheduled live window starts."""
+        """The shared agenda handles resource contention without changing authorization."""
+        if (agenda := getattr(self.runtime, "agenda", None)) is not None and agenda.policy().enabled:
+            return False, {}
         ops = getattr(self.runtime, "operations", None)
         if ops is None:
             return False, {}
@@ -374,6 +386,8 @@ class LiveSchedules:
                 ops.configure({"enabled": False})
         else:
             ops.configure({"enabled": False})
+        snapshot["epoch"] = ops.policy().get("epoch")
+        snapshot["control_generation"] = getattr(browsing, "control_generation", None)
         return True, snapshot
 
     async def _restore_operations_if_needed(self, rows: list[dict], *, now: float) -> str | None:
@@ -405,6 +419,17 @@ class LiveSchedules:
                 continue
 
         browsing = getattr(self.runtime, "browsing", None)
+        role = self.runtime.character or {}
+        if (
+            not snapshot or any(snapshot.get(k) != policy.get(k) for k in (
+                "account_id", "character_id", "character_version", "epoch"
+            ))
+            or snapshot.get("character_id") != role.get("id")
+            or snapshot.get("character_version") != role.get("version")
+            or snapshot.get("control_generation") != getattr(browsing, "control_generation", None)
+            or getattr(browsing, "account", snapshot["account_id"]) != snapshot["account_id"]
+        ):
+            return "运营授权、账号或角色已变更，未自动恢复"
         if browsing is not None and hasattr(browsing, "set_enabled"):
             try:
                 await browsing.set_enabled(True)
@@ -412,10 +437,8 @@ class LiveSchedules:
             except Exception as error:
                 return public_error(error)
 
-        account_id = snapshot.get("account_id") or policy.get("account_id") or "default"
-        character = self.runtime.character
         try:
-            ops.configure({"enabled": True}, account_id=account_id, character=character)
+            ops.configure({"enabled": True}, account_id=snapshot["account_id"], character=role)
         except Exception as error:
             return public_error(error)
         return None
@@ -435,57 +458,74 @@ class LiveSchedules:
     ) -> tuple[bool, dict]:
         if not self.live_enabled():
             raise ValueError("直播功能未启用（features.live_enabled=false），无法自动开播")
-        paused_ops = False
-        snapshot: dict = {}
-        if auto_pause_operations:
-            paused_ops, snapshot = await self._pause_operations_if_needed()
-
-        if schedule_id and session_override:
-            await self._apply_schedule_override(schedule_id, session_override)
-
-        if self.live.state != "live":
-            await self.live.control("start")
-
-        if not self.live.overtime_theater.active:
-            span_minutes = max(1, round((win_end - win_start) / 60))
-            eff_base = base_duration_minutes or span_minutes
-            self.live.overtime_theater.start_window(
-                base_duration_minutes=eff_base,
-                max_overtime_minutes=max_overtime_minutes,
-                extension_step_minutes=extension_step_minutes,
-                now=win_start,
-            )
-            # Align scheduled_end_at cleanly to the schedule window end when win_end differs
-            self.live.overtime_theater.base_end_at = win_end
-            self.live.overtime_theater.scheduled_end_at = win_end
-            self.live.overtime_theater.tick(now=now)
+        ops = getattr(self.runtime, "operations", None)
+        if ops and ops.policy().get("emergency"):
+            raise ValueError("紧急停止仍有效，未自动开播")
+        if self.live.state in {"paused", "winding_down"}:
+            raise ValueError("直播暂停或收尾中，未自动开播")
+        layer = getattr(self.live, "overrides", None)
+        previous = layer.active() if layer else None
+        was_stopped = self.live.state == "stopped"
+        paused_ops, snapshot = await self._pause_operations_if_needed() if auto_pause_operations else (False, {})
+        try:
+            if schedule_id and session_override:
+                await self._apply_schedule_override(schedule_id, session_override)
+            if ops and ops.policy().get("emergency"):
+                raise ValueError("紧急停止仍有效，未自动开播")
+            if self.live.state == "stopped":
+                await self.live.control("start")
+            if self.live.state != "live":
+                raise ValueError("直播未启动")
+            theater = self.live.overtime_theater
+            if not theater.active:
+                theater.start_window(
+                    base_duration_minutes=base_duration_minutes or max(1, round((win_end - win_start) / 60)),
+                    max_overtime_minutes=max_overtime_minutes,
+                    extension_step_minutes=extension_step_minutes,
+                    now=win_start,
+                )
+                theater.base_end_at = theater.scheduled_end_at = win_end
+                theater.tick(now=now)
+        except (Exception, asyncio.CancelledError):
+            try:
+                if was_stopped and self.live.state == "live":
+                    await self.live.control("stop")
+            finally:
+                if layer and schedule_id and session_override:
+                    layer.clear()
+                    if previous:
+                        layer.apply_session_patch(
+                            previous["overrides"], schedule_id=previous.get("schedule_id"),
+                            preset_id=previous.get("preset_id"), replace=True,
+                        )
+                    self.live.online_songs.sync()
+                if paused_ops:
+                    await self._restore_operations_if_needed(
+                        [{"paused_operations": True, "paused_ops_snapshot": dump(snapshot)}], now=now,
+                    )
+            raise
         return paused_ops, snapshot
 
     async def on_wind_down_completed(self, *, now: float | None = None) -> str | None:
         """Clear schedule overrides and restore operations once graceful wind-down finishes."""
         ended_rows, self._wind_down_ended_rows = list(self._wind_down_ended_rows), []
         now_ts = time.time() if now is None else float(now)
-        restore_error: str | None = None
-        if ended_rows:
+        if not ended_rows:
+            # A manually requested graceful stop must not restart this same window.
+            ended_rows = self.store.all("SELECT * FROM live_schedules WHERE enabled=1 AND status='active'")
+            self.on_manual_stop(now=now_ts)
+        try:
             await self._clear_overrides_for_ended(ended_rows)
-            restore_error = await self._restore_operations_if_needed(ended_rows, now=now_ts)
+            error = await self._restore_operations_if_needed(ended_rows, now=now_ts)
             with self.store.db:
                 for row in ended_rows:
                     self.store.db.execute(
-                        "UPDATE live_schedules SET paused_operations=0, last_error=? WHERE id=?",
-                        (restore_error, row["id"]),
+                        "UPDATE live_schedules SET paused_operations=0, last_error=COALESCE(?, last_error) WHERE id=?",
+                        (error, row["id"]),
                     )
-        else:
-            layer = getattr(self.live, "overrides", None)
-            if layer is not None:
-                active = layer.active()
-                if active is not None and active.get("scope") == "schedule":
-                    remaining = self.store.one(
-                        "SELECT 1 FROM live_schedules WHERE enabled=1 AND status='active' LIMIT 1"
-                    )
-                    if remaining is None:
-                        layer.clear()
-        return restore_error
+            return error
+        finally:
+            self._wake.set()
 
     async def _deactivate_live_if_no_active(
         self,
@@ -495,9 +535,19 @@ class LiveSchedules:
         immediate: bool = False,
     ) -> str | None:
         remaining = self.store.one(
-            "SELECT 1 FROM live_schedules WHERE enabled=1 AND status='active' LIMIT 1"
+            "SELECT id, paused_operations FROM live_schedules WHERE enabled=1 AND status='active' "
+            "ORDER BY paused_operations DESC, end_at DESC LIMIT 1"
         )
         if remaining is not None:
+            # Only the last overlapping window may restore a pause. Move the original
+            # snapshot, including its authorization checks, when its owner ends first.
+            owner = next((row for row in ended_rows if row.get("paused_operations")), None)
+            if owner and not remaining["paused_operations"]:
+                with self.store.db:
+                    self.store.db.execute(
+                        "UPDATE live_schedules SET paused_operations=1, paused_ops_snapshot=? WHERE id=?",
+                        (owner["paused_ops_snapshot"], remaining["id"]),
+                    )
             return None
 
         if self.live.overtime_theater.active:
@@ -711,7 +761,7 @@ class LiveSchedules:
                 if row["end_at"] is None or float(row["end_at"]) <= now:
                     raise ValueError("该一次性直播计划已结束或已过期，请新建计划")
             next_enabled = True
-            next_status = "scheduled"
+            next_status = "active" if was_active else "scheduled"
             next_error = None
 
         with self.store.db:
@@ -860,18 +910,20 @@ class LiveSchedules:
 
             if expired_ids:
                 restore_error = await self._deactivate_live_if_no_active(ended_rows, now=now, immediate=False)
-                if self.live.state == "stopped":
+                if self.live.state != "winding_down":
                     await self._clear_overrides_for_ended(ended_rows)
                     with self.store.db:
                         for row in ended_rows:
                             self.store.db.execute(
-                                "UPDATE live_schedules SET paused_operations=0, last_error=? WHERE id=?",
+                                "UPDATE live_schedules SET paused_operations=0, last_error=COALESCE(?, last_error) WHERE id=?",
                                 (restore_error, row["id"]),
                             )
 
             for row, run_key, win_start, win_end in due_rows:
                 need_start = row["status"] != "active" or self.live.state != "live"
-                if not need_start:
+                if not need_start or self.live.state in {"paused", "winding_down"}:
+                    continue
+                if row.get("last_error") and now < float(row["updated_at"]) + 15.0:
                     continue
                 if not self.live_enabled():
                     with self.store.db:
