@@ -46,6 +46,8 @@ CACHE_ROOTS = {"audio", "music", "online_music", "browsing", "singing"}
 MODEL_SUFFIXES = {".gguf", ".safetensors", ".onnx", ".pth", ".ckpt"}
 DATABASE = "studio.sqlite3"
 PATH_COLUMNS = (("browsing_materials", "path"), ("media_cache_access", "path"))
+PROJECT_PATHS = ("project_dir", "output_path", "cover_path")
+MANIFEST_PATHS = ("audio_file", "srt_file", "vtt_file", "avatar_cues_file", "props_file")
 
 
 def private_json(path: Path, value):
@@ -204,6 +206,65 @@ def _fresh_destination(path: Path, source: Path):
     return resolved
 
 
+def _check_creations(database: Path, files: list[dict]) -> dict:
+    """Compare the frozen ledger to the exact same stopped-writer file inventory."""
+    if not database.is_file():
+        return {}
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "creative_assets" not in tables:
+            return {}
+        indexed = {entry["path"]: entry for entry in files if entry["path"].startswith("creative_space/")}
+        assets = {}
+        for key, name, kind, size, mtime in connection.execute(
+            "SELECT id,path,category,size,mtime FROM creative_assets"
+        ):
+            entry = indexed.get(name)
+            if not entry:
+                raise ValueError("Registered creation is missing from the snapshot or outside creative_space")
+            if (entry["bytes"], entry.get("mtime_ns", mtime)) != (size, mtime):
+                raise ValueError("Registered creation changed since it was recorded")
+            assets[key] = kind
+        if "creative_references" in tables and connection.execute(
+            "SELECT 1 FROM creative_references r LEFT JOIN creative_assets a ON a.id=r.asset_id "
+            "WHERE a.id IS NULL LIMIT 1"
+        ).fetchone():
+            raise ValueError("Creative reference has no corresponding asset")
+        report = {"assets": len(assets), "clips": 0, "segments": 0, "retired": 0}
+        sources = (
+            ("replay_segments", "recording", "segments", "NULL,NULL FROM replay_segments WHERE state='ready'"),
+            ("replay_clips", "highlight", "clips", "duration_ms,events FROM replay_clips"),
+        )
+        for table, kind, counter, fields in sources:
+            if table not in tables:
+                continue
+            for key, start, end, duration, events in connection.execute(
+                "SELECT asset_id,start_ms,end_ms," + fields
+            ):
+                if key not in assets:
+                    # Expiry and explicit removal leave historical rows. Independent
+                    # clips remain playable without reopening expired recordings.
+                    report["retired"] += 1
+                    continue
+                if assets[key] != kind or not 0 <= start < end:
+                    raise ValueError("Invalid recording asset or time range")
+                if table == "replay_clips":
+                    timeline = json.loads(events)
+                    if duration <= 0 or not isinstance(timeline, list) or any(
+                        not isinstance(event, dict)
+                        or type(event.get("at_ms")) is not int
+                        or not 0 <= event["at_ms"] < min(duration, end - start)
+                        or type(event.get("source_at_ms", start)) is not int
+                        or event.get("source_at_ms", start) < 0
+                        or type(event.get("parent_at_ms", start)) is not int
+                        or not start <= event.get("parent_at_ms", event.get("source_at_ms", start)) < end
+                        for event in timeline
+                    ):
+                        raise ValueError("Invalid highlight timeline")
+                report[counter] += 1
+        return report
+
+
 def snapshot(source: Path, bundle: Path) -> dict:
     source = root_directory(source)
     bundle = _fresh_destination(bundle, source)
@@ -245,9 +306,12 @@ def snapshot(source: Path, bundle: Path) -> dict:
                     "category": kind,
                 }
             )
+            if relative.parts[0] == "creative_space":
+                files[-1]["mtime_ns"] = metadata.st_mtime_ns
         summary = database_summary(data / DATABASE, immutable=True)
         if summary != before["database"]:
             raise ValueError("Database changed during snapshot; stop the legacy writer first")
+        creations = _check_creations(data / DATABASE, files)
         manifest = {
             "format": 1,
             "migration_id": str(uuid4()),
@@ -264,6 +328,7 @@ def snapshot(source: Path, bundle: Path) -> dict:
             "files": len(files),
             "bytes": sum(item["bytes"] for item in files),
             "database": summary,
+            "creations": creations,
         }
 
 
@@ -328,7 +393,97 @@ def verify(bundle: Path) -> dict:
         "migration_id": manifest["migration_id"],
         "files": len(expected),
         "database": manifest["database"],
+        "creations": _check_creations(data / DATABASE, manifest["files"]),
     }
+
+
+def _moved_path(raw, old: str, destination: Path) -> Path | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    normalized = raw.replace("\\", "/")
+    prefix = normalized[: len(old) + 1]
+    if prefix != old + "/" and not (old[1:2] == ":" and prefix.casefold() == old.casefold() + "/"):
+        return None
+    name = normalized[len(prefix) :]
+    relative = PurePosixPath(name)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts or ":" in name:
+        raise ValueError("Stored runtime path traverses its old boundary")
+    target = destination.joinpath(*relative.parts)
+    regular(target)
+    if not target.resolve().is_relative_to(destination.resolve()):
+        raise ValueError("Stored runtime path traverses its old boundary")
+    return target
+
+
+def _rebind_projects(connection, old: str, destination: Path, changes: list[dict]):
+    table = "remotion_video_jobs"
+    present = {row[1] for row in connection.execute("PRAGMA table_info(remotion_video_jobs)")}
+    fields = [key for key in (*PROJECT_PATHS, "manifest_json") if key in present]
+    if not fields:
+        return
+
+    def relocate(raw, *, directory=False):
+        target = _moved_path(raw, old, destination)
+        if target is None:
+            return raw
+        if not target.is_relative_to(destination / "video_renders"):
+            raise ValueError("Video project references a path outside video_renders")
+        if not (target.is_dir() if directory else target.is_file()):
+            raise ValueError("A video project, cover or render is absent from restored data")
+        return str(target)
+
+    def manifest_update(manifest):
+        if not isinstance(manifest, dict):
+            raise ValueError("Invalid video project manifest")
+        return manifest | {key: relocate(manifest[key]) for key in MANIFEST_PATHS if key in manifest}
+
+    for rowid, *values in connection.execute(f"SELECT rowid,{','.join(fields)} FROM remotion_video_jobs"):
+        for column, value in zip(fields, values, strict=True):
+            if not value:
+                continue
+            if column == "manifest_json":
+                original = json.loads(value)
+                updated = manifest_update(original)
+                if original == updated:
+                    continue
+                replacement = json.dumps(updated, ensure_ascii=False)
+            else:
+                replacement = relocate(value, directory=column == "project_dir")
+                if value == replacement:
+                    continue
+                if column == "project_dir":
+                    path = Path(replacement) / "manifest.json"
+                    regular(path)
+                    if path.is_file():
+                        original = json.loads(path.read_text(encoding="utf-8"))
+                        updated = manifest_update(original)
+                        if original != updated:
+                            temporary = path.with_name(f".manifest-{uuid4().hex}.json")
+                            private_json(temporary, updated)
+                            temporary.replace(path)
+            connection.execute(f'UPDATE "{table}" SET "{column}"=? WHERE rowid=?', (replacement, rowid))
+            changes.append({"table": table, "column": column, "rowid": rowid})
+
+
+def _restore_asset_times(connection, destination: Path):
+    # Restoring a verified file creates a new mtime. The ledger checks nanoseconds
+    # before every open, so preserve the source clock at the target's precision.
+    for key, name, size, mtime in connection.execute("SELECT id,path,size,mtime FROM creative_assets"):
+        relative = PurePosixPath(name)
+        if (not name.startswith("creative_space/") or "\\" in name or ":" in name
+                or ".." in relative.parts or name != relative.as_posix()):
+            raise ValueError("Invalid creative asset path")
+        path = destination.joinpath(*relative.parts)
+        regular(path)
+        if not path.resolve().is_relative_to(destination.resolve() / "creative_space"):
+            raise ValueError("Creative asset is outside the restored runtime")
+        info = path.stat()
+        if not path.is_file() or info.st_nlink != 1 or info.st_size != size:
+            raise ValueError("Restored creative asset differs from the ledger")
+        os.utime(path, ns=(info.st_atime_ns, mtime))
+        actual = path.stat().st_mtime_ns
+        if actual != mtime:
+            connection.execute("UPDATE creative_assets SET mtime=? WHERE id=?", (actual, key))
 
 
 def rebind_runtime_paths(database: Path, old_root: str, destination: Path) -> list[dict]:
@@ -343,18 +498,14 @@ def rebind_runtime_paths(database: Path, old_root: str, destination: Path) -> li
             if table not in tables:
                 continue
             for rowid, raw in connection.execute(f'SELECT rowid,"{column}" FROM "{table}"'):
-                if not isinstance(raw, str):
-                    continue
-                normalized = raw.replace("\\", "/")
-                if normalized.startswith(old + "/"):
-                    relative = normalized[len(old) + 1 :]
-                    if ".." in PurePosixPath(relative).parts:
-                        raise ValueError("Stored runtime path traverses its old boundary")
-                    target = str(destination.joinpath(*PurePosixPath(relative).parts))
-                    if not Path(target).is_file():
+                target = _moved_path(raw, old, destination)
+                if target is not None:
+                    if not target.is_file() and not (table == "media_cache_access" and target.is_dir()):
                         raise ValueError("A rebound database file is absent from restored data")
-                    connection.execute(f'UPDATE "{table}" SET "{column}"=? WHERE rowid=?', (target, rowid))
+                    connection.execute(f'UPDATE "{table}" SET "{column}"=? WHERE rowid=?', (str(target), rowid))
                     changes.append({"table": table, "column": column, "rowid": rowid})
+        if "remotion_video_jobs" in tables:
+            _rebind_projects(connection, old, destination, changes)
     return changes
 
 
@@ -371,6 +522,9 @@ def restore(bundle: Path, destination: Path) -> dict:
         count, digest = copy_checked(bundle / "data" / item["path"], target)
         if count != item["bytes"] or digest != item["sha256"]:
             raise ValueError("Restored file differs from verified snapshot")
+    if verification["creations"]:
+        with closing(sqlite3.connect(destination / DATABASE)) as connection, connection:
+            _restore_asset_times(connection, destination)
     changes = rebind_runtime_paths(destination / DATABASE, manifest["source_root"], destination)
     summary = database_summary(destination / DATABASE, immutable=True)
     if summary != manifest["database"]:

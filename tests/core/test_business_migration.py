@@ -1,7 +1,12 @@
 import importlib.util
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -211,6 +216,133 @@ def test_cross_platform_rebinding_is_scoped_to_runtime_root_and_known_columns(tm
         assert connection.execute("SELECT content FROM comments").fetchone() == (
             str(source / "browsing/source.json"),
         )
+
+
+def test_remotion_project_manifest_cover_and_render_reopen_without_mutating_sources(tmp_path):
+    from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill
+    from tuber_studio.core.store import Store
+
+    source, bundle, target = tmp_path / "studio", tmp_path / "backup", tmp_path / "copy"
+    project = source / "video_renders" / "demo"
+    (project / "public").mkdir(parents=True)
+    files = {
+        "audio_file": "public/narration.wav",
+        "srt_file": "subtitles.srt",
+        "vtt_file": "subtitles.vtt",
+        "avatar_cues_file": "avatar_cues.json",
+        "props_file": "props.json",
+    }
+    for name in (*files.values(), "output.mp4", "cover.png"):
+        (project / name).write_bytes(name.encode())
+    manifest = {key: str(project / name) for key, name in files.items()}
+    manifest["sources"] = [{"quote": str(project / "props.json")}]
+    original = json.dumps(manifest)
+    (project / "manifest.json").write_text(original, encoding="utf-8")
+    with closing(Store(source / migration.DATABASE, [])) as store:
+        RemotionVideoSkill(SimpleNamespace(), store, renders_root=source)
+        store.execute(
+            "INSERT INTO remotion_video_jobs(id,status,plan_json,manifest_json,project_dir,cover_path,"
+            "output_path,created_at,updated_at) VALUES('demo','ready_for_review','{}',?,?,?,?,1,2)",
+            (original, str(project), str(project / "cover.png"), str(project / "output.mp4")),
+        )
+    migration.snapshot(source, bundle)
+    result = migration.restore(bundle, target)
+    assert {change["column"] for change in result["path_rebindings"]} == {
+        "project_dir", "manifest_json", "output_path", "cover_path"
+    }
+    assert (project / "manifest.json").read_text(encoding="utf-8") == original
+    assert migration.verify(bundle)["verified"]
+    with closing(Store(target / migration.DATABASE, [])) as store:
+        skill = RemotionVideoSkill(SimpleNamespace(), store, renders_root=target)
+        job = skill.get_job("demo")
+        assert job["updated_at"] == 2
+        assert skill.resolve_job_media("demo", "video")[0].read_bytes() == b"output.mp4"
+        assert skill.resolve_job_media("demo", "cover")[0].read_bytes() == b"cover.png"
+        saved = json.loads(skill.resolve_job_media("demo", "manifest")[0].read_text(encoding="utf-8"))
+        assert saved == job["manifest"]
+        assert saved["sources"] == manifest["sources"]
+        for key, name in files.items():
+            assert Path(saved[key]) == target / "video_renders" / "demo" / name
+            assert Path(saved[key]).read_bytes() == name.encode()
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="需要 FFmpeg")
+async def test_restored_highlight_retains_timeline_and_reopens_without_expired_recording(tmp_path, runtime):
+    from tuber_studio.core.store import Store
+    from tuber_studio.infra.media.creative_space import CreativeSpace
+    from tuber_studio.infra.media.replay_codec import ReplayCodec
+    from tuber_studio.live.replay.archive import initialize
+    from tuber_studio.live.replay.models import ClipCreate
+    from tuber_studio.live.replay.service import ReplayService
+
+    source, bundle, target = tmp_path / "studio", tmp_path / "backup", tmp_path / "copy"
+    source.mkdir()
+    events = [{"kind": "emotion", "text": "surprise", "at_ms": 402, "parent_at_ms": 10402, "source_at_ms": 60402}]
+    with closing(Store(source / migration.DATABASE, [])) as store:
+        space = CreativeSpace(SimpleNamespace(settings=SimpleNamespace(runtime=source), store=store))
+        initialize(store)
+        clip = space.root / "highlights" / "scene.mp4"
+        clip.parent.mkdir()
+        token = space.reserve(1_000_000, purpose="高光")
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=25:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=500:duration=2", "-c:v", "libx264", "-c:a", "aac", str(clip)
+        ], check=True)
+        asset = space.commit(token, clip, category="highlight", source="show", protected=True)
+        space.reference(asset, "project:demo")
+        store.execute("INSERT INTO replay_segments VALUES('s','show',1,0,16000,'expired','ready','')")
+        store.execute("INSERT INTO replay_clips VALUES('h','show','candidate',?,'title',10000,12000,2000,?,0)",
+                      (asset, json.dumps(events)))
+    manifest = migration.snapshot(source, bundle)
+    assert manifest["creations"] == {
+        "assets": 1, "clips": 1, "segments": 0, "retired": 1
+    }
+    # A transfer may change destination mtimes without mutating bytes.
+    os.utime(bundle / "data" / clip.relative_to(source), (10, 10))
+    assert migration.restore(bundle, target)["creations"]["clips"] == 1
+    migration.set_business_authority(source, "retired", migration_id=manifest["migration_id"])
+    migration.set_business_authority(target, "active", migration_id=manifest["migration_id"])
+    with closing(Store(target / migration.DATABASE, [])) as store:
+        space = CreativeSpace(SimpleNamespace(settings=SimpleNamespace(runtime=target), store=store))
+        path = space.path(asset)
+        assert path == target / clip.relative_to(source)
+        assert path.stat().st_mtime_ns == clip.stat().st_mtime_ns
+        assert (await ReplayCodec().probe(path)).duration_ms == 2000
+        assert store.one("SELECT protected FROM creative_assets")["protected"] == 1
+        assert store.one("SELECT reference FROM creative_references")["reference"] == "project:demo"
+        assert json.loads(store.one("SELECT events FROM replay_clips")["events"]) == events
+        service = ReplayService(SimpleNamespace(
+            store=store, creative_space=space, plugins=runtime.plugins, live=runtime.live,
+        ))
+        status = await service.save_clip(ClipCreate(
+            recording_id="h", title="迁移后复剪", start_ms=150, end_ms=1800,
+        ))
+        recut = status.clips[0]
+        assert recut.events[0].at_ms == 252 and recut.events[0].source_at_ms == 60402
+        assert abs((await ReplayCodec().probe(service.media(recut.asset_id))).duration_ms - 1650) < 100
+        assert store.one("SELECT reference FROM creative_references")["reference"] == "project:demo"
+    assert migration.snapshot(target, tmp_path / "next")["creations"]["clips"] == 2
+
+
+@pytest.mark.parametrize("problem", ["outside", "size", "mtime", "invalid_time"])
+def test_snapshot_refuses_invalid_registered_creations(tmp_path, problem):
+    source = source_fixture(tmp_path / "source")
+    asset = source / "creative_space" / "asset.mp4"
+    asset.parent.mkdir()
+    asset.write_bytes(b"fixture")
+    name = "../gone" if problem == "outside" else asset.relative_to(source).as_posix()
+    with sqlite3.connect(source / migration.DATABASE) as db:
+        db.execute("CREATE TABLE creative_assets(id TEXT,path TEXT,category TEXT,size INTEGER,mtime INTEGER)")
+        db.execute("INSERT INTO creative_assets VALUES('a',?,'highlight',?,?)", (
+            name, asset.stat().st_size + int(problem == "size"), asset.stat().st_mtime_ns + int(problem == "mtime")
+        ))
+        if problem == "invalid_time":
+            db.execute("CREATE TABLE replay_clips(asset_id TEXT,start_ms INT,end_ms INT,duration_ms INT,events TEXT)")
+            db.execute("INSERT INTO replay_clips VALUES('a',0,200,200,?)", (json.dumps([{"at_ms": 800}]),))
+    with pytest.raises(ValueError, match="Registered creation|Invalid highlight"):
+        migration.snapshot(source, tmp_path / "bundle")
+    assert not (tmp_path / "bundle" / "manifest.json").exists()
+    assert asset.read_bytes() == b"fixture"
 
 
 @pytest.mark.parametrize("bad_path", ["../outside", ".", "C:/outside", "models/main.gguf"])
