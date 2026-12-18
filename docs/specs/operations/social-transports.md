@@ -1,0 +1,65 @@
+# QQ 与微信的连接和验收
+
+三个渠道都通过 `ChannelPlugin` 接入。下表说明已实现并有离线回放的文本能力。真实账号、真实好友、入群邀请、平台收件与终端显示均待独立实测。登录后仍须在「渠道权限」逐项授权，未核实的项目保持关闭。
+
+| 渠道与身份 | 私聊与群聊 | 主动发送、提及与引用 | 回执 |
+| --- | --- | --- | --- |
+| `qq` QQ 开放平台机器人 | 单聊、群 @、获准的全量群事件 | 支持主动单聊和群聊，受接收方设置与限额约束。可识别群 @，有原消息索引时可引用。关闭主动 @ | 成功响应须含消息 ID 和发送时间。缺项、超时或提示去重留待核对 |
+| `weixin` Aqua 专用普通微信号 | 经本机 Wechaty 连接，仅限已确认好友与已加入的群 | 按底层适配器实测声明主动私聊、主动群聊、群 @、非 @ 消息及 @ 原发送人。普通回复不带原生引用 | 有本人及目标匹配的消息 ID 才记已受理。另接可靠的原回执查询后才能核实 |
+| `weixin_ilink` 微信绑定机器人 | 仅扫码者与机器人的私聊 | 仅凭原会话令牌回复。普通联系人、群聊、主动发送、引用及 @ 均关闭 | 单独的 `ret=0` 不能证明送达，保留待核对 |
+
+## QQ 开放平台
+
+填 AppID 和 AppSecret，用[平台凭证与本人接口](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html)核实机器人。将工作台给出的 `/api/v1/operations/social/callbacks/qq` 单独映射到公网 HTTPS，保留请求头与原始字节。无需开放管理接口。先完成[地址验证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/event-emit/webhook.html)，再接收[经过签名验证的回调](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/sign.html)。本机与平台时钟相差超过 5 分钟会拒绝回调。
+
+订阅[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)、群 @ 或[全量群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)。消息索引用于归并与引用，原始消息 ID 用于被动回复。对同一来源只提交一次，不将过期回复改为主动消息。平台的[消息规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)、[单聊响应](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)与[群聊响应](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)分别约束能否触达和发送结果。断开连接后本机不再受理该账号回调，平台侧凭据仍由开发者管理。
+
+## 普通微信号
+
+需要同机、已由号主登录 Aqua 专用普通微信号的 Wechaty 进程。桥接不提供登录驱动。部署时应在手机和对应适配器分别核对该身份，排除企业微信、客服号和其他账号。只加载经过核实的普通微信适配器。通用 Wechaty 接口无法独立证明账号类型。
+
+以下代码放在已登录的宿主项目中，按实际位置导入 [bridge.mjs](../../../connectors/wechaty/bridge.mjs)。离线测试使用 Node 24 及内置 SQLite。每个账号单独指定本机私有数据库文件，密钥使用安全随机生成的 32 字节 base64url 字符串，保留在本机密钥管理中。
+
+```js
+import { attachWechaty } from "./connectors/wechaty/bridge.mjs"
+
+const bridge = await attachWechaty(bot, {
+  accountId: process.env.AQUA_WEIXIN_ID,
+  token: process.env.AQUA_WEIXIN_BRIDGE_TOKEN,
+  database: process.env.AQUA_WEIXIN_JOURNAL,
+  port: 17851,
+  capabilities: [],
+})
+```
+
+在工作台使用相同的专用账号 ID、端口、密钥连接。只访问 `127.0.0.1`，不得将桥接对外转发。宿主结束时调用 `await bridge.close()`。同账号同密钥重启可续读本机已保存事件，无法补回宿主离线时平台未推送的消息。工作台断开会清除桥接会话及收件队列，保留加密的防重记录。更换账号或微信退出会使会话失效。
+
+- 先用已获准的真实对象验证[普通好友](https://wechaty.js.org/docs/api/contact)双向私聊，再按结果声明 `direct`、`proactive_direct`。不主动申请或自动通过好友。
+- 单独验证普通群邀请、人工入群与退群，确认[群成员](https://wechaty.js.org/docs/api/room)与[消息](https://wechaty.js.org/docs/api/message)身份后，才声明 `group`，并分别核实 `mentions`、`unmentioned`、`mention_send`、`proactive_group`。仅使用原生提及 ID。桥接不邀请、不自动接受邀请。修改声明后重新连接并授权。
+- 仅当宿主能按平台原记录核实账号、对象、正文、提及及回执时，才配置 `readback` 并传入 `async verifyReceipt({accountId, scope, peer, text, mention, receipt})`。查询核实后返回 `true`。无返回 ID、连接中断或记录不全时，禁止通过重发验证。
+
+## 微信 iLink
+
+按[腾讯公布的绑定与消息协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md)走本人扫码绑定，点击「检查验证状态」，仅在手机提示时输入配对数字。长轮询保存游标，断开时通知服务端停止。扫码者、机器人、普通账号各自绑定，不能凭扫码获得号主权限。协议类型中的 `group_id` 不构成普通微信群能力证明。
+
+离线验收用 `uv run --locked pytest tests/infra/test_social_transports.py` 和 `node --test connectors/wechaty/bridge.test.mjs`。平台确认发送与接收端实际显示、播放需分开记录。
+
+## 工作台与接口
+
+在「渠道活动 → 社交会话」打开会话，或用 `#social/accounts` 管理账号。除平台签名回调外，下表均要求工坊管理员身份。路径相对于 `/api/v1/operations/social`，请求与响应字段以 OpenAPI 为准。
+
+| 操作 | 接口 |
+| --- | --- |
+| 读取渠道能力、身份、策略版本与会话列表 | `GET /api/v1/operations/social`（前缀本身） |
+| 更新授权 | `PUT /policy`，带上当前 `revision` 和完整 `policy.channels`，遗漏已连接渠道会收回其权限。版本冲突返回 409，刷新后核对 |
+| 连接、断开、收件、打开指定会话 | `POST /channels/{channel}/login`、`/logout`、`/sync`、`/open`，后面三项沿用相同渠道前缀 |
+| 核验与撤回号主 | `POST /conversations/{key}/challenge`、`DELETE /channels/{channel}/owner` |
+| 会话详情与联系人关联 | `GET /conversations/{key}`，对该路径下的 `/link` 使用 POST 关联、DELETE 解除 |
+| 静音、起草、主动联系判断、提交 | 会话路径下分别 POST 到 `/mute`、`/draft`、`/outreach`、`/send` |
+| 共享本人原话、弃稿、核对原回执 | `PUT /messages/{key}/sharing`、`POST /messages/{key}/discard`、`POST /messages/{key}/recheck` |
+
+接入由渠道插件报告能力。授权取账号已核实能力与号主勾选项的交集。普通来信可手动处理、自动起草或自动回复。自动处理同时受运营总开关、紧急停止和互动时段约束。主动联系判断可选择沉默或生成待审稿。未知回执不自动重发，进程中断时正在发送的消息也转入待核对。
+
+号主从工坊生成的一次性口令只在指定账号的目标私聊中有效，五分钟内用本人原话核验。另开「号主私聊委派」后才能路由到已启用的号主技能。明确委派按单次授权处理，结果返回原私聊。低风险设置经过控制面预览和提交。群消息、引用、转发和普通联系人均不具备指令权限。登录、自动发布、修改权限仍在工作台办理。联系人关联和记忆授权详见[记忆规范](../foundation/memory.md)。
+
+工坊使用运行目录内的 `social-session-key` 加密本地会话凭据、二维码内容、轮询游标和回复上下文。单独妥善保管此密钥。工坊数据库仍含会话正文和回执，备份也需要限制访问。密钥丢失后应重新登录，不应复制他人密钥或把运行库提交到仓库。
