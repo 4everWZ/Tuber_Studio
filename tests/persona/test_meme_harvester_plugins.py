@@ -21,6 +21,7 @@ from tuber_studio.persona.assets.harvester import (
     parse_public_https_url,
     retag_existing_gallery,
 )
+from tuber_studio.persona.assets.harvester.vlm_screener import _sample_frames_bounded, classify_meme_with_vlm
 from tuber_studio.persona.assets.memes import MemeCatalog
 
 
@@ -40,6 +41,29 @@ def _make_zip_bytes(entries: dict[str, bytes]) -> bytes:
         for name, data in entries.items():
             zf.writestr(name, data)
     return buf.getvalue()
+
+
+def test_animation_retag_samples_past_intro():
+    images = [Image.new("RGB", (100, 100), (i * 5, 0, 0)) for i in range(40)]
+    buffer = io.BytesIO()
+    images[0].save(buffer, format="GIF", save_all=True, append_images=images[1:], duration=100)
+    frames = _sample_frames_bounded(buffer.getvalue(), max_frames=3)
+    assert [f["time_ms"] for f in frames] == [0, 1900, 3900]
+    assert Image.open(io.BytesIO(frames[-1]["image"])).getpixel((50, 50))[0] > 180
+
+
+async def test_animation_requires_vision_to_observe_motion(settings):
+    class SingleFrameVision:
+        def capabilities(self):
+            return {"max_frames": 1}
+
+        async def classify_meme_pragmatic(self, frames, **kwargs):
+            pytest.fail("one-frame vision must not overwrite motion labels")
+
+    result, error = await classify_meme_with_vlm(
+        SingleFrameVision(), (settings.root / "assets/whale/cheerful.gif").read_bytes(), animated=True,
+    )
+    assert result is None and "多帧" in error
 
 
 class _FakeInspector:
@@ -85,6 +109,10 @@ class _PragmaticVision:
             "usage_triggers": ["想偷懒不想干活时", "周一刚开工想摆烂时", "回复催更评论时"],
             "meme_style": "text_macro",
             "usage_scope": "all_channels",
+            "action_description": "由站立变为放松",
+            "emotion_progression": "从忙碌到轻松",
+            "interaction_direction": "自我调侃，向对方示意",
+            "relationship_context": "熟悉的同事",
         }
 
 
@@ -133,6 +161,9 @@ async def test_local_pack_plugin_directory_zip_security_and_tag_modes(settings, 
                         "tags": ["spam_raw_tag", "noise_tag"],
                         "description": "noisy raw description",
                         "author": "社区画师A",
+                        "source": "https://example.com/original/meme1.png",
+                        "revision": "release-v1",
+                        "usage_scope": "interaction_only",
                         "license": {"name": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
                     }
                 ]
@@ -148,6 +179,10 @@ async def test_local_pack_plugin_directory_zip_security_and_tag_modes(settings, 
     assert len(assets) == 1
     assert assets[0]["source"]["kind"] == "local_pack"
     assert assets[0]["source"]["author"] == "社区画师A"
+    assert assets[0]["source"]["url"] == "https://example.com/original/meme1.png"
+    assert assets[0]["source"]["revision"] == "release-v1"
+    assert assets[0]["usage_scope"] == "interaction_only"
+    assert assets[0]["action_description"] == "由站立变为放松"
     assert assets[0]["license"]["name"] == "CC-BY-4.0"
     assert assets[0]["title"] == "VLM摸鱼图"
     assert "spam_raw_tag" not in assets[0]["tags"]
@@ -289,6 +324,7 @@ async def test_ingest_candidate_external_channel_and_resumable_retag_and_fault_i
         license={"name": "local"},
         tags=["旧标签2"],
     )
+    catalog.label(legacy_1["asset_id"], {"description": "人工描述", "interaction_direction": "接受邀请"})
     # First batch (fail_on_call=2 failed on 2nd VLM call total -> legacy_1 fails, legacy_2 still waiting; reset fail_on_call)
     retag_1 = await retag_existing_gallery(harvester, store=store, character_id="whale", mode="vlm_overwrite", only_missing=True, limit=1)
     assert retag_1["failed"] == 1 and retag_1["updated"] == 0 and retag_1["remaining"] == 2
@@ -297,6 +333,11 @@ async def test_ingest_candidate_external_channel_and_resumable_retag_and_fault_i
     retag_2 = await retag_existing_gallery(harvester, store=store, character_id="whale", mode="vlm_overwrite", only_missing=True, limit=10)
     assert retag_2["updated"] == 2 and retag_2["remaining"] == 0
     assert catalog.read(legacy_1["asset_id"], "whale")["asset"]["caption_text"] == "今天也是摸鱼的一天"
+    preserved = catalog.read(legacy_1["asset_id"], "whale")["asset"]
+    assert preserved["description"] == "人工描述" and preserved["interaction_direction"] == "接受邀请"
+    assert preserved["action_description"] == "由站立变为放松"
+    assert set(preserved["manual_fields"]) == {"description", "interaction_direction"}
+    assert MemeCatalog(settings, store).read(legacy_1["asset_id"], "whale")["asset"]["manual_fields"] == preserved["manual_fields"]
     assert len(catalog.read(legacy_2["asset_id"], "whale")["asset"]["usage_triggers"]) == 3
 
     # Subsequent run with only_missing=True skips already-retagged items

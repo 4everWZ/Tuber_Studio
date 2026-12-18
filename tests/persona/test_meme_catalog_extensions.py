@@ -93,14 +93,14 @@ def test_dhash_still_animated_and_matching(settings):
 
     gif_hash = compute_dhash((settings.root / "assets/whale/cheerful.gif").read_bytes())
     webp_hash = compute_dhash(_animated_webp(4))
-    assert ":" in gif_hash and len(gif_hash.split(":")) == 2
+    assert ":" in gif_hash and len(gif_hash.split(":")) == 5
     assert all(len(part) == 16 for part in gif_hash.split(":"))
-    assert ":" in webp_hash and len(webp_hash.split(":")) == 2
+    assert ":" in webp_hash and len(webp_hash.split(":")) == 5
 
     # Bound frame scan to MAX_FRAMES=300 for >300 frame GIFs
     big_gif = _animated_gif(310)
     big_hash = compute_dhash(big_gif)
-    assert ":" in big_hash and len(big_hash.split(":")) == 2
+    assert ":" in big_hash and len(big_hash.split(":")) == 5
 
     # Threshold combinations
     zero = "0" * 16
@@ -112,6 +112,12 @@ def test_dhash_still_animated_and_matching(settings):
     assert dhash_matches(f"{zero}:{zero}", f"{0x3f:016x}:{0x3f:016x}")  # 6+6=12 <= 12 and <=6 each
     assert not dhash_matches(f"{zero}:{zero}", f"{far_still}:{far_still}")  # 16 > 12
     assert dhash_matches(f"{zero}:{far_still}", near_still)  # anim-vs-still checks first frame <= 6
+    # New full-sequence fingerprints preserve a different action between identical idle poses.
+    resting = ":".join([zero] * 5)
+    moving = ":".join([zero, far_still, zero, far_still, zero])
+    assert not dhash_matches(resting, moving)
+    assert not dhash_matches(moving, zero)
+    assert dhash_matches(moving, moving)
     assert not dhash_matches("", zero)
     assert not dhash_matches(zero, "")
     with pytest.raises(ValueError):

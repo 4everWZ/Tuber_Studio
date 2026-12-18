@@ -29,14 +29,18 @@ from ....core.models import Emotion, StrictModel
 from ....core.turns import operation_ticket
 from ....core.validation import linked
 from ....infra.platforms.bilibili.account import space_uid
-from ....infra.platforms.bilibili.comment_materials import (
-    MAX_IMAGE_BYTES,
-    CommentMaterialError,
-    sample_comment_image,
-)
 from ....infra.web_client.fetch import MAX_URL, public_https_address, public_ip
 from ..meme_dhash import compute_dhash
-from ..memes import MAX_BYTES, MAX_PIXELS, MemeLabels, MemeLicense, UsageScope
+from ..memes import (
+    INTERACTION_LABEL_FIELDS,
+    MAX_BYTES,
+    MAX_FRAMES,
+    MAX_PIXELS,
+    MemeInteractionLabels,
+    MemeLabels,
+    MemeLicense,
+    UsageScope,
+)
 
 VISION_PASS_CONFIDENCE = 0.55
 MAX_FEED_JSON_BYTES = 4 * 1024 * 1024
@@ -119,6 +123,7 @@ def _normalize_labels(
     caption_text: str = "",
     usage_triggers: Any = (),
     meme_style: MemeStyle = "chibi_reaction",
+    interaction_data: dict | None = None,
 ) -> MemeLabels:
     clean_tags: list[str] = []
     for tag in tags if isinstance(tags, (list, tuple)) else ():
@@ -135,6 +140,8 @@ def _normalize_labels(
         caption_text=_normalize_caption_text(caption_text),
         usage_triggers=_normalize_usage_triggers(usage_triggers),
         meme_style=_normalize_meme_style(meme_style),
+        **{field: re.sub(r"[\x00-\x1f\x7f]+", " ", str((interaction_data or {}).get(field) or "")).strip()[:200]
+           for field in INTERACTION_LABEL_FIELDS},
     )
 
 
@@ -149,16 +156,6 @@ def _sample_frames_bounded(
     max_frames = max(1, min(int(max_frames), 3))
     max_pixels = max(65536, int(max_pixels))
     max_bytes = max(32768, int(max_bytes))
-    if len(content) <= MAX_IMAGE_BYTES:
-        try:
-            frames, _ = sample_comment_image(
-                content, max_frames=max_frames, max_pixels=max_pixels, max_bytes=max_bytes
-            )
-            return frames
-        except CommentMaterialError as err:
-            if err.kind != "too_large":
-                raise ValueError(str(err)) from None
-
     edge = min(1024, math.isqrt(max_pixels))
 
     def encode_frame(img: Image.Image, byte_budget: int) -> dict:
@@ -180,7 +177,7 @@ def _sample_frames_bounded(
                 return [encode_frame(ImageOps.exif_transpose(img), max_bytes)]
             frames_meta: list[tuple[int, int]] = []
             timestamp = 0
-            for idx in range(24):
+            for idx in range(MAX_FRAMES):
                 try:
                     img.seek(idx)
                 except EOFError:
@@ -206,7 +203,7 @@ def _pragmatic_schema() -> dict[str, Any]:
         "additionalProperties": False,
         "required": [
             "matches_character", "clean_ok", "confidence", "title", "emotions", "tags",
-            "description", "caption_text", "usage_triggers", "meme_style", "usage_scope",
+            "description", "caption_text", "usage_triggers", "meme_style", "usage_scope", *sorted(INTERACTION_LABEL_FIELDS),
         ],
         "properties": {
             "matches_character": {"type": "boolean"},
@@ -220,6 +217,7 @@ def _pragmatic_schema() -> dict[str, Any]:
             "usage_triggers": {"type": "array", "minItems": 3, "maxItems": 5, "items": {"type": "string", "minLength": 1, "maxLength": 80}},
             "meme_style": {"type": "string", "enum": list(get_args(MemeStyle))},
             "usage_scope": {"type": "string", "enum": ["all_channels", "interaction_only"]},
+            **{key: {"type": "string", "maxLength": 200} for key in sorted(INTERACTION_LABEL_FIELDS)},
         },
     }
 
@@ -271,6 +269,9 @@ async def _invoke_pragmatic_api(
                 "caption_text 原样抄录图片内部自带的文字/台词（无文字则填空字符串 \"\"）；"
                 "usage_triggers 填写 3 到 5 条描述“什么时候/什么对话语境适合发送这张图”的场景触发词，不要只复述画了什么；"
                 "meme_style 从 chibi_reaction、text_macro、gif_motion、scene_art 中选一项；"
+                "action_description 概括按时间发生的真实动作；emotion_progression 标记从开始到结束的情绪变化，静图描述当前情绪；"
+                "interaction_direction 描述是谁向谁示意（自娱、对方、双向或不明确）；"
+                "relationship_context 描述适用的关系亲疏及表情分寸，不把猜测的关系写成事实；"
                 "usage_scope 判断是全渠道可用 all_channels 还是仅互动回复 interaction_only。"
             ),
         },
@@ -285,7 +286,7 @@ async def _invoke_pragmatic_api(
         else nullcontext()
     )
     timeout_s = float(getattr(getattr(provider, "config", None), "timeout_seconds", 45.0) or 45.0)
-    max_out = min(768, int(getattr(getattr(provider, "config", None), "max_output_tokens", 768) or 768))
+    max_out = min(1600, int(getattr(getattr(provider, "config", None), "max_output_tokens", 1600) or 1600))
     identity = provider.identity() if callable(getattr(provider, "identity", None)) else None
     async with slot:
         props = await provider._confirmed_properties(None, identity) if callable(getattr(provider, "_confirmed_properties", None)) else None
@@ -328,6 +329,8 @@ async def classify_meme_with_vlm(
     except Exception as err:
         return None, str(err)
 
+    if animated and len(frames) < 2:
+        return None, "当前视觉服务无法观察动图的多帧动作，保留原标签"
     hint_parts: list[str] = []
     if context_hint and tag_mode != "vlm_overwrite":
         hint_parts.append(str(context_hint).strip())
@@ -384,6 +387,7 @@ async def classify_meme_with_vlm(
     labels = _normalize_labels(
         merged_tags, vlm_desc, caption_text=str(raw.get("caption_text") or ""),
         usage_triggers=raw.get("usage_triggers") or (), meme_style=style,
+        interaction_data=raw,
     )
     return {
         "matches_character": is_match, "is_whale_aqua": is_match, "clean_ok": clean_ok, "confidence": confidence,
@@ -408,6 +412,7 @@ def labels_from_manifest_entry(entry: dict[str, Any], *, animated: bool = False)
     labels = _normalize_labels(
         entry.get("tags", []), str(entry.get("description") or ""),
         caption_text=str(entry.get("caption_text") or ""), usage_triggers=entry.get("usage_triggers") or (), meme_style=style,
+        interaction_data=entry,
     )
     return title, emotions, labels
 
@@ -415,6 +420,7 @@ def labels_from_manifest_entry(entry: dict[str, Any], *, animated: bool = False)
 async def retag_existing_gallery(
     harvester_or_catalog: Any, *, store: Any = None, character_id: str = "",
     mode: TagMode = "vlm_overwrite", only_missing: bool = True, limit: int = 50, visual_provider: Any = None,
+    asset_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Resumable batch VLM re-tagging of existing gallery assets."""
     if mode not in _VALID_TAG_MODES:
@@ -439,9 +445,12 @@ async def retag_existing_gallery(
         except Exception:
             char_card = {}
 
+    selected_ids = set(asset_ids) if asset_ids is not None else None
     candidates = [
         asset for asset in catalog.list(target_char, include_disabled=True)
-        if not asset.get("missing") and (not only_missing or not asset.get("usage_triggers"))
+        if not asset.get("missing") and (selected_ids is None or asset["asset_id"] in selected_ids)
+        and (not only_missing or not asset.get("retagged_at") and (
+            not asset.get("usage_triggers") or not all(asset.get(field) for field in INTERACTION_LABEL_FIELDS)))
     ]
     processed = updated = skipped = failed = 0
     updated_ids: list[str] = []
@@ -468,6 +477,10 @@ async def retag_existing_gallery(
             failed += 1
             errors.append({"asset_id": aid, "error": str(vlm_err or "视觉识别失败")[:200]})
             continue
+        if not (result["matches_character"] and result["clean_ok"] and result["confidence"] >= VISION_PASS_CONFIDENCE):
+            failed += 1
+            errors.append({"asset_id": aid, "error": "视觉重标未通过审核，保留原标签"})
+            continue
         labels: MemeLabels = result["labels"]
         new_title = result["title"] if mode == "vlm_overwrite" and result["title"] != "未命名表情" else None
         new_emotions = result["emotions"] if mode == "vlm_overwrite" else None
@@ -475,6 +488,7 @@ async def retag_existing_gallery(
             catalog.update_labels(
                 aid, title=new_title, emotions=new_emotions, tags=labels.tags, description=labels.description,
                 caption_text=labels.caption_text, usage_triggers=labels.usage_triggers, meme_style=labels.meme_style,
+                interaction_labels=labels.model_dump(include=INTERACTION_LABEL_FIELDS), manual=False, retagged=True,
             )
             updated += 1
             updated_ids.append(aid)
@@ -586,6 +600,7 @@ def ensure_harvester_tables(store: Any) -> None:
             description TEXT NOT NULL, caption_text TEXT NOT NULL DEFAULT '',
             usage_triggers TEXT NOT NULL DEFAULT '[]',
             meme_style TEXT NOT NULL DEFAULT 'chibi_reaction',
+            interaction_labels TEXT NOT NULL DEFAULT '{}',
             usage_scope TEXT NOT NULL DEFAULT 'all_channels',
             confidence REAL NOT NULL DEFAULT 0.0, ai_tagged INTEGER NOT NULL DEFAULT 1,
             source TEXT NOT NULL, license TEXT NOT NULL,
@@ -626,6 +641,8 @@ def ensure_harvester_tables(store: Any) -> None:
             store.db.execute("ALTER TABLE meme_inbox ADD COLUMN usage_triggers TEXT NOT NULL DEFAULT '[]'")
         if "meme_style" not in inbox_cols:
             store.db.execute("ALTER TABLE meme_inbox ADD COLUMN meme_style TEXT NOT NULL DEFAULT 'chibi_reaction'")
+        if "interaction_labels" not in inbox_cols:
+            store.db.execute("ALTER TABLE meme_inbox ADD COLUMN interaction_labels TEXT NOT NULL DEFAULT '{}'")
 
 
 async def promote_generated_artifact(
@@ -673,6 +690,7 @@ async def promote_generated_artifact(
     final_caption = caption_text
     final_triggers = list(usage_triggers) if usage_triggers is not None else []
     final_style = _normalize_meme_style(meme_style, animated=bool(info.get("animated")))
+    final_interaction = {}
 
     if auto_tag and harvester.visual_provider is not None and (not final_title or not final_triggers):
         vlm_res, _ = await classify_meme_with_vlm(
@@ -691,6 +709,7 @@ async def promote_generated_artifact(
             final_caption = final_caption or vlm_labels.caption_text
             final_triggers = final_triggers or vlm_labels.usage_triggers
             final_style = vlm_labels.meme_style
+            final_interaction = vlm_labels.model_dump(include=INTERACTION_LABEL_FIELDS)
 
     asset = await harvester.catalog.register(
         target_char_id, raw_content, title=final_title or "生成配图",
@@ -699,6 +718,7 @@ async def promote_generated_artifact(
         license={"name": "工作室自有生成作品", "note": note}, enabled=enabled, tags=final_tags,
         description=final_desc[:400], caption_text=final_caption[:240],
         usage_triggers=final_triggers[:8], meme_style=final_style, usage_scope=usage_scope, dhash=dhash,
+        interaction_labels=final_interaction,
     )
     return {"promoted": True, "duplicate": False, "asset": asset}
 
@@ -724,6 +744,7 @@ def format_inbox_row(row: dict) -> dict[str, Any]:
         "description": row["description"], "caption_text": row.get("caption_text") or "",
         "usage_triggers": json.loads(row.get("usage_triggers") or "[]"),
         "meme_style": row.get("meme_style") or "chibi_reaction", "usage_scope": row["usage_scope"],
+        **MemeInteractionLabels.model_validate_json(row.get("interaction_labels") or "{}").model_dump(),
         "confidence": float(row["confidence"]), "ai_tagged": bool(row["ai_tagged"]),
         "source": json.loads(row["source"]), "license": json.loads(row["license"]),
         "subscription_id": row["subscription_id"], "status": row["status"], "created_at": row["created_at"],

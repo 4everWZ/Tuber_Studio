@@ -16,6 +16,8 @@ interface StubMeme {
   emotions?: string[];
   tags?: string[];
   description?: string;
+  interaction_direction?: string;
+  manual_fields?: string[];
   preview_url?: string;
   source?: {
     kind?: string;
@@ -95,7 +97,7 @@ describe("MemeGallery & AssetsPage", () => {
         const body = JSON.parse(String(init?.body || "{}"));
         memes = memes.map((item) =>
           item.asset_id === "meme-2"
-            ? { ...item, tags: body.tags, description: body.description }
+            ? { ...item, ...body, manual_fields: Object.keys(body) }
             : item
         );
         return jsonResponse(memes.find((m) => m.asset_id === "meme-2"));
@@ -137,6 +139,9 @@ describe("MemeGallery & AssetsPage", () => {
     fireEvent.change(card2.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!, {
       target: { value: "缩在气泡里" },
     });
+    fireEvent.change(card2.querySelector<HTMLTextAreaElement>('textarea[name="interaction_direction"]')!, {
+      target: { value: "受到惊吓后看向对方" },
+    });
     fireEvent.submit(card2.querySelector<HTMLFormElement>("form")!);
     await waitFor(() => {
       expect(container.querySelector("[data-meme-feedback]")?.textContent).toBe(
@@ -145,6 +150,8 @@ describe("MemeGallery & AssetsPage", () => {
     });
     expect(card2.textContent).toContain("害羞 · 脸红");
     expect(card2.textContent).toContain("缩在气泡里");
+    expect(card2.querySelector<HTMLTextAreaElement>('[name="interaction_direction"]')?.value).toBe("受到惊吓后看向对方");
+    expect(card2.textContent).toContain("人工修订");
 
     // Clear filter and verify delete guard on enabled meme-1 -> disable -> delete
     fireEvent.change(filterInput, { target: { value: "" } });

@@ -56,8 +56,8 @@ from ...persona.assets.illustration_policy import (
     illustration_policy,
     save_illustration_policy,
 )
+from ...persona.assets.memes import INTERACTION_LABEL_FIELDS, MemeLabelEdit, MemeLabels
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
-from ...persona.assets.memes import MemeLabels
 from ...persona.characters import references as _refs
 from ...persona.characters.pets import PetSelection
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
@@ -663,6 +663,9 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             source=body.source.model_dump(), license=body.license.model_dump(),
             tags=body.tags, description=body.description, caption_text=body.caption_text,
             usage_triggers=body.usage_triggers, meme_style=body.meme_style,
+            interaction_labels=body.model_dump(include=INTERACTION_LABEL_FIELDS),
+            manual_fields={field for field in body.model_fields_set & (set(MemeLabels.model_fields) | {"title", "emotions"})
+                           if getattr(body, field)},
             import_id=body.import_id, usage_scope=body.usage_scope,
         )
 
@@ -683,6 +686,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         return await runtime.meme_harvester.batch_inbox_action(
             body.action, body.item_ids, usage_scope=body.usage_scope,
             character_id=body.character or runtime.character["id"],
+            edits={key: edit.model_dump(exclude={"character"}, exclude_unset=True) for key, edit in body.edits.items()},
         )
 
     @app.post(prefix + "/memes/inbox/{item_id}/approve", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
@@ -693,6 +697,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
                 item_id, title=data.title, emotions=data.emotions, tags=data.tags,
                 description=data.description, caption_text=data.caption_text,
                 usage_triggers=data.usage_triggers, meme_style=data.meme_style,
+                interaction_labels=data.interaction_labels.model_dump(exclude_unset=True) if data.interaction_labels else None,
                 usage_scope=data.usage_scope, character_id=data.character or runtime.character["id"],
             )
         except LookupError as error:
@@ -753,6 +758,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             mode=body.mode,
             only_missing=body.only_missing,
             limit=body.limit,
+            asset_ids=body.asset_ids,
         )
 
     @app.post(prefix + "/memes/import-pack", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
@@ -794,8 +800,11 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         return memes.update_availability(asset_id, enabled=body.enabled, usage_scope=body.usage_scope)
 
     @app.put(prefix + "/memes/{asset_id}/labels", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def meme_labels(asset_id: str, body: MemeLabels):
-        return memes.label(asset_id, body)
+    async def meme_labels(asset_id: str, body: MemeLabelEdit):
+        return memes.update_labels(
+            asset_id, body.model_dump(include=set(MemeLabels.model_fields), exclude_unset=True),
+            title=body.title, emotions=body.emotions, release_manual_fields=body.release_manual_fields,
+        )
 
     @app.delete(prefix + "/memes/{asset_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def delete_meme(asset_id: str):

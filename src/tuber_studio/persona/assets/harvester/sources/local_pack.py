@@ -7,6 +7,7 @@ import io
 import json
 import stat
 import zipfile
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -58,14 +59,20 @@ def _parse_manifest_entries(raw_bytes: bytes) -> tuple[dict[str, dict[str, Any]]
         return {}, {}
 
     by_path: dict[str, dict[str, Any]] = {}
+    by_basename: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         raw_path = str(entry.get("path") or entry.get("file") or entry.get("filename") or "").strip()
         rel = _safe_zip_member_rel(raw_path) if raw_path else None
         if rel:
+            if rel in by_path:
+                raise ValueError(f"本地图包清单重复文件: {rel}")
             by_path[rel] = entry
-            by_path[PurePosixPath(rel).name] = entry
+            by_basename.setdefault(PurePosixPath(rel).name, []).append(entry)
+    for name, matches in by_basename.items():
+        if len(matches) == 1:
+            by_path.setdefault(name, matches[0])
     return by_path, credits
 
 
@@ -281,17 +288,21 @@ class LocalPackSourcePlugin:
 
         next_hashes: dict[str, str] = {}
         candidates: list[MemeCandidate] = []
+        basename_counts = Counter(PurePosixPath(rel).name for rel, _ in files_input)
         for rel, data in files_input:
             sha = hashlib.sha256(data).hexdigest()
             next_hashes[rel] = sha
             if prev_hashes.get(rel) == sha:
                 continue
-            entry = entries_by_path.get(rel) or entries_by_path.get(PurePosixPath(rel).name)
+            basename = PurePosixPath(rel).name
+            entry = entries_by_path.get(rel) or (entries_by_path.get(basename) if basename_counts[basename] == 1 else None)
             credit = (
                 credits.get(entry.get("credit"), {})
                 if isinstance(entry, dict) and isinstance(credits, dict)
                 else {}
             )
+            if not isinstance(credit, dict):
+                credit = {}
             author = str(
                 (credit.get("author") if isinstance(credit, dict) else "")
                 or (entry.get("author") if isinstance(entry, dict) else "")
@@ -315,6 +326,10 @@ class LocalPackSourcePlugin:
                 source_cfg.get("tag_mode") or (entry.get("tag_mode") if isinstance(entry, dict) else None),
                 tag_mode,
             )
+            provenance = str((entry or {}).get("source") or (entry or {}).get("url")
+                             or (credit or {}).get("url") or (credit or {}).get("repository") or "")[:2048]
+            revision = str((entry or {}).get("revision") or (credit or {}).get("revision") or "")[:200]
+            entry_scope = "interaction_only" if (entry or {}).get("usage_scope") == "interaction_only" else usage_scope
             candidates.append(
                 MemeCandidate(
                     source_plugin_id=self.meta.id,
@@ -327,10 +342,10 @@ class LocalPackSourcePlugin:
                     ][:12],
                     description=str((entry or {}).get("description") or "")[:400],
                     author=author,
-                    author_id="",
+                    author_id=str((entry or {}).get("author_id") or (credit or {}).get("author_id") or "")[:120],
                     license_name=lic_name,
                     license_url=lic_url,
-                    usage_scope=usage_scope,
+                    usage_scope=entry_scope,
                     tag_mode=entry_tag_mode,
                     extra={
                         "content_bytes": data,
@@ -338,6 +353,9 @@ class LocalPackSourcePlugin:
                         "relative_path": rel,
                         "sha256": sha,
                         "source_kind": "local_pack",
+                        "provenance_url": provenance,
+                        "revision": revision,
+                        "source_note": str((entry or {}).get("note") or f"local_pack:{rel}")[:3000],
                         "license_note": lic_note,
                         "manifest_entry": entry if isinstance(entry, dict) else None,
                     },

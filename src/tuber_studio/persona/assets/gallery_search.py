@@ -15,6 +15,8 @@ from ..memory.fts_index import (
     tokenize_cjk_chars,
     tokenize_cjk_for_fts,
 )
+from .meme_dhash import dhash_matches
+from .meme_labels import INTERACTION_LABEL_FIELDS
 
 GALLERY_CHOICES = 12
 EMOTIONS = {
@@ -36,7 +38,9 @@ MODEL_FIELDS = (
     "caption_text",
     "usage_triggers",
     "meme_style",
+    *sorted(INTERACTION_LABEL_FIELDS),
 )
+INTERACTION_FIELDS = tuple(sorted(INTERACTION_LABEL_FIELDS))
 
 
 def _normalize(text: str) -> str:
@@ -90,6 +94,10 @@ def _fts_field_text(raw: str) -> str:
     chars = tokenize_cjk_chars(cleaned)
     parts = [part for part in (tokens, chars, " ".join(cleaned.split())) if part]
     return " ".join(parts)
+
+
+def _description_with_interaction(asset: Mapping[str, Any]) -> str:
+    return " ".join(str(asset.get(field) or "") for field in ("description", *INTERACTION_FIELDS))
 
 
 def _build_gallery_match_query(query_text: str, omit: set[str] | frozenset[str] = OMIT) -> str:
@@ -146,7 +154,7 @@ class GalleryFtsIndex:
         caption = _fts_field_text(str(asset.get("caption_text") or ""))
         triggers = _fts_field_text(" ".join(str(t) for t in (asset.get("usage_triggers") or ())))
         tags = _fts_field_text(" ".join(str(t) for t in (asset.get("tags") or ())))
-        desc = _fts_field_text(str(asset.get("description") or ""))
+        desc = _fts_field_text(_description_with_interaction(asset))
         with self.store.db:
             self.store.db.execute("DELETE FROM meme_gallery_fts WHERE asset_id=?", (asset_id,))
             self.store.db.execute(
@@ -182,7 +190,7 @@ class GalleryFtsIndex:
                 _fts_field_text(str(asset.get("caption_text") or "")),
                 _fts_field_text(" ".join(str(t) for t in (asset.get("usage_triggers") or ()))),
                 _fts_field_text(" ".join(str(t) for t in (asset.get("tags") or ()))),
-                _fts_field_text(str(asset.get("description") or "")),
+                _fts_field_text(_description_with_interaction(asset)),
             )
             cur = existing.get(aid)
             if cur is None or (
@@ -248,6 +256,8 @@ def _cooldown_state(
     *,
     session_key: str = "",
     channel: str = "",
+    account_id: str = "",
+    character_id: str = "",
     cooldown_turns: int = 3,
     cooldown_hours: float = 24.0,
     now: float | None = None,
@@ -258,11 +268,16 @@ def _cooldown_state(
         return set(), {}
     excluded: set[str] = set()
     clean_session = str(session_key or "").strip()
+    identity_clauses, identity_args = "", []
+    for field, value in (("account_id", account_id), ("character_id", character_id)):
+        if value:
+            identity_clauses += f" AND {field}=?"
+            identity_args.append(value)
     if clean_session and cooldown_turns > 0:
         rows = store.all(
-            "SELECT asset_id FROM meme_usage_log WHERE session_key=? "
+            "SELECT asset_id FROM meme_usage_log WHERE session_key=?" + identity_clauses + " "
             "ORDER BY used_at DESC, id DESC LIMIT ?",
-            (clean_session, int(cooldown_turns)),
+            (clean_session, *identity_args, int(cooldown_turns)),
         )
         excluded = {str(row["asset_id"]) for row in rows if row.get("asset_id")}
 
@@ -273,10 +288,25 @@ def _cooldown_state(
         cutoff = ref_now - float(cooldown_hours) * 3600.0
         rows = store.all(
             "SELECT asset_id, COUNT(*) AS cnt FROM meme_usage_log "
-            "WHERE channel=? AND used_at>=? GROUP BY asset_id",
-            (clean_channel, cutoff),
+            "WHERE channel=? AND used_at>=?" + identity_clauses + " GROUP BY asset_id",
+            (clean_channel, cutoff, *identity_args),
         )
         channel_counts = {str(row["asset_id"]): int(row["cnt"] or 0) for row in rows if row.get("asset_id")}
+    # The log tracks confirmed asset IDs. Apply the same pressure to exact copies and visual variants,
+    # even when the original has since been disabled or deleted.
+    if (excluded or channel_counts) and store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meme_assets'"):
+        hashes = {row["asset_id"]: (row["sha256"], row["dhash"] or "")
+                  for row in store.all("SELECT asset_id,sha256,dhash FROM meme_assets")}
+        recent = (excluded | channel_counts.keys()) & hashes.keys()
+        expanded_excluded, expanded_counts = set(excluded), dict(channel_counts)
+        for aid, (digest, dhash) in hashes.items():
+            similar = {other for other in recent if aid == other or digest == hashes[other][0]
+                       or dhash_matches(dhash, hashes[other][1])}
+            if similar & excluded:
+                expanded_excluded.add(aid)
+            if similar:
+                expanded_counts[aid] = sum(channel_counts.get(other, 0) for other in similar)
+        excluded, channel_counts = expanded_excluded, expanded_counts
     return excluded, channel_counts
 
 
@@ -293,7 +323,7 @@ def _score(
     triggers = [_normalize(trig) for trig in asset.get("usage_triggers", ()) if isinstance(trig, str) and trig.strip()]
     title = _normalize(str(asset.get("title") or ""))
     caption_text = _normalize(str(asset.get("caption_text") or ""))
-    description = _normalize(str(asset.get("description") or ""))
+    description = _normalize(_description_with_interaction(asset))
 
     title_terms = _terms(title, omit=omit)
     caption_terms = _terms(caption_text, omit=omit)
@@ -339,6 +369,8 @@ def shortlist(
     store: Any = None,
     channel: str = "",
     session_key: str = "",
+    account_id: str = "",
+    character_id: str = "",
     cooldown_turns: int = 3,
     cooldown_hours: float = 24.0,
     now: float | None = None,
@@ -360,6 +392,8 @@ def shortlist(
         store,
         session_key=session_key,
         channel=channel,
+        account_id=account_id,
+        character_id=character_id,
         cooldown_turns=cooldown_turns,
         cooldown_hours=cooldown_hours,
         now=now,
@@ -398,7 +432,7 @@ def shortlist(
 
 
 def model_fields(asset: Mapping[str, Any]) -> dict[str, Any]:
-    omit_when_empty = {"tags", "description"}
+    omit_when_empty = {"tags", "description", *INTERACTION_FIELDS}
     return {
         key: asset[key]
         for key in MODEL_FIELDS

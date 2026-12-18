@@ -13,6 +13,7 @@ import {
   type MemeUsageScope,
 } from "@/shared/ui/MemePickerModal";
 import styles from "./MemeGallery.module.css";
+import { INTERACTION_FIELDS, MemeLabelEditor, type MemeLabelPatch } from "./MemeLabelEditor";
 import type {
   MemeHarvesterConfig,
   MemeInboxItem,
@@ -37,6 +38,7 @@ const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 type GalleryTab = "gallery" | "inbox" | "sources";
 type UsageScopeFilter = "all" | MemeUsageScope;
+type InteractionLabels = Record<(typeof INTERACTION_FIELDS)[number][0], string>;
 
 interface BatchItem {
   file: File;
@@ -55,6 +57,7 @@ interface InboxDraft {
   emotions: string[];
   description: string;
   usage_scope: MemeUsageScope;
+  interaction_labels: InteractionLabels;
 }
 
 const DEFAULT_HARVESTER_CONFIG: MemeHarvesterConfig = {
@@ -129,6 +132,7 @@ function makeInboxDraft(item: MemeInboxItem): InboxDraft {
     emotions: item.emotions && item.emotions.length > 0 ? [...item.emotions] : ["idle"],
     description: item.description || "",
     usage_scope: item.usage_scope || "all_channels",
+    interaction_labels: Object.fromEntries(INTERACTION_FIELDS.map(([field]) => [field, item[field] || ""])) as InteractionLabels,
   };
 }
 
@@ -136,25 +140,19 @@ function MemeCard({
   asset,
   busy,
   onSaveLabels,
+  onRetag,
   onToggleEnabled,
   onToggleUsageScope,
   onDelete,
 }: {
   asset: MemeAsset;
   busy: boolean;
-  onSaveLabels: (asset: MemeAsset, tags: string[], description: string) => Promise<void>;
+  onSaveLabels: (asset: MemeAsset, patch: MemeLabelPatch) => Promise<void>;
+  onRetag: (asset: MemeAsset) => Promise<void>;
   onToggleEnabled: (asset: MemeAsset) => Promise<void>;
   onToggleUsageScope: (asset: MemeAsset) => Promise<void>;
   onDelete: (asset: MemeAsset) => Promise<void>;
 }) {
-  const [tagsInput, setTagsInput] = useState(() => (asset.tags || []).join("、"));
-  const [descInput, setDescInput] = useState(() => asset.description || "");
-
-  useEffect(() => {
-    setTagsInput((asset.tags || []).join("、"));
-    setDescInput(asset.description || "");
-  }, [asset.asset_id, asset.tags, asset.description]);
-
   const effectiveScope: MemeUsageScope = asset.usage_scope || "all_channels";
   const statusLine = `${asset.missing ? "文件缺失" : asset.enabled ? "已启用" : "已禁用"} · ${(asset.emotions || [])
     .map((item) => MEME_EMOTION_MAP[item] || item)
@@ -185,39 +183,8 @@ function MemeCard({
       <MemeMetadataDetails asset={asset} />
       {asset.tags && asset.tags.length > 0 && <p className={styles.cardTags}>{asset.tags.join(" · ")}</p>}
       {asset.description && <p className={styles.cardText}>{asset.description}</p>}
-      <details className="meme-metadata">
-        <summary>编辑标签与描述</summary>
-        <form
-          className={styles.metadataForm}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void onSaveLabels(asset, parseTags(tagsInput), descInput.trim());
-          }}
-        >
-          <label>
-            题材标签
-            <input
-              name="tags"
-              placeholder="例如 雨天、撑伞、Q版"
-              value={tagsInput}
-              onChange={(event) => setTagsInput(event.target.value)}
-            />
-          </label>
-          <label>
-            画面描述
-            <textarea
-              name="description"
-              maxLength={400}
-              rows={2}
-              value={descInput}
-              onChange={(event) => setDescInput(event.target.value)}
-            />
-          </label>
-          <button type="submit" disabled={busy}>
-            保存标签
-          </button>
-        </form>
-      </details>
+      <MemeLabelEditor asset={asset} busy={busy}
+        onSave={(patch) => onSaveLabels(asset, patch)} onRetag={() => onRetag(asset)} />
       <div className={`actions ${styles.cardActions}`}>
         <button
           type="button"
@@ -397,6 +364,19 @@ function InboxCard({
             onChange={(event) => onChangeDraft(item.item_id, { description: event.target.value })}
           />
         </label>
+        <label>
+          许可与来源说明
+          <span className="hint">{item.license?.name || "未提供"} {item.license?.note || ""}</span>
+        </label>
+        {INTERACTION_FIELDS.map(([field, label]) => (
+          <label key={field}>
+            {label}
+            <textarea rows={2} maxLength={200} value={draft.interaction_labels[field]} disabled={busy}
+              onChange={(event) => onChangeDraft(item.item_id, {
+                interaction_labels: { ...draft.interaction_labels, [field]: event.target.value },
+              })} />
+          </label>
+        ))}
         <label>
           适用范围
           <select
@@ -602,6 +582,36 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     }
   }
 
+  async function retagGallery(assetIds?: string[]) {
+    await runAction(async () => {
+      setFeedback({ text: "正在按真实帧重新分析表情…", error: false });
+      const result = await apiRequest<{ updated: number; failed: number; remaining: number; errors?: { error: string }[] }>(
+        "/api/v1/persona/memes/retag-batch", {
+          method: "POST", body: { only_missing: !assetIds, limit: assetIds?.length || 20, ...(assetIds ? { asset_ids: assetIds } : {}) },
+        },
+      );
+      await refresh();
+      setFeedback({ text: `重标 ${result.updated} 张，失败 ${result.failed} 张，剩余 ${result.remaining} 张。${result.errors?.[0]?.error || ""}`,
+        error: result.failed > 0 });
+    });
+  }
+
+  async function importPack(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    data.set("auto_approve", "false");
+    await runAction(async () => {
+      const result = await apiRequest<{ accepted: number; skipped: number }>("/api/v1/persona/memes/import-pack", {
+        method: "POST", body: data,
+      });
+      await refreshInbox();
+      setActiveTab("inbox");
+      setFeedback({ text: `图包导入待审流程，接收 ${result.accepted} 张，跳过 ${result.skipped} 张。`, error: false });
+      form.reset();
+    });
+  }
+
   function resetUploadForm() {
     setBatch([]);
     setUploadTitle("");
@@ -630,6 +640,10 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     const common = {
       tags: parseTags(uploadTags),
       description: uploadDescription.trim(),
+      action_description: "",
+      emotion_progression: "",
+      interaction_direction: "",
+      relationship_context: "",
       usage_scope: uploadUsageScope,
       emotions,
       source: {
@@ -707,6 +721,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           tags: parseTags(draft.tagsText).slice(0, 12),
           emotions: draft.emotions.length > 0 ? draft.emotions : ["idle"],
           description: draft.description.trim(),
+          interaction_labels: draft.interaction_labels,
           usage_scope: draft.usage_scope,
         },
       });
@@ -729,19 +744,29 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   async function handleBatchInbox(action: "approve" | "reject") {
     if (selectedInboxIds.length === 0) return;
     await runAction(async () => {
-      await apiRequest("/api/v1/persona/memes/inbox/batch", {
+      const edits = Object.fromEntries(selectedInboxIds.flatMap((id) => {
+        const draft = inboxDrafts[id];
+        return draft ? [[id, {
+          title: draft.title.trim(), tags: parseTags(draft.tagsText), emotions: draft.emotions,
+          description: draft.description.trim(), interaction_labels: draft.interaction_labels, usage_scope: draft.usage_scope,
+        }]] : [];
+      }));
+      const result = await apiRequest<{ succeeded: string[]; failed: { item_id: string; error: string }[] }>("/api/v1/persona/memes/inbox/batch", {
         method: "POST",
         body: {
           action,
           item_ids: selectedInboxIds,
+          ...(action === "approve" ? { edits } : {}),
         },
       });
-      const count = selectedInboxIds.length;
-      setSelectedInboxIds([]);
+      const count = result.succeeded?.length ?? selectedInboxIds.length;
+      const failures = result.failed || [];
+      setSelectedInboxIds(failures.map((item) => item.item_id));
       await Promise.all([refreshInbox(true), action === "approve" ? refresh() : Promise.resolve()]);
       setFeedback({
-        text: action === "approve" ? `已批量批准 ${count} 条入库。` : `已批量拒绝并拉黑 ${count} 条候选。`,
-        error: false,
+        text: (action === "approve" ? `已批量批准 ${count} 条入库。` : `已批量拒绝并拉黑 ${count} 条候选。`)
+          + (failures.length ? `失败 ${failures.length} 条：${failures[0].error}` : ""),
+        error: failures.length > 0,
       });
     });
   }
@@ -833,7 +858,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     if (usageScopeFilter !== "all" && scope !== usageScopeFilter) return false;
     if (activeTagFilter && !(asset.tags || []).includes(activeTagFilter)) return false;
     if (!normalizedQuery) return true;
-    return [asset.title, asset.description, ...(asset.tags || [])].some((value) =>
+    return [asset.title, asset.description, asset.caption_text, ...(asset.tags || []), ...(asset.usage_triggers || []),
+      ...INTERACTION_FIELDS.map(([field]) => asset[field])].some((value) =>
       value?.normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery)
     );
   });
@@ -897,6 +923,26 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
 
       {activeTab === "gallery" && (
         <div role="tabpanel" aria-label="正式图库">
+          <div className="actions">
+            <button type="button" disabled={pending || loading} onClick={() => void retagGallery()}>
+              批量重标缺少互动标签的图片（每批20张）
+            </button>
+          </div>
+          <details className={`meme-upload ${styles.uploadDetails}`}>
+            <summary>导入 ZIP 图包到待审</summary>
+            <form onSubmit={(event) => void importPack(event)}>
+              <fieldset className={styles.fields} disabled={pending}>
+                <label>ZIP 图包<input name="file" type="file" accept=".zip,application/zip" required /></label>
+                <label>打标方式<select name="tag_mode" defaultValue="vlm_overwrite">
+                  <option value="vlm_overwrite">视觉按多帧重新打标</option>
+                  <option value="vlm_enrich">参考来源标签并补充</option>
+                  <option value="trust_manifest">采用已核验的清单标签</option>
+                </select></label>
+                <p className="hint">图包中的逐图来源和许可会保存。导入后先在待审收件箱检查再入图库。</p>
+                <button type="submit" disabled={pending}>导入图包</button>
+              </fieldset>
+            </form>
+          </details>
           <details className={`meme-upload ${styles.uploadDetails}`}>
             <summary>导入图片</summary>
             <form data-meme-upload="" onSubmit={(event) => void handleUploadSubmit(event)}>
@@ -1157,20 +1203,17 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                   key={asset.asset_id}
                   asset={asset}
                   busy={pending || loading}
-                  onSaveLabels={async (target, tags, description) => {
+                  onSaveLabels={async (target, patch) => {
                     await runAction(async () => {
-                      await apiPut<
-                        "/api/v1/persona/memes/{asset_id}/labels",
-                        MemeAsset,
-                        { tags: string[]; description: string }
-                      >("/api/v1/persona/memes/{asset_id}/labels", {
-                        pathParams: { asset_id: target.asset_id },
-                        body: { tags, description },
-                      });
+                      await apiRequest<MemeAsset, MemeLabelPatch>(
+                        `/api/v1/persona/memes/${encodeURIComponent(target.asset_id)}/labels`,
+                        { method: "PUT", body: patch }
+                      );
                       await refresh();
                       setFeedback({ text: `已保存「${target.title}」的标签与描述。`, error: false });
                     });
                   }}
+                  onRetag={async (target) => retagGallery([target.asset_id])}
                   onToggleEnabled={async (target) => {
                     await runAction(async () => {
                       await apiPut<"/api/v1/persona/memes/{asset_id}", MemeAsset, { enabled: boolean }>(

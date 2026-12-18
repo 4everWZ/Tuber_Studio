@@ -20,7 +20,7 @@ from ....core.validation import linked
 from ....infra.media.creative_space import budget
 from ....infra.platforms.bilibili.comment_materials import comment_image_url
 from ..meme_dhash import compute_dhash, dhash_matches
-from ..memes import MAX_BYTES, MemeCatalog, MemeLabels, MemeLicense, MemeSource
+from ..memes import INTERACTION_LABEL_FIELDS, MAX_BYTES, MemeCatalog, MemeLabels, MemeLicense, MemeSource
 from .sources import register_builtin_meme_source_plugins
 from .vlm_screener import (
     VISION_PASS_CONFIDENCE,
@@ -244,6 +244,7 @@ class MemeHarvester:
     def _insert_inbox_item(self, *, sha256: str, dhash: str, blob_name: str, size: int, image_info: dict,
                            title: str, emotions: list[str], tags: list[str], description: str,
                            caption_text: str = "", usage_triggers: list[str] | None = None,
+                           interaction_labels: dict | None = None,
                            meme_style: MemeStyle = "chibi_reaction", usage_scope: str, confidence: float,
                            ai_tagged: int, source: dict, license: dict, subscription_id: str) -> dict:
         item_id, now = "inbox_" + uuid4().hex[:16], time.time()
@@ -251,12 +252,13 @@ class MemeHarvester:
             self.store.db.execute(
                 "INSERT INTO meme_inbox(item_id, sha256, dhash, blob_name, bytes, image_info, title, emotions, "
                 "tags, description, caption_text, usage_triggers, meme_style, usage_scope, confidence, ai_tagged, "
-                "source, license, subscription_id, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "source, license, subscription_id, status, created_at, interaction_labels) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (item_id, sha256, dhash, blob_name, size, json.dumps(image_info, ensure_ascii=False), title,
                  json.dumps(emotions, ensure_ascii=False), json.dumps(tags, ensure_ascii=False), description,
                  caption_text, json.dumps(list(usage_triggers or ()), ensure_ascii=False), meme_style, usage_scope,
                  float(confidence), int(ai_tagged), json.dumps(source, ensure_ascii=False),
-                 json.dumps(license, ensure_ascii=False), subscription_id, "pending", now),
+                 json.dumps(license, ensure_ascii=False), subscription_id, "pending", now,
+                 json.dumps(interaction_labels or {}, ensure_ascii=False)),
             )
         if self.cache is not None:
             try:
@@ -323,6 +325,7 @@ class MemeHarvester:
                 target_char_id, content, title=title, emotions=emotions, source=source, license=license,
                 tags=labels.tags, description=labels.description, caption_text=labels.caption_text,
                 usage_triggers=labels.usage_triggers, meme_style=labels.meme_style,
+                interaction_labels=labels.model_dump(include=INTERACTION_LABEL_FIELDS),
                 usage_scope=usage_scope, dhash=stage1["dhash"],
             )
             return {"outcome": "registered", "asset": asset}
@@ -332,6 +335,7 @@ class MemeHarvester:
                 sha256=stage1["sha256"], dhash=stage1["dhash"], blob_name=blob_name, size=stage1["bytes"],
                 image_info=stage1["image_info"], title=title, emotions=emotions, tags=labels.tags,
                 description=labels.description, caption_text=labels.caption_text, usage_triggers=labels.usage_triggers,
+                interaction_labels=labels.model_dump(include=INTERACTION_LABEL_FIELDS),
                 meme_style=labels.meme_style, usage_scope=usage_scope, confidence=confidence, ai_tagged=ai_tagged,
                 source=source, license=license, subscription_id=subscription_id,
             )
@@ -883,6 +887,7 @@ class MemeHarvester:
         self, item_id: str, *, title: str | None = None, emotions: list[str] | None = None,
         tags: list[str] | None = None, description: str | None = None, caption_text: str | None = None,
         usage_triggers: list[str] | None = None, meme_style: MemeStyle | None = None,
+        interaction_labels: dict | None = None,
         usage_scope: Literal["all_channels", "interaction_only"] | None = None, character_id: str | None = None,
     ) -> dict:
         target_char_id = self._resolved_character_id(character_id)
@@ -892,6 +897,9 @@ class MemeHarvester:
                 raise LookupError("未找到待审表情或该条目已处理")
             _, content = self._read_inbox_blob(row)
             item = self._format_inbox_row(row)
+            changes = {key: value for key, value in dict(title=title, emotions=emotions, tags=tags, description=description,
+                       caption_text=caption_text, usage_triggers=usage_triggers, meme_style=meme_style,
+                       **(interaction_labels or {})).items() if value is not None and value != item.get(key)}
             asset = await self.catalog.register(
                 target_char_id, content,
                 title=_clean_title(title if title is not None else item["title"]),
@@ -902,6 +910,8 @@ class MemeHarvester:
                 caption_text=caption_text if caption_text is not None else item["caption_text"],
                 usage_triggers=usage_triggers if usage_triggers is not None else item["usage_triggers"],
                 meme_style=meme_style if meme_style is not None else item["meme_style"],
+                interaction_labels={key: changes.get(key, item[key]) for key in INTERACTION_LABEL_FIELDS},
+                manual_fields=changes.keys(),
                 usage_scope=usage_scope if usage_scope is not None else item["usage_scope"], dhash=item["dhash"],
             )
             return self._consume_inbox_row(item_id, row["blob_name"], {"item_id": item_id, "approved": True, "asset": asset})
@@ -928,6 +938,7 @@ class MemeHarvester:
     async def batch_inbox_action(
         self, action: Literal["approve", "reject"], item_ids: list[str], *,
         usage_scope: Literal["all_channels", "interaction_only"] | None = None, character_id: str | None = None,
+        edits: dict[str, dict] | None = None,
     ) -> dict:
         if action not in {"approve", "reject"}:
             raise ValueError("批量操作须为 approve 或 reject")
@@ -935,7 +946,8 @@ class MemeHarvester:
         for item_id in list(dict.fromkeys(str(i) for i in item_ids if str(i).strip()))[:100]:
             try:
                 if action == "approve":
-                    await self.approve_inbox_item(item_id, usage_scope=usage_scope, character_id=character_id)
+                    patch = (edits or {}).get(item_id, {})
+                    await self.approve_inbox_item(item_id, **({"usage_scope": usage_scope} | patch), character_id=character_id)
                 else:
                     self.reject_inbox_item(item_id)
                 succeeded.append(item_id)

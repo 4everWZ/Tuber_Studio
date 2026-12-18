@@ -9,7 +9,7 @@ from pydantic import Field, model_validator
 from ....core.meme_plugins import MemeStyle, TagMode
 from ....core.models import StrictModel
 from ..memes import MAX_BYTES as MAX_MEME_BYTES
-from ..memes import MemeLabels, MemeLicense, MemeSource
+from ..memes import MemeInteractionLabels, MemeLabels, MemeLicense, MemeSource
 from .kernel import (
     DEFAULT_HARVESTER_CONFIG,
     DISCARD_TTL_SECONDS,
@@ -67,6 +67,7 @@ class MemeInboxApprove(StrictModel):
     caption_text: str | None = Field(default=None, max_length=240)
     usage_triggers: list[str] | None = Field(default=None, max_length=8)
     meme_style: MemeStyle | None = None
+    interaction_labels: MemeInteractionLabels | None = None
     usage_scope: Literal["all_channels", "interaction_only"] | None = None
     character: str | None = Field(default=None, min_length=1, max_length=50)
 
@@ -76,6 +77,7 @@ class MemeRetagBatchRequest(StrictModel):
     mode: TagMode = "vlm_overwrite"
     only_missing: bool = True
     limit: int = Field(default=50, ge=1, le=200)
+    asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=200)
 
 
 class MemePromoteGeneratedRequest(StrictModel):
@@ -105,6 +107,13 @@ class MemeInboxBatch(StrictModel):
     item_ids: list[str] = Field(min_length=1, max_length=100)
     usage_scope: Literal["all_channels", "interaction_only"] | None = None
     character: str | None = Field(default=None, min_length=1, max_length=50)
+    edits: dict[str, MemeInboxApprove] = Field(default_factory=dict, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_edits(self):
+        if self.edits.keys() - set(self.item_ids) or (self.edits and self.action != "approve"):
+            raise ValueError("批量修改仅用于勾选的批准条目")
+        return self
 
 
 class MemeSourceCreate(StrictModel):

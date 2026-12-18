@@ -105,6 +105,14 @@ def test_json_upload_preserves_original_and_delete_never_removes_project_source(
     edited = client.put(labels_url, json={"tags": ["庆祝"], "description": "庆祝时的全身动作。"}).json()
     assert edited["sha256"] == asset["sha256"]
     assert edited["source"] == asset["source"] and edited["license"] == asset["license"]
+    edited = client.put(labels_url, json={"interaction_direction": "收到好消息后向对方庆祝"}).json()
+    assert edited["tags"] == ["庆祝"] and edited["description"] == "庆祝时的全身动作。"
+    assert edited["interaction_direction"] == "收到好消息后向对方庆祝"
+    assert "interaction_direction" in edited["manual_fields"]
+    reloaded = next(x for x in client.get("/api/v1/persona/memes").json()["items"] if x["asset_id"] == identity)
+    assert reloaded["interaction_direction"] == edited["interaction_direction"]
+    released = client.put(labels_url, json={"release_manual_fields": ["interaction_direction"]}).json()
+    assert "interaction_direction" not in released["manual_fields"]
     assert client.post("/api/v1/persona/memes", json=body).json()["tags"] == ["庆祝"]
     assert asset["animated"] and asset["storage_kind"] == "library"
     assert client.get(f"/api/v1/persona/memes/{identity}/preview?character=whale").content == content

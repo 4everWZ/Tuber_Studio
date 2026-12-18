@@ -36,7 +36,7 @@ def _frame_dhash(frame: Image.Image) -> str:
 
 
 def compute_dhash(content: bytes) -> str:
-    """Compute a 64-bit dHash (or 'first:middle' pair for animated images)."""
+    """Compute a still dHash or five samples spanning the animated sequence."""
     if not isinstance(content, bytes) or not content:
         raise ValueError("计算 dHash 需要非空图片字节")
     try:
@@ -46,9 +46,11 @@ def compute_dhash(content: bytes) -> str:
             raw_frames = int(getattr(image, "n_frames", 1) or 1)
             bounded_frames = min(raw_frames, MAX_FRAMES)
             if bounded_frames > 1:
-                image.seek(bounded_frames // 2)
-                middle = _frame_dhash(image)
-                return f"{first}:{middle}"
+                hashes = [first]
+                for step in range(1, 5):
+                    image.seek(step * (bounded_frames - 1) // 4)
+                    hashes.append(_frame_dhash(image))
+                return ":".join(hashes)
             return first
     except ValueError:
         raise
@@ -63,7 +65,7 @@ def _parse_dhash(value: str) -> tuple[int, ...] | None:
     if not normalized:
         return None
     parts = normalized.split(":")
-    if len(parts) not in (1, 2) or any(not _HEX_64.fullmatch(part) for part in parts):
+    if len(parts) not in (1, 2, 5) or any(not _HEX_64.fullmatch(part) for part in parts):
         return None
     return tuple(int(part, 16) for part in parts)
 
@@ -76,6 +78,8 @@ def dhash_hamming(a: str, b: str) -> int:
         raise ValueError("dHash 为空或格式无效")
     if len(pa) == 2 and len(pb) == 2:
         return (pa[0] ^ pb[0]).bit_count() + (pa[1] ^ pb[1]).bit_count()
+    if len(pa) == 5 and len(pb) == 5:
+        return sum((a ^ b).bit_count() for a, b in zip(pa, pb))
     return (pa[0] ^ pb[0]).bit_count()
 
 
@@ -99,4 +103,14 @@ def dhash_matches(
         return (first_dist + mid_dist) <= animated_threshold or (
             first_dist <= still_threshold and mid_dist <= still_threshold
         )
+    if len(pa) == 5 or len(pb) == 5:
+        # Animations with an identical standing pose can have unrelated middle actions.
+        # Compare the full sequence for new hashes and both available samples for legacy hashes.
+        if len(pa) < len(pb):
+            pa, pb = pb, pa
+        if len(pb) == 1:
+            return all((frame ^ pb[0]).bit_count() <= still_threshold for frame in pa)
+        if len(pb) == 2:
+            return all((a ^ b).bit_count() <= still_threshold for a, b in zip((pa[0], pa[2]), pb))
+        return all((a ^ b).bit_count() <= still_threshold for a, b in zip(pa, pb))
     return (pa[0] ^ pb[0]).bit_count() <= still_threshold

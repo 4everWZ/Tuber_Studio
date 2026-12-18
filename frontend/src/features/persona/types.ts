@@ -466,6 +466,10 @@ export interface MemeInboxItem {
   emotions: string[];
   tags: string[];
   description: string;
+  action_description?: string;
+  emotion_progression?: string;
+  interaction_direction?: string;
+  relationship_context?: string;
   usage_scope: MemeUsageScope;
   confidence?: number;
   ai_tagged?: boolean | number;

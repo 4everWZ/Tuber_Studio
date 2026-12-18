@@ -76,6 +76,7 @@ def test_meme_labels_and_source_kinds_and_legacy_alter_table(settings, store):
     assert legacy["caption_text"] == ""
     assert legacy["usage_triggers"] == "[]"
     assert legacy["meme_style"] == "chibi_reaction"
+    assert '"tags"' in legacy["manual_fields"] and '"description"' in legacy["manual_fields"]
 
     # Strict MemeLabels & MemeSource validation
     labels = MemeLabels(
@@ -267,3 +268,28 @@ async def test_usage_log_session_hard_exclude_and_24h_channel_decay(settings, st
         now=now,
     )
     assert picks_expired[0]["asset_id"] == a3["asset_id"]
+
+
+async def test_visual_variants_share_confirmed_receipt_cooldown(settings, store):
+    catalog = MemeCatalog(settings, store)
+    catalog.inspector = _FakeInspector()
+    base = dict(title="打招呼", emotions=["cheerful"], source={"kind": "user_upload", "author": "owner"},
+                license={"name": "local"}, interaction_labels={"interaction_direction": "主动挥手打招呼"})
+    original = await catalog.register("whale", _make_png(marker=1), dhash="0000000000000000", **base)
+    similar = await catalog.register("whale", _make_png(marker=2), dhash="000000000000001f", **base)
+    different = await catalog.register("whale", _make_png(marker=3), dhash="ffffffffffffffff", **base)
+    assert model_fields(original)["interaction_direction"] == "主动挥手打招呼"
+    if GalleryFtsIndex(store).fts5_available:
+        assert original["asset_id"] in GalleryFtsIndex(store).query_bm25("主动挥手打招呼")
+    receipt = dict(account_id="a", character_id="whale", channel="test", session_key="t", receipt_key="confirmed-1")
+    first = catalog.record_usage(original["asset_id"], **receipt)
+    assert catalog.record_usage(original["asset_id"], **receipt)["id"] == first["id"]
+    assert len(catalog.recent_usage(session_key="t")) == 1
+    catalog.enable(original["asset_id"], False)
+    catalog.delete(original["asset_id"])
+    candidates = shortlist(catalog.list("whale"), "打招呼", "早安", store=store,
+                          channel="test", session_key="t", account_id="a", character_id="whale")
+    assert [item["asset_id"] for item in candidates] == [different["asset_id"]]
+    other = shortlist(catalog.list("whale"), "打招呼", "早安", store=store,
+                      channel="test", session_key="t", account_id="b", character_id="whale")
+    assert similar["asset_id"] in {item["asset_id"] for item in other}
