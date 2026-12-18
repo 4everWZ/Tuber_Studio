@@ -1,0 +1,54 @@
+"""Adapt ordinary audience speech. Activated effects and game results are separate obligations."""
+
+from ...core.models import LiveSkipDecision
+from ...persona.interaction import Interaction
+
+
+def _ordinary(event):
+    return (
+        event.get("type") == "chat"
+        and not event.get("gift_context")
+        and not event.get("live_outcome")
+        and not (event.get("metadata") or {}).get("plugin_outcomes")
+    )
+
+
+def _scope(live, character, event):
+    meta = event.get("metadata") or {}
+    return dict(
+        channel="live",
+        character=character["id"],
+        account=meta.get("_live_account") or event.get("account_id") or "",
+        thread=(live.session_id, event.get("platform"), event.get("room_id")),
+        actor=event.get("platform_user_id") or event["event_id"],
+        text=event.get("text", ""),
+        event=event["event_id"],
+    )
+
+
+def audience_context(live, character, event):
+    if not _ordinary(event) or not getattr(live, "store", None) or not event.get("event_id"):
+        return {}
+    return Interaction(live.store).context(**_scope(live, character, event))
+
+
+def audience_reply(live, character, event, reply):
+    if not _ordinary(event) or getattr(reply, "plugin_intent", None):
+        return reply
+    skipped = getattr(reply, "skip", False)
+    outcome = Interaction(live.store).decide(
+        **_scope(live, character, event),
+        proposed="silence" if skipped else "reply",
+        reply=getattr(reply, "spoken_text", ""),
+        defer=True,
+        signals=getattr(reply, "interaction", None),
+    )
+    if not skipped and outcome.action == "silence":
+        return LiveSkipDecision(reason=outcome.reason)
+    return reply
+
+
+def confirm_audience_reply(live, character, event):
+    if _ordinary(event):
+        service = Interaction(live.store)
+        service.confirm(service.event_id(**_scope(live, character, event)))

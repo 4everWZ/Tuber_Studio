@@ -12,6 +12,7 @@ from ..core.identity import (
     resolve_actor_identity,
 )
 from ..core.store import dump
+from ..live.session.interaction import audience_context
 from ..persona.characters.background import front_background
 from ..persona.characters.front_persona import expressive_persona
 from ..persona.context.message_builder import SYSTEM_RULES
@@ -121,6 +122,8 @@ def build_live_world_state_messages(
     snapshot: dict[str, Any] = {
         "world_state": world_state,
     }
+    if interaction := audience_context(live, character, event):
+        snapshot["interaction"] = interaction
     consumed_interrupted = interrupted_spoken
     if consumed_interrupted is None and callable(getattr(live, "consume_interrupted_spoken", None)):
         consumed_interrupted = live.consume_interrupted_spoken()

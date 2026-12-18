@@ -15,6 +15,7 @@ from ...core.models import StrictModel, content_hash
 from ...core.store import dump
 from ...infra.inference.http_api import InferenceQueueBusy
 from ...infra.inference.omni_speech import sentences
+from ...persona.interaction import Interaction
 from ..chat import router as turn_router
 from ..chat.models import ChatIntent, ChatTurn
 from .origin import CallOrigin, VoiceOrigin, verify_call, verify_origin
@@ -102,6 +103,16 @@ async def process_call_utterance(runtime, chat, data: Utterance):
     task = None
     if data.confirmation is None:
         candidates = _call_work_tasks(runtime, chat, origin, grant)[-4:]
+        # Only verified transcripts participate. This governs the Studio's follow-up lane.
+        # Native duplex audio remains controlled by the realtime provider.
+        turn = dict(channel="voice", account=grant[0], character=grant[1], thread=origin.ticket_hash,
+                    actor=chat.private_owner, event=origin.capture_id, text=words,
+                    pending=any(item["status"] in ("queued", "running", "waiting", "needs_input",
+                                                   "awaiting_approval", "scheduled") for item in candidates))
+        service = Interaction(runtime.store)
+        if service.should_listen(**turn):
+            service.decide(**turn, proposed="silence")
+            return {"turn_id": None}
         packet = [{key: item[key] for key in ("id", "goal", "status")} for item in candidates]
         try:
             async with asyncio.timeout(35):
@@ -112,6 +123,7 @@ async def process_call_utterance(runtime, chat, data: Utterance):
         if _call_scope(runtime, origin) != (key, grant):
             raise HTTPException(409, "通话授权已变化，请重新开始通话")
         if plan.action == "conversation" or not plan.quote.strip() or plan.quote not in words:
+            service.decide(**turn, proposed="silence")
             return {"turn_id": None}
         if plan.action != "delegate":
             task = next((item for item in candidates if item["id"] == str(plan.task_id)), None)

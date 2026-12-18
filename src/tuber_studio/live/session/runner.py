@@ -13,6 +13,7 @@ from ...infra.inference.providers import public_error
 from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..replay.events import observe
+from .interaction import audience_reply
 from .state import (
     ACTIVE_LIVE_SESSION_KEY,
     HANDOFF_PLATFORM,
@@ -492,6 +493,7 @@ class LiveSessionRunnerMixin:
                                 )
                                 answer_check = None
                             self.timings["llm_ms"] = round((time.perf_counter() - started) * 1000)
+                        reply = audience_reply(self, character, event, reply)
                         if getattr(reply, "skip", False):
                             reason = str(getattr(reply, "reason", "") or "模型判断无需回复")[:120]
                             self.store.update_job(

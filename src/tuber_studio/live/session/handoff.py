@@ -12,6 +12,7 @@ from ...core.store import dump
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_episode
 from ..media import inspect_wav
 from ..replay.events import observe
+from .interaction import confirm_audience_reply
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
 
@@ -240,6 +241,7 @@ class LiveSessionHandoffMixin:
             elif event["type"] != "idle" and event["platform"] not in {HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM}:
                 if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
+                confirm_audience_reply(self, character, event)
                 self._completed_spoken_turns += 1
                 if meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner":
                     self.last_owner_seen_at = time.monotonic()

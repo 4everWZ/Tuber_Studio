@@ -70,12 +70,28 @@ class Event(BaseModel):
         return value
 
 
+class InteractionSignals(StrictModel):
+    novelty: bool | None = None
+    emotion_changed: bool = False
+    question: bool | None = None
+    pending: bool = False
+    resolved: bool = False
+    relevant: bool | None = None
+    desire: float | None = Field(default=None, ge=0, le=1)
+    topic: str = Field(default="", max_length=120)
+    acknowledgement: bool | None = None
+    contribution: str = Field(default="", max_length=180)
+    evidence: str = Field(default="", max_length=180)
+    expression_pattern: str = Field(default="", max_length=100)
+
+
 class Reply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     spoken_text: str = Field(min_length=1, max_length=120)
     emotion: Emotion = "idle"
     animation_id: Animation = "talk"
     reply_to: list[str] = Field(default_factory=list, max_length=8)
+    interaction: InteractionSignals | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("spoken_text")
     @classmethod

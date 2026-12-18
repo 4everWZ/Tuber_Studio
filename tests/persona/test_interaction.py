@@ -1,0 +1,128 @@
+"""Run the same discussion traces across adapters with no external submissions."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from tuber_studio.core.models import LiveSkipDecision, Reply
+from tuber_studio.live.session.interaction import audience_context, audience_reply, confirm_audience_reply
+from tuber_studio.persona.interaction import Interaction
+
+
+@pytest.mark.parametrize(
+    "channel",
+    ["bilibili_comment", "bilibili_dynamic", "bilibili_dm", "qq", "weixin", "weixin_ilink", "live", "voice"],
+)
+def test_conversation_traces_are_content_based(store, channel):
+    service = Interaction(store)
+    base = dict(channel=channel, account="acct", character="fish", thread="discussion", actor="peer")
+
+    def act(event, text, **kwargs):
+        return service.decide(**base, event=event, text=text, **({"reply": "继续说"} | kwargs))
+
+    assert act("ack", "嗯嗯", reply="好呀").action == "silence"
+    assert act("exchange", "你说得很对呀！", signals={"acknowledgement": True}).action == "silence"
+    assert act("like", "谢谢", proposed="like").action == "silence"
+    assert act("one", "我找到了新证据", proposed="meme", allowed=["meme"], reply="").action == "meme"
+    assert (
+        act(
+            "echo",
+            "我也同意",
+            proposed="meme",
+            allowed=["meme"],
+            signals={"novelty": False, "acknowledgement": True},
+        ).action
+        == "silence"
+    )
+    reopened = act("question", "对了，这个动作是怎么做出来的？")
+    assert reopened.reopened and reopened.action == "reply"
+    for i in range(37):
+        assert act(f"point-{i}", f"我找到了第{i}处不同", signals={"novelty": True}).action == "reply"
+    assert act("affect", "嗯", signals={"emotion_changed": True}).action == "reply"
+    assert act("decline", "路过", world={"expression_desire": 0}).action == "silence"
+    assert act("bystander", "去哪里吃饭？", addressed=False, signals={"relevant": False}).action == "silence"
+    assert (
+        act(
+            "friend",
+            "有人想听听后续",
+            addressed=False,
+            relationship={"stage": "熟悉"},
+            signals={"novelty": True, "desire": 0.8},
+        ).action
+        == "reply"
+    )
+    assert act("dupe", "刚刚有结果", proposed="like", allowed=["like"]).action == "like"
+    again = Interaction(store).decide(**base, event="dupe", text="换过的正文", reply="好的")
+    assert again.duplicate and again.action == "silence"
+    assert service.records("else", "fish") == [] and service.records("acct", "another") == []
+    assert "换过的正文" not in str(store.all("SELECT * FROM interaction_decisions"))
+
+
+def test_commitments_follow_scope_and_topic_across_preview_and_reentry(store):
+    scope = dict(channel="plugin", account="owner", character="role", thread="abc", actor="a")
+    service = Interaction(store)
+
+    def request(n, topic, **facts):
+        return service.decide(
+            **scope,
+            event=n,
+            text="帮我核对下结果" if facts.get("resolved") else "知道了",
+            reply="处理好了",
+            signals={"topic": topic, **facts},
+        )
+
+    assert request("promise", "快递", pending=True).pending
+    assert not request("out", "散步").pending
+    assert service.context(**scope)["pending"]
+    assert request("follow", "快递").action == "reply"
+    assert not service.context(**(scope | {"actor": "b"}))["pending"]
+    assert not service.context(**(scope | {"thread": "other"}))["pending"]
+    assert not request("done", "快递", resolved=True).pending
+    assert request("ok", "快递").action == "silence"
+    assert service.decide(**scope, event="user", text="还有多久？", proposed="silence", preview=True).pending
+    assert not service.decide(**scope, event="user", text="还有多久？", reply="一小时").duplicate
+    assert not service.should_listen(**scope, text="好的，那明天呢？")
+    assert service.should_listen(**scope, text="好的")
+    assert not service.should_listen(**scope, text="哈哈" * 1900 + "这回真猜错了")
+    assert not service.should_listen(**scope, pending=True, text="好的")
+
+
+def test_live_first_turn_end_and_reopen_does_not_cancel_executed_effects(store):
+    live = SimpleNamespace(session_id="session", store=store)
+    event = dict(platform="demo", event_id="first", type="chat", platform_user_id="person", text="嗯嗯")
+    role = {"id": "role"}
+    reply = Reply(spoken_text="嗯嗯")
+    assert isinstance(audience_reply(live, role, event, reply), LiveSkipDecision)
+    followup = event | {"event_id": "next", "text": "为什么它在发光？"}
+    assert audience_reply(live, role, followup, reply) is reply
+    assert audience_context(live, role, followup)["pending"]
+    confirm_audience_reply(live, role, followup)
+    assert not audience_context(live, role, followup)["pending"]
+    assert audience_reply(live, role, event | {"live_outcome": {"ok": True}}, reply) is reply
+    assert audience_reply(live, role, event | {"type": "gift"}, reply) is reply
+    assert len(Interaction(store).records("", "role")) == 2
+
+
+def test_only_proven_answers_settle_and_late_receipt_preserves_newer_commitment(store):
+    s = Interaction(store)
+    who = dict(channel="chat", account="one", character="a", thread="t", actor="b")
+
+    def turn(index, **signals):
+        return s.decide(**who, event=index, text="后来呢？", reply="我查到了", signals=signals, defer=True)
+
+    first = turn("first")
+    assert s.context(**who)["pending"]
+    s.confirm(first.id)
+    assert not s.context(**who)["pending"]
+    second = turn("second", pending=True)
+    s.confirm(second.id)
+    assert s.context(**who)["pending"]
+    drafted = turn("draft", resolved=True)
+    assert s.context(**who)["pending"]
+    new = turn("third", pending=True)
+    s.confirm(drafted.id)
+    s.confirm(drafted.id)
+    assert s.context(**who)["pending"]
+    assert store.one("SELECT due FROM interaction_decisions WHERE id=?", (new.id,))["due"]
+    s.confirm(turn("actual", resolved=True).id)
+    assert not s.context(**who)["pending"]

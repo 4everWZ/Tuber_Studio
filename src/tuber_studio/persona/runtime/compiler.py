@@ -351,6 +351,7 @@ class PersonaPromptCompiler:
             mounted,
             "",
             f"语音通话补充：关系={tier_rule.label}（{_strip_raw_floats(tier_rule.strategy_hint)}）。口语短句自然接话。",
+            "纯粹附和或告别可以安静听着，不必反复客套。还有未答的问题、约定或新的感受时再接话。",
         ]
         if owner_address:
             voice_lines.append(f"对方称呼：可自然称呼对方为「{_clean_line(owner_address)}」。")

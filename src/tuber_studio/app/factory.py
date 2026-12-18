@@ -24,6 +24,7 @@ from ..operations.channels.dynamics import Dynamics
 from ..operations.service import BrowsingService
 from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
+from ..persona.interaction import Interaction
 from .errors import install_error_handlers
 from .lifespan import build_lifespan
 from .middleware import AuthContext, register_http_middleware
@@ -41,6 +42,7 @@ from .routes import (
     register_video_production_routes,
 )
 from .routes.agenda import register_agenda_routes
+from .routes.interactions import register_interaction_routes
 from .routes.replays import register_replay_routes
 from .routes.social import register_social_routes
 from .runtime import Runtime
@@ -110,6 +112,8 @@ def register_all_routes(
     register_agenda_routes(app, runtime, auth.require_admin)
     register_replay_routes(app, runtime, auth.require_admin)
     runtime.social.command_model = operator_chat._model
+    Interaction(runtime.store)
+    register_interaction_routes(app, runtime, auth.require_admin)
     register_social_routes(app, runtime, auth.require_admin)
     register_operations_routes(
         app, runtime, store, account, comments, browsing, dynamics, messages, auth.require_admin

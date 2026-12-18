@@ -223,6 +223,8 @@ class LiveLookup:
         if allow_skip:
             choices.append(SKIP_DECISION_SCHEMA)
             instructions.append(
+                "如有需要用 interaction 标记主题和未结事项，pending 指还需要跟进，resolved 仅指本次明确解决的旧问题。"
+                "结合当下话题、关系与表达欲判断。对方在和别人说话、仅仅附和时无需插话。留意未答的问题、约定、新发现与情绪变化。"
                 '如果当前弹幕无需口播回复（如刷屏或应保持沉默），可选 {"skip":true,"reason":"简短原因"}。'
             )
         extra_tools = []
