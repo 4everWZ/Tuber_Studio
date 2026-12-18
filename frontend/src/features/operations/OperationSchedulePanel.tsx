@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { StatusPill, type StatusPillTone } from "@/shared";
 import { getDisplayTimezoneLabel, useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { formatTimestamp } from "@/shared/lib/formatters";
+import { scheduleEndLabel } from "@/shared/operations/schedule";
 import type {
   OperationScheduleCloseout,
   OperationScheduleCreateInput,
@@ -58,6 +59,25 @@ function todayLocalDate(): string {
   return `${y}-${m}-${d}`;
 }
 
+function ScheduleEndSelect({ label, value, disabled, onChange }: {
+  label: string;
+  value?: boolean;
+  disabled: boolean;
+  onChange: (stopOnEnd: boolean) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value === false ? "continue" : "stop"}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value === "stop")}
+    >
+      <option value="stop">{scheduleEndLabel(true)}</option>
+      <option value="continue">{scheduleEndLabel(false)}</option>
+    </select>
+  );
+}
+
 export interface OperationSchedulePanelProps {
   status: AutomationStatus | null;
   controlPending?: boolean;
@@ -84,6 +104,7 @@ export function OperationSchedulePanel({
   const [label, setLabel] = useState("");
   const [scopeDiscovery, setScopeDiscovery] = useState(true);
   const [scopeInbox, setScopeInbox] = useState(true);
+  const [stopOnEnd, setStopOnEnd] = useState<boolean>();
   const [closeout, setCloseout] = useState<OperationScheduleCloseout>(CLOSEOUT_OFF);
   const [closeoutEdit, setCloseoutEdit] = useState<{ id: string; value: OperationScheduleCloseout } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -95,7 +116,10 @@ export function OperationSchedulePanel({
   const activeSchedule = status?.active_schedule ?? null;
   const schedules = status?.schedules;
   const invalidCloseout = Boolean(closeoutTimeError(closeout));
-  const closeoutInput = closeoutHasWork(closeout) ? { closeout: closeoutRequest(closeout, timezone) } : {};
+  const endSettings = {
+    ...(stopOnEnd === undefined ? {} : { stop_on_end: stopOnEnd }),
+    ...(closeoutHasWork(closeout) ? { closeout: closeoutRequest(closeout, timezone) } : {}),
+  };
 
   const { pendingOrActive, finished } = useMemo(() => {
     const open: OperationScheduleItem[] = [];
@@ -125,7 +149,7 @@ export function OperationSchedulePanel({
       timezone,
       scope_discovery: scopeDiscovery,
       scope_inbox: scopeInbox,
-      ...closeoutInput,
+      ...endSettings,
     });
   }
 
@@ -158,7 +182,7 @@ export function OperationSchedulePanel({
         timezone,
         scope_discovery: scopeDiscovery,
         scope_inbox: scopeInbox,
-        ...closeoutInput,
+        ...endSettings,
       });
       if (saved) setLabel("");
       return;
@@ -173,7 +197,7 @@ export function OperationSchedulePanel({
       timezone,
       scope_discovery: scopeDiscovery,
       scope_inbox: scopeInbox,
-      ...closeoutInput,
+      ...endSettings,
     });
     if (saved) setLabel("");
   }
@@ -219,7 +243,7 @@ export function OperationSchedulePanel({
               {activeSchedule.end_at != null
                 ? formatTimestamp(activeSchedule.end_at, { timeZone: displayTimezone })
                 : activeSchedule.end_local_display || "到期"}{" "}
-              自动停止
+              {scheduleEndLabel(activeSchedule.stop_on_end)}
             </span>
           </div>
           <button
@@ -232,6 +256,14 @@ export function OperationSchedulePanel({
           </button>
         </div>
       )}
+
+      <div className={styles.scheduleScopeRow}>
+        <label className={styles.scopeCheckbox}>
+          新计划到期后
+          <ScheduleEndSelect label="新计划到期后" value={stopOnEnd} disabled={controlPending} onChange={setStopOnEnd} />
+        </label>
+        <span className="hint">继续运营会撤销本时段设置。若另有排班运行，按该排班执行。</span>
+      </div>
 
       <details className={styles.scheduleCreatorDetails}>
         <summary>收尾设置（{closeoutHasWork(closeout) ? closeoutModeSummary(closeout) : "默认关闭"}）</summary>
@@ -481,6 +513,19 @@ export function OperationSchedulePanel({
                   )}
                 </div>
                 <div className={styles.scheduleItemActions}>
+                  {["active", "scheduled", "paused"].includes(item.status) ? (
+                    <label className={styles.scopeCheckbox}>
+                      到期后
+                      <ScheduleEndSelect
+                        label={`${item.label}到期后`}
+                        value={item.stop_on_end}
+                        disabled={controlPending}
+                        onChange={(stop_on_end) => void onUpdateSchedule(item.id, { stop_on_end })}
+                      />
+                    </label>
+                  ) : (
+                    <span className="hint">到期后{scheduleEndLabel(item.stop_on_end)}</span>
+                  )}
                   {(item.status === "scheduled" || item.status === "paused") && closeoutEdit?.id !== item.id && (
                     <button type="button" className="win-btn" disabled={controlPending}
                       onClick={() => setCloseoutEdit({ id: item.id, value: item.closeout || CLOSEOUT_OFF })}>

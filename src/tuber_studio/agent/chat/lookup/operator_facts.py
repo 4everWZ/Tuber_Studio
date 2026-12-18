@@ -20,6 +20,27 @@ def now(browsing):
     return datetime.now(ZoneInfo(business_timezone(browsing)))
 
 
+def schedule_end_action(item):
+    return "继续按基础设置运营" if item.get("stop_on_end") is False else "自动停止"
+
+
+def schedule_listing(items):
+    lines = []
+    for idx, item in enumerate(items, 1):
+        if item["status"] == "active":
+            detail = f"进行中，将于 {item['end_local_display']} {schedule_end_action(item)}"
+        else:
+            if item["kind"] == "daily_window":
+                days = "、".join(item["weekday_labels"]) or "每天"
+                detail = f"{days} {item['start_time']}–{item['end_time']}"
+            else:
+                detail = f"{item['start_local_display']} 到 {item['end_local_display']}"
+            if item.get("stop_on_end") is False:
+                detail += f"，到期后{schedule_end_action(item)}"
+        lines.append(f"{idx}. {item['label']}（{detail}）")
+    return "\n".join(lines)
+
+
 def _excerpt(browsing, account, character, bvid, *, match=None, related_text=None):
     progress, priority = material_excerpt_state(browsing, account, character, bvid)
     material = (priority or {}).get("material") or (progress or {}).get("material") or {}

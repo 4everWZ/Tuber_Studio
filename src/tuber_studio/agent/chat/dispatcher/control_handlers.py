@@ -210,23 +210,24 @@ def _t2_blocked_card_data(preview: ControlPlanPreview) -> dict[str, Any]:
     }
 
 
-def _schedule_display_fragment(sched: Any) -> str:
+def schedule_display_fragment(sched: Any) -> str:
     if not isinstance(sched, dict):
         return ""
     label = str(sched.get("label") or "").strip()
     if sched.get("status") == "active" and (sched.get("end_local_display") or sched.get("end_local")):
         end_disp = sched.get("end_local_display") or sched.get("end_local")
-        return f"已开启自主运营（{label}），预计将于 {end_disp} 自动停止。"
+        return f"已开启自主运营（{label}），预计将于 {end_disp} {operator_facts.schedule_end_action(sched)}。"
+    ending = f"，到期后{operator_facts.schedule_end_action(sched)}" if sched.get("stop_on_end") is False else ""
     if sched.get("kind") == "daily_window" and sched.get("start_time") and sched.get("end_time"):
         days = "、".join(sched.get("weekday_labels") or ()) or "每天"
         next_disp = sched.get("next_start_local_display")
         extra = f"（下次于 {next_disp} 开启）" if next_disp else ""
-        return f"已设置{days} {sched['start_time']}–{sched['end_time']} 自动运营{extra}。"
+        return f"已设置{days} {sched['start_time']}–{sched['end_time']} 自动运营{extra}{ending}。"
     start_disp = sched.get("start_local_display") or sched.get("start_local")
     end_disp = sched.get("end_local_display") or sched.get("end_local")
     if start_disp and end_disp:
-        return f"已预约在 {start_disp} 至 {end_disp} 自动开启自主运营。"
-    return f"已创建定时自主运营计划（{label}）。" if label else ""
+        return f"已预约在 {start_disp} 至 {end_disp} 自动开启自主运营{ending}。"
+    return f"已创建定时自主运营计划（{label}）{ending}。" if label else ""
 
 
 def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool = False) -> str:
@@ -237,7 +238,7 @@ def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool
         return text
 
     sched_msgs = [
-        _schedule_display_fragment(diff.after)
+        schedule_display_fragment(diff.after)
         for diff in receipt.diffs
         if diff.target in {"schedules.create", "schedule.create"}
     ]
@@ -630,17 +631,8 @@ async def handle_schedule_operations(
                 "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
                 "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"count": 0}},
             }
-        lines = []
-        for idx, item in enumerate(items, 1):
-            if item["status"] == "active":
-                lines.append(f"{idx}. {item['label']}（进行中，将于 {item['end_local_display']} 自动停止）")
-            elif item["kind"] == "daily_window":
-                days = "、".join(item["weekday_labels"]) if item["weekday_labels"] else "每天"
-                lines.append(f"{idx}. {item['label']}（{days} {item['start_time']}–{item['end_time']}）")
-            else:
-                lines.append(f"{idx}. {item['label']}（{item['start_local_display']} 到 {item['end_local_display']}）")
         return {
-            "reply_text": "当前的定时自主运营计划：\n" + "\n".join(lines),
+            "reply_text": "当前的定时自主运营计划：\n" + operator_facts.schedule_listing(items),
             "binding": ctx.control_binding(char),
             "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
             "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"items": items}},
@@ -686,7 +678,8 @@ async def handle_schedule_operations(
     now_dt = operator_facts.now(ctx.browsing)
     compile_ctx = dict(task_context or {})
     compile_ctx["now_iso"] = now_dt.isoformat()
-    compile_ctx["operation_schedule"] = spec.model_dump(mode="json")
+    end_option = spec.model_dump(include={"stop_on_end"}, exclude_unset=True)
+    compile_ctx["operation_schedule"] = spec.model_dump(mode="json", exclude={"stop_on_end"}) | end_option
 
     try:
         batch = await compile_control_batch(
@@ -708,7 +701,18 @@ async def handle_schedule_operations(
             "card": None,
             **clarification,
         }
-    batch = batch.model_copy(update={"ops": ops})
+    # The compiler can omit a structured choice or reintroduce the default in params.
+    # Bind it once for both model and fallback batches before preview and persistence.
+    schedule_ref = batch.schedule_ref
+    if end_option:
+        schedule_ref = (schedule_ref or {}) | end_option
+        for index, op in enumerate(ops):
+            if op.target == "schedules.create" and isinstance(op.value, dict):
+                ops[index] = op.model_copy(update={
+                    "value": op.value | end_option,
+                    "params": {key: value for key, value in op.params.items() if key not in end_option},
+                })
+    batch = batch.model_copy(update={"ops": ops, "schedule_ref": schedule_ref})
     try:
         return await _execute_or_preview_batch(dispatcher, char, request_id, batch, ["operations"])
     except ValueError as err:

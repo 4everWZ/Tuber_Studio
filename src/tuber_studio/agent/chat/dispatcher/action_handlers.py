@@ -726,21 +726,8 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                     "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
                     "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"count": 0}},
                 }
-            lines = []
-            for idx, item in enumerate(items, 1):
-                if item["status"] == "active":
-                    lines.append(
-                        f"{idx}. {item['label']}（进行中，将于 {item['end_local_display']} 自动停止）"
-                    )
-                elif item["kind"] == "daily_window":
-                    days = "、".join(item["weekday_labels"]) if item["weekday_labels"] else "每天"
-                    lines.append(f"{idx}. {item['label']}（{days} {item['start_time']}–{item['end_time']}）")
-                else:
-                    lines.append(
-                        f"{idx}. {item['label']}（{item['start_local_display']} 到 {item['end_local_display']}）"
-                    )
             return {
-                "reply_text": "当前的定时自主运营计划：\n" + "\n".join(lines),
+                "reply_text": "当前的定时自主运营计划：\n" + operator_facts.schedule_listing(items),
                 "binding": ctx.control_binding(char),
                 "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
                 "tool_receipt": {"action": "read", "group": "operation_schedules", "values": {"items": items}},
@@ -795,6 +782,7 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             "timezone": tz,
             "scope_discovery": spec.scope_discovery,
             "scope_inbox": spec.scope_inbox,
+            "stop_on_end": spec.stop_on_end,
         }
         if spec.label:
             payload["label"] = spec.label
@@ -824,18 +812,8 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                 "binding": ctx.control_binding(char),
                 "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
             }
-        if created["status"] == "active":
-            reply = f"已开启自主运营（{created['label']}），预计将于 {created['end_local_display']} 自动停止。"
-        elif created["kind"] == "daily_window":
-            days = "、".join(created["weekday_labels"]) if created["weekday_labels"] else "每天"
-            reply = (
-                f"已设置{days} {created['start_time']}–{created['end_time']} 自动运营"
-                f"（下次于 {created['next_start_local_display']} 开启）。"
-            )
-        else:
-            reply = f"已预约在 {created['start_local_display']} 至 {created['end_local_display']} 自动开启自主运营。"
         return {
-            "reply_text": reply,
+            "reply_text": control_handlers.schedule_display_fragment(created),
             "binding": ctx.control_binding(char),
             "card": {"type": "operation_control", "data": browsing_status(ctx.browsing)},
             "tool_receipt": {"action": "create", "group": "operation_schedules", "values": created},

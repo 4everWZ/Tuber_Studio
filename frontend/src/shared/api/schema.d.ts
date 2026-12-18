@@ -7301,6 +7301,7 @@ export interface components {
             start_time?: string | null;
             /**
              * Stop On End
+             * @description 到期后自动停止运营。明确要求结束后恢复基础设置、继续运营时填 false。
              * @default true
              */
             stop_on_end: boolean;
@@ -7347,6 +7348,12 @@ export interface components {
             scope_inbox: boolean;
             /** Start Time */
             start_time?: string | null;
+            /**
+             * Stop On End
+             * @description 到期后自动停止运营。明确要求结束后恢复基础设置、继续运营时填 false。
+             * @default true
+             */
+            stop_on_end: boolean;
             /** Weekdays */
             weekdays?: number[];
         };

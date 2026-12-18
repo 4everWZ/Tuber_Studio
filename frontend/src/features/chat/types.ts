@@ -1,4 +1,5 @@
 import { safeMessage } from "@/shared/lib/errors";
+import type { OperationScheduleItem } from "@/shared/operations/types";
 import type { OperationCapabilityStatus } from "@/shared/ui/CapabilityStrip";
 
 export interface ChatSourceEntry {
@@ -305,12 +306,9 @@ export interface AutomationControlStatus extends OperationCapabilityStatus {
     overrides?: Record<string, unknown>;
     flat_overrides?: Record<string, unknown>;
   } | null;
-  active_schedule?: {
-    id?: string;
-    label?: string;
-    end_local_display?: string | null;
-    remaining_seconds?: number | null;
-  } | null;
+  active_schedule?: Partial<Pick<
+    OperationScheduleItem, "id" | "label" | "end_local_display" | "remaining_seconds" | "stop_on_end"
+  >> | null;
 }
 
 export type AlwaysOnGoalStatus =

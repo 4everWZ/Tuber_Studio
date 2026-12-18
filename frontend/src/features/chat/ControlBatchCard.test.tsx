@@ -364,6 +364,7 @@ describe("ControlBatchCard", () => {
                 timezone: "Asia/Taipei",
                 scope_inbox: true,
                 scope_discovery: false,
+                stop_on_end: false,
                 session_override: { pipelines: { inbox_enabled: true } },
               },
             },
@@ -420,6 +421,7 @@ describe("ControlBatchCard", () => {
     expect(text).not.toContain("开启 → 开启");
     expect(text).toContain("保持 开启");
     expect(text).toContain("今晚私信时段");
+    expect(text).toContain("继续按基础设置运营");
     expect(text).toContain("2026-12-01 22:00 至 2026-12-01 23:00");
     expect(text).toContain("仅私信");
     expect(text).toContain("周一、周五 20:00–22:00");

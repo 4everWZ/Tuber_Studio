@@ -51,7 +51,7 @@ from .kernel.overrides import (
     validate_operation_override,
 )
 from .kernel.quotas import day_window
-from .kernel.schedules import OperationScheduleCreate, OperationScheduleUpdate
+from .kernel.schedules import OperationScheduleCreate, OperationScheduleOptions, OperationScheduleUpdate
 from .pulse import heartbeat_pulse_snapshot, select_video_candidates
 
 
@@ -895,6 +895,7 @@ __all__ = [
     "OPERATION_T2_TARGETS",
     "OperationOverrideLayer",
     "OperationScheduleCreate",
+    "OperationScheduleOptions",
     "OperationScheduleUpdate",
     "OperationsControlProvider",
     "OperationsFacade",

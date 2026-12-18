@@ -129,8 +129,8 @@ class OperationsStoreImpl {
       return;
     }
     const prevPolicy = prev.policy || {};
-    const prevSchedId = prev.active_schedule?.id ?? null;
-    const nextSchedId = automation.active_schedule?.id ?? null;
+    const active = automation.active_schedule === undefined ? prev.active_schedule : automation.active_schedule;
+    const endChanged = active?.stop_on_end !== prev.active_schedule?.stop_on_end;
     const changed =
       prev.state !== automation.state ||
       Boolean(prevPolicy.enabled) !== Boolean(automation.enabled) ||
@@ -139,14 +139,16 @@ class OperationsStoreImpl {
       Boolean(prev.inbox?.enabled) !== Boolean(automation.inbox_enabled) ||
       Boolean(prev.discovery?.enabled) !== Boolean(automation.discovery_enabled) ||
       (prev.comment_cooldown_until ?? null) !== (automation.comment_cooldown_until ?? null) ||
-      prevSchedId !== nextSchedId;
+      prev.active_schedule?.id !== active?.id || endChanged;
     if (!changed) return;
     const next: AutomationStatus = {
       ...prev,
       state: automation.state ?? prev.state,
       comment_cooldown_until: automation.comment_cooldown_until ?? null,
-      active_schedule:
-        automation.active_schedule !== undefined ? automation.active_schedule : prev.active_schedule,
+      active_schedule: active,
+      schedules: active && endChanged
+        ? prev.schedules?.map((item) => item.id === active.id ? active : item)
+        : prev.schedules,
       policy: {
         ...prevPolicy,
         enabled: automation.enabled ?? prevPolicy.enabled,

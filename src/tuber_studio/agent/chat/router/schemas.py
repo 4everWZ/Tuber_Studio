@@ -3,6 +3,7 @@
 import json
 
 from ....live.facade import live_facade
+from ....operations.facade import OperationScheduleOptions
 from ...memory_organizer import recall as recall_memory
 from ...tasks.delegation import function
 from ..lookup import workshop_lookup
@@ -73,8 +74,7 @@ _OPERATION_SCHEDULE_SCHEMA = {
         "start_time": {"type": "string", "pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d$"},
         "end_time": {"type": "string", "pattern": r"^(?:[01]\d|2[0-3]):[0-5]\d$"},
         "weekdays": {"type": "array", "maxItems": 7, "items": {"type": "integer", "minimum": 0, "maximum": 6}},
-        "scope_discovery": {"type": "boolean"},
-        "scope_inbox": {"type": "boolean"},
+        **OperationScheduleOptions.model_json_schema()["properties"],
         "label": {"type": "string", "maxLength": 120},
         "schedule_id": {"type": "string", "maxLength": 64},
     },

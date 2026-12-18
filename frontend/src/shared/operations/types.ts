@@ -1,4 +1,5 @@
 import type { ContinuationRecord, OperationCapabilityStatus } from "@/shared";
+import type { components } from "@/shared/api/schema";
 
 export type PipelineSource = "discovery" | "inbox" | "manual";
 export interface BilibiliAccountSnapshot {
@@ -239,6 +240,7 @@ export interface OperationScheduleItem {
   enabled: boolean;
   scope_discovery: boolean;
   scope_inbox: boolean;
+  stop_on_end?: components["schemas"]["OperationScheduleCreate"]["stop_on_end"];
   start_at?: number | null;
   end_at?: number | null;
   start_local_display?: string | null;
@@ -275,6 +277,7 @@ export interface OperationScheduleCreateInput {
   timezone?: string | null;
   scope_discovery?: boolean;
   scope_inbox?: boolean;
+  stop_on_end?: OperationScheduleItem["stop_on_end"];
   closeout?: OperationScheduleCloseout;
 }
 
@@ -282,6 +285,7 @@ export interface OperationScheduleUpdateInput {
   enabled?: boolean | null;
   action?: "cancel" | null;
   label?: string | null;
+  stop_on_end?: components["schemas"]["OperationScheduleUpdate"]["stop_on_end"];
   closeout?: OperationScheduleCloseout | null;
 }
 

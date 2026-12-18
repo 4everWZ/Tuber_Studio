@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, apiGet, apiPost } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { errorMessage } from "@/shared/lib/errors";
+import { scheduleEndLabel } from "@/shared/operations/schedule";
 import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { StatusPill, type StatusPillTone } from "@/shared/ui/StatusPill";
 import {
@@ -302,7 +303,7 @@ export function OperationControlCard({
       {status.active_schedule && (
         <p className="hint">
           定时计划：{status.active_schedule.label || "限时运行中"} · 预计{" "}
-          {status.active_schedule.end_local_display || "到期"} 自动停止
+          {status.active_schedule.end_local_display || "到期"} {scheduleEndLabel(status.active_schedule.stop_on_end)}
         </p>
       )}
       {blockerText && <p className="hint">{blockerText}</p>}

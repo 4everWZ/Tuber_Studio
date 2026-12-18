@@ -20,7 +20,18 @@ from .closeouts import OperationCloseoutConfig, OperationCloseouts
 from .overrides import validate_operation_override
 
 
-class OperationScheduleCreate(StrictModel):
+class OperationScheduleOptions(StrictModel):
+    """Run and expiry options shared by the scheduler and structured chat intents."""
+
+    scope_discovery: bool = True
+    scope_inbox: bool = True
+    stop_on_end: StrictBool = Field(
+        default=True,
+        description="到期后自动停止运营。明确要求结束后恢复基础设置、继续运营时填 false。",
+    )
+
+
+class OperationScheduleCreate(OperationScheduleOptions):
     """Validated payload for creating a timed or recurring autonomous operation schedule."""
 
     kind: Literal["duration", "once_window", "daily_window"]
@@ -34,9 +45,6 @@ class OperationScheduleCreate(StrictModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     weekdays: list[int] = Field(default_factory=list, max_length=7)
     timezone: str | None = Field(default=None, min_length=1, max_length=80)
-    scope_discovery: bool = True
-    scope_inbox: bool = True
-    stop_on_end: StrictBool = True
     closeout: OperationCloseoutConfig = Field(default_factory=OperationCloseoutConfig)
     session_override: dict[str, Any] | None = None
 

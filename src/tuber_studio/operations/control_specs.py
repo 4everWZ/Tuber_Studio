@@ -21,6 +21,7 @@ from .channels.dynamics.repository import DynamicsPolicy
 from .kernel.control import OperationsPolicy
 from .kernel.models import BrowsingPolicy
 from .kernel.overrides import is_operation_t2_key, validate_operation_override
+from .kernel.schedules import OperationScheduleCreate, OperationScheduleOptions
 
 OPERATIONS_INTERNAL_ONLY_FIELDS: dict[str, str] = {
     "OperationsPolicy.emergency": "紧急停止安全联锁状态由急停与显式解除接口控制，不通过通用控制项改写",
@@ -202,9 +203,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
                     "end_time": {"type": "string"},
                     "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
                     "timezone": {"type": "string"},
-                    "scope_discovery": {"type": "boolean"},
-                    "scope_inbox": {"type": "boolean"},
-                    "stop_on_end": {"type": "boolean"},
+                    **OperationScheduleOptions.model_json_schema()["properties"],
                     "closeout": {"type": "object"},
                     "session_override": {"type": "object"},
                 },
@@ -214,6 +213,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
             risk_tier="T1",
             allowed_scopes=_SCHEDULE_ONLY,
             kind="action",
+            model_binding=OperationScheduleCreate.__name__,
         )
     )
     specs.append(

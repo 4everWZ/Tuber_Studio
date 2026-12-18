@@ -174,6 +174,7 @@ _SAFE_SCHEDULE_DISPLAY_KEYS = (
     "weekday_labels",
     "scope_discovery",
     "scope_inbox",
+    "stop_on_end",
     "session_override",
 )
 

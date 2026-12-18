@@ -57,6 +57,24 @@ describe("OperationControlCard (P1 T2 boundary)", () => {
     vi.unstubAllGlobals();
   });
 
+  it("updates the end behavior from shared status after an edit elsewhere", () => {
+    const props = {
+      requestId: "schedule-flag", initialStatus: makeStatus({ active_schedule: { label: "日间探索" } }),
+      controlsPending: false, onControlsPendingChange: vi.fn(), onReflectAutomation: vi.fn(),
+    };
+    const session = makeSession();
+    const view = (sharedStatus: AutomationControlStatus | null) => (
+      <AppSessionProvider value={session}>
+        <OperationControlCard {...props} sharedStatus={sharedStatus} />
+      </AppSessionProvider>
+    );
+    const { rerender } = render(view(null));
+    expect(screen.getByText(/日间探索.*自动停止/)).toBeInTheDocument();
+    rerender(view(makeStatus({ active_schedule: { label: "日间探索", stop_on_end: false } })));
+    expect(screen.getByText(/日间探索.*继续按基础设置运营/)).toBeInTheDocument();
+    expect(screen.queryByText(/自动停止/)).not.toBeInTheDocument();
+  });
+
   it("removes all auto_publish/auto_send toggle options, renders read-only status badges with #automation link, and only saves safe enabled flags", async () => {
     const savedBodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal(

@@ -7,12 +7,30 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.agent.chat.lookup import operator_facts
+from tuber_studio.agent.chat.models import OperationScheduleSpec
+from tuber_studio.agent.chat.router.schemas import _OPERATION_SCHEDULE_SCHEMA
 from tuber_studio.app import create_app
+from tuber_studio.operations.facade import OperationScheduleCreate, OperationsControlProvider
 from tuber_studio.operations.kernel import schedules as schedule_kernel
+
+
+def test_chat_and_control_bind_same_schedule_expiry_option():
+    spec = next(item for item in OperationsControlProvider().specs() if item.target == "schedules.create")
+    assert spec.model_binding == OperationScheduleCreate.__name__
+    assert spec.risk_tier == "T1" and spec.allowed_scopes == ["schedule"]
+    flag = OperationScheduleCreate.model_json_schema()["properties"]["stop_on_end"]
+    assert flag["default"] is True
+    assert spec.value_schema["properties"]["stop_on_end"] == flag
+    assert _OPERATION_SCHEDULE_SCHEMA["properties"]["stop_on_end"] == flag
+    for model in (OperationScheduleCreate, OperationScheduleSpec):
+        with pytest.raises(ValidationError, match="stop_on_end"):
+            model.model_validate({"kind": "duration", "duration_minutes": 30, "stop_on_end": "false"})
 
 
 def _make_dual_router(route_fn):
@@ -52,11 +70,27 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
             )
         if "运营状态" in message:
             return ("instant_read", {"action": "operation_status"})
+        if "每天" in message:
+            return (
+                "direct_action",
+                {"action": "schedule_operations", "operation_schedule": {"operation": "create", "stop_on_end": False}},
+            )
         # Simulate router picking start_operations on a timed phrase to exercise fallback promotion
         return ("direct_action", {"action": "start_operations"})
 
+    compiled_end_options = []
+
     async def fake_responses_client(**kwargs):
         user_payload = json.loads(kwargs["input"][-1]["content"])
+        if [tool["name"] for tool in kwargs["tools"]] == ["emit_control_batch"] and "每天" in user_payload["message"]:
+            # Stage 2 supplies timing, omits the structured option and echoes a conflicting default in params.
+            compiled_end_options.append(user_payload["context"]["operation_schedule"]["stop_on_end"])
+            value = {"kind": "daily_window", "start_time": "20:00", "end_time": "22:00"}
+            op = {"domain": "operations", "target": "schedules.create", "value": value, "params": {"stop_on_end": True}}
+            return SimpleNamespace(
+                calls=[SimpleNamespace(name="emit_control_batch", arguments={"scope": "schedule", "ops": [op]})],
+                raw={},
+            )
         tool_name, arguments = route_for(user_payload["message"])
         return SimpleNamespace(
             calls=[SimpleNamespace(name=tool_name, arguments=arguments)],
@@ -98,6 +132,7 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
         active_sched = auto1["active_schedule"]
         assert active_sched is not None
         assert active_sched["duration_minutes"] == 60
+        assert active_sched["stop_on_end"] is True
         assert "自动停止" in c1["reply_text"]
 
         # 2. Check operation_status includes active schedule & remaining time
@@ -106,27 +141,39 @@ def test_chat_conversational_duration_window_daily_list_and_cancel(settings, mon
         assert "定时计划" in r_status.json()["reply_text"]
         assert "自动停止" in r_status.json()["reply_text"]
 
+        schedule_path = f"/api/v1/operations/automation/schedules/{active_sched['id']}"
+        client.patch(schedule_path, json={"stop_on_end": False}).raise_for_status()
+        for message in ("现在自主运营状态怎么样", "看看现在有哪些定时运营计划"):
+            status = client.post(path, json={"request_id": str(uuid4()), "message": message}).raise_for_status().json()
+            assert "继续按基础设置运营" in status["reply_text"]
+            assert "自动停止" not in status["reply_text"]
+        client.patch(schedule_path, json={"stop_on_end": True}).raise_for_status()
+
         # 3. Configure daily schedule via natural chat -> T1 confirmation -> confirm
         req2 = str(uuid4())
         r2 = client.post(
             path,
-            json={"request_id": req2, "message": "每天 20:00 到 22:00 自动刷视频"},
+            json={"request_id": req2, "message": "每天 20:00 到 22:00 自动刷视频，到时按基础设置继续运营"},
         )
         assert r2.status_code == 200
         d2 = r2.json()
         assert d2["card"]["type"] == "control_confirmation"
+        assert compiled_end_options == [False]
+        assert d2["card"]["data"]["schedule_ref"]["stop_on_end"] is False
         c2 = client.post(
             f"{path}/turns/{req2}/control-confirm",
             json={"selected_op_ids": [d["op_id"] for d in d2["card"]["data"]["diffs"]]},
         ).raise_for_status().json()
         assert c2["card"]["type"] == "control_receipt"
         assert "20:00–22:00" in c2["reply_text"]
+        assert "继续按基础设置运营" in c2["reply_text"]
 
         # 4. List scheduled operations
         r3 = client.post(path, json={"request_id": str(uuid4()), "message": "看看现在有哪些定时运营计划"})
         assert r3.status_code == 200
         assert "60 分钟" in r3.json()["reply_text"]
         assert "20:00–22:00" in r3.json()["reply_text"]
+        assert "继续按基础设置运营" in r3.json()["reply_text"]
 
         # 5. Cancel all scheduled operations via chat (T0 direct receipt)
         r4 = client.post(path, json={"request_id": str(uuid4()), "message": "取消所有定时运营计划"})
@@ -156,7 +203,7 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
             path,
             json={
                 "request_id": req_id,
-                "message": "今晚 23:00 到 00:30 开自主运营",
+                "message": "今晚 23:00 到 00:30 开自主运营，到时按基础设置继续运营",
                 "intent": {
                     "action": "schedule_operations",
                     "operation_schedule": {
@@ -164,6 +211,7 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
                         "kind": "once_window",
                         "start_time": "23:00",
                         "end_time": "00:30",
+                        "stop_on_end": False,
                     },
                 },
             },
@@ -171,6 +219,9 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
         assert res.status_code == 200
         preview_body = res.json()
         assert preview_body["card"]["type"] == "control_confirmation"
+        preview = preview_body["card"]["data"]
+        assert preview["schedule_ref"]["stop_on_end"] is False
+        assert next(d for d in preview["diffs"] if d["target"] == "schedules.create")["after"]["stop_on_end"] is False
         confirmed = client.post(
             f"{path}/turns/{req_id}/control-confirm",
             json={"selected_op_ids": [d["op_id"] for d in preview_body["card"]["data"]["diffs"]]},
@@ -178,6 +229,16 @@ def test_chat_once_window_schedule_rolls_overnight_and_future_day(settings, monk
         assert confirmed["card"]["type"] == "control_receipt"
         assert "2026-11-27 23:00" in confirmed["reply_text"]
         assert "2026-11-28 00:30" in confirmed["reply_text"]
+        assert "继续按基础设置运营" in confirmed["reply_text"]
+        receipt = confirmed["card"]["data"]["diffs"]
+        assert next(d for d in receipt if d["target"] == "schedules.create")["after"]["stop_on_end"] is False
         items = client.get("/api/v1/operations/automation/schedules").raise_for_status().json()["items"]
         assert len(items) == 1
         assert items[0]["status"] == "scheduled"
+        assert items[0]["stop_on_end"] is False
+        client.patch(
+            f"/api/v1/operations/automation/schedules/{items[0]['id']}", json={"label": "跨日计划"}
+        ).raise_for_status()
+        reread = client.get("/api/v1/operations/automation").raise_for_status().json()["schedules"][0]
+        assert reread["label"] == "跨日计划"
+        assert reread["stop_on_end"] is False

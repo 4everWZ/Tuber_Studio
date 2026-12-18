@@ -615,11 +615,12 @@ async def route_to_chat_intent(context: ChatContext, route: TurnRoute, data, cha
             if decision.operation_schedule is None:
                 decision.operation_schedule = inferred_schedule
             else:
-                merged = decision.operation_schedule.model_dump()
-                for key, val in inferred_schedule.model_dump().items():
-                    if merged.get(key) in (None, "", []):
-                        merged[key] = val
-                decision.operation_schedule = OperationScheduleSpec.model_validate(merged)
+                # Fill missing timing details without marking defaulted options as operator choices.
+                details = {
+                    key: value for key, value in inferred_schedule.model_dump(exclude_unset=True).items()
+                    if getattr(decision.operation_schedule, key) in (None, "", [])
+                }
+                decision.operation_schedule = decision.operation_schedule.model_copy(update=details)
     decision._subject = subject
     decision._continue_research = route.continue_research
     if subject and subject.kind in {"task", "artifact", "video", "event"} and not decision.reference:

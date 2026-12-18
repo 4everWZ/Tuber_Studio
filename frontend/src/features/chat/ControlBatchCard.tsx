@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, apiRequest } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
+import { scheduleEndLabel } from "@/shared/operations/schedule";
 import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { StatusPill } from "@/shared/ui/StatusPill";
 import { calmChatMessage, dispatchAutomationSync } from "./types";
@@ -163,7 +164,8 @@ function formatScheduleSummary(obj: Record<string, unknown>): string {
     overrideObj && Object.keys(overrideObj).length > 0 ? `覆盖：${formatPlainObject(overrideObj)}` : "";
 
   const tzSummary = typeof obj.timezone === "string" && obj.timezone ? obj.timezone : "";
-  const parts = [label, timeSummary, scopeSummary, overrideSummary, tzSummary].filter(Boolean);
+  const endSummary = typeof obj.stop_on_end === "boolean" ? `到期后${scheduleEndLabel(obj.stop_on_end)}` : "";
+  const parts = [label, timeSummary, scopeSummary, overrideSummary, endSummary, tzSummary].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : "定时排班计划";
 }
 

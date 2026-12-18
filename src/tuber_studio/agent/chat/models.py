@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from pydantic import Field, PrivateAttr, StringConstraints, model_validator
 
 from ...core.models import StrictModel, content_hash
+from ...operations.facade import OperationScheduleOptions
 from ...persona.characters.front_persona import without_address
 from ..memory_organizer import recall as recall_memory
 from .lookup.operator_task_patch import TaskPatch
@@ -239,7 +240,7 @@ class IdentityRead(StrictModel):
     fields: list[Literal["name", "uid", "homepage"]] = Field(min_length=1, max_length=3)
 
 
-class OperationScheduleSpec(StrictModel):
+class OperationScheduleSpec(OperationScheduleOptions):
     """Structured timed or time-window schedule intent for autonomous operations."""
 
     operation: Literal["create", "list", "cancel"] = "create"
@@ -249,8 +250,6 @@ class OperationScheduleSpec(StrictModel):
     start_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     end_time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     weekdays: list[int] = Field(default_factory=list, max_length=7)
-    scope_discovery: bool = True
-    scope_inbox: bool = True
     label: str = Field(default="", max_length=120)
     schedule_id: str | None = Field(default=None, max_length=64)
 

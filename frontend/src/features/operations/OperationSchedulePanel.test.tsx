@@ -126,6 +126,7 @@ describe("OperationSchedulePanel", () => {
       })
     );
     expect(onCreateSchedule.mock.calls[0][0]).not.toHaveProperty("closeout");
+    expect(onCreateSchedule.mock.calls[0][0]).not.toHaveProperty("stop_on_end");
 
     await user.click(document.getElementById("cancel-active-schedule") as HTMLElement);
     expect(onUpdateSchedule).toHaveBeenCalledWith("sch-active1", { action: "cancel" });
@@ -141,6 +142,45 @@ describe("OperationSchedulePanel", () => {
         end_time: "22:00",
       })
     );
+  });
+
+  it("uses the selected end behavior for duration, once and daily schedules", async () => {
+    const user = userEvent.setup();
+    const handlers = actions();
+    render(<OperationSchedulePanel status={makeStatus()} {...handlers} />);
+    const end = screen.getByLabelText("新计划到期后");
+    expect(end).toHaveValue("stop");
+    await user.selectOptions(end, "continue");
+    await user.click(screen.getByRole("button", { name: "刷 1 小时" }));
+    await user.click(screen.getByText("预约时间段／每日定时排班"));
+    await user.click(screen.getByRole("button", { name: "添加时间段" }));
+    await user.click(screen.getByRole("tab", { name: "每日定时" }));
+    await user.click(screen.getByRole("button", { name: "添加每日计划" }));
+    expect(handlers.onCreateSchedule.mock.calls.map(([entry]) => [entry.kind, entry.stop_on_end])).toEqual([
+      ["duration", false], ["once_window", false], ["daily_window", false],
+    ]);
+  });
+
+  it("keeps existing end settings independent of new plans and reflects server changes", async () => {
+    const user = userEvent.setup();
+    const handlers = actions();
+    const active = { ...savedSchedule, status: "active", stop_on_end: false };
+    const status = makeStatus({ active_schedule: active, schedules: [active] });
+    const { rerender } = render(<OperationSchedulePanel status={status} {...handlers} />);
+    const rowSelect = screen.getByLabelText("晚间排班到期后");
+    const banner = document.getElementById("active-schedule-banner");
+    expect(banner).toHaveTextContent("继续按基础设置运营");
+    expect(rowSelect).toHaveValue("continue");
+    expect(screen.getByLabelText("新计划到期后")).toHaveValue("stop");
+    await user.selectOptions(rowSelect, "stop");
+    expect(handlers.onUpdateSchedule).toHaveBeenCalledWith(active.id, { stop_on_end: true });
+    rerender(<OperationSchedulePanel status={status} controlPending {...handlers} />);
+    expect(rowSelect).toBeDisabled();
+    const changed = { ...active, stop_on_end: true };
+    const updated = makeStatus({ active_schedule: changed, schedules: [changed] });
+    rerender(<OperationSchedulePanel status={updated} {...handlers} />);
+    expect(rowSelect).toHaveValue("stop");
+    expect(banner).toHaveTextContent("自动停止");
   });
 
   it("requires the independent video times and sends selected closeout modes for a window", async () => {

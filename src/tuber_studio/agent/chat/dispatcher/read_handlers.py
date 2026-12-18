@@ -605,7 +605,8 @@ async def dispatch_read_action(dispatcher, intent, char, request_id, data, event
             mins = max(1, (int(active_schedule.get("remaining_seconds") or 0) + 59) // 60)
             reply += (
                 f"当前定时计划「{active_schedule['label']}」运行中，"
-                f"剩余约 {mins} 分钟（预计 {active_schedule['end_local_display']} 自动停止）。"
+                f"剩余约 {mins} 分钟（预计 {active_schedule['end_local_display']} "
+                f"{operator_facts.schedule_end_action(active_schedule)}）。"
             )
         elif scheduled_items:
             reply += f"另有 {len(scheduled_items)} 项待执行定时计划。"

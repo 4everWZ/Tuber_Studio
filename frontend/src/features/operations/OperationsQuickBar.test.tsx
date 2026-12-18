@@ -113,6 +113,26 @@ describe("OperationsQuickBar & operationsStore", () => {
     );
   });
 
+  it("reflects changes to expiry on the same active plan and reads the upcoming plan separately", () => {
+    const active = {
+      id: "plan", kind: "daily_window" as const, label: "日间探索", status: "active", enabled: true,
+      scope_discovery: true, scope_inbox: false, stop_on_end: true,
+      weekdays: [], weekday_labels: [], timezone: "Asia/Taipei", created_at: 10, updated_at: 10,
+    };
+    const status = makeStatus({ state: "running", active_schedule: active, schedules: [active] });
+    operationsStore.applyAutomationStatus(status);
+    const { rerender } = render(<OperationsQuickBar status={status} onToggleMaster={vi.fn()} />);
+    expect(document.getElementById("op-active-schedule")).toHaveTextContent("自动停止");
+    operationsStore.applyLiveStatus({ state: "running", active_schedule: { ...active, stop_on_end: false } });
+    const next = operationsStore.getSnapshot().status;
+    expect(next?.schedules?.[0].stop_on_end).toBe(false);
+    rerender(<OperationsQuickBar status={next} onToggleMaster={vi.fn()} />);
+    expect(document.getElementById("op-active-schedule")).toHaveTextContent("继续按基础设置运营");
+    const upcoming = makeStatus({ schedules: [{ ...active, status: "scheduled", stop_on_end: false }] });
+    rerender(<OperationsQuickBar status={upcoming} onToggleMaster={vi.fn()} />);
+    expect(document.getElementById("op-active-schedule")).toHaveTextContent(/下一次定时计划.*继续按基础设置运营/);
+  });
+
   it("starts with saved permissions without mutating them and blocks duplicate clicks while pending", async () => {
     const postCalls: Array<{ url: string; body: unknown }> = [];
     const gate = deferred<Response>();
