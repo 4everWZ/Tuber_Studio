@@ -2,17 +2,25 @@
 
 > 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
 
-## 当前运行基线（`2026-12-18` · WAL 锁保护 / 优雅停机超时预算 / 失效来源草稿清理 · `d1cd3c91`）
+## 当前运行基线（2026-12-19）
 
-12 月 18 日 16:53–16:59 的[只读采样](../evaluations/results/20261218-operations-baseline.md)确认应用仍为 `d1cd3c91`。Omni 服务仓检出与引擎镜像修订须分开核对。浏览在采样时受到积压和当日观看额度限制。后续动态、排班与关系修复仅在[隔离环境](../evaluations/results/20261218-operations-replay.md)验证，尚未替换工作站运行版本。
+工作站应用运行提交为 `e747c491`，主仓后续文档与技能修订另计。工作站、阅读进程与入口共用 `tuber-studio-core:e747c491`，从部署前已验证的环境镜像更新应用、配置模板、Remotion 源码及工作台构建产物，未替换推理服务。三项健康检查通过。详见[本次交付与复验范围](../evaluations/results/20261219-social-interactions.md)。
 
-| 组件 / 目录 | 当前接手状态 |
+- 冷启动前自主运营曾开启。服务按原有策略重启后待命，当前页面显示总开关关闭、无急停。Inbox 已配，探索基础关闭。原回复及主评自动发布权限保留，视频自主投稿关闭。只有号主明确重新开启后才继续自动运营。不要从历史班表推断实时开关。
+- [共享图库](specs/operations/memes.md)收件箱新增 18 张 DSH GIF 待审，已保留逐图出处和许可。QQ、普通微信和微信 iLink 适配器可见，尚无连接。实际登录及会话授权由账号持有人完成。独立微信桥接宿主需使用同版本连接器并按实测声明能力。
+- 保留回退镜像 `d1cd3c91`，备份目录内有 `pre-deploy-e747c491-20261218T172647Z.sqlite3` 及对应 `deployment.env-before-*`。冷备通过完整性检查。回退先核对新增的回执、待审图包和其他写入，禁止直接回滚业务卷。当前服务用 HTTP 巡检。见[部署指南](guides/deployment.md)。
+
+## 上一版本技术基线与运维记录
+
+以下为旧版本记录，供故障回溯使用。原有采样见[工作站只读基线](../evaluations/results/20261218-operations-baseline.md)和[隔离回放](../evaluations/results/20261218-operations-replay.md)。
+
+| 组件 / 目录 | 当时接手状态 |
 | --- | --- |
 | **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步并部署 `d1cd3c91`（在 `9638c816` 基础上合入三项稳定性与清理修复：1) `9d3cb6e6` + `d1cd3c91`：`AuthSessions.__init__` 改为无描述符 `lstat/chmod` 校验以避免在 POSIX 上剥夺已打开 `Store` 的 SQLite WAL 锁；2) `24c9db0f`：`uvicorn` 增加 `timeout_graceful_shutdown=15`、`lifespan` 对服务关闭加 `45s` 超时预算、并在 `Store.close()` 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 配合 Compose `stop_grace_period: 75s`；3) `2cd37395`：`queue_selection`、`intents/batch-reject` 与前端清理按钮统一把公开发评 `unavailable_materials > 0` 纳入 `errored_only`）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:d1cd3c91`（保留 `tuber-studio-core:9638c816` / `74c64727` / `f4b14f10` / `00b7c193` 回退标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。实机 `/proc/locks` 对照：旧版 `9638c816` 运行态对 `studio.sqlite3` 与 `-shm` 均无锁（`(none)`），升级至 `d1cd3c91` 并经正常流量后两者持续持有 `POSIX ADVISORY READ`（DB `1073741826..1073742335` 与 `-shm` 字节 `128`）且无 `(deleted)` FD；实测 `docker stop` 耗时 `682 ms`（日志 `Application shutdown complete.` / `Finished server process`，`uvicorn` 转发 `SIGTERM` 退出码 `143`，卷内零残留 `-wal`）。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
 | **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`，工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
 | **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA integrity_check = ok`。本次部署 `d1cd3c91` 前已停机留存静止库冷备 `<state-root>/backups/pre-deploy-d1cd3c91-20261217T170436Z.sqlite3`（`563,867,648` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`approved=0`、`rejected=590`）及 `deployment.env-before-d1cd3c91-20261217T170436Z`（并保留 `pre-persona-sarcasm-9638c816-20261217T151628Z.sqlite3` 等历史回退基线）。2026-12-17 批量拒绝 26 条滞留 `approved` 草稿期间曾发生 WAL 脱钩事故：外部热备脚本关闭连接时因旧版 `AuthSessions.__init__` 导致的核心 POSIX 锁丢失触发 `-wal`/`-shm` unlink，随后的 `docker stop -t 90` 超时 `SIGKILL (137)`；已由停机前抢救的 `rescue-20261217T155830Z.sqlite3`（`563,855,360` bytes）+ `rescue-20261217T155830Z.sqlite3-wal`（`4,124,152` bytes）离线 `wal_checkpoint(TRUNCATE)` 恢复至 `studio.sqlite3`（`563,867,648` bytes、`integrity_check = ok`、`approved=0`、`rejected=590`）并留存 `pre-intent-cleanup-20261217T155357Z.sqlite3`（`563,855,360` bytes）与 `pre-restore-killed-20261217T160300Z.sqlite3`（`563,855,360` bytes）在 `<state-root>/backups/`。此前已完成一次性 >7 天积压安全离线归档（归档 `481` 条过期互动与 `240` 条 >7 天 `pending_review` 草案、跳过 `4205` 条 >7 天批次待看项、清理 `5` 条陈旧暂停键），已发布回执与 `browsing_video_progress` 100% 完整保留。 |
 
-## 运营与安全当前态
+## 上一版本运营与安全记录
 
 - **自主运营与自动化排班（24h Inbox + `10:00–22:30` 每日 Discovery 窗口）：**
   - 调度器运行中（`state = "running"`），24 小时常驻 Inbox 实时响应提及、回复与私信：`browsing.inbox_enabled = True`、`discovery_enabled = False`（基础关闭，由每日排班激活）、`mentions_enabled = True` / `replies_enabled = True` / `notification_interval_seconds = 90`、`messages.enabled = True` / `auto_poll = True` / `poll_interval_seconds = 90`。
