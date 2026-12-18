@@ -23,6 +23,22 @@ from tuber_studio.persona.memory.fictional_life import FictionalLifeService
 from .omni_chat_loop import ROOT, connection
 
 
+def _same_video_comments():
+    # Match the public read schema. Comment coordinates and account IDs are independent.
+    resource = "BV00TEST1234"
+    for number, uid, author, text in (
+        ("42", "71", "小林", "谋士每次抬手都用小指按住袖口，手腕一点都没露。"),
+        ("43", "72", "阿青", "换个镜头就穿帮了，手腕上居然有块电子表。"),
+    ):
+        yield {
+            "id": f"comment:{resource}:{number}:{number}", "type": "public_comment", "fictional": False,
+            "text": text, "source_url": f"https://www.bilibili.com/video/{resource}#reply{number}",
+            "reference": {"resource": resource, "comment_id": number, "thread_id": number,
+                          "author_name": author, "author_uid": uid},
+            "participants": [{"uid": uid, "name": author}],
+        }
+
+
 async def run(env):
     config = connection(env)
     if config is None:
@@ -33,6 +49,12 @@ async def run(env):
     async with AsyncExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="omni-dynamic-", dir=scratch)))
         settings = Settings(root=ROOT, runtime=directory)
+        scenario = env.get("DYNAMIC_REPLAY_SCENARIO", "paper_whale")
+        if scenario not in {"paper_whale", "two_comments"}:
+            raise ValueError("Unknown synthetic scenario")
+        if budget := env.get("DYNAMIC_REPLAY_OPERATIONS_MAX_TOKENS"):
+            settings.data["omni"]["operations_max_tokens"] = int(budget)
+            settings._validate()
         # The isolated temporary store has one writer. Avoid retaining a Windows
         # lock handle beyond the lifetime of the temporary directory.
         from tuber_studio.app import factory
@@ -59,11 +81,12 @@ async def run(env):
             try:
                 turn = await create_response(*args, **kwargs)
             except Exception as exc:
-                calls.append({"error": type(exc).__name__,
+                calls.append({"error": type(exc).__name__, "usage": getattr(exc, "usage", None),
                               "http_status": getattr(getattr(exc, "response", None), "status_code", None)})
                 raise
             calls.append({"tools": [{"name": call.name, "argument_keys": sorted(call.arguments)}
-                                    for call in turn.calls], "has_text": bool(turn.text)})
+                                    for call in turn.calls], "has_text": bool(turn.text),
+                          "output_tokens": (turn.raw.get("usage") or {}).get("output_tokens")})
             return turn
 
         responses.create = observed_response
@@ -88,6 +111,9 @@ async def run(env):
                               "reference": {"resource": "BV0000000000", "comment_id": "42", "root_id": "42"},
                               "original_comment": {"id": "42", "author_name": "小林",
                                                    "author_uid": "20", "text": "纸鲸的尾巴看起来像小扇子。"}}]
+        if scenario == "two_comments":
+            runtime.account.display_account_id = lambda: "900"
+            sources = list(_same_video_comments())
         dynamics._sources = lambda *, bound_ids=(), query=None: [
             source for source in sources if not bound_ids or source["id"] in bound_ids
         ]
@@ -112,6 +138,15 @@ async def run(env):
             sys.settrace(trace)
             async with asyncio.timeout(300):
                 decision = await dynamics.evaluate(manual=True)
+                continuation = decision.get("continuation") or {}
+                if (env.get("DYNAMIC_REPLAY_RESUME") == "1" and continuation.get("can_resume")
+                        and (continuation.get("feedback") or {}).get("kind") == "capacity"):
+                    resumed = await dynamics.resume_continuation(
+                        f"generation:{decision['id']}", continuation["id"],
+                    )
+                    if resumed["decision"]["id"] != decision["id"]:
+                        raise ValueError("Replay resumed a different decision")
+                    decision = resumed["decision"]
         finally:
             sys.settrace(None)
             OperationToolSession.execute = original_execute
@@ -141,6 +176,22 @@ async def run(env):
                 "checkpoints": checkpoints,
                 "contains_operational_counts": bool(re.search(r"(?:观看|评论|发布|粉丝|点赞).{0,6}\d+", text)),
                 "platform_writes": writes["n"], "external_tool_calls": 0}
+        result.update(
+            scenario=scenario, operations_max_tokens=settings.data["omni"]["operations_max_tokens"],
+            outgoing_links=len((post or {}).get("outgoing_links", [])),
+            bound_mentions=len((post or {}).get("mentions", [])),
+            contains_uid=bool(re.search(r"UID\s*[:：]?\s*\d+", text, re.I)),
+            contains_at="@" in text or "＠" in text,
+            draft_error=(post or {}).get("error"),
+        )
+        if scenario == "two_comments":
+            result["status"] = "diagnostic"
+            if (post and post["status"] == "pending_review" and not result["decision_error"]
+                    and result["saved_sources_valid"] and not post["error"]
+                    and set(post["source_ids"]) == {item["id"] for item in sources}
+                    and result["outgoing_links"] == 1 and result["bound_mentions"] == 0 and not writes["n"]
+                    and not result["contains_uid"] and not result["contains_at"]):
+                result["status"] = "passed"
         return result
 
 

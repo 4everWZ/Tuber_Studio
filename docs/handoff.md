@@ -4,6 +4,8 @@
 
 ## 当前运行基线（`2026-12-18` · WAL 锁保护 / 优雅停机超时预算 / 失效来源草稿清理 · `d1cd3c91`）
 
+12 月 18 日 16:53–16:59 的[只读采样](../evaluations/results/20261218-operations-baseline.md)确认应用仍为 `d1cd3c91`。Omni 服务仓检出与引擎镜像修订须分开核对。浏览在采样时受到积压和当日观看额度限制。后续动态、排班与关系修复仅在[隔离环境](../evaluations/results/20261218-operations-replay.md)验证，尚未替换工作站运行版本。
+
 | 组件 / 目录 | 当前接手状态 |
 | --- | --- |
 | **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步并部署 `d1cd3c91`（在 `9638c816` 基础上合入三项稳定性与清理修复：1) `9d3cb6e6` + `d1cd3c91`：`AuthSessions.__init__` 改为无描述符 `lstat/chmod` 校验以避免在 POSIX 上剥夺已打开 `Store` 的 SQLite WAL 锁；2) `24c9db0f`：`uvicorn` 增加 `timeout_graceful_shutdown=15`、`lifespan` 对服务关闭加 `45s` 超时预算、并在 `Store.close()` 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 配合 Compose `stop_grace_period: 75s`；3) `2cd37395`：`queue_selection`、`intents/batch-reject` 与前端清理按钮统一把公开发评 `unavailable_materials > 0` 纳入 `errored_only`）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:d1cd3c91`（保留 `tuber-studio-core:9638c816` / `74c64727` / `f4b14f10` / `00b7c193` 回退标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。实机 `/proc/locks` 对照：旧版 `9638c816` 运行态对 `studio.sqlite3` 与 `-shm` 均无锁（`(none)`），升级至 `d1cd3c91` 并经正常流量后两者持续持有 `POSIX ADVISORY READ`（DB `1073741826..1073742335` 与 `-shm` 字节 `128`）且无 `(deleted)` FD；实测 `docker stop` 耗时 `682 ms`（日志 `Application shutdown complete.` / `Finished server process`，`uvicorn` 转发 `SIGTERM` 退出码 `143`，卷内零残留 `-wal`）。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |

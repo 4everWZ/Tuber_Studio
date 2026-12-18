@@ -17,19 +17,16 @@
 | 多模态看帧普通网关复测 | 复检普通推理网关对视频标题、简介及画内烧录字与公开字幕区分的实读质量（此前整项未通过）。 | 使用同源样本核对关键字段覆盖率与零烧录字误报，达标前维持原有视觉门控。[普通画面实读](../../evaluations/results/p2-ordinary-frame-reading-20261119.md) |
 | 游戏实机接入（星露谷 / PVZ） | 在统一 `LivePlugin` / `BaseGameAdapter` 插件注册与双通道动态发现契约下，推进星露谷 G2–G5（完整游戏日、弹幕互动、60 分钟连续实测）与植物大战僵尸授权安装后的 G4–G5 实机验收。 | 按各自实机阶段完成动作读回、人工接管、异常恢复、优雅下播边界与独立存档保护。[游戏实施计划](game-livestream.md) · [游戏契约](../specs/live/game-livestream.md) · [已有实机记录](../../evaluations/results/stardew-device-20261119.md) |
 
-## 2026-12-14 验收范围
+## Aqua 自主运营下一批
 
-- 离线 Python 全量从 `6296f876` 启动，得到 3195 通过、14 跳过、3 失败。三个失败均来自 Responses 测试替身尚未覆盖模型卡或输入计量请求。补齐后，原失败与四个相关测试文件的复测为 64 通过、1 跳过。其余定向回归覆盖目标控制和架构（115 项通过）、上下文与控制面（120 项通过、1 跳过）、动态取材与恢复、配图和日常记忆（237 项通过），以及评论、私信、心跳和委派任务（165 项通过）。空配置窗口修复后，设置／状态、上下文、直播和动态另有 37 项通过。测试组有交集，且全量启动后有变更入库，最终提交以定向回归为准。
-- 前端 42 个文件共 218 项通过，类型检查、OpenAPI 契约检查和点歌组件的 4 项测试通过；后续调整另通过 LiveDesk 与 ChatPage 的 22 项定向测试。隔离 Playwright 使用合成账号和任务，核对目标暂停失败、重试等待、重新打开抽屉和原任务完成暂停后的状态刷新，平台写入为零。另用真实本地 HTTP 验证无网关实报窗口时 `/api/v1/system/settings` 与 `/api/v1/system/status` 正常返回，窗口保持未校验。
-- 真实网关的旧动态回放得到了原稿，转述留言的来源未绑定。加入终稿来源核对后，经完整动态入口的一次真实回放因 `max_output_tokens` 中断，保留容量检查点，草稿和有效工具回执均为空。平台写入为零。真实模型成功提交终稿和正确绑定来源仍待验证。[隔离 Omni 回放](../../evaluations/results/20261214-isolated-omni-continuity.md)
+首批上线前以[工作站采样](../../evaluations/results/20261218-operations-baseline.md)和[隔离回放](../../evaluations/results/20261218-operations-replay.md)分别核对生产与候选版本。保留待核对提交、旧稿和授权。复验已有组合排班、手工改稿与收尾重试。继续按题材盲评开头、观点、发文必要性和旧话题的新信息，另核对真正收到的提及。
 
-## 2026-12-15 离线插件化与具身观测验收
-
-- 已落地全仓 `Everything-Plugin` L0 基础与 7 域隔离装配（`core/plugins.py` / `app/plugin_wiring.py` / `/api/v1/system/plugins*`）、具身观察源与双轨日报（`agent/observations/*` / `agent/heartbeat/{observation_hook,digest}.py`）、图库 FTS5 语用检索与插件化收割（`persona/assets/{gallery_search,harvester/*}`）、`VisualDirector` 与 `OmniGatewayImageBackend` LoRA/`reference_only` 自适应绑定（`persona/assets/visual_director.py` / `persona/characters/embodiment.py`），以及插件化 Remotion 视频模板与 9:16 竖屏支持（`agent/skills/video_plugins/*` / `remotion-studio/src/templates/{manifest.json,registry.ts}`）。
-- 新增离线隔离综合验收集 `evaluations/operations/grounded_sightings_eval.py`（零平台写入、零真实联网），覆盖防刷屏门控、系统演化脱敏翻译、回执归因与 `scope="owner"` 跨接口隔离、FTS5 语用与冷却、`VisualDirector` 渠道约束与 LoRA 降级，以及观察/视频插件零耦合与故障隔离共 6 项套件。工作站实机 `/v1/images/capabilities` LoRA 联调、B 站真实投稿与长稳日报触发仍以上述待闭环表为准。
-
-## 2026-12-17 人设运行时正交重构与耦合退役
-
-- 落地声明式规则与模块化技能树（`config/persona_runtime/fsm_rules.json` + 18 份 `skills/{scenes,tiers,overrides}/*.md`）及 L2 运行时包 `src/tuber_studio/persona/runtime/`（`models.py`、`rules_loader.py`、`reducer.py`、`affect.py`、`observer.py`、`compiler.py`、`bootstrap.py`），确立「四切片世界状态 + 中性内核 / 拟人边缘 + 三层前缀缓存友好型上下文编译（`Layer 0 < 300 tokens` / `Layer 1` 挂载技能与不可变 `Base` / `Layer 2` 瞬态 `<runtime_directive>` 并在历史中自动剥离）」。
-- 将关系状态从 `[-100, 100]` 单维标量好感度升级为正交有界轴（`trust`/`familiarity`/`friction`）与带迟滞离散 `tier`（`HOSTILE`..`CLOSE`，兼容旧行迁移），配套 `candidate`/`verified` 认知卫生 TTL、`AffectRingBuffer` 分钟级衰减与 `NeutralObserverService`（`run_isolated` 故障隔离，`persona.observer.enabled` T0 控制），严禁向 LLM 暴露任何原始数值；`SceneState` 收敛为 `chat`/`game`/`radio`/`work`（兼容 `daily`/`casual`/`gaming` 别名）。
-- 永久清除 `config/characters.json` 中的 34 条 `core.blacklist`、冗余 `core.variants` 与静态好感度条件分支，退役 `persona_instructions()` 整卡 JSON 灌注、`AVALON_CLICHE_TICS` / `detect_cliche_tic()` 及防御性八股文条款；同步完成 `persona/context/tree.py`（拆出 `video_segments.py`）与 `persona/control_specs.py`（拆出 `control_overrides.py`）模块化拆分，全仓模块均收敛至 1,000 行以内。
+| 依赖顺序 | 任务 | 验收边界 |
+| --- | --- | --- |
+| 1 | 统一命令授权与插件生命周期 | 只有经验证的号主可下达系统命令。每项能力由所属插件声明、隔离执行、报告健康。开关在所属域登记并覆盖工作台、对话、API 和持久化回读。 |
+| 2 | B 站单次委派与按话题去重 | 区分直接交办、请求起草和引用。明确委派只授权一次指定动作，默认 @ 号主主账号，可临时指定。未知结果先核对。同话题续楼，独立新话题可在同视频另发主评。先迁移现有按视频去重和历史回执，再切换规则。 |
+| 3 | 角色生活、关系与升级体验 | 号主有特殊身份和可变化的情绪关系。逐人绑定，跨渠道共享关系和获准的私人记忆，撤权立即生效。区分真实经历、虚构生活与系统变化。节日主题和角色配图按表达意愿选择，复验同角色服饰变化、回滚和旧事新进展。 |
+| 4 | 作息、直播和创作共用日程 | 固定场次配合自主安排，保留睡眠和偶尔晚睡。直播、独立制片、切片、交流、探索按开关与资源调度。关闭、失败或取消后释放时段，可以休息。实际播放优先，长渲染能暂停和恢复。 |
+| 5 | 录播和创作空间 | 全部创作资产共用默认 50 GiB。完整压缩录播默认保留 5 天，可配置。跟踪引用、重要片段和剩余空间，只自动维护临时空间。重要资产须号主指令后再清理。实测码率、峰值空间和中断保护。 |
+| 6 | 高光与 Code to Video | 保存原始音画、弹幕、播放时码和反应变化。能还原连续追问与情绪递进，区分原场景与后制。独立创作题材开放，复验模板、媒体、音轨、成片回放和反馈迭代。自动投稿受号主独立开关约束。 |
+| 7 | QQ 与微信完整社交 | 通过渠道插件验证私聊、群聊、主动互动、会话恢复、本人身份及回执。微信以 Aqua 独立身份为目标。逐项标明实测可用范围，未验证的能力保持关闭。 |
