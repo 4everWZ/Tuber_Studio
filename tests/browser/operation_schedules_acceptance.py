@@ -59,6 +59,11 @@ def check_schedule_form(origin, token):
             page.reload()
             expect(banner).to_contain_text("继续按基础设置运营")
             expect(row).to_have_value("stop")
+            page.locator("#cancel-active-schedule").click()
+            expect(banner).to_have_count(0)
+            expect(summary).to_contain_text("晚间计划")
+            expect(summary).to_contain_text("自动停止")
+            context.close()
         finally:
             browser.close()
 
