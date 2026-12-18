@@ -95,10 +95,11 @@ flowchart TD
 
 ## 六、Everything Plugin 协议注册与面向协议去耦合
 
-全仓可扩展能力统一收敛于 L0 `src/tuber_studio/core/plugins.py`（`PluginMeta`、`PluginRegistry`、`PluginHub`），覆盖七大扩展域：
+全仓可扩展能力统一收敛于 L0 `src/tuber_studio/core/plugins.py`（`PluginMeta`、`PluginRegistry`、`PluginHub`），按以下扩展域装配。
 
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
+| `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
 | `channel` | `ChannelPlugin`、`VisualChannelProfile` | 各外部社交/消息渠道（如 B 站及后续 QQ / 微信等），零核心改动插拔接入 |
 | `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |

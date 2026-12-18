@@ -73,6 +73,8 @@ P1可调建议为普通弹幕60%／礼物25%／主动话题15%，以实际音频
 
 PlatformConnector.events() → AsyncIterator[NormalizedEvent]。事件至少包含 event_id／platform／room_id／session_id／type／platform_user_id／display_name／timestamp／text／metadata，时间含时区。平台无稳定ID时生成注明来源的组合去重键，不假设绝对唯一；昵称不决定身份。Scheduler.submit(event) → JobID 不承诺每条消息获得Speech Slot。
 
+[共用日程](../operations/autonomous-browsing.md#共用日程)的直播活动只启动工坊本地会话。自主场次需要直播功能已启用且演出页已连接，每个业务日最多一次，时长沿用直播的基础时长。固定场次按日程的结束时刻收尾。手动暂停不会被下一次检查恢复，已结束的同一场次不会重复启动。收尾尚未完成时，制片仍须等待。启用共用日程后，原直播排班通过调度让出探索资源，保留已授权的后台收件。沿用旧模式暂停运营时，恢复前核对原账号、角色版本、授权和操作代次，避免覆盖人工修改。
+
 会话目标：stopped → connecting → ready → live ↔ paused → winding_down → stopped，故障可为degraded／error。paused可收录但不启动后续生成／播放；排班到期、加班耗尽或执行 `control("wind_down")` / `request_wind_down()` 进入 `winding_down`：立即阻止新开局、新点歌与插件轮换，按 `wind_down_timeout_minutes`（默认 `0` 表示等待当前活跃插件任务到达 `graceful_boundary`：`immediate` \| `round_end` \| `song_end` \| `step_end`）完成收尾后触发自然告别（内部 `Event.type="farewell"`，与 `"idle"` 同级内部守卫），再迁至 `stopped` 并执行 `schedules.on_wind_down_completed()`、清理临时覆盖（`live_session_overrides` 与激活的 `persona_session_overrides`）及恢复运营状态。人工 `stop`、`mute`（及 `stopping` 路径）保持立即停音／取消，不等待插件任务边界。
 
 任务语义：received → normalized → filtered/queued → selected → generating → synthesizing → ready_to_play → playing → completed，另有expired／skipped／failed／cancelled，记录状态与时间。仅completed算回应。静音、跳过、停止、切角色／版本取消当前并通知停音，清队列不把任务记播完。

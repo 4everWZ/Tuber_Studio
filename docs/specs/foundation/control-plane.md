@@ -59,6 +59,7 @@
 3. **自动清理：**
    - 直播结束（`live.control("stop")`、优雅下播 `winding_down` 完成或聊天 `stop("live")`）及清理 `live` 覆盖（`DELETE /api/v1/control/overrides/live`）时，同步清空 `live_session_overrides` 与 `persona_session_overrides`（若激活），执行 `schedules.on_wind_down_completed()`，刷新 Overlay 场景、同步 `online_songs` / `rundown` 并广播 SSE `control_updated`。
    - 运营排班窗口结束、取消或手动停止时，同步清理对应 `operation_session_overrides`。重启时会重新核对会话与排班的覆盖值，忽略历史记录中不应存在的自动发布权限，同时保留合法的限额。
+   - 共用日程与固定场次的字段来自 agent/agenda/control_specs.py。工作台和管理员接口以完整版本保存，对话只读共用日程设置。原运营计划支持对话确认后编辑，更新时先合并已存字段并重新检查跨夜、星期、时区及收尾权限。即使只改时间，继承自动发布或投稿的计划也须在工作台操作。
    - 新建运营排班按 `schedule_ref`、`value`、`params` 的顺序合并同名参数，再对最终值做预览和提交检查。收尾策略来自 `OperationCloseoutConfig`。动态自动发布（`dynamic_mode=automatic`）和视频自动投稿（`video_mode=automatic_publish`）使整次建班操作升为 T2，需在工作台设置。自动制作后送审（`automatic_review`）仍为 T1。建班被拦截或未被勾选时，关联的临时设置不会执行，也不会遗留到下一次建班。
 
 ## 五、Stage-1 / Stage-2 两阶段路由与多域编译
