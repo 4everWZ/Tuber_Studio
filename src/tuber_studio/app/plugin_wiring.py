@@ -25,6 +25,34 @@ _GENERIC_DOMAINS: tuple[PluginDomain, ...] = (
 )
 
 
+def _model_signals(runtime: Any) -> dict[str, Any]:
+    """Read completed work from the current providers without probing or copying payloads."""
+    omni = getattr(getattr(runtime, "settings", None), "data", {}).get("omni") or {}
+    signals = {}
+    for lane, field, providers in (
+        ("foreground", "model", ("llm",)),
+        ("text", "responses_model", ("chat_llm", "operation_llm")),
+    ):
+        if not omni.get(field):
+            continue
+        signal = signals[lane] = {}
+        for name in providers:
+            provider = getattr(runtime, name, None)
+            if (getattr(provider, "config", None) or {}).get("model") != omni[field]:
+                continue
+            probe = getattr(runtime, "connection_probe", None) if name == "llm" else None
+            if probe is not None and probe.done() and not probe.cancelled() and probe.exception() is None:
+                result = probe.result()
+                if isinstance(result, dict) and isinstance(result.get("available"), bool):
+                    signal["reachable"] = result["available"]
+            size = getattr(provider, "last_content_characters", None)
+            tokens = (getattr(provider, "last_usage", None) or {}).get("prompt_tokens")
+            if (getattr(provider, "last_finish_reason", None) == "stop"
+                    and type(size) is int and size > 0 and type(tokens) is int and tokens > 0):
+                signal["generated"] = True
+    return signals
+
+
 def _runtime_snapshot(runtime: Any) -> dict[str, Any]:
     hub = getattr(runtime, "plugins", None)
     enabled_plugins: list[str] = []
@@ -38,6 +66,7 @@ def _runtime_snapshot(runtime: Any) -> dict[str, Any]:
     return {
         "enabled_plugins": enabled_plugins,
         "mounted_adapters": adapters,
+        "model_signals": _model_signals(runtime),
     }
 
 

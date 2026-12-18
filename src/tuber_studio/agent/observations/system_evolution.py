@@ -106,10 +106,93 @@ def _friendly_list(items: list[str], mapping: dict[str, str], default_label: str
         key = str(raw or "").strip()
         if not key:
             continue
-        label = mapping.get(key) or _sanitize_plain_label(key, fallback=default_label)
+        label = mapping.get(key, default_label)
         if label and label not in labels:
             labels.append(label)
     return "、".join(labels[:4]) or default_label
+
+
+_MODEL_LANES = {"foreground": "前台推理", "text": "对话和后台文本"}
+
+
+def _model_states(snapshot):
+    if "models" in snapshot:
+        return snapshot["models"]
+    # Migrate the old single display name without retaining it in the next snapshot.
+    name = str(snapshot.get("model_display_name") or "").strip()
+    return {"foreground": {"fingerprint": content_hash(name)}} if name else {}
+
+
+def _model_snapshot(previous, raw, omni):
+    prior = _model_states(previous)
+    states = dict(prior)
+    names = {
+        "foreground": raw.get("model_display_name") or omni.get("model"),
+        "text": omni.get("responses_model"),
+    }
+    for lane, name in names.items():
+        if not str(name or "").strip():
+            continue
+        fingerprint = content_hash(str(name).strip())
+        old = prior.get(lane, {})
+        same = old.get("fingerprint") == fingerprint
+        signal = (raw.get("model_signals") or {}).get(lane) or {}
+        state = {
+            "fingerprint": fingerprint,
+            "previous": old.get("previous") if same else old.get("fingerprint"),
+            "reachable": old.get("reachable") if same else None,
+            "generated": bool(same and old.get("generated")) or signal.get("generated") is True,
+            "revision": old.get("revision", 0),
+        }
+        if isinstance(signal.get("reachable"), bool):
+            state["reachable"] = signal["reachable"]
+        if state != old and state["previous"]:
+            state["revision"] += 1
+        states[lane] = state
+    return states
+
+
+def _model_diffs(previous, current):
+    prior = _model_states(previous)
+    for lane, state in _model_states(current).items():
+        old = prior.get(lane)
+        if not old or state == old:
+            continue
+        changed = old["fingerprint"] != state["fingerprint"]
+        # Baseline health and routine calls do not constitute an upgrade.
+        if not changed and not state.get("previous"):
+            continue
+        restored = changed and state["fingerprint"] == old.get("previous")
+        label = _MODEL_LANES[lane]
+        facts = []
+        evidence = {"lane": lane}
+        if changed:
+            evidence["configuration"] = "restored" if restored else "changed"
+            facts.append(f"我的{label}模型设置" + ("切回了上一次的选择。" if restored else "换了。"))
+        reachable = state.get("reachable")
+        if reachable is not None and (changed or reachable != old.get("reachable")):
+            evidence["reachable"] = reachable
+            facts.append(f"这次{label}连接检查" + ("通过了。" if reachable else "没通过。"))
+        if state.get("generated") and (changed or not old.get("generated")):
+            evidence["generated"] = True
+            facts.append(f"这套{label}设置下，已有一次实际生成返回了内容。")
+        if not facts:
+            continue
+        if changed:
+            title = "设置已切回" if restored else "设置有变"
+        else:
+            title = "已返回生成内容" if "generated" in evidence else "连接检查有结果了"
+        yield {
+            "change_key": f"model:{lane}:{state.get('revision', 0)}",
+            "scope": "owner" if restored or "generated" in evidence or "reachable" in evidence else "public",
+            "title": f"{label}模型{title}",
+            "plain_fact": "".join(facts),
+            "evidence": evidence,
+            "self_relevance": 0.75,
+            "novelty": 0.75,
+            "surface_policy": "digest_only",
+            "tags": ["model_change"],
+        }
 
 
 def translate_capability_diff(
@@ -170,7 +253,7 @@ def translate_capability_diff(
                 "change_key": "visual_self_anchor:enabled",
                 "scope": "public",
                 "title": "开启了自身形象视觉参考",
-                "plain_fact": "现在画日常图时会参考我当前造型的样子来对齐细节，形象比以前更稳定了。",
+                "plain_fact": "画日常图时参考当前造型的选项打开了，可以拿发色和衣服细节对照。",
                 "self_relevance": 0.78,
                 "novelty": 0.80,
                 "surface_policy": "proactive_eligible",
@@ -178,24 +261,7 @@ def translate_capability_diff(
             }
         )
 
-    prev_model = str(prev_snapshot.get("model_display_name") or "").strip()
-    curr_model = str(curr_snapshot.get("model_display_name") or "").strip()
-    if curr_model and curr_model != prev_model:
-        safe_model = _sanitize_plain_label(curr_model, fallback="新一代主模型")
-        diffs.append(
-            {
-                "change_key": f"model:{content_hash(curr_model)[:12]}",
-                "scope": "public",
-                "title": f"思考与对话用上了「{safe_model}」"[:120],
-                "plain_fact": f"最近的对话与理解切到了「{safe_model}」，平时整理思绪和接话的手感更顺畅了。"[
-                    :600
-                ],
-                "self_relevance": 0.75,
-                "novelty": 0.75,
-                "surface_policy": "digest_only",
-                "tags": ["model_upgrade"],
-            }
-        )
+    diffs.extend(_model_diffs(prev_snapshot, curr_snapshot))
 
     prev_plugins = {str(p).strip() for p in (prev_snapshot.get("enabled_plugins") or ()) if str(p).strip()}
     added_plugins = sorted(
@@ -209,7 +275,7 @@ def translate_capability_diff(
                 "change_key": f"plugins:{content_hash(added_plugins)[:12]}",
                 "scope": "public",
                 "title": f"启用了「{friendly}」能力"[:120],
-                "plain_fact": f"工坊这边新开启了「{friendly}」，后续日常陪伴和内容创作都能用得上。"[:600],
+                "plain_fact": f"我的工坊里打开了「{friendly}」的开关。"[:600],
                 "self_relevance": 0.74,
                 "novelty": 0.72,
                 "surface_policy": "digest_only",
@@ -228,8 +294,8 @@ def translate_capability_diff(
             {
                 "change_key": f"adapters:{content_hash(added_adapters)[:12]}",
                 "scope": "public",
-                "title": f"接通了「{friendly}」"[:120],
-                "plain_fact": f"现在已经顺利接通了「{friendly}」，可以更稳地收到消息和同步动态了。"[:600],
+                "title": f"新装了「{friendly}」通道"[:120],
+                "plain_fact": f"我的工坊里多了「{friendly}」的入口。"[:600],
                 "self_relevance": 0.74,
                 "novelty": 0.72,
                 "surface_policy": "digest_only",
@@ -241,7 +307,7 @@ def translate_capability_diff(
 
 
 class SystemEvolutionPlugin:
-    """Collects sanitized studio capability diffs into public OC-perspective observations."""
+    """Collect sanitized capability changes and owner-only trial evidence."""
 
     meta = PluginMeta(
         id="system_evolution",
@@ -274,15 +340,12 @@ class SystemEvolutionPlugin:
         self._last_error: str | None = None
 
     def _build_snapshot(
-        self, ctx: ObservationContext, milestones: dict[str, dict[str, Any]]
+        self, ctx: ObservationContext, milestones: dict[str, dict[str, Any]], previous: dict[str, Any],
     ) -> dict[str, Any]:
         raw = self._snapshot_provider() if callable(self._snapshot_provider) else {}
         if not isinstance(raw, dict):
             raw = {}
         omni = getattr(self._settings, "data", {}).get("omni", {}) if self._settings is not None else {}
-        model_name = str(raw.get("model_display_name") or omni.get("model") or "").strip()
-        if not model_name or model_name.startswith("http"):
-            model_name = str(raw.get("model_display_name") or "")
         outfit_names: list[str] = [str(x).strip() for x in (raw.get("outfit_names") or ()) if str(x).strip()]
         if not outfit_names and self._store is not None and ctx.character_id:
             try:
@@ -304,9 +367,7 @@ class SystemEvolutionPlugin:
             else sorted(milestones.keys())
         )
         return {
-            "model_display_name": _sanitize_plain_label(model_name, fallback=model_name)
-            if model_name
-            else "",
+            "models": _model_snapshot(previous, raw, omni),
             "enabled_plugins": sorted(
                 {str(p).strip() for p in (raw.get("enabled_plugins") or ()) if str(p).strip()}
             ),
@@ -323,13 +384,13 @@ class SystemEvolutionPlugin:
         if not policy.enabled or not policy.system_evolution_enabled:
             return []
         milestones = _load_milestones(self._milestones_path)
-        curr_snapshot = self._build_snapshot(ctx, milestones)
         scope_key = (
             f"{ctx.character_id}:{ctx.account_id}" if (ctx.character_id or ctx.account_id) else "global"
         )
         if self._ledger is None:
             return []
         prev_snapshot = self._ledger.get_evolution_snapshot(scope_key)
+        curr_snapshot = self._build_snapshot(ctx, milestones, prev_snapshot or {})
         if prev_snapshot is None:
             self._ledger.save_evolution_snapshot(scope_key, curr_snapshot, updated_at=ctx.now_ts)
             return []
@@ -352,7 +413,7 @@ class SystemEvolutionPlugin:
                     fictional=False,
                     title=diff["title"],
                     plain_fact=diff["plain_fact"],
-                    evidence={"change_key": diff["change_key"]},
+                    evidence={"change_key": diff["change_key"], **diff.get("evidence", {})},
                     self_relevance=float(diff["self_relevance"]),
                     novelty=float(diff["novelty"]),
                     surface_policy=surface_policy,
