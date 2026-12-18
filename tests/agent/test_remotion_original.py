@@ -1,7 +1,7 @@
 """An original scene must be authorized, editable and audible without speech synthesis."""
 
-import json
 import base64
+import json
 import shutil
 import subprocess
 import wave
@@ -10,13 +10,13 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import httpx
+import pytest
 
 from tuber_studio.agent.skills.remotion_assets import _build_dry_run_wav_bytes
 from tuber_studio.agent.skills.remotion_original import original_only
-from tuber_studio.agent.skills.remotion_pcm import _read_wav_pcm
 from tuber_studio.agent.skills.remotion_patches import HighlightPlanArgs
+from tuber_studio.agent.skills.remotion_pcm import _read_wav_pcm
 from tuber_studio.agent.skills.remotion_review import file_digest
 from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill, VideoScriptPlan
 from tuber_studio.core.store import dump

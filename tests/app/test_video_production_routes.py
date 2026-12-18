@@ -8,7 +8,12 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tests.support.operations_helpers import ControlledPlatform
-from tuber_studio.agent.control import ControlAuditStore, ControlPlaneEngine, ControlRegistry, SystemControlProvider
+from tuber_studio.agent.control import (
+    ControlAuditStore,
+    ControlPlaneEngine,
+    ControlRegistry,
+    SystemControlProvider,
+)
 from tuber_studio.app import create_app
 from tuber_studio.core.control_plane import ControlBatch, ControlOp
 

@@ -1,15 +1,12 @@
 """Real Studio UI against an isolated verified channel. No external traffic."""
 
-import asyncio
 import os
-import socket
 
-import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio
 from tests.support.fake_image_trials import install_trials, render_trial, trial_png
-from tuber_studio.app import create_app
 from tuber_studio.persona.runtime.models import RelationshipState
 
 
@@ -71,39 +68,28 @@ def roundtrip(origin, token):
             browser.close()
 
 
-async def test_world_state_browser(settings, monkeypatch):
-    token = "offline-studio-browser"
-    monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
-    settings.admin_token = token
-    settings.data["features"]["live_enabled"] = False
+def test_world_state_browser(settings, monkeypatch):
     adapter = Channel()
-    app = create_app(settings, adapter=adapter)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
-        running = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            while not server.started:
-                if running.done():
-                    await running
-                await asyncio.sleep(0.02)
-            bind_studio(app.state, adapter, monkeypatch)
-            runtime = app.state.runtime
-            cid = runtime.character["id"]
-            trials = install_trials(runtime, monkeypatch)
-            await render_trial(runtime, "first")
-            trials.update(revision="private-v2", png=trial_png("green"))
-            await render_trial(runtime, "second")
-            runtime.unified_memory.add_memory("蓝色纪念册放在书房", character_id=cid)
-            for uid, trust in (("51", 0.37), ("52", 0.08)):
-                person = runtime.store.ensure_user("bilibili", uid, "小蓝")
-                state = RelationshipState(axes={"trust": trust})
-                runtime.store.execute("INSERT INTO account_relations VALUES(?,?,?,?)", (
-                    adapter.account, cid, person, state.model_dump_json(),
-                ))
-            await asyncio.to_thread(roundtrip, f"http://127.0.0.1:{listener.getsockname()[1]}", token)
-            assert not runtime.private_sharing.options(runtime.character, adapter.account).grants
-            assert not adapter.sent
-        finally:
-            server.should_exit = True
-            await running
+
+    async def prepare(runtime):
+        cid = runtime.character["id"]
+        trials = install_trials(runtime, monkeypatch)
+        await render_trial(runtime, "first")
+        trials.update(revision="private-v2", png=trial_png("green"))
+        await render_trial(runtime, "second")
+        runtime.unified_memory.add_memory("蓝色纪念册放在书房", character_id=cid)
+        for uid, trust in (("51", 0.37), ("52", 0.08)):
+            person = runtime.store.ensure_user("bilibili", uid, "小蓝")
+            state = RelationshipState(axes={"trust": trust})
+            runtime.store.execute("INSERT INTO account_relations VALUES(?,?,?,?)", (
+                adapter.account, cid, person, state.model_dump_json(),
+            ))
+
+    def verify(runtime):
+        assert not runtime.private_sharing.options(runtime.character, adapter.account).grants
+        assert not adapter.sent
+
+    run_browser_studio(
+        settings, monkeypatch, adapter, roundtrip,
+        bind=bind_studio, prepare=prepare, verify=verify,
+    )

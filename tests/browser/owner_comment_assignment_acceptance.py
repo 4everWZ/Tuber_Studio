@@ -1,13 +1,9 @@
 """Follow a delegated comment through the real chat stream and a history reload, offline."""
 
-import asyncio
-import socket
-
-import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio, order
-from tuber_studio.app import create_app
 
 
 def chat_roundtrip(origin, token):
@@ -38,25 +34,13 @@ def chat_roundtrip(origin, token):
             browser.close()
 
 
-async def test_chat_assignment_roundtrip(settings, monkeypatch):
-    token = "offline-comment-browser"
-    monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
-    settings.admin_token = token
-    settings.data["features"]["live_enabled"] = False
+def test_chat_assignment_roundtrip(settings, monkeypatch):
     adapter = Channel()
-    app = create_app(settings, adapter=adapter)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
-        running = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            while not server.started:
-                if running.done():
-                    await running
-                await asyncio.sleep(0.02)
-            bind_studio(app.state, adapter, monkeypatch)
-            await asyncio.to_thread(chat_roundtrip, f"http://127.0.0.1:{listener.getsockname()[1]}", token)
-            assert len(adapter.sent) == 1 and adapter.sent[0][0]["mentions"][0]["uid"] == "20"
-        finally:
-            server.should_exit = True
-            await running
+
+    def verify(runtime):
+        assert len(adapter.sent) == 1 and adapter.sent[0][0]["mentions"][0]["uid"] == "20"
+
+    run_browser_studio(
+        settings, monkeypatch, adapter, chat_roundtrip,
+        bind=bind_studio, verify=verify,
+    )

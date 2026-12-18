@@ -1,4 +1,4 @@
-"""Local Studio fixture shared by the schedule acceptance flows."""
+"""Local Studio fixture shared by browser acceptance flows."""
 
 import asyncio
 import socket
@@ -10,13 +10,22 @@ from tuber_studio.app import create_app
 
 
 def run_schedule_studio(settings, monkeypatch, check, *args, live_enabled=False, verify=None, prepare=None):
+    run_browser_studio(
+        settings, monkeypatch, ControlledPlatform(), check, *args,
+        live_enabled=live_enabled, verify=verify, prepare=prepare,
+    )
+
+
+def run_browser_studio(
+    settings, monkeypatch, adapter, check, *args, live_enabled=False, verify=None, prepare=None, bind=None,
+):
     token = "isolated-schedule-browser"
     monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
     settings.admin_token = token
     settings.data["features"]["live_enabled"] = live_enabled
 
     async def serve():
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = create_app(settings, adapter=adapter)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             server = uvicorn.Server(
@@ -30,6 +39,8 @@ def run_schedule_studio(settings, monkeypatch, check, *args, live_enabled=False,
                         raise RuntimeError("Studio exited before accepting connections")
                     await asyncio.sleep(0.02)
                 origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+                if bind:
+                    bind(app.state, adapter, monkeypatch)
                 if prepare:
                     await prepare(app.state.runtime)
                 await asyncio.to_thread(check, origin, token, *args)

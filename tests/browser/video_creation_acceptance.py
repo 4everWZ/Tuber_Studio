@@ -100,10 +100,14 @@ def check(origin, token, evidence):
             editor.screenshot(path=evidence / "editor.png")
             page.set_viewport_size({"width": 860, "height": 900})
             expect(editor.get_by_role("button", name="保存镜头调整")).to_be_visible()
-            editor.screenshot(path=evidence / "editor-narrow.png")
+            # The saved job can remount its editor during the responsive layout change.
+            # Capture the page without pinning a previous React node during the screenshot.
+            expect(editor.get_by_label("出点（秒）", exact=False)).to_have_value("1.4")
+            page.screenshot(path=evidence / "editor-narrow.png", full_page=True)
             page.set_viewport_size({"width": 390, "height": 844})
+            expect(editor.get_by_label("出点（秒）", exact=False)).to_have_value("1.4")
             assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-            editor.screenshot(path=evidence / "editor-mobile.png")
+            page.screenshot(path=evidence / "editor-mobile.png", full_page=True)
             page.reload()
             editor = page.get_by_role("region", name="镜头编排")
             expect(editor.get_by_label("出点（秒）", exact=False)).to_have_value("1.4")
