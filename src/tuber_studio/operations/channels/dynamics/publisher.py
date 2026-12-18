@@ -226,14 +226,15 @@ class Dynamics(
 
     @classmethod
     def _outgoing_text(cls, row, text, *, link_source_ids=None):
-        if links := cls._comment_links(row, link_source_ids=link_source_ids):
+        if links := cls._comment_links(row, link_source_ids=link_source_ids, caption=text):
             text += "\n\n" + "\n".join(("原评论：" if "#reply" in url else "") + url for url in links)
         return text
 
     @classmethod
     def _edit_caption(cls, row, text, *, link_source_ids=None):
         text = validate_text(text)
-        if links := cls._comment_links(row, link_source_ids=link_source_ids):
+        # Strip earlier multi-floor footers before building a fresh projection.
+        if links := cls._selected_links(row, link_source_ids=link_source_ids):
             known = "|".join(re.escape(url) for url in links)
             text = re.sub(rf"(?:\s*(?:原评论(?:链接)?\s*[：:]\s*)?(?:{known}))+\s*\Z", "", text)
         return validate_text(text)

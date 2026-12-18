@@ -4,7 +4,7 @@
 from ....core.models import content_hash
 from ..attachments import checked_image, image_scope, queue_image
 from .comment_card import comment_card, render_comment_card
-from .materials import source_links
+from .materials import public_source_links, source_links
 
 
 class DynamicsAttachmentsMixin:
@@ -21,7 +21,7 @@ class DynamicsAttachmentsMixin:
         return render_comment_card(card, page)
 
     @staticmethod
-    def _comment_links(row, *, link_source_ids=None):
+    def _selected_links(row, *, link_source_ids=None):
         selected = (
             link_source_ids
             if link_source_ids is not None
@@ -31,10 +31,15 @@ class DynamicsAttachmentsMixin:
             by_id = {source["id"]: source for source in row["sources"]}
             return list(dict.fromkeys(link for identity in selected if identity in by_id
                                       for link in source_links(by_id[identity])))
-        if card := row.get("source_comment_card") or row["comment_card"]:
+        if card := row.get("source_comment_card") or row.get("comment_card"):
             links = card["comments"] if card.get("legacy") else card["links"]
             return list(dict.fromkeys(item["url"] for item in links))
         return []
+
+    @classmethod
+    def _comment_links(cls, row, *, link_source_ids=None, caption=None):
+        urls = cls._selected_links(row, link_source_ids=link_source_ids)
+        return public_source_links(urls, caption=(row.get("content") or "") if caption is None else caption)
 
     def _publication_images(self, row):
         images = []

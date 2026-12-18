@@ -1263,7 +1263,7 @@ async def test_dual_track_source_post_autopopulates_links_and_allows_pure_though
         )
         ids.append(f"incident:{identifier}")
 
-    # Track 1: citing linkable sources without explicit link_source_ids auto-fills up to 2 links
+    # Auto-fill one comment link for this BV and retain every cited incident.
     service.runtime.operation_llm.output = json.dumps(
         {
             "action": "post",
@@ -1275,7 +1275,9 @@ async def test_dual_track_source_post_autopopulates_links_and_allows_pure_though
     )
     decision = await service.evaluate(manual=True)
     post = service._post(decision["post_id"])
-    assert post["presentation"]["link_source_ids"] == ids[:2]
+    assert post["presentation"]["link_source_ids"] == ids[:1]
+    assert post["source_ids"] == ids
+    assert len(post["outgoing_links"]) == 1
 
     # Track 2: pure thought with source_ids=[] succeeds cleanly without links
     service.runtime.operation_llm.output = json.dumps(

@@ -18,7 +18,7 @@ from ...kernel.feedback import FeedbackPublication
 from ...kernel.generation import generate_with_recovery
 from ..mentions import MENTION_INSTRUCTION, MENTION_REQUESTS, bind_mentions, rebase_mentions
 from .evaluator import dynamic_decision_messages
-from .materials import source_links
+from .materials import default_link_source_ids
 from .repository import _content_hash, _has_legacy_chat_lineage, _json
 from .turns import (
     check_story_generation,
@@ -363,9 +363,7 @@ class DynamicsDrafterMixin:
         link_ids = None
         if include_source_links is True:
             existing_links = (row.get("presentation") or {}).get("link_source_ids")
-            link_ids = list(existing_links) if existing_links else [
-                s["id"] for s in row["sources"] if source_links(s)
-            ][:2]
+            link_ids = list(existing_links) if existing_links else default_link_source_ids(row["sources"])
         elif include_source_links is False:
             link_ids = []
         cleaned = self._edit_caption(row, caption, link_source_ids=link_ids)
@@ -399,11 +397,7 @@ class DynamicsDrafterMixin:
         content = validate_text(text if text is not None else row["content"])
         if leak := detect_reasoning_leak(content):
             raise ValueError(leak)
-        link_ids = (
-            [s["id"] for s in row["sources"] if source_links(s)][:2]
-            if include_source_links
-            else []
-        )
+        link_ids = default_link_source_ids(row["sources"]) if include_source_links else []
         mentions = _safe_rebase_mentions(content, row.get("mentions", []))
         has_comment_card = any(
             (s.get("type") or s.get("kind")) in {"published_reply", "public_incident", "public_comment"}

@@ -4,7 +4,7 @@ import json
 import re
 
 from ....core.models import content_hash
-from ....infra.platforms.bilibili.urls import comment_href
+from ....infra.platforms.bilibili.urls import comment_href, inline_video_ids, video_link_id
 from ....persona.memory.fts_index import iter_verified_episodic_records
 from ....persona.memory.recall import MaterialFilter, model_material
 
@@ -12,9 +12,11 @@ __all__ = [
     "MaterialFilter",
     "REFLECTIONS",
     "REFLECTION_INSTRUCTION",
+    "default_link_source_ids",
     "dynamic_model_material",
     "ensure_reflections",
     "public_reads",
+    "public_source_links",
     "published_reply_resource",
     "reflections",
     "source_links",
@@ -173,6 +175,34 @@ def published_reply_resource(source):
     if video := re.search(r"/video/(BV[0-9A-Za-z]{10})", source.get("source_url") or ""):
         return video[1]
     return None
+
+
+def _representative_links(pairs, *, caption=""):
+    """One displayed URL per video, preferring the first specific comment."""
+    inline = inline_video_ids(caption)
+    selected = {}
+    for source_id, url in pairs:
+        video = video_link_id(url)
+        if video in inline or (not video and url in caption):
+            continue
+        key = video or url
+        previous = selected.get(key)
+        if previous is None or (video and "#reply" in url and "#reply" not in previous[1]):
+            selected[key] = (source_id, url)
+    return list(selected.values())
+
+
+def default_link_source_ids(sources, source_ids=None):
+    """Keep the two default link slots for distinct resources, not distinct rows."""
+    if source_ids is not None:
+        by_id = {s["id"]: s for s in sources}
+        sources = (by_id[sid] for sid in source_ids if sid in by_id)
+    selected = _representative_links((s["id"], url) for s in sources for url in source_links(s))
+    return list(dict.fromkeys(sid for sid, _ in selected[:2]))
+
+
+def public_source_links(urls, *, caption=""):
+    return [url for _, url in _representative_links(((None, url) for url in urls), caption=caption)]
 
 
 def source_links(source):

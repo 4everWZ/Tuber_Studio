@@ -38,6 +38,7 @@ from .dedup import (
 from .materials import (
     MaterialFilter,
     bound_episodes,
+    default_link_source_ids,
     dynamic_model_material,
     public_reads,
     reflections,
@@ -440,7 +441,7 @@ class DynamicsEvaluatorMixin:
         if not isinstance(links, list) or any(not isinstance(item, str) or item not in linkable for item in links):
             raise ValueError("附加链接须选自用到的公开素材")
         if data["action"] == "post" and ids and not links and linkable:
-            links = [sid for sid in ids if sid in linkable][:2]
+            links = default_link_source_ids(sources, ids)
         illustration = data.get("illustration")
         if illustration not in (None, "none", "comment_card", "picture"):
             raise ValueError("模型配图选择无效")

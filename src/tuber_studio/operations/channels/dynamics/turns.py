@@ -48,7 +48,7 @@ from ...kernel.l2_bridge import (
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import MENTION_INSTRUCTION, bind_mentions, detect_plain_mentions
-from .materials import dynamic_model_material, recalled_source_ids, source_links
+from .materials import default_link_source_ids, dynamic_model_material, recalled_source_ids, source_links
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
@@ -336,8 +336,6 @@ def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict
 def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], *, topic: str = "") -> tuple[list[str], list[str], str]:
     """Bind real source_ids & link_source_ids deterministically; standalone thoughts stay []."""
     matched_ids: list[str] = []
-    link_ids: list[str] = []
-    attached_links: set[str] = set()
     illustration = "none"
     lowered = content.casefold()
 
@@ -381,11 +379,8 @@ def _match_grounded_sources(content: str, public_sources: list[dict[str, Any]], 
             matched_ids.append(sid)
             if discussion:
                 illustration = "comment_card"
-            if set(links) - attached_links and len(link_ids) < 2:
-                link_ids.append(sid)
-                attached_links.update(links)
 
-    return matched_ids, link_ids[:2], illustration
+    return matched_ids, default_link_source_ids(public_sources, matched_ids), illustration
 
 
 def _detect_dynamic_mentions(content: str, public_sources: list[dict[str, Any]], source_ids: list[str]) -> list[dict[str, Any]]:
@@ -687,12 +682,7 @@ async def evaluate_native_dynamic(
             source_ids = list(dict.fromkeys(item.source_id for item in evidence))
             if topic:
                 source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
-            link_ids = []
-            links = set()
-            for key in source_ids:
-                if (new_links := set(source_links(candidates[key]))) - links and len(link_ids) < 2:
-                    link_ids.append(key)
-                    links.update(new_links)
+            link_ids = default_link_source_ids(candidates.values(), source_ids)
             illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
             mention_sources = [candidates[key] for key in source_ids]
         else:
