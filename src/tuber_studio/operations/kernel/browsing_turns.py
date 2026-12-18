@@ -22,6 +22,7 @@ from ...persona.context.temporal import (
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
+from .comment_evidence import require_comment_evidence, viewing_issue
 from .comment_topics import TOPIC_INSTRUCTION
 from .control import canonical_intent
 from .generation import generate_with_recovery, hold_comment_body
@@ -34,7 +35,7 @@ from .l2_bridge import (
     fork_top_level_comment_branch,
     render_openai_messages,
 )
-from .models import ResponseDecision, VideoCommentSubmission
+from .models import CommentReplySubmission, ResponseDecision, VideoCommentSubmission, comment_reply_tool
 from .session import OperationTurnResult, run_tool_session
 from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession, detect_internal_protocol_leak
 
@@ -185,7 +186,7 @@ def _build_browsing_tree(
     own_uid = str(self_actor.get("account_uid") or "")
     target = context.get("target") or {}
     comment_reply = kind == "reply_public" and not dynamic_source
-    base_video = material
+    base_video = None if comment_reply else material
     extra_base_blocks: list[str] = []
     if bound.get("own_public_experiences"):
         exp_lines = [
@@ -295,6 +296,10 @@ def _build_browsing_tree(
         uploader_uid = context.get("resource_author_uid") or (bound.get("video_source") or {}).get("owner_uid")
         owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
         extra_ctx: dict[str, Any] = {}
+        if context.get("video_context"):
+            extra_ctx["video_context"] = context["video_context"]
+        if context.get("interaction"):
+            extra_ctx["interaction"] = context["interaction"]
         if discrete_rel := sanitize_relationship(context.get("confirmed_relationship"), include_profile=False):
             extra_ctx["relationship"] = discrete_rel
         if comment_materials:
@@ -307,14 +312,13 @@ def _build_browsing_tree(
         if bound.get("actor_roles"):
             extra_ctx["actor_roles"] = bound["actor_roles"]
         objective = (
-            "请像 B 站评论区顺手回一句那样，用 1-2 句简短口语（通常 10-40 字）直接接住当前评论的话头；"
-            "结合真实视频内容与楼层语境自然回应，不编造未核实的细节，也不在第三方评论区冒领作者身份；"
-            "若不想回、对方没跟本账号说话、或不需要插话，请调用 skip_reply。"
+            "看楼层指向决定是否参与。路人讨论只在有具体补充、新笑点或熟人共同梗时用 submit_comment_reply，"
+            "写明这次具体多说了什么。明确找别人的话题、泛夸或没新内容时用 skip_reply。"
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
         )
-        if base_video:
-            objective += " 如评论涉及视频具体细节但当前上下文没写清，可调用 read_video_segment 或 inspect_video_frames 核查。"
+        if material:
+            objective += " 如评论涉及视频具体细节但片段没写清，可调用 read_video_segment 核查。"
         if allow_comment_like:
             objective += "（当前评论也可由程序按互动策略决定点赞，如不发言请调用 skip_reply。）"
         timeline = list(context.get("timeline") or context.get("items") or ())
@@ -414,7 +418,7 @@ async def run_native_browsing_response(
             explanation=explanation,
             text="",
             evidence_ids=[],
-            video_preference="none",
+            video_preference=None,
             preference_reason="",
         )
         decision._memory_audit = memory_audit
@@ -468,7 +472,10 @@ async def run_native_browsing_response(
         s0 = float(request.get("start_seconds") or 0.0)
         s1 = float(request.get("end_seconds") or s0)
         req_part = request.get("part")
-        pages = {str(p.get("cid")): idx for idx, p in enumerate((material.get("metadata") or {}).get("parts") or (), 1)}
+        pages = {
+            str(p.get("cid")): p.get("page") or idx
+            for idx, p in enumerate((material.get("metadata") or {}).get("parts") or (), 1)
+        }
         matched_ids: list[str] = []
         for part in material.get("parts") or ():
             if part.get("visual"):
@@ -479,6 +486,8 @@ async def run_native_browsing_response(
             for seg in part.get("segments") or ():
                 if float(seg.get("end") or 0.0) >= s0 and float(seg.get("start") or 0.0) <= s1:
                     matched_ids.append(str(seg["id"]))
+        if not matched_ids and comment_reply:
+            return {"ok": False, "reason": "no_matching_segment", "message": "该分 P 和时段没有可核查的片段。"}
         if not matched_ids:
             all_segs = engine.browsing._segments(material)
             if all_segs:
@@ -493,6 +502,13 @@ async def run_native_browsing_response(
     handoff_elig = _handoff_eligibility(engine, row, context, comment_reply)
     follow_enabled = bool((row.get("config") or {}).get("follow_draft_enabled", False))
     omitted_tools: set[str] = set()
+    if comment_reply and not material:
+        omitted_tools.update(("read_video_segment", "inspect_video_frames"))
+    elif comment_reply and (
+        not callable(getattr(engine.browsing.evidence, "sample_frames", None))
+        or not engine.browsing.evidence.has_visual_provider() or material.get("visual_source_ids")
+    ):
+        omitted_tools.add("inspect_video_frames")
     if not handoff_elig.get("eligible"):
         omitted_tools.add("queue_dm_handoff")
     if not video_actions:
@@ -555,7 +571,7 @@ async def run_native_browsing_response(
                     spoken_kind="top_level" if kind == "top_level" else "reply_public",
                     terminal_tool=tool_function(
                         "submit_video_comment", "提交正文及与此前主评的关系和原片依据。", VideoCommentSubmission,
-                    ) if kind == "top_level" and allow_public else None,
+                    ) if kind == "top_level" and allow_public else comment_reply_tool() if comment_reply and allow_public else None,
                     require_tool=lambda: bool(data.get("topic_history")),
                     max_output_tokens=output_tokens,
                     guard=guard,
@@ -563,9 +579,12 @@ async def run_native_browsing_response(
                 if res.terminal_issue:
                     raise ValueError(res.terminal_issue)
                 submission = (VideoCommentSubmission.model_validate(res.terminal_arguments)
-                              if res.terminal_arguments is not None else None)
+                              if kind == "top_level" and res.terminal_arguments is not None else None)
+                reply = (CommentReplySubmission.model_validate(res.terminal_arguments)
+                         if comment_reply and res.terminal_arguments is not None else None)
                 return {
                     "topic": submission.topic.model_dump() if submission else None,
+                    "interaction": reply.interaction.model_dump() if reply else None,
                     "action": res.action,
                     "text": res.text,
                     "skip_reason": res.skip_reason,
@@ -573,6 +592,7 @@ async def run_native_browsing_response(
                     "handoff": res.handoff,
                     "video_engagement": res.video_engagement,
                     "provenance": res.provenance,
+                    "read_segments": [*tool_session.read_segments, *tool_session.inspected_frames] if comment_reply else [],
                     "tool_calls": res.tool_calls,
                     "usage": res.usage,
                     "elapsed_ms": res.elapsed_ms,
@@ -594,6 +614,8 @@ async def run_native_browsing_response(
         binding["profile_revision"] = profile_revision
     if kind == "top_level":
         binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence")))
+    if comment_reply:
+        binding["video_context"] = content_hash(context.get("video_context"))
     if memory_audit:
         binding["memory_audit"] = memory_audit
     identity = content_hash(binding)
@@ -614,7 +636,12 @@ async def run_native_browsing_response(
         )
         if turn.action == "speak" and not allow_public:
             raise ValueError("本次未开放公开留言，可调用 skip_reply")
-        return turn.model_dump() | {"topic": payload.get("topic")}
+        read_segments = payload.get("read_segments") or []
+        if comment_reply and turn.action == "speak":
+            require_comment_evidence(payload.get("interaction"), context, context.get("video_context") or {}, read_segments)
+        return turn.model_dump() | {
+            "topic": payload.get("topic"), "interaction": payload.get("interaction"), "read_segments": read_segments,
+        }
 
     spoken_kind = "top_level" if kind == "top_level" else "reply_public"
 
@@ -624,6 +651,11 @@ async def run_native_browsing_response(
         text = str(payload.get("text") or "")
         recipient_name = source.get("author_name") or ""
         hold_comment_body(payload, text, recipient_name=recipient_name)
+        if comment_reply and (issue := viewing_issue(
+            text, context.get("video_context") or {},
+            video_tool_read=bool(payload.get("read_segments")),
+        )):
+            return issue
         if leak := detect_internal_protocol_leak(text):
             return leak
         if rep := engine.repetition_reason(text, recent, context):
@@ -694,6 +726,8 @@ async def run_native_browsing_response(
     prov: list[str] = []
     if comment_reply and source.get("comment_id"):
         prov.append("public:" + str(source["comment_id"]))
+        if turn_result.action == "speak":
+            prov.extend(s["id"] for s in (context.get("video_context") or {}).get("segments", []))
     for item in turn_result.provenance:
         if item not in prov:
             prov.append(item)
@@ -747,6 +781,7 @@ async def run_native_browsing_response(
         decision = ResponseDecision(
             action="reply_public",
             reason="specific_detail",
+            interaction=turn_payload.get("interaction") if isinstance(turn_payload, dict) else None,
             topic=turn_payload.get("topic") if isinstance(turn_payload, dict) else None,
             explanation="基于当前上下文自然表达",
             text=turn_result.text,

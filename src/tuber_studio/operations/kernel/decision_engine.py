@@ -15,7 +15,8 @@ from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
 from ...persona.memory.relationship_world import interaction_view
-from .browsing_turns import run_native_browsing_response
+from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
+from .comment_evidence import cited_video_segments, comment_material, comment_video_context
 from .comment_topics import TOPIC_INSTRUCTION, topic_history
 from .control import social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
@@ -116,6 +117,7 @@ class CommentProgress:
             ):
                 return None
             decision._generation_id = generation.get("id")
+            decision._interaction_id = generation.get("interaction_id")
             decision._generation_identity = generation.get("identity")
             decision._memory_audit = generation.get("memory_audit")
             decision._comment_materials = generation.get("comment_materials", [])
@@ -133,6 +135,7 @@ class CommentProgress:
                     | {
                         "generation": {
                             "id": decision._generation_id,
+                            "interaction_id": decision._interaction_id,
                             "identity": decision._generation_identity,
                             "source_id": str(source["comment_id"]),
                             "input_format": ResponseDecisionInput.COMMENT_FORMAT_VERSION,
@@ -164,7 +167,7 @@ class ResponseEngine:
             raise RuntimeError(f"ResponseEngine missing channel collaborator: {name}")
         return fn
 
-    def _response_actor_data(self, row, data):
+    def _response_actor_data(self, row, data, *, participants_only=False):
         character = self.browsing.store.character(row["character_id"], row["character_version"])
         actor = self.browsing.runtime.identity_snapshot(character, row.get("account_id"))
         thread = data.get("thread") or {}
@@ -183,6 +186,8 @@ class ResponseEngine:
         video = bound.get("video_source") or {}
         if target.get("bvid") and target["bvid"] == video.get("bvid") and video.get("owner_uid"):
             thread["resource_author_uid"] = str(video["owner_uid"])
+        if participants_only:
+            return bound
         root_id = (thread.get("addressing") or {}).get("source_root_comment_id") or target.get("root")
         unified_store = getattr(self.browsing.runtime, "unified_memory", None)
         unified = unified_store.for_prompt("public", character_id=character["id"], limit=15) if unified_store is not None else []
@@ -688,6 +693,36 @@ class ResponseEngine:
             }
         comment_reply = kind == "reply_public"
         if comment_reply:
+            material = comment_material(material, context, allowed)
+            context["video_context"] = comment_video_context(None, context)
+            permitted = self._channel("like_permitted")
+            if allow_comment_like and not permitted(self.browsing.runtime, row["account_id"]):
+                allow_comment_like = False
+            if dynamic_source and not permitted(self.browsing.runtime, row["account_id"], dynamic=True):
+                dynamic_source = None
+            facts = {"thread": context}
+            if context.get("resource_author_uid"):
+                facts["video_source"] = {
+                    "owner_uid": context["resource_author_uid"], "owner": metadata.get("owner") if material else "",
+                }
+            actors = self._response_actor_data(row, facts, participants_only=True)
+            addressed = actors["thread"]
+            character = self.browsing.store.character(row["character_id"], row["character_version"])
+            if _third_party_skip_reason(context, actors, character, comment_reply):
+                addressed["addressing"]["conversation_nature"] = "third_party_dialogue"
+            if addressed["addressing"]["conversation_nature"] == "third_party_dialogue":
+                allow_public = False
+            turn = self._channel("public_turn")(
+                self.browsing.store, row, addressed, allow_public=allow_public,
+                allow_like=allow_comment_like, dynamic=dynamic_source,
+            )
+            context["interaction"] = turn[0].context(**turn[1])
+            if dynamic_source:
+                context["interaction"]["available_actions"].append("like_dynamic")
+            if not (allow_public or allow_comment_like or dynamic_source):
+                reason = ("对方在与别人交谈，暂不插话" if turn[1]["participation"] == "third_party"
+                          else "当前无获准的互动动作")
+                return ResponseDecision(action="skip", reason="no_interest", explanation=reason)
             segments = []
         elif material and material["coverage"] == "sampled_visual":
             segments = self._video_response_segments(material, allowed)
@@ -750,7 +785,7 @@ class ResponseEngine:
             }
         if followup.get("status") == "completed":
             data["completed_actions"] = [{"action": "sample_frames", "result": "已补看附近画面"}]
-        if not material:
+        if not material and not comment_reply:
             data["allowed_evidence_ids"] = list(allowed)
         source_links = ()
         if material and (not comment_reply or (
@@ -780,8 +815,10 @@ class ResponseEngine:
                 "comment_id": str(context["source"]["comment_id"]),
             }
         if self._use_native_multiturn() and not (allow_comment_like or dynamic_source):
+            if comment_reply:
+                context["video_context"] = comment_video_context(material, context)
             bound = self._response_actor_data(row, data)
-            return await run_native_browsing_response(
+            response = await run_native_browsing_response(
                 self,
                 row,
                 material,
@@ -799,6 +836,7 @@ class ResponseEngine:
                 video_actions=video_actions,
                 source_links=source_links,
             )
+            return self._channel("apply_public_turn")(turn, response) if comment_reply else response
         instruction = (
             RESPONSE_INSTRUCTION
             + (
@@ -835,10 +873,17 @@ class ResponseEngine:
 
         if kind == "top_level":
             instruction += TOPIC_INSTRUCTION
+        elif comment_reply:
+            instruction += (
+                " 可在 interaction 标明话题、信息或情绪变化、未答问题、约定和表达欲。"
+                "未受邀讨论时用 novelty 和 contribution 标明独立补充或新笑点，"
+                "evidence 可填已读片段 ID 或原文，expression_pattern 可说明句式。首轮也可以选 skip 自然收尾。"
+            )
         response = await self._model(
             row, ResponseDecision, data, instruction, metrics, diagnose=diagnose, web_search_links=source_links
         )
         if comment_reply and response.action == "read_more":
+            context["video_context"] = video = comment_video_context(material, context, quote=response.source_quote)
             metadata = material["metadata"]
             video_source = self._metadata_summary(metadata)
             if description := metadata.get("description") or metadata.get("desc"):
@@ -847,8 +892,9 @@ class ResponseEngine:
                 "comment_video_available": False,
                 "video_lookup_quote": response.source_quote.strip(),
                 "video_source": video_source,
-                "coverage": material["coverage"],
-                "evidence": self._selected_video_segments(material, allowed),
+                "coverage": video["scope"],
+                "thread": context | {"video_context": {"scope": video["scope"], "bvid": video["bvid"]}},
+                "evidence": video["segments"],
             }
             response = await self._model(
                 row,
@@ -860,22 +906,11 @@ class ResponseEngine:
                 web_search_links=source_links,
             )
         response._comment_materials = comment_materials
-        return response
+        return self._channel("apply_public_turn")(turn, response) if comment_reply else response
 
     @staticmethod
     def _selected_video_segments(material, allowed):
-        pages = {str(part["cid"]): page for page, part in enumerate(material["metadata"].get("parts", []), 1)}
-        selected = []
-        for part in material["parts"]:
-            cid = str(part["cid"])
-            kind = "画面观察" if part.get("visual") else "字幕"
-            label = f"P{pages[cid]} {kind}" if cid in pages else kind
-            selected.extend(
-                dict(segment, cid=cid, source_label=label)
-                for segment in part["segments"]
-                if segment["id"] in allowed
-            )
-        return selected
+        return cited_video_segments(material, allowed)
 
     @staticmethod
     def repetition_reason(text, recent, context):

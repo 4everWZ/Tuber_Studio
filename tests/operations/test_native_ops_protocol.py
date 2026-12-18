@@ -118,6 +118,51 @@ def _sample_material(count: int = 1, *, long_text: bool = False):
     }
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("novel", [True, False])
+async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, native, novel):
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+
+    row = await _prepared_row(browsing)
+    item = {"comment_id": "601", "platform_user_id": "300", "content": "盐水里的鸡蛋能浮起来！"}
+    target = {"bvid": BV, "oid": "42", "root": "601", "parent": "601"}
+    context = comment_thread_context(item, [item], target)
+    text = "用同一颗蛋先测清水再测盐水，就能排除蛋的差别。" if novel else "这段好有意思！"
+    signals = {"contribution": "用同一颗蛋排除个体差异", "novelty": True, "relevant": True,
+               "expression_pattern": "对照实验建议", "evidence": "盐水里的鸡蛋"} if novel else {}
+    payloads = []
+
+    def native_reply(request):
+        packet = json.loads(request.content)
+        payloads.append(json.dumps(packet["input"], ensure_ascii=False))
+        assert any(tool["name"] == "submit_comment_reply" for tool in packet["tools"])
+        return _resp_calls("c1", [("call_1", "submit_comment_reply", {"content": text, "interaction": signals})])
+
+    async def structured_reply(messages, schema, **kwargs):
+        payloads.append(messages[-1]["content"])
+        assert "contribution" in json.dumps(schema)
+        return {"action": "reply_public", "reason": "specific_detail", "text": text,
+                "explanation": "针对实验", "interaction": signals}
+
+    if native:
+        client = await _attach_responses(browsing.runtime, browsing.settings, native_reply)
+    else:
+        monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", structured_reply)
+    try:
+        decision = await browsing.decisions._response(
+            row, _sample_material(), context, {"public:601", "11:0"}, "reply_public", {"lock_wait_seconds": 0},
+        )
+    finally:
+        if native:
+            await client.close()
+    assert len(payloads) == 1 and "participation" in payloads[0] and "discussion" in payloads[0]
+    assert decision.action == ("reply_public" if novel else "skip")
+    if novel:
+        assert decision.interaction.contribution == signals["contribution"]
+        assert decision.text == text
+    assert not browsing.adapter.sent
+
+
 def test_tool_definitions_and_post_guard_enforce_zero_citation_protocol():
     tools = operation_tool_definitions(format="responses")
     assert [t["name"] for t in tools] == list(ALL_OPERATION_TOOL_NAMES)
@@ -668,6 +713,114 @@ def test_meta_announcement_wrappers_rejected_by_protocol_leak_guard(bad_text):
     assert detect_internal_protocol_leak(bad_text) is not None
     with pytest.raises(ValueError):
         validate_spoken_output(bad_text, kind="top_level")
+
+
+@pytest.mark.parametrize("imported", [False, True])
+async def test_native_floors_retrieve_only_matching_cached_excerpts(browsing, imported):
+    calls = []
+    material = _sample_material(4)
+    item = {"comment_id": "601", "thread_id": "601", "platform_user_id": "300", "display_name": "观众",
+            "content": "P1 00:15 加了什么才浮起来？", "mentions": [{"uid": "100", "name": "本账号"}]}
+
+    def handle(request):
+        body = json.loads(request.content)
+        calls.append(json.dumps(body["input"], ensure_ascii=False))
+        return _resp_msg("floor", "这里往水里加的是盐。")
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        row = await _prepared_row(browsing)
+        browsing.repo.save_watch_evidence(row, BV, {"material": material})
+        if imported:
+            browsing.comments.import_items(BV, [item])
+            record = browsing.store.one("SELECT * FROM comments WHERE video_id=? AND comment_id='601'", (BV,))
+            event = browsing.comments._comment_event(record)
+            reply, check = await generate_native_comment_reply(
+                browsing.comments, record, browsing.runtime.character, event, {}, "100",
+            )
+            assert reply.spoken_text == "这里往水里加的是盐。"
+            assert [s["id"] for s in check["video_context"]["segments"]] == ["11:1"]
+        else:
+            from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+
+            target = {"bvid": BV, "oid": "42", "root": "601", "parent": "601"}
+            decision = await browsing.decisions._response(
+                row, material, comment_thread_context(item, [item], target),
+                {"11:0", "11:1", "11:2"}, "reply_public", {"lock_wait_seconds": 0},
+            )
+            assert decision.evidence_ids == ["public:601", "11:1"]
+        assert len(calls) == 1 and "第1段盐水" in calls[0] and "P1 字幕" in calls[0]
+        assert all(f"第{i}段盐水" not in calls[0] for i in (0, 2, 3))
+        assert not browsing.store.all("SELECT * FROM browsing_watch_starts") and not browsing.adapter.sent
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("evidence", ["第2段盐水", "第3段盐水"])
+async def test_native_read_tool_uses_same_range_as_the_reply_and_checks_the_claim(browsing, evidence):
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+    from tuber_studio.operations.kernel.generation import GenerationInvalid
+
+    calls = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        calls.append(json.dumps(body["input"], ensure_ascii=False))
+        if len(calls) == 1:
+            return _resp_calls("read", [("read0", "read_video_segment",
+                                         {"part": 1, "start_seconds": 21, "end_seconds": 39})])
+        return _resp_calls("finish", [("answer", "submit_comment_reply", {
+            "content": "我看过这段，里面用的是盐水。", "interaction": {"evidence": evidence},
+        })])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        row = await _prepared_row(browsing)
+        item = {"comment_id": "602", "thread_id": "602", "platform_user_id": "300", "display_name": "观众",
+                "content": "这是啥呀？", "mentions": [{"uid": "100", "name": "本账号"}]}
+        target = {"bvid": BV, "oid": "42", "root": "602", "parent": "602"}
+        turn = browsing.decisions._response(
+            row, _sample_material(4), comment_thread_context(item, [item], target),
+            {"11:0", "11:1", "11:2"}, "reply_public", {"lock_wait_seconds": 0},
+        )
+        if evidence == "第2段盐水":
+            reply = await turn
+            assert reply.evidence_ids == ["public:602", "11:2"]
+            assert browsing.runtime.continuations.get(reply._generation_id)["state"] == "completed"
+        else:
+            with pytest.raises(GenerationInvalid, match="依据无法"):
+                await turn
+        assert len(calls) == 2 and "第2段盐水" not in calls[0] and "第2段盐水" in calls[1]
+        assert "第3段盐水" not in calls[1] and not browsing.adapter.sent
+    finally:
+        await client.close()
+
+
+async def test_native_main_comment_retains_operation_report_as_invalid_diagnostic(browsing):
+    from tuber_studio.operations.kernel.generation import GenerationInvalid
+
+    text = "盐水里的鸡蛋飘起来了。\n执行状态：已经提交主评。"
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        return _resp_calls("main", [("submit", "submit_video_comment", {
+            "content": text, "topic": {"relation": "independent", "reason": "聊浮力", "quote": "盐水让鸡蛋浮起来"},
+        })])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        row = await _prepared_row(browsing)
+        with pytest.raises(GenerationInvalid, match="操作说明") as failure:
+            await browsing.decisions._response(
+                row, _sample_material(), {"target": {"bvid": BV, "oid": "42"}},
+                {"11:0"}, "top_level", {"lock_wait_seconds": 0}, video_actions=True,
+            )
+        episode = browsing.runtime.continuations.get(failure.value.continuation["id"])
+        assert episode["original_output"] == text and episode["state"] == "invalid"
+        assert len(calls) == 1 and not browsing.adapter.sent
+    finally:
+        await client.close()
 
 
 async def test_browsing_turns_filters_inapplicable_tools_and_blocks_unpublished_save_memory(browsing):

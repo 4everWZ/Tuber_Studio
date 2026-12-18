@@ -8,6 +8,7 @@ import time
 import httpx
 import pytest
 
+from tests.support.fake_providers import salt_experiment_reply
 from tuber_studio.infra.platforms.bilibili.account import BilibiliAccount
 from tuber_studio.operations.channels.comments import Comments
 from tuber_studio.operations.channels.direct_messages import DirectMessages
@@ -243,6 +244,8 @@ class ControlledModel:
                     else ""
                 ),
                 "reason": "specific_detail" if action in {"reply_public", "finish"} else "user_requested",
+                **(salt_experiment_reply(json.dumps(data["thread"], ensure_ascii=False))
+                   if data.get("kind") == "reply_public" and action == "reply_public" and not self.bad_ref else {}),
                 "explanation": "想接着聊盐水如何把鸡蛋托起来",
                 "evidence_ids": [data["evidence"][0]["id"]] if data.get("evidence") else [],
                 **({"contact_purpose": "讨论盐水鸡蛋实验", "contact_trigger": "invitation"} if action == "handoff_private" else {}),

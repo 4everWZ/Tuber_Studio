@@ -1,5 +1,6 @@
 """Discovery decision coordinator composing shared kernel ResponseEngine with Discovery evaluators."""
 
+from ...channels.comments.interaction import apply_public_turn, like_permitted, public_turn
 from ...channels.comments.materials import model_comment_materials
 from ...channels.comments.timeline import comment_thread_context, confirmed_bot_comment_ids, resource_key
 from ...channels.direct_messages.outreach import confirmed_invitation
@@ -12,6 +13,9 @@ from .explanation import decision_explanation, normalized
 from .video_decision import VideoDecisionMixin
 
 DECISION_CHANNELS = {
+    "public_turn": public_turn,
+    "apply_public_turn": apply_public_turn,
+    "like_permitted": like_permitted,
     "resource_key": resource_key,
     "comment_thread_context": comment_thread_context,
     "confirmed_bot_comment_ids": confirmed_bot_comment_ids,

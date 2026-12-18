@@ -16,6 +16,12 @@ from ....persona.context.temporal import (
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
+from ...kernel.comment_evidence import (
+    comment_material,
+    comment_video_context,
+    require_comment_evidence,
+    viewing_issue,
+)
 from ...kernel.control import canonical_intent, social_lookup_for_account, trusted_uids_for_host
 from ...kernel.generation import generate_with_recovery, hold_comment_body
 from ...kernel.inputs import bind_response_actors
@@ -25,6 +31,7 @@ from ...kernel.l2_bridge import (
     fork_comment_floor_branch,
     render_openai_messages,
 )
+from ...kernel.models import CommentReplySubmission, comment_reply_tool
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import bind_mentions, detect_plain_mentions, mention_participants
@@ -40,7 +47,8 @@ def _comment_video_material(browsing, bvid, account_id, character_id, evidence):
         for key in evidence.get("material_keys", ()):
             material = browsing.evidence.load(key)
             if material.get("metadata", {}).get("bvid") == bvid:
-                return material
+                allowed = {s["id"] for s in evidence["segments"]} if "segments" in evidence else None
+                return comment_material(material, {"target": {"bvid": bvid}}, allowed)
     material = browsing.repo.watch_material({"account_id": account_id, "character_id": character_id}, bvid)
     return material if (material or {}).get("metadata", {}).get("bvid") == bvid else None
 
@@ -59,6 +67,7 @@ async def generate_native_comment_reply(
     account_id: str | None,
     *,
     materials: list[dict[str, Any]] = (),
+    resolved_video: tuple[dict | None, dict] | None = None,
 ) -> tuple[Reply | None, dict[str, Any]]:
     """Build Video Base -> Comment Floor Branch and run native multi-turn tool loop."""
     runtime = service.runtime
@@ -76,13 +85,17 @@ async def generate_native_comment_reply(
     timeline_comments = timeline_data.get("comments") or []
     confirmed_ids = {str(item["comment_id"]) for item in timeline_comments if item.get("publication") == "confirmed"}
     browsing = getattr(runtime, "browsing", None)
-    video_material = _comment_video_material(
-        browsing, row.get("video_id"), account_id, character["id"], event.get("video_evidence") or {}
-    )
+    source = comment_source(row)
+    if resolved_video is None:
+        video_material = _comment_video_material(
+            browsing, row.get("video_id"), account_id, character["id"], event.get("video_evidence") or {}
+        )
+        video_context = comment_video_context(video_material, {"source": source, "target": {"bvid": row["video_id"]}})
+    else:
+        video_material, video_context = resolved_video
     owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
     metadata = (video_material or {}).get("metadata") or {}
     uploader_uid = metadata.get("owner_uid") or timeline_data.get("resource_author_uid")
-    source = comment_source(row)
     thread = event.get("comment_context") or {"source": source, "addressing": event.get("addressing") or {}}
     bound_data = {"thread": thread}
     if uploader_uid or metadata.get("owner"):
@@ -133,11 +146,13 @@ async def generate_native_comment_reply(
         memory_scope="public",
         activity_state=activity_summary,
         memories_in_user=True,
-        video_material=video_material,
+        video_material=None,
     )
     tree = create_context_tree(base)
 
-    extra_ctx: dict[str, Any] = {}
+    extra_ctx: dict[str, Any] = {"video_context": video_context}
+    if event.get("interaction"):
+        extra_ctx["interaction"] = event["interaction"]
     if discrete_rel := sanitize_relationship(relationship, include_profile=False):
         extra_ctx["relationship"] = discrete_rel
     extra_ctx["actor_roles"] = actor_roles
@@ -145,8 +160,8 @@ async def generate_native_comment_reply(
         extra_ctx["comment_materials"] = materials
 
     objective = (
-        "请像 B 站评论区顺手回一句那样，用 1-2 句简短口语（通常 10-50 字）直接接住当前评论的话头，别写长段分析；"
-        "如果无需发言或对方不是对本账号说话，可调用 skip_reply。"
+        "看清楼层指向，直接问题自然接话。路人讨论用 submit_comment_reply 写清具体补充或新笑点。"
+        "明确找别人、没新内容或不想参与时调用 skip_reply。"
     )
     branch = fork_comment_floor_branch(
         tree,
@@ -172,8 +187,7 @@ async def generate_native_comment_reply(
 
     tool_names = ["search_web", "save_memory", "recall_history", "skip_reply"]
     if video_material:
-        tool_names.extend(["read_video_segment", "inspect_video_frames"])
-    visual_ok = bool(video_material and browsing and getattr(browsing, "evidence", None) and browsing.evidence.has_visual_provider())
+        tool_names.append("read_video_segment")
 
     tool_session = OperationToolSession(
         channel="comment_reply",
@@ -186,7 +200,7 @@ async def generate_native_comment_reply(
         self_uid=str(account_id or "") or None,
         resource=str(row.get("video_id") or "") or None,
         root_id=str(row.get("thread_id") or "") or None,
-        visual_allowed=visual_ok,
+        visual_allowed=False,
         web_search_allowed=True,
     )
 
@@ -201,6 +215,7 @@ async def generate_native_comment_reply(
         "thread_id": row["thread_id"],
         "self_identity": generation_identity,
         "source_sha256": content_hash(event),
+        "video_context": content_hash(video_context),
     }
 
     async def invoke_native(_packet, *, web_fetch=None):
@@ -211,13 +226,20 @@ async def generate_native_comment_reply(
             tool_session,
             tool_names=tool_names,
             spoken_kind="comments",
+            terminal_tool=comment_reply_tool(),
             max_output_tokens=service.settings.data["omni"].get("operations_max_tokens", 1024),
         )
-        return {"action": res.action, "text": res.text, "skip_reason": res.skip_reason, "tool_calls": res.tool_calls}
+        if res.terminal_issue:
+            raise ValueError(res.terminal_issue)
+        submitted = CommentReplySubmission.model_validate(res.terminal_arguments) if res.terminal_arguments else None
+        return {"action": res.action, "text": res.text, "skip_reason": res.skip_reason, "tool_calls": res.tool_calls,
+                "read_segments": tool_session.read_segments,
+                "interaction": submitted.interaction.model_dump() if submitted else None}
 
     def validate_result(payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("action") == "skip":
             return payload
+        require_comment_evidence(payload.get("interaction"), thread, video_context, payload.get("read_segments") or ())
         cleaned = validate_comment_body(sanitize_spoken_text(payload.get("text") or ""))
         return payload | {"text": cleaned}
 
@@ -226,6 +248,8 @@ async def generate_native_comment_reply(
             return None
         cleaned = str(payload.get("text") or "")
         hold_comment_body(payload, cleaned, recipient_name=row.get("display_name") or "")
+        if issue := viewing_issue(cleaned, video_context, video_tool_read=bool(payload.get("read_segments"))):
+            return issue
         if operation_output_diagnostics(cleaned)["needs_review"]:
             return "正文包含大量重复内容，保留原文待审"
         return None
@@ -265,7 +289,9 @@ async def generate_native_comment_reply(
         mentions, pending_mentions = await bind_mentions(service.account.adapter, text, detected, participants)
 
     diag = operation_output_diagnostics(text)
-    reply = Reply(spoken_text=text)
+    if issue := viewing_issue(text, video_context, video_tool_read=bool(result.get("read_segments"))):
+        diag.update(needs_review=True, viewing_issue=issue)
+    reply = Reply(spoken_text=text, interaction=result.get("interaction"))
     schedule_runtime_post_turn(
         runtime,
         channel="comment_reply",
@@ -283,6 +309,8 @@ async def generate_native_comment_reply(
     check = {
         "generation_identity": generation_identity,
         "output": diag,
+        "video_context": video_context,
+        "read_segments": result.get("read_segments") or [],
         "tool_calls": result.get("tool_calls") or [],
         "sources": [],
         **({"mentions": mentions, "pending_mentions": pending_mentions} if mentions or pending_mentions else {}),

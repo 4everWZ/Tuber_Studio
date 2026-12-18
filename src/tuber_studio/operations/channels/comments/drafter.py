@@ -8,12 +8,14 @@ from ....core.identity import runtime_identity
 from ....core.store import dump
 from ....infra.platforms.bilibili.account import cached_account_actor
 from ....persona.memory.relationship_world import interaction_view
+from ...kernel.comment_evidence import comment_video_context, require_comment_evidence, viewing_issue
 from ...kernel.control import canonical_intent
 from ...kernel.inputs import bind_response_actors
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
+from .interaction import public_turn
 from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
-from .timeline import comment_source, comment_thread_context
-from .turns import generate_native_comment_reply, should_use_native_comment_turns
+from .timeline import comment_source, comment_thread, comment_thread_context
+from .turns import _comment_video_material, generate_native_comment_reply, should_use_native_comment_turns
 
 
 class CommentsDrafterMixin:
@@ -188,6 +190,24 @@ class CommentsDrafterMixin:
                         channel="comment_reply",
                     )
                     generation_identity = runtime_identity(self.runtime, character, account_id or None)
+                    context_thread = event["comment_context"]
+                    material = _comment_video_material(
+                        browsing, row["video_id"], account_id, character["id"], event.get("video_evidence") or {}
+                    )
+                    video_context = comment_video_context(
+                        material, {"source": context_thread["source"], "target": {"bvid": row["video_id"]}},
+                    )
+                    uploader = (material or {}).get("metadata", {}).get("owner_uid") or comment_thread(
+                        self.store, row["video_id"], row["thread_id"], account_id=account_id,
+                        character_id=character["id"],
+                    ).get("resource_author_uid")
+                    interaction, params, _ = public_turn(
+                        self.store, {"account_id": account_id, "character_id": character["id"], "preview": not automatic},
+                        context_thread | {"confirmed_relationship": relationship, "resource_author_uid": uploader,
+                                          "target": context_thread["target"] | {"bvid": row["video_id"]}},
+                        allow_public=True, allow_like=False, dynamic=False,
+                    )
+                    event["interaction"] = interaction.context(**params)
                     if should_use_native_comment_turns(self):
                         reply, check = await generate_native_comment_reply(
                             self,
@@ -197,25 +217,54 @@ class CommentsDrafterMixin:
                             relationship,
                             account_id,
                             materials=materials,
+                            resolved_video=(material, video_context),
                         )
-                        if reply is None:
-                            break
                     else:
+                        model_event = {k: v for k, v in event.items() if k != "video_evidence"}
+                        model_event["video_context"] = video_context
                         reply, check = await self.runtime.generate_reply(
                             scope,
                             character,
-                            event,
+                            model_event,
                             relationship=relationship,
                             mode="comment_draft",
                             **({"context": candidate} if candidate else {}),
                         )
                         check.setdefault("generation_identity", generation_identity)
+                        check["video_context"] = video_context
+                        if reply:
+                            issue = viewing_issue(reply.spoken_text, video_context)
+                            if issue:
+                                check.setdefault("output", {}).update(needs_review=True, viewing_issue=issue)
+                            try:
+                                require_comment_evidence(reply.interaction, context_thread, video_context)
+                            except ValueError as error:
+                                check["unverified_interaction"] = reply.interaction.model_dump()
+                                check.setdefault("output", {}).update(needs_review=True, evidence_issue=str(error))
+                                reply = reply.model_copy(update={"interaction": None})
                         mentions = getattr(reply, "mentions", [])
                         if mentions:
                             bound, pending = await bind_mentions(self.account.adapter, reply.spoken_text,
                                 [item.model_dump() for item in mentions],
                                 mention_participants({"source": comment_source(row)}))
                             check.update(mentions=bound, pending_mentions=pending)
+                    outcome = interaction.decide(
+                        **params, proposed="reply" if reply else "silence", defer=True,
+                        reply=reply.spoken_text if reply else "", signals=getattr(reply, "interaction", None),
+                    )
+                    check["interaction"] = outcome.model_dump() | {"participation": params["participation"]}
+                    if outcome.action == "silence":
+                        if automatic:
+                            self.store.execute(
+                                "INSERT OR IGNORE INTO drafts(comment_id,text,status,character_id,character_version,model,"
+                                "input_summary,answer_check,created_at,updated_at,account_id) VALUES(?,'','closed',?,?,?,?,?,?,?,?)",
+                                (cid, character["id"], character["version"], self.settings.data["omni"]["responses_model"],
+                                 dump(event), dump(check), time.time(), time.time(), account_id),
+                            )
+                            return
+                        check.setdefault("output", {})["needs_review"] = True
+                    if reply is None:
+                        break
                     if materials:
                         check["comment_materials"] = materials
                     if candidate:

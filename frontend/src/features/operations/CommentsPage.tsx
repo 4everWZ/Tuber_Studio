@@ -516,7 +516,7 @@ export function CommentsPage({ route }: { route: ParsedRoute }) {
                 </button>
               )}
 
-            {selectedDraft && (
+            {selectedDraft?.status === "closed" ? <p>本次互动已自然收尾</p> : selectedDraft && (
               <a
                 id="open-comment-draft"
                 href={

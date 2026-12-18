@@ -261,7 +261,7 @@ async def test_comment_visit_does_not_hold_the_only_new_video_window(browsing, m
             entered_video.set()
 
     monkeypatch.setattr(browsing, "_run_discovery_video", execute)
-    row = {"id": "independent-windows", "config": {"workers": 1}}
+    row = {"id": "independent-windows", "config": {"workers": 1}, "preview": False}
     window = asyncio.Semaphore(1)
     reply = asyncio.create_task(
         browsing._process_discovery_video(row, {"bvid": BV, "task_kind": "comment_visit"}, {}, window)

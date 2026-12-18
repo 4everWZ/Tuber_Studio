@@ -16,7 +16,9 @@ from ...channels.attachments.attachments import (
     row_ref,
     wait_decision,
 )
+from ...channels.attachments.usage import record_comment_image
 from ...channels.comments.delivery import submit_delegated_comment
+from ...channels.comments.interaction import like_permitted
 from ...channels.comments.materials import (
     model_comment_materials,
     validate_comment_material_sources,
@@ -46,6 +48,8 @@ from .verification import (
 )
 
 PUBLICATION_CHANNELS = {
+    "record_comment_image": record_comment_image,
+    "like_permitted": like_permitted,
     "submit_delegated_comment": submit_delegated_comment,
     "TEXT_ONLY_IMAGE": TEXT_ONLY_IMAGE,
     "checked_image": checked_image,

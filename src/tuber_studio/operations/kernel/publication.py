@@ -12,6 +12,7 @@ from ...core.store import dump
 from ...core.text import comment_body_issue, validate_comment_body, validate_operation_text
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import PublishUncertain
+from ...persona.interaction import Interaction
 from . import sends as _sends
 from .comment_topics import verify_topic_copy
 from .context import read_round
@@ -19,6 +20,7 @@ from .control import canonical_intent
 from .delegation import SingleUseGrant, install_delegations
 from .feedback import FeedbackPublication, PublicationContext
 from .intent_creation import _COMMENT_KINDS, IntentCreationMixin
+from .public_expression import reserve_expression
 from .quotas import send_coin_with_quota
 from .sends import current_send
 
@@ -115,6 +117,20 @@ class IntentPublisher(IntentCreationMixin):
     def review(self, identity, action, text=None, **options):
         text_only_image = self._channel("TEXT_ONLY_IMAGE")
         checked_image = self._channel("checked_image")
+
+        def check_attachment(ref):
+            scoped = row | {"target": target}
+            require_comment_attachment("browsing", scoped, ref)
+            image = checked_image(
+                self.browsing.comments.memes, ref, row["character_id"],
+                runtime=self.browsing.runtime, scope=image_scope("browsing", scoped),
+            )
+            allowed, reason = self._channel("comment_attachment_allowed")(
+                self.browsing.store, row["account_id"], image, runtime=self.browsing.runtime,
+            )
+            if not allowed:
+                raise ValueError(reason)
+
         decision = self._channel("decision")
         image_choice = self._channel("image_choice")
         image_scope = self._channel("image_scope")
@@ -186,14 +202,7 @@ class IntentPublisher(IntentCreationMixin):
             if ref:
                 if "job_id" in ref:
                     raise ValueError("配图待决定，请重新选图或使用纯文字")
-                require_comment_attachment("browsing", row | {"target": target}, ref)
-                checked_image(
-                    self.browsing.comments.memes,
-                    ref,
-                    row["character_id"],
-                    runtime=self.browsing.runtime,
-                    scope=image_scope("browsing", row | {"target": target}),
-                )
+                check_attachment(ref)
                 if not raw or "job_id" not in raw:
                     target["image_ref"] = ref
             else:
@@ -208,14 +217,7 @@ class IntentPublisher(IntentCreationMixin):
                 else:
                     target.pop("image_ref", None)
             else:
-                require_comment_attachment("browsing", row | {"target": target}, options["image_ref"])
-                checked_image(
-                    self.browsing.comments.memes,
-                    options["image_ref"],
-                    row["character_id"],
-                    runtime=self.browsing.runtime,
-                    scope=image_scope("browsing", row | {"target": target}),
-                )
+                check_attachment(options["image_ref"])
                 target["image_ref"] = options["image_ref"]
         new_status = (
             ("pending_review" if issue or options or selection is not None or text != row["text"] else row["status"])
@@ -561,10 +563,17 @@ class IntentPublisher(IntentCreationMixin):
             is_like = row["kind"] == "comment_like"
             is_dynamic_like = row["kind"] == "dynamic_like"
             channel = _ENGAGEMENT_CHANNELS.get(row["kind"], "comments")
-            if is_like and not self.browsing.effective().get("comment_like_enabled"):
-                raise ValueError("评论点赞授权已关闭")
-            if is_dynamic_like and not self.browsing.effective().get("dynamic_like_enabled"):
-                raise ValueError("动态点赞授权已关闭")
+            def check_like():
+                if is_like and not self.browsing.effective().get("comment_like_enabled"):
+                    raise ValueError("评论点赞授权已关闭")
+                if is_dynamic_like and not self.browsing.effective().get("dynamic_like_enabled"):
+                    raise ValueError("动态点赞授权已关闭")
+                if (is_like or is_dynamic_like) and not self._channel("like_permitted")(
+                    self.browsing.runtime, row["account_id"], dynamic=is_dynamic_like,
+                ):
+                    raise ValueError("当前账号或位置未开放点赞")
+
+            check_like()
             if row["kind"] in _COMMENT_KINDS:
                 validate_comment_body(row["text"], recipient_name=row["target"].get("recipient_name") or "")
             character = self.browsing.store.character(row["character_id"], row["character_version"])
@@ -607,7 +616,9 @@ class IntentPublisher(IntentCreationMixin):
                 else None
             )
             if image:
-                allowed, att_reason = self._channel("comment_attachment_allowed")(self.browsing.store, account, image)
+                allowed, att_reason = self._channel("comment_attachment_allowed")(
+                    self.browsing.store, account, image, runtime=self.browsing.runtime,
+                )
                 if not allowed:
                     if not automatic:
                         self.browsing.store.execute(
@@ -628,6 +639,13 @@ class IntentPublisher(IntentCreationMixin):
             token = None
 
             def authorize():
+                check_like()
+                if image:
+                    allowed, reason = self._channel("comment_attachment_allowed")(
+                        self.browsing.store, account, image, runtime=self.browsing.runtime,
+                    )
+                    if not allowed:
+                        raise ValueError(reason)
                 self.browsing.runtime.validate_memory_delivery(row["target"].get("memory_audit"))
                 if token is not None:
                     raise ValueError("同一意图不能二次进入提交边界")
@@ -690,6 +708,12 @@ class IntentPublisher(IntentCreationMixin):
 
             def admit(ticket):
                 verify_topic_copy(self.browsing, row)
+                if row["kind"] in {"top_level","reply_public"} and row["target"].get("bvid"):
+                    reserve_expression(
+                        self.browsing.store, ticket, account=account, character=character["id"],
+                        resource=row["target"]["bvid"], text=row["text"],
+                        decision=row["target"].get("interaction_id"), automatic=automatic,
+                    )
                 self._reserve_daily_reply(ticket, row)
                 if grant is not None:
                     grant.consume(self.browsing, row, ticket)
@@ -836,6 +860,10 @@ class IntentPublisher(IntentCreationMixin):
                     (identity,),
                 )
                 raise UnknownPublication("平台提交结果待核对", token) from None
+            if turn_id := row["target"].get("interaction_id"):
+                Interaction(self.browsing.store).confirm(turn_id, public_body=row["text"])
+            if image:
+                self._channel("record_comment_image")(self.browsing.comments.memes, row, payload, receipt)
             if row["kind"] in _ENGAGEMENT_KINDS:
                 self.browsing.store.execute("UPDATE browsing_intents SET visibility='visible',visibility_checked_at=? WHERE id=?", (time.time(), identity))
                 return self.browsing.repo.decode(self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,)))

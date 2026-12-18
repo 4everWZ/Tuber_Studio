@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
-from ...core.models import PublicMentionRequest, StrictModel
+from ...core.models import InteractionSignals, PublicMentionRequest, StrictModel, tool_function
 from ...core.text import validate_operation_text
 
 PENDING_IMAGE_STATES = ("queued", "deciding", "submitting", "running")
@@ -420,7 +420,23 @@ class VideoCommentSubmission(StrictModel):
     topic: CommentTopic
 
 
+class CommentReplySubmission(StrictModel):
+    content: str = Field(min_length=1, description="准备发送的楼内回复")
+    interaction: InteractionSignals
+
+
+def comment_reply_tool():
+    return tool_function(
+        "submit_comment_reply",
+        "提交一条回复。interaction.contribution 写具体补充或新笑点，evidence 可填已读片段 ID 或原文。"
+        "只是附和、求资源或转述时可直接 skip_reply。",
+        CommentReplySubmission,
+    )
+
+
 class ResponseDecision(StrictModel):
+    interaction: InteractionSignals | None = None
+    _interaction_id: str | None = PrivateAttr(default=None)
     _generation_id: str | None = PrivateAttr(default=None)
     _generation_identity: dict | None = PrivateAttr(default=None)
     _memory_audit: dict | None = PrivateAttr(default=None)
@@ -607,6 +623,7 @@ def response_schema(
                     **({"source_quote": {"type": "string", "minLength": 2, "maxLength": 240}}
                        if comment_lookup else {}),
                     **({"mentions": MENTION_REQUESTS} if sending else {}),
+                    **({"interaction": InteractionSignals.model_json_schema()} if not video_topic else {}),
                     **({"topic": CommentTopic.model_json_schema()} if sending and video_topic else {}),
                     "text": {
                         "type": "string",

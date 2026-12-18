@@ -9,6 +9,11 @@ _ADJACENT_PHRASES = re.compile(r"([^\W_]{4,40}?)(?:\1){2,}")
 _UNBROKEN_PHRASE = re.compile(r"([^\W_]{5,40}?)\1")
 _CODE_LITERAL = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
 _QUOTED_LITERAL = r'“[^“”]*”|‘[^‘’]*’|"(?:[^"\\]|\\.)*"'
+_COMMENT_REPORT = re.compile(
+    r"(?:^|[。！？；\n])\s*(?:[-*#]+\s*)?(?:主评正文|操作说明|执行结果|执行状态|工作汇报|发布状态|提交结果)"
+    r"\s*[*]*[:：]|(?:^|[。！？；，\n])\s*(?:我)?(?:已(?:经)?|准备|正在|接下来(?:将|要)?)"
+    r"(?:提交|发布|发送|生成|起草|完成)(?:了)?(?:本次|本条|这条|一条)?(?:视频)?主评"
+)
 _FIELD_ASSIGNMENT = re.compile(
     r'(?:^|[{},，、])\s*("[a-z_][a-z_0-9]*"|“[a-z_][a-z_0-9]*”|[a-z_][a-z_0-9]*)\s*[:：=]|'
     + _QUOTED_LITERAL,
@@ -165,6 +170,8 @@ def assess_avalon_risk(
 def comment_body_issue(text, *, recipient_name=""):
     """Detect response framing or pipeline jargon in prose, while retaining quoted/code literals."""
     visible = _CODE_LITERAL.sub(" ", text)
+    if _COMMENT_REPORT.search(re.sub(_QUOTED_LITERAL, " ", visible)):
+        return "评论正文夹带操作说明或工作汇报，请保留给观众的正文后再发布"
     depth = 0
     for token in re.finditer(r"[{}]", re.sub(_QUOTED_LITERAL, " ", visible)):
         depth += 1 if token[0] == "{" else -1

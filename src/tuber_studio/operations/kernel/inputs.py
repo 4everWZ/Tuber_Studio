@@ -19,6 +19,7 @@ from ...persona.context.subtitles import (
     validate_time,
 )
 from .caption_corrections import corrected_caption
+from .comment_evidence import require_comment_evidence, viewing_issue
 from .generation import hold_comment_body
 from .models import MAX_DECISION_REASON_CHARACTERS, ContentDecision, ResponseDecision
 
@@ -597,6 +598,11 @@ class ResponseDecisionInput:
         thread = data.get("thread") or {}
         source = thread.get("source") or {}
         self.comment_reply = data.get("kind") == "reply_public"
+        self.video_context = {
+            "bvid": (thread.get("target") or {}).get("bvid") if self.comment_reply else None,
+            "segments": [s for s in records if s.get("cid")],
+        }
+        self.source = deepcopy(source)
         self.comment_video_available = data.get("comment_video_available", False)
         self.source_text = source.get("text") or ""
         self.recipient_name = source.get("author_name") or ""
@@ -685,6 +691,8 @@ class ResponseDecisionInput:
             raise ValueError("仅评论补查接受原话定位")
         if value.action == "reply_public" and not self.allow_public:
             raise ValueError("当前任务未提供公开回复")
+        if value.action == "reply_public" and self.comment_reply:
+            require_comment_evidence(value.interaction, {"source": self.source}, self.video_context)
         if value.action == "like_comment" and (not self.allow_comment_like or not self.anchor_alias or value.text):
             raise ValueError("点赞只接受本次已核验的目标评论")
         if value.action == "like_dynamic" and (not self.dynamic_ref or value.text):
@@ -703,12 +711,17 @@ class ResponseDecisionInput:
 
         if value.action == "reply_public":
             hold_comment_body(value, value.text, recipient_name=self.recipient_name)
+            if issue := viewing_issue(value.text, self.video_context):
+                return issue
         if leak := detect_internal_protocol_leak(value.text):
             return leak
         return None
 
     def resolve(self, value, *, provenance: list[str] | None = None):
         wire = self.validate_wire(value)
+        if self.comment_reply and provenance is None:
+            # A model-supplied ID cannot establish that a cached video segment was actually shown.
+            provenance = self.default_provenance(wire.action)
         resolved_ids = list(provenance) if provenance is not None else [
             self._by_alias[cid].canonical_id if cid in self._by_alias else cid
             for cid in (wire.evidence_ids or self.default_provenance(wire.action))

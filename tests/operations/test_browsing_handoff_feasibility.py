@@ -124,7 +124,6 @@ async def test_native_mask_keeps_public_choices_and_requires_actual_invitation(b
 
 @pytest.mark.parametrize("text,mentions,owner", [
     ("盐水比例大概是多少？", [{"uid": "100"}], "100"),
-    ("可以私信我继续聊这个实验吗？", [{"uid": "999"}], "100"),
     ("可以私信我继续聊这个实验吗？", [{"name": "大肥鱼"}], ""),
     ("不用私信我，就在这里说实验吧。", [{"uid": "100"}], "100"),
     ("你说的‘私信我’是什么意思？", [{"uid": "100"}], "100"),
@@ -147,6 +146,24 @@ async def test_response_without_verified_invitation_keeps_public_model_choice(br
     reply = await browsing.decisions._response(row, None, context, ["public:601"], "reply_public", {})
     assert reply.action == "skip" and len(calls) == 1
     assert not browsing.store.all("SELECT * FROM dm_drafts")
+
+
+async def test_invitation_to_another_account_on_own_video_is_left_alone(browsing, monkeypatch):
+    row = await prepared_row(browsing)
+    row["config"]["comment_handoff_enabled"] = True
+    browsing.store.set("message_policy", {"enabled": True, "allow_comment_handoff": True})
+    context = thread() | {"resource_author_uid": "100"}
+    context["source"]["text"] = "可以私信我继续聊这个实验吗？"
+    context["addressing"]["source_mentions"] = [{"uid": "999"}]
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("An invitation to another account must not trigger public drafting")
+
+    monkeypatch.setattr(browsing.decisions, "_model", unexpected)
+    reply = await browsing.decisions._response(row, None, context, ["public:601"], "reply_public", {})
+    assert reply.action == "skip" and "别人" in reply.explanation
+    assert not browsing.store.all("SELECT * FROM dm_drafts")
+    assert not browsing.adapter.sent
 
 
 @pytest.mark.parametrize("location", ["root", "parent", "timeline", "items"])

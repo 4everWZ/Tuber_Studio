@@ -22,11 +22,37 @@ def item(rpid, uid="300", parent=None):
             "content": "盐水里的鸡蛋怎么浮起来？", "created_at": int(time.time())}
 
 
+@pytest.mark.parametrize(
+    ("mentioned", "parent_author", "verified", "owner", "role"),
+    [
+        (None, None, True, "200", "discussion"),
+        (None, None, True, "100", "own"),
+        (None, "100", True, "200", "direct"),
+        ("100", "301", True, "200", "direct"),
+        ("301", "100", True, "100", "third_party"),
+        (None, "301", True, "100", "third_party"),
+        (None, "100", False, "200", "unknown"),
+    ],
+)
+def test_verified_participation(mentioned, parent_author, verified, owner, role):
+    from tuber_studio.operations.channels.comments.interaction import participation
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+    from tuber_studio.operations.kernel.inputs import bind_response_actors
+
+    rows = [item("601", uid=parent_author)] if parent_author else []
+    source = item("602", parent="601") if parent_author else item("601")
+    source.update(parent_verified=verified, mentions=[{"uid": mentioned, "name": "同名"}] if mentioned else [])
+    thread = comment_thread_context(source, [*rows, source], {"root": "601", "parent": source["comment_id"]})
+    thread["resource_author_uid"] = owner
+    bound = bind_response_actors({"thread": thread}, {"account_uid": "100", "account_display_name": "同名"})
+    assert participation(bound["thread"], "100") == role
+
+
 @pytest.mark.parametrize("operator_replied", [False, True])
 async def test_duplicate_notification_and_visit_share_context(browsing, monkeypatch, operator_replied):
     _, calls = await enable_comment_choices(browsing, monkeypatch)
     target = {"oid": "42", "type": 1, "resource_type": "video", "bvid": BV, "root": "601", "parent": "601"}
-    source = item("601")
+    source = item("601") | {"mentions": [{"uid": "100", "name": "鱼鱼"}]}
     matched = item("602", uid="100", parent="601")
     items = [source, matched] if operator_replied else [source]
 
@@ -62,7 +88,7 @@ async def test_duplicate_notification_and_visit_share_context(browsing, monkeypa
 
 async def test_operator_reply_is_rechecked_when_publishing_a_prepared_visit_draft(browsing, monkeypatch):
     await enable_comment_choices(browsing, monkeypatch)
-    source = item("601")
+    source = item("601") | {"mentions": [{"uid": "100", "name": "鱼鱼"}]}
     items = [source, item("602", uid="100", parent="999")]
 
     async def fetch(*args, **kwargs):
@@ -83,11 +109,13 @@ async def test_operator_reply_is_rechecked_when_publishing_a_prepared_visit_draf
     assert not browsing.adapter.sent and not browsing.store.all("SELECT * FROM account_writes")
 
 
-@pytest.mark.parametrize("restricted", [False, True])
-async def test_own_dynamic_uses_comment_oid_and_regular_inbox(browsing, monkeypatch, restricted):
+@pytest.mark.parametrize("restricted,close", [(False, False), (True, False), (False, True)])
+async def test_own_dynamic_uses_comment_oid_and_regular_inbox(browsing, monkeypatch, restricted, close):
     await enable_comment_choices(browsing, monkeypatch, automatic=True)
     own = {"resource_type": "dynamic", "dynamic_id": "900", "oid": "700", "type": 11}
     source = item("601")
+    if close:
+        source["content"] = "谢谢你，知道了！"
     seen = []
 
     async def dynamics(account):
@@ -126,6 +154,12 @@ async def test_own_dynamic_uses_comment_oid_and_regular_inbox(browsing, monkeypa
             )
     await finished(browsing, automatic=True, interaction_only=True)
     await wait_for_sends(browsing)
+    if close:
+        assert not browsing.intents() and not browsing.adapter.sent
+        assert browsing.store.one(
+            "SELECT action FROM interaction_decisions WHERE channel='bilibili_dynamic'"
+        ) == {"action": "silence"}
+        return
     intent, = browsing.intents()
     assert intent["target"]["dynamic_id"] == "900" and intent["target"]["oid"] == "700"
     assert intent["source_key"] == '["bilibili","dynamic:700","601","whale"]'
@@ -167,7 +201,7 @@ async def test_an_unreadable_own_video_does_not_stop_scanning_other_posts(browsi
 
 @pytest.mark.parametrize("mode", ["auto", "uncertain", "review"])
 async def test_comment_like_after_reply_quota_is_full_is_single_and_reconcilable(browsing, monkeypatch, mode):
-    first = item("601")
+    first = item("601") | {"mentions": [{"uid": "100", "name": "鱼鱼"}]}
     first["created_at"] -= 2
     second = item("602", uid="301", parent="601") | {"content": "加了三勺盐以后鸡蛋才浮起来。"}
     items = [first]

@@ -73,6 +73,32 @@ async def test_default_review_and_manual_approval_never_sends(comments, store):
     assert store.one("SELECT status FROM drafts")["status"] == "copied"
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_public_conversation_without_contribution_is_only_a_reviewable_suggestion(comments, store, automatic):
+    comments.account.credentials = {"sessdata": "test", "csrf": "test"}
+    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    comments.operations.configure(
+        {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
+    )
+    comments.import_items("BV1d8pU6xEZX", [
+        {"comment_id": "200", "platform_user_id": "300", "content": "有资源吗？"},
+        {"comment_id": "201", "platform_user_id": "301", "content": "@他人 能发给我吗？",
+         "mentions": [{"uid": "900", "name": "他人"}]},
+    ])
+    comments.enqueue([row["id"] for row in store.all("SELECT id FROM comments")], automatic=automatic)
+    await asyncio.wait_for(comments.queue.join(), 3)
+    drafts = store.all("SELECT status,text,answer_check FROM drafts")
+    checks = [json.loads(draft["answer_check"]) for draft in drafts]
+    assert {check["interaction"]["participation"] for check in checks} == {"discussion", "third_party"}
+    assert all(check["interaction"]["action"] == "silence" for check in checks)
+    if automatic:
+        assert all(d["status"] == "closed" and not d["text"] for d in drafts)
+    else:
+        assert all(d["status"] == "pending_review" and d["text"] for d in drafts)
+        assert all(check["output"]["needs_review"] for check in checks)
+    assert not comments.account.adapter.sent
+
+
 async def test_legacy_approved_comment_stays_editable_without_using_a_publish_attempt(comments, store):
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
     row = await draft(comments, store)
@@ -136,7 +162,13 @@ async def test_reject_removes_unsent_assistant_recall_but_keeps_source_and_draft
     assert kept == {"text": row["text"], "status": "rejected"} and not comments.account.adapter.sent
 
 
-async def test_auto_reply_requires_credentials_and_explicit_enable(comments, store):
+async def test_auto_reply_requires_credentials_and_explicit_enable(comments, store, monkeypatch):
+    async def suggest_meal(*args, **kwargs):
+        return Reply(spoken_text="今天想试试把南瓜蒸熟，拌进燕麦粥。", interaction={
+            "novelty": True, "contribution": "蒸南瓜拌燕麦粥的吃法", "relevant": True,
+        }), {}
+
+    monkeypatch.setattr(comments.runtime, "generate_reply", suggest_meal)
     store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
@@ -524,7 +556,8 @@ async def test_checks_are_stored_and_threaded_duplicate_batches_never_republish(
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
-    comments.import_items("BV1d8pU6xEZX", [{"comment_id": "900", "content": "鱼鱼你收到了多少礼物？"}])
+    comments.import_items("BV1d8pU6xEZX", [{"comment_id": "900", "content": "鱼鱼你收到了多少礼物？",
+        "platform_user_id": "300", "mentions": [{"uid": "injected-test-account", "name": "鱼鱼"}]}])
     cid = store.one("SELECT id FROM comments")["id"]
     comments.enqueue([cid, cid], automatic=True)
     comments.enqueue([cid], automatic=True)
@@ -604,6 +637,8 @@ async def test_auto_reply_targets_nested_comment_in_its_original_thread(comments
                 "thread_id": "100",
                 "parent_comment_id": "119",
                 "content": "鱼鱼这层也有问题",
+                "platform_user_id": "300",
+                "mentions": [{"uid": "injected-test-account", "name": "鱼鱼"}],
             }
         ],
     )
@@ -630,7 +665,9 @@ async def test_cancelling_thread_batch_collects_inflight_publish_and_never_sends
     )
     comments.import_items(
         "BV1d8pU6xEZX",
-        [{"comment_id": str(i), "thread_id": str(i), "content": f"鱼鱼第{i}楼的问题"} for i in (301, 302)],
+        [{"comment_id": str(i), "thread_id": str(i), "content": f"鱼鱼第{i}楼的问题",
+          "platform_user_id": str(i), "mentions": [{"uid": "injected-test-account", "name": "鱼鱼"}]}
+         for i in (301, 302)],
     )
     comments.enqueue([row["id"] for row in store.all("SELECT id FROM comments")], automatic=True)
     await asyncio.wait_for(started.wait(), 2)

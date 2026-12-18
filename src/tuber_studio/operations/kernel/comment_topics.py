@@ -10,6 +10,7 @@ from ...infra.platforms.bilibili.urls import COMMENT_ID
 from .control import canonical_intent
 
 TOPIC_INSTRUCTION = (
+    "正文只写直接给观众看的评论。操作进度与结果由程序按回执记录，判断理由放在 topic.reason。"
     "想发主评时，在 topic 写明具体理由，并从本片已读材料中连续摘录一句作为 quote。"
     "和已有主评及续谈比较，首次或确实独立的新话题选 independent，previous_intent_id 填最近主评 ID，首次留空。"
     "同一件事的新细节选 supplement 并指向要续的原主评 ID。重复选 same，拿不准选 uncertain。"

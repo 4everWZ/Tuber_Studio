@@ -298,6 +298,19 @@ def batch_plan_wire(choices, *, workers=1, explanation=""):
     }
 
 
+def salt_experiment_reply(source):
+    """A substantive reply fixture for the salt experiment, distinct from its top-level reaction."""
+    if "盐" not in source and "鸡蛋" not in source:
+        return {}
+    if "同一颗蛋" in source:
+        point = "每次只加一小勺盐，等完全溶解后再记下鸡蛋的位置。"
+        detail = "固定加盐步长，逐次记录高度"
+    else:
+        point = "先用同一颗蛋在清水里做个对照，就能排除鸡蛋本身的差异。"
+        detail = "用清水对照排除鸡蛋个体差异"
+    return {"text": point, "interaction": {"novelty": True, "relevant": True, "contribution": detail}}
+
+
 class ControlledModel:
     def __init__(self):
         self.calls = []
@@ -426,6 +439,14 @@ class ControlledModel:
                     text="",
                     raw={},
                 )
+            if action == "reply_public" and any(t.get("name") == "submit_comment_reply" for t in tools):
+                if reply := salt_experiment_reply(prompt_text):
+                    return ResponseTurn(
+                        id="controlled-discussion", text="", raw={},
+                        calls=(FunctionCall(call_id="salt_1", name="submit_comment_reply", arguments={
+                            "content": reply["text"], "interaction": reply["interaction"],
+                        }),),
+                    )
             return ResponseTurn(
                 id="controlled-text",
                 calls=(),
@@ -499,6 +520,8 @@ class ControlledModel:
             return {
                 "action": action,
                 "text": "盐水把鸡蛋托起来这段好有意思，鱼鱼也想试试！" if action != "finish" else "",
+                **(salt_experiment_reply(json.dumps(data["thread"], ensure_ascii=False))
+                   if data.get("kind") == "reply_public" and action == "reply_public" else {}),
                 "reason": "specific_detail" if action in {"reply_public", "finish"} else "user_requested",
                 "explanation": "想接着聊盐水如何把鸡蛋托起来",
                 "evidence_ids": [evidence[0]["id"]] if evidence else [],

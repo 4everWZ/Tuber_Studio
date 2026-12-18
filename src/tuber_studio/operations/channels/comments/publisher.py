@@ -20,9 +20,11 @@ from ....core.text import validate_comment_body, validate_operation_text
 from ....infra.inference.providers import public_error
 from ....infra.platforms.bilibili.account import record_comment_capability_restriction
 from ....infra.platforms.bilibili.client import BilibiliAdapter, PublishUncertain
+from ....persona.interaction import Interaction
 from ...kernel.control import OperationsControl, canonical_intent
 from ...kernel.feedback import FeedbackPublication, PublicationContext, generation_view, publication_binding
 from ...kernel.models import BrowsingPolicy
+from ...kernel.public_expression import reserve_expression
 from ...kernel.quotas import DailyReplyLimitReached, publication_time
 from ..attachments import comment_payload, decision, require_comment_attachment, row_ref
 from ..mentions import draft_mentions, rebase_mentions, revision_payload
@@ -114,6 +116,8 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         row = self._draft_source(draft_id)
         if not row:
             raise ValueError("草稿不存在")
+        if row["status"] == "closed":
+            raise ValueError("本次互动已自然收尾")
         if row["status"] in {"published", "publishing", "publish_uncertain", "private_handoff", "operator_replied"}:
             raise ValueError("这条回复已提交，可查看平台回执")
         expected = options.pop("updated_at", None)
@@ -406,6 +410,8 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         event = self._comment_event(source) | {"account_id": account_id}
         scope = self.account_context_scope(source["video_id"], source["thread_id"], source["platform"], account_id=account_id)
         check = json.loads(draft["answer_check"] or "{}")
+        if turn_id := (check.get("interaction") or {}).get("id"):
+            Interaction(self.store).confirm(turn_id, public_body=draft["text"])
         used_memory = check.get("organized_memory") or "memory_preference_revision" in check
         self.runtime.operation_context.record(scope, character, event, None if used_memory else draft["text"], "comment_draft",
                                     memory_kind=check.get("memory_kind"))
@@ -571,6 +577,11 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
 
             def admit(ticket):
                 self._reserve_daily_video_reply(ticket, row, account_id)
+                reserve_expression(
+                    self.store, ticket, account=account_id, character=character["id"], resource=row["video_id"],
+                    text=row["text"], decision=(json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id"),
+                    automatic=automatic,
+                )
                 if submission:
                     submission.admit(ticket, actual_binding, payload, attempt)
 

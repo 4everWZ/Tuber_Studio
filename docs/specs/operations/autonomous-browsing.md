@@ -68,6 +68,8 @@ Code to Video 与工作台共用[公开选题和高光](video-production.md#25-�
 
 模型在写事务外判断。程序在占位前复读当前历史，保留首条主评的旧键，并用 `browsing_comment_topics` 关联有依据的新记录与续谈。历史记录缺少原片依据时保持未知。共享同一 BV 的不同主评分别保存配图范围、理由及平台链接，观看和每日评论额度仍按原口径计数。
 
+主评提交时，原生工具 `submit_video_comment.content` 和结构化响应的 `text` 只承载给观众的正文。选题理由和引文归入 `topic`，实际操作由程序按回执记录。正文夹带执行状态、操作说明或提交报告时，保留原稿和诊断，停止自动发布。
+
 号主指定「从头到尾看完」时，指定 BV 优先取得下一次后台模型机会，已开始的工作正常收尾。默认读取全部分 P，支持限定分 P 和时段。日常先读字幕，字幕足够时继续；需要补看时可选字幕之前、当时、之后或段内时点。缺字幕的分 P 和指定全程任务沿时间轴用故事板做基础扫描，约 12 秒取一张。粗扫按已分析帧的实际间隔判断，相邻帧最多相隔 18 秒，片头片尾距最近帧最多 9 秒。稀疏段先补故事板，再按需补视频流；失败保留实际缺口和原因。音轨不可用写入详情。字幕轨读取完成且粗扫满足间隔规则才标「看完」。
 
 号主可用 BV、分 P 和毫秒时码精查画面。模型需要核对瞬间动作或屏幕小字时可在同一取材任务请求精查。后端校验 BV、CID 和时长，从该分 P 的授权 DASH AVC 视频轨使用 HTTP Range 读取初始化、索引及必要片段。以播放器时间轴上覆盖目标时刻的帧作为证据。首版单次最多读取 16 MiB、等 8 秒，解码并发 1。流不可用时，精查回退到同一分 P 最近故事板，保留目标、实际时码及回退原因。按视频版本、帧位置与视觉 Provider 复用已分析帧。后台视觉每批默认最多 5 帧，可在「设置 → 后台 Agent」填写。逐帧策略可填 1–24，联合策略最多 8 帧。运营故事板实际批量取运营取帧上限和后台视觉上限中的较小值。 [FFmpeg 定位](https://ffmpeg.org/ffmpeg.html#Main-options) · [HTTP Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-14)
@@ -160,8 +162,9 @@ Code to Video 与工作台共用[公开选题和高光](video-production.md#25-�
 
 内容呈现与生成采用 **`ContextNode Base -> Branches` 与原生 `Responses` 多轮工具调用协议（`operations/kernel/{tools,session,browsing_turns}.py`、`store=False`、`thinking=True`）**：
 
-- **稳定 `Base` 与轻量 `Branch`：** 视频观影共享不可变 `Video Base`（`persona/context/tree.py`：`build_base_node` 组装 4 支柱 `self_model` + `scope="public"` Layer 1 记忆 + 视频元数据与 `DEFAULT_VIDEO_BASE_TOKEN_LIMIT = 24_000` 有界分章摘要/字幕/帧观察），主评（`fork_top_level_comment_branch`）与各楼层讨论（`fork_comment_floor_branch`，完整保留 `[人工接管 · ...]` 为 `user` 轮）各自作为独立分支推进；
-- **8 路原生工具与 Python 侧归因：** 开放 `search_web`、`inspect_video_frames`、`read_video_segment`、`save_memory`（仅限 `public` 作用域）、`recall_history`、`like_video`、`skip_reply`、`queue_dm_handoff`；模型按需调工具补读片段/帧观察/公开网页后直接输出自然第一人称纯文本，**不再要求或向提示词注入 `[ref:N]`、`[eN|...]` 或 `evidence_ids` 引用仪式**。`detect_internal_protocol_leak` 拦截意外泄露的 `[ref:N]` / `[eN]` / JSON 控制壳，来源归因与 `bvid`/评论/私信防重均由 Python 执行层记录与校验。
+- **视频与楼层分支**　观看和主评使用不可变的 `Video Base`，按真实窗口提供视频元数据、分章摘要、字幕和帧观察。楼内回应使用公开身份、记忆和当前楼的真实轮次，保留标记为人工接管的发言。不同楼的原话和视频摘录分开组装。
+- **按原评核查片段**　原生浏览与导入评论共用 `video_context`，按当前 BV、可读范围、原评中的分 P、时码及词语检索已存材料。一次选取最多六段，沿用 `read_video_segment` 的片段文本预算，保留原始 ID、CID、分 P、起止时码和字幕、音频转写或画面观察来源。原生工具可继续按分 P 和时段读取。结构化浏览首轮只读原评和楼内材料，需要补查时以 `read_more` 引用原评中的连续原文，核实后再按同一规则提取片段。未命中保持 `comment_only`，命中标记 `excerpts`。这两种状态都不增加观看计数或表示看完全片。
+- **来源与诊断**　工具按任务权限开放。程序将原评论、实际展示的片段及成功补读的结果绑定到回复，模型自报的引用列表不能增加来源。可选的 `interaction.evidence` 须能在原评或已读片段中核验。没有片段时明确自称看过视频、仅见片段就声称完整观看的原稿留待审核。操作说明、内部引用标记和 JSON 包装不得进入公开正文。
 - **既有校验兼容：** 结构/覆盖/边界错误保留原诊断并标记待审或 `invalid`，不自动修补改稿；普通只读或离线兼容夹具仍保持同一不变量（历史 `[eN]` 基准对比见[字幕输入结果](../../../evaluations/results/subtitle-input-e2b-20261102.md)）。
 
 ## 互动与发布

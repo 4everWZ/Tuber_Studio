@@ -47,6 +47,8 @@ class IntentCreationMixin:
         }
         if response._generation_id:
             target["generation_continuation_id"] = response._generation_id
+        if response._interaction_id:
+            target["interaction_id"] = response._interaction_id
         target.update(getattr(response, "_mention_selection", {}))
         if response._memory_audit:
             self.browsing.runtime.validate_memory_delivery(response._memory_audit)

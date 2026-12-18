@@ -56,9 +56,10 @@ async def test_group_owns_only_covered_sources_and_new_followup_uses_its_real_ta
     row, _ = browsing.repo.create_round(
         "100", character, browsing.effective(), browsing.operations.policy()["epoch"], False
     )
-    first = comment("601", "实验用了几杯水？", 100)
-    second = comment("602", "盐是最后放吗？", 105)
-    followup = comment("603", "鸡蛋要先煮熟吗？", 110)
+    addressed = [{"uid": "100", "name": "鱼鱼"}]
+    first = comment("601", "实验用了几杯水？", 100, mentions=addressed)
+    second = comment("602", "盐是最后放吗？", 105, mentions=addressed)
+    followup = comment("603", "鸡蛋要先煮熟吗？", 110, mentions=addressed)
     metadata = {"bvid": BV, "aid": 42}
     calls = []
 

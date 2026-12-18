@@ -4,6 +4,8 @@ import time
 
 from ....core.channel_plugins import VIDEO_COMMENT_CHANNEL
 from ....core.store import dump
+from ....persona.interaction import Interaction
+from ...channels.attachments.usage import record_comment_image
 from ...channels.comments.delivery import public_comment_target
 from ...kernel.delegation import submitted_snapshot
 from ...kernel.feedback import FeedbackPublication
@@ -120,7 +122,8 @@ async def reconcile_intent(publisher, identity):
 
     def commit(receipt, verification):
         intent_row = publisher.browsing.store.one(
-            "SELECT kind,json_extract(target,'$.delegation_id') AS delegation FROM browsing_intents WHERE id=?",
+            "SELECT text,kind,json_extract(target,'$.delegation_id') AS delegation,"
+            "json_extract(target,'$.interaction_id') AS interaction_id FROM browsing_intents WHERE id=?",
             (identity,),
         )
         is_comment = bool(intent_row and intent_row["kind"] in ("top_level", "reply_public"))
@@ -142,6 +145,15 @@ async def reconcile_intent(publisher, identity):
                 identity,
             ),
         )
+        if is_comment:
+            if turn_id := intent_row["interaction_id"]:
+                Interaction(publisher.browsing.store).confirm(turn_id, public_body=intent_row["text"])
+            payload = feedback.coordinator.find("browsing", identity)["feedback"]["sent_payload"]
+            if payload.get("meme_id"):
+                row = publisher.browsing.repo.decode(
+                    publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
+                )
+                record_comment_image(publisher.browsing.comments.memes, row, payload, receipt)
         if status == "pending_recheck" and hasattr(publisher, "schedule_visibility_recheck"):
             publisher.schedule_visibility_recheck(identity, delay=0)
 

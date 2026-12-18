@@ -20,6 +20,7 @@ from ..attachments import (
     uploads,
     validate_comment_attachment_permissions,
 )
+from .interaction import public_profile
 from .timeline import (
     COMMENT_ID,
     VIDEO_ID,
@@ -450,6 +451,9 @@ def queue_detail(store, comments, browsing, channel, identity):
         row["mentions"] = selection.get("mentions", [])
         row["pending_mentions"] = selection.get("pending_mentions", [])
         row["can_attach_image"] = can_attach_comment_image(channel, row)
+        if row["can_attach_image"]:
+            profile = public_profile(comments.runtime, row["account_id"], "video_top_level")
+            row["can_attach_image"] = bool(profile and profile.max_attachments and profile.supports_image_with_text)
         ref = row_ref(row)
         row["illustration"] = decision(comments.runtime, channel, row, ref)
         row["illustration_choice"] = image_choice(comments.runtime, channel, row, ref, row["illustration"])
@@ -457,7 +461,7 @@ def queue_detail(store, comments, browsing, channel, identity):
             row["can_publish"] = False
         if row["illustration"] and row["status"] in REVIEW_STATES:
             allowed_att, att_reason = validate_comment_attachment_permissions(
-                store, comments.memes, row, row["illustration"]
+                store, comments.memes, row, row["illustration"], runtime=comments.runtime,
             )
             if not allowed_att:
                 row["can_publish"] = False
