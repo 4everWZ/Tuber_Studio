@@ -84,7 +84,10 @@ async function test(browser, origin, mode) {
     assert.doesNotMatch(dialog.message(), /（v\d+）/);
     await dialog.accept();
   });
-  await waitForWorkspace(page.locator("#owner-memory-statement"));
+  const advanced = page.getByText("高级上下文与历史工具", {exact: true});
+  await waitForWorkspace(advanced);
+  await advanced.click();
+  await page.locator("#owner-memory-statement").waitFor();
   await page.locator("#owner-memory-statement").fill(statement);
   releaseStatus();
   if (mode === "save") {
@@ -194,7 +197,7 @@ async function test(browser, origin, mode) {
   let entered, resume;
   const validating = new Promise(resolve => { entered = resolve; });
   const release = new Promise(resolve => { resume = resolve; });
-  await page.route("**/api/v1/agent/memory/validate", async route => { entered(); await release; await route.continue(); });
+  await page.route("**/api/v1/agent/private-call/memory-validate", async route => { entered(); await release; await route.continue(); });
   send({type: "response.output_audio.delta", response_id: "revoked", item_id: "out",
     format: "pcm16", sample_rate_hz: 16000, delta: Buffer.alloc(32000, 1).toString("base64")});
   await validating;
