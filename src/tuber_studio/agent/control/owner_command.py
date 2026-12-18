@@ -8,6 +8,7 @@ from ...core.plugins import PluginHealth, PluginMeta
 from .audit import ControlAuditStore
 from .engine import ControlPlaneEngine
 from .registry import ControlRegistry
+from .updates import ControlUpdates
 
 
 class OwnerSettingCommand:
@@ -67,6 +68,13 @@ class OwnerSettingCommand:
                     raise ValueError
             except (ValueError, PermissionError):
                 return {"reply_text": "设置未通过校验，请在工作台核对当前值和范围。"}
+            if receipt.status == "applied":
+                ControlUpdates.for_runtime(self.runtime).notify(
+                    domains=sorted({op.domain for op in receipt.applied_ops}),
+                    scope=receipt.scope,
+                    batch_id=receipt.batch_id,
+                    active_overrides=receipt.active_overrides,
+                )
         turn.verify()
         result = provider.read_value(self.runtime, field.target)
         return {"reply_text": f"{field.title}当前为 {result}。"}

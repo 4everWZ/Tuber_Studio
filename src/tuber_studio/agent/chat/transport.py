@@ -14,6 +14,7 @@ from ...core.identity import operating_account_facts, owner_address_label
 from ...core.sse import encode_event
 from ...core.store import dump
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
+from ..control.updates import ControlUpdates
 from ..memory_organizer.owner_memory import private_rows
 from ..tasks.delivery import DelegationError
 from ..tasks.history import history_preference, reason_reply, select_reason_lines
@@ -52,6 +53,8 @@ class ChatTransport:
         self._generation_slot = generation_slot
         self._model = model_caller
         self._subscribers: set[asyncio.Queue] = set()
+        self._control_updates = ControlUpdates.for_runtime(context.runtime)
+        self.notify_control_updated = self._control_updates.notify
 
         def handle_chat_delivery(database, task, status, steps, created):
             record_chat_delivery(database, task, status, steps, created)
@@ -77,10 +80,12 @@ class ChatTransport:
     def subscribe_deliveries(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue()
         self._subscribers.add(queue)
+        self._control_updates.subscribe(queue)
         return queue
 
     def unsubscribe_deliveries(self, queue: asyncio.Queue) -> None:
         self._subscribers.discard(queue)
+        self._control_updates.unsubscribe(queue)
 
     def notify_delivery(self, request_id: str, task_id: str, status: str) -> None:
         event = {"request_id": request_id, "task_id": task_id, "status": status}
@@ -89,28 +94,6 @@ class ChatTransport:
 
     def notify_heartbeat_pulse(self, pulse_id: str, kind: str) -> None:
         event = {"request_id": pulse_id, "pulse_id": pulse_id, "kind": kind}
-        for queue in list(self._subscribers):
-            queue.put_nowait(event)
-
-    def notify_control_updated(
-        self,
-        *,
-        domains: list[str],
-        scope: str,
-        batch_id: str | None = None,
-        action: str = "applied",
-        active_overrides: dict | None = None,
-    ) -> None:
-        event = {
-            "event": "control_updated",
-            "payload": {
-                "domains": list(domains),
-                "scope": scope,
-                "batch_id": batch_id,
-                "action": action,
-                "active_overrides": active_overrides or {},
-            },
-        }
         for queue in list(self._subscribers):
             queue.put_nowait(event)
 

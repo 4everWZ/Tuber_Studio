@@ -1,8 +1,10 @@
 """Exercise the production social and single-use grant services with no platform traffic."""
 
 import asyncio
+import json
 import time
 
+import httpx
 import pytest
 
 from tests.support.fake_comment_assignment import Channel, bind_studio, order
@@ -81,9 +83,15 @@ def set_access(s, **kwargs):
 
 
 @pytest.fixture
-async def ready(settings, monkeypatch):
+def studio(settings):
     adapter = Channel()
-    state = create_app(settings, adapter=adapter).state
+    return create_app(settings, adapter=adapter), adapter
+
+
+@pytest.fixture
+async def ready(studio, monkeypatch):
+    app, adapter = studio
+    state = app.state
     await state.runtime.open()
     bind_studio(state, adapter, monkeypatch)
     s = state.runtime.social
@@ -308,6 +316,51 @@ async def test_owner_setting_uses_control_engine_without_authorizing_social_or_p
         assert "不能" in wire.calls[-1].text
     assert not runtime.remotion_skill.policy().auto_publish_enabled
     assert s.policy().channels["wire"].mode == "manual"
+
+
+async def test_owner_setting_updates_workbench_and_reads_back_workbench_change(ready, studio, settings):
+    state, s, wire, _ = ready
+    app, _ = studio
+    key, _ = receive(s, direct())
+    s.ingest(s.connected("wire"), [direct("proof", s.challenge(key).code)])
+    set_access(s, owner_commands=True)
+    transport = state.operator_chat.transport
+    stream = transport.delivery_events()
+    assert "event: ready" in await anext(stream)
+    observer = transport.subscribe_deliveries()
+    command = "/设置 默认讲述配音速度（倍）"
+    videos = "/api/v1/operations/videos"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1",
+            headers={"Authorization": "Bearer " + settings.admin_token},
+        ) as api:
+            _, mid = receive(s, direct("change", command + "=1.5"))
+            await s.process(mid)
+            chunk = await asyncio.wait_for(anext(stream), 2)
+            assert "event: control_updated" in chunk
+            data = json.loads(chunk.split("data: ", 1)[1].strip())
+            assert observer.get_nowait() == {"event": "control_updated", "payload": data}
+            assert data["scope"] == "persistent" and data["domains"] == ["system"]
+            assert data["action"] == "applied" and "active_overrides" in data
+            assert state.store.one("SELECT status FROM control_audit WHERE batch_id=?", (data["batch_id"],)) == {
+                "status": "applied"
+            }
+            policy = (await api.get(videos)).raise_for_status().json()["policy"]
+            assert policy["default_narration_speed"] == 1.5
+            await s.process(mid)
+            (await api.put(videos + "/policy", json={"default_narration_speed": 0.75})).raise_for_status()
+            _, query = receive(s, direct("read", command))
+            await s.process(query)
+            assert "0.75" in wire.calls[-1].text
+            _, invalid = receive(s, direct("bad", command + "=999"))
+            await s.process(invalid)
+            assert state.runtime.remotion_skill.policy().default_narration_speed == 0.75
+            assert observer.empty()
+    finally:
+        transport.unsubscribe_deliveries(observer)
+        await stream.aclose()
 
 
 @pytest.fixture
