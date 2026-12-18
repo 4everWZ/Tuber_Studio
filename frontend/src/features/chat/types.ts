@@ -1,3 +1,4 @@
+import type { components } from "@/shared/api/schema";
 import { safeMessage } from "@/shared/lib/errors";
 import type { OperationScheduleItem } from "@/shared/operations/types";
 import type { OperationCapabilityStatus } from "@/shared/ui/CapabilityStrip";
@@ -395,6 +396,7 @@ export interface PrivateCallTicket {
     reference_sha256: string;
   };
   voice_context?: CallOrigin | null;
+  call_use?: components["schemas"]["CallUse"] | null;
   memory_use?: {
     ids: Array<number | string>;
     stamp: string;

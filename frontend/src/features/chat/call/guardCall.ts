@@ -1,9 +1,19 @@
 import { ApiError } from "@/shared/api/client";
 import { streamNdjson } from "@/shared/api/sse";
+import type { PrivateCallTicket } from "../types";
 
 interface MemoryWatchRecord {
   state?: string;
   guard?: string;
+}
+
+/** Old tickets only describe the inherited topic and private notes. */
+export function callUse(ticket: Pick<PrivateCallTicket, "call_use" | "memory_use" | "topic_source">) {
+  if (ticket.call_use) return ticket.call_use;
+  if (!ticket.memory_use) return null;
+  return ticket.topic_source
+    ? { ...ticket.memory_use, topic_source: ticket.topic_source }
+    : ticket.memory_use;
 }
 
 /**

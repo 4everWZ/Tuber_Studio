@@ -28,8 +28,17 @@ async page => {
   });
   await page.reload();
   const mutations = [];
+  const watches = [];
   page.on("request", request => {
-    if (request.method() !== "GET" && request.url().startsWith(base)) mutations.push(request.url().slice(base.length));
+    if (request.method() === "GET" || !request.url().startsWith(base)) return;
+    const route = request.url().slice(base.length);
+    if (route === "/api/v1/agent/private-call/memory-watch" || route === "/api/v1/agent/private-call/memory-validate") {
+      const stamp = request.postDataJSON().world_stamp;
+      if (route.endsWith("/memory-watch")) watches.push(stamp);
+      else if (stamp !== watches.at(-1)) mutations.push("inconsistent call guard");
+      return;
+    }
+    mutations.push(route);
   });
   const before = await (await page.request.get("http://127.0.0.1:18767/observations")).json();
   const note = {source:"settings", text:"仅在写视频提纲时，每个标题都要以问号结尾。"};
@@ -45,7 +54,7 @@ async page => {
     });
   });
   await page.getByRole("button", {name:"私有语音通话"}).click();
-  if (await page.evaluate(() => window.testTracks.length) || mutations.length) throw Error("premature call");
+  if (await page.evaluate(() => window.testTracks.length) || mutations.length || watches.length) throw Error("premature call");
   await page.getByRole("button", {name:"开始通话"}).click();
   await page.getByText(/麦克风已开启/).waitFor();
   if (prompts.length !== 1 || prompts[0].includes(note.text)) throw Error("unrelated writing rule entered the call");
@@ -74,6 +83,7 @@ async page => {
   await page.getByText("查看通话转写", {exact:true}).click();
   await page.getByLabel("选择要处理的转写").selectOption({label:"整理一份私有提纲"});
   await handoff.waitFor();
+  if (watches.length !== 1 || !/^[0-9a-f]{64}$/.test(watches[0])) throw Error("missing call world guard");
   if (await handoff.count() !== 1 || mutations.join() !== "/api/v1/agent/private-call/ticket") throw Error("unconfirmed handoff");
   await page.locator("#private-call-utterances blockquote").filter({hasText:"整理一份私有提纲"}).waitFor();
   const prompted = page.waitForEvent("dialog");

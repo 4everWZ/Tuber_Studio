@@ -619,6 +619,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/observations/image-trials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Image Trials */
+        get: operations["list_image_trials_api_v1_agent_observations_image_trials_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/observations/image-trials/{artifact_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Image Trial */
+        get: operations["preview_image_trial_api_v1_agent_observations_image_trials__artifact_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/observations/image-trials/{artifact_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Review Image Trial */
+        put: operations["review_image_trial_api_v1_agent_observations_image_trials__artifact_id__review_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/private-call": {
         parameters: {
             query?: never;
@@ -5107,6 +5158,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/persona/memory-sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Memory Sharing */
+        get: operations["get_memory_sharing_api_v1_persona_memory_sharing_get"];
+        /** Put Memory Sharing */
+        put: operations["put_memory_sharing_api_v1_persona_memory_sharing_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/persona/pets/{character_id}": {
         parameters: {
             query?: never;
@@ -5190,6 +5259,23 @@ export interface paths {
         put?: never;
         /** Preview Voice */
         post: operations["preview_voice_api_v1_persona_voices_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/persona/world-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Persona World */
+        get: operations["get_persona_world_api_v1_persona_world_state_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5865,6 +5951,8 @@ export interface components {
             /** Stamp */
             stamp: string;
             topic_source?: components["schemas"]["TopicSource"] | null;
+            /** World Stamp */
+            world_stamp?: string | null;
         };
         /**
          * ChannelProfilesResponse
@@ -6568,6 +6656,43 @@ export interface components {
             status: string;
             /** Supported Sizes */
             supported_sizes?: string[];
+        };
+        /** ImageTrialItem */
+        ImageTrialItem: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Created At */
+            created_at: number;
+            /** Preview Url */
+            preview_url: string;
+            /** Prior Artifact Id */
+            prior_artifact_id: string | null;
+            review: components["schemas"]["ImageTrialVerdict"] | null;
+        };
+        /** ImageTrialList */
+        ImageTrialList: {
+            /** Criteria */
+            criteria: {
+                [key: string]: string;
+            }[];
+            /** Items */
+            items: components["schemas"]["ImageTrialItem"][];
+        };
+        /** ImageTrialReview */
+        ImageTrialReview: {
+            /** Criterion */
+            criterion: string;
+            /** Matches */
+            matches: boolean | null;
+        };
+        /** ImageTrialVerdict */
+        ImageTrialVerdict: {
+            /** Criterion */
+            criterion: string;
+            /** Matches */
+            matches: boolean;
+            /** Observed At */
+            observed_at: number;
         };
         /** IssueObservation */
         IssueObservation: {
@@ -7445,6 +7570,23 @@ export interface components {
             /** Visual Guidance */
             visual_guidance?: string | null;
         };
+        /**
+         * OwnerExperience
+         * @description A private, verifiable fact. Source IDs are for Studio inspection only.
+         */
+        OwnerExperience: {
+            /** Fact */
+            fact: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "configuration" | "probe" | "trial" | "comparison" | "rollback" | "capability";
+            /** Occurred At */
+            occurred_at: number;
+            /** Source Id */
+            source_id: string;
+        };
         /** Performance */
         Performance: {
             /**
@@ -7457,6 +7599,26 @@ export interface components {
              * @default true
              */
             pets_enabled: boolean;
+        };
+        /** PersonState */
+        PersonState: {
+            axes: components["schemas"]["RelationshipAxes"];
+            /** Cues */
+            cues: string[];
+            /** Name */
+            name: string;
+            /** Owner */
+            owner: boolean;
+            /** Platform */
+            platform: string;
+            /** Sources */
+            sources: components["schemas"]["RelationshipEvidence"][];
+            /** Stage */
+            stage: string;
+            /** Uid */
+            uid: string;
+            /** Verified Sessions */
+            verified_sessions: number;
         };
         /** PetSelection */
         PetSelection: {
@@ -7738,6 +7900,51 @@ export interface components {
             /** Revision */
             revision: number;
         };
+        /** Recipient */
+        Recipient: {
+            /** Platform */
+            platform: string;
+            /** Uid */
+            uid: string;
+        };
+        /**
+         * RelationshipAxes
+         * @description Continuous relationship coordinates clamped strictly to [-1.0, 1.0].
+         */
+        RelationshipAxes: {
+            /**
+             * Familiarity
+             * @default 0
+             */
+            familiarity: number;
+            /**
+             * Friction
+             * @default 0
+             */
+            friction: number;
+            /**
+             * Trust
+             * @default 0
+             */
+            trust: number;
+        };
+        /**
+         * RelationshipEvidence
+         * @description Provenance for the operator view. Never retain quoted messages or a raw platform target.
+         */
+        RelationshipEvidence: {
+            /** Channel */
+            channel: string;
+            /**
+             * Event Type
+             * @enum {string}
+             */
+            event_type: "USER_EXPRESSED_FATIGUE" | "TROLL_BAIT" | "HOSTILE_ATTACK" | "MEANINGFUL_COLLABORATION" | "WARM_ACKNOWLEDGEMENT" | "PLAYFUL_BANTER" | "BOUNDARY_RESPECTED" | "REPEATED_SPAM" | "LIGHT_ENGAGEMENT" | "CORRECTION_RECEIVED" | "AGREEMENT_MADE" | "AGREEMENT_KEPT";
+            /** Occurred At */
+            occurred_at: number;
+            /** Source Id */
+            source_id: string;
+        };
         /** ReplySelection */
         ReplySelection: {
             /** Epoch */
@@ -7793,6 +8000,42 @@ export interface components {
         Search: {
             /** Query */
             query: string;
+        };
+        /** SharedItem */
+        SharedItem: {
+            /** Content */
+            content: string;
+            /** Id */
+            id: string;
+        };
+        /** SharingGrant */
+        SharingGrant: {
+            /** Memory Id */
+            memory_id: string;
+            /** Platform */
+            platform: string;
+            /** Uid */
+            uid: string;
+        };
+        /** SharingOptions */
+        SharingOptions: {
+            /** Enabled */
+            enabled: boolean;
+            /** Grants */
+            grants: components["schemas"]["SharingGrant"][];
+            /** Memories */
+            memories: components["schemas"]["SharedItem"][];
+            /** Recipients */
+            recipients: components["schemas"]["Recipient"][];
+            /** Revision */
+            revision: string;
+        };
+        /** SharingRequest */
+        SharingRequest: {
+            /** Grants */
+            grants: components["schemas"]["SharingGrant"][];
+            /** Revision */
+            revision: string;
         };
         /** SongRequestSettings */
         SongRequestSettings: {
@@ -7862,6 +8105,19 @@ export interface components {
             id: number;
             /** Source Key */
             source_key?: string | null;
+        };
+        /** StoryEvent */
+        StoryEvent: {
+            /** Character Version */
+            character_version: number;
+            /** Id */
+            id: string;
+            /** Observed At */
+            observed_at: number;
+            /** Public */
+            public: boolean;
+            /** Text */
+            text: string;
         };
         /** TaskControl */
         TaskControl: {
@@ -8350,6 +8606,31 @@ export interface components {
             longitude: number;
             /** Name */
             name: string;
+        };
+        /** WorldOverview */
+        WorldOverview: {
+            /** Account Id */
+            account_id: string;
+            /** Activity */
+            activity: string;
+            /** As Of */
+            as_of: number;
+            /** Character Id */
+            character_id: string;
+            /** Character Version */
+            character_version: number;
+            /** Experiences */
+            experiences: components["schemas"]["OwnerExperience"][];
+            /** Next Intent */
+            next_intent: string;
+            /** People */
+            people: components["schemas"]["PersonState"][];
+            /** Stories */
+            stories: components["schemas"]["StoryEvent"][];
+            /** Story Enabled */
+            story_enabled: boolean;
+            /** Timezone */
+            timezone: string;
         };
     };
     responses: never;
@@ -11931,6 +12212,290 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_image_trials_api_v1_agent_observations_image_trials_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageTrialList"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_image_trial_api_v1_agent_observations_image_trials__artifact_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    review_image_trial_api_v1_agent_observations_image_trials__artifact_id__review_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageTrialReview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageTrialList"];
                 };
             };
             /** @description Invalid request parameters */
@@ -41806,6 +42371,194 @@ export interface operations {
             };
         };
     };
+    get_memory_sharing_api_v1_persona_memory_sharing_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharingOptions"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_memory_sharing_api_v1_persona_memory_sharing_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SharingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharingOptions"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     pet_options_api_v1_persona_pets__character_id__get: {
         parameters: {
             query?: never;
@@ -42598,6 +43351,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_persona_world_api_v1_persona_world_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldOverview"];
                 };
             };
             /** @description Invalid request parameters */

@@ -9,6 +9,7 @@ import { ManageMemoriesModal } from "./ManageMemoriesModal";
 import { MemorySummaryDialog } from "./MemorySummaryDialog";
 import styles from "./Personalization.module.css";
 import { RecentEventsDialog } from "./RecentEventsDialog";
+import { WorldStatePanel } from "./WorldStatePanel";
 import {
   editableCard,
   MEMORIES_CHANGED_EVENT,
@@ -751,6 +752,9 @@ export function PersonalizationPage() {
           重新读取记忆设置
         </button>
 
+        <WorldStatePanel
+          scopeKey={JSON.stringify([status?.account_id, activeCharacterId, status?.character?.version, scopeVersion, preference?.enabled])}
+        />
         {/* Real Always-On Activity State Card */}
         {(activityState || activityError) && (
           <section className={styles.rowsCard} id="activity-state-card" aria-label="真实在途生活态">

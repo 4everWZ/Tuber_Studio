@@ -12,7 +12,7 @@ import {
 } from "../types";
 import { callTranscription, type CallTranscriptionController } from "./callTranscription";
 import { FinalUtterances, type RealtimeConversationEvent } from "./FinalUtterances";
-import { guardCall } from "./guardCall";
+import { callUse, guardCall } from "./guardCall";
 import { PortraitPlayback, type PortraitUiState } from "./PortraitPlayback";
 import { PrivatePlayback, type CallPlaybackController, type RealtimeAudioEvent } from "./PrivatePlayback";
 import type { TranscriptRecord, TranscriptReviewConfig } from "./TranscriptReviewPanel";
@@ -374,11 +374,7 @@ export function usePrivateCallSession({
         call.scope = config.call_scope;
         call.callContext = config.voice_context ?? null;
 
-        const use = config.memory_use
-          ? config.topic_source
-            ? { ...config.memory_use, topic_source: config.topic_source }
-            : config.memory_use
-          : null;
+        const use = callUse(config);
 
         const invalidate = (reason: string) => {
           if (currentRef.current !== call) return;
@@ -401,17 +397,10 @@ export function usePrivateCallSession({
         const validateMemory = async (): Promise<boolean> => {
           if (!use) return true;
           try {
-            if (config.topic_source) {
-              await apiPost<"/api/v1/agent/private-call/memory-validate", unknown, typeof use>(
-                "/api/v1/agent/private-call/memory-validate",
-                { body: use, signal: call.abort.signal }
-              );
-            } else {
-              await apiPost<"/api/v1/agent/memory/validate", unknown, typeof use>(
-                "/api/v1/agent/memory/validate",
-                { body: use, signal: call.abort.signal }
-              );
-            }
+            await apiPost<"/api/v1/agent/private-call/memory-validate", unknown, typeof use>(
+              "/api/v1/agent/private-call/memory-validate",
+              { body: use, signal: call.abort.signal }
+            );
             return currentRef.current === call;
           } catch (error) {
             invalidate(error instanceof ApiError && error.status === 409 ? "changed" : "closed");
