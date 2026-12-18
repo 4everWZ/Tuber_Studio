@@ -8,6 +8,7 @@ from ..agent.observations.registry import (
     ObservationPluginRegistry,
     register_builtin_observation_plugins,
 )
+from ..agent.skills.comment_command import VideoCommentCommand
 from ..agent.skills.video_plugins import register_all_video_plugins
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
@@ -116,6 +117,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
 
     for domain in _GENERIC_DOMAINS:
         hub.register_registry(domain, PluginRegistry(domain, store=store))
+    hub.get_registry("skill").register(VideoCommentCommand(runtime))
 
     assets_root = getattr(getattr(runtime, "settings", None), "root", None)
     register_all_video_plugins(hub, assets_root=assets_root, store=store)

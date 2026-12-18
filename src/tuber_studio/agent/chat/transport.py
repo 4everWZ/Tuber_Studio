@@ -36,6 +36,7 @@ from .models import (
     chat_model_provider,
     verify_call,
 )
+from .owner_commands import owner_command
 from .sse_events import calm_constraint_message, emit_tool_activity
 
 logger = logging.getLogger("uvicorn.error").getChild("chat_transport")
@@ -402,6 +403,16 @@ class ChatTransport:
                 ):
                     raise HTTPException(409, "该请求已绑定其他对话")
                 return ctx.visible(result)
+
+            if not call_origin and not call_task:
+                command = await owner_command(ctx, data, request_id, char, account, pending, self._model)
+                if command is not None:
+                    with ctx.store.db as database:
+                        self._record_turn(
+                            database, command, request_id, data.message, ChatIntent(action="chat"),
+                            char, display_name, submission, call_origin,
+                        )
+                    return ctx.visible(command)
 
             uses_model_card = getattr(chat_model_provider(runtime), "uses_model_card", False)
             routing_active = turn_router.routing_client(runtime) is not None or has_assistant_model

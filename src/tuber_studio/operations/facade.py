@@ -17,6 +17,8 @@ from .channels.attachments.attachments import (
 from .channels.attachments.attachments import (
     decision as image_decision,
 )
+from .channels.comments.assignment import CommentOrder, assign_comment
+from .channels.comments.assignment import receipt_view as comment_assignment_receipt
 from .channels.comments.timeline import (
     COMMENT_ID,
     VIDEO_ID,
@@ -884,6 +886,9 @@ def find_write_attempt_by_intent(target, *, account_id: str, character_id: str, 
 
 __all__ = [
     "BrowsingPolicy",
+    "CommentOrder",
+    "assign_comment",
+    "comment_assignment_receipt",
     "COMMENT_ID",
     "CORRECTED_VIDEOS",
     "DynamicsPolicy",

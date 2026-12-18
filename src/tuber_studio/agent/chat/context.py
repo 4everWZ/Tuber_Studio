@@ -621,6 +621,9 @@ class ChatContext:
         publication_scope = result.get("publication_scope")
         if publication_scope is not None and publication_scope != self.binding(self.runtime.character):
             return {"reply_text": "请切回当时的账号和角色查看稿件。", "card": None}
+        if "owner_command_receipt" in result:
+            from .owner_commands import refresh_owner_receipt
+            result = refresh_owner_receipt(self, result)
         if reference := result.get("task_reference"):
             artifact = result.get("task_artifact")
             if not self.task_history.read(reference, artifact):
@@ -667,7 +670,7 @@ class ChatContext:
                 "owner_source", "execution_scope", "conversation_objects", "object_scope", "direct_context",
                 "publication_scope", "call_origin", "task_origin", "lookup_items", "lookup_candidates",
                 "lookup_request", "lookup_chosen", "recalled_sources", "recall_scope", "recall_history",
-                "recall_audit",
+                "recall_audit", "owner_command_receipt",
             }
         }
         card = result.get("card")
