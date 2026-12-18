@@ -9,12 +9,16 @@ from ..agent.observations.registry import (
     register_builtin_observation_plugins,
 )
 from ..agent.skills.comment_command import VideoCommentCommand
+from ..agent.skills.video_activity import VideoActivityPlugin
 from ..agent.skills.video_plugins import register_all_video_plugins
+from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..live.plugins.registry import LivePluginRegistryAdapter
+from ..live.session.agenda import LiveActivityPlugin
+from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.memory.observations import ObservationLedger
 
@@ -75,6 +79,12 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     """Build and populate the unified L0 PluginHub for a Runtime instance."""
     store = getattr(runtime, "store", None)
     hub = PluginHub()
+    activities: PluginRegistry[ActivityPlugin] = PluginRegistry("activity", store=store)
+    for activity in (DiscoveryActivityPlugin, InteractionActivityPlugin, LiveActivityPlugin):
+        activities.register(activity(runtime))
+    if getattr(store, "db", None) is not None:
+        activities.register(VideoActivityPlugin(runtime))
+    hub.register_registry("activity", activities)
 
     channel_registry = ChannelPluginRegistry(store=store)
     register_builtin_channel_plugins(

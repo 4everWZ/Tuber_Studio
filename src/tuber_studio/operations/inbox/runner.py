@@ -117,6 +117,7 @@ class InboxRunner:
         delay = max(1, browsing.effective().get("notification_interval_seconds", 60))
         if (
             not browsing.operations.accepting_work
+            or not browsing.operations.permits("interaction")
             or not browsing.inbox_enabled()
             or not browsing.account
             or browsing.operations.draining

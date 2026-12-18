@@ -135,6 +135,7 @@ def canonical_intent(platform, resource, source, character_id):
 class OperationsControl:
     def __init__(self, store):
         self.store = store
+        self.agenda = None
         self.starting = False
         self.draining = False
         self.last_send_error = None
@@ -299,6 +300,8 @@ class OperationsControl:
                     self.store.db.execute(
                         "INSERT OR REPLACE INTO kv VALUES('browsing_policy',?)", (json.dumps(synced_browsing),)
                     )
+        if self.agenda and (old["enabled"] != value["enabled"] or old["emergency"] != value["emergency"]):
+            self.agenda.wake()
         return self.policy()
 
     def base_account_limits(self):
@@ -312,6 +315,9 @@ class OperationsControl:
         ov_limits = {k: quotas_ov[k] for k in ("max_per_hour", "max_per_day") if k in quotas_ov}
         return base | ov_limits
 
+    def permits(self, capability):
+        return not self.agenda or self.agenda.permits(capability)
+
     def effective(self, channel, base):
         result = dict(base)
         policy = self.policy()
@@ -319,6 +325,15 @@ class OperationsControl:
             for key in AUTOMATIC_SWITCHES.get(channel, ()):
                 if key in result:
                     result[key] = False
+        elif self.agenda:
+            if channel == "browsing" and not self.permits("exploration"):
+                result["discovery_enabled"] = False
+            if not self.permits("interaction"):
+                for key in ("auto_reply", "auto_send", "mention_reply_enabled", "message_reply_enabled"):
+                    if key in result:
+                        result[key] = False
+            if channel == "dynamics" and not self.permits("exploration"):
+                result["enabled"] = False
         return result
 
     def assert_review_writable(self, account_id):
@@ -329,6 +344,11 @@ class OperationsControl:
 
     def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None):
         self.assert_review_writable(account_id)
+        if automatic and self.agenda:
+            # Both discovery and direct interaction can produce public comments.
+            permitted = self.permits("exploration") if channel == "dynamics" else self.permits("interaction")
+            if not permitted and not (channel == "comments" and self.permits("exploration")):
+                raise ValueError("当前日程暂缓自动发送，保留草稿")
         if automatic and self.draining:
             raise ValueError("运营正在收尾，保留待发送草稿")
         return self.assert_authorized(automatic=automatic, channel=channel, account_id=account_id,

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 import psutil
 
+from ..agent.agenda.service import AgendaService
 from ..agent.goals import AlwaysOnGoalRunner
 from ..agent.goals.execution import GoalExecutionService, GoalTaskControls
 from ..agent.heartbeat import HeartbeatService
@@ -127,6 +128,8 @@ class Runtime:
         )
         self.live_facade = create_live_facade(self.live)
         self.plugins = build_runtime_plugin_hub(self)
+        self.agenda = AgendaService(self, lambda: business_timezone(getattr(self, "browsing", None)))
+        self.operations.agenda = self.agenda
         self.fictional_life = FictionalLifeService(store, calendar=self.plugins.get_registry("observation").calendar)
         self.visual_provider = None
         self.tool_registry = build_default_tool_registry(
@@ -480,6 +483,7 @@ class Runtime:
             pass
 
     async def close(self):
+        await self.agenda.close()
         await self.heartbeat.close()
         await self.operation_images.close()
         tasks = [

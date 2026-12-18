@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 import psutil
 
+from ...core.activity import ActivityYield
 from ...core.errors import SendLimitReached
 from ...core.meter import BrowsingBudgetDeferred
 from ...core.store import dump
@@ -108,7 +109,9 @@ async def execute(browsing, row, notifications_only):
             status = "partial" if metrics["failures"] else "completed"
     except (asyncio.CancelledError, Exception) as error:
         stopping = not row["preview"] and not browsing.operations.policy()["enabled"]
-        if isinstance(error, asyncio.CancelledError) or stopping:
+        if isinstance(error, ActivityYield) and not stopping:
+            status, task_error = "paused", str(error)
+        elif isinstance(error, asyncio.CancelledError) or stopping:
             status = (
                 "paused"
                 if browsing.operations.draining and not browsing.operations.policy()["emergency"]

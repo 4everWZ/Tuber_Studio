@@ -40,6 +40,7 @@ from .routes import (
     register_system_routes,
     register_video_production_routes,
 )
+from .routes.agenda import register_agenda_routes
 from .runtime import Runtime
 from .web_mount import WebMount
 
@@ -104,6 +105,7 @@ def register_all_routes(
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_plugin_routes(app, runtime, auth)
     register_persona_routes(app, settings, runtime, store, comments, memes, auth.require_admin)
+    register_agenda_routes(app, runtime, auth.require_admin)
     register_operations_routes(
         app, runtime, store, account, comments, browsing, dynamics, messages, auth.require_admin
     )

@@ -118,7 +118,8 @@ class DirectMessages(
         return self.account.display_account_id()
 
     def _processing_authorized(self):
-        return self.policy()["enabled"] and self.operations_resumed and self.operations.policy()["enabled"]
+        return (self.policy()["enabled"] and self.operations_resumed
+                and self.operations.policy()["enabled"] and self.operations.permits("interaction"))
 
     def _schedule(self, identity, automatic):
         if identity in self._scheduled:

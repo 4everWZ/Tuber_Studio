@@ -234,7 +234,7 @@ class OperationSchedules:
             "closeout_runs": self.closeouts.list(row["id"]),
         }
 
-    def _notify_override_change(self) -> None:
+    def notify_admission_change(self) -> None:
         if hasattr(self.service, "sync_comment_transport"):
             self.service.sync_comment_transport()
         for attr in ("changed", "interactions_changed", "notification_schedule"):
@@ -281,10 +281,10 @@ class OperationSchedules:
         )
         if patch:
             layer.apply_session_patch(patch, scope="schedule", schedule_id=schedule_id, replace=True)
-            self._notify_override_change()
+            self.notify_admission_change()
         elif (layer.active() or {}).get("schedule_id") == schedule_id:
             layer.clear()
-            self._notify_override_change()
+            self.notify_admission_change()
 
     def _clear_overrides_for_ended(self, ended_rows: list[dict]) -> None:
         layer = getattr(self.service, "overrides", None)
@@ -309,10 +309,10 @@ class OperationSchedules:
                 layer.apply_session_patch(
                     other_patch, scope="schedule", schedule_id=other["id"], replace=True
                 )
-                self._notify_override_change()
+                self.notify_admission_change()
                 return
         layer.clear()
-        self._notify_override_change()
+        self.notify_admission_change()
 
     def update_session_override(
         self, schedule_id: str, patch: dict[str, Any], *, replace: bool = False
@@ -414,7 +414,7 @@ class OperationSchedules:
                         )
                     else:
                         layer.clear()
-                    self._notify_override_change()
+                    self.notify_admission_change()
                 raise
 
     async def create(self, payload: dict | OperationScheduleCreate, *, now: float | None = None) -> dict:

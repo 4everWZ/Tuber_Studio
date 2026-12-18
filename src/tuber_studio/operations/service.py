@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+from ..core.activity import ActivityYield
 from ..core.store import dump
 from ..core.turns import operation_checkpoint, operation_lane
 from ..infra.inference.providers import public_error
@@ -513,6 +514,12 @@ class OperationsService:
     def check_step(self, row):
         if self.operations.draining and not row["preview"]:
             raise asyncio.CancelledError("自主运营收尾，保留当前进度")
+        if not row["preview"]:
+            config = row["config"]
+            if config.get("interaction_only") and not self.operations.permits("interaction"):
+                raise ActivityYield("互动已让出，保留收件")
+            if (config.get("video_only") or config.get("revisit_only")) and not self.operations.permits("exploration"):
+                raise ActivityYield("探索已让出，保留观看进度")
 
     def _check_round(self, row):
         current = self.runtime.character

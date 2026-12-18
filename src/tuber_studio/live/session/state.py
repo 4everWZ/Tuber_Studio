@@ -742,6 +742,8 @@ class LiveSessionState:
         self.last_activity = time.monotonic()
         self.wake.set()
         self.online_songs.sync()
+        if agenda := getattr(self.runtime, "agenda", None):
+            agenda.wake()
         return self.runtime.status()
 
     async def activate(self, character_id, version=None):
