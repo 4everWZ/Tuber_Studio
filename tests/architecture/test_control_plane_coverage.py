@@ -257,7 +257,9 @@ def test_control_plane_model_field_coverage(coverage: DomainCoverageSpec) -> Non
             binding_key = f"{cls_name}.{field_name}"
             spec = bound.get(binding_key)
             if coverage.domain == "system" and spec:
-                assert spec.read_only and spec.allowed_scopes == ["persistent"]
+                # The narration speed is an explicitly owner-editable system policy.
+                assert spec.read_only == (binding_key != "VideoProductionPolicy.default_narration_speed")
+                assert spec.allowed_scopes == ["persistent"]
                 assert spec.value_schema == TypeAdapter(model_cls.model_fields[field_name].rebuild_annotation()).json_schema()
             if spec is None and binding_key not in internal_only:
                 uncovered.append(binding_key)

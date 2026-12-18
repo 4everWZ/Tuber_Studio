@@ -31,7 +31,8 @@ def _fixed_inputs(job):
         if cue.get("audio_file") and cue.get("line_id")
     )
     uploads = {k: v for k, v in assets.items() if k.startswith("uploads/")}
-    return manifest.get("template_versions"), manifest.get("voice_key"), voices, uploads
+    speed = manifest.get("narration_speed", 1.0) if manifest.get("voice_key") else None
+    return manifest.get("template_versions"), manifest.get("voice_key"), speed, voices, uploads
 
 
 class Experiments:

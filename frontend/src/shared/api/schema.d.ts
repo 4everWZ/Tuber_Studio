@@ -9411,6 +9411,8 @@ export interface components {
          * @description HTTP payload for generating TTS audio, manifest, and Remotion project.
          */
         VideoGenerateBody: {
+            /** Narration Speed */
+            narration_speed?: number | null;
             /** Plan */
             plan?: {
                 [key: string]: unknown;
@@ -9497,6 +9499,8 @@ export interface components {
             default_include_avatar?: boolean | null;
             /** Default Line Pause Seconds */
             default_line_pause_seconds?: number | null;
+            /** Default Narration Speed */
+            default_narration_speed?: number | null;
             /** Default Scene Pause Seconds */
             default_scene_pause_seconds?: number | null;
             /** Default Width */

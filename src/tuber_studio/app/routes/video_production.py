@@ -12,6 +12,7 @@ from pydantic import Field
 from ...agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
 from ...agent.skills.remotion_video import (
     GenerateRemotionProjectArgs,
+    NarrationSpeed,
     PlanVideoScriptArgs,
     RenderRemotionVideoArgs,
     StageOrPublishVideoArgs,
@@ -57,6 +58,7 @@ class VideoGenerateBody(StrictModel):
 
     tts_mode: Literal["omni_speech", "dry_run"] = "omni_speech"
     reference_voice_id: str | None = Field(default=None, max_length=80)
+    narration_speed: NarrationSpeed | None = None
     plan: dict[str, Any] | None = None
 
 
@@ -214,6 +216,7 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
                     plan=body.plan,
                     tts_mode=body.tts_mode,
                     reference_voice_id=body.reference_voice_id,
+                    narration_speed=body.narration_speed,
                 )
             )
         except ValueError as exc:

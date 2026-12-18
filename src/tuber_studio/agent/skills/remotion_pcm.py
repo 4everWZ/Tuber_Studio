@@ -41,6 +41,29 @@ def _pad_pcm_to_frames(spec: tuple[int, int, int], pcm: bytes, target_frames: in
 ORIGINAL_SPEC = (2, 2, 48000)
 
 
+async def narration_tempo(wav: bytes, speed: float) -> bytes:
+    """Apply pitch-preserving tempo to synthesized narration before frame alignment."""
+    if speed == 1.0:
+        return wav
+    spec, _, _ = _read_wav_pcm(wav)
+    try:
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "wav", "-i", "pipe:0",
+                "-af", f"atempo={speed}", "-f", "s16le", "pipe:1",
+            ],
+            input=wav,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        raise ValueError("讲述配音变速需要可用的 FFmpeg") from exc
+    if result.returncode or not result.stdout:
+        raise ValueError("讲述配音变速失败")
+    return _concat_wav_pcm((spec[0], 2, spec[2]), [result.stdout])
+
+
 async def stereo_pcm(*, path=None, wav=None):
     """Use the replay codec's stereo format for both voices and cuts in a mixed project."""
     source = (

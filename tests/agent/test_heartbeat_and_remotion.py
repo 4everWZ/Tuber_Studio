@@ -433,7 +433,7 @@ def test_remotion_source_isolation_schema_and_alignment(settings, tmp_path):
         assert planned["ok"] is True
         job_id = planned["job_id"]
 
-        project = await generate_remotion_project(skill, {"job_id": job_id, "tts_mode": "dry_run"})
+        project = await generate_remotion_project(skill, {"job_id": job_id, "tts_mode": "dry_run", "narration_speed": 1.0})
         assert project["ok"] is True
         # (0.8s + 1.2s)*2 = 4.0s speech + 2*0.45s line pause + 0.75s scene pause + 0.60s outro hold = 6.25s (~188 frames @ 30fps)
         assert project["total_frames"] >= 185

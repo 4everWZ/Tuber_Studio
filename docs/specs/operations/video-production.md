@@ -54,7 +54,7 @@
 
 ### 2.2 Audio-First 节拍同步、包络闪避与视觉质检
 
-1. **Audio-First 对齐与包络提取：** 逐句调用 TTS 合成 WAV，读取实测帧数并填充气口停顿；随后通过 `extract_audio_envelope` 计算逐帧平滑语音包络 `audioEnvelope[]`，在 Remotion 中驱动 BGM 自动闪避（说话时压低至 `~0.07`，停顿/章节过门升至 `~0.22`）与浮动 `AquaOverlay` 声纹光环。
+1. **Audio-First 对齐与包络提取：** 逐句调用 TTS 合成 WAV，使用保留音高的 FFmpeg `atempo` 调整讲述语速（默认 1.25 倍，允许 0.5–2 倍），读取变速后的实测音频帧数并填充气口停顿；随后通过 `extract_audio_envelope` 计算逐帧平滑语音包络 `audioEnvelope[]`，在 Remotion 中驱动 BGM 自动闪避（说话时压低至 `~0.07`，停顿/章节过门升至 `~0.22`）与浮动 `AquaOverlay` 声纹光环。原声镜头保留裁切后的真实时码与音轨。工作台「环境就绪度与制片策略」及 Chat 持久控制项 `system.video.default_narration_speed` 共用策略。生成接口和工具允许传 `narration_speed` 覆盖当次讲述速度，工程清单记录实际倍率；变速参与配音复用身份，盲评副本默认沿用源工程速度。历史未记录速度的音轨按 1 倍认定。
 2. **多音效与 BGM 套件：** `prepare_bgm_and_sfx_kit` 优先通过 `VideoPluginHub.audio_packs`（如 `FilesystemAudioPackPlugin` 读取 `assets/bgm/<pack_id>/pack.json` 并经符号链接校验）加载自定义套件，缺失或未配置时复用 `assets/bgm/*.wav` 或合成 Lo-fi 和弦铺底与 5 路短音效（`transition`、`whoosh`、`pop`、`chime`、`chapter_hit`）。
 3. **媒体槽位与 Contact Sheet / VLM 审片：** 工程生成阶段通过 `VideoPluginHub.media_slots`（如 `VisualDirectorMediaSlotPlugin` 以 `video_asset` 渠道生成 `1344x768` / `768x1344` 封面或 B-roll，并在未启用生图或后端不可用时无阻塞跳过）；渲染后处理阶段调用 `extract_scene_contact_sheet` 为每个分镜截取 45% 位置代表帧并拼合 `contact_sheet.png`（通过 `/api/v1/operations/videos/{job_id}/media/contact_sheet` 提供预览），支持触发非阻塞 `POST /api/v1/operations/videos/{job_id}/visual-review` 检查版式与单调性风险。
 

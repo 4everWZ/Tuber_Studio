@@ -184,6 +184,32 @@ async def test_pet_selection_via_control_plane_is_replayable_and_rejects_charact
     assert replay_other.status_code == 409
 
 
+async def test_video_narration_speed_from_chat_and_workbench(studio, monkeypatch):
+    runtime, client = studio
+    videos = "/api/v1/operations/videos"
+    target = "system.video.default_narration_speed"
+
+    async def generate(messages, schema, **options):
+        if schema["title"] == "TurnRoute":
+            return {"route": "direct_action", "action": "configure_control", "control_domains": ["system"],
+                    "control_scope_hint": "persistent"}
+        assert schema["title"] == "ControlBatch"
+        return {"scope": "persistent", "scope_source": "explicit", "ops": [
+            {"domain": "system", "target": target, "value": 1.75},
+        ]}
+
+    monkeypatch.setattr(runtime.llm, "generate_assistant_json", generate, raising=False)
+    (await client.put(videos + "/policy", json={"default_narration_speed": 1.5})).raise_for_status()
+    before = runtime.remotion_skill.policy().model_dump()
+    body = turn("把视频讲述的默认配音速度调为1.75倍")
+    updated = (await client.post("/api/v1/agent/chat", json=body)).raise_for_status().json()
+    assert updated["card"]["type"] == "control_receipt"
+    diff = next(item for item in updated["card"]["data"]["diffs"] if item["target"] == target)
+    assert diff["before"] == 1.5 and diff["after"] == 1.75
+    assert (await client.get(videos)).json()["policy"] == before | {"default_narration_speed": 1.75}
+    assert (await client.post("/api/v1/agent/chat", json=body)).json() == updated
+
+
 async def test_mixed_t0_and_t2_request_splits_t2_without_regex_block(studio, monkeypatch):
     runtime, client = studio
     memory_before = runtime.daily_memory.preference(runtime.memory_organizer.scope())

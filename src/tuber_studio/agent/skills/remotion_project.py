@@ -22,6 +22,9 @@ def _stamp(path):
 def _voice_key(skill, args, char):
     profile = args.reference_voice_id or char.get("voice_profile")
     key = [args.tts_mode, profile, char.get("id"), char.get("version")]
+    # Keep the original identity of legacy, unmodified 1x tracks.
+    if args.narration_speed != 1.0:
+        key.extend(["tempo", args.narration_speed])
     settings = getattr(skill.runtime, "settings", None)
     if callable(skill.tts_fn):
         key.append("callback")
@@ -100,7 +103,7 @@ class VideoProjectMixin:
         wav = await self._synthesize_line_wav(
             line.text, tts_mode=args.tts_mode, voice_id=args.reference_voice_id
         )
-        return wav, False
+        return await pcm_tools.narration_tempo(wav, args.narration_speed), False
 
     async def _prepare_project(
         self, args, char, char_id, effective_char_id, job, job_id, project_dir, plan, hub, catalog, originals
@@ -125,6 +128,11 @@ class VideoProjectMixin:
                 row = self.store.one("SELECT bindings FROM remotion_fork_audio WHERE job_id=?", (job_id,))
                 if row:
                     previous = json.loads(row["bindings"])
+            if args.narration_speed is None:
+                speed = self.policy().default_narration_speed
+                if job and job["planner_source"] == "fork" and previous.get("voice_key"):
+                    speed = previous.get("narration_speed", 1.0)
+                args = args.model_copy(update={"narration_speed": speed})
             voice_key = _voice_key(self, args, char) if any(s.lines for s in plan.scenes) else None
             cached_lines = {
                 c["line_id"]: c for c in previous.get("cues", []) if previous.get("voice_key") == voice_key
@@ -395,6 +403,7 @@ class VideoProjectMixin:
                 "total_frames": max(1, cursor_frame),
                 "total_duration_seconds": round(cursor_seconds, 4),
                 "voice_key": voice_key,
+                "narration_speed": args.narration_speed if used_lines else None,
                 "reused_lines": reused_lines,
                 "template_versions": _template_versions(hub, plan),
                 "tts_mode": args.tts_mode if used_lines else "original",
@@ -422,7 +431,7 @@ class VideoProjectMixin:
             }
             _ra._write_json(manifest_path, manifest)
             _ra.stage_remotion_scaffold(self.studio_dir, project_dir)
-            project_hash = content_hash({"plan": plan.model_dump(mode="json"), "props": props_payload})
+            project_hash = content_hash({"plan": plan.model_dump(mode="json"), "props": props_payload, "voice_key": voice_key})
             self.verify_topic_source(job)
             if source_bindings and self._bind_originals(plan) != source_bindings:
                 raise ValueError("原声素材已变化，请重新生成")

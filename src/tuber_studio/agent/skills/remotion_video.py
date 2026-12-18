@@ -70,10 +70,13 @@ __all__ = [
 ]
 
 VIDEO_PRODUCTION_POLICY_KEY = "video_production_policy"
+DEFAULT_NARRATION_SPEED = 1.25
+NarrationSpeed = Annotated[float, Field(ge=0.5, le=2.0)]
 DEFAULT_VIDEO_PRODUCTION_POLICY = {
     "publish_mode": "preview_review", "auto_publish_enabled": False, "default_fps": 30, "default_width": 1920,
     "default_height": 1080, "default_include_avatar": True, "default_bgm_enabled": True,
     "default_line_pause_seconds": DEFAULT_LINE_PAUSE_SECONDS, "default_scene_pause_seconds": DEFAULT_SCENE_PAUSE_SECONDS,
+    "default_narration_speed": DEFAULT_NARRATION_SPEED,
     "max_render_concurrency": 4, "render_timeout_seconds": 1800.0, "upload_timeout_seconds": 600.0,
 }
 _ALLOWED_PUBLIC_KINDS = frozenset({"watched_video", "public_incident", "operator_topic", "web_research", "public_memory", "public_comment", "observation", "highlight"})
@@ -130,6 +133,7 @@ class VideoProductionPolicy(StrictModel):
     default_bgm_enabled: bool = True
     default_line_pause_seconds: float = Field(default=DEFAULT_LINE_PAUSE_SECONDS, ge=0.0, le=2.0)
     default_scene_pause_seconds: float = Field(default=DEFAULT_SCENE_PAUSE_SECONDS, ge=0.0, le=3.0)
+    default_narration_speed: NarrationSpeed = DEFAULT_NARRATION_SPEED
     max_render_concurrency: int = Field(default=4, ge=1, le=4)
     render_timeout_seconds: float = Field(default=1800.0, ge=5.0, le=3600.0)
     upload_timeout_seconds: float = Field(default=600.0, ge=5.0, le=3600.0)
@@ -171,6 +175,7 @@ class GenerateRemotionProjectArgs(StrictModel):
     plan: dict[str, Any] | None = Field(default=None, description="可选显式传入的 VideoScriptPlan 对象。")
     tts_mode: Literal["omni_speech", "dry_run"] = Field(default="omni_speech", description="配音模式：omni_speech 或 dry_run。")
     reference_voice_id: str | None = Field(default=None, max_length=80, description="可选指定参考音色 ID。")
+    narration_speed: NarrationSpeed | None = Field(default=None, description="讲述配音速率（0.5–2 倍），默认使用视频策略；盲评副本沿用原声速率。")
 
 
 def assert_public_video_sources(
@@ -304,12 +309,13 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
     def configure_policy(self, patch: dict[str, Any]) -> VideoProductionPolicy:
         if not isinstance(patch, dict) or set(patch) - set(VideoProductionPolicy.model_fields):
             raise ValueError("未知的视频制作策略字段")
-        updated = VideoProductionPolicy.model_validate(self.policy().model_dump() | patch)
-        if {"default_width", "default_height"}.intersection(patch):
-            dimensions = (updated.default_width, updated.default_height)
-            if _rp.resolve_aspect_dimensions(None, *dimensions)[:2] != dimensions:
-                raise ValueError("请同时指定一组有效的视频宽度和高度")
-        self.store.set(VIDEO_PRODUCTION_POLICY_KEY, updated.model_dump())
+        with self.store._lock:
+            updated = VideoProductionPolicy.model_validate(self.policy().model_dump() | patch)
+            if {"default_width", "default_height"}.intersection(patch):
+                dimensions = (updated.default_width, updated.default_height)
+                if _rp.resolve_aspect_dimensions(None, *dimensions)[:2] != dimensions:
+                    raise ValueError("请同时指定一组有效的视频宽度和高度")
+            self.store.set(VIDEO_PRODUCTION_POLICY_KEY, updated.model_dump())
         return updated
 
     def _update_job(self, job_id: str, **fields: Any) -> None:

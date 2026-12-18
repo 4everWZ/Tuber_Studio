@@ -241,6 +241,7 @@ class OriginalMediaMixin:
                     if tracks:
                         bindings = {
                             "voice_key": source["manifest"]["voice_key"],
+                            "narration_speed": source["manifest"].get("narration_speed", 1.0),
                             "cues": _copy_tracks(tracks, target),
                         }
                     for item in uploads:

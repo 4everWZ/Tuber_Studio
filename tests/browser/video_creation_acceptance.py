@@ -20,6 +20,16 @@ def check(origin, token, evidence):
             page.locator("#login-form button").click()
             page.locator("#workspace-sidebar").wait_for()
             page.goto(origin + "/#videos")
+            page.get_by_text("环境就绪度与制片策略（Remotion / FFmpeg / 渲染浏览器 / 发布闸门）").click()
+            speed = page.get_by_label("默认讲述配音速度（倍）")
+            expect(speed).to_have_value("1.25")
+            speed.fill("1.5")
+            with page.expect_response(lambda r: r.url.endswith("/videos/policy") and r.request.method == "PUT") as changed:
+                page.get_by_role("button", name="保存策略").click()
+            assert changed.value.ok and changed.value.json()["policy"]["default_narration_speed"] == 1.5
+            page.reload()
+            page.get_by_text("环境就绪度与制片策略（Remotion / FFmpeg / 渲染浏览器 / 发布闸门）").click()
+            expect(speed).to_have_value("1.5")
             panel = page.get_by_role("region", name="自主选题")
             panel.get_by_role("button", name="登记公开线索").click()
             panel.get_by_label("公开兴趣或调查线索").fill("公开的门牌设计调查")
@@ -43,6 +53,12 @@ def check(origin, token, evidence):
                 panel.get_by_role("button", name="按此选题策划").click()
             assert planned.value.ok, planned.value.text()
             expect(page.get_by_role("region", name="自主构思")).to_be_visible()
+            page.get_by_label("配音模式").select_option("dry_run")
+            with page.expect_response(lambda r: r.url.endswith("/generate")) as generated:
+                page.get_by_role("button", name="生成工程与配音").click()
+            assert generated.value.ok, generated.value.text()
+            assert generated.value.json()["job"]["manifest"]["narration_speed"] == 1.5
+            expect(page.get_by_text("讲述配音速度 1.5 倍")).to_be_visible()
             page.goto(origin + "/#videos/replay")
             scope = page.locator("#replay-studio")
             scope.get_by_role("button", name="录播设置").click()
@@ -114,6 +130,8 @@ def test_video_ui_browser_roundtrip(settings, monkeypatch, tmp_path):
 
     def verify(runtime):
         jobs = runtime.remotion_skill.list_jobs()
+        assert runtime.remotion_skill.policy().default_narration_speed == 1.5
+        assert any((item.get("manifest") or {}).get("narration_speed") == 1.5 for item in jobs)
         job = next(item for item in jobs if item["plan"]["scenes"][0].get("original"))
         assert job["plan"]["scenes"][0]["original"]["end_ms"] == 1400
         assert all(not item["receipt"] for item in jobs)

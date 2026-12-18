@@ -8,8 +8,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tests.support.operations_helpers import ControlledPlatform
-from tuber_studio.agent.control import SystemControlProvider
+from tuber_studio.agent.control import ControlAuditStore, ControlPlaneEngine, ControlRegistry, SystemControlProvider
 from tuber_studio.app import create_app
+from tuber_studio.core.control_plane import ControlBatch, ControlOp
 
 
 def test_video_policy_projection_and_plan_orientation_round_trip(settings):
@@ -18,7 +19,8 @@ def test_video_policy_projection_and_plan_orientation_round_trip(settings):
     system = SystemControlProvider()
     with TestClient(app, headers={"Authorization": "Bearer " + settings.admin_token}) as client:
         runtime = app.state.runtime
-        policy = {"default_width": 1080, "default_height": 1920}
+        assert client.get(videos).json()["policy"]["default_narration_speed"] == 1.25
+        policy = {"default_width": 1080, "default_height": 1920, "default_narration_speed": 1.5}
         saved = client.put(videos + "/policy", json=policy).raise_for_status().json()["policy"]
         assert client.put(videos + "/policy", json={"default_height": 720}).status_code == 400
         assert client.get(videos).json()["policy"] == saved
@@ -30,6 +32,19 @@ def test_video_policy_projection_and_plan_orientation_round_trip(settings):
         assert snapshot["system.heartbeat.enabled"] == runtime.heartbeat.policy().enabled
         assert "system.video.auto_publish_enabled" not in snapshot
         assert "system.video.publish_mode" not in snapshot
+        target = "system.video.default_narration_speed"
+        assert system.read_value(runtime, target) == 1.5
+        engine = ControlPlaneEngine(ControlRegistry(providers=[system]), ControlAuditStore(runtime.store))
+        batch = ControlBatch(scope="persistent", ops=[ControlOp(domain="system", target=target, value=0.75)])
+        preview = engine.preview_batch(runtime, batch)
+        assert preview.diffs[0].before == 1.5 and preview.diffs[0].after == 0.75
+        receipt = asyncio.run(engine.commit_batch(runtime, batch.model_copy(update={"optimistic_scope_hash": preview.optimistic_scope_hash}), request_id="video-speed"))
+        assert receipt.status == "applied" and receipt.undoable
+        assert client.get(videos).json()["policy"]["default_narration_speed"] == 0.75
+        assert runtime.remotion_skill.policy().default_narration_speed == 0.75
+        assert asyncio.run(engine.undo_batch(runtime, receipt.batch_id)).status == "undone"
+        assert client.get(videos).json()["policy"]["default_narration_speed"] == 1.5
+        assert client.put(videos + "/policy", json={"default_narration_speed": 2.1}).status_code == 422
 
         planned = client.post(videos + "/plan", json={"topic": "测试画幅切换"}).raise_for_status().json()
         job = f"{videos}/{planned['job_id']}"
@@ -92,6 +107,15 @@ def test_video_production_routes_full_lifecycle_and_media_serving(settings, tmp_
         assert gen_res.status_code == 200
         assert gen_res.json()["status"] == "project_ready"
         assert gen_res.json()["total_frames"] > 0
+        manifest = gen_res.json()["job"]["manifest"]
+        assert manifest["narration_speed"] == 1.25
+        slower = client.post(f"/api/v1/operations/videos/{job_id}/generate", json={"tts_mode": "dry_run", "narration_speed": 1})
+        assert slower.status_code == 200
+        slow_manifest = slower.json()["job"]["manifest"]
+        assert slow_manifest["narration_speed"] == 1.0
+        assert slow_manifest["total_frames"] > manifest["total_frames"]
+        assert slow_manifest["voice_key"] != manifest["voice_key"]
+        assert slow_manifest["reused_lines"] == []
 
         # 6. Inspect generated code/props/subtitles/audio media endpoints
         for kind, expected_ct in (

@@ -242,6 +242,7 @@ export interface VideoManifest {
   total_frames: number;
   total_duration_seconds: number;
   tts_mode?: string;
+  narration_speed?: number | null;
   cues?: VideoManifestCue[];
 }
 

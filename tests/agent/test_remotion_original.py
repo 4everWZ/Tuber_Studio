@@ -1,6 +1,7 @@
 """An original scene must be authorized, editable and audible without speech synthesis."""
 
 import json
+import base64
 import shutil
 import subprocess
 import wave
@@ -10,9 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import httpx
 
 from tuber_studio.agent.skills.remotion_assets import _build_dry_run_wav_bytes
 from tuber_studio.agent.skills.remotion_original import original_only
+from tuber_studio.agent.skills.remotion_pcm import _read_wav_pcm
 from tuber_studio.agent.skills.remotion_patches import HighlightPlanArgs
 from tuber_studio.agent.skills.remotion_review import file_digest
 from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill, VideoScriptPlan
@@ -142,6 +145,7 @@ async def test_cut_clock_real_picture_and_sound_then_reuse_unchanged_parts(runti
     manifest = skill.get_job(job_id)["manifest"]
     assert result["total_frames"] == 75
     assert manifest["tts_mode"] == "original" and not calls
+    assert manifest["narration_speed"] is None
     assert manifest["template_versions"]
     (cue,) = manifest["cues"]
     assert cue["start_frame"] == 45 and cue["duration_frames"] == 15
@@ -170,6 +174,7 @@ async def test_cut_clock_real_picture_and_sound_then_reuse_unchanged_parts(runti
     await skill.generate_remotion_project({"job_id": job_id})
     final = skill.get_job(job_id)["manifest"]
     assert calls == ["接下来"] and final["reused_lines"]
+    assert final["narration_speed"] == 1.25
     assert first == final["scenes"][0]
     assert final["scenes"][2]["original"]["video_file"] != second["original"]["video_file"]
     assert final["cues"][0]["start_frame"] >= 30
@@ -271,9 +276,11 @@ async def test_fork_reuses_qc_bound_voice_without_links_or_another_synthesis(run
     skill._update_job(key, qc_json=dump({"passed": True, "asset_versions": versions}))
     variant = before["plan"] | {"line_pause_seconds": 1}
     fork = skill.fork_plan(before, variant)
+    skill.configure_policy({"default_narration_speed": 1.5})
     prepared = await skill.generate_remotion_project({"job_id": fork["job_id"]})
     after = skill.get_job(fork["job_id"])
     assert after["manifest"]["voice_key"] == before["manifest"]["voice_key"]
+    assert after["manifest"]["narration_speed"] == before["manifest"]["narration_speed"] == 1.25
     assert after["manifest"]["reused_lines"] == ["s1_l1", "s1_l2"]
     assert calls == ["第一句", "下一句"]
     assert prepared["total_frames"] > result["total_frames"]
@@ -286,3 +293,50 @@ async def test_fork_reuses_qc_bound_voice_without_links_or_another_synthesis(run
         skill.fork_plan(before, variant)
     assert runtime.creative_space.status().reserved_bytes == 0
     assert len(skill.list_jobs()) == 2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="local media tools")
+async def test_video_tempo_preserves_raw_omni_cache_and_tone(runtime):
+    calls = []
+    raw = _build_dry_run_wav_bytes("一段用于测试语速和音高的台词")
+
+    def speech(request):
+        assert request.url.path.endswith("/audio/speech")
+        text = json.loads(request.content)["input"]
+        calls.append(text)
+        return httpx.Response(200, content=raw, headers={"X-Omni-Transcript": base64.b64encode(text.encode()).decode()})
+
+    base_url = runtime.voices.client.base_url
+    await runtime.voices.client.aclose()
+    runtime.voices.client = httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(speech))
+    plan = {
+        "title": "配音语速验证", "summary": "测试同一音色及台词", "tags": ["讲述"],
+        "include_avatar": False, "bgm_enabled": False,
+        "sources": [{"source_id": "reading", "kind": "operator_topic"}],
+        "scenes": [{"scene_id": "s1", "template": "TitleCard", "heading": "讲述",
+                    "lines": [{"line_id": "first", "text": "这段台词用于验证讲述速度"}]}],
+    }
+    skill = runtime.remotion_skill
+    result = await skill.generate_remotion_project({"plan": plan})
+    job_id = result["job_id"]
+    job = skill.get_job(job_id)
+    track = Path(job["project_dir"]) / "public" / "audio" / "first.wav"
+    normal_duration = _read_wav_pcm(raw)[2]
+    default_speed = job["manifest"]["narration_speed"]
+    default_spec, default_pcm, default_duration = _read_wav_pcm(track.read_bytes())
+    assert default_speed == 1.25
+    assert default_duration == pytest.approx(normal_duration / 1.25, abs=0.06)
+
+    await skill.generate_remotion_project({"job_id": job_id})
+    assert skill.get_job(job_id)["manifest"]["reused_lines"] == ["first"]
+    await skill.generate_remotion_project({"job_id": job_id, "narration_speed": 0.75})
+    slower = skill.get_job(job_id)["manifest"]
+    assert slower["voice_key"] != job["manifest"]["voice_key"] and not slower["reused_lines"]
+    assert _read_wav_pcm(track.read_bytes())[2] == pytest.approx(normal_duration / 0.75, abs=0.08)
+    assert calls == ["这段台词用于验证讲述速度"]
+    # The synthetic provider returns a 440 Hz tone. A change in sample rate instead
+    # of tempo would raise its pitch to 550 Hz at 1.25x speed.
+    samples = array("h", default_pcm)
+    crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
+    assert crossings / default_duration == pytest.approx(440, abs=5)
+    assert default_spec == (1, 2, 16000)

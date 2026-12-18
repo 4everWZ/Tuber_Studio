@@ -14,12 +14,12 @@ from ...core.control_plane import (
     ControlScope,
     RiskTier,
 )
-from ...infra.media.control_specs import CACHE_CLEANUP_SPEC, CACHE_CONTROL_SPECS
-from ...live.facade import REPLAY_CONTROL_SPECS, REPLAY_OWNER_ACTIONS, live_facade
+from ...infra.media.control_specs import CACHE_CLEANUP_SPEC
+from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
-from ..agenda.control_specs import AGENDA_CONTROL_SPECS
-from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
-from ..skills.control_specs import VIDEO_CONTROL_SPECS, VIDEO_SUBMISSION_SPEC
+from ..skills.control_specs import VIDEO_SUBMISSION_SPEC
+from .system_policies import POLICIES as _POLICIES
+from .system_policies import policy_snapshot as _policy_snapshot
 
 try:
     from ...persona.control_specs import active_persona_overrides as _active_persona_overrides
@@ -478,32 +478,6 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
     }
 
 
-_POLICIES = {
-    "agenda": AGENDA_CONTROL_SPECS,
-    "replays": REPLAY_CONTROL_SPECS,
-    "heartbeat": HEARTBEAT_CONTROL_SPECS,
-    "cache": CACHE_CONTROL_SPECS,
-    "remotion_skill": VIDEO_CONTROL_SPECS,
-}
-
-
-def _policy_snapshot(runtime: Any) -> dict[str, Any]:
-    """Allowlist projected fields. Never serialize a complete service or hidden policy."""
-    snapshot = {}
-    for service_name, specs in _POLICIES.items():
-        read = getattr(getattr(runtime, service_name, None), "policy", None)
-        if not callable(read):
-            continue
-        policy = read()
-        if hasattr(policy, "model_dump"):
-            policy = policy.model_dump(mode="json")
-        for spec in specs:
-            if spec.risk_tier != "T2":
-                key = spec.model_binding.split(".", 1)[1]
-                snapshot[spec.target] = policy.get(key) if isinstance(policy, dict) else getattr(policy, key)
-    return snapshot
-
-
 _SPECS: tuple[ControlFieldSpec, ...] = (
     *(spec for specs in _POLICIES.values() for spec in specs),
     VIDEO_SUBMISSION_SPEC,
@@ -908,7 +882,7 @@ class SystemControlProvider:
             return _health_summary(runtime)
         if target == "system.plugins":
             return _sanitized_plugins_summary(runtime)
-        if spec.read_only and spec.risk_tier != "T2":
+        if spec.risk_tier != "T2" and (spec.read_only or any(spec in specs for specs in _POLICIES.values())):
             return _policy_snapshot(runtime).get(target)
         if target == "system.plugin_toggle":
             summary = _sanitized_plugins_summary(runtime)
@@ -978,6 +952,13 @@ class SystemControlProvider:
             except PluginNotFoundError as exc:
                 raise ValueError(str(exc)) from exc
             return {"domain": domain, "plugin_id": plugin_id, "enabled": enabled}
+        for service_name, specs in _POLICIES.items():
+            if spec in specs and not spec.read_only:
+                if scope not in spec.allowed_scopes:
+                    raise ValueError(f"「{spec.title}」不支持作用域 {scope}")
+                field = spec.model_binding.split(".", 1)[1]
+                updated = getattr(runtime, service_name).configure_policy({field: op.value})
+                return getattr(updated, field)
         raise ValueError(f"「{spec.title}」为只读系统状态，不可修改")
 
     async def clear_overrides(self, runtime: Any) -> dict[str, Any]:

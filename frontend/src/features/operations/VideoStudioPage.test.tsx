@@ -214,6 +214,7 @@ const SAMPLE_OVERVIEW = {
     default_fps: 30,
     default_width: 1920,
     default_height: 1080,
+    default_narration_speed: 1.25,
     max_render_concurrency: 2,
     render_timeout_seconds: 300,
     upload_timeout_seconds: 600,

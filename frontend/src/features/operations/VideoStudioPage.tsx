@@ -144,7 +144,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   const [publicationReadback, setPublicationReadback] = useState<{ jobId: string; reason: string | null } | null>(null);
 
   // Policy draft
-  const [policyDraft, setPolicyDraft] = useState<VideoPolicy | null>(null);
+  const [policyChanges, setPolicyChanges] = useState<Partial<VideoPolicy>>({});
+  const policyDraft = policy ? { ...policy, ...policyChanges } : null;
 
   // Metadata editor for selected job
   const [editTitle, setEditTitle] = useState("");
@@ -160,7 +161,6 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
       const data = await videoRequest<VideoListResponse>("/api/v1/operations/videos");
       setJobs(data.jobs || []);
       setPolicy(data.policy);
-      setPolicyDraft((prev) => prev ?? data.policy);
       setEnvironment(data.environment || null);
       setCandidates(data.candidates || []);
       setOpportunities(data.opportunities || []);
@@ -896,10 +896,10 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
     try {
       const res = await videoRequest<{ policy: VideoPolicy }>("/api/v1/operations/videos/policy", {
         method: "PUT",
-        body: policyDraft,
+        body: policyChanges,
       });
       setPolicy(res.policy);
-      setPolicyDraft(res.policy);
+      setPolicyChanges({});
       emitNotice("视频制片策略已保存。");
     } catch (err) {
       const msg = errorMessage(err);
@@ -1334,8 +1334,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                   aria-label="发布策略模式"
                   value={policyDraft.publish_mode}
                   onChange={(e) =>
-                    setPolicyDraft({
-                      ...policyDraft,
+                    setPolicyChanges({
+                      ...policyChanges,
                       publish_mode: e.target.value as "preview_review" | "auto_publish",
                     })
                   }
@@ -1349,12 +1349,25 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                   type="checkbox"
                   checked={policyDraft.auto_publish_enabled}
                   onChange={(e) =>
-                    setPolicyDraft({ ...policyDraft, auto_publish_enabled: e.target.checked })
+                    setPolicyChanges({ ...policyChanges, auto_publish_enabled: e.target.checked })
                   }
                 />
                 <span className="hint">允许自动投稿开关</span>
               </label>
               <span className="hint">受控自动投稿仍按当前成片版本、复核结果与投稿权限判断。</span>
+              <label className={styles.inlineSelectField}>
+                <span className="hint">默认讲述配音速度（倍）</span>
+                <input
+                  aria-label="默认讲述配音速度（倍）"
+                  type="number"
+                  min={0.5}
+                  max={2}
+                  step="any"
+                  style={{ width: 80 }}
+                  value={Number.isFinite(policyDraft.default_narration_speed) ? policyDraft.default_narration_speed : ""}
+                  onChange={(e) => setPolicyChanges({ ...policyChanges, default_narration_speed: e.target.valueAsNumber })}
+                />
+              </label>
               <label className={styles.inlineSelectField}>
                 <span className="hint">渲染并发</span>
                 <input
@@ -1364,8 +1377,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                   style={{ width: 64 }}
                   value={policyDraft.max_render_concurrency}
                   onChange={(e) =>
-                    setPolicyDraft({
-                      ...policyDraft,
+                    setPolicyChanges({
+                      ...policyChanges,
                       max_render_concurrency: Math.max(1, Math.min(4, Number(e.target.value) || 1)),
                     })
                   }
@@ -1373,7 +1386,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               </label>
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || !(policyDraft.default_narration_speed >= 0.5 && policyDraft.default_narration_speed <= 2)}
                 onClick={() => void handleSavePolicy()}
               >
                 保存策略
@@ -1534,6 +1547,9 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               </div>
 
               <h3 style={{ margin: "0 0 8px" }}>{selectedJob.title}</h3>
+              {selectedJob.manifest && selectedJob.manifest.tts_mode !== "original" && (
+                <p className="hint">讲述配音速度 {selectedJob.manifest.narration_speed ?? 1} 倍</p>
+              )}
 
               {selectedJob.direction && Object.values(selectedJob.direction).some(Boolean) && (
                 <section className="panel" aria-label="自主构思" style={{ marginBottom: 10 }}>

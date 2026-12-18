@@ -38,8 +38,9 @@ def system_policy_specs(
     fields: dict[str, tuple[str, RiskTier]],
     *,
     settings_href: str = "#settings",
+    writable_fields: frozenset[str] = frozenset(),
 ) -> tuple[ControlFieldSpec, ...]:
-    """Describe an existing workbench policy without granting chat write access."""
+    """Describe a workbench policy, allowing explicitly selected non-T2 fields to be edited."""
     return tuple(
         ControlFieldSpec(
             domain="system",
@@ -49,7 +50,7 @@ def system_policy_specs(
             model_binding=f"{model.__name__}.{name}",
             allowed_scopes=["persistent"],
             risk_tier=risk,
-            read_only=True,
+            read_only=name not in writable_fields or risk == "T2",
             settings_href=settings_href,
         )
         for name, (title, risk) in fields.items()
