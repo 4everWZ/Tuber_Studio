@@ -155,7 +155,7 @@ async def test_registry_registers_builtins_and_isolates_failures(store):
     )
     assert "broken_obs" in res["errors"]
     health_map = {h.plugin_id: h for h in registry.list_health()}
-    assert health_map["broken_obs"].status == "error"
+    assert health_map["broken_obs"].status == "degraded"
     assert health_map["ai_feeds"].status == "ready"
     assert any(item.kind == "official_release" for item in res["items"])
 

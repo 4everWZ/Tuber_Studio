@@ -319,7 +319,7 @@ async def test_ingest_candidate_external_channel_and_resumable_retag_and_fault_i
     outcome = await reg.arun_isolated("broken_src", reg.get("broken_src").pull, {})
     assert not outcome.ok
     health = {h.plugin_id: h for h in reg.list_health()}
-    assert health["broken_src"].status == "error"
+    assert health["broken_src"].status == "degraded"
 
 
 def test_persona_meme_phase3_routes_retag_import_pack_and_promote_generated(settings):

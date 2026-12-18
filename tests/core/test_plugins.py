@@ -145,7 +145,7 @@ def test_registry_isolation_sync_and_async() -> None:
     assert res is None
     assert "RuntimeError: plugin crashed" in (err or "")
     health_map = {h.plugin_id: h for h in reg.list_health()}
-    assert health_map["skill_a"].status == "error"
+    assert health_map["skill_a"].status == "degraded"
     assert health_map["skill_bad_health"].status == "error"
     assert "health probe boom" in (health_map["skill_bad_health"].last_error or "")
 
@@ -187,7 +187,7 @@ def test_run_isolated_shuts_down_executor_on_non_timeout_exception(monkeypatch: 
     assert res is None
     assert "ValueError: non-timeout failure" in (err or "")
     assert shutdown_calls == [(False, False)]
-    assert {h.plugin_id: h for h in reg.list_health()}["skill_err"].status == "error"
+    assert {h.plugin_id: h for h in reg.list_health()}["skill_err"].status == "degraded"
 
 
 @pytest.mark.asyncio
@@ -216,7 +216,7 @@ async def test_registry_arun_isolated() -> None:
     ok, res, err = await reg.arun_isolated("skill_async", sync_fail)
     assert ok is False
     assert "ValueError: bad input" in (err or "")
-    assert {h.plugin_id: h for h in reg.list_health()}["skill_async"].status == "error"
+    assert {h.plugin_id: h for h in reg.list_health()}["skill_async"].status == "degraded"
 
 
 def test_discover_entry_points_isolates_failures(monkeypatch: pytest.MonkeyPatch) -> None:

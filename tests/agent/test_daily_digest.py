@@ -212,9 +212,9 @@ async def test_observation_hook_isolates_plugins_respects_policy_and_blocks_sile
     assert len(pulses) == 1
     assert "silent_release_1" not in str(pulses[0])
 
-    # Broken plugin was isolated as error while healthy plugin succeeded.
+    # A failed invocation degrades only its own plugin.
     health_by_id = {h.plugin_id: h for h in registry.list_health()}
-    assert health_by_id["broken_test_obs"].status == "error"
+    assert health_by_id["broken_test_obs"].status == "degraded"
     assert health_by_id["test_obs_source"].status == "ready"
 
     # Second tick does NOT re-emit the same proactive observation.

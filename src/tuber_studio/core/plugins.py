@@ -343,10 +343,9 @@ class PluginRegistry(Generic[T]):
                 results.append(entry)
         return results
 
-    def _mark_isolation_failure(
-        self, plugin_id: str, *, status: PluginHealthStatus, reason: str, error: str
-    ) -> None:
-        self.record_health(plugin_id, status, reason=reason, last_error=error)
+    def _mark_isolation_failure(self, plugin_id: str, *, reason: str, error: str) -> None:
+        """A failed invocation degrades an installed plugin until a successful call."""
+        self.record_health(plugin_id, "degraded", reason=reason, last_error=error)
 
     def _mark_isolation_success(self, plugin_id: str) -> None:
         if plugin_id in self._plugins:
@@ -387,7 +386,7 @@ class PluginRegistry(Generic[T]):
                 except FuturesTimeoutError:
                     timed_out = True
                     err = f"TimeoutError: exceeded {timeout_seconds}s"
-                    self._mark_isolation_failure(plugin_id, status="degraded", reason="timeout", error=err)
+                    self._mark_isolation_failure(plugin_id, reason="timeout", error=err)
                     return IsolationResult(False, None, err)
                 finally:
                     executor.shutdown(wait=False, cancel_futures=timed_out)
@@ -395,7 +394,7 @@ class PluginRegistry(Generic[T]):
                 value = _invoke()
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
-            self._mark_isolation_failure(plugin_id, status="error", reason=type(exc).__name__, error=err)
+            self._mark_isolation_failure(plugin_id, reason=type(exc).__name__, error=err)
             return IsolationResult(False, None, err)
 
         self._mark_isolation_success(plugin_id)
@@ -426,11 +425,11 @@ class PluginRegistry(Generic[T]):
                 value = await _invoke()
         except TimeoutError:
             err = f"TimeoutError: exceeded {timeout_seconds}s"
-            self._mark_isolation_failure(plugin_id, status="degraded", reason="timeout", error=err)
+            self._mark_isolation_failure(plugin_id, reason="timeout", error=err)
             return IsolationResult(False, None, err)
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
-            self._mark_isolation_failure(plugin_id, status="error", reason=type(exc).__name__, error=err)
+            self._mark_isolation_failure(plugin_id, reason=type(exc).__name__, error=err)
             return IsolationResult(False, None, err)
 
         self._mark_isolation_success(plugin_id)
