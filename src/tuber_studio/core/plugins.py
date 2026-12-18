@@ -34,6 +34,7 @@ PluginDomain = Literal[
     "activity",
     "replay_media",
     "highlight_selector",
+    "resource",
     "live",
 ]
 PluginOrigin = Literal["builtin", "local_dir", "entry_point"]
@@ -131,9 +132,10 @@ def _extract_plugin_object(module: Any, *, factory_kwargs: dict[str, Any] | None
 class PluginRegistry(Generic[T]):
     """Generic L0 plugin registry with KV state persistence, isolation, and safe discovery."""
 
-    def __init__(self, domain: PluginDomain, *, store: Any = None) -> None:
+    def __init__(self, domain: PluginDomain, *, store: Any = None, track_grants: bool = False) -> None:
         self.domain: PluginDomain = domain
         self.store = store
+        self._track_grants = track_grants
         self._store_key = f"plugin_registry_state:{domain}"
         self._plugins: dict[str, T] = {}
         self._metas: dict[str, PluginMeta] = {}
@@ -158,13 +160,30 @@ class PluginRegistry(Generic[T]):
             if isinstance(raw_configs, dict)
             else {}
         )
-        return {"enabled_overrides": overrides, "plugin_configs": configs}
+        generations = raw.get("generations")
+        return {"enabled_overrides": overrides, "plugin_configs": configs,
+                "generations": dict(generations) if isinstance(generations, dict) else {}}
+
+    def generation(self, plugin_id: str) -> int:
+        """A grant bound before disabling, replacing or reconfiguring cannot be revived."""
+        return self._load_state().get("generations", {}).get(plugin_id, 0)
+
+    def _invalidate_grants(self, plugin_id, state=None):
+        if not self._track_grants:
+            return
+        current = self._load_state() if state is None else state
+        versions = current.setdefault("generations", {})
+        versions[plugin_id] = versions.get(plugin_id, 0) + 1
+        if state is None:
+            self._save_state(current)
 
     def _save_state(self, state: dict[str, Any]) -> None:
         normalized = {
             "enabled_overrides": dict(state.get("enabled_overrides") or {}),
             "plugin_configs": deepcopy(dict(state.get("plugin_configs") or {})),
         }
+        if state.get("generations"):
+            normalized["generations"] = dict(state["generations"])
         if self.store is not None:
             self.store.set(self._store_key, normalized)
         else:
@@ -181,6 +200,8 @@ class PluginRegistry(Generic[T]):
             )
         if meta.id in self._plugins and not replace:
             raise ValueError(f"插件已注册: {meta.id}")
+        if meta.id in self._plugins:
+            self._invalidate_grants(meta.id)
         self._plugins[meta.id] = plugin
         self._metas[meta.id] = meta
         self._isolated_health_ids.discard(meta.id)
@@ -200,6 +221,8 @@ class PluginRegistry(Generic[T]):
         self._metas.pop(plugin_id, None)
         self._health.pop(plugin_id, None)
         self._isolated_health_ids.discard(plugin_id)
+        if removed:
+            self._invalidate_grants(plugin_id)
         return removed
 
     def get(self, plugin_id: str) -> T | None:
@@ -226,6 +249,8 @@ class PluginRegistry(Generic[T]):
             raise ValueError(f"未知插件: {plugin_id}")
         state = self._load_state()
         flag = bool(enabled)
+        if not flag:
+            self._invalidate_grants(plugin_id, state)
         state["enabled_overrides"][plugin_id] = flag
         self._save_state(state)
         self._isolated_health_ids.discard(plugin_id)
@@ -262,6 +287,8 @@ class PluginRegistry(Generic[T]):
             raise ValueError("Plugin config must be a dict")
         state = self._load_state()
         saved = deepcopy(config)
+        if state["plugin_configs"].get(plugin_id, {}) != saved:
+            self._invalidate_grants(plugin_id, state)
         state["plugin_configs"][plugin_id] = saved
         self._save_state(state)
         return deepcopy(saved)

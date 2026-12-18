@@ -29,6 +29,7 @@ class OwnerTurn:
     conversation: str
     scope: tuple
     verify: Callable[[], None]
+    direct_chat: bool = False
 
 
 @runtime_checkable
@@ -43,10 +44,12 @@ class OwnerCommandPlugin(Protocol):
     def health(self) -> PluginHealth: ...
 
 
-async def matching_commands(registry, text):
+async def matching_commands(registry, text, *, direct_chat=False):
     matches = []
     for entry in registry.list_meta():
         if "owner_command" not in entry.capabilities or not registry.is_enabled(entry.id):
+            continue
+        if "direct_chat_only" in entry.capabilities and not direct_chat:
             continue
         skill = registry.get(entry.id)
         if not isinstance(skill, OwnerCommandPlugin):

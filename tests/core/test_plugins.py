@@ -78,6 +78,28 @@ def test_plugin_meta_and_health_validation() -> None:
     assert health.checked_at > 0
 
 
+def test_grant_generation_survives_restart_without_affecting_other_plugins(tmp_path: Path):
+    store = Store(tmp_path / "grants.sqlite3", seeds=[])
+    try:
+        def registry():
+            reg = PluginRegistry("resource", store=store, track_grants=True)
+            reg.register(_DummyPlugin("editor", domain="resource"))
+            reg.register(_DummyPlugin("other", domain="resource"))
+            return reg
+
+        reg = registry()
+        reg.set_enabled("editor", False)
+        reg.set_enabled("editor", True)
+        assert registry().generation("editor") == 1
+        reg.set_config("editor", {"level": 1})
+        reg.register(_DummyPlugin("editor", domain="resource"), replace=True)
+        reg.unregister("editor")
+        assert registry().generation("editor") == 4
+        assert registry().generation("other") == 0
+    finally:
+        store.close()
+
+
 def test_registry_crud_and_sqlite_store_persistence(tmp_path: Path) -> None:
     store = Store(tmp_path / "studio.sqlite3", seeds=[])
     try:
