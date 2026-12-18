@@ -6,36 +6,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_schedule_studio
-
-SOURCE = """
-Object.defineProperty(navigator.mediaDevices, "getDisplayMedia", {value: async () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 480; canvas.height = 270;
-    const ctx = canvas.getContext("2d");
-    let frames = 0;
-    window.testFrame = 0;
-    function draw() {
-        ctx.fillStyle = "#255897"; ctx.fillRect(0, 0, 480, 270);
-        ctx.fillStyle = "#fff"; ctx.fillRect(frames % 440, 80, 36, 55);
-        window.testFrame = ++frames;
-        requestAnimationFrame(draw);
-    }
-    draw();
-    const stream = canvas.captureStream(25);
-    const track = stream.getVideoTracks()[0];
-    const settings = track.getSettings.bind(track);
-    track.getSettings = () => ({ ...settings(), displaySurface:"browser" });
-    const audio = new AudioContext();
-    await audio.resume();
-    const sink = audio.createMediaStreamDestination();
-    const source = audio.createOscillator();
-    source.connect(sink); source.start();
-    stream.addTrack(sink.stream.getAudioTracks()[0]);
-    window.fixture = {canvas, audio, source};
-    window.testStart = performance.now();
-    return stream;
-}});
-"""
+from tests.support.replay_media import BROWSER_SOURCE
 
 
 def roundtrip(origin, token):
@@ -50,7 +21,7 @@ def roundtrip(origin, token):
                 ),
             )
             page = context.new_page()
-            page.add_init_script(SOURCE)
+            page.add_init_script(BROWSER_SOURCE)
             page.goto(origin)
             page.locator("#token").fill(token)
             page.locator("#login-form button").click()

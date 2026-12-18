@@ -86,6 +86,9 @@ function setup(showSpace = false) {
         state.space.assets.shift();
         return Response.json({ removed: ["old"], skipped: [], freed_bytes: 1048576 });
       }
+      if (url.endsWith("/from-highlight")) {
+        return Response.json({ job: { id: "video_clip" } });
+      }
     }
     return Response.json(state);
   });
@@ -101,6 +104,18 @@ afterEach(() => {
 });
 
 describe("录播与高光", () => {
+  it("creates an editable video from the saved highlight using the registered clip ID", async () => {
+    const user = userEvent.setup();
+    const { writes } = setup();
+    await user.click(await screen.findByRole("button", { name: "查看并调整" }));
+    await user.click(screen.getByRole("button", { name: "独立保存切片" }));
+    await user.click(await screen.findByRole("button", { name: "转制原声视频工程" }));
+    await waitFor(() => expect(window.location.hash).toBe("#videos/video_clip/edit"));
+    expect(writes[1]).toEqual({
+      url: "/api/v1/operations/videos/from-highlight", body: { clip_id: "clip0", title: "" },
+    });
+    window.location.hash = "";
+  });
   it("uses declared settings, rejects stale edits, and binds capture to the saved value", async () => {
     const user = userEvent.setup();
     const { state, writes } = setup();

@@ -49,7 +49,7 @@ export function useReplay() {
 
   async function change(
     progress: string,
-    action: () => Promise<{ status?: ReplayStatus; message: string }>,
+    action: () => Promise<{ status?: ReplayStatus; message: string; jobId?: string }>,
   ) {
     if (writing.current) return null;
     writing.current = true;
@@ -89,6 +89,13 @@ export function useReplay() {
       status: await apiPost("/api/v1/live/replays/clips", { body }),
       message: "高光切片已独立保存",
     })),
+    createVideo: (clip_id: string) => change("正在创建原声视频工程", async () => {
+      const result = await apiPost<"/api/v1/operations/videos/from-highlight", { job: { id: string } }>(
+        "/api/v1/operations/videos/from-highlight", {
+        body: { clip_id, title: "" },
+      });
+      return { message: "已创建原声视频工程", jobId: result.job.id };
+    }),
     discard: (recording_id: string, candidate_id: string) => change("正在舍弃候选", async () => ({
       status: await apiPost("/api/v1/live/replays/discard", { body: { recording_id, candidate_id } }),
       message: "已舍弃候选",

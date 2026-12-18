@@ -233,6 +233,90 @@ const SAMPLE_OVERVIEW = {
 };
 
 describe("VideoStudioPage", () => {
+  it("registers a public clue, opens its evidence, and selects its persisted plan", async () => {
+    const user = userEvent.setup();
+    const clue = { id: "interest1", kind: "interest", topic: "公开选题", evidence: "公开来源摘要", source_label: "号主线索",
+      reason: "具备调查价值", clip_id: "", created_at: 1_760_000_000, removable: true };
+    const job = { ...SAMPLE_OVERVIEW.jobs[0], id: "new_video" };
+    let jobs: unknown[] = [];
+    let opportunities: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/opportunities") && init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({ topic: clue.topic, evidence: clue.evidence });
+        opportunities = [clue];
+        return jsonResponse({ opportunities });
+      }
+      if (url.endsWith("/select-topic")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ id: clue.id });
+        jobs = [job];
+        return jsonResponse({ job });
+      }
+      return jsonResponse({ ...SAMPLE_OVERVIEW, jobs, opportunities });
+    });
+    render(<VideoStudioPage route={parseHashRoute("#videos")} />);
+    await user.click(await screen.findByRole("button", { name: "登记公开线索" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "公开兴趣或调查线索" }), { target: { value: clue.topic } });
+    fireEvent.change(screen.getByRole("textbox", { name: "公开依据" }), { target: { value: clue.evidence } });
+    await user.click(screen.getByRole("button", { name: /^登记$/ }));
+    await user.click(await screen.findByRole("button", { name: "查看选题依据" }));
+    expect(screen.getByText(clue.evidence)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "按此选题策划" }));
+    expect(await screen.findByRole("region", { name: "镜头编排" })).toBeInTheDocument();
+  });
+
+  it("edits original scene order and trim, then binds a fresh human review to the current version", async () => {
+    const user = userEvent.setup();
+    const original = SAMPLE_OVERVIEW.jobs[0];
+    const contentHash = "a".repeat(64);
+    const sceneA = { ...original.plan.scenes[0], original: { clip_id: "h1", start_ms: 0, end_ms: 4000 }, lines: [] };
+    const sceneB = original.plan.scenes[1];
+    const review = { status: "pending", version: "v2", content_hash: contentHash, latest: null, history: [],
+      can_review: true, deliverable: false };
+    const gate = { can_publish: false, reason: "待人工复核", can_auto_publish: false, auto_reason: "",
+      readback_only: false, version: "v2", publication_id: "" };
+    let job = { ...original, plan: { ...original.plan, scenes: [sceneA, sceneB] }, content_hash: contentHash,
+      review, publication_gate: gate };
+    const edited = vi.fn();
+    const reviewed = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/live/replays")) return jsonResponse({ clips: [
+        { id: "h1", title: "原声高光", url: "/api/v1/live/replays/media/h1", duration_ms: 5000 },
+      ] });
+      if (url.endsWith("/plan") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        edited(body);
+        job = { ...job, plan: { ...job.plan, scenes: body.scenes }, updated_at: job.updated_at + 1 };
+        return jsonResponse({ affected_scenes: ["s1", "s2"] });
+      }
+      if (url.endsWith("/review")) {
+        const body = JSON.parse(String(init?.body));
+        reviewed(body);
+        job = { ...job, review: { ...review, status: "approved", deliverable: true },
+          publication_gate: { ...gate, can_publish: true, reason: "" } };
+        return jsonResponse({ job });
+      }
+      return jsonResponse({ ...SAMPLE_OVERVIEW, jobs: [job] });
+    });
+    render(<VideoStudioPage route={parseHashRoute("#videos/rem_demo_01/edit")} />);
+    await user.click(await screen.findByRole("button", { name: "下移 " + sceneA.heading }));
+    fireEvent.change(screen.getByLabelText(sceneA.heading + " 出点（秒）"), { target: { value: "2.375" } });
+    await user.click(screen.getByRole("button", { name: "试听原声" }));
+    expect(await screen.findByLabelText("原声镜头试听")).toHaveAttribute("src", "/api/v1/live/replays/media/h1");
+    await user.click(screen.getByRole("button", { name: "保存镜头调整" }));
+    expect(edited).toHaveBeenCalledWith({ scenes: [sceneB, { ...sceneA, original: { ...sceneA.original, end_ms: 2375 } }] });
+    expect(await screen.findByText(/受影响镜头/)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "成片预览与发布" }));
+    expect(screen.getByRole("button", { name: "确认投稿到 B 站" })).toBeDisabled();
+    for (const name of ["叙事完整、事实与来源一致", "画面、字幕与节奏合格", "原声 / 配音、音画同步合格"]) {
+      await user.click(screen.getByRole("checkbox", { name }));
+    }
+    await user.click(screen.getByRole("button", { name: "通过当前版本" }));
+    expect(reviewed).toHaveBeenCalledWith({ expected_content_hash: contentHash, version: "v2",
+      narrative: true, visuals: true, audio: true, note: "", decision: "approved" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "确认投稿到 B 站" })).toBeEnabled());
+  });
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -318,7 +402,13 @@ describe("VideoStudioPage", () => {
   it("binds the confirmed render and distinguishes a submission receipt from verified public visibility", async () => {
     const user = userEvent.setup();
     const contentHash = "a".repeat(64);
-    const original = { ...SAMPLE_OVERVIEW.jobs[0], content_hash: contentHash };
+    const original = {
+      ...SAMPLE_OVERVIEW.jobs[0], content_hash: contentHash,
+      review: { status: "approved", content_hash: contentHash, version: "v1", latest: null, history: [],
+        can_review: true, deliverable: true },
+      publication_gate: { can_publish: true, can_auto_publish: false, version: "v1", reason: "", auto_reason: "",
+        readback_only: false, publication_id: "" },
+    };
     const publicUrl = "https://www.bilibili.com/video/av41002";
     const receipt = { aid: 41002 };
     const submitted = { ...original, status: "published", platform_state: "submitted", receipt };
@@ -346,7 +436,7 @@ describe("VideoStudioPage", () => {
     await user.click(await screen.findByRole("button", { name: "确认投稿到 B 站" }));
     expect(confirmed).toHaveBeenCalledOnce();
     expect(post).toHaveBeenCalledExactlyOnceWith("/api/v1/operations/videos/rem_demo_01/publish", {
-      approved: true, publish_mode: "auto_publish", expected_content_hash: contentHash,
+      approved: true, publish_mode: "auto_publish", expected_content_hash: contentHash, expected_version: "v1",
     });
     expect(await screen.findByText("待公开")).toBeInTheDocument();
     expect(screen.getByText("投稿编号 av41002")).toBeInTheDocument();

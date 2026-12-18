@@ -87,6 +87,7 @@ export interface VideoSceneSpec {
   visual_props?: VideoVisualProps;
   lines: VideoLineSpec[];
   avatar_cue?: string;
+  original?: (components["schemas"]["ClipSpan"] & { clip_id: string }) | null;
 }
 
 export interface VideoSourceRef {
@@ -180,7 +181,47 @@ export interface VideoQcReport {
   contact_sheet_generated?: boolean;
   scene_frames?: number;
   visual_review?: VideoVisualReview | null;
+  dry_run?: boolean;
+  expected_frames?: number | null;
+  decoded_frames?: number | null;
+  mean_volume_db?: number | null;
+  peak_db?: number | null;
+  silent_audio?: boolean;
+  clipped_audio?: boolean;
 }
+
+export interface VideoHumanReviewEntry {
+  narrative: boolean;
+  visuals: boolean;
+  audio: boolean;
+  note: string;
+  decision: "approved" | "returned";
+  version: string;
+  content_hash: string;
+  reviewed_at: number;
+}
+
+export interface VideoHumanReview {
+  status: "unavailable" | "pending" | "approved" | "returned" | "stale";
+  content_hash: string | null;
+  version: string;
+  latest: VideoHumanReviewEntry | null;
+  history: VideoHumanReviewEntry[];
+  can_review: boolean;
+  deliverable: boolean;
+}
+
+export interface VideoPublicationGate {
+  can_publish: boolean;
+  can_auto_publish: boolean;
+  reason: string | null;
+  auto_reason: string | null;
+  readback_only: boolean;
+  version: string;
+  publication_id: string | null;
+}
+
+export type VideoOpportunity = components["schemas"]["TopicShelf"]["opportunities"][number];
 
 export interface VideoManifestCue {
   line_id: string;
@@ -220,6 +261,9 @@ export interface VideoJobRecord {
   plan?: VideoScriptPlan | null;
   manifest?: VideoManifest | null;
   qc_report?: VideoQcReport | null;
+  review?: VideoHumanReview;
+  publication_gate?: VideoPublicationGate;
+  direction?: { question?: string; development?: string; audience?: string; reason?: string; source_label?: string };
   receipt?: { bvid?: string; aid?: number | string } | null;
   platform_state?: VideoPlatformState | null;
   public_url?: string | null;
@@ -279,6 +323,7 @@ export interface VideoListResponse {
   policy: VideoPolicy;
   environment: VideoEnvironment;
   candidates: VideoCandidate[];
+  opportunities?: VideoOpportunity[];
 }
 
 export type SupportedUploadMime =
@@ -298,7 +343,7 @@ export interface ComposerUploadItem {
   size_bytes: number;
 }
 
-export type InspectorTab = "preview" | "script" | "code";
+export type InspectorTab = "preview" | "script" | "code" | "evolution";
 export type CodeArtifactTab = "props" | "code" | "subtitles" | "manifest";
 
 export const MAX_REFERENCE_URLS = 6;
@@ -508,11 +553,12 @@ export function formatBytes(bytes?: number): string {
 
 export async function videoRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; responseType?: "json" | "text" } = {}
+  options: { method?: string; body?: unknown; responseType?: "json" | "text"; signal?: AbortSignal } = {}
 ): Promise<T> {
   return apiRequest<T>(path, {
     method: options.method || "GET",
     body: options.body,
     responseType: options.responseType,
+    signal: options.signal,
   });
 }

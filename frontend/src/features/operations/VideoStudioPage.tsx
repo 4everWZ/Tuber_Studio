@@ -7,6 +7,10 @@ import { defaultMemePreviewUrl } from "@/shared/ui/MemePickerModal";
 import type { ParsedRoute } from "@/shell/navigation";
 import { VideoPitchIdeasCard } from "./VideoPitchIdeasCard";
 import { VideoStoryboardTab } from "./VideoStoryboardTab";
+import { VideoOpportunities } from "./VideoOpportunities";
+import { VideoSceneEditor } from "./VideoSceneEditor";
+import { VideoHumanReviewCard, type VideoReviewSubmission } from "./VideoHumanReviewCard";
+import { VideoEvolutionTab } from "./VideoEvolutionTab";
 import {
   CHANNEL_META,
   DEFAULT_DURATION_BY_MODE,
@@ -44,6 +48,8 @@ import {
   type VideoPublicationResponse,
   type VideoUploadItem,
   type VideoVisualReview,
+  type VideoSceneSpec,
+  type VideoOpportunity,
 } from "./videoStudioTypes";
 import styles from "./operations.module.css";
 
@@ -94,12 +100,15 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   const [policy, setPolicy] = useState<VideoPolicy | null>(null);
   const [environment, setEnvironment] = useState<VideoEnvironment | null>(null);
   const [candidates, setCandidates] = useState<VideoCandidate[]>([]);
+  const [opportunities, setOpportunities] = useState<VideoOpportunity[]>([]);
+  const [affectedByJobId, setAffectedByJobId] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedJobId, setSelectedJobId] = useState<string | null>(route.routeKind || null);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("preview");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(route.routeId === "edit" ? "script" : "preview");
+  const [editingScenes, setEditingScenes] = useState(route.routeId === "edit");
   const [codeTab, setCodeTab] = useState<CodeArtifactTab>("props");
   const [codeArtifacts, setCodeArtifacts] = useState<Record<string, string>>({});
   const [codeLoading, setCodeLoading] = useState(false);
@@ -154,6 +163,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
       setPolicyDraft((prev) => prev ?? data.policy);
       setEnvironment(data.environment || null);
       setCandidates(data.candidates || []);
+      setOpportunities(data.opportunities || []);
       setLoadError("");
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -170,7 +180,11 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
     if (route.routeKind) {
       setSelectedJobId(route.routeKind);
     }
-  }, [route.routeKind]);
+    if (route.routeId === "edit") {
+      setInspectorTab("script");
+      setEditingScenes(true);
+    }
+  }, [route.routeKind, route.routeId]);
 
   const filteredJobs = useMemo(
     () => (statusFilter === "all" ? jobs : jobs.filter((job) => job.status === statusFilter)),
@@ -448,6 +462,10 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   async function handleSetSceneMeme(job: VideoJobRecord, sceneId: string, memeAssetId: string | null) {
     const scenes = job.plan?.scenes;
     if (!scenes) return;
+    if (scenes.some((scene) => scene.scene_id === sceneId && scene.original)) {
+      setActionError("原声分镜不能替换高光原画。");
+      return;
+    }
     setBusyAction("scene_meme");
     setActionError("");
     try {
@@ -584,6 +602,10 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   ) {
     const scenes = job.plan?.scenes;
     if (!scenes) return;
+    if (scenes.some((scene) => scene.scene_id === targetSceneId && scene.original)) {
+      setActionError("原声分镜不能替换高光原画。");
+      return;
+    }
     const isVideo = isVideoUploadItem(item);
     const fieldKey = isVideo ? "uploaded_video_file" : "uploaded_image_file";
     setBusyAction("bind_upload");
@@ -632,7 +654,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
         method: "POST",
         body: { tts_mode: overrideTts ?? ttsMode },
       });
-      emitNotice("配音 WAV、字幕与 Remotion 工程已生成。");
+      setAffectedByJobId((current) => ({ ...current, [job.id]: [] }));
+      emitNotice("音轨、字幕与 Remotion 工程已生成。");
       await fetchOverview(true);
     } catch (err) {
       const msg = errorMessage(err);
@@ -702,7 +725,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   async function handleStageOrPublish(job: VideoJobRecord, approved: boolean) {
     if (
       approved &&
-      (!job.content_hash || !window.confirm(`确认将成片「${job.title}」投稿到当前 B 站账号？`))
+      (!job.content_hash || !job.publication_gate?.can_publish || !window.confirm(`确认将成片「${job.title}」投稿到当前 B 站账号？`))
     ) {
       return;
     }
@@ -715,6 +738,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
           publish_mode: approved ? "auto_publish" : "preview_review",
           approved,
           expected_content_hash: approved ? job.content_hash : undefined,
+          expected_version: approved ? job.review?.version : undefined,
         },
       });
       if (res.action === "published" || res.action === "already_published") {
@@ -743,6 +767,86 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
       setJobs((current) => current.map((item) => item.id === job.id ? job : item));
     } else {
       await fetchOverview(true);
+    }
+  }
+
+  async function handleReview(job: VideoJobRecord, body: VideoReviewSubmission) {
+    setBusyAction("review");
+    setActionError("");
+    try {
+      const res = await videoRequest<{ job: VideoJobRecord }>(`/api/v1/operations/videos/${encodeURIComponent(job.id)}/review`, {
+        method: "POST", body,
+      });
+      await applyPublicationJob(res.job);
+      emitNotice(body.decision === "approved" ? "当前版本已通过人工复核。" : "已记录退回复核。");
+    } catch (err) {
+      setActionError(errorMessage(err));
+      await fetchOverview(true);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSaveScenes(job: VideoJobRecord, scenes: VideoSceneSpec[]) {
+    setBusyAction("save_scenes");
+    setActionError("");
+    try {
+      const result = await videoRequest<{ affected_scenes?: string[] }>(`/api/v1/operations/videos/${encodeURIComponent(job.id)}/plan`, {
+        method: "PATCH", body: { scenes },
+      });
+      setAffectedByJobId((current) => ({
+        ...current, [job.id]: [...new Set([...(current[job.id] || []), ...(result.affected_scenes || [])])],
+      }));
+      setVisualReviewsByJobId((current) => {
+        const next = { ...current };
+        delete next[job.id];
+        return next;
+      });
+      await fetchOverview(true);
+      emitNotice("镜头调整已保存。");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSelectOpportunity(row: VideoOpportunity) {
+    setBusyAction("select_topic");
+    setActionError("");
+    try {
+      const result = await videoRequest<{ job: VideoJobRecord }>("/api/v1/operations/videos/select-topic", {
+        method: "POST", body: { id: row.id },
+      });
+      setJobs((current) => [result.job, ...current.filter((item) => item.id !== result.job.id)]);
+      setSelectedJobId(result.job.id);
+      setInspectorTab("script");
+      setEditingScenes(true);
+      setStatusFilter("all");
+      await fetchOverview(true);
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleChangeOpportunity(topic: string, evidence: string, id?: string) {
+    if (id && !window.confirm("确认撤回这条公开选题线索？")) return false;
+    setBusyAction("opportunity");
+    setActionError("");
+    try {
+      const result = await videoRequest<{ opportunities: VideoOpportunity[] }>(
+        id ? `/api/v1/operations/videos/opportunities/${encodeURIComponent(id)}` : "/api/v1/operations/videos/opportunities",
+        id ? { method: "DELETE" } : { method: "POST", body: { topic, evidence } },
+      );
+      setOpportunities(result.opportunities);
+      return true;
+    } catch (err) {
+      setActionError(errorMessage(err));
+      return false;
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -841,10 +945,13 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
     ? STATUS_META[selectedJob.status] || { label: selectedJob.status, tone: "neutral" as StatusPillTone }
     : null;
   const hasPublication = selectedJob && (
-    ["publishing", "published", "publish_uncertain"].includes(selectedJob.status) || Boolean(selectedJob.receipt)
+    ["publishing", "published", "publish_uncertain"].includes(selectedJob.status) ||
+    Boolean(selectedJob.receipt) || Boolean(selectedJob.publication_gate?.readback_only)
   );
   const isPubliclyVisible = selectedJob?.platform_state === "public_visible";
   const publicVideoUrl = isPubliclyVisible ? safeHttpsUrl(selectedJob?.public_url) : null;
+  const publicationId = selectedJob?.receipt?.bvid ||
+    (selectedJob?.receipt?.aid ? `av${selectedJob.receipt.aid}` : selectedJob?.publication_gate?.publication_id);
   const publicationLabel = isPubliclyVisible ? "公开可见已核实" :
     selectedJob?.status === "published" && (!selectedJob.platform_state || selectedJob.platform_state === "submitted")
       ? "待公开" : "公开状态未知";
@@ -885,6 +992,12 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
             </button>
           </div>
         </div>
+
+        <VideoOpportunities rows={opportunities} busy={busyAction !== null || loading}
+          working={busyAction === "select_topic" ? "正在按所选依据策划…" : busyAction === "opportunity" ? "正在更新线索…" : undefined}
+          onSelect={(row) => void handleSelectOpportunity(row)}
+          onAdd={(topic, evidence) => handleChangeOpportunity(topic, evidence)}
+          onRemove={(id) => void handleChangeOpportunity("", "", id)} />
 
         <VideoPitchIdeasCard
           disabled={busyAction !== null}
@@ -1241,6 +1354,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                 />
                 <span className="hint">允许自动投稿开关</span>
               </label>
+              <span className="hint">受控自动投稿仍按当前成片版本、复核结果与投稿权限判断。</span>
               <label className={styles.inlineSelectField}>
                 <span className="hint">渲染并发</span>
                 <input
@@ -1400,7 +1514,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     disabled={busyAction !== null || selectedJob.status === "rendering" || Boolean(hasPublication)}
                     onClick={() => void handleGenerate(selectedJob)}
                   >
-                    {busyAction === "generate" ? "生成中…" : "生成工程与配音"}
+                    {busyAction === "generate" ? "生成中…" : selectedJob.plan?.scenes?.some((scene) => scene.original)
+                      ? "生成原声工程" : "生成工程与配音"}
                   </button>
                   <button
                     type="button"
@@ -1419,6 +1534,19 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               </div>
 
               <h3 style={{ margin: "0 0 8px" }}>{selectedJob.title}</h3>
+
+              {selectedJob.direction && Object.values(selectedJob.direction).some(Boolean) && (
+                <section className="panel" aria-label="自主构思" style={{ marginBottom: 10 }}>
+                  <div className="panel-heading">
+                    <strong>自主构思</strong>
+                    {selectedJob.direction.source_label && <span className="hint">{selectedJob.direction.source_label}</span>}
+                  </div>
+                  {selectedJob.direction.question && <p><strong>提出的问题</strong> · {selectedJob.direction.question}</p>}
+                  {selectedJob.direction.development && <p><strong>内容推进</strong> · {selectedJob.direction.development}</p>}
+                  {selectedJob.direction.audience && <p className="hint">目标观众 · {selectedJob.direction.audience}</p>}
+                  {selectedJob.direction.reason && <p className="hint">选题依据 · {selectedJob.direction.reason}</p>}
+                </section>
+              )}
 
               {selectedEditorialFit && (
                 <div className="panel" style={{ marginBottom: 10 }} data-editorial-fit="">
@@ -1474,6 +1602,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     ["preview", "成片预览与发布"],
                     ["script", `分镜脚本 (${selectedJob.plan?.scenes?.length || 0})`],
                     ["code", "Remotion 代码与 Props"],
+                    ["evolution", "反馈与实验"],
                   ] as const
                 ).map(([tabKey, label]) => (
                   <button
@@ -1553,8 +1682,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                       <div className="panel-heading">
                         <strong>FFprobe / FFmpeg 成片质检</strong>
                         <StatusPill
-                          tone={selectedJob.qc_report.passed ? "good" : "bad"}
-                          label={selectedJob.qc_report.passed ? "质检通过" : "质检未通过"}
+                          tone={selectedJob.qc_report.dry_run ? "neutral" : selectedJob.qc_report.passed ? "good" : "bad"}
+                          label={selectedJob.qc_report.dry_run ? "工程干跑预检" : selectedJob.qc_report.passed ? "质检通过" : "质检未通过"}
                         />
                       </div>
                       <p className="hint" style={{ margin: "6px 0 0" }}>
@@ -1565,6 +1694,13 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                         体积 {formatBytes(selectedJob.qc_report.size_bytes)}
                         {selectedJob.qc_report.loudnorm_applied ? " · 已响度归一化" : ""}
                       </p>
+                      {!selectedJob.qc_report.dry_run && (
+                        <p className="hint">
+                          解码帧数 {selectedJob.qc_report.decoded_frames ?? "未知"} / {selectedJob.qc_report.expected_frames ?? "未知"}
+                          {" · "}平均音量 {selectedJob.qc_report.mean_volume_db == null ? "未知" : `${selectedJob.qc_report.mean_volume_db.toFixed(1)} dBFS`}
+                          {" · "}峰值 {selectedJob.qc_report.peak_db == null ? "未知" : `${selectedJob.qc_report.peak_db.toFixed(1)} dBFS`}
+                        </p>
+                      )}
                       {selectedJob.qc_report.issues && selectedJob.qc_report.issues.length > 0 && (
                         <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
                           {selectedJob.qc_report.issues.map((issue, idx) => (
@@ -1673,15 +1809,22 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                     </div>
                   )}
 
+                  {selectedJob.review && (
+                    <VideoHumanReviewCard key={`${selectedJob.id}:${selectedJob.review.version}:${selectedJob.review.status}`}
+                      review={selectedJob.review} disabled={busyAction !== null || !!hasPublication}
+                      onReview={(body) => void handleReview(selectedJob, body)} />
+                  )}
+
                   {hasPublication && (
                     <div className="panel">
                       <div className="panel-heading">
                         <strong>平台投稿状态</strong>
                         <StatusPill tone={isPubliclyVisible ? "good" : "amber"} label={publicationLabel} />
                       </div>
-                      {(selectedJob.receipt?.bvid || selectedJob.receipt?.aid) && (
-                        <p className="hint">投稿编号 {selectedJob.receipt.bvid || `av${selectedJob.receipt.aid}`}</p>
+                      {publicationId && (
+                        <p className="hint">投稿编号 {publicationId}</p>
                       )}
+                      {selectedJob.publication_gate?.reason && <p className="hint">{selectedJob.publication_gate.reason}</p>}
                       <div className="actions">
                         {publicVideoUrl && (
                           <a href={publicVideoUrl} target="_blank" rel="noopener noreferrer">打开 B 站公开视频</a>
@@ -1805,8 +1948,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                                   >
                                     <option value="">未绑定分镜</option>
                                     {(selectedJob.plan?.scenes || []).map((scene, idx) => (
-                                      <option key={scene.scene_id} value={scene.scene_id}>
-                                        #{idx + 1} {scene.heading}
+                                      <option key={scene.scene_id} value={scene.scene_id} disabled={!!scene.original}>
+                                        #{idx + 1} {scene.heading}{scene.original ? "（原声画面）" : ""}
                                       </option>
                                     ))}
                                   </select>
@@ -1895,7 +2038,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                           >
                             保存元数据
                           </button>
-                          {selectedJob.qc_report?.passed && (
+                          {selectedJob.qc_report?.passed && !selectedJob.qc_report.dry_run && (
                             <>
                               <button
                                 type="button"
@@ -1907,7 +2050,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                               <button
                                 type="button"
                                 className="primary"
-                                disabled={busyAction !== null || !selectedJob.content_hash}
+                                disabled={busyAction !== null || !selectedJob.content_hash || !selectedJob.publication_gate?.can_publish}
                                 onClick={() => void handleStageOrPublish(selectedJob, true)}
                               >
                                 确认投稿到 B 站
@@ -1915,6 +2058,8 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                               {!selectedJob.content_hash && <span className="hint">请重新渲染，获取可确认的成片版本。</span>}
                             </>
                           )}
+                          {selectedJob.publication_gate?.reason && <span className="hint">{selectedJob.publication_gate.reason}</span>}
+                          {selectedJob.publication_gate?.auto_reason && <span className="hint">自动投稿：{selectedJob.publication_gate.auto_reason}</span>}
                           <button
                             type="button"
                             disabled={busyAction !== null || selectedJob.status === "rendering"}
@@ -1931,7 +2076,16 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
               )}
 
               {inspectorTab === "script" && (
-                <VideoStoryboardTab
+                <div style={{ display: "grid", gap: 12 }}>
+                  <div className="actions">
+                    <button type="button" disabled={busyAction !== null} onClick={() => setEditingScenes(!editingScenes)}>
+                      {editingScenes ? "查看分镜内容" : "编辑镜头"}
+                    </button>
+                  </div>
+                  {editingScenes ? <VideoSceneEditor key={`${selectedJob.id}:${selectedJob.updated_at}`}
+                    job={selectedJob} busy={busyAction !== null} affected={affectedByJobId[selectedJob.id] || []}
+                    onSave={(scenes) => handleSaveScenes(selectedJob, scenes)} /> :
+                  <VideoStoryboardTab
                   job={selectedJob}
                   busy={busyAction !== null}
                   onChangeSceneMeme={(sceneId, currentAssetId) =>
@@ -1942,7 +2096,19 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
                       currentAssetId,
                     })
                   }
-                />
+                  />}
+                </div>
+              )}
+
+              {inspectorTab === "evolution" && (
+                <VideoEvolutionTab key={selectedJob.id} job={selectedJob} disabled={busyAction !== null}
+                  onVariant={(job) => {
+                    setJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+                    setSelectedJobId(job.id);
+                    setStatusFilter("all");
+                    setInspectorTab("script");
+                    void fetchOverview(true);
+                  }} />
               )}
 
               {inspectorTab === "code" && (

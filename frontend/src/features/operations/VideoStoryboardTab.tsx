@@ -60,7 +60,7 @@ export function VideoStoryboardTab({
                   <StatusPill tone="good" label={`视频片段: ${vp.uploaded_video_file}`} />
                 )}
                 {scene.avatar_cue && <StatusPill tone="neutral" label={scene.avatar_cue} />}
-                <button
+                {!scene.original && <button
                   type="button"
                   data-scene-change-meme={scene.scene_id}
                   disabled={
@@ -72,7 +72,7 @@ export function VideoStoryboardTab({
                   onClick={() => onChangeSceneMeme(scene.scene_id, vp?.meme_asset_id)}
                 >
                   更换表情
-                </button>
+                </button>}
               </div>
             </div>
 
@@ -122,7 +122,9 @@ export function VideoStoryboardTab({
             )}
 
             <div style={{ marginTop: 8 }}>
-              <strong className="hint">口播台词</strong>
+              {scene.original ? (
+                <p className="hint">原声切片 · {scene.original.clip_id} · {(scene.original.start_ms / 1000).toFixed(3)} – {(scene.original.end_ms / 1000).toFixed(3)} 秒</p>
+              ) : <strong className="hint">口播台词</strong>}
               {scene.lines.map((line, lIdx) => {
                 const hasReveal = line.reveal_step !== undefined && line.reveal_step !== null;
                 const hasSfx = Boolean(line.sfx && line.sfx !== "none");

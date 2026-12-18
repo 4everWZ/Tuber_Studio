@@ -4236,6 +4236,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/videos/from-highlight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Adapt */
+        post: operations["adapt_api_v1_operations_videos_from_highlight_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/opportunities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Brief */
+        post: operations["add_brief_api_v1_operations_videos_opportunities_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/opportunities/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Withdraw */
+        delete: operations["withdraw_api_v1_operations_videos_opportunities__key__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/videos/pitch-ideas": {
         parameters: {
             query?: never;
@@ -4287,6 +4338,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/videos/select-topic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Select */
+        post: operations["select_api_v1_operations_videos_select_topic_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/videos/{job_id}": {
         parameters: {
             query?: never;
@@ -4316,6 +4384,91 @@ export interface paths {
         put?: never;
         /** Capture Job Ui */
         post: operations["capture_job_ui_api_v1_operations_videos__job_id__capture_ui_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/evolution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Evolution */
+        get: operations["evolution_api_v1_operations_videos__job_id__evolution_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/experiments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Experiment */
+        post: operations["experiment_api_v1_operations_videos__job_id__experiments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/experiments/{key}/play/{side}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_operations_videos__job_id__experiments__key__play__side__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/experiments/{key}/vote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Vote */
+        post: operations["vote_api_v1_operations_videos__job_id__experiments__key__vote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/feedback/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh */
+        post: operations["refresh_api_v1_operations_videos__job_id__feedback_refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4418,6 +4571,23 @@ export interface paths {
         put?: never;
         /** Render Video */
         post: operations["render_video_api_v1_operations_videos__job_id__render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/videos/{job_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review */
+        post: operations["review_api_v1_operations_videos__job_id__review_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6293,6 +6463,13 @@ export interface components {
              */
             topic: string;
         };
+        /** Brief */
+        Brief: {
+            /** Evidence */
+            evidence: string;
+            /** Topic */
+            topic: string;
+        };
         /** BrowserGrant */
         BrowserGrant: {
             /** Revision */
@@ -6879,6 +7056,83 @@ export interface components {
              */
             source: "bilibili_inbox";
         };
+        /** EvolutionView */
+        EvolutionView: {
+            /** Applied Notes */
+            applied_notes: string[];
+            /** Can Refresh */
+            can_refresh: boolean;
+            /** Experiments */
+            experiments: components["schemas"]["ExperimentView"][];
+            /** Factors */
+            factors: components["schemas"]["Factor"][];
+            /** Feedback */
+            feedback: components["schemas"]["FeedbackView"][];
+            /** Reason */
+            reason: string;
+        };
+        /** ExperimentView */
+        ExperimentView: {
+            /** A Url */
+            a_url: string;
+            /** B Url */
+            b_url: string;
+            /** Base Job Id */
+            base_job_id: string;
+            /** Can Vote */
+            can_vote: boolean;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "pending" | "a" | "b" | "neither";
+            /** Created At */
+            created_at: number;
+            /** Factor */
+            factor: string;
+            /** Hypothesis */
+            hypothesis: string;
+            /** Id */
+            id: string;
+            /** Note */
+            note: string;
+            /** Variant Job Id */
+            variant_job_id: string;
+            /** Winner Job Id */
+            winner_job_id: string;
+        };
+        /** Factor */
+        Factor: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Max */
+            max: number;
+            /** Min */
+            min: number;
+            /** Step */
+            step: number;
+            /** Unit */
+            unit: string;
+            /** Value */
+            value: number;
+        };
+        /** FeedbackView */
+        FeedbackView: {
+            /** Comments */
+            comments: string[];
+            /** Id */
+            id: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: number;
+            };
+            /** Observed At */
+            observed_at: number;
+            /** Platform Id */
+            platform_id: string;
+        };
         /** FollowupGrant */
         FollowupGrant: {
             /**
@@ -7129,6 +7383,18 @@ export interface components {
             surface_to_chat?: boolean | null;
             /** Tick Interval Seconds */
             tick_interval_seconds?: number | null;
+        };
+        /** HighlightPlanArgs */
+        HighlightPlanArgs: {
+            /** Clip Id */
+            clip_id: string;
+            /** Ranges */
+            ranges?: components["schemas"]["ClipSpan"][];
+            /**
+             * Title
+             * @default
+             */
+            title: string;
         };
         /** IdentityRead */
         IdentityRead: {
@@ -8371,7 +8637,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
             /** Enabled */
             enabled: boolean;
             /** Last Error */
@@ -8395,7 +8661,7 @@ export interface components {
          */
         PluginListResponse: {
             /** Domains */
-            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live")[];
+            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live")[];
             /** Health */
             health: components["schemas"]["PluginHealth"][];
             /** Plugins */
@@ -8426,7 +8692,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "live";
             /** Id */
             id: string;
             /** Name */
@@ -8608,6 +8874,8 @@ export interface components {
              * @default
              */
             emotion: string;
+            /** End Ms */
+            end_ms?: number | null;
             /**
              * Kind
              * @enum {string}
@@ -8751,6 +9019,11 @@ export interface components {
             state: string;
             /** Url */
             url: string;
+        };
+        /** SelectTopic */
+        SelectTopic: {
+            /** Id */
+            id: string;
         };
         /** SharedItem */
         SharedItem: {
@@ -8971,6 +9244,46 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** Topic */
+        Topic: {
+            /**
+             * Clip Id
+             * @default
+             */
+            clip_id: string;
+            /**
+             * Created At
+             * @default 0
+             */
+            created_at: number;
+            /** Evidence */
+            evidence: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /**
+             * Public Kind
+             * @default operator_topic
+             */
+            public_kind: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Removable
+             * @default false
+             */
+            removable: boolean;
+            /** Source Label */
+            source_label: string;
+            /** Topic */
+            topic: string;
+        };
+        /** TopicShelf */
+        TopicShelf: {
+            /** Opportunities */
+            opportunities: components["schemas"]["Topic"][];
+        };
         /** TopicSource */
         TopicSource: {
             /** History Revision */
@@ -8984,6 +9297,17 @@ export interface components {
              * Format: uuid
              */
             turn_id: string;
+        };
+        /** TrialRequest */
+        TrialRequest: {
+            /** Expected Content Hash */
+            expected_content_hash: string;
+            /** Factor */
+            factor: string;
+            /** Hypothesis */
+            hypothesis: string;
+            /** Value */
+            value: number;
         };
         /** UnifiedMemoryCreate */
         UnifiedMemoryCreate: {
@@ -9058,6 +9382,29 @@ export interface components {
             max_captures: number;
             /** Routes */
             routes?: string[] | null;
+        };
+        /** VideoCutReviewArgs */
+        VideoCutReviewArgs: {
+            /** Audio */
+            audio: boolean;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approved" | "returned";
+            /** Expected Content Hash */
+            expected_content_hash: string;
+            /** Narrative */
+            narrative: boolean;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Version */
+            version: string;
+            /** Visuals */
+            visuals: boolean;
         };
         /**
          * VideoGenerateBody
@@ -9175,6 +9522,8 @@ export interface components {
             approved: boolean;
             /** Expected Content Hash */
             expected_content_hash?: string | null;
+            /** Expected Version */
+            expected_version?: string | null;
             /** Publish Mode */
             publish_mode?: ("preview_review" | "auto_publish") | null;
         };
@@ -9384,6 +9733,16 @@ export interface components {
             ticket_hash: string;
             /** Transcript Receipt */
             transcript_receipt?: string | null;
+        };
+        /** Vote */
+        Vote: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "a" | "b" | "neither";
+            /** Note */
+            note: string;
         };
         /** WeatherLocation */
         WeatherLocation: {
@@ -35182,6 +35541,103 @@ export interface operations {
             };
         };
     };
+    adapt_api_v1_operations_videos_from_highlight_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HighlightPlanArgs"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_brief_api_v1_operations_videos_opportunities_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Brief"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopicShelf"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_api_v1_operations_videos_opportunities__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopicShelf"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     pitch_ideas_api_v1_operations_videos_pitch_ideas_post: {
         parameters: {
             query?: never;
@@ -35470,6 +35926,39 @@ export interface operations {
             };
         };
     };
+    select_api_v1_operations_videos_select_topic_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectTopic"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_video_job_api_v1_operations_videos__job_id__get: {
         parameters: {
             query?: never;
@@ -35752,6 +36241,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    evolution_api_v1_operations_videos__job_id__evolution_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvolutionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    experiment_api_v1_operations_videos__job_id__experiments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_operations_videos__job_id__experiments__key__play__side__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                key: string;
+                side: "a" | "b";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    vote_api_v1_operations_videos__job_id__experiments__key__vote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Vote"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvolutionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_api_v1_operations_videos__job_id__feedback_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvolutionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -36333,6 +36986,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    review_api_v1_operations_videos__job_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoCutReviewArgs"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

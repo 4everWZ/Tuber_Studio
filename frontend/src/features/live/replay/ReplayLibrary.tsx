@@ -70,6 +70,13 @@ export function ReplayLibrary({ status, actions }: { status: ReplayStatus; actio
                     <button className="win-link-btn" type="button" disabled={!!actions.busy}
                       onClick={() => select(keyFor(parent))}>查看来源</button>
                   )}
+                  <div>
+                    <button type="button" disabled={!!actions.busy || !clip.url}
+                      onClick={async () => {
+                        const result = await actions.createVideo(clip.id);
+                        if (result?.jobId) window.location.hash = `#videos/${encodeURIComponent(result.jobId)}/edit`;
+                      }}>转制原声视频工程</button>
+                  </div>
                 </>
               )}
             </div>
