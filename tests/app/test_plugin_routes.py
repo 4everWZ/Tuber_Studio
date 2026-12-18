@@ -236,15 +236,22 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
     # Pluggable third-party channel + fault isolation on broken channel plugin
     channel_reg.register(_CustomWechatPlugin())
     channel_reg.register(_BrokenChannelPlugin())
+    malformed = _BrokenChannelPlugin()
+    malformed.meta.id = "malformed_channel"
+    malformed.visual_profile = lambda: {"channel_id": "malformed_channel", "private": "do not disclose"}
+    channel_reg.register(malformed)
     isolated_profiles = client.get("/api/v1/system/channels/profiles").raise_for_status().json()
     isolated_ids = {item["channel_id"] for item in isolated_profiles["profiles"]}
     assert "wechat_oa" in isolated_ids
     assert "broken_channel" not in isolated_ids
+    assert "malformed_channel" not in isolated_ids
     health_after = {
         h["plugin_id"]: h
         for h in client.get("/api/v1/system/plugins?domain=channel").raise_for_status().json()["health"]
     }
-    assert health_after["broken_channel"]["status"] == "error"
+    assert health_after["broken_channel"]["status"] == "degraded"
+    assert health_after["malformed_channel"]["status"] == "degraded"
+    assert "do not disclose" not in repr(health_after)
 
 
 def test_patch_plugin_validates_config_schema_and_persists_state(client_with_runtime, settings):

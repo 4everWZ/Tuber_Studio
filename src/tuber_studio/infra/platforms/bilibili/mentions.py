@@ -37,6 +37,29 @@ def comment_mention_form(text, mentions):
     }
 
 
+def validate_bound_comment(text, mentions):
+    """Require a one-to-one match between delegated @ labels and their account bindings."""
+    if not isinstance(mentions, (list, tuple)):
+        raise ValueError("评论提及列表无效")
+    starts, names = set(), {}
+    for item in mentions:
+        if not isinstance(item, dict):
+            raise ValueError("提及缺少账号和正文位置")
+        start, end, uid, name = (item.get(key) for key in ("start", "end", "uid", "name"))
+        if (
+            type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text)
+            or not isinstance(uid, str) or not UID.fullmatch(uid)
+            or not isinstance(name, str) or not name or name != name.strip() or "@" in name
+            or text[start:end] != "@" + name or (end < len(text) and re.match(r"\w", text[end]))
+            or names.setdefault(uid, name) != name
+        ):
+            raise ValueError("提及与待发送正文或账号不一致")
+        starts.add(start)
+    if {m.start() for m in re.finditer(r"@(?=\S)", text)} != starts:
+        raise ValueError("请核实正文中每个 @昵称 的绑定账号")
+    comment_mention_form(text, mentions)
+
+
 def dynamic_read_mentions(summary):
     mentions, offset = [], 0
     for node in summary.get("rich_text_nodes") or []:

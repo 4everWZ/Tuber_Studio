@@ -119,6 +119,7 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
         coverage["records"] = len(records)
         matches, known_seen = {}, False
         expected_uids = {item["uid"] for item in target.get("mentions", [])}
+        expected_names = {item["uid"]: item["name"] for item in target.get("mentions", [])} if target.get("verify_mention_names") else {}
         mismatch = None
         for row in records:
             try:
@@ -139,7 +140,11 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
                 members = row["content"].get("members") or []
                 if expected_uids:
                     observed = {_id(person.get("mid")) for person in members}
-                    if observed != expected_uids:
+                    mismatched_name = expected_names and any(
+                        person.get("uname") and expected_names.get(_id(person.get("mid"))) != person["uname"]
+                        for person in members
+                    )
+                    if observed != expected_uids or mismatched_name:
                         if expected:
                             mismatch = sorted(observed)
                         continue

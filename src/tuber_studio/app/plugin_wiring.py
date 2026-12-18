@@ -76,7 +76,11 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     hub = PluginHub()
 
     channel_registry = ChannelPluginRegistry(store=store)
-    register_builtin_channel_plugins(channel_registry)
+    register_builtin_channel_plugins(
+        channel_registry,
+        adapter_provider=lambda: getattr(getattr(runtime, "browsing", None), "adapter", None),
+        read_provider=lambda: getattr(getattr(runtime, "browsing", None), "_read", None),
+    )
     hub.register_registry("channel", channel_registry)
 
     ledger = (

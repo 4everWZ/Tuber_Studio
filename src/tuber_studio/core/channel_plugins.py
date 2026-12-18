@@ -1,11 +1,14 @@
-"""L0 contracts, built-in profiles, and registry for visual channel plugins."""
+"""L0 visual channels and optional isolated, receipt-backed delivery contracts."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from copy import deepcopy
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import Field
 
+from .errors import PlatformRejected
 from .models import MAX_MEME_BYTES, StrictModel
 from .plugins import PluginHealth, PluginMeta, PluginRegistry
 
@@ -15,6 +18,7 @@ AspectRatio = Literal["1:1", "3:4", "4:3", "16:9", "9:16"]
 MemeScope = Literal["all_channels", "interaction_only"]
 
 _DEFAULT_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
+VIDEO_COMMENT_CHANNEL = "bilibili_comment"
 
 
 class VisualChannelProfile(StrictModel):
@@ -46,6 +50,78 @@ class ChannelPlugin(Protocol):
     def health(self) -> PluginHealth: ...
 
 
+class ChannelCapabilities(StrictModel):
+    """Declared delivery operations. Availability still requires a live preflight."""
+
+    actions: tuple[str, ...] = ()
+    structured_mentions: bool = False
+    readback: bool = False
+    public_identity: bool = False
+    public_source: bool = False
+
+    def tags(self) -> list[str]:
+        tags = [f"action:{name}" for name in self.actions]
+        if self.structured_mentions:
+            tags.append("structured_mentions")
+        if self.readback:
+            tags.append("receipt_readback")
+        if self.public_identity:
+            tags.append("public_identity")
+        if self.public_source:
+            tags.append("public_source")
+        return tags
+
+
+class ChannelIdentity(StrictModel):
+    """Public display data for one exact account, independent of local grants."""
+
+    uid: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
+class ChannelSource(StrictModel):
+    """A resource and optionally one explicitly addressed item in its discussion."""
+
+    resource_id: str = Field(min_length=1)
+    platform_id: str = Field(min_length=1)
+    title: str
+    item_id: str | None = None
+    author_uid: str | None = None
+    author_name: str = ""
+    text: str = ""
+
+
+@runtime_checkable
+class ChannelReader(ChannelPlugin, Protocol):
+    """Optional scoped reads. No inbox traversal or mutation is implied."""
+
+    async def public_identity(self, uid: str) -> ChannelIdentity: ...
+    async def public_source(self, resource_id: str, *, item_id: str | None) -> ChannelSource: ...
+
+
+class ChannelResult(StrictModel):
+    status: Literal["ready", "unsupported", "rejected", "accepted", "verified", "uncertain"]
+    reason: str = ""
+    receipt: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
+    rejection_code: int | None = None
+
+
+class _AuthorizationDenied(Exception):
+    """The owning service will re-raise its original quota or authority error."""
+
+
+@runtime_checkable
+class ChannelWriter(ChannelPlugin, Protocol):
+    """Optional protocol. A visual capability alone never enables external writes."""
+
+    async def preflight(self, target: dict, text: str) -> ChannelResult: ...
+    async def submit(self, target: dict, text: str, *, before_send: Callable) -> ChannelResult: ...
+    async def reconcile(
+        self, target: dict, *, author_uid: str, text: str, started_at: float, receipt: dict | None
+    ) -> ChannelResult: ...
+
+
 BUILTIN_VISUAL_CHANNEL_PROFILES: dict[str, VisualChannelProfile] = {
     "owner_chat": VisualChannelProfile(
         channel_id="owner_chat",
@@ -68,8 +144,8 @@ BUILTIN_VISUAL_CHANNEL_PROFILES: dict[str, VisualChannelProfile] = {
         supports_evidence_plus_reaction=True,
         default_aspect_ratio="3:4",
     ),
-    "bilibili_comment": VisualChannelProfile(
-        channel_id="bilibili_comment",
+    VIDEO_COMMENT_CHANNEL: VisualChannelProfile(
+        channel_id=VIDEO_COMMENT_CHANNEL,
         platform="bilibili",
         latency_budget="async_ok",
         deferred_generation_allowed=False,
@@ -115,25 +191,175 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("channel", store=store)
 
+    def delivery_capabilities(self, channel_id: str) -> ChannelCapabilities:
+        meta = self.get_meta(channel_id)
+        tags = meta.capabilities if meta and self.is_enabled(channel_id) else []
+        return ChannelCapabilities(
+            actions=tuple(tag.removeprefix("action:") for tag in tags if tag.startswith("action:")),
+            structured_mentions="structured_mentions" in tags,
+            readback="receipt_readback" in tags,
+            public_identity="public_identity" in tags,
+            public_source="public_source" in tags,
+        )
+
+    async def _public_read(self, channel_id, method, key, timeout_seconds, **kwargs):
+        plugin = self.get(channel_id)
+        if plugin is None or not getattr(self.delivery_capabilities(channel_id), method):
+            raise ValueError("渠道没有启用所需的公开读取能力")
+
+        async def invoke():
+            try:
+                value = await getattr(plugin, method)(key, **kwargs)
+                if method == "public_identity":
+                    identity = ChannelIdentity.model_validate(value)
+                    if identity.uid != key:
+                        raise ValueError
+                    return identity
+                source = ChannelSource.model_validate(value)
+                if source.resource_id != key or source.item_id != kwargs["item_id"]:
+                    raise ValueError
+                return source
+            except TimeoutError:
+                raise TimeoutError("channel read timed out") from None
+            except Exception:
+                raise ValueError("channel read failed") from None
+
+        result = await self.arun_isolated(channel_id, invoke, timeout_seconds=timeout_seconds)
+        if not result.ok or not self.is_enabled(channel_id) or self.get(channel_id) is not plugin:
+            raise ValueError("渠道没有核实指定公开来源")
+        return result.result
+
+    async def public_identity(self, channel_id, uid, *, timeout_seconds=30.0) -> ChannelIdentity:
+        return await self._public_read(channel_id, "public_identity", uid, timeout_seconds)
+
+    async def public_source(self, channel_id, resource_id, *, item_id=None, timeout_seconds=30.0) -> ChannelSource:
+        return await self._public_read(channel_id, "public_source", resource_id, timeout_seconds, item_id=item_id)
+
+    async def _delivery_call(self, channel_id, plugin, method, target, timeout_seconds, **kwargs):
+        capabilities = self.delivery_capabilities(channel_id)
+        if not capabilities.actions or not capabilities.readback or self.get(channel_id) is not plugin:
+            return ChannelResult(status="unsupported", reason="channel_unavailable")
+        if "action" in target and target["action"] not in capabilities.actions:
+            return ChannelResult(status="unsupported", reason="action_unavailable")
+        if target.get("mentions") and not capabilities.structured_mentions:
+            return ChannelResult(status="unsupported", reason="mentions_unavailable")
+
+        async def invoke():
+            try:
+                incoming = deepcopy(target) if method == "preflight" else target
+                result = ChannelResult.model_validate(await getattr(plugin, method)(incoming, **kwargs))
+                if method == "preflight" and incoming != target:
+                    raise ValueError("channel preflight mutated target")
+                valid = {
+                    "preflight": {"ready", "unsupported", "rejected"},
+                    "submit": {"accepted", "uncertain", "unsupported", "rejected"},
+                    "reconcile": {"verified", "uncertain", "unsupported"},
+                }
+                if result.status not in valid[method] or (
+                    result.status in {"accepted", "verified"} and not result.receipt
+                ):
+                    raise ValueError
+                return result
+            except _AuthorizationDenied:
+                return ChannelResult(status="rejected", reason="authorization_denied")
+            except PlatformRejected as exc:
+                if method == "submit":
+                    return ChannelResult(status="rejected", reason="platform_rejected", rejection_code=exc.code)
+                raise RuntimeError("channel read failed") from None
+            except TimeoutError:
+                raise TimeoutError("channel timeout") from None
+            except Exception:
+                # Raw plugin exceptions may contain credentials or private message bodies.
+                raise RuntimeError("channel call failed") from None
+
+        ok, result, error = await self.arun_isolated(channel_id, invoke, timeout_seconds=timeout_seconds)
+        if ok:
+            return result
+        reason = "channel_timeout" if (error or "").startswith("TimeoutError") else "channel_failed"
+        self.record_health(channel_id, "degraded", reason=reason)
+        return ChannelResult(status="rejected" if method == "preflight" else "uncertain", reason=reason)
+
+    async def preflight(self, channel_id, target, text, *, timeout_seconds=30.0) -> ChannelResult:
+        return await self._delivery_call(
+            channel_id, self.get(channel_id), "preflight", deepcopy(target), timeout_seconds, text=text
+        )
+
+    async def submit(self, channel_id, target, text, *, before_send, timeout_seconds=30.0) -> ChannelResult:
+        """Guard the one write boundary. Never retry an operation whose outcome is unknown."""
+        if not callable(before_send):
+            return ChannelResult(status="rejected", reason="authorization_required")
+        plugin = self.get(channel_id)
+        snapshot = deepcopy(target)
+        checked = await self.preflight(channel_id, snapshot, text, timeout_seconds=timeout_seconds)
+        if checked.status != "ready":
+            return checked
+        outgoing = deepcopy(snapshot)
+        authorized = closed = False
+        denied = None
+
+        def authorize():
+            nonlocal authorized, denied
+            if closed or authorized or denied is not None:
+                raise ValueError("该提交凭据已失效")
+            if not self.is_enabled(channel_id) or self.get(channel_id) is not plugin or outgoing != snapshot:
+                raise ValueError("渠道或发送目标已变化")
+            try:
+                before_send()
+            except Exception as exc:
+                denied = exc
+                raise _AuthorizationDenied from None
+            authorized = True
+
+        try:
+            result = await self._delivery_call(
+                channel_id, plugin, "submit", outgoing, timeout_seconds, text=text, before_send=authorize
+            )
+        finally:
+            closed = True
+        if denied is not None:
+            raise denied
+        if authorized and result.status not in {"accepted", "uncertain"} and result.rejection_code is None:
+            return ChannelResult(status="uncertain", reason="missing_receipt")
+        if not authorized and result.status in {"accepted", "uncertain"}:
+            self.record_health(channel_id, "degraded", reason="write_not_authorized")
+            return ChannelResult(status="rejected", reason=result.reason or "write_not_authorized")
+        return result
+
+    async def reconcile(self, channel_id, target, *, author_uid, text, started_at, receipt=None, timeout_seconds=30.0):
+        """Read the original attempt only, independent of the current write transport."""
+        return await self._delivery_call(
+            channel_id, self.get(channel_id), "reconcile", deepcopy(target), timeout_seconds,
+            author_uid=author_uid, text=text, started_at=started_at, receipt=deepcopy(receipt),
+        )
+
+    def read_visual_profile(self, plugin_id: str) -> VisualChannelProfile | None:
+        """Keep invalid plugin output inside the same isolation boundary as raised errors."""
+        def read():
+            try:
+                return VisualChannelProfile.model_validate(self.get(plugin_id).visual_profile())
+            except Exception:
+                raise ValueError("invalid channel profile") from None
+
+        outcome = self.run_isolated(plugin_id, read)
+        return outcome.result if outcome.ok else None
+
     def resolve_visual_profile(self, channel_id: str) -> VisualChannelProfile:
         """Resolve visual profile from enabled plugins first, then built-in channel profiles."""
         direct = self.get(channel_id)
         if direct is not None and self.is_enabled(channel_id):
-            ok, result, error = self.run_isolated(channel_id, direct.visual_profile)
-            if ok and result is not None:
-                return VisualChannelProfile.model_validate(result)
+            profile = self.read_visual_profile(channel_id)
+            if profile is not None:
+                return profile
             if channel_id not in BUILTIN_VISUAL_CHANNEL_PROFILES:
-                raise ValueError(f"Failed to resolve channel profile {channel_id!r}: {error}")
+                raise ValueError(f"Failed to resolve channel profile {channel_id!r}")
 
         for plugin in self.enabled_plugins():
             pid = plugin.meta.id
             if pid == channel_id:
                 continue
-            ok, result, _ = self.run_isolated(pid, plugin.visual_profile)
-            if ok and result is not None:
-                profile = VisualChannelProfile.model_validate(result)
-                if profile.channel_id == channel_id:
-                    return profile
+            profile = self.read_visual_profile(pid)
+            if profile is not None and profile.channel_id == channel_id:
+                return profile
 
         builtin = BUILTIN_VISUAL_CHANNEL_PROFILES.get(channel_id)
         if builtin is not None:

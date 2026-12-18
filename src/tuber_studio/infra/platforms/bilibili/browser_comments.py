@@ -460,7 +460,8 @@ class BilibiliBrowserCommentPublisher:
         before_send=None,
         mentions=(),
     ) -> dict:
-        del mentions  # Browser UI submits user-visible text directly through the Bilibili page editor.
+        if mentions or target.get("mentions"):
+            raise ValueError("网页评论编辑器暂不支持绑定提及账号，未发送")
         if not self._sessdata or not self._csrf:
             raise ValueError("发布需要当前账号SESSDATA及CSRF")
         text = validate_comment_body(text)

@@ -128,10 +128,6 @@ def register_plugin_routes(app, runtime, auth) -> None:
         profiles: list[VisualChannelProfile] = []
         if isinstance(registry, ChannelPluginRegistry):
             for meta in registry.list_meta():
-                plugin = registry.get(meta.id)
-                if plugin is None:
-                    continue
-                ok, result, _ = registry.run_isolated(meta.id, plugin.visual_profile)
-                if ok and result is not None:
-                    profiles.append(VisualChannelProfile.model_validate(result))
+                if profile := registry.read_visual_profile(meta.id):
+                    profiles.append(profile)
         return ChannelProfilesResponse(profiles=profiles)
