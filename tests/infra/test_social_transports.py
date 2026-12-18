@@ -1,0 +1,403 @@
+"""Offline wire fixtures only. No account, token lookup or public network."""
+
+import asyncio
+import base64
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from tuber_studio.core.channel_plugins import ChannelPluginRegistry
+from tuber_studio.core.social import Outbound, SessionExpired
+from tuber_studio.infra.platforms.qq import QQChannel, register_builtin_qq_channels, webhook
+from tuber_studio.infra.platforms.weixin import (
+    WeixinChannel,
+    WeixinILinkChannel,
+    register_builtin_weixin_channels,
+)
+
+_QQ = {"app_id": "123", "secret": "test" * 4}
+_STAMP = "1725442341"
+_WX = {"base": "https://ilinkai.weixin.qq.com", "bot_id": "bot", "user_id": "scanner", "token": "test"}
+
+
+def test_registered_profiles_separate_bound_bot_from_personal_account():
+    registry = ChannelPluginRegistry()
+    register_builtin_qq_channels(registry)
+    register_builtin_weixin_channels(registry)
+    assert registry.get("weixin_ilink").social_profile().capabilities == ["direct"]
+    assert "group" in registry.get("weixin").social_profile().capabilities
+    for channel in ("qq", "weixin", "weixin_ilink"):
+        assert "social" in registry.get_meta(channel).capabilities
+        assert registry.resolve_visual_profile(channel).max_attachments == 0
+        assert registry.get(channel).social_profile().platform == channel
+
+
+def _signed(payload):
+    raw = json.dumps(payload, ensure_ascii=False).encode()
+    signature = Ed25519PrivateKey.from_private_bytes(_QQ["secret"].encode() * 2).sign(_STAMP.encode() + raw)
+    return {
+        "X-Bot-Appid": _QQ["app_id"],
+        "X-Signature-Timestamp": _STAMP,
+        "X-Signature-Ed25519": signature.hex(),
+    }, raw
+
+
+def _qq_payload():
+    return {
+        "op": 0,
+        "t": "GROUP_MESSAGE_CREATE",
+        "d": {
+            "id": "ROBOT1.0_wire",
+            "group_openid": "room",
+            "author": {"id": "alias", "member_openid": "member", "member_nickname": "小红"},
+            "content": "@Aqua",
+            "timestamp": "2026-07-21T10:00:00+08:00",
+            "message_type": 103,
+            "message_scene": {"ext": ["msg_idx=idx==", "ref_msg_idx=other==", "auth_token=ignored"]},
+            "msg_elements": [{"message_type": 103, "content": "quoted"}],
+            "mentions": [{"is_you": False}],
+        },
+    }
+
+
+async def test_qq_signed_dispatch_replay_tampering_and_addressing(monkeypatch):
+    monkeypatch.setattr(webhook.time, "time", lambda: int(_STAMP))
+    channel = QQChannel()
+    payload = _qq_payload()
+    headers, raw = _signed(payload)
+    response = await channel.callback(_QQ, headers, raw)
+    assert response.body == {"op": 12, "d": 0}
+    (event,) = response.events
+    assert (event.id, event.sender, event.peer) == ("idx==", "member", "room")
+    assert event.quote == "other==" and event.text == "@Aqua" and not event.mentioned
+    assert "ignored" not in str(event.context)
+    assert (await channel.callback(_QQ, headers, raw)).events == [event]
+    assert (await channel.callback(_QQ, headers, raw + b" ")).status == 403
+    assert (await channel.callback(_QQ, {"X-Bot-Appid": "123"}, raw)).status == 403
+    assert (await channel.callback(_QQ, {**headers, "X-Bot-Appid": "456"}, raw)).status == 403
+    payload["d"]["mentions"][0]["is_you"] = True
+    assert (await channel.callback(_QQ, *_signed(payload))).events[0].mentioned
+    payload["t"] = "GROUP_AT_MESSAGE_CREATE"
+    del payload["d"]["mentions"]
+    assert (await channel.callback(_QQ, *_signed(payload))).events[0].mentioned
+    monkeypatch.setattr(webhook.time, "time", lambda: int(_STAMP) + 301)
+    assert (await channel.callback(_QQ, headers, raw)).status == 403
+
+
+async def test_qq_handshake_cannot_sign_dispatch_and_private_forward_not_command(monkeypatch):
+    monkeypatch.setattr(webhook.time, "time", lambda: int(_STAMP))
+    channel = QQChannel()
+    body = {"op": 13, "d": {"event_ts": _STAMP, "plain_token": "token"}}
+    headers = {"X-Bot-Appid": _QQ["app_id"]}
+    result = await channel.callback(_QQ, headers, json.dumps(body).encode())
+    key = Ed25519PrivateKey.from_private_bytes(_QQ["secret"].encode() * 2)
+    key.public_key().verify(bytes.fromhex(result.body["signature"]), (_STAMP + "token").encode())
+    body["d"]["plain_token"] = '{"op":0}'
+    assert (await channel.callback(_QQ, headers, json.dumps(body).encode())).status == 403
+    payload = _qq_payload()
+    payload["t"] = "C2C_MESSAGE_CREATE"
+    payload["d"].update(author={"user_openid": "user"}, message_type=102, message_scene={})
+    (event,) = (await channel.callback(_QQ, *_signed(payload))).events
+    assert event.scope == "direct" and event.peer == event.sender == "user" and event.forwarded
+    payload.update(
+        t="GROUP_DEL_ROBOT",
+        id="evt",
+        d={"group_openid": "room", "op_member_openid": "member", "timestamp": int(_STAMP)},
+    )
+    (left,) = (await channel.callback(_QQ, *_signed(payload))).events
+    assert left.kind == "left" and left.peer == "room"
+
+
+async def test_qq_login_reply_and_proactive_transport(monkeypatch):
+    monkeypatch.setattr(webhook.time, "time", lambda: int(_STAMP))
+    writes = []
+
+    def handle(request):
+        assert request.url.host == "api.bot.qq.com"
+        if request.url.path == "/app/getAppAccessToken":
+            assert json.loads(request.content) == {"appId": "123", "clientSecret": _QQ["secret"]}
+            return httpx.Response(200, json={"access_token": "access", "expires_in": 7200})
+        assert request.headers["Authorization"] == "QQBot access"
+        if request.url.path == "/users/@me":
+            return httpx.Response(200, json={"id": "real", "username": "Aqua", "bot": True})
+        assert writes[-1] == "authorized"
+        writes.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"id": "receipt", "timestamp": "2026-07-21T10:00:00+08:00"})
+
+    channel = QQChannel(httpx.MockTransport(handle))
+    login = await channel.login(_QQ, {})
+    assert login.account_id == "real" and login.state == "connected"
+    (event,) = (await channel.callback(login.session, *_signed(_qq_payload()))).events
+    reply = Outbound(
+        id="r", scope="group", peer="room", text="hi", quote=True, reply_to=event.id, context=event.context
+    )
+    assert (
+        await channel.send(login.session, reply.model_copy(update={"peer": "other"}), pytest.fail)
+    ).state == "rejected"
+    assert (
+        await channel.send(login.session, reply.model_copy(update={"text": "<@all>"}), pytest.fail)
+    ).state == "rejected"
+    result = await channel.send(login.session, reply, lambda: writes.append("authorized"))
+    assert result.state == "verified" and result.receipt == "receipt"
+    assert writes[-1] == (
+        "/v2/groups/room/messages",
+        {
+            "msg_type": 0,
+            "content": "hi",
+            "msg_id": "ROBOT1.0_wire",
+            "msg_seq": 1,
+            "message_reference": {"message_id": "idx=="},
+        },
+    )
+    proactive = Outbound(id="a", scope="direct", peer="user", text="hi")
+    await channel.send(login.session, proactive, lambda: writes.append("authorized"))
+    assert writes[-1] == ("/v2/users/user/messages", {"msg_type": 0, "content": "hi"})
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ({"code": 40034105}, "rejected"),
+        ({"code": 40054005}, "uncertain"),
+        ({}, "uncertain"),
+        ({"timestamp": "2026-07-21T10:00:00+08:00"}, "uncertain"),
+        (None, "uncertain"),
+    ],
+)
+async def test_qq_single_attempt_on_indeterminate_or_failed_write(response, expected):
+    attempts = []
+
+    def handle(request):
+        if request.url.path.startswith("/app/"):
+            return httpx.Response(200, json={"access_token": "test"})
+        attempts.append(1)
+        if response is None:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, json=response)
+
+    channel = QQChannel(httpx.MockTransport(handle))
+    result = await channel.send(_QQ, Outbound(id="a", scope="group", peer="g", text="hi"), lambda: None)
+    assert attempts == [1] and result.state == expected
+
+
+async def test_ilink_self_bind_redirect_pin_and_token_isolation(caplog):
+    caplog.set_level("INFO")
+    responses = iter(
+        [
+            {"qrcode": "private-ticket", "qrcode_img_content": "qr-payload"},
+            {"status": "scaned_but_redirect", "redirect_host": "ilinkai2.weixin.qq.com"},
+            {"status": "confirmed_but_need_verifycode"},
+            {"status": "scaned"},
+            {
+                "status": "confirmed",
+                "ilink_user_id": "scanner",
+                "ilink_bot_id": "bot",
+                "bot_token": "test",
+                "baseurl": _WX["base"],
+            },
+        ]
+    )
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        assert "authorization" not in request.headers
+        assert request.headers["iLink-App-Id"] == "bot"
+        if len(calls) == 1:
+            assert request.method == "POST" and request.url.params["bot_type"] == "3"
+            assert request.url.path == "/ilink/bot/get_bot_qrcode"
+            assert json.loads(request.content) == {"local_token_list": []}
+            assert base64.b64decode(request.headers["X-WECHAT-UIN"]).isdigit()
+        else:
+            assert request.method == "GET" and request.url.params["qrcode"] == "private-ticket"
+            assert request.url.path == "/ilink/bot/get_qrcode_status"
+            assert "X-WECHAT-UIN" not in request.headers
+            assert request.url.params.get("verify_code") == ("123456" if len(calls) == 4 else None)
+        return httpx.Response(200, json=next(responses))
+
+    channel = WeixinILinkChannel(httpx.MockTransport(handle))
+    qr = await channel.login({}, {})
+    assert qr.qr_url == "qr-payload" and qr.state == "pending"
+    redirected = await channel.login({}, qr.session)
+    needs_pin = await channel.login({}, redirected.session)
+    assert calls[-1].url.host == "ilinkai2.weixin.qq.com"
+    assert (await channel.login({}, needs_pin.session)).state == "pending"
+    scanned = await channel.login({"verify_code": "123456"}, needs_pin.session)
+    assert "123456" not in str(scanned.session)
+    login = await channel.login({}, scanned.session)
+    assert login.state == "connected" and login.account_id == "bot" and login.session == _WX
+    assert "123456" not in caplog.text and "private-ticket" not in caplog.text
+
+
+async def test_ilink_refuses_untrusted_origin_and_expired_session():
+    pending = {"base": _WX["base"], "ticket": "ticket", "attempt": 1}
+    results = iter(
+        [
+            {"status": "scaned_but_redirect", "redirect_host": "ilinkai.weixin.qq.com.example.org"},
+            {"status": "expired"},
+            {"qrcode": "fresh", "qrcode_img_content": "fresh-payload"},
+            {"ret": 0, "errcode": -14},
+        ]
+    )
+
+    def handle(request):
+        assert request.url.host == "ilinkai.weixin.qq.com"
+        return httpx.Response(200, json=next(results))
+
+    channel = WeixinILinkChannel(httpx.MockTransport(handle))
+    with pytest.raises(ValueError):
+        await channel.login({}, pending)
+    login = await channel.login({}, pending)
+    assert login.state == "pending" and login.session["ticket"] == "fresh"
+    with pytest.raises(SessionExpired):
+        await channel.poll(_WX, "position")
+
+
+async def test_ilink_direct_cursor_reply_restrictions_and_missing_receipt():
+    writes = []
+    event = {
+        "message_id": 1234,
+        "message_type": 1,
+        "message_state": 2,
+        "from_user_id": "scanner",
+        "to_user_id": "bot",
+        "create_time_ms": 1234567890000,
+        "context_token": "bound",
+        "item_list": [{"type": 1, "text_item": {"text": "hello"}}],
+    }
+    msgs = [
+        event,
+        {**event, "group_id": "group"},
+        {**event, "from_user_id": "stranger"},
+        {**event, "to_user_id": "other"},
+        {**event, "message_type": 2},
+        {**event, "message_id": 1235, "item_list": [{**event["item_list"][0], "ref_msg": {}}]},
+    ]
+
+    def handle(request):
+        assert request.headers["Authorization"] == "Bearer test"
+        data = json.loads(request.content)
+        assert data["base_info"]["channel_version"].startswith("3.")
+        if request.url.path == "/ilink/bot/getupdates":
+            assert data["get_updates_buf"] == "position"
+            return httpx.Response(200, json={"ret": 0, "msgs": msgs, "get_updates_buf": "next"})
+        if request.url.path == "/ilink/bot/sendmessage":
+            assert writes == ["authorized"]
+            writes.append(data["msg"])
+            return httpx.Response(200, json={"ret": 0})
+        assert request.url.path == "/ilink/bot/msg/notifystop"
+        writes.append("stopped")
+        return httpx.Response(200, json={"ret": 0})
+
+    channel = WeixinILinkChannel(httpx.MockTransport(handle))
+    result = await channel.poll(_WX, "position")
+    assert result.cursor == "next"
+    received, quoted = result.events
+    assert quoted.forwarded and not received.forwarded
+    assert received.text == "hello" and received.id == "1234" and received.at == 1234567890
+    message = Outbound(
+        id="msg", scope="direct", peer="scanner", text="hi", reply_to=received.id, context=received.context
+    )
+    for changes in ({"reply_to": ""}, {"scope": "group"}, {"peer": "stranger"}, {"context": {}}):
+        assert (await channel.send(_WX, message.model_copy(update=changes), pytest.fail)).state == "rejected"
+    swapped = {**_WX, "bot_id": "swapped"}
+    assert (await channel.send(swapped, message, pytest.fail)).state == "rejected"
+    result = await channel.send(_WX, message, lambda: writes.append("authorized"))
+    assert result.state == "uncertain" and not result.receipt
+    assert writes[-1] == {
+        "client_id": "msg",
+        "message_type": 2,
+        "message_state": 2,
+        "context_token": "bound",
+        "from_user_id": "",
+        "to_user_id": "scanner",
+        "item_list": [{"type": 1, "text_item": {"text": "hi"}}],
+    }
+    await channel.logout(_WX)
+    assert writes[-1] == "stopped"
+
+
+async def test_personal_weixin_loopback_contract():
+    """Real HTTP between the Python adapter and the connector. Only Wechaty itself is simulated."""
+    fixture = """
+        import {EventEmitter} from 'node:events';
+        import {attachWechaty} from './connectors/wechaty/bridge.mjs';
+        const owner = {id:'aqua'};
+        const friend = {id:'friend', name:() => 'name', friend:() => true, say:async text => ({
+            id:'receipt', self:() => true, room:() => undefined, listener:() => friend,
+        })};
+        const bot = Object.assign(new EventEmitter(), {currentUser:owner, isLoggedIn:true,
+            Contact:{find:async () => friend}, Message:{Type:{Text:7}}});
+        const server = await attachWechaty(bot,{accountId:'aqua', database:':memory:', port:0,
+            token:'x'.repeat(43), capabilities:['direct','readback'],verifyReceipt:async proof =>
+                proof.receipt === 'receipt' && proof.peer === friend.id && proof.text === 'hi'});
+        process.stdin.once('data', () => {
+            bot.emit('message', {id:'wire',type:() => 7,self:() => false,room:() => undefined,
+                talker:() => friend,listener:() => owner,date:() => new Date(),text:() => 'hello'});
+            console.log('sent');
+        });
+        console.log(server.port);
+    """
+    child = await asyncio.create_subprocess_exec(
+        "node",
+        "--input-type=module",
+        "-e",
+        fixture,
+        cwd=Path(__file__).resolve().parents[2],
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        port = (await asyncio.wait_for(child.stdout.readline(), 5)).decode().strip()
+        fields = {"port": port, "account_id": "aqua", "token": "x" * 43}
+        channel = WeixinChannel()
+        with pytest.raises(SessionExpired):
+            await channel.login({**fields, "account_id": "other"}, {})
+        login = await channel.login(fields, {})
+        assert login.account_id == "aqua" and login.capabilities == ["direct", "readback"]
+        child.stdin.write(b"receive\n")
+        await child.stdin.drain()
+        assert await asyncio.wait_for(child.stdout.readline(), 5) == b"sent\n"
+        batch = await channel.poll(login.session, "")
+        (event,) = batch.events
+        assert event.id == "wire" and event.text == "hello"
+        assert not (await channel.poll(login.session, batch.cursor)).events
+        reply = Outbound(id="attempt", scope="direct", peer=event.peer, reply_to=event.id, text="hi")
+
+        def denied():
+            raise ValueError("local rejection")
+
+        with pytest.raises(ValueError, match="local rejection"):
+            await channel.send(login.session, reply, denied)
+        result = await channel.send(login.session, reply, lambda: None)
+        assert result.state == "accepted" and result.receipt == "receipt"
+        assert (await channel.readback(login.session, reply, result.receipt)).state == "verified"
+        await channel.logout(login.session)
+        with pytest.raises(SessionExpired):
+            await channel.poll(login.session, batch.cursor)
+    finally:
+        if child.returncode is None:
+            child.terminate()
+        await child.wait()
+
+
+async def test_personal_weixin_rejects_redirects_and_user_supplied_urls():
+    calls = []
+
+    def redirect(request):
+        assert request.url.host == "127.0.0.1"
+        calls.append(request.url)
+        return httpx.Response(307, headers={"location": "https://example.org"}, json={})
+
+    channel = WeixinChannel(httpx.MockTransport(redirect))
+    fields = {"account_id": "aqua", "token": "x" * 43}
+    for port in ("127.0.0.1:8000", "8000@example.org", "443", "65536", "8000/path"):
+        with pytest.raises(ValueError):
+            await channel.login({**fields, "port": port}, {})
+    assert calls == []
+    with pytest.raises(ValueError):
+        await channel.login({**fields, "port": "17851"}, {})
+    assert len(calls) == 1
