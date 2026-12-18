@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from ...core.models import Event
 from ...core.store import dump
-from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
+from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_episode
 from ..media import inspect_wav
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
@@ -310,38 +310,14 @@ class LiveSessionHandoffMixin:
                 ):
                     self.arbiter.push_cognitive_event({"kind": "refresh"})
                 fts = getattr(self.runtime, "episodic_fts", None)
-                if fts is not None and spoken and spoken.strip() and not check.get("fictional_life"):
+                if fts is not None:
                     try:
-                        speaker = str(event.get("display_name") or "").strip()
-                        user_text = str(event.get("text") or "").strip()
-                        content = (
-                            f"直播回应（{speaker or '观众'}）：{user_text[:140]} -> 播报：{spoken[:320]}"
-                            if user_text
-                            else f"直播播报：{spoken[:320]}"
+                        episode = spoken_episode(
+                            job_id=job["id"], session_id=job["session_id"], character_id=character.get("id"),
+                            event=event, spoken=spoken, check=check, occurred_at=time.time(),
                         )
-                        fts.index_entry(
-                            source_kind="live_spoken_episode",
-                            source_key=str(job["id"]),
-                            scope="public",
-                            character_id=str(character.get("id") or ""),
-                            account_id=str(event.get("account_id") or ""),
-                            author_uid=str(event.get("platform_user_id") or ""),
-                            author_name=speaker,
-                            title=str(job["session_id"] or ""),
-                            content=content,
-                            search_text=f"{speaker} {user_text} {spoken} {job['session_id']}",
-                            metadata={
-                                "origin": "live_spoken_episode",
-                                "job_id": str(job["id"]),
-                                "session_id": str(job["session_id"] or ""),
-                                "event_id": str(event.get("event_id") or ""),
-                                "event_type": str(event.get("type") or "chat"),
-                                "speaker": speaker or "观众",
-                                "user_text": user_text[:240],
-                                "spoken_text": spoken[:400],
-                            },
-                            occurred_at=time.time(),
-                        )
+                        if episode:
+                            fts.index_entry(**episode)
                     except Exception:
                         logging.getLogger(__name__).debug("Failed to index live_spoken_episode", exc_info=True)
             if event["type"] == "chat" and event["platform"] not in {HANDOFF_PLATFORM, "voice_bridge", "game_delta"}:

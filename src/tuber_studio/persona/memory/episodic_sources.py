@@ -10,7 +10,7 @@ from typing import Any
 
 from ...core.agent_types import MemoryScope, parse_memory_scope
 from ...infra.platforms.bilibili.urls import comment_href
-from .live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, private_live_job_sql
+from .live_receipts import spoken_episode
 
 VALID_SOURCE_KINDS: tuple[str, ...] = (
     "owner_chat_turn",
@@ -197,7 +197,6 @@ def iter_verified_episodic_records(
 
     # 2. live_spoken_episode (confirmed `jobs.status = 'completed'` + fallback `conversations`).
     if "live_spoken_episode" in kinds:
-        seen_job_ids: set[str] = set()
         if _table_exists(db, "jobs") and _table_exists(db, "events"):
             answer_check = "j.answer_check" if "answer_check" in _table_columns(db, "jobs") else "'{}'"
             sql = (
@@ -213,69 +212,23 @@ def iter_verified_episodic_records(
             sql += " ORDER BY COALESCE(j.updated_at, j.created_at) ASC, j.id ASC"
             for row in store.all(sql, tuple(params)):
                 job_id = str(row["job_id"])
-                seen_job_ids.add(job_id)
                 if ("live_spoken_episode", job_id) in tombstones:
                     continue
                 payload = _parse_json_dict(row.get("payload"))
-                ev_type = str(payload.get("type") or "chat")
-                if (
-                    ev_type == "song" or payload.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM
-                    or _parse_json_dict(row.get("answer_check")).get("fictional_life")
-                ):
-                    continue
-                spoken = str(row.get("spoken_text") or "").strip()
-                if not spoken:
-                    continue
-                user_text = str(payload.get("text") or "").strip()
-                if ev_type == "idle" and not user_text:
-                    # Confirmed spoken idle monologues can still be indexed as spoken episodes.
-                    pass
-                row_acct = str(payload.get("account_id") or "")
-                if acct and row_acct and row_acct != acct:
-                    continue
-                speaker = str(payload.get("display_name") or "").strip()
-                speaker_uid = str(payload.get("platform_user_id") or payload.get("uid") or "").strip()
-                session_id = str(row.get("session_id") or "")
                 ts = float(row.get("updated_at") or row.get("created_at") or 0.0)
                 if not _after_cursor(ts, job_id, after_cursors, "live_spoken_episode"):
                     continue
-                if user_text:
-                    prefix = f"直播回应（{speaker or '观众'}）：{user_text[:140]} -> 播报："
-                else:
-                    prefix = "直播播报："
-                content = f"{prefix}{spoken[:320]}"
-                records.append(
-                    {
-                        "entry_id": f"live:{job_id}",
-                        "source_kind": "live_spoken_episode",
-                        "source_key": job_id,
-                        "scope": "public",
-                        "character_id": str(row.get("character_id") or ""),
-                        "account_id": row_acct,
-                        "resource": "",
-                        "root_id": "",
-                        "author_uid": speaker_uid,
-                        "author_name": speaker,
-                        "title": session_id,
-                        "content": content,
-                        "search_text": f"{speaker} {user_text} {spoken} {session_id}",
-                        "metadata": {
-                            "origin": "live_spoken_episode",
-                            "job_id": job_id,
-                            "session_id": session_id,
-                            "event_id": str(payload.get("event_id") or row.get("event_id") or ""),
-                            "event_type": ev_type,
-                            "speaker": speaker or "观众",
-                            "user_text": user_text[:240],
-                            "spoken_text": spoken[:400],
-                        },
-                        "occurred_at": ts,
-                    }
+                episode = spoken_episode(
+                    job_id=job_id, session_id=row.get("session_id"), character_id=row.get("character_id"),
+                    event=payload | {"event_id": row.get("event_id") or payload.get("event_id")},
+                    spoken=row.get("spoken_text"), check=_parse_json_dict(row.get("answer_check")), occurred_at=ts,
                 )
+                if episode and (not acct or not episode["account_id"] or episode["account_id"] == acct):
+                    records.append(episode)
         if _table_exists(db, "conversations"):
             sql = "SELECT id, session_id, character_id, event_text, reply_text, job_id, created_at FROM conversations WHERE 1=1"
-            if _table_exists(db, "jobs") and _table_exists(db, "events"):
-                sql += f" AND NOT {private_live_job_sql('conversations.job_id')}"
+            if _table_exists(db, "jobs"):
+                sql += " AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=conversations.job_id)"
             params = []
             if char:
                 sql += " AND character_id=?"
@@ -283,8 +236,6 @@ def iter_verified_episodic_records(
             sql += " ORDER BY created_at ASC, id ASC"
             for row in store.all(sql, tuple(params)):
                 job_id = str(row.get("job_id") or "")
-                if job_id and job_id in seen_job_ids:
-                    continue
                 skey = job_id or f"conv:{row['id']}"
                 if ("live_spoken_episode", skey) in tombstones:
                     continue

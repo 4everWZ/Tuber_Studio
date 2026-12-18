@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from tuber_studio.core.models import Event
 from tuber_studio.live.games.cognitive_planner import GameDeltaEvent
 from tuber_studio.persona.memory.fts_index import EpisodicFtsIndex, record_game_milestone
@@ -91,7 +93,8 @@ async def test_duplex_arbiter_dispatches_game_directives_and_routes_deltas_to_pe
     assert any(item["origin"] == "game_milestone" and "春季第6天" in item["text"] for item in recalled["items"])
 
 
-async def test_confirmed_live_speech_indexes_into_episodic_fts_and_milestone_schemas_coexist(runtime, monkeypatch):
+@pytest.mark.parametrize("story", [False, True])
+async def test_confirmed_live_speech_indexes_into_episodic_fts_and_milestone_schemas_coexist(runtime, monkeypatch, story):
     live = runtime.live
     overlay = _Overlay()
     owner = await live.attach_overlay(overlay)
@@ -125,6 +128,9 @@ async def test_confirmed_live_speech_indexes_into_episodic_fts_and_milestone_sch
     job_id = play_msg["job_id"]
     token = play_msg["playback_token"]
     assert await live.acknowledge(owner, {"type": "started", "job_id": job_id, "playback_token": token})
+    if story:
+        runtime.store.update_job(job_id, answer_check={"fictional_life": {"public": True, "intent": "北冰洋飞行"} })
+    assert not recall_history(runtime.store, query="防风草都浇好水", scope="public", limit=5)["items"]
     assert await live.acknowledge(owner, {"type": "ended", "job_id": job_id, "playback_token": token})
     await _wait_for(lambda: not live.busy)
 
@@ -150,6 +156,15 @@ async def test_confirmed_live_speech_indexes_into_episodic_fts_and_milestone_sch
     counts = EpisodicFtsIndex(runtime.store).rebuild_from_store()
     assert counts["game_milestone"] >= 2
     assert counts["live_spoken_episode"] >= 1
+    assert recall_history(runtime.store, query="防风草都浇好水", scope="public", limit=5)["items"]
+    row = runtime.store.one(
+        "SELECT metadata_json FROM memory_episodic_entries WHERE source_kind='live_spoken_episode' AND source_key=?",
+        (job_id,),
+    )
+    import json
+    assert json.loads(row["metadata_json"])["fictional_context"] is story
+    assert "北冰洋飞行" not in row["metadata_json"]
+    assert not recall_history(runtime.store, query="北冰洋飞行", scope="public", limit=5)["items"]
 
     # Active goal scratch row must NOT pollute game_milestone episodic recall.
     goal_hits = recall_history(runtime.store, query="铜矿石", scope="public", include_games=True, limit=5)

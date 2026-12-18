@@ -3,10 +3,11 @@
 from .sources import has_table
 
 PRIVATE_LIVE_VOICE_PLATFORM = "voice_bridge"
+HANDOFF_PLATFORM = "operator_handoff"
 
 
 def private_live_event_sql(payload_column: str) -> str:
-    return f"COALESCE(json_extract({payload_column}, '$.platform'), '') = '{PRIVATE_LIVE_VOICE_PLATFORM}'"
+    return f"COALESCE(json_extract({payload_column}, '$.platform'), '') IN ('{PRIVATE_LIVE_VOICE_PLATFORM}', '{HANDOFF_PLATFORM}')"
 
 
 def private_live_job_sql(job_id_column: str) -> str:
@@ -51,3 +52,37 @@ def private_live_memory_ids(store) -> set[str]:
         )
         excluded.update(row["id"] for row in rows if row["id"])
     return excluded
+
+
+def spoken_episode(*, job_id, session_id, character_id, event, spoken, check, occurred_at):
+    """Project a completed playback, never the planning inputs or the underlying story."""
+    story = check.get("fictional_life")
+    if story is not None and (not isinstance(story, dict) or story.get("public") is not True):
+        return None
+    event_id = str(event.get("event_id") or "")
+    kind = str(event.get("type") or "chat")
+    spoken = str(spoken or "").strip()
+    if (
+        not spoken or kind == "song" or event_id.startswith("voice:")
+        or event.get("platform") in {PRIVATE_LIVE_VOICE_PLATFORM, HANDOFF_PLATFORM}
+    ):
+        return None
+    speaker = str(event.get("display_name") or "").strip()
+    user_text = str(event.get("text") or "").strip()
+    label = "直播台词（含角色故事）" if story else "直播播报"
+    prompt = f"回应（{speaker or '观众'}）：{user_text[:140]} → " if user_text else ""
+    return {
+        "entry_id": f"live:{job_id}", "source_kind": "live_spoken_episode", "source_key": str(job_id),
+        "scope": "public", "character_id": str(character_id or ""),
+        "account_id": str((event.get("metadata") or {}).get("_live_account") or event.get("account_id") or ""),
+        "resource": "", "root_id": "", "author_name": speaker,
+        "author_uid": str(event.get("platform_user_id") or event.get("uid") or "").strip(),
+        "title": label, "content": f"{label}：{prompt}{spoken[:320]}",
+        "search_text": f"{speaker} {user_text} {spoken} {session_id}",
+        "metadata": {
+            "origin": "live_spoken_episode", "job_id": str(job_id), "session_id": session_id,
+            "event_id": event_id, "event_type": kind, "speaker": speaker or "观众",
+            "user_text": user_text[:240], "spoken_text": spoken[:400], "fictional_context": bool(story),
+        },
+        "occurred_at": occurred_at,
+    }

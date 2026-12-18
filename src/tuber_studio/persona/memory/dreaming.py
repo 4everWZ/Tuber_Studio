@@ -664,6 +664,8 @@ class MemoryDreamingService:
             character_id=char,
             account_id=acct,
         )
+        # A playback confirms the words, not the story behind them.
+        records = [r for r in records if not r["metadata"].get("fictional_context")]
         if scope_str == "public":
             records = [
                 r for r in records if r["scope"] == "public" and r["source_kind"] != "owner_chat_turn"

@@ -14,7 +14,11 @@ from uuid import uuid4
 from ...core.control_plane import merge_effective_dict
 from ...core.store import character_card
 from ...persona.characters.performance import performance
-from ...persona.memory.live_receipts import private_live_event_sql, private_live_grounded_sql
+from ...persona.memory.live_receipts import (
+    HANDOFF_PLATFORM,
+    private_live_event_sql,
+    private_live_grounded_sql,
+)
 
 try:
     from ...persona.control_specs import clear_persona_overrides as _clear_persona_overrides
@@ -55,7 +59,6 @@ from .schedules import LiveSchedules
 from .voice_bridge import LiveOwnerVoiceBridge
 
 TERMINAL = {"completed", "failed", "cancelled", "expired", "skipped"}
-HANDOFF_PLATFORM = "operator_handoff"
 ACTIVE_LIVE_SESSION_KEY = "live_active_context_session_v2"
 IDLE_AFTER = 90
 IDLE_COOLDOWN = 180
@@ -446,7 +449,8 @@ class LiveSessionState:
             "FROM jobs j JOIN events e ON e.id = j.event_id "
             "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
             f"AND NOT ({private_live_event_sql('e.payload')}) "
-            "AND json_extract(j.answer_check, '$.fictional_life') IS NULL "
+            "AND (json_extract(j.answer_check, '$.fictional_life') IS NULL "
+            "OR json_type(j.answer_check, '$.fictional_life.public')='true') "
             "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song')",
             (self.session_id, character["id"], character["version"]),
         )
