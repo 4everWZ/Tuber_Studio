@@ -1,15 +1,12 @@
 import { apiRequest } from "@/shared/api/client";
+import type { components } from "@/shared/api/schema";
 import type { StatusPillTone } from "@/shared";
 
-export type VideoMode =
-  | "commentary"
-  | "daily_vlog"
-  | "watched_roundup"
-  | "project_showcase"
-  | "explainer"
-  | "self_intro";
+type SavedValues<Patch> = { [Field in keyof Patch]-?: NonNullable<Patch[Field]> };
+type PlanValues = SavedValues<components["schemas"]["VideoPlanPatch"]>;
 
-export type DurationPreset = "short" | "standard" | "deep_dive";
+export type VideoMode = PlanValues["video_mode"];
+export type DurationPreset = PlanValues["duration_preset"];
 export type SceneTheme = "dark_tech" | "aqua_light" | "cinema";
 export type CameraMotion = "static" | "push_in" | "pull_out" | "pan_right" | "focus_target";
 export type LineSfx = "none" | "pop" | "whoosh" | "chime" | "chapter_hit";
@@ -159,9 +156,10 @@ export interface VideoScriptPlan {
   category_tid?: number;
   video_mode?: VideoMode;
   duration_preset?: DurationPreset;
-  fps: 30 | 60;
-  width: 1920 | 1280;
-  height: 1080 | 720;
+  fps: PlanValues["fps"];
+  width: PlanValues["width"];
+  height: PlanValues["height"];
+  aspect_ratio?: components["schemas"]["PlanVideoScriptArgs"]["aspect_ratio"];
   include_avatar: boolean;
   bgm_enabled?: boolean;
   scenes: VideoSceneSpec[];
@@ -255,16 +253,7 @@ export interface VideoPublicationResponse {
   job?: VideoJobRecord;
 }
 
-export interface VideoPolicy {
-  publish_mode: "preview_review" | "auto_publish";
-  auto_publish_enabled: boolean;
-  default_fps: 30 | 60;
-  default_width: 1920 | 1280;
-  default_height: 1080 | 720;
-  max_render_concurrency: number;
-  render_timeout_seconds: number;
-  upload_timeout_seconds: number;
-}
+export type VideoPolicy = SavedValues<components["schemas"]["VideoPolicyPatch"]>;
 
 export interface VideoEnvironment {
   node?: { ready: boolean };
