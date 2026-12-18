@@ -69,8 +69,7 @@ async def test_legacy_card_in_character_studio(settings):
         browser = await pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"))
         page = await browser.new_page()
         await page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
-        await page.goto(origin)
-        await page.get_by_role("link", name="角色工作室", exact=True).click()
+        await page.goto(origin + "/#characters")
         await expect(page.locator("#oc-identity")).to_have_value(card["core"]["identity"])
         summary = page.get_by_label("角色自述（常驻）")
         style = page.get_by_label("说话风格（常驻）")
@@ -78,7 +77,7 @@ async def test_legacy_card_in_character_studio(settings):
         await expect(style).to_have_value("")
         await summary.fill("我是海边的领航员。")
         await style.fill("用简短的句子说话。")
-        async with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/characters/whale")) as saved:
+        async with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(f"/characters/{card['id']}")) as saved:
             await page.get_by_role("button", name="保存角色", exact=True).click()
         assert (await saved.value).ok
         await page.reload()
