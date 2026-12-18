@@ -26,6 +26,7 @@ from .l2_bridge import (
     render_openai_messages,
     to_responses_input,
 )
+from .single_action import selected_action, single_action_request
 from .tools import OperationToolSession, operation_tool_definitions, validate_spoken_output
 
 
@@ -124,6 +125,12 @@ async def _call_single_turn(
             **parallel,
         }
         wire = responses_input
+        single = isinstance(client, ResponsesClient) and tool_choice == "required" and parallel_tool_calls is False
+        if single:
+            # Measure exactly the request that will be sent. Keep checkpoints in
+            # domain tool names so a resumed lookup can change the allowed choices.
+            wire, projection = single_action_request(wire, tools)
+            options.update(projection)
         context = getattr(runtime, "operation_context", None)
         if context is not None and isinstance(client, ResponsesClient) and tool_session is not None:
             head, _, _ = response_transcript(wire)
@@ -134,7 +141,8 @@ async def _call_single_turn(
         if validate is not None:
             validate()
         with model_request_guard(validate):
-            return await client.create(wire, **options)
+            turn = await client.create(wire, **options)
+        return selected_action(turn, tools) if single else turn
 
     client = (
         responses_client
@@ -244,15 +252,12 @@ async def run_tool_session(
     checkpoint: dict | None = None,
     save_checkpoint: Callable[[dict], None] | None = None,
     guard: Callable[[], None] | None = None,
-    terminal_tool: dict[str, Any] | None = None,
+    terminal_tool: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
     require_tool: Callable[[], bool] | None = None,
 ) -> OperationTurnResult:
     """Run native multi-turn tool-calling session until plain-text speech or terminal tool."""
     started = time.perf_counter()
     tools = operation_tool_definitions(format="responses", include=tool_names)
-    terminal_name = terminal_tool["name"] if terminal_tool else None
-    opening_tools = [*tools, terminal_tool] if terminal_tool else tools
-    closing_tools = [terminal_tool, *(tool for tool in tools if tool["name"] == "skip_reply")] if terminal_tool else []
     effective_max_output_tokens = (
         max(1024, int(max_output_tokens))
         if thinking and max_output_tokens is not None
@@ -270,12 +275,20 @@ async def run_tool_session(
         if guard is not None:
             guard()
         allow_tools = round_index < max_rounds - 1
+        # A tool result (including one restored from a checkpoint) can unlock
+        # additional arguments for a subsequent submission in this session.
+        definition = terminal_tool() if callable(terminal_tool) else terminal_tool
+        terminal_name = definition["name"] if definition else None
         if round_index < len(rounds):
             recorded = rounds[round_index]
             calls = _normalize_calls(recorded["calls"])
             raw_text, raw_usage, transport_used = recorded["text"], recorded["usage"], recorded["transport"]
         else:
-            available_tools = opening_tools if allow_tools else closing_tools
+            available_tools = tools if allow_tools else []
+            if definition:
+                available_tools = [*tools, definition] if allow_tools else [
+                    definition, *(tool for tool in tools if tool["name"] == "skip_reply"),
+                ]
             tool_choice = "none"
             if available_tools:
                 tool_choice = "required" if require_tool and require_tool() else "auto"
@@ -327,6 +340,9 @@ async def run_tool_session(
             append_assistant_tool_calls(tree, branch_id, (terminal,))
             append_tool_result(tree, branch_id, tool_call_id=terminal.call_id, name=terminal.name, result=receipt)
         elif calls:
+            if (len(calls) > 1 and terminal_name and require_tool and require_tool()
+                    and any(call.call_id not in recorded["results"] for call in calls)):
+                raise ValueError("本轮返回多个动作，未执行工具")
             append_assistant_tool_calls(tree, branch_id, calls, content=raw_text)
             for call in calls:
                 if guard is not None:

@@ -8,6 +8,7 @@ import pytest
 
 from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.infra.inference.responses_provider import ResponsesClient
+from tuber_studio.operations.channels.comments.timeline import observe_thread
 from tuber_studio.operations.kernel.l2_bridge import ContextNode, create_context_tree
 from tuber_studio.operations.kernel.session import run_tool_session
 from tuber_studio.operations.kernel.tools import OperationToolSession
@@ -82,6 +83,86 @@ async def test_ordinary_session_preserves_tool_parallelism_default(browsing, gat
     (request,) = gateway.generated
     assert "parallel_tool_calls" not in request
     assert request in gateway.measured
+
+
+def _discussion(browsing):
+    service = browsing.dynamics
+    service.account.display_account_id = lambda: "100"
+    observe_thread(
+        service.store, {"account_id": "100", "character_id": service._character()["id"], "round_id": "read"},
+        "BV00TEST1234", [{"comment_id": "42", "user_id": "20", "username": "小林", "text": "尾巴像小扇子"}],
+        via="test",
+    )
+    return service
+
+
+def _choose(name, **arguments):
+    return _call("choose_action", action={"name": name, "arguments": arguments})
+
+
+async def test_required_action_uses_named_choice_and_restores_receipt_before_measuring(browsing, gateway, monkeypatch):
+    service = _discussion(browsing)
+    searches = []
+
+    async def search(_settings, query):
+        searches.append(query)
+        return [{"url": "https://example.org/fan", "title": "纸扇", "snippet": "折纸"}]
+
+    monkeypatch.setattr("tuber_studio.operations.kernel.tools.search_public_web", search)
+    caption = "这把小扇子好像有点漏风。"
+    submission = _choose("submit_dynamic_draft", content=caption, sources=[{
+        "source_id": "comment:BV00TEST1234:42:42", "source_excerpt": "尾巴像小扇子", "caption_excerpt": "小扇子",
+    }])
+    gateway.replies.extend([
+        {"output": [_choose("search_web", query="纸扇")]},
+        {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [submission]},
+        {"output": [submission]},
+    ])
+    saved = await service.evaluate(manual=True)
+    assert saved["status"] == "checkpoint" and not service.list_posts(), saved
+    resumed = await service.resume_continuation(f"generation:{saved['id']}", saved["continuation"]["id"])
+    post = service._post(resumed["decision"]["post_id"])
+    assert not post["error"] and post["content"] == caption and len(post["outgoing_links"]) == 1
+    assert searches == ["纸扇"] and post["status"] == "pending_review"
+    first, second, retry = gateway.generated
+    assert first in gateway.measured and retry in gateway.measured and second == retry
+    definition, = first["tools"]
+    assert first["tool_choice"] == {"type": "function", "name": definition["name"]} and not first["parallel_tool_calls"]
+    choices = definition["parameters"]["properties"]["action"]["anyOf"]
+    names = {item["properties"]["name"]["enum"][0] for item in choices}
+    assert names == {"submit_dynamic_draft", "skip_reply", "recall_history", "search_web", "save_memory"}
+    prior, = [item for item in retry["input"] if item.get("type") == "function_call"]
+    assert prior["name"] == "choose_action"
+    assert json.loads(prior["arguments"]) == {"action": {"name": "search_web", "arguments": {"query": "纸扇"}}}
+    assert any(item.get("type") == "function_call_output" and item["call_id"] == prior["call_id"]
+               for item in retry["input"])
+
+
+@pytest.mark.parametrize("output", [
+    [_choose("unknown")],
+    [_call("choose_action", action={"name": "search_web", "arguments": []})],
+    [_choose("search_web", query="纸扇"), _choose("skip_reply", reason="defer") | {"call_id": "other"}],
+])
+async def test_required_choice_never_executes_an_invalid_or_ambiguous_action(browsing, gateway, monkeypatch, output):
+    service = _discussion(browsing)
+    monkeypatch.setattr(OperationToolSession, "execute", lambda *_: pytest.fail("invalid action reached executor"))
+    gateway.replies.append({"output": output})
+    result = await service.evaluate(manual=True)
+    assert result["action"] == "error" and not service.list_posts()
+
+
+async def test_even_a_broken_named_choice_keeps_the_terminal_draft_out_of_the_queue(browsing, gateway, monkeypatch):
+    service = _discussion(browsing)
+    monkeypatch.setattr(OperationToolSession, "execute", lambda *_: pytest.fail("mixed action executed"))
+    caption = "这尾巴像小扇子。"
+    gateway.replies.append({"output": [
+        _choose("search_web", query="纸扇"),
+        _choose("submit_dynamic_draft", content=caption, sources=[]) | {"call_id": "end"},
+    ]})
+    decision = await service.evaluate(manual=True)
+    post = service._post(decision["post_id"])
+    assert post["status"] == "pending_review" and post["content"] == caption
+    assert "终稿提交与其他工具同轮返回" in post["error"]
 
 
 async def test_mixed_terminal_response_preserves_draft_without_running_sibling_tool(
