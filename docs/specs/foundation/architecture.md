@@ -99,6 +99,9 @@ flowchart TD
 
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
+| `video_topic` | `VideoTopicPlugin` | 以创作者身份与时点读取获准选题。 |
+| `video_feedback` | `VideoFeedbackPlugin` | 验证原投稿与作者，读取公开指标和同稿观众反馈。 |
+| `video_experiment` | `VideoExperimentPlugin` | 声明可比较的因素，生成单项变化，应用获选参数。以上三项契约见 core/video_creation.py。 |
 | `replay_media` | `ReplayMediaPlugin` | 录播媒体实测、压缩及截取。与高光候选协议一起定义在 core/replay.py。 |
 | `highlight_selector` | `HighlightSelector` | 根据公开时轴提议选段。live/replay 校验实际覆盖区间、维护来源与保存结果。 |
 | `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片和高光切片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
