@@ -13,7 +13,7 @@ from ...core.identity import owner_uids, resolve_actor_identity
 from ...core.models import StrictModel
 from .claims import OperationClaims
 from .models import BrowsingPolicy
-from .overrides import OperationOverrideLayer
+from .overrides import OperationOverrideLayer, is_operation_t2_key
 from .quotas import BrowsingQuotas
 from .revisions import OperationRevisions
 
@@ -238,7 +238,7 @@ class OperationsControl:
         browsing_ov = ov.get("browsing")
         if isinstance(browsing_ov, dict):
             for k, v in browsing_ov.items():
-                if k in BrowsingPolicy.model_fields and not k.endswith("_auto_publish"):
+                if k in BrowsingPolicy.model_fields and not is_operation_t2_key(k):
                     patch[k] = v
         pipelines_ov = ov.get("pipelines")
         if isinstance(pipelines_ov, dict):

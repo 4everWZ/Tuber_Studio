@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any
 
@@ -14,7 +16,7 @@ from .models import BrowsingPolicy
 
 MAX_SAFE_INTEGER = (1 << 53) - 1
 
-OPERATION_T2_TARGETS: frozenset[str] = frozenset(
+_PUBLICATION_TARGETS: frozenset[str] = frozenset(
     {
         "browsing.top_level_auto_publish",
         "browsing.reply_auto_publish",
@@ -25,17 +27,11 @@ OPERATION_T2_TARGETS: frozenset[str] = frozenset(
         "browsing.dynamic_like_auto_publish",
         "messages.auto_send",
         "dynamics.auto_publish",
-        "top_level_auto_publish",
-        "reply_auto_publish",
-        "comment_like_auto_publish",
-        "video_like_auto_publish",
-        "video_fav_auto_publish",
-        "video_coin_auto_publish",
-        "dynamic_like_auto_publish",
-        "auto_send",
-        "auto_publish",
-        "handoff_auto_send",
     }
+)
+OPERATION_T2_TARGETS = _PUBLICATION_TARGETS.union(
+    (target.split(".", 1)[1] for target in _PUBLICATION_TARGETS),
+    {"handoff_auto_send", "auto_publish_enabled", "publish_mode"},
 )
 
 _INTERNAL_BROWSING_FIELDS: frozenset[str] = frozenset(
@@ -67,7 +63,7 @@ _BROWSING_OVERRIDE_FIELDS: frozenset[str] = frozenset(
     if name not in _INTERNAL_BROWSING_FIELDS
     and name not in _PERSISTENT_ONLY_BROWSING_FIELDS
     and name not in {"discovery_enabled", "inbox_enabled"}
-    and not name.endswith("_auto_publish")
+    and name not in OPERATION_T2_TARGETS
 )
 
 _QUOTA_BOUNDS: dict[str, tuple[int, int | None]] = {
@@ -102,12 +98,7 @@ def is_operation_t2_key(key: str) -> bool:
     if not cleaned:
         return False
     leaf = cleaned.rsplit(".", 1)[-1]
-    return (
-        cleaned in OPERATION_T2_TARGETS
-        or leaf in OPERATION_T2_TARGETS
-        or leaf.endswith("_auto_publish")
-        or leaf.endswith("_auto_send")
-    )
+    return cleaned in OPERATION_T2_TARGETS or leaf in OPERATION_T2_TARGETS
 
 
 def _check_int_bounds(key: str, value: Any, low: int, high: int | None) -> int:
@@ -215,6 +206,19 @@ def validate_operation_override(raw: dict[str, Any] | None) -> dict[str, Any]:
     return expanded
 
 
+def restore_operation_override(raw: Any) -> dict[str, Any]:
+    """Revalidate saved rows without dropping a valid quota alongside a stale publication flag."""
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(parsed, dict):
+            return {}
+        return validate_operation_override({
+            key: val for key, val in flatten_dotted_dict(parsed).items() if not is_operation_t2_key(key)
+        })
+    except (TypeError, ValueError):
+        return {}
+
+
 def read_active_operation_overrides(store) -> dict[str, Any]:
     """Read the currently active nested operations override dict directly from SQLite, or {}."""
     if store is None:
@@ -229,11 +233,7 @@ def read_active_operation_overrides(store) -> dict[str, Any]:
     )
     if not row:
         return {}
-    try:
-        parsed = json.loads(row.get("override_json") or "{}")
-    except (TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    return restore_operation_override(row.get("override_json"))
 
 
 def effective_illustration_policy(store, overrides: dict[str, Any] | None = None) -> IllustrationPolicy:
@@ -270,18 +270,18 @@ class OperationOverrideLayer:
             """
         )
         self._active_row: dict[str, Any] | None = None
-        self._pending_schedule_patch: dict[str, Any] = {}
+        self._pending_schedule_patch: ContextVar[dict[str, Any] | None] = ContextVar(
+            "operation_schedule_patch", default=None,
+        )
         self.reload()
 
     @staticmethod
     def _decode_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
         if not row:
             return None
-        try:
-            raw_overrides = json.loads(row.get("override_json") or "{}")
-            overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
-        except (TypeError, ValueError):
-            overrides = {}
+        overrides = restore_operation_override(row.get("override_json"))
+        if not overrides:
+            return None
         return {
             "id": row["id"],
             "scope": row["scope"],
@@ -383,22 +383,33 @@ class OperationOverrideLayer:
             )
         return self.reload() or {}
 
+    @contextmanager
+    def schedule_batch(self):
+        """Keep transient selections local to the request, including failures and cancellation."""
+        token = self._pending_schedule_patch.set(None)
+        try:
+            yield
+        finally:
+            self._pending_schedule_patch.reset(token)
+
     def stage_schedule_patch(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Accumulate validated field overrides for a pending schedules.create op in the same batch."""
         validated = validate_operation_override(patch)
-        self._pending_schedule_patch = validate_operation_override(
-            merge_effective_dict(self._pending_schedule_patch, validated)
+        staged = validate_operation_override(
+            merge_effective_dict(self._pending_schedule_patch.get() or {}, validated)
         )
-        return deepcopy(self._pending_schedule_patch)
+        self._pending_schedule_patch.set(staged)
+        return deepcopy(staged)
 
     def pop_staged_schedule_patch(self) -> dict[str, Any]:
         """Consume and return any accumulated schedule-creation override patch."""
-        patch, self._pending_schedule_patch = self._pending_schedule_patch, {}
+        patch = self._pending_schedule_patch.get() or {}
+        self.clear_staged_schedule_patch()
         return patch
 
     def clear_staged_schedule_patch(self) -> None:
         """Discard any pending schedule-creation override patch."""
-        self._pending_schedule_patch = {}
+        self._pending_schedule_patch.set(None)
 
     @staticmethod
     def validate_override(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -410,5 +421,5 @@ class OperationOverrideLayer:
         with self.store.db:
             self.store.db.execute("DELETE FROM operation_session_overrides WHERE active=1")
         self._active_row = None
-        self._pending_schedule_patch = {}
+        self.clear_staged_schedule_patch()
         return self.summary()

@@ -18,10 +18,11 @@ from ..core.control_plane import (
 from ..persona.assets.illustration_policy import IllustrationPolicy
 from .channels.direct_messages.models import MessagePolicy
 from .channels.dynamics.repository import DynamicsPolicy
+from .kernel.closeouts import OperationCloseoutConfig
 from .kernel.control import OperationsPolicy
 from .kernel.models import BrowsingPolicy
 from .kernel.overrides import is_operation_t2_key, validate_operation_override
-from .kernel.schedules import OperationScheduleCreate, OperationScheduleOptions
+from .kernel.schedules import OperationScheduleCreate
 
 OPERATIONS_INTERNAL_ONLY_FIELDS: dict[str, str] = {
     "OperationsPolicy.emergency": "紧急停止安全联锁状态由急停与显式解除接口控制，不通过通用控制项改写",
@@ -127,6 +128,47 @@ def _custom_spec(
     )
 
 
+_CLOSEOUT_MODE_RISKS: dict[str, dict[str, RiskTier]] = {
+    "dynamic_mode": {"off": "T1", "review": "T1", "automatic": "T2"},
+    "video_mode": {"off": "T1", "manual": "T1", "automatic_review": "T1", "automatic_publish": "T2"},
+}
+
+
+def _schedule_schema() -> dict[str, Any]:
+    """Closeout settings are parameters of schedule creation, never writable standalone overrides."""
+    schema = OperationScheduleCreate.model_json_schema()
+    closeout = schema.pop("$defs")[OperationCloseoutConfig.__name__]
+    for name, field in closeout["properties"].items():
+        field["x-model-binding"] = f"{OperationCloseoutConfig.__name__}.{name}"
+        if name in _CLOSEOUT_MODE_RISKS:
+            field["x-risk-by-value"] = _CLOSEOUT_MODE_RISKS[name]
+    schema["properties"]["closeout"] = closeout
+    return schema
+
+
+def _schedule_payload(value, params=None, schedule_ref=None):
+    payload = dict(schedule_ref or {})
+    if isinstance(value, dict):
+        payload.update(value)
+    payload.update(params or {})
+    payload.pop("schedule_id", None)
+    return payload
+
+
+def _schedule_risk(payload: dict[str, Any]) -> RiskTier:
+    closeout = payload.get("closeout")
+    if isinstance(closeout, OperationCloseoutConfig):
+        closeout = closeout.model_dump()
+    if isinstance(closeout, dict):
+        for key, risks in _CLOSEOUT_MODE_RISKS.items():
+            if key in closeout and risks.get(str(closeout[key]), "T2") == "T2":
+                return "T2"
+    overrides = payload.get("session_override")
+    if isinstance(overrides, dict) and any(is_operation_t2_key(key) for key in flatten_dotted_dict(overrides)):
+        return "T2"
+    return "T1"
+
+
 def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, TypeAdapter[Any]]]:
     specs: list[ControlFieldSpec] = []
     validators: dict[str, TypeAdapter[Any]] = {}
@@ -189,26 +231,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         _custom_spec(
             "schedules.create",
             "创建定时运营计划",
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["duration", "once_window", "daily_window"]},
-                    "label": {"type": "string", "maxLength": 120},
-                    "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
-                    "start_at": {"type": "number"},
-                    "end_at": {"type": "number"},
-                    "start_local": {"type": "string"},
-                    "end_local": {"type": "string"},
-                    "start_time": {"type": "string"},
-                    "end_time": {"type": "string"},
-                    "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
-                    "timezone": {"type": "string"},
-                    **OperationScheduleOptions.model_json_schema()["properties"],
-                    "closeout": {"type": "object"},
-                    "session_override": {"type": "object"},
-                },
-                "required": ["kind"],
-            },
+            _schedule_schema(),
             description="创建按时长、单次时间段或每日循环的自主运营排班（可附带当次临时覆盖）",
             risk_tier="T1",
             allowed_scopes=_SCHEDULE_ONLY,
@@ -508,18 +531,28 @@ class OperationsControlProvider:
     def internal_only_fields(self) -> dict[str, str]:
         return dict(OPERATIONS_INTERNAL_ONLY_FIELDS)
 
+    def bind_schedule(self, op: ControlOp, schedule_ref: dict[str, Any] | None) -> ControlOp:
+        """Resolve the exact effective schedule before both risk checks and the displayed preview."""
+        if op.target != "schedules.create":
+            return op
+        return op.model_copy(update={"value": _schedule_payload(op.value, op.params, schedule_ref), "params": {}})
+
+    def schedule_batch(self, runtime):
+        return _operations_service(runtime).overrides.schedule_batch()
+
     def resolve_risk_tier(
         self,
         target: str,
         value: Any = None,
         params: dict[str, Any] | None = None,
     ) -> RiskTier:
-        del params
         spec = _SPEC_BY_TARGET.get(target)
         if spec is None:
             raise ValueError(f"未知运营控制项: {target}")
         if is_operation_t2_key(target) or spec.risk_tier == "T2":
             return "T2"
+        if target == "schedules.create":
+            return _schedule_risk(_schedule_payload(value, params))
         if target in _DYNAMIC_ENABLE_TARGETS:
             if type(value) is bool:
                 return "T1" if value else "T0"
@@ -672,12 +705,7 @@ class OperationsControlProvider:
             return await svc.schedules.update(sid, {"action": "cancel"})
 
         if op.target == "schedules.create":
-            raw_payload = dict(schedule_ref or {})
-            if isinstance(val, dict):
-                raw_payload.update(val)
-            if isinstance(op.params, dict):
-                raw_payload.update(op.params)
-            raw_payload.pop("schedule_id", None)
+            raw_payload = dict(val)
             staged_override = svc.overrides.pop_staged_schedule_patch()
             explicit_override = validate_operation_override(raw_payload.get("session_override"))
             combined = validate_operation_override(staged_override)
@@ -712,9 +740,9 @@ class OperationsControlProvider:
             raise ValueError(f"未知运营控制项: {op.target}")
         if spec.read_only:
             raise ValueError(f"{op.target} 为只读字段")
-        if is_operation_t2_key(op.target) or spec.risk_tier == "T2":
-            if scope != "persistent":
-                raise ValueError(f"{op.target} 为高风险自动发布开关，禁止临时覆盖")
+        op = self.bind_schedule(op, schedule_ref)
+        if self.resolve_risk_tier(op.target, op.value, op.params) == "T2":
+            raise ValueError(f"「{spec.title}」含高风险自动外发设置，请在工作台手动操作")
         if scope not in spec.allowed_scopes:
             raise ValueError(f"{op.target} 不支持作用域 {scope}")
 

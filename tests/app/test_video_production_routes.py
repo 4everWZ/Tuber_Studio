@@ -8,7 +8,37 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tests.support.operations_helpers import ControlledPlatform
+from tuber_studio.agent.control import SystemControlProvider
 from tuber_studio.app import create_app
+
+
+def test_video_policy_projection_and_plan_orientation_round_trip(settings):
+    app = create_app(settings, adapter=ControlledPlatform())
+    videos = "/api/v1/operations/videos"
+    system = SystemControlProvider()
+    with TestClient(app, headers={"Authorization": "Bearer " + settings.admin_token}) as client:
+        runtime = app.state.runtime
+        policy = {"default_width": 1080, "default_height": 1920}
+        saved = client.put(videos + "/policy", json=policy).raise_for_status().json()["policy"]
+        assert client.put(videos + "/policy", json={"default_height": 720}).status_code == 400
+        assert client.get(videos).json()["policy"] == saved
+        assert runtime.remotion_skill.policy().model_dump() == saved
+        snapshot = system.read_snapshot(runtime)
+        for field, value in policy.items():
+            assert snapshot["system.video." + field] == value
+        assert snapshot["system.cache.video_limit_mib"] == runtime.cache.policy()["video_limit_mib"]
+        assert snapshot["system.heartbeat.enabled"] == runtime.heartbeat.policy().enabled
+        assert "system.video.auto_publish_enabled" not in snapshot
+        assert "system.video.publish_mode" not in snapshot
+
+        planned = client.post(videos + "/plan", json={"topic": "测试画幅切换"}).raise_for_status().json()
+        job = f"{videos}/{planned['job_id']}"
+        for width, height, aspect in [(1080, 1920, "9:16"), (1920, 1080, "16:9"), (1280, 720, "16:9")]:
+            res = client.patch(job + "/plan", json={"width": width, "height": height}).raise_for_status().json()
+            stored = client.get(job).json()["job"]["plan"]
+            assert stored == res["job"]["plan"]
+            assert (stored["width"], stored["height"], stored["aspect_ratio"]) == (width, height, aspect)
+        assert client.patch(job + "/plan", json={"auto_publish_enabled": True}).status_code == 422
 
 
 def test_video_production_routes_full_lifecycle_and_media_serving(settings, tmp_path):

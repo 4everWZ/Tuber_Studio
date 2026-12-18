@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from .models import StrictModel, content_hash
 
@@ -30,6 +30,30 @@ class ControlFieldSpec(StrictModel):
     settings_href: str = Field(default="", max_length=120)
     read_only: bool = False
     model_binding: str | None = Field(default=None, max_length=160)
+
+
+def system_policy_specs(
+    model: type[StrictModel],
+    prefix: str,
+    fields: dict[str, tuple[str, RiskTier]],
+    *,
+    settings_href: str = "#settings",
+) -> tuple[ControlFieldSpec, ...]:
+    """Describe an existing workbench policy without granting chat write access."""
+    return tuple(
+        ControlFieldSpec(
+            domain="system",
+            target=f"system.{prefix}.{name}",
+            title=title,
+            value_schema=TypeAdapter(model.model_fields[name].rebuild_annotation()).json_schema(),
+            model_binding=f"{model.__name__}.{name}",
+            allowed_scopes=["persistent"],
+            risk_tier=risk,
+            read_only=True,
+            settings_href=settings_href,
+        )
+        for name, (title, risk) in fields.items()
+    )
 
 
 class ControlOp(StrictModel):

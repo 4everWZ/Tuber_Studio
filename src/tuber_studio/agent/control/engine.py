@@ -6,6 +6,7 @@ import inspect
 import json
 import re
 import time
+from contextlib import ExitStack
 from typing import Any
 from uuid import uuid4
 
@@ -22,6 +23,8 @@ from ...core.control_plane import (
 )
 from .audit import ControlAuditStore
 from .registry import ControlRegistry
+
+_SCHEDULE_CREATIONS = frozenset({"schedule.create", "schedules.create"})
 
 
 class ControlConflictError(ValueError):
@@ -247,7 +250,7 @@ def _sanitize_action_after(target: str, result: Any, fallback: Any) -> Any:
             return result
         return _safe_fallback(fallback)
 
-    if target in {"schedule.create", "schedules.create"}:
+    if target in _SCHEDULE_CREATIONS:
         if isinstance(result, dict) and any(
             k in result for k in ("id", "kind", "label", "status", "start_local_display", "end_local_display")
         ):
@@ -332,7 +335,7 @@ class ControlPlaneEngine:
     def preview_batch(self, runtime: Any, batch: ControlBatch) -> ControlPlanPreview:
         """Deterministically expand macros, split T2 ops, validate values, and compute diffs & scope hash."""
         expanded = self._expand_batch_ops(batch.ops)
-        has_schedule_create = any(op.target in {"schedule.create", "schedules.create"} for op in expanded)
+        has_schedule_create = any(op.target in _SCHEDULE_CREATIONS for op in expanded)
         has_ops_start = any(
             op.domain == "operations"
             and op.target in {"automation.start", "automation.enabled"}
@@ -355,6 +358,9 @@ class ControlPlaneEngine:
             if spec is None:
                 raise ValueError(f"未知控制项：{op.domain}.{op.target}")
 
+            bind_schedule = getattr(prov, "bind_schedule", None)
+            if callable(bind_schedule):
+                op = bind_schedule(op, batch.schedule_ref)
             tier = prov.resolve_risk_tier(op.target, op.value, op.params)
             if tier == "T2":
                 blocked_t2_ops.append(
@@ -427,6 +433,23 @@ class ControlPlaneEngine:
                     description=spec.description,
                 )
             )
+
+        # A blocked schedule cannot consume its staged fields. Never leave them queued for the next request.
+        if batch.scope == "schedule":
+            blocked_creates = {
+                op.domain for op in blocked_t2_ops if op.target in _SCHEDULE_CREATIONS
+            }
+            if blocked_creates:
+                kept = [
+                    (op, diff) for op, diff in zip(executable_ops, diffs)
+                    if op.domain not in blocked_creates or diff.kind == "action"
+                ]
+                if len(kept) != len(diffs):
+                    warnings.append("排班包含高风险设置，关联的临时设置也未执行。")
+                    executable_ops = [op for op, _ in kept]
+                    diffs = [diff for _, diff in kept]
+                    if "operations" in blocked_creates:
+                        ops_master_inactive_warning = False
 
         if not touched_domains:
             touched_domains = ["live"]
@@ -502,6 +525,13 @@ class ControlPlaneEngine:
 
         selected_ops = [op for op, _ in selected_pairs]
         selected_diffs = [diff for _, diff in selected_pairs]
+        if batch.scope == "schedule" and not (batch.schedule_ref or {}).get("schedule_id"):
+            creates = [op.domain for op in selected_ops if op.target in _SCHEDULE_CREATIONS]
+            if any(
+                diff.kind != "action" and "schedule" in diff.allowed_scopes and creates.count(diff.domain) != 1
+                for diff in selected_diffs
+            ):
+                raise ValueError("排班临时设置需要同时选择对应的创建排班操作")
         max_tier = "T1" if any(diff.risk_tier == "T1" for diff in selected_diffs) else "T0"
 
         character = getattr(runtime, "character", None) or {}
@@ -533,22 +563,28 @@ class ControlPlaneEngine:
         applied_entries: list[tuple[ControlOp, ControlDiffItem]] = []
         action_results: dict[str, Any] = {}
         try:
-            for op, diff in selected_pairs:
-                spec = self.registry.spec_for(op.domain, op.target)
-                if spec is not None and spec.read_only:
-                    applied_entries.append((op, diff))
-                    continue
-                prov = self.registry.provider(op.domain)
-                applied_result = await _maybe_await(
-                    prov.apply_op(
-                        runtime,
-                        op,
-                        scope=batch.scope,
-                        schedule_ref=batch.schedule_ref,
+            with ExitStack() as stack:
+                if batch.scope == "schedule":
+                    for domain in dict.fromkeys(op.domain for op in selected_ops):
+                        scope = getattr(self.registry.provider(domain), "schedule_batch", None)
+                        if callable(scope):
+                            stack.enter_context(scope(runtime))
+                for op, diff in selected_pairs:
+                    spec = self.registry.spec_for(op.domain, op.target)
+                    if spec is not None and spec.read_only:
+                        applied_entries.append((op, diff))
+                        continue
+                    prov = self.registry.provider(op.domain)
+                    applied_result = await _maybe_await(
+                        prov.apply_op(
+                            runtime,
+                            op,
+                            scope=batch.scope,
+                            schedule_ref=batch.schedule_ref,
+                        )
                     )
-                )
-                action_results[op.op_id] = applied_result
-                applied_entries.append((op, diff))
+                    action_results[op.op_id] = applied_result
+                    applied_entries.append((op, diff))
         except Exception:
             for applied_op, applied_diff in reversed(applied_entries):
                 if not applied_diff.reversible:
@@ -590,7 +626,7 @@ class ControlPlaneEngine:
 
         final_diffs: list[ControlDiffItem] = []
         after_entries: list[dict[str, Any]] = []
-        has_schedule_create = any(op.target in {"schedule.create", "schedules.create"} for op in selected_ops)
+        has_schedule_create = any(op.target in _SCHEDULE_CREATIONS for op in selected_ops)
         for op, diff in selected_pairs:
             prov = self.registry.provider(op.domain)
             actual_after = diff.after

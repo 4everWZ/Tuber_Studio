@@ -4,12 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
+from tuber_studio.agent.control import ControlRegistry, SystemControlProvider
+from tuber_studio.agent.heartbeat import HeartbeatPolicy
+from tuber_studio.agent.skills import StageOrPublishVideoArgs, VideoProductionPolicy
+from tuber_studio.agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
+from tuber_studio.agent.skills.remotion_video import VideoScriptPlan
+from tuber_studio.core.control_plane import ControlDomain
 from tuber_studio.core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig
+from tuber_studio.infra.media.cache import CachePolicy
 from tuber_studio.live.facade import (
     LIVE_INTERNAL_ONLY_FIELDS,
     DrawAndGuessRule,
@@ -32,9 +39,13 @@ from tuber_studio.operations.facade import (
     DynamicsPolicy,
     IllustrationPolicy,
     MessagePolicy,
+    OperationScheduleCreate,
+    OperationScheduleUpdate,
     OperationsControlProvider,
     OperationsPolicy,
 )
+from tuber_studio.operations.kernel.closeouts import OperationCloseoutConfig
+from tuber_studio.operations.kernel.overrides import is_operation_t2_key
 from tuber_studio.persona.assets.meme_harvester import HarvesterConfigUpdate
 from tuber_studio.persona.characters.embodiment import EmbodimentStatePatch, VisualSelfAnchorSettings
 from tuber_studio.persona.characters.performance import Performance
@@ -48,7 +59,7 @@ from tuber_studio.persona.runtime.models import ObserverSettings
 
 @dataclass(frozen=True)
 class DomainCoverageSpec:
-    """Modular coverage registration for a Control Plane domain (extend in P1/P2)."""
+    """Models owned by each registered control domain."""
 
     domain: str
     provider_factory: Callable[[], Any]
@@ -57,8 +68,12 @@ class DomainCoverageSpec:
 
 
 def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
-    """Return all registered domain model sets to audit (P1/P2 append operations & persona here)."""
     return (
+        DomainCoverageSpec(
+            domain="system",
+            provider_factory=SystemControlProvider,
+            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy),
+        ),
         DomainCoverageSpec(
             domain="live",
             provider_factory=LiveControlProvider,
@@ -109,8 +124,82 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
     )
 
 
-def _is_auto_publish_field(name: str) -> bool:
-    return name == "auto_send" or name == "auto_publish" or name.endswith("_auto_publish") or name.endswith("_auto_send")
+# Independent acceptance criteria, including modes/actions whose names do not imply risk.
+_PROTECTED_TARGETS = {
+    "operations": {
+        "browsing.top_level_auto_publish": "BrowsingPolicy.top_level_auto_publish",
+        "browsing.reply_auto_publish": "BrowsingPolicy.reply_auto_publish",
+        "browsing.comment_like_auto_publish": "BrowsingPolicy.comment_like_auto_publish",
+        "browsing.video_like_auto_publish": "BrowsingPolicy.video_like_auto_publish",
+        "browsing.video_fav_auto_publish": "BrowsingPolicy.video_fav_auto_publish",
+        "browsing.video_coin_auto_publish": "BrowsingPolicy.video_coin_auto_publish",
+        "browsing.dynamic_like_auto_publish": "BrowsingPolicy.dynamic_like_auto_publish",
+        "messages.auto_send": "MessagePolicy.auto_send",
+        "dynamics.auto_publish": "DynamicsPolicy.auto_publish",
+    },
+    "system": {
+        "system.video.publish_mode": "VideoProductionPolicy.publish_mode",
+        "system.video.auto_publish_enabled": "VideoProductionPolicy.auto_publish_enabled",
+        "system.video.submit": StageOrPublishVideoArgs.__name__,
+        "system.cache.clear": None,
+        "system.provider_credentials": None,
+        "system.gateway_endpoint": None,
+        "system.bilibili_login": None,
+        "system.owner_binding": None,
+        "system.database_cleanup": None,
+        "system.memory_master_switch": None,
+        "system.history_master_switch": None,
+    },
+}
+
+
+def test_audit_covers_all_registered_control_domains_and_protected_boundaries():
+    registry = ControlRegistry()
+    expected = {item.domain for item in _registered_domain_coverages()}
+    assert expected == set(registry.domains()) == set(get_args(ControlDomain))
+    for domain, targets in _PROTECTED_TARGETS.items():
+        provider = registry.provider(domain)
+        for target, binding in targets.items():
+            spec = registry.spec_for(domain, target)
+            assert spec is not None and spec.model_binding == binding, target
+            assert spec.risk_tier == provider.resolve_risk_tier(target) == "T2", target
+            assert spec.allowed_scopes == ["persistent"] and spec.settings_href, target
+            if domain == "operations":
+                assert is_operation_t2_key(target) and is_operation_t2_key(binding.split(".")[1])
+    for spec in registry.catalog(["operations"]):
+        if spec.risk_tier == "T2":
+            assert is_operation_t2_key(spec.target)
+
+
+def test_schedule_creation_and_closeout_bind_nested_fields_and_all_mode_values():
+    provider = OperationsControlProvider()
+    spec = next(field for field in provider.specs() if field.target == "schedules.create")
+    assert spec.model_binding == OperationScheduleCreate.__name__
+    properties = spec.value_schema["properties"]
+    assert set(properties) == set(OperationScheduleCreate.model_fields)
+    for model in (OperationScheduleCreate, OperationScheduleUpdate):
+        assert "OperationCloseoutConfig" in model.model_json_schema()["$defs"]
+    closeout = properties["closeout"]["properties"]
+    assert set(closeout) == set(OperationCloseoutConfig.model_fields)
+    for name, field in closeout.items():
+        assert field["x-model-binding"] == f"OperationCloseoutConfig.{name}"
+    for name, protected in (("dynamic_mode", "automatic"), ("video_mode", "automatic_publish")):
+        risks = closeout[name]["x-risk-by-value"]
+        assert set(risks) == set(closeout[name]["enum"])
+        assert {mode for mode, tier in risks.items() if tier == "T2"} == {protected}
+        for mode, tier in risks.items():
+            assert provider.resolve_risk_tier("schedules.create", {"closeout": {name: mode}}) == tier
+
+
+def test_video_workbench_fields_match_domain_and_do_not_expose_submission_on_plan_edits():
+    assert set(VideoPolicyPatch.model_fields) == set(VideoProductionPolicy.model_fields)
+    assert set(VideoPlanPatch.model_fields) == set(VideoScriptPlan.model_fields) - {"aspect_ratio"}
+    for patch, model in ((VideoPolicyPatch, VideoProductionPolicy), (VideoPlanPatch, VideoScriptPlan)):
+        for name, field in patch.model_fields.items():
+            assert not field.is_required() and field.default is None
+            if name not in {"scenes", "sources"}:  # validated with the active plugin registry
+                expected = model.model_fields[name].rebuild_annotation() | None
+                assert TypeAdapter(field.rebuild_annotation()).json_schema() == TypeAdapter(expected).json_schema()
 
 
 def _bound_specs_by_model_field(specs: list[Any]) -> dict[str, Any]:
@@ -141,9 +230,6 @@ def test_control_plane_specs_well_formed(coverage: DomainCoverageSpec) -> None:
         assert spec.allowed_scopes, f"{spec.target}: allowed_scopes must be non-empty"
         if spec.risk_tier == "T2":
             assert spec.settings_href.strip(), f"{spec.target}: T2 spec must provide settings_href"
-        leaf = spec.target.rsplit(".", 1)[-1]
-        if _is_auto_publish_field(leaf):
-            assert spec.risk_tier == "T2", f"{spec.target}: auto-publish/send spec must be T2"
 
 
 @pytest.mark.parametrize("coverage", _registered_domain_coverages(), ids=lambda item: item.domain)
@@ -162,23 +248,18 @@ def test_control_plane_model_field_coverage(coverage: DomainCoverageSpec) -> Non
         )
 
     uncovered: list[str] = []
-    bad_auto_publish: list[str] = []
     for model_cls in coverage.models:
         cls_name = model_cls.__name__
         for field_name in model_cls.model_fields:
             binding_key = f"{cls_name}.{field_name}"
             spec = bound.get(binding_key)
-            if _is_auto_publish_field(field_name):
-                if spec is None or spec.risk_tier != "T2":
-                    bad_auto_publish.append(binding_key)
-                continue
+            if coverage.domain == "system" and spec:
+                assert spec.read_only and spec.allowed_scopes == ["persistent"]
+                assert spec.value_schema == TypeAdapter(model_cls.model_fields[field_name].rebuild_annotation()).json_schema()
             if spec is None and binding_key not in internal_only:
                 uncovered.append(binding_key)
 
     assert not uncovered, (
         f"{coverage.domain} Pydantic fields missing ControlFieldSpec(model_binding=...) "
         f"or INTERNAL_ONLY_FIELDS rationale: {uncovered}"
-    )
-    assert not bad_auto_publish, (
-        f"{coverage.domain} auto-publish/auto-send fields must be bound as risk_tier='T2': {bad_auto_publish}"
     )

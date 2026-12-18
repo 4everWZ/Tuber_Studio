@@ -8064,7 +8064,7 @@ export interface components {
             /** Fps */
             fps?: (30 | 60) | null;
             /** Height */
-            height?: (1080 | 720) | null;
+            height?: (1080 | 720 | 1920) | null;
             /** Include Avatar */
             include_avatar?: boolean | null;
             /** Line Pause Seconds */
@@ -8088,7 +8088,7 @@ export interface components {
             /** Video Mode */
             video_mode?: ("commentary" | "daily_vlog" | "watched_roundup" | "project_showcase" | "explainer" | "self_intro") | null;
             /** Width */
-            width?: (1920 | 1280) | null;
+            width?: (1920 | 1280 | 1080) | null;
         };
         /**
          * VideoPolicyPatch
@@ -8102,7 +8102,7 @@ export interface components {
             /** Default Fps */
             default_fps?: (30 | 60) | null;
             /** Default Height */
-            default_height?: (1080 | 720) | null;
+            default_height?: (1080 | 720 | 1920) | null;
             /** Default Include Avatar */
             default_include_avatar?: boolean | null;
             /** Default Line Pause Seconds */
@@ -8110,7 +8110,7 @@ export interface components {
             /** Default Scene Pause Seconds */
             default_scene_pause_seconds?: number | null;
             /** Default Width */
-            default_width?: (1920 | 1280) | null;
+            default_width?: (1920 | 1280 | 1080) | null;
             /** Max Render Concurrency */
             max_render_concurrency?: number | null;
             /** Publish Mode */

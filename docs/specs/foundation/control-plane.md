@@ -28,9 +28,11 @@
 | **`live`** | `LiveControlProvider`（`live/control_specs.py`，`live_session_overrides` + `live_schedules`） | `preset`（`chat_only`/`karaoke`/`game`/`custom` 宏展开）、`scene.*`、`options.*`（含 `options.wind_down_timeout_minutes`）、`music.*`、`music.online.*`、`interactive_rules.*`、`fine_settings.*`、`rundown.*`、`plugins.*`（`enabled_plugins`、`active_slot_plugins`、`rotation_enabled`、`rotation_pool`、`rotation_trigger`、`rotation_interval_minutes`、`plugin_settings`、`switch_active`，绑定 `LivePluginSessionConfig`）、`gifts.*`（`rules`、`unmatched_default_meaning`，绑定 `GiftCatalogConfig`）、`session.start`（T1）、`session.wind_down`（T1，优雅收尾下播）、`schedule.create`（T1）、`overrides.clear`。 | `LIVE_INTERNAL_ONLY_FIELDS`（运行态缓存与内部媒体参数） |
 | **`operations`** | `OperationsControlProvider`（`operations/control_specs.py`，`operation_session_overrides` + `operation_schedules`） | `automation.enabled` / `automation.start`（T1） / `automation.stop`（T0）、`pipelines.*`、`quotas.*`（用户填 `0` 表示不限）、`channels.*`、`browsing.*`（含 `trusted_uids`、`social_graph_sync_enabled`、`activity_routing`、`video_coin_enabled`、`daily_coin_limit`、`follow_draft_enabled`、`like_feed_enabled`、`system_notice_enabled`、`follower_feed_enabled`、`follow_feed_enabled`、`work_milestone_enabled`、`audience_self_forget_enabled`）、`messages.*`、`dynamics.*`、`illustrations.*`、`schedules.create`（T1）、`schedules.cancel`（T0）、`overrides.clear`；所有 `*_auto_publish`（含 `browsing.video_coin_auto_publish`）与 `messages.auto_send` 固定标 T2 且仅限 `persistent` 作用域。 | `OPERATIONS_INTERNAL_ONLY_FIELDS`（急停联锁 `emergency`、单轮 token/时间预算、平台硬阈值） |
 | **`persona`** | `PersonaControlProvider`（`persona/control_specs.py` + `control_overrides.py`，`persona_session_overrides`） | `scene_mode`（规范值 `chat`/`game`/`radio`/`work`，兼容旧别名 `daily`/`casual`→`chat`、`gaming`→`game`，默认 `chat`，T0 `persistent`/`session`）、`observer.enabled`（T0 `persistent`，绑定 `ObserverSettings.enabled`，控制后台零人设后置语义观察器 `NeutralObserverService`）、`always_on_activity_enabled`、`memory_dreaming_enabled`、`fictional_life_enabled`（三项均为 T0 `persistent`）、`embodiment.active_form`（`q`/`mature`，`T0` `persistent`/`session`，绑定 `EmbodimentStatePatch.active_form`）、`embodiment.active_outfit_id`（`T0` `persistent`/`session`，绑定 `EmbodimentStatePatch.active_outfit_id`）、`visual_self_anchor_enabled`（`T0` `persistent`，绑定 `VisualSelfAnchorSettings.enabled`）、`voice.profile`、`pets.enabled`（`persistent`/`session`）、`pets.selected_asset_id`、`memory.owner.{save,update,delete}`（T0）、`memory.public.{save,update}`（T1 脱敏预览）、`memes.harvester.*`、`memes.sync_sources`、`overrides.clear`。 | `PERSONA_INTERNAL_ONLY_FIELDS`（`Performance.avatar_enabled` 受设置页门控与媒体能力限制） |
-| **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`（T0 只读健康摘要：模型、网关连通与延迟、配额与可见性风险、活跃排班与多域覆盖，自动脱敏剔除凭据/私网地址/UID）及 7 项 T2 边界。 | 无 |
+| **`system`** | `SystemControlProvider`（`agent/control/system_specs.py`） | `system.health`、插件状态与启停，以及由心跳、视频和媒体缓存各自的 `control_specs.py` 登记的持久设置。对话仅能读取这些策略的 T0 字段，受保护项只返回工作台入口。 | 无 |
 
 角色活动状态、后台记忆整理和私聊视觉自锚（`visual_self_anchor_enabled`）默认启用，角色虚构日常默认关闭。其中活动状态、记忆整理和虚构日常的取材、公开资格及撤回沿[常驻 Agent 契约](agent-runtime.md)。
+
+系统域中，`system.video.publish_mode`、`system.video.auto_publish_enabled`、`system.video.submit` 和 `system.cache.clear` 均为 T2。工作台视频设置和脚本更新共用视频领域模型的取值范围。分辨率支持 1920×1080、1280×720 和 1080×1920，修改宽高会同步重算画幅。场景与素材来源在工作台合并现有脚本后交由当前插件和来源校验器核对。
 
 ## 三、T0 / T1 / T2 风险分级
 
@@ -56,7 +58,8 @@
    - 工作台顶部挂载 `SessionOverrideBanner` 显示「当前处于临时覆盖模式 · 已覆盖 N 项 · [恢复默认]」，点击可调用 `DELETE /api/v1/control/overrides/{domain}` 立即恢复默认配置并广播 `control_updated`。
 3. **自动清理：**
    - 直播结束（`live.control("stop")`、优雅下播 `winding_down` 完成或聊天 `stop("live")`）及清理 `live` 覆盖（`DELETE /api/v1/control/overrides/live`）时，同步清空 `live_session_overrides` 与 `persona_session_overrides`（若激活），执行 `schedules.on_wind_down_completed()`，刷新 Overlay 场景、同步 `online_songs` / `rundown` 并广播 SSE `control_updated`。
-   - 运营排班窗口结束或手动停止时，同步清理对应 `operation_session_overrides`。
+   - 运营排班窗口结束、取消或手动停止时，同步清理对应 `operation_session_overrides`。重启时会重新核对会话与排班的覆盖值，忽略历史记录中不应存在的自动发布权限，同时保留合法的限额。
+   - 新建运营排班按 `schedule_ref`、`value`、`params` 的顺序合并同名参数，再对最终值做预览和提交检查。收尾策略来自 `OperationCloseoutConfig`。动态自动发布（`dynamic_mode=automatic`）和视频自动投稿（`video_mode=automatic_publish`）使整次建班操作升为 T2，需在工作台设置。自动制作后送审（`automatic_review`）仍为 T1。建班被拦截或未被勾选时，关联的临时设置不会执行，也不会遗留到下一次建班。
 
 ## 五、Stage-1 / Stage-2 两阶段路由与多域编译
 
@@ -80,6 +83,6 @@
 
 1. **模型与绑定：** 在对应 Pydantic 模型定义字段约束（优先 `StrictModel` / `ConfigDict(extra="forbid")`）。
 2. **领域声明：** 在所属域的 `control_specs.py` 新增 `ControlFieldSpec`（明确 `risk_tier`、`allowed_scopes`、`model_binding="ClassName.field_name"` 与 `settings_href`）；若字段确属内部运行态/门控元数据而不可控，必须在 `*_INTERNAL_ONLY_FIELDS` 写明非空理由。
-3. **强制 T2 守卫：** 任何涉及自动发布/自动发送（`*_auto_publish` / `auto_send`）、凭据、账号登录、绑定或清库的字段，必须声明为 `risk_tier="T2"`。
+3. **强制 T2 守卫。** 自动发布、自动发送、凭据、账号登录、绑定或清库的字段须声明 `risk_tier="T2"` 并在架构测试中登记。风险随参数变化的收尾模式须逐值声明，测试核对全部枚举值。
 4. **生命周期接入：** 若字段允许 `session` 或 `schedule` 作用域，需接入对应域的 `overrides` 叠加读取、`stop`/窗口结束清理及排班校验逻辑。
 5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py tests/architecture/test_layer_boundaries.py`，确认 4 域全字段覆盖率为 100%（含 `LivePluginSessionConfig` 与 `GiftCatalogConfig` 等注册模型）且无越层导入。

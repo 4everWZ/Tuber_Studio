@@ -11,8 +11,9 @@ import pytest
 
 from tests.support.operations_helpers import ControlledPlatform
 from tests.support.operations_helpers import browsing as browsing
+from tuber_studio.agent.control import ControlAuditStore, ControlPlaneEngine, ControlRegistry
 from tuber_studio.app.runtime import Runtime
-from tuber_studio.core.control_plane import ControlOp
+from tuber_studio.core.control_plane import ControlBatch, ControlOp
 from tuber_studio.core.store import Store
 from tuber_studio.infra.platforms.bilibili.account import BilibiliAccount
 from tuber_studio.operations.channels.attachments import image_permissions
@@ -36,6 +37,7 @@ from tuber_studio.operations.facade import (
     operations_facade,
 )
 from tuber_studio.operations.kernel import schedules as schedule_kernel
+from tuber_studio.operations.kernel.overrides import read_active_operation_overrides
 from tuber_studio.operations.service import BrowsingService
 
 
@@ -288,10 +290,97 @@ async def test_t2_auto_publish_strict_rejection_across_overrides_schedules_and_p
         with pytest.raises(ValueError):
             await provider.apply_op(runtime, ControlOp(domain="operations", target=target, value=val), scope="session")
 
-    for bare_field in ("top_level_auto_publish", "reply_auto_publish", "auto_send", "auto_publish"):
+    for bare_field in ("top_level_auto_publish", "reply_auto_publish", "auto_send", "auto_publish",
+                       "auto_publish_enabled", "publish_mode"):
         assert bare_field in OPERATION_T2_TARGETS
         with pytest.raises(ValueError):
             browsing.overrides.apply_session_patch({bare_field: True})
+
+
+async def test_schedule_effective_t2_payload_is_blocked_before_any_field_is_staged(browsing):
+    await _prepare_ready(browsing)
+    runtime = SimpleNamespace(store=browsing.store, browsing=browsing, character=browsing.runtime.character)
+    engine = ControlPlaneEngine(ControlRegistry(), ControlAuditStore(browsing.store))
+    provider = engine.registry.provider("operations")
+    base = {"kind": "duration", "duration_minutes": 30}
+    quota = ControlOp(domain="operations", target="quotas.max_per_hour", value=1)
+    for source in ("value", "params", "schedule_ref"):
+        for payload in (
+            {"closeout": {"dynamic_mode": "automatic"}},
+            {"closeout": {"video_mode": "automatic_publish", "video_start": "12:00", "video_end": "13:00"}},
+            {"session_override": {"system.video.auto_publish_enabled": True}},
+        ):
+            create = ControlOp(domain="operations", target="schedules.create",
+                               value=base | (payload if source == "value" else {}),
+                               params=payload if source == "params" else {})
+            ref = payload if source == "schedule_ref" else None
+            batch = ControlBatch(scope="schedule", schedule_ref=ref, ops=[create, quota])
+            receipt = await engine.commit_batch(runtime, batch, request_id="blocked")
+            assert receipt.status == "noop"
+            assert [blocked.target for blocked in receipt.blocked_t2_ops] == ["schedules.create"]
+            with pytest.raises(ValueError, match="高风险"):
+                await provider.apply_op(runtime, create, scope="schedule", schedule_ref=ref)
+    assert not browsing.store.all("SELECT id FROM operation_schedules")
+    assert not browsing.overrides.pop_staged_schedule_patch()
+    assert not browsing.overrides.active()
+
+
+async def test_schedule_fields_cannot_leak_to_another_batch_on_error_or_partial_selection(browsing, monkeypatch):
+    await _prepare_ready(browsing)
+    runtime = SimpleNamespace(store=browsing.store, browsing=browsing, character=browsing.runtime.character)
+    engine = ControlPlaneEngine(ControlRegistry(), ControlAuditStore(browsing.store))
+    create = ControlOp(domain="operations", target="schedules.create",
+                       value={"kind": "duration", "duration_minutes": 30, "closeout": {"dynamic_mode": "review"}})
+    quota = ControlOp(domain="operations", target="quotas.max_per_hour", value=1)
+    batch = ControlBatch(scope="schedule", ops=[create, quota])
+    preview = engine.preview_batch(runtime, batch)
+    assert not preview.blocked_t2_ops and preview.max_risk_tier == "T1"
+    with pytest.raises(ValueError, match="创建排班"):
+        await engine.commit_batch(runtime, batch, request_id="partial", selected_op_ids=[quota.op_id])
+    provider = engine.registry.provider("operations")
+    apply_op = provider.apply_op
+
+    async def fail_before_create(rt, op, **kwargs):
+        if op.target == "schedules.create":
+            raise ValueError("模拟提交前失败")
+        return await apply_op(rt, op, **kwargs)
+
+    monkeypatch.setattr(provider, "apply_op", fail_before_create)
+    with pytest.raises(ValueError, match="模拟提交前失败"):
+        await engine.commit_batch(runtime, batch, request_id="failure")
+    assert not browsing.overrides.pop_staged_schedule_patch()
+    assert not browsing.overrides.active()
+
+
+async def test_invalid_legacy_override_cannot_restore_autopublish_on_restart(browsing):
+    await _prepare_ready(browsing)
+    browsing.overrides.apply_session_patch({"quotas.max_per_hour": 1})
+    browsing.store.execute(
+        "UPDATE operation_session_overrides SET override_json=? WHERE active=1",
+        (json.dumps({"dynamics": {"auto_publish": True}, "quotas": {"max_per_hour": 1}}),),
+    )
+    expected = {"quotas": {"max_per_hour": 1}}
+    assert read_active_operation_overrides(browsing.store) == expected
+    assert OperationOverrideLayer(browsing.store).effective_dict() == expected
+    browsing.overrides.reload()
+    assert browsing.operations.policy()["max_per_hour"] == 1
+    browsing.overrides.clear()
+
+    start = dt.datetime(2026, 12, 18, 13, tzinfo=ZoneInfo("Asia/Taipei")).timestamp()
+    schedule = await browsing.schedules.create(
+        {"kind": "once_window", "start_at": start, "end_at": start + 3600}, now=start - 600,
+    )
+    browsing.store.execute(
+        "UPDATE operation_schedules SET session_override=? WHERE id=?",
+        (json.dumps(expected | {"dynamics": {"auto_publish": True}}), schedule["id"]),
+    )
+    assert browsing.schedules.list(now=start - 600)[0]["session_override"] == expected
+    await browsing.schedules.tick(now=start + 10)
+    assert browsing.operations.policy()["max_per_hour"] == 1
+    assert "dynamics" not in browsing.overrides.effective_dict()
+    await browsing.schedules.update(schedule["id"], {"action": "cancel"}, now=start + 20)
+    assert not read_active_operation_overrides(browsing.store)
+    assert browsing.operations.policy()["max_per_hour"] == 5
 
 
 async def test_operations_control_provider_coverage_risk_tiers_and_scoped_configure(browsing, monkeypatch):

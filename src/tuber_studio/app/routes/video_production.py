@@ -9,13 +9,12 @@ from fastapi import Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import Field
 
+from ...agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
 from ...agent.skills.remotion_video import (
-    DurationPreset,
     GenerateRemotionProjectArgs,
     PlanVideoScriptArgs,
     RenderRemotionVideoArgs,
     StageOrPublishVideoArgs,
-    VideoMode,
     VideoProductionPolicy,
 )
 from ...core.models import StrictModel
@@ -25,26 +24,6 @@ from .system import ERROR_RESPONSES
 __all__ = ["register_video_production_routes"]
 
 MediaKind = Literal["video", "audio", "subtitles", "subtitles_vtt", "cover", "contact_sheet", "props", "manifest", "code"]
-
-
-class VideoPlanPatch(StrictModel):
-    """Editable fields on a planned VideoScriptPlan prior to publishing."""
-
-    title: str | None = Field(default=None, min_length=1, max_length=80)
-    summary: str | None = Field(default=None, min_length=1, max_length=1000)
-    tags: list[str] | None = Field(default=None, min_length=1, max_length=10)
-    category_tid: int | None = Field(default=None, ge=1, le=9999)
-    video_mode: VideoMode | None = None
-    duration_preset: DurationPreset | None = None
-    fps: Literal[30, 60] | None = None
-    width: Literal[1920, 1280] | None = None
-    height: Literal[1080, 720] | None = None
-    include_avatar: bool | None = None
-    bgm_enabled: bool | None = None
-    line_pause_seconds: float | None = Field(default=None, ge=0.0, le=2.0)
-    scene_pause_seconds: float | None = Field(default=None, ge=0.0, le=3.0)
-    scenes: list[dict[str, Any]] | None = None
-    sources: list[dict[str, Any]] | None = None
 
 
 class VideoUploadBody(StrictModel):
@@ -93,23 +72,6 @@ class VideoPublishBody(StrictModel):
     publish_mode: Literal["preview_review", "auto_publish"] | None = None
     approved: bool = False
     expected_content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
-
-class VideoPolicyPatch(StrictModel):
-    """Partial update to VideoProductionPolicy."""
-
-    publish_mode: Literal["preview_review", "auto_publish"] | None = None
-    auto_publish_enabled: bool | None = None
-    default_fps: Literal[30, 60] | None = None
-    default_width: Literal[1920, 1280] | None = None
-    default_height: Literal[1080, 720] | None = None
-    default_include_avatar: bool | None = None
-    default_bgm_enabled: bool | None = None
-    default_line_pause_seconds: float | None = Field(default=None, ge=0.0, le=2.0)
-    default_scene_pause_seconds: float | None = Field(default=None, ge=0.0, le=3.0)
-    max_render_concurrency: int | None = Field(default=None, ge=1, le=4)
-    render_timeout_seconds: float | None = Field(default=None, ge=5.0, le=3600.0)
-    upload_timeout_seconds: float | None = Field(default=None, ge=5.0, le=3600.0)
 
 
 def _media_urls(skill, job: dict[str, Any]) -> dict[str, str]:

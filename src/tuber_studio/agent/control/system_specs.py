@@ -14,8 +14,11 @@ from ...core.control_plane import (
     ControlScope,
     RiskTier,
 )
+from ...infra.media.control_specs import CACHE_CLEANUP_SPEC, CACHE_CONTROL_SPECS
 from ...live.facade import live_facade
 from ...operations import facade as ops_facade
+from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
+from ..skills.control_specs import VIDEO_CONTROL_SPECS, VIDEO_SUBMISSION_SPEC
 
 try:
     from ...persona.control_specs import active_persona_overrides as _active_persona_overrides
@@ -460,7 +463,32 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
     }
 
 
+_POLICIES = {
+    "heartbeat": HEARTBEAT_CONTROL_SPECS,
+    "cache": CACHE_CONTROL_SPECS,
+    "remotion_skill": VIDEO_CONTROL_SPECS,
+}
+
+
+def _policy_snapshot(runtime: Any) -> dict[str, Any]:
+    """Allowlist projected fields. Never serialize a complete service or hidden policy."""
+    snapshot = {}
+    for service_name, specs in _POLICIES.items():
+        read = getattr(getattr(runtime, service_name, None), "policy", None)
+        if not callable(read):
+            continue
+        policy = read()
+        for spec in specs:
+            if spec.risk_tier != "T2":
+                key = spec.model_binding.split(".", 1)[1]
+                snapshot[spec.target] = policy.get(key) if isinstance(policy, dict) else getattr(policy, key)
+    return snapshot
+
+
 _SPECS: tuple[ControlFieldSpec, ...] = (
+    *(spec for specs in _POLICIES.values() for spec in specs),
+    VIDEO_SUBMISSION_SPEC,
+    CACHE_CLEANUP_SPEC,
     ControlFieldSpec(
         domain="system",
         target="system.health",
@@ -846,6 +874,7 @@ class SystemControlProvider:
         return {
             "system.health": _health_summary(runtime),
             "system.plugins": _sanitized_plugins_summary(runtime),
+            **_policy_snapshot(runtime),
         }
 
     def read_value(self, runtime: Any, target: str, *, scope: ControlScope = "persistent") -> Any:
@@ -857,6 +886,8 @@ class SystemControlProvider:
             return _health_summary(runtime)
         if target == "system.plugins":
             return _sanitized_plugins_summary(runtime)
+        if spec.read_only and spec.risk_tier != "T2":
+            return _policy_snapshot(runtime).get(target)
         if target == "system.plugin_toggle":
             summary = _sanitized_plugins_summary(runtime)
             return {

@@ -290,6 +290,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
         if not isinstance(patch, dict) or set(patch) - set(VideoProductionPolicy.model_fields):
             raise ValueError("未知的视频制作策略字段")
         updated = VideoProductionPolicy.model_validate(self.policy().model_dump() | patch)
+        if {"default_width", "default_height"}.intersection(patch):
+            dimensions = (updated.default_width, updated.default_height)
+            if _rp.resolve_aspect_dimensions(None, *dimensions)[:2] != dimensions:
+                raise ValueError("请同时指定一组有效的视频宽度和高度")
         self.store.set(VIDEO_PRODUCTION_POLICY_KEY, updated.model_dump())
         return updated
 
@@ -592,7 +596,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
         if not isinstance(patch, dict) or not patch or (set(patch) - set(VideoScriptPlan.model_fields)):
             raise ValueError("脚本更新内容为空或包含未知字段")
         char_id = str(self._current_character().get("id") or "")
-        validated = assert_public_video_sources(dict(job["plan"]) | patch, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id, hub=self._video_hub())
+        merged = dict(job["plan"]) | patch
+        if {"width", "height"}.intersection(patch) and "aspect_ratio" not in patch:
+            merged.pop("aspect_ratio", None)
+        validated = assert_public_video_sources(merged, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id, hub=self._video_hub())
         validated = self._validate_and_normalize_scene_memes(validated, _ra.load_whale_meme_catalog(self._assets_root(), meme_catalog=self._meme_catalog(), character_id=char_id or "whale"))
         dumped = validated.model_dump(mode="json")
         structural = any(f in patch and dumped.get(f) != job["plan"].get(f) for f in ("scenes", "fps", "width", "height", "include_avatar", "bgm_enabled", "line_pause_seconds", "scene_pause_seconds"))

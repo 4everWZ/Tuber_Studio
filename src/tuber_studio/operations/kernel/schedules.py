@@ -17,7 +17,7 @@ from ...core.store import dump
 from ...core.time import WEEKDAY_LABELS, daily_window_bounds, format_local_datetime, parse_local_datetime
 from ...infra.inference.providers import public_error
 from .closeouts import OperationCloseoutConfig, OperationCloseouts
-from .overrides import validate_operation_override
+from .overrides import restore_operation_override, validate_operation_override
 
 
 class OperationScheduleOptions(StrictModel):
@@ -305,22 +305,10 @@ class OperationSchedules:
             "last_error": row.get("last_error"),
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
-            "session_override": self._parse_override(row.get("session_override")),
+            "session_override": restore_operation_override(row.get("session_override")),
             "closeout": self.closeouts.config(row).model_dump(),
             "closeout_runs": self.closeouts.list(row["id"]),
         }
-
-    @staticmethod
-    def _parse_override(raw: Any) -> dict[str, Any]:
-        if isinstance(raw, dict):
-            return dict(raw)
-        if not raw or not isinstance(raw, str):
-            return {}
-        try:
-            parsed = json.loads(raw)
-            return parsed if isinstance(parsed, dict) else {}
-        except (TypeError, ValueError):
-            return {}
 
     def _notify_override_change(self) -> None:
         if hasattr(self.service, "sync_comment_transport"):
@@ -384,7 +372,7 @@ class OperationSchedules:
             "WHERE enabled=1 AND status='active' ORDER BY COALESCE(end_at, 9999999999) ASC, updated_at DESC LIMIT 1"
         )
         if other:
-            other_ov = self._parse_override(other.get("session_override"))
+            other_ov = restore_operation_override(other.get("session_override"))
             other_patch = self._build_schedule_patch(
                 session_override=other_ov,
                 scope_discovery=bool(other.get("scope_discovery", 1)),
@@ -406,7 +394,7 @@ class OperationSchedules:
         row = self.store.one("SELECT * FROM operation_schedules WHERE id=?", (schedule_id,))
         if row is None:
             raise ValueError("找不到指定的定时运营计划")
-        current = {} if replace else self._parse_override(row.get("session_override"))
+        current = {} if replace else restore_operation_override(row.get("session_override"))
         candidate = merge_effective_dict(current, patch)
         validated = validate_operation_override(candidate)
         now = time.time()
@@ -656,7 +644,7 @@ class OperationSchedules:
             next_error = None
 
         next_override = (
-            self._parse_override(row.get("session_override"))
+            restore_operation_override(row.get("session_override"))
             if model.session_override is None
             else model.session_override
         )
@@ -803,7 +791,7 @@ class OperationSchedules:
                         scope_discovery=bool(row["scope_discovery"]),
                         scope_inbox=bool(row["scope_inbox"]),
                         schedule_id=row["id"],
-                        session_override=self._parse_override(row.get("session_override")),
+                        session_override=restore_operation_override(row.get("session_override")),
                     )
                 except Exception as error:
                     with self.store.db:
