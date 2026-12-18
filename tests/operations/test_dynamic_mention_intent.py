@@ -7,7 +7,11 @@ import pytest
 
 from tests.support.operations_helpers import browsing as browsing
 from tests.support.operations_helpers import service as service
-from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
+from tuber_studio.infra.inference.responses_provider import (
+    FunctionCall,
+    IncompleteResponseOutput,
+    ResponseTurn,
+)
 from tuber_studio.infra.platforms.bilibili.mentions import dynamic_contents
 from tuber_studio.operations.channels.comments.timeline import observe_thread
 from tuber_studio.operations.channels.dynamics.mention_intent import (
@@ -72,7 +76,9 @@ async def test_native_event_invitation_survives_only_with_a_verified_binding(bro
 
     async def respond(inputs, **options):
         prompts.append(json.dumps(inputs, ensure_ascii=False))
-        assert DYNAMIC_DRAFT_TOOL in options["tools"]
+        tool = next(t for t in options["tools"] if t["name"] == "submit_dynamic_draft")
+        assert ("invitations" in tool["parameters"]["properties"]) == (case != "stranger")
+        assert "pattern" not in json.dumps(tool["parameters"])
         return ResponseTurn("draft", (FunctionCall("draft-1", "submit_dynamic_draft", submission),), "", {})
 
     dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
@@ -82,6 +88,7 @@ async def test_native_event_invitation_survives_only_with_a_verified_binding(bro
     decision = await dynamics.evaluate(manual=not automatic)
     assert len(prompts) == 1 and not sends
     assert ("可邀请参与话题的当事人" in prompts[0]) == (case != "stranger")
+    assert "（UID 20）" not in prompts[0] and "（UID 21）" not in prompts[0]
     assert decision["post_id"], decision
     post = dynamics._post(decision["post_id"])
     assert post["content"] == content and post["source_ids"] == [SOURCE_ID]
@@ -175,6 +182,43 @@ async def test_receipted_direct_exchange_can_enter_auto_queue_but_opt_out_stops_
     with pytest.raises(ValueError, match="邀请"):
         dynamics.review(row["id"], "approve")
     assert not dynamics._post(row["id"])["attempted_at"]
+
+
+async def test_recall_unlocks_only_verified_invitations_and_survives_capacity_resume(browsing, monkeypatch):
+    dynamics = browsing.dynamics
+    _setup(dynamics, monkeypatch, "FAMILIAR")
+    original = dynamics._sources
+    # Only a history lookup can see this older discussion.
+    monkeypatch.setattr(
+        dynamics, "_sources",
+        lambda *, bound_ids=(), query=None: (
+            original(bound_ids=bound_ids, query=query) if bound_ids or (query and query.terms) else []
+        ),
+    )
+
+    requests = []
+
+    async def respond(inputs, **options):
+        tool = next(t for t in options["tools"] if t["name"] == "submit_dynamic_draft")
+        requests.append(tool)
+        if len(requests) == 1:
+            return ResponseTurn("recall", (FunctionCall("old", "recall_history", {"query": "小扇子"}),), "", {})
+        if len(requests) == 2:
+            raise IncompleteResponseOutput(options["max_output_tokens"], None, {})
+        return ResponseTurn("draft", (FunctionCall("end", "submit_dynamic_draft", {
+            "content": CAPTION,
+            "sources": [{"source_id": SOURCE_ID, "source_excerpt": SOURCE["text"], "caption_excerpt": "小扇子"}],
+            "invitations": [INVITATION],
+        }),), "", {})
+
+    dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
+    saved = await dynamics.evaluate(manual=True)
+    assert saved["status"] == "checkpoint" and not dynamics.list_posts(), saved
+    resumed = await dynamics.resume_continuation(f"generation:{saved['id']}", saved["continuation"]["id"])
+    assert "invitations" not in requests[0]["parameters"]["properties"]
+    assert requests[1:] == [DYNAMIC_DRAFT_TOOL, DYNAMIC_DRAFT_TOOL]
+    post = dynamics._post(resumed["decision"]["post_id"])
+    assert post["status"] == "pending_review" and post["mentions"][0]["uid"] == "20"
 
 
 @pytest.mark.parametrize("caption", [CAPTION + "@小林", CAPTION.replace("@小林 ", "@小林同学 "), "小林，这回呢？"])

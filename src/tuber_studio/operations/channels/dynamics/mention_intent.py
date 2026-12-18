@@ -13,8 +13,10 @@ from ..mentions import bind_mentions, rebase_mentions, retained_mentions
 
 class DynamicInvitation(StrictModel):
     source_id: str = Field(min_length=1, max_length=280, description="这次邀请所依据的已采用公开素材 ID")
-    uid: str = Field(pattern=f"^{UID.pattern}$", description="该素材中受邀者的公开 UID")
-    label: str = Field(min_length=2, max_length=101, pattern=r"^@", description="正文中的 @昵称")
+    # Exact membership and label equality are checked against verified options
+    # by bind_invitations. Keep nested regexes out of the generation schema.
+    uid: str = Field(min_length=1, description="该素材中受邀者的公开 UID")
+    label: str = Field(min_length=2, max_length=101, description="正文中的 @昵称")
     reason: str = Field(min_length=1, max_length=300, description="为什么想请这位当事人参与这次话题")
 
 

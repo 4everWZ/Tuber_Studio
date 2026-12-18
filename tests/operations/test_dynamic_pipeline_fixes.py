@@ -256,8 +256,9 @@ def test_dynamic_source_formatting_and_grounding_handle_third_party_comment_and_
 
     formatted = _format_dynamic_sources(public_sources, self_uid="3706944382568764")
     assert "旁观到的他人评论 BV1q5WZ6HEFD" in formatted
-    assert "作者 风月星云的大肥鱼（UID 3747587614050633），评论 325013871744" in formatted
-    assert "[观看素材 BV1q5WZ6HEFD] 《深海干饭王》 UP主 干饭UP主（UID 998877），视频片段" in formatted
+    assert "作者 风月星云的大肥鱼，评论 325013871744\n  原文：" in formatted
+    assert "[观看素材 BV1q5WZ6HEFD] 《深海干饭王》 UP主 干饭UP主，视频片段" in formatted
+    assert "3747587614050633" not in formatted and "998877" not in formatted
 
     own_account = _format_dynamic_sources(public_sources, self_uid="3747587614050633")
     assert "同账号的公开评论，角色归属未确认" in own_account
@@ -549,7 +550,7 @@ def test_organized_third_party_quote_keeps_its_author_in_dynamic_context():
         "text": "「睡醒继续扮演昨天的自己，本鱼每天干的正是这件事。」",
     })
     formatted = _format_dynamic_sources([public], self_uid="100")
-    assert "收录的第三方评论" in formatted and "作者 另一条鱼（UID 215）" in formatted
+    assert "收录的第三方评论" in formatted and "作者 另一条鱼" in formatted and "UID 215" not in formatted
     assert "本鱼每天干的正是这件事" in formatted
 
 

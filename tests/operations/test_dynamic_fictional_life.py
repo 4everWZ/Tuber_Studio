@@ -62,7 +62,7 @@ async def test_native_draft_preserves_caption_and_binds_selected_comment_in_its_
         tools = {tool["name"]: tool for tool in options["tools"]}
         assert source_id in prompt and comment in prompt and "晾衣架太高了" in prompt
         assert options["tool_choice"] == "required"
-        assert set(tools["submit_dynamic_draft"]["parameters"]["required"]) == {"content", "sources", "invitations"}
+        assert set(tools["submit_dynamic_draft"]["parameters"]["required"]) == {"content", "sources"}
         if receipt == "bare":
             return ResponseTurn("previous-isolated-replay", (), original, {})
         if receipt == "skip":

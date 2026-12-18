@@ -58,13 +58,16 @@ DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply
 
 class DynamicSourceEvidence(StrictModel):
     source_id: str = Field(min_length=1, max_length=280, description="已读取素材的 ID")
-    source_excerpt: str = Field(min_length=1, max_length=300, description="用于这次分享的原素材逐字段落")
-    caption_excerpt: str = Field(min_length=1, max_length=300, description="动态正文中对应的逐字段落，可转述素材")
+    source_excerpt: str = Field(min_length=1, max_length=300, description="从素材原文中逐字复制的短句，不含来源标签和作者栏")
+    caption_excerpt: str = Field(min_length=1, max_length=300, description="从本次 content 中逐字复制的对应短句，可与素材原文不同")
 
 
-class DynamicDraftSubmission(StrictModel):
+class CitedDraft(StrictModel):
     content: str = Field(min_length=1, description="准备分享的完整动态正文")
     sources: list[DynamicSourceEvidence] = Field(max_length=12, description="真正用到的素材和对应片段，未使用素材时填空列表")
+
+
+class DynamicDraftSubmission(CitedDraft):
     invitations: list[DynamicInvitation] = Field(
         default_factory=list, description="想请当事人参与这次话题时，从可邀请对象中选择并说明缘由。仅引用或署名填 []。",
     )
@@ -76,6 +79,7 @@ DYNAMIC_DRAFT_TOOL = tool_function(
     "不列未用候选。独立随想未取材时 sources 填 []。与取材或等待工具分开调用。",
     DynamicDraftSubmission,
 )
+_CITATION_ONLY_TOOL = tool_function(DYNAMIC_DRAFT_TOOL["name"], DYNAMIC_DRAFT_TOOL["description"], CitedDraft)
 
 
 _EDITORIAL_FOCUS = (
@@ -177,10 +181,8 @@ def _format_dynamic_sources(
         age_suffix = f" · {age}" if age else ""
         if stype == "published_reply":
             orig = src.get("original_comment") or {}
-            uid, author = _source_author(src)
+            _, author = _source_author(src)
             actor = author or "来评作者"
-            if uid:
-                actor += f"（UID {uid}）"
             quote = orig.get("text") or src.get("comment") or ""
             received = f"，原话 {json.dumps(quote, ensure_ascii=False)}" if quote else ""
             reply = src.get("reply") or src.get("text") or ""
@@ -194,22 +196,18 @@ def _format_dynamic_sources(
             uid, author = _source_author(src)
             text = str(src.get("text") or src.get("quote") or "").strip()
             actor = author or "资料缺失"
-            if uid:
-                actor += f"（UID {uid}）"
             relation = "旁观到的他人评论" if uid else "读到的公开评论"
             if self_uid and uid and str(uid) == str(self_uid):
                 relation = "同账号的公开评论，角色归属未确认"
             lines.append(f"- [{relation} {resource}{age_suffix}] 作者 {actor}，评论 "
-                         f"{(src.get('reference') or {}).get('comment_id') or '编号未保存'}："
-                         f"{json.dumps(text, ensure_ascii=False)}")
+                         f"{(src.get('reference') or {}).get('comment_id') or '编号未保存'}\n"
+                         f"  原文：{json.dumps(text, ensure_ascii=False)}")
         elif stype == "public_incident":
             material_kind = src.get("original_material_kind")
             if material_kind:
-                uid, name = _source_author(src)
+                _, name = _source_author(src)
                 label = "收录的第三方评论" if material_kind == "comment" else "收录的视频字幕"
                 author = f"作者 {name}" if name else "作者资料未保存"
-                if uid:
-                    author += f"（UID {uid}）"
                 text = str(src.get("text") or "").strip()
                 lines.append(f"- [{label} {resource}{age_suffix}] {author}，摘录：{json.dumps(text, ensure_ascii=False)}")
                 continue
@@ -224,16 +222,13 @@ def _format_dynamic_sources(
             lines.append(f"- [公开经历记录 · {headline}{age_suffix}] 摘要：{anecdote}{quote_part}")
         elif stype in {"watched_video", "video_watch"}:
             video = src.get("video") or {}
-            participant_uid, participant_name = _source_author(src)
+            _, participant_name = _source_author(src)
             title = str(video.get("title") or src.get("title") or "").strip()
             owner = str(video.get("owner") or src.get("owner") or participant_name or "").strip()
-            owner_uid = video.get("owner_uid") or participant_uid
             summary = str(src.get("text") or src.get("summary") or "").strip()
             video_header, separator, excerpts = summary.partition(" · 已读片段\n")
             title = title or (video_header if separator else "")
             owner_label = f"UP主 {owner}" if owner else "UP 主资料未保存"
-            if owner_uid:
-                owner_label += f"（UID {owner_uid}）"
             title_label = f"《{title}》 " if title else ""
             lines.append(f"- [观看素材 {resource}{age_suffix}] {title_label}{owner_label}，视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
@@ -329,7 +324,7 @@ def _source_evidence_text(source: dict[str, Any]) -> list[str]:
 
 def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict]) -> list[DynamicSourceEvidence]:
     # Malformed invitations should not erase an independently verified citation.
-    submitted = DynamicDraftSubmission.model_validate({k: v for k, v in arguments.items() if k != "invitations"})
+    submitted = CitedDraft.model_validate({k: v for k, v in arguments.items() if k != "invitations"})
     for claim in submitted.sources:
         source = candidates.get(claim.source_id)
         if (
@@ -487,10 +482,9 @@ async def evaluate_native_dynamic(
         if source_binding and public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
     parts.append("可用公开经历与互动参考：\n" + source_text)
-    if source_binding and not resume_binding:
-        options = invitation_options(service, public_sources, evaluation_account, char)
-        if options:
-            parts.append("可邀请参与话题的当事人：\n" + json.dumps(options, ensure_ascii=False))
+    invitees = invitation_options(service, public_sources, evaluation_account, char) if source_binding else []
+    if invitees and not resume_binding:
+        parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))
     parts.append(_EDITORIAL_FOCUS)
     if source_binding and not topic:
         parts.append(_EVERYDAY_TOPICS)
@@ -582,7 +576,11 @@ async def evaluate_native_dynamic(
         result = {"ok": True, "scope": "public", "items": items, "count": len(items)}
         if options := invitation_options(service, items, evaluation_account, char):
             result["invitation_options"] = options
+            invitees.extend(options)
         return result
+
+    def draft_tool():
+        return DYNAMIC_DRAFT_TOOL if invitees else _CITATION_ONLY_TOOL
 
     tool_session = OperationToolSession(
         channel="dynamic_post",
@@ -625,7 +623,7 @@ async def evaluate_native_dynamic(
             checkpoint=coordinator.native_checkpoint(row["id"]),
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
             guard=checked_tool_guard,
-            terminal_tool=DYNAMIC_DRAFT_TOOL if source_binding else None,
+            terminal_tool=draft_tool if source_binding else None,
             require_tool=lambda: any(
                 _is_public_interaction(source) for source in (*public_sources, *recalled_materials.values())
             ) if source_binding else None,
