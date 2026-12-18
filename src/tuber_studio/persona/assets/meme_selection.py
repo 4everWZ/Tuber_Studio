@@ -5,11 +5,20 @@ import json
 from .gallery_search import shortlist
 
 
-async def select_meme(runtime, catalog, character, event, text, *, mode="direct_message"):
+def usage_scope(channel, account_id, character_id, peer=""):
+    account = str(account_id or "")
+    session = f"{channel}:{account}:{character_id}"
+    return dict(
+        channel=channel, account_id=account, character_id=character_id,
+        session_key=f"{session}:{peer}" if peer else session,
+    )
+
+
+async def select_meme(runtime, catalog, character, event, text, *, mode="direct_message", usage=None):
     if mode not in {"direct_message", "dynamic"}:
         raise ValueError("未知表情使用场景")
     items = catalog.list(character, usage_scope="all_channels") if mode == "dynamic" else catalog.list(character)
-    candidates = shortlist(items, text, event["text"])
+    candidates = shortlist(items, text, event["text"], store=catalog.store, **(usage or {}))
     if not candidates:
         return None
     schema = catalog.selection_schema(character, candidates=candidates)
@@ -27,7 +36,8 @@ async def select_meme(runtime, catalog, character, event, text, *, mode="direct_
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"incoming": event["text"], "text_alternative": text, "mode": mode}, ensure_ascii=False
+                    {"incoming": event["text"], "text_alternative": text, "mode": mode,
+                     "interaction": event.get("interaction")}, ensure_ascii=False
                 ),
             },
         ],

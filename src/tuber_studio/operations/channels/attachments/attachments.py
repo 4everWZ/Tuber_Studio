@@ -219,7 +219,7 @@ def require_comment_attachment(channel, row, ref):
         raise ValueError("仅视频一级评论可配图。已有附件可从草稿移除。")
 
 
-def validate_comment_attachment_permissions(store, catalog, row, ref):
+def validate_comment_attachment_permissions(store, catalog, row, ref, *, runtime=None):
     """Check whether the resolved gallery asset in `ref` is allowed for `row['account_id']`."""
     if not ref or not isinstance(ref, dict) or "asset_id" not in ref or catalog is None:
         return True, None
@@ -227,7 +227,7 @@ def validate_comment_attachment_permissions(store, catalog, row, ref):
         asset = catalog.resolve(ref["asset_id"], row["character_id"])
     except (LookupError, ValueError, OSError):
         return True, None
-    return comment_attachment_allowed(store, row.get("account_id"), asset)
+    return comment_attachment_allowed(store, row.get("account_id"), asset, runtime=runtime)
 
 
 def degrade_intent_to_text_only(store, row, *, reason=""):

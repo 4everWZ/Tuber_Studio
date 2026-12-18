@@ -14,6 +14,7 @@ from ....core.text import operation_output_diagnostics, validate_operation_text
 from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme
+from ....persona.interaction import Interaction
 from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
@@ -29,7 +30,9 @@ from ..attachments import (
     row_ref,
     workstation_image_decisions,
 )
+from ..attachments.usage import message_scope
 from ..dynamics.materials import REFLECTION_INSTRUCTION, REFLECTIONS
+from .media import check_direct_image, direct_profile, draft_body
 from .models import ConversationReply, MessageInputChanged
 from .outreach import (
     assess_outreach,
@@ -532,6 +535,21 @@ class DirectMessagesDrafterMixin:
                 self.runtime, character, draft["account_id"], draft["platform"],
                 draft["platform_user_id"], channel="direct_message",
             )
+            if draft["source_kind"] == "message":
+                interaction = Interaction(self.store)
+                peer = draft["platform_user_id"]
+                profile = direct_profile(self, draft)
+                can_react = bool(
+                    self.memes and profile and profile.max_attachments and profile.supports_image_only
+                    and effective_illustration_policy(self.store).use_memes
+                )
+                turn = dict(
+                    channel="bilibili_dm", account=draft["account_id"], character=character["id"],
+                    thread=peer, actor=peer, event=source["message_id"], relationship=relationship,
+                    text="\n".join(item["text"] for item in event["conversation"] if item.get("open")) or event["text"],
+                    allowed=("reply", "meme") if can_react else ("reply",),
+                )
+                event["interaction"] = interaction.context(**turn)
             meter = (
                 GenerationMeter(self.runtime.browsing_repository, origin["id"])
                 if origin and origin["status"] in {"queued", "running"} else nullcontext()
@@ -576,22 +594,43 @@ class DirectMessagesDrafterMixin:
                 shared = self._check_sharing(draft, check)
                 if shared:
                     preserve_attachments = False
-                if (reply and not shared and not preserve_attachments and effective_illustration_policy(self.store).use_memes and self.memes
-                        and not workstation_image_decisions(self.runtime)):
+                if (reply and not shared and not preserve_attachments and draft["source_kind"] == "message" and can_react
+                        and (not workstation_image_decisions(self.runtime) or
+                             interaction.decide(**turn, reply=reply.spoken_text, preview=True).action == "silence")):
                     try:
                         selected = await select_meme(
-                            self.runtime, self.memes, character, event, reply.spoken_text
+                            self.runtime, self.memes, character, event, reply.spoken_text, usage=message_scope(draft),
                         )
-                        if not effective_illustration_policy(self.store).use_memes:
-                            selected = None
+                        if selected:
+                            if not effective_illustration_policy(self.store).use_memes:
+                                raise ValueError("图库已关闭")
+                            check_direct_image(self, draft, self.memes.read(selected["asset_id"], character), with_text=False)
                         check["meme_selection"] = {"state": "selected" if selected else "text"}
                     except Exception:
+                        selected = None
                         check["meme_selection"] = {"state": "failed", "reason": "表情选择无效，保留待审文字"}
                         selection_failed = True
             if self._merge_incoming(identity, automatic=automatic):
                 raise MessageInputChanged("新来信已合并，重新准备回复")
             if draft["source_kind"] == "message":
                 self._check_conversation(draft, event["conversation_sha256"], automatic=automatic)
+                if not preserve_attachments and managed:
+                    outcome = interaction.decide(
+                        **turn, proposed="meme" if selected else "reply", defer=True,
+                        reply=reply.spoken_text, signals=getattr(reply, "interaction", None),
+                    )
+                    check["interaction"] = outcome.model_dump()
+                    if outcome.action == "silence":
+                        with self.store.db:
+                            for incoming, outgoing in handled:
+                                self._settle_incoming(draft, [incoming], outgoing)
+                            self.store.db.execute(
+                                "UPDATE dm_drafts SET status='closed',resume_pending=0,reason=?,answer_check=?,"
+                                "updated_at=?,error=NULL WHERE id=?",
+                                (outcome.reason, json.dumps(check | {"reply_incoming_ids": reply_ids}, ensure_ascii=False),
+                                 time.time(), identity),
+                            )
+                        return
                 with self.store.db:
                     if reflection in REFLECTIONS and draft["account_id"]:
                         key = "reflection:" + content_hash([draft["account_id"], sorted(refs.values())])
@@ -620,7 +659,7 @@ class DirectMessagesDrafterMixin:
                 "image_ref=?,message_kind=?,meme_id=?,error=NULL,updated_at=? WHERE id=?",
                 (
                     "pending_review",
-                    reply.spoken_text,
+                    "" if selected and automatic else reply.spoken_text,
                     json.dumps(check, ensure_ascii=False),
                     self.settings.data["omni"]["responses_model"],
                     json.dumps(ref) if ref else None,
@@ -649,7 +688,7 @@ class DirectMessagesDrafterMixin:
                     ("表情选择失败，正文已保存", identity),
                 )
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
-        if not shared and not reused_proposal and reply and getattr(reply, "spoken_text", ""):
+        if not selected and not shared and not reused_proposal and reply and getattr(reply, "spoken_text", ""):
             schedule_runtime_post_turn(
                 self.runtime,
                 channel="direct_message",
@@ -826,8 +865,8 @@ class DirectMessagesDrafterMixin:
         candidate = (
             {"text": value, "message_kind": "text", "meme_id": None} if isinstance(value, str) else value
         )
-        text = validate_operation_text(candidate["text"])
         meme_id = candidate.get("meme_id")
+        text = draft_body(candidate["text"], image_only=bool(meme_id))
         owner = f"dm-draft:{identity}"
         if meme_id:
             self.memes.pin(meme_id, prepared.character, owner)

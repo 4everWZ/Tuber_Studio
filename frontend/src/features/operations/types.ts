@@ -524,6 +524,7 @@ export interface PrivateGenerationItem extends ContinuationRecord {
 }
 
 export interface MessagesListResponse {
+  image_permissions?: { image_only: boolean; image_with_text: boolean };
   account_id: string;
   character_id: string;
   policy: MessagePolicyState;

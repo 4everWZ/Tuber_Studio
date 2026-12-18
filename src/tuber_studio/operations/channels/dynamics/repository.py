@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import logging
 import re
+import sqlite3
 import time
 import unicodedata
 
@@ -388,6 +390,21 @@ class DynamicsRepositoryMixin:
                 post_id,
             ),
         )
+        if self.memes and status == "published" and receipt:
+            # Both immediate receipts and later reconciliation settle through this path.
+            row = self.store.one(
+                "SELECT account_id,character_id,meme_id FROM dynamic_posts WHERE id=?", (post_id,)
+            )
+            if row and row["meme_id"]:
+                try:
+                    self.memes.record_usage(
+                        row["meme_id"], account_id=row["account_id"], character_id=row["character_id"],
+                        channel="dynamics", session_key=f"dynamics:{row['account_id']}:{row['character_id']}",
+                        receipt_key=f"dynamic:{post_id}",
+                    )
+                except (sqlite3.Error, ValueError):
+                    # An optional ranking signal cannot invalidate a confirmed platform receipt.
+                    logging.getLogger(__name__).warning("动态已发布，表情使用记录未保存")
         if self.memes and status in {"invalidated", "rejected"}:
             self.memes.release(f"dynamic-draft:{post_id}")
 

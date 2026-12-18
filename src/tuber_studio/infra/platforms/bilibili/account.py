@@ -28,10 +28,12 @@ QR_SECONDS = 180
 QR_POLL_SECONDS = 3
 
 
-def account_comment_capabilities(store, account_id, profile=None):
+def account_comment_capabilities(store, account_id, profile=None, *, checked_at=None):
     """Return conservative comment-sending capabilities (text/image/GIF) for a Bilibili account."""
     uid = str(account_id or "").strip()
     resolved_profile = profile if isinstance(profile, dict) else None
+    if resolved_profile and str(resolved_profile.get("uid") or "") != uid:
+        resolved_profile = None
     if resolved_profile is None and store is not None and uid:
         cached = store.get(PROFILE_CACHE_KEY, {})
         if (
@@ -40,6 +42,7 @@ def account_comment_capabilities(store, account_id, profile=None):
             and str(cached["profile"].get("uid") or "") == uid
         ):
             resolved_profile = cached["profile"]
+            checked_at = cached.get("checked_at")
     vip_active = (
         resolved_profile.get("vip_active")
         if isinstance(resolved_profile, dict) and isinstance(resolved_profile.get("vip_active"), bool)
@@ -54,8 +57,9 @@ def account_comment_capabilities(store, account_id, profile=None):
     if not isinstance(override, dict):
         override = {}
     comment_allowed = False if level == 0 else True
-    comment_image_allowed = False if override.get("image_allowed") is False else True
-    gif_blocked_by_vip = vip_active is False
+    comment_image_allowed = comment_allowed and override.get("image_allowed") is not False
+    fresh = type(checked_at) in (int, float) and 0 <= time.time() - checked_at <= ACCOUNT_CHECK_SECONDS
+    gif_blocked_by_vip = vip_active is not True or not fresh
     gif_blocked_by_runtime = override.get("gif_allowed") is False
     comment_gif_allowed = bool(
         comment_allowed and comment_image_allowed and not gif_blocked_by_vip and not gif_blocked_by_runtime
@@ -67,6 +71,8 @@ def account_comment_capabilities(store, account_id, profile=None):
     elif not comment_gif_allowed:
         reason = (
             "当前账号未开通大会员，无评论动图（GIF）发送权限，仅支持静态图或纯文字"
+            if vip_active is False
+            else "请刷新当前账号资料，确认大会员权限后再发送评论动图"
             if gif_blocked_by_vip
             else str(override.get("reason") or "当前账号暂无评论动图（GIF）发送权限，仅支持静态图或纯文字")
         )
@@ -259,7 +265,7 @@ class BilibiliAccount:
         return result | {
             "configured": configured,
             "renewal": renewal,
-            "comment_capabilities": account_comment_capabilities(self.store, uid, result.get("profile")),
+            "comment_capabilities": account_comment_capabilities(self.store, uid, result.get("profile"), checked_at=checked),
             "verification_stale": (
                 checked is None or time.time() - checked > ACCOUNT_CHECK_SECONDS or result["state"] != "logged_in"
             ),
@@ -605,7 +611,8 @@ class BilibiliAccount:
                 checked_at=time.time(),
                 profile=profile_payload,
             )
-            if vip_active is True:
+            prior_profile = previous.get("profile") or {}
+            if vip_active is True and prior_profile.get("uid") == uid and prior_profile.get("vip_active") is False:
                 prev_cap = self.store.get(COMMENT_CAPABILITIES_PREFIX + uid)
                 if isinstance(prev_cap, dict) and prev_cap.get("gif_allowed") is False:
                     updated_cap = dict(prev_cap)

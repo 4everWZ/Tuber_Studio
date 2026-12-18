@@ -11,6 +11,7 @@ from ....persona.memory.daily.models import MemoryChanged
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
+from .media import direct_profile
 from .models import IncomingMessage
 from .outreach import contact_state
 
@@ -269,9 +270,18 @@ class DirectMessagesRepositoryMixin:
                     {"platform": key[0], "platform_user_id": key[1], "display_name": draft["display_name"]}
                 )
                 known.add(key)
+        profile = direct_profile(self, {"account_id": account_id})
         return {
             "policy": self.policy(),
             "account_id": account_id,
+            "image_permissions": {
+                "image_only": bool(profile and any(
+                    profile.allows_image(mime, with_text=False) for mime in profile.allowed_mimes
+                )),
+                "image_with_text": bool(profile and any(
+                    profile.allows_image(mime, with_text=True) for mime in profile.allowed_mimes
+                )),
+            },
             "character_id": character["id"],
             "users": [
                 {

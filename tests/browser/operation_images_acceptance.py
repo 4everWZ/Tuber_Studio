@@ -38,7 +38,7 @@ class PublicFixture(BrowsingAdapter):
         return OWNER
 
 
-def browse(origin, token):
+def browse(origin, token, *, single=False):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             channel="msedge", chromium_sandbox=True, args=["--disable-background-networking"]
@@ -57,6 +57,26 @@ def browse(origin, token):
             page.goto(origin)
             page.locator("#token").fill(token)
             page.locator("#login-form button").click()
+            if single:
+                page.locator("#operator-chat-input").wait_for()
+                page.goto(origin + "/#messages")
+                page.locator("[data-drafts] button").first.click()
+                page.locator("textarea[data-text]").fill("")
+                expect(page.locator("[data-attach-image]")).to_be_disabled()
+                page.locator("[data-pick-meme]").click()
+                page.locator("dialog[open] [data-picker-grid] button").first.click()
+                expect(page.locator("[data-meme-image]")).to_be_visible()
+                expect(page.locator("textarea[data-text]")).to_have_value("")
+                with page.expect_response(lambda r: r.url.endswith("/send")) as response:
+                    page.locator("button[data-send]").click()
+                assert response.value.ok, response.value.text()
+                expect(page.locator("[data-drafts]")).to_contain_text("暂无待处理")
+                page.reload()
+                page.locator('input[name="message-draft-view"][value="history"]').check()
+                page.locator("[data-drafts] button").first.click()
+                expect(page.locator("[data-receipt]")).to_contain_text("2001")
+                expect(page.locator("button[data-send]")).to_have_count(0)
+                return
             page.locator('a[data-page="settings"]').click()
             sources = page.get_by_role("group", name="运营配图")
             generate = sources.get_by_label("生图", exact=True)
@@ -140,6 +160,14 @@ def browse(origin, token):
 
 
 async def test_operations_images_browser(settings, monkeypatch):
+    await exercise_images(settings, monkeypatch)
+
+
+async def test_image_only_browser(settings, monkeypatch):
+    await exercise_images(settings, monkeypatch, single=True)
+
+
+async def exercise_images(settings, monkeypatch, *, single=False):
     token = "isolated-browser-fixture"
     monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
     monkeypatch.delenv("OMNI_GATEWAY_URL", raising=False)
@@ -338,7 +366,12 @@ async def test_operations_images_browser(settings, monkeypatch):
                 if running.done():
                     await running
                 await asyncio.sleep(0.02)
-            await asyncio.to_thread(browse, f"http://127.0.0.1:{listener.getsockname()[1]}", token)
+            await asyncio.to_thread(browse, f"http://127.0.0.1:{listener.getsockname()[1]}", token, single=single)
+            if single:
+                assert [p.rsplit("/", 1)[-1] for p in posts] == ["upload_bfs", "send_msg"]
+                draft = store.one("SELECT text, status, message_kind FROM dm_drafts")
+                assert draft == {"text": "", "status": "published", "message_kind": "image"}
+                return
             assert outbound == ["POST", "GET", "GET"]
             assert [p.rsplit("/", 1)[-1] for p in posts] == [
                 "add",

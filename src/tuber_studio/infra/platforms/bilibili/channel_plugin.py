@@ -18,13 +18,14 @@ from ....core.channel_plugins import (
 from ....core.identity import owner_uids
 from ....core.plugins import PluginHealth, PluginMeta
 from ....core.text import validate_comment_body
+from .account import account_comment_capabilities
 from .client import _BV
 from .mentions import UID, validate_bound_comment
 
 _CHANNEL_DISPLAY_NAMES: dict[str, tuple[str, str]] = {
     "owner_chat": ("号主对话", "工作室本地/网页与号主直接对话的图文展示渠道。"),
     "bilibili_dynamic": ("B 站动态", "B 站公开动态发布渠道（支持最多 9 图、评论卡与证据配图）。"),
-    "bilibili_comment": ("B 站评论", "B 站视频主评与楼内回复渠道（支持单图配图与表情）。"),
+    "bilibili_comment": ("B 站评论", "视频一级主评可随正文附图，楼内回复与动态评论仅支持文字。"),
     "bilibili_dm": ("B 站私信", "B 站私信互动渠道（支持独立追发配图或表情）。"),
     "daily_digest": ("日常日报", "每日运营摘要与汇总播报展示渠道。"),
     "code_video": ("代码/技术视频", "面向视频成片产出的横屏视觉通道。"),
@@ -46,6 +47,9 @@ def _profile_capabilities(profile: VisualChannelProfile) -> list[str]:
         caps.append("evidence_plus_reaction")
     if profile.supports_generated_illustration:
         caps.append("generated_illustration")
+    for feature in ("image_only", "image_with_text", "native_emoji", "like"):
+        if getattr(profile, "supports_" + feature) and (not feature.startswith("image") or profile.max_attachments):
+            caps.append(feature)
     return caps
 
 
@@ -124,12 +128,19 @@ class BilibiliDMChannel(BilibiliChannelPlugin):
     def bound_owner_uids(self, character):
         return tuple(uid for uid in owner_uids(character) if UID.fullmatch(uid))
 
+    def visual_profile_for(self, *, account_id, position):
+        profile = self.visual_profile()
+        if not account_id or position != "direct":
+            profile.max_attachments = 0
+        return profile
+
 
 class BilibiliCommentChannel(BilibiliChannelPlugin):
     """Verified video comments only. Platform acknowledgement is provisional until read back."""
 
-    def __init__(self, profile, *, adapter_provider, read_provider=None):
+    def __init__(self, profile, *, adapter_provider, read_provider=None, store=None):
         super().__init__(profile)
+        self._store = store
         self._adapter_provider = adapter_provider
         self._read_provider = read_provider
         self.capabilities = ChannelCapabilities(
@@ -137,6 +148,16 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
             public_identity=read_provider is not None, public_source=read_provider is not None,
         )
         self.meta.capabilities.extend(self.capabilities.tags())
+
+    def visual_profile_for(self, *, account_id, position):
+        profile = self.visual_profile()
+        caps = account_comment_capabilities(self._store, account_id)
+        profile.supports_like = bool(profile.supports_like and account_id and position in {"reply", "dynamic_reply"})
+        if not account_id or position != "video_top_level" or not caps["comment_image_allowed"]:
+            profile.max_attachments = 0
+        if not caps["comment_gif_allowed"]:
+            profile.allowed_mimes = [item for item in profile.allowed_mimes if item != "image/gif"]
+        return profile
 
     async def _read(self, adapter, method, *args):
         read = self._read_provider() if self._read_provider else None
@@ -256,13 +277,14 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
 
 def build_builtin_channel_plugin(
     profile: VisualChannelProfile, *, adapter_provider: Callable | None = None, read_provider: Callable | None = None,
+    store=None,
 ) -> ChannelPlugin:
     """Instantiate the appropriate ChannelPlugin implementation for a built-in profile."""
     if profile.channel_id == "bilibili_dm":
         return BilibiliDMChannel(profile)
     if profile.channel_id == VIDEO_COMMENT_CHANNEL:
         return BilibiliCommentChannel(
-            profile, adapter_provider=adapter_provider or (lambda: None), read_provider=read_provider,
+            profile, adapter_provider=adapter_provider or (lambda: None), read_provider=read_provider, store=store,
         )
     if profile.platform == "bilibili":
         return BilibiliChannelPlugin(profile)
@@ -281,6 +303,8 @@ def register_builtin_channel_plugins(
     source = profiles if profiles is not None else BUILTIN_VISUAL_CHANNEL_PROFILES
     registered: list[PluginMeta] = []
     for profile in source.values():
-        plugin = build_builtin_channel_plugin(profile, adapter_provider=adapter_provider, read_provider=read_provider)
+        plugin = build_builtin_channel_plugin(
+            profile, adapter_provider=adapter_provider, read_provider=read_provider, store=registry.store,
+        )
         registered.append(registry.register(plugin, replace=replace))
     return registered

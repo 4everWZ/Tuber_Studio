@@ -106,6 +106,28 @@ async def test_bilibili_client_and_account_track_vip_and_comment_capabilities(se
         await account.close()
 
 
+def test_visual_profile_by_position_account_and_membership(runtime, store):
+    registry = runtime.plugins.get_registry("channel")
+
+    def destination(uid="100", position="video_top_level"):
+        return registry.read_visual_profile("bilibili_comment", account_id=uid, position=position)
+
+    cache = {"profile": {"uid": "100", "vip_active": True, "level": 2}, "checked_at": time.time()}
+    store.set(PROFILE_CACHE_KEY, cache)
+    assert destination().allows_image("image/gif", with_text=True)
+    assert not destination().allows_image("image/png", with_text=False)
+    assert not destination(position="reply").allows_image("image/png", with_text=True)
+    assert not destination(position="dynamic_reply").allows_image("image/png", with_text=True)
+    assert not destination("101").allows_image("image/gif", with_text=True)
+    store.set(PROFILE_CACHE_KEY, cache | {"checked_at": time.time() - 3600})
+    assert not destination().allows_image("image/gif", with_text=True)
+    assert destination().allows_image("image/png", with_text=True)
+    store.set(PROFILE_CACHE_KEY, cache)
+    record_comment_capability_restriction(store, "100", image_allowed=False, reason="49045")
+    assert not destination().allows_image("image/png", with_text=True)
+    assert destination("101").allows_image("image/png", with_text=True)
+
+
 async def test_operation_images_excludes_gifs_for_non_vip_comments_only(settings, store, monkeypatch):
     catalog = MemeCatalog(settings, store)
     gif_data = (settings.root / "assets/whale/cheerful.gif").read_bytes()
@@ -271,6 +293,9 @@ async def test_non_vip_automatic_gif_intent_degrades_before_upload_without_49044
 
 
 async def test_runtime_49044_records_restriction_falls_back_for_auto_and_parks_manual_without_llm(browsing, monkeypatch):
+    browsing.store.set(PROFILE_CACHE_KEY, {
+        "checked_at": time.time(), "profile": {"uid": "100", "vip_active": True, "level": 2},
+    })
     gif_meme = await _register_gif_meme(browsing)
     await finished(browsing, preview=True)
     main = next(i for i in browsing.intents() if i["kind"] == "top_level")

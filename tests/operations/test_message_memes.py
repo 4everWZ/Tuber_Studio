@@ -279,6 +279,30 @@ async def test_disabled_after_upload_is_still_rejected_before_the_final_post(mem
     assert not messages.store.all("SELECT * FROM account_writes")
 
 
+async def test_image_only_review_with_empty_body_and_scoped_plugin_guard(meme_messages):
+    from tuber_studio.app.routes.operations_channels import ReviewMessage
+
+    messages, _, asset, state = meme_messages
+    identity = await prepared(meme_messages, image=False, account_id="900")
+    request = ReviewMessage(action="edit", text="", meme_id=asset["asset_id"])
+    messages.review(identity, **request.model_dump(exclude_unset=True))
+    with pytest.raises(ValueError):
+        messages.review(identity, "edit", text="", meme_id=None)
+    reviewed = messages.review(identity, "approve", text="")
+    assert reviewed["text"] == "" and reviewed["message_kind"] == "image"
+    registry = messages.runtime.plugins.get_registry("channel")
+    registry.set_enabled("bilibili_dm", False)
+    with pytest.raises(ValueError):
+        await messages.send(identity)
+    assert not uploads(state) and not writes(state)
+    registry.set_enabled("bilibili_dm", True)
+    await messages.send(identity)
+    assert len(uploads(state)) == len(writes(state)) == 1
+    assert parse_qs(writes(state)[0].content.decode())["msg[msg_type]"] == ["2"]
+    [usage] = messages.memes.recent_usage(channel="bilibili_dm", account_id="900")
+    assert usage["asset_id"] == asset["asset_id"] and usage["receipt_key"] == "456"
+
+
 async def test_uncertain_image_keeps_pin_and_cannot_be_retried_edited_or_resent(meme_messages):
     messages, catalog, asset, state = meme_messages
     identity = await prepared(meme_messages)

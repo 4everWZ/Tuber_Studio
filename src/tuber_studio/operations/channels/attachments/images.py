@@ -22,6 +22,7 @@ from ....infra.inference.http_api import InferenceBudgetExceeded
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.account import account_comment_capabilities
 from ....persona.assets.gallery_search import model_fields, shortlist
+from ....persona.assets.meme_selection import usage_scope
 from ....persona.assets.visual_director import (
     VisualDirector,
     canonical_visual_channel_id,
@@ -145,6 +146,19 @@ class ImageScope(StrictModel):
     character_id: str = Field(min_length=1, max_length=100)
     channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset"]
     source_id: str = Field(min_length=1, max_length=512)
+
+    def gallery_scope(self, channel):
+        try:
+            source = json.loads(self.source_id)
+        except ValueError:
+            source = None
+        peer = ""
+        if isinstance(source, list) and len(source) > 2:
+            if source[1] == "video":
+                peer = source[2]
+            elif source[1] == "message":
+                peer = source[-1]
+        return usage_scope("dynamics" if self.channel == "dynamic" else channel, self.account_id, self.character_id, peer)
 
     @staticmethod
     def video_source(target):
@@ -539,7 +553,7 @@ class OperationImages:
                 items = [item for item in items if not is_animated_image(item)]
             for item in shortlist(
                 items, material["draft"], material["context"],
-                store=self.store, channel=profile.channel_id,
+                store=self.store, **scope.gallery_scope(profile.channel_id),
             ):
                 if item["asset_id"] in excluded_assets:
                     continue

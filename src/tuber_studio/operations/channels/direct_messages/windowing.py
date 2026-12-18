@@ -165,6 +165,14 @@ class DirectMessagesWindowingMixin:
                 (*scope, draft["id"]),
             )
         }
+        # A closed batch has no outgoing message or delivery receipt. Remember every
+        # source in that batch so it cannot hitch a ride on the next genuine question.
+        claimed.update(
+            item["incoming"] for item in self.store.all(
+                "SELECT j.value AS incoming FROM dm_drafts d, json_each(d.answer_check,'$.reply_incoming_ids') j "
+                "WHERE " + common + " AND d.source_kind='message' AND d.status='closed'", scope,
+            )
+        )
         pending = [
             item
             for item in incoming

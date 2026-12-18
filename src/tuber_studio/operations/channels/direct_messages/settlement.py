@@ -10,6 +10,7 @@ from ....core.models import content_hash
 from ....core.text import validate_operation_text
 from ....infra.platforms.bilibili.client import PublishUncertain
 from ....infra.platforms.bilibili.messages import BilibiliMessagesAdapter, MessagePreparationCancelled
+from ....persona.interaction import Interaction
 from ...kernel.continuations import GenerationFeedback
 from ...kernel.control import canonical_intent
 from ...kernel.feedback import FeedbackPublication, PublicationContext, publication_binding
@@ -22,8 +23,10 @@ from ..attachments import (
     wait_decision,
 )
 from ..attachments import decision as image_decision
+from ..attachments.usage import record_message_image
 from ..dynamics.materials import ensure_reflections
 from .drafter import DirectMessagesDrafterMixin
+from .media import check_direct_image
 from .models import (
     MessageIdentityChanged,
     MessageInputChanged,
@@ -202,13 +205,13 @@ class DirectMessages(
     def _outgoing(self, row, character):
         ref = image_decision(self.runtime, "messages", row, row_ref(row))
         if ref:
-            return {"message_kind": "text_image", "text": row["text"]} | image_payload(ref)
+            return {"message_kind": "text_image", "text": validate_operation_text(row["text"])} | image_payload(ref)
         if row.get("message_kind") == "image":
             if not self.memes or not row.get("meme_id"):
                 raise ValueError("图片草稿缺少已登记表情")
             asset = self.memes.resolve(row["meme_id"], character)
             return {"message_kind": "image", "meme_id": row["meme_id"], "asset_sha256": asset["sha256"]}
-        return {"text": row["text"]}
+        return {"text": validate_operation_text(row["text"])}
 
     async def _publication_context(self, identity, automatic, epoch):
         row = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
@@ -434,12 +437,15 @@ class DirectMessages(
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
             character = self.store.character(draft["character_id"], draft["character_version"])
             payload = feedback.coordinator.find("messages", identity)["feedback"]["sent_payload"]
+            record_message_image(self.memes, draft, payload, receipt)
             spoken = (
                 f"[发送表情包：{payload['meme_id']}]"
                 if payload.get("message_kind") == "image"
                 else payload["text"]
             )
             check = json.loads(draft.get("answer_check") or "{}")
+            if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
+                Interaction(self.store).confirm(turn_id)
             self.runtime.operation_context.record(
                 self.scope(draft),
                 character,
@@ -661,6 +667,8 @@ class DirectMessages(
                 ref = {"asset_id": row["meme_id"], "sha256": image["asset"]["sha256"]}
                 if not hasattr(adapter, "send_image"):
                     raise ValueError("当前平台未提供图片私信接口，保留草稿")
+            if image:
+                check_direct_image(self, row, image, with_text=composite)
             previous, now = row["status"], time.time()
             token = None
             credential = dict(self.account.credentials)
@@ -699,6 +707,8 @@ class DirectMessages(
                     if not submission and row["source_kind"] == "message" and self._newer_incoming(row, source):
                         raise MessageInputChanged("提交前收到新来信，重新合并回复")
                     policy = self.policy()
+                    if image:
+                        check_direct_image(self, row, image, with_text=composite)
                     if image and not composite:
                         asset = self.memes.resolve(row["meme_id"], character)
                         if asset["sha256"] != image["asset"]["sha256"]:
@@ -775,7 +785,7 @@ class DirectMessages(
                     options = {}
                     if isinstance(adapter, BilibiliMessagesAdapter):
                         options["on_uploaded"] = lambda pic: record_upload(self.store, "messages", identity, ref, pic)
-                        if composite:
+                        if row["account_id"]:
                             options["expected_sender"] = account_id
                     receipt = await adapter.send_image(
                         row["platform_user_id"],
@@ -807,6 +817,7 @@ class DirectMessages(
 
                     try:
                         step("image", image_receipt)
+                        record_message_image(self.memes, row, payload, image_receipt)
                         receipt = await adapter.send(row["platform_user_id"], row["text"], authorized=authorize_text,
                                                      expected_sender=account_id)
                         if not receipt.get("msg_key") or receipt["msg_key"] == image_receipt["msg_key"]:
@@ -896,7 +907,11 @@ class DirectMessages(
                 self._uncertain(identity, attempt)
                 raise UnknownPublication("B 站已受理私信，本地回执待补录", token) from None
             check = json.loads(row.get("answer_check") or "{}")
+            if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
+                Interaction(self.store).confirm(turn_id)
             if image and self.memes:
+                if not composite:
+                    record_message_image(self.memes, row, payload, receipt)
                 self.memes.release(f"dm-draft:{identity}")
             spoken = f"[发送表情包：{image['asset']['title']}]" if image and not composite else row["text"]
             self.runtime.operation_context.record(

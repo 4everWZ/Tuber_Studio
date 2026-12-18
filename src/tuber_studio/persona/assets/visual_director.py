@@ -126,6 +126,8 @@ def score_gallery_candidates(
     store: Any = None,
     channel: str = "",
     session_key: str = "",
+    account_id: str = "",
+    character_id: str = "",
     now: float | None = None,
 ) -> tuple[list[dict[str, Any]], GalleryFit]:
     """Rank eligible gallery candidates via FTS5+cooldown and classify top `gallery_fit`."""
@@ -141,6 +143,8 @@ def score_gallery_candidates(
         store=store,
         channel=channel,
         session_key=session_key,
+        account_id=account_id,
+        character_id=character_id,
         now=now,
     )
     if not candidates:
@@ -153,7 +157,8 @@ def score_gallery_candidates(
     body = (body_text, _terms(body_text, omit=omit))
     content = (content_text, _terms(content_text, omit=omit))
 
-    _, channel_counts = _cooldown_state(store, session_key=session_key, channel=channel, now=now)
+    _, channel_counts = _cooldown_state(store, session_key=session_key, channel=channel,
+                                       account_id=account_id, character_id=character_id, now=now)
     bm25_scores: dict[str, float] = {}
     if store is not None and getattr(store, "db", None) is not None:
         fts = GalleryFtsIndex(store)
@@ -421,6 +426,8 @@ class VisualDirector:
                 store=self.store,
                 channel=profile.channel_id,
                 session_key=session_key,
+                account_id=account_id,
+                character_id=character_id,
                 now=now,
             )
 

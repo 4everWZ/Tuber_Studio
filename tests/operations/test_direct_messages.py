@@ -427,6 +427,26 @@ async def test_send_cancellation_marks_uncertain_not_retryable(messages):
         messages.retry(identity)
 
 
+async def test_auto_close_is_not_a_receipt_and_new_question_reopens(messages):
+    messages.operations.configure({"enabled": True}, account_id="900", character=messages.runtime.character)
+    await messages.configure({"enabled": True, "auto_send": True})
+    first = incoming(messages, account_id="900", text="谢谢！")
+    identity = messages.enqueue("message", first, automatic=True)
+    result = await finished(messages, identity)
+    assert result["status"] == "closed" and not result["receipt"]
+    assert not messages.adapter.sent and not messages.store.all("SELECT * FROM dm_incoming_settlements")
+    assert messages.enqueue("message", first, automatic=True) == identity
+    second = incoming(messages, account_id="900", key="message-2", text="明天直播几点开始？")
+    result = await finished(messages, messages.enqueue("message", second, automatic=True))
+    assert result["status"] == "published" and len(messages.adapter.sent) == 1
+    check = json.loads(result["answer_check"])
+    assert check["interaction"]["reopened"] and check["reply_incoming_ids"] == [second]
+    assert messages.store.one(
+        "SELECT due FROM interaction_decisions WHERE id=?", (check["interaction"]["id"],)
+    )["due"] == 0
+    assert messages.store.all("SELECT incoming_id FROM dm_incoming_settlements") == [{"incoming_id": second}]
+
+
 async def test_auto_reply_targets_only_new_incoming_and_has_receipt(messages):
     messages.operations.configure({"enabled": True}, account_id="900", character=messages.runtime.character)
     await messages.configure({"enabled": True, "auto_send": True})

@@ -206,6 +206,11 @@ async def test_text_plus_one_image_has_one_final_scene2_post_and_keeps_caption(d
     assert len(service.store.all("SELECT * FROM account_writes")) == 1
     assert not service.store.one("SELECT * FROM meme_pins WHERE owner=?", (f"dynamic-draft:{identity}",))
     assert catalog.read(asset["asset_id"], "whale")["asset"]["animated"]
+    await service.publish(identity)
+    assert service.store.all(
+        "SELECT asset_id FROM meme_usage_log WHERE channel='dynamics' AND receipt_key=?",
+        (f"dynamic:{identity}",),
+    ) == [{"asset_id": asset["asset_id"]}]
 
 
 async def test_review_omission_retains_image_null_clears_and_text_path_stays_scene1(dynamic_memes):

@@ -13,6 +13,7 @@ from ..attachments import (
     row_ref,
 )
 from ..attachments import decision as image_decision
+from .media import check_direct_image, draft_body
 
 
 class DirectMessagesReviewMixin:
@@ -59,7 +60,8 @@ class DirectMessagesReviewMixin:
         if ref and ref != TEXT_ONLY_IMAGE and not reselect and ("image_ref" in options or action == "approve"):
             if not row["account_id"] or not row["platform_user_id"]:
                 raise ValueError("图文私信需要绑定账号和收件人")
-            checked_image(self.memes, ref, row["character_id"], runtime=self.runtime, scope=image_scope("messages", row))
+            payload = checked_image(self.memes, ref, row["character_id"], runtime=self.runtime, scope=image_scope("messages", row))
+            check_direct_image(self, row, payload, with_text=True)
         meme_id = None if "image_ref" in options else options.get("meme_id", row.get("meme_id"))
         image = ref and ref != TEXT_ONLY_IMAGE
         kind = "text_image" if image else ("image" if meme_id else "text")
@@ -68,11 +70,11 @@ class DirectMessagesReviewMixin:
         if meme_id and action != "reject":
             if not self.memes:
                 raise ValueError("表情组件尚未启用")
-            self.memes.read(meme_id, row["character_id"])
+            check_direct_image(self, row, self.memes.read(meme_id, row["character_id"]), with_text=False)
         if action == "copy" and row["status"] not in {"approved", "copied"}:
             raise ValueError("请先审核私信，再复制")
         text = text if text is not None else row["text"]
-        text = validate_operation_text(text, label="私信内容")
+        text = draft_body(text, image_only=kind == "image")
         status = {"approve": "approved", "reject": "rejected", "edit": "pending_review", "copy": "copied"}[
             action
         ]

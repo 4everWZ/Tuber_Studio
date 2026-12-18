@@ -16,7 +16,7 @@ from ....core.models import content_hash
 from ....core.text import MAX_OPERATION_TEXT_BYTES, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
-from ....persona.assets.meme_selection import select_meme
+from ....persona.assets.meme_selection import select_meme, usage_scope
 from ....persona.context.delivery import memory_source_allowed
 from ....persona.control_specs import always_on_activity_enabled, fictional_life_enabled
 from ....persona.memory import recall as recall_memory
@@ -841,6 +841,7 @@ class DynamicsEvaluatorMixin:
                                 {"text": data["content"]},
                                 data["content"],
                                 mode="dynamic",
+                                usage=usage_scope("dynamics", evaluation_account, char["id"]),
                             )
                         except Exception:
                             selection_failed = True
