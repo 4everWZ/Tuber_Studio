@@ -300,7 +300,7 @@ async def test_call_uses_the_same_complete_role_card_across_topics(settings, mon
         compiler.compile_voice_instructions(
             runtime.character,
             scene_key="chat",
-            tier="ACQUAINTANCE",
+            tier="FAMILIAR",
             channel="private_call",
             owner_address=runtime.character.get("owner_address") or (runtime.character.get("bilibili_owner") or {}).get("name"),
         ),

@@ -416,8 +416,10 @@ class ChatTransport:
 
             notes, audit, recalled_sources, history = [], None, set(), []
             history_use, object_use, card_policy = None, None, None
+            owner_scope = None
             if data.intent is None or data.intent.action == "chat":
                 memory = runtime.daily_memory
+                owner_scope = runtime.relationships.owner_scope(char, account, memory)
                 scope = runtime.memory_organizer.scope()
                 preference = memory.preference(scope)
                 query = data.message
@@ -511,8 +513,16 @@ class ChatTransport:
                     async with self._generation_slot():
                         try:
                             history_policy = history_preference(runtime)
+                            relationship = runtime.relationships.owner_view(
+                                char, account, runtime.daily_memory, affect=runtime.persona_runtime.affect,
+                            )
                             if history_policy["history_enabled"]:
-                                reply_obj, offline_audit = await runtime.generate_reply(scope, char, event, mode="operator_chat")
+                                relation = {"tier": relationship.tier}
+                                if relationship.affect_projection and relationship.affect_projection.tone_hint:
+                                    relation["tone_hint"] = relationship.affect_projection.tone_hint
+                                reply_obj, offline_audit = await runtime.generate_reply(
+                                    scope, char, event, relationship=relation, mode="operator_chat",
+                                )
                             else:
                                 offline_notes = private_rows(runtime, data.message)
                                 offline_audit = {}
@@ -534,10 +544,16 @@ class ChatTransport:
                                     account_facts=operating_account_facts(runtime.account.status()),
                                     memories=unified,
                                     memory_notes=memory_notes,
+                                    tier=relationship.tier,
+                                    affect_projection=relationship.affect_projection,
                                 )
                                 reply_obj = await chat_model_provider(runtime).generate(messages, char, event["event_id"], source_text=data.message)
                             if history_policy != history_preference(runtime):
                                 raise HTTPException(409, "私聊历史设置已变化，请重新生成")
+                            if relationship.scope and relationship.scope != runtime.relationships.owner_scope(
+                                char, account, runtime.daily_memory,
+                            ):
+                                raise HTTPException(409, "关系或记忆授权已变化，请重新发送")
                             runtime.validate_memory_delivery(offline_audit)
                         except (ValueError, TimeoutError, httpx.HTTPError) as error:
                             raise HTTPException(503, "暂时无法生成回复，请重试。") from error
@@ -715,31 +731,34 @@ class ChatTransport:
             if not recorded:
                 with ctx.store.db as database:
                     persist_turn(database, result)
-            if intent.action == "chat" and not data.temporary and not intent._identity_reply:
+            if owner_scope and intent.action == "chat" and not intent._identity_reply:
                 reply_text = str(result.get("reply_text") or "").strip()
                 persona_rt = getattr(runtime, "persona_runtime", None)
                 observer = getattr(persona_rt, "observer", None)
-                if reply_text and observer is not None and callable(getattr(observer, "schedule_post_turn", None)):
+
+                def observer_authorized():
+                    return owner_scope == runtime.relationships.owner_scope(
+                        runtime.character, ctx.account(), runtime.daily_memory,
+                    )
+
+                if reply_text and callable(getattr(observer, "schedule_post_turn", None)) and observer_authorized():
                     affect_buf = getattr(persona_rt, "affect", None)
-                    relationships = getattr(runtime, "relationships", None)
-                    owner_uid = str((char.get("bilibili_owner") or {}).get("uid") or "").strip()
-                    rel_platform = "bilibili" if owner_uid else "studio"
-                    rel_uid = owner_uid or str(ctx.private_owner or "owner")
-                    affect_key = f"owner_chat:{char['id']}:{account or ''}"
                     owner_name = owner_address_label(char)
 
                     def _apply_observer_result(obs_res) -> None:
+                        if not observer_authorized():
+                            return
                         if affect_buf is not None:
                             for ev in obs_res.events:
-                                affect_buf.ingest_event(affect_key, ev)
-                        if relationships is not None and (obs_res.events or obs_res.candidate_beliefs):
-                            relationships.apply_semantic_events(
-                                char["id"],
-                                rel_platform,
-                                rel_uid,
+                                affect_buf.ingest_event(owner_scope.affect_key, ev)
+                        if obs_res.events or obs_res.candidate_beliefs:
+                            runtime.relationships.apply_semantic_events(
+                                owner_scope.character_id,
+                                owner_scope.platform,
+                                owner_scope.uid,
                                 owner_name,
                                 obs_res.events,
-                                account_id=str(account or ""),
+                                account_id=owner_scope.account_id,
                                 source_id=f"owner_chat:{request_id}",
                                 candidate_beliefs=obs_res.candidate_beliefs,
                             )

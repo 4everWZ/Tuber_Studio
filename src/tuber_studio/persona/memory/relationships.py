@@ -8,17 +8,22 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import Field, StrictBool, StringConstraints, field_validator
 
+from ...core.identity import owner_uids
 from ...core.models import StrictModel
 from ...core.store import dump
 from ..runtime.models import (
     TIER_ORDER,
+    AffectProjection,
     CandidateBelief,
+    EpistemicBelief,
     FSMRules,
     RelationshipState,
+    RelationshipTier,
     SemanticEvent,
 )
 from ..runtime.reducer import (
@@ -35,6 +40,30 @@ SCORE_COOLDOWN = 10
 SCORE_DAILY_LIMIT = 50
 FAMILIAR_AFFINITY_THRESHOLD = 60
 FAMILIAR_TIERS = frozenset({"FAMILIAR", "CLOSE"})
+DEFAULT_OWNER_TIER: RelationshipTier = "FAMILIAR"
+
+
+class OwnerRelationshipScope(NamedTuple):
+    account_id: str
+    character_id: str
+    character_version: int
+    principal: str
+    platform: str
+    uid: str
+    memory_revision: int
+    profile_revision: float | None
+
+    @property
+    def affect_key(self) -> str:
+        return "owner_chat:" + dump(self)
+
+
+@dataclass(frozen=True)
+class OwnerRelationshipView:
+    scope: OwnerRelationshipScope | None = None
+    tier: RelationshipTier = DEFAULT_OWNER_TIER
+    affect_projection: AffectProjection | None = None
+    verified_beliefs: tuple[EpistemicBelief, ...] = ()
 
 _DEFAULT_RULES: FSMRules | None = None
 _STATE_FIELDS = frozenset(RelationshipState.model_fields)
@@ -426,6 +455,44 @@ class Relationships:
     def _user_data(self, account_id, character_id, platform, uid):
         user = self.store.one("SELECT id FROM users WHERE platform=? AND platform_user_id=?", (platform, uid))
         return self._data(account_id, character_id, user["id"]) if user else {}
+
+    def _owner_data(self, character, account_id, memory):
+        if not memory.private_owner:
+            return None, {}
+        account_id = str(account_id or "")
+        character_id, version = character["id"], character["version"]
+        preference = memory.preference((account_id, character_id, version))
+        if not preference["enabled"]:
+            return None, {}
+        owners = owner_uids(character)
+        platform, uid = ("bilibili", owners[0]) if owners else ("studio", memory.private_owner)
+        data = self._user_data(account_id, character_id, platform, uid)
+        if data.get("personalization_enabled") is False:
+            return None, {}
+        scope = OwnerRelationshipScope(
+            account_id, character_id, version, memory.private_owner, platform, uid,
+            preference["revision"], data.get("profile_revision"),
+        )
+        return scope, data
+
+    def owner_scope(self, character, account_id, memory) -> OwnerRelationshipScope | None:
+        """Recheck a regular turn's grant without projecting beliefs or reading transient affect."""
+        return self._owner_data(character, account_id, memory)[0]
+
+    def owner_view(self, character, account_id, memory, *, temporary=False, affect=None) -> OwnerRelationshipView:
+        """Resolve private text, call and observer state against the same authorized owner."""
+        if temporary:
+            return OwnerRelationshipView()
+        scope, data = self._owner_data(character, account_id, memory)
+        if scope is None:
+            return OwnerRelationshipView()
+        state = self._state_from_data(data, actor_key=f"{scope.platform}:{scope.uid}")
+        return OwnerRelationshipView(
+            scope=scope,
+            tier=state.tier if state.tier != "STRANGER" else DEFAULT_OWNER_TIER,
+            affect_projection=affect.project_directive(scope.affect_key) if affect is not None else None,
+            verified_beliefs=tuple(b for b in state.beliefs if b.status == "verified"),
+        )
 
     def profile(self, account_id, character_id, platform, uid):
         data = self._user_data(account_id, character_id, platform, uid)

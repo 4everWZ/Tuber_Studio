@@ -36,6 +36,10 @@ UC-03：观众再次出现时读取必要称呼、关系阶段及确认偏好；
 
 ### 正交关系状态、双速摄取与情绪缓冲
 
+工作台普通文字、私聊语音票据和文字回合后的观察共用 `Relationships.owner_view()` 与 `owner_scope()`。按当前运营账号、角色和角色卡绑定的号主主 UID 取关系。没有绑定时使用已认证的工作台主体。已知运营账号下缺少记录时不回读无账号的旧关系。文字和语音都保留已形成的关系阶段，包括戒备和敌对。没有记录或仍为 `STRANGER` 时，号主对话采用 `FAMILIAR` 作为表达默认值，不改数据库阶段，不增减操作权限。
+
+关系投影只提供离散阶段与短时语气，语音另可取同一关系内已核实的线索。临时对话、关闭记忆或关闭对应用户个性化时，使用默认表达，跳过持久关系、短时情绪和回合后的观察。角色版本、账号、号主绑定、记忆设置或用户档案版本变更后，旧的短时情绪不再复用，尚未完成的观察结果不写回。
+
 评论、私信与互动通道在同一账号、角色与平台 UID 下共享持久化关系状态（`RelationshipState`，`schema_version=2`，存储于 `relations` / `account_relations` 的 JSON 数据列；历史无 `schema_version` 的整数 `affinity` 行在读取时通过 `migrate_legacy_affinity()` 自动平滑迁移，彻底退役 `[-100, 100]` 单维标量好感度计分）：
 
 - **正交有界坐标轴（`RelationshipAxes`）与离散阶梯（`RelationshipTier`）：** 关系状态由 3 个正交有界轴（`trust` ∈ `[-1.0, 1.0]`，`familiarity` 与 `friction` 经 Reducer 钳制于 `[0.0, 1.0]`）、累计已核实会话数 `verified_sessions` 与 6 级离散 `tier`（`HOSTILE` 宿敌 / `WARY` 戒备 / `STRANGER` 陌生 / `ACQUAINTANCE` 认识 / `FAMILIAR` 熟悉 / `CLOSE` 亲近）表达，新关系默认从 `STRANGER`（全零轴）起步。礼物金额与关系状态严格分离。

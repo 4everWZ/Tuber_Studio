@@ -196,31 +196,18 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
     affect_buf = getattr(persona_rt, "affect", None)
     store = getattr(runtime, "store", None)
     scene_key = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
-    owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "").strip()
-    relationships = getattr(runtime, "relationships", None)
-    tier = "ACQUAINTANCE"
-    verified_beliefs = ()
-    if not options.temporary and relationships is not None:
-        rel_platform = "bilibili" if owner_uid else "studio"
-        rel_uid = owner_uid or "owner"
-        rel_state = relationships.state_for(character["id"], rel_platform, rel_uid)
-        if rel_state.tier != "STRANGER":
-            tier = rel_state.tier
-        verified_beliefs = tuple(b for b in rel_state.beliefs if b.status == "verified")
-    affect_proj = (
-        affect_buf.project_directive(f"owner_chat:{character['id']}:{grant[0] or ''}")
-        if affect_buf is not None
-        else None
+    relationship = runtime.relationships.owner_view(
+        character, grant[0], runtime.daily_memory, temporary=options.temporary, affect=affect_buf,
     )
     owner_addr = owner_address_label(character) if (character.get("owner_address") or character.get("bilibili_owner")) else None
     instructions = [
         compiler.compile_voice_instructions(
             character,
             scene_key=scene_key,
-            tier=tier,
+            tier=relationship.tier,
             channel="private_call",
-            affect_projection=affect_proj,
-            verified_beliefs=verified_beliefs,
+            affect_projection=relationship.affect_projection,
+            verified_beliefs=relationship.verified_beliefs,
             owner_address=owner_addr,
         ),
         private_participant_instructions(

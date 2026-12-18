@@ -16,6 +16,7 @@ from ...persona.characters.embodiment import visual_self_anchor_enabled
 from ...persona.context.temporal import format_volatile_clock
 from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
 from ...persona.memory.activity_state import AlwaysOnActivityService
+from ...persona.memory.relationships import DEFAULT_OWNER_TIER
 from ...persona.runtime import PersonaPromptCompiler, match_active_lore, normalize_scene_mode
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
 from ..tasks.history import history_preference
@@ -106,7 +107,7 @@ def _thin_system_messages(
     local_clock="",
     visual_anchor_blocks=(),
     scene_mode=None,
-    tier="FAMILIAR",
+    tier=DEFAULT_OWNER_TIER,
     affect_projection=None,
     actor_identity=None,
     history=(),
@@ -261,19 +262,9 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
     scene_mode = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
     owner_addr = owner_address_label(char)
     actor_identity = {"tier": "bound_owner", "owner_address": owner_addr, "is_owner": True}
-    tier = "FAMILIAR"
-    relationships = getattr(runtime, "relationships", None)
-    if not data.temporary and relationships is not None:
-        owner_uid = str((char.get("bilibili_owner") or {}).get("uid") or "").strip()
-        rel_platform = "bilibili" if owner_uid else "studio"
-        rel_uid = owner_uid or "owner"
-        acct_uid = str((account_facts or {}).get("uid") or account or "")
-        rel_dir = relationships.prompt_directive_view(char["id"], rel_platform, rel_uid, account_id=acct_uid)
-        rel_tier = str(rel_dir.get("tier") or "")
-        if rel_tier and rel_tier != "STRANGER":
-            tier = rel_tier
-    affect_key = f"owner_chat:{char['id']}:{account or ''}"
-    affect_projection = affect_buf.project_directive(affect_key) if affect_buf is not None else None
+    relationship = runtime.relationships.owner_view(
+        char, account, runtime.daily_memory, temporary=data.temporary, affect=affect_buf,
+    )
 
     prefix = _thin_system_messages(
         char,
@@ -290,8 +281,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         local_clock=local_clock,
         visual_anchor_blocks=visual_anchor_blocks,
         scene_mode=scene_mode,
-        tier=tier,
-        affect_projection=affect_projection,
+        tier=relationship.tier,
+        affect_projection=relationship.affect_projection,
         actor_identity=actor_identity,
         compiler=compiler,
         include_directive=False,
@@ -313,8 +304,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         "role": "system",
         "content": _append_owner_binding_to_directive(
             compiler.compile_ephemeral_directive(
-                tier=tier,
-                affect_projection=affect_projection,
+                tier=relationship.tier,
+                affect_projection=relationship.affect_projection,
                 speaker={"name": owner_addr},
                 actor_identity=actor_identity,
                 operating_account=account_facts,
@@ -333,6 +324,10 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
 
     def check_delivery_scope():
         context.check_scope(char, account)
+        if relationship.scope and relationship.scope != runtime.relationships.owner_scope(
+            char, account, runtime.daily_memory,
+        ):
+            raise HTTPException(409, "关系或记忆授权已变化，请重新发送")
         if service and account_facts != operating_account_facts(service.status()):
             raise HTTPException(409, "运营登录账号资料已变化，请重新发送")
         if discussed is not None and not context.task_history.read(discussed["task_id"], discussed["artifact"]):
@@ -409,10 +404,7 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
                     request_id="operator:" + request_id,
                     source_text=data.message,
                 )
-            check_delivery_scope()
-            runtime.validate_memory_delivery(audit)
-            if validate_history:
-                validate_history()
+            check_transcript_scope()
             reply = workbench_fields(raw_text, local)
             if clock_fields:
                 reply = clock_readout(reply, clock_fields, local)

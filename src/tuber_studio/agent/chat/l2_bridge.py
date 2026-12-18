@@ -6,6 +6,7 @@ from ...core.identity import owner_address_label
 from ...persona.control_specs import effective_scene_mode
 from ...persona.memory import recall as _persona_recall
 from ...persona.memory import unified as _persona_unified
+from ...persona.memory.relationships import DEFAULT_OWNER_TIER
 from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
 
 try:
@@ -87,7 +88,7 @@ def build_owner_system_prefix(
     layer1 = compiler.compile_mounted_skills(
         char,
         scene_key=resolved_scene_mode or (normalize_scene_mode(resolved_scene) if resolved_scene else None),
-        tier="FAMILIAR",
+        tier=DEFAULT_OWNER_TIER,
         channel="owner_chat",
     )
     parts = [p for p in (layer0, layer1) if p]
@@ -109,7 +110,7 @@ def build_owner_chat_context(
     local_clock: str = "",
     visual_anchor_blocks: tuple | list = (),
     scene_mode: str | None = None,
-    tier: str = "FAMILIAR",
+    tier: str = DEFAULT_OWNER_TIER,
     affect_projection=None,
     actor_identity=None,
 ) -> list[dict]:
