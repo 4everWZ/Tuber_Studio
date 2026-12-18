@@ -9,15 +9,27 @@ from ..agent.observations.registry import (
     register_builtin_observation_plugins,
 )
 from ..agent.skills.comment_command import VideoCommentCommand
+from ..agent.skills.creation.factors import OpeningTrim, Timing
+from ..agent.skills.creation.service import VideoEvolution
+from ..agent.skills.creation.sources import (
+    AudienceQuestions,
+    CompletedWatch,
+    CreatorBriefs,
+    HighlightSources,
+    PublicExperiences,
+    PublicStories,
+)
 from ..agent.skills.video_activity import VideoActivityPlugin
 from ..agent.skills.video_plugins import register_all_video_plugins
 from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..core.replay import HighlightSelector, ReplayMediaPlugin
+from ..core.video_creation import VideoExperimentPlugin, VideoFeedbackPlugin, VideoTopicPlugin
 from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
+from ..infra.platforms.bilibili.video_feedback import PublicVideoFeedback
 from ..live.plugins.registry import LivePluginRegistryAdapter
 from ..live.replay.activity import HighlightActivity
 from ..live.replay.extensions import LocalMedia
@@ -58,8 +70,13 @@ def _model_signals(runtime: Any) -> dict[str, Any]:
                     signal["reachable"] = result["available"]
             size = getattr(provider, "last_content_characters", None)
             tokens = (getattr(provider, "last_usage", None) or {}).get("prompt_tokens")
-            if (getattr(provider, "last_finish_reason", None) == "stop"
-                    and type(size) is int and size > 0 and type(tokens) is int and tokens > 0):
+            if (
+                getattr(provider, "last_finish_reason", None) == "stop"
+                and type(size) is int
+                and size > 0
+                and type(tokens) is int
+                and tokens > 0
+            ):
                 signal["generated"] = True
     return signals
 
@@ -84,6 +101,7 @@ def _runtime_snapshot(runtime: Any) -> dict[str, Any]:
 def wire_media_services(runtime):
     runtime.creative_space = CreativeSpace(runtime)
     runtime.replays = ReplayService(runtime)
+    runtime.video_evolution = VideoEvolution(runtime)
 
 
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
@@ -96,6 +114,25 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     if getattr(store, "db", None) is not None:
         activities.register(VideoActivityPlugin(runtime))
         activities.register(HighlightActivity(runtime))
+    topics: PluginRegistry[VideoTopicPlugin] = PluginRegistry("video_topic", store=store)
+    if getattr(store, "db", None) is not None:
+        for source in (
+            CreatorBriefs,
+            HighlightSources,
+            AudienceQuestions,
+            CompletedWatch,
+            PublicExperiences,
+            PublicStories,
+        ):
+            topics.register(source(runtime))
+    hub.register_registry("video_topic", topics)
+    feedback: PluginRegistry[VideoFeedbackPlugin] = PluginRegistry("video_feedback", store=store)
+    feedback.register(PublicVideoFeedback(store))
+    hub.register_registry("video_feedback", feedback)
+    comparisons: PluginRegistry[VideoExperimentPlugin] = PluginRegistry("video_experiment", store=store)
+    for experiment in (Timing(), OpeningTrim()):
+        comparisons.register(experiment)
+    hub.register_registry("video_experiment", comparisons)
     media: PluginRegistry[ReplayMediaPlugin] = PluginRegistry("replay_media", store=store)
     media.register(LocalMedia())
     hub.register_registry("replay_media", media)
@@ -113,9 +150,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     hub.register_registry("channel", channel_registry)
 
     ledger = (
-        ObservationLedger(store)
-        if store is not None and getattr(store, "db", None) is not None
-        else None
+        ObservationLedger(store) if store is not None and getattr(store, "db", None) is not None else None
     )
     runtime.observation_ledger = ledger
     observation_registry = ObservationPluginRegistry(store=store)

@@ -1,16 +1,15 @@
-"""Run one interruptible video stage per agenda turn. Publication remains a separate operation."""
+"""Advance one resumable production stage, then recheck the separate publication grant."""
 
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass
 from typing import Any
 
 from ...core.activity import ActivityContext, ActivityOffer
 from ...core.plugins import PluginMeta
-from ...operations.facade import latest_completed_video
-from . import remotion_planner
+from ...core.video_creation import Topic
+from .remotion_original import original_only
 from .remotion_video import RemotionVideoSkill
 
 
@@ -20,7 +19,7 @@ class _Work:
     bvid: str
     job_id: str = ""
     revision: float = 0
-    watched: dict[str, Any] | None = None
+    topics: tuple[Topic, ...] = ()
 
 
 def _scope(ctx: ActivityContext) -> tuple[str, str, int]:
@@ -33,7 +32,7 @@ class VideoActivityPlugin:
         name="Code to Video",
         domain="activity",
         capabilities=["production"],
-        description="依据公开观看记录选题，按脚本、配音工程、成片质检分阶段推进到待审核。",
+        description="从获准材料自主选题，按脚本、原声或配音工程、质检分阶段推进，投稿另查授权。",
     )
 
     def __init__(self, runtime: Any) -> None:
@@ -96,35 +95,48 @@ class VideoActivityPlugin:
         if row:
             phase = "preparing" if row["checkpoint"] == "script_planned" else "rendering"
             return _Work(phase, row["bvid"], row["job_id"], row["revision"]), "", ""
-        watched = latest_completed_video(
-            getattr(self.runtime, "browsing_repository", None),
-            account_id=ctx.account_id,
-            character_id=ctx.character_id,
-            as_of=ctx.now,
+        progress = self.store.all(
+            "SELECT bvid,checkpoint,occurrence FROM video_activity_progress "
+            "WHERE account_id=? AND character_id=? AND character_version=? ORDER BY revision DESC",
+            _scope(ctx),
         )
-        bvid = str((watched or {}).get("bvid") or "")
-        if not re.fullmatch(r"BV[A-Za-z0-9]{10}", bvid):
-            return None, "idle", "暂无新的公开观看素材"
-        prior = self.store.one(
-            """
-            SELECT checkpoint FROM video_activity_progress
-            WHERE account_id=? AND character_id=? AND character_version=?
-              AND (bvid=? OR (occurrence<>'' AND occurrence=?))
-        """,
-            (*_scope(ctx), bvid, ctx.occurrence),
+        previous = next(
+            (item for item in progress if ctx.occurrence and item["occurrence"] == ctx.occurrence), None
         )
-        if prior:
-            if prior["checkpoint"] == "failed":
+        topics = []
+        if previous is None:
+            used = {item["bvid"] for item in progress}
+            topics = [
+                topic
+                for topic in self.runtime.video_evolution.opportunities(ctx.now, unused=True)
+                if topic.id not in used
+            ]
+        if not topics:
+            prior = previous or (progress[0] if progress else {})
+            if prior.get("checkpoint") == "failed":
                 return None, "failed", "上次制片未通过，保留现有工程，等待新素材或手动处理"
-            return None, "idle", "本次场次或该素材已处理"
-        return _Work("planning", bvid, watched=watched), "", ""
+            return (
+                None,
+                "idle",
+                "本次场次或该素材已处理" if previous else "暂无新的公开观看素材或其他可用选题",
+            )
+        if not callable(self.skill.planner_fn) and not self.skill.environment_status()["omni_llm"]["ready"]:
+            clips = [t for t in topics if t.clip_id]
+            if clips:
+                topics = clips
+        return _Work("planning", topics[0].id, topics=tuple(topics)), "", ""
 
-    def _missing(self, phase: str) -> str:
+    def _missing(self, work: _Work) -> str:
+        phase = work.phase
         skill = self.skill
         if phase == "planning":
+            if all(t.clip_id for t in work.topics):
+                return ""
             if not callable(skill.planner_fn) and not skill.environment_status()["omni_llm"]["ready"]:
                 return "视频策划服务未就绪"
         elif phase == "preparing":
+            if original_only(skill.get_job(work.job_id)["plan"]):
+                return ""
             if not callable(skill.tts_fn) and not skill.environment_status()["omni_tts"]["ready"]:
                 return "视频配音服务未就绪"
         elif not callable(skill.subprocess_runner):
@@ -164,7 +176,7 @@ class VideoActivityPlugin:
         work, phase, reason = self._next(ctx)
         if not work:
             return ActivityOffer(available=True, demand=False, phase=phase, reason=reason), None
-        missing = self._missing(work.phase)
+        missing = self._missing(work)
         rendering = work.phase == "rendering"
         return ActivityOffer(
             available=not missing,
@@ -210,31 +222,32 @@ class VideoActivityPlugin:
         if not task.done() and not task.cancelling():
             task.cancel()
 
-    async def _plan(self, work: _Work) -> dict[str, Any]:
-        idea = remotion_planner.pitch_video_ideas(
-            candidates=[work.watched],
-            public_memories=[],
-            character=self.skill._current_character(),
-            max_ideas=1,
-        )[0]
-        if idea["channel"] != "video" or idea["source_refs"] != [work.bvid]:
-            raise ValueError("视频选题未绑定观看来源")
-        policy = self.skill.policy()
-        return await self.skill.plan_video_script(
-            {
-                "topic": idea["topic"],
-                "candidate_bvids": [work.bvid],
-                "video_mode": idea["video_mode"],
-                "duration_preset": idea["duration_preset"],
-                "fps": policy.default_fps,
-                "aspect_ratio": "9:16" if policy.default_height > policy.default_width else "16:9",
-                "include_avatar": policy.default_include_avatar,
-                "bgm_enabled": policy.default_bgm_enabled,
-                "line_pause_seconds": policy.default_line_pause_seconds,
-                "scene_pause_seconds": policy.default_scene_pause_seconds,
-            },
-            watched=work.watched,
-        )
+    async def _plan(self, ctx, work):
+        evolution = self.runtime.video_evolution
+        choice = await evolution.choose(work.topics)
+        if not self._matches(ctx) or self._next(ctx)[0] != work:
+            return None, work
+        if not choice or not choice.id:
+            self._checkpoint(ctx, work, "declined", "")
+            return None, work
+        topic = next(item for item in work.topics if item.id == choice.id)
+        work = _Work("planning", topic.id, topics=work.topics)
+        return await evolution.create(topic, choice=choice, automatic=True), work
+
+    async def _authorized_publish(self, ctx, job_id):
+        job = self.skill.get_job(job_id)
+        if not self._matches(ctx) or not job or job["publish_mode"] != "auto_publish":
+            return
+        gate = self.skill.publication_gate(job)
+        if gate["can_auto_publish"]:
+            await self.skill.stage_or_publish_bilibili_video(
+                {
+                    "job_id": job_id,
+                    "publish_mode": "auto_publish",
+                    "expected_content_hash": job["content_hash"],
+                    "expected_version": gate["version"],
+                }
+            )
 
     async def _run(self, ctx: ActivityContext, work: _Work) -> None:
         # The owner may edit or switch cards between admission and the first event loop turn.
@@ -243,9 +256,11 @@ class VideoActivityPlugin:
         job_id = work.job_id
         try:
             if work.phase == "planning":
-                result = await self._plan(work)
+                result, work = await self._plan(ctx, work)
+                if not result:
+                    return
                 job_id = result["job_id"]
-                if result["planner_source"] == "fallback":
+                if result.get("planner_source") == "fallback":
                     raise ValueError("策划已降级，保留脚本供人工处理")
             elif work.phase == "preparing":
                 result = await self.skill.generate_remotion_project({"job_id": job_id})
@@ -267,6 +282,8 @@ class VideoActivityPlugin:
             if not result["ok"]:
                 raise ValueError("成片未通过质检")
             self._checkpoint(ctx, work, result["status"], job_id)
+            if work.phase == "rendering":
+                await self._authorized_publish(ctx, job_id)
         except Exception:
             self._checkpoint(ctx, work, "failed", job_id)
             raise RuntimeError(f"视频制片阶段 {work.phase} 失败，已释放时段") from None

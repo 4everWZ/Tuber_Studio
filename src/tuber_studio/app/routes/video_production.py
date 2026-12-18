@@ -20,10 +20,13 @@ from ...agent.skills.remotion_video import (
 from ...core.models import StrictModel
 from ...operations.facade import select_video_candidates
 from .system import ERROR_RESPONSES
+from .video_evolution import register_video_evolution_routes
 
 __all__ = ["register_video_production_routes"]
 
-MediaKind = Literal["video", "audio", "subtitles", "subtitles_vtt", "cover", "contact_sheet", "props", "manifest", "code"]
+MediaKind = Literal[
+    "video", "audio", "subtitles", "subtitles_vtt", "cover", "contact_sheet", "props", "manifest", "code"
+]
 
 
 class VideoUploadBody(StrictModel):
@@ -71,6 +74,7 @@ class VideoPublishBody(StrictModel):
 
     publish_mode: Literal["preview_review", "auto_publish"] | None = None
     approved: bool = False
+    expected_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     expected_content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
@@ -78,7 +82,17 @@ def _media_urls(skill, job: dict[str, Any]) -> dict[str, str]:
     job_id = str(job["id"])
     base = f"/api/v1/operations/videos/{job_id}/media"
     urls: dict[str, str] = {}
-    for kind in ("video", "audio", "subtitles", "subtitles_vtt", "cover", "contact_sheet", "props", "manifest", "code"):
+    for kind in (
+        "video",
+        "audio",
+        "subtitles",
+        "subtitles_vtt",
+        "cover",
+        "contact_sheet",
+        "props",
+        "manifest",
+        "code",
+    ):
         try:
             skill.resolve_job_media(job_id, kind)
         except (ValueError, FileNotFoundError):
@@ -107,7 +121,12 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             "render_active": running,
             "media": _media_urls(skill, job),
             "uploads": skill.list_job_uploads(job),
+            "review": skill.review_state(job),
+            "publication_gate": skill.publication_gate(job),
+            "direction": runtime.video_evolution.direction(job),
         }
+
+    register_video_evolution_routes(app, runtime, prefix, deps, _present_job)
 
     @app.get(prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def list_video_jobs(
@@ -122,6 +141,7 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             "policy": skill.policy().model_dump(),
             "environment": skill.environment_status(),
             "candidates": candidates,
+            "opportunities": runtime.video_evolution.opportunities(),
         }
 
     @app.post(prefix + "/pitch-ideas", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
@@ -176,10 +196,13 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
         return {
             "ok": True,
             "structural_changed": result["structural_changed"],
+            "affected_scenes": result.get("affected_scenes", []),
             "job": _present_job(result["job"]),
         }
 
-    @app.post(prefix + "/{job_id}/generate", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(
+        prefix + "/{job_id}/generate", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
+    )
     async def generate_video_project(job_id: str, body: VideoGenerateBody = VideoGenerateBody()):
         skill = _skill()
         if skill.get_job(job_id) is None:
@@ -267,14 +290,21 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
                     publish_mode=body.publish_mode,
                     approved=body.approved,
                     expected_content_hash=body.expected_content_hash,
-                )
+                    expected_version=body.expected_version,
+                ),
+                require_review=True,
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         fresh = skill.get_job(job_id)
         return result | ({"job": _present_job(fresh)} if fresh else {})
 
-    @app.post(prefix + "/{job_id}/publish/recheck", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(
+        prefix + "/{job_id}/publish/recheck",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
     async def recheck_video_publication(job_id: str):
         skill = _skill()
         if skill.get_job(job_id) is None:
@@ -292,7 +322,9 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             status_code = 404 if "找不到" in str(exc) else 409
             raise HTTPException(status_code, str(exc)) from None
 
-    @app.get(prefix + "/{job_id}/media/{kind}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.get(
+        prefix + "/{job_id}/media/{kind}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
+    )
     async def get_video_media(job_id: str, kind: MediaKind):
         try:
             path, media_type = _skill().resolve_job_media(job_id, kind)
@@ -317,7 +349,12 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
         fresh = skill.get_job(job_id)
         return result | ({"job": _present_job(fresh)} if fresh else {})
 
-    @app.get(prefix + "/{job_id}/uploads/{filename}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.get(
+        prefix + "/{job_id}/uploads/{filename}",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
     async def get_video_upload(job_id: str, filename: str):
         try:
             path, media_type = _skill().resolve_job_upload(job_id, filename)
@@ -325,7 +362,9 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             raise HTTPException(404, str(exc)) from None
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, no-store"})
 
-    @app.post(prefix + "/{job_id}/capture-ui", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(
+        prefix + "/{job_id}/capture-ui", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
+    )
     async def capture_job_ui(job_id: str, body: VideoCaptureUiBody = VideoCaptureUiBody()):
         skill = _skill()
         try:
@@ -342,7 +381,9 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
         fresh = skill.get_job(job_id)
         return result | ({"job": _present_job(fresh)} if fresh else {})
 
-    @app.post(prefix + "/{job_id}/visual-review", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(
+        prefix + "/{job_id}/visual-review", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
+    )
     async def review_job_visuals(job_id: str):
         skill = _skill()
         try:

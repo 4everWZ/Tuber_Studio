@@ -46,6 +46,10 @@ CORE_ORCHESTRATORS: tuple[str, ...] = (
     "agent/skills/remotion_planner.py",
     "agent/skills/remotion_video.py",
     "agent/skills/remotion_audio_qc.py",
+    "agent/skills/creation/service.py",
+    "agent/skills/creation/feedback.py",
+    "agent/skills/creation/experiments.py",
+    "agent/skills/video_activity.py",
     "live/replay/service.py",
     "live/replay/capture.py",
     "live/replay/clips.py",
@@ -152,6 +156,8 @@ def _forbidden_plugin_prefix(target_module: str) -> str | None:
     for module in (
         "agent.skills.video_activity", "live.session.agenda", "operations.agenda",
         "live.replay.extensions", "live.replay.highlights", "infra.media.replay_codec",
+        "agent.skills.creation.sources", "agent.skills.creation.factors",
+        "infra.platforms.bilibili.video_feedback",
     ):
         if target_module == f"{PACKAGE_NAME}.{module}" or target_module.startswith(f"{PACKAGE_NAME}.{module}."):
             return module
