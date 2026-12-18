@@ -2,11 +2,15 @@
 
 from ...core.models import LiveSkipDecision
 from ...persona.interaction import Interaction
+from ...persona.memory.live_receipts import HANDOFF_PLATFORM
 
 
 def _ordinary(event):
     return (
         event.get("type") == "chat"
+        # A verified operator handoff is already deduplicated by its event and job.
+        # Regenerating its unplayed text after a revocation is not a second audience turn.
+        and event.get("platform") != HANDOFF_PLATFORM
         and not event.get("gift_context")
         and not event.get("live_outcome")
         and not (event.get("metadata") or {}).get("plugin_outcomes")

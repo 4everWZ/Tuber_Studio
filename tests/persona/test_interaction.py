@@ -7,6 +7,7 @@ import pytest
 from tuber_studio.core.models import LiveSkipDecision, Reply
 from tuber_studio.live.session.interaction import audience_context, audience_reply, confirm_audience_reply
 from tuber_studio.persona.interaction import Interaction
+from tuber_studio.persona.memory.live_receipts import HANDOFF_PLATFORM
 
 
 @pytest.mark.parametrize(
@@ -100,6 +101,10 @@ def test_live_first_turn_end_and_reopen_does_not_cancel_executed_effects(store):
     assert not audience_context(live, role, followup)["pending"]
     assert audience_reply(live, role, event | {"live_outcome": {"ok": True}}, reply) is reply
     assert audience_reply(live, role, event | {"type": "gift"}, reply) is reply
+    handoff = event | {"platform": HANDOFF_PLATFORM, "event_id": "handoff"}
+    assert not audience_context(live, role, handoff)
+    assert audience_reply(live, role, handoff, reply) is reply
+    assert audience_reply(live, role, handoff, reply) is reply
     assert len(Interaction(store).records("", "role")) == 2
 
 
