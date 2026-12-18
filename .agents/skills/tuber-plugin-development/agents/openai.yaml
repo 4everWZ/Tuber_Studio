@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tuber Studio 插件接入"
+  short_description: "按领域查找插件协议与装配点，核对授权、状态归属、故障隔离和跨入口验收。"
+  default_prompt: "请用 $tuber-plugin-development 审查本次能力接入，按仓库规范核对协议、授权、装配和回放。"

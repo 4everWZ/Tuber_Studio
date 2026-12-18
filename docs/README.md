@@ -12,11 +12,15 @@
 - [角色历史原始语料](../data/whale-persona/README.md) · [大肥鱼形象署名](../third_party/whale-avatar/UPSTREAM.md) · [录音来源与许可](../config/voices.json)
 - 直播 · [工作台与点歌](guides/live/workbench.md) · [可选 Live2D](guides/live/avatar.md)
 
+## 仓库开发技能
+
+[插件接入与审查](../.agents/skills/tuber-plugin-development/SKILL.md) · [控制面与临时配置](../.agents/skills/tuber-control-plane/SKILL.md) · [社交隔离回放](../.agents/skills/tuber-social-replay/SKILL.md) · [工作站发布与恢复](../.agents/skills/tuber-workstation-release/SKILL.md)
+
 ## 产品与技术规范
 
 - [产品与系统契约](specs/tuber-studio.md)
 - 运行底座 · [分层架构与工程契约](specs/foundation/architecture.md) · [常驻 Agent](specs/foundation/agent-runtime.md) · [统一控制面与风险分层](specs/foundation/control-plane.md) · [角色与运行时数据](specs/foundation/runtime-and-characters.md) · [记忆、关系与来源](specs/foundation/memory.md) · [上下文与压缩](specs/foundation/context-and-compaction.md) · [模型、声音与资源](specs/foundation/models-and-audio.md) · [Omni 与 Avatar API 接入](specs/foundation/omni-deployment.md) · [跨主机运行与数据](specs/foundation/distributed-runtime.md)
-- 运营 · [自主浏览与互动](specs/operations/autonomous-browsing.md) · [评论](specs/operations/comment-operations.md) · [私信](specs/operations/private-messages.md) · [QQ 与微信](specs/operations/social-transports.md) · [动态](specs/operations/dynamic-operations.md) · [任务续跑与回执](specs/operations/operation-continuations.md) · [共享表情包](specs/operations/memes.md) · [后台生成配图](specs/operations/generated-images.md) · [自动制片与视频投稿](specs/operations/video-production.md)
+- 运营 · [跨渠道互动判断与公开表达](specs/operations/social-interactions.md) · [自主浏览与互动](specs/operations/autonomous-browsing.md) · [评论](specs/operations/comment-operations.md) · [私信](specs/operations/private-messages.md) · [QQ 与微信](specs/operations/social-transports.md) · [动态](specs/operations/dynamic-operations.md) · [任务续跑与回执](specs/operations/operation-continuations.md) · [共享表情包](specs/operations/memes.md) · [后台生成配图](specs/operations/generated-images.md) · [自动制片与视频投稿](specs/operations/video-production.md)
 - 直播与游戏 · [事件、场景、音乐与播放](specs/live/live-and-media.md) · [模拟与实机接入](specs/live/game-livestream.md)
 
 ## 架构决策

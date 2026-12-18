@@ -63,6 +63,10 @@ flowchart TD
 - **凭据下沉：** B 站账号与凭据仅由 `infra/platforms/bilibili/account.py` 持有；业务层禁止直接访问凭据文件或绕过 `account.py`。
 - **单文件上限：** `L3` 与 `L4` 下的每个 `.py` 文件必须严格保持在 **1,000 行以内**；全仓 `L0`–`L4`（含 `L2`）禁止新增超过 **1,000 行**的模块（历史超限模块见 `tests/architecture/test_plugin_boundaries.py` 有界豁免清单，触及即拆）。
 
+### 跨渠道社交状态
+
+[角色的互动判断](../operations/social-interactions.md)与逐人关系归 Persona，Operations 独占公开资源发送预约和回执。通过 Persona 的摘要接口在同一事务复核候选，禁止跨域查询内部表。Chat、语音、工作台是入口。号主身份、私有共享授权和任务工具在路由注册前装配。领域状态的保留期不依赖入口会话或插件启停。见[跨域依赖守卫](../../../tests/architecture/test_social_boundaries.py)、[无路由装配](../../../tests/app/test_headless_social.py)和[双入口回放](../../../tests/operations/test_public_expression.py)。
+
 ## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
 
 1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。

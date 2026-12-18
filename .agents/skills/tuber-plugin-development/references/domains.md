@@ -15,7 +15,7 @@
 | `skill` | `core/skill_plugins.py` 的 `SkillPlugin`（`tool_names` / `register_tools`）、`OwnerCommandPlugin`（`match_owner_command` / `handle_owner_command` / `current_receipt`）及服务器签发的 `OwnerTurn` | `agent/skills/comment_command.py`、`agent/control/owner_command.py` 在 `app/plugin_wiring.py` 注册；Agent 任务工具与号主指令入口各按授权契约执行。 |
 | `activity` | `core/activity.py` 的 `ActivityPlugin.inspect/advance/pause/close`、`ActivityContext`、`ActivityOffer`、`ActivityYield` | `operations/agenda.py`、`live/session/agenda.py`、`agent/skills/video_activity.py`、`live/replay/activity.py`，由 `app/plugin_wiring.py` 注册。调度归共享 Agenda，插件提供资源需求、阶段和断点。 |
 | `replay_media`、`highlight_selector` | `core/replay.py` 的 `ReplayMediaPlugin`、`HighlightSelector`、`ClipSpan` | `live/replay/extensions.py` 与 `live/replay/highlights.py`，在 `app/plugin_wiring.py` 注册；服务保存原始时码与实测媒体。 |
-| `live` | `core/live_plugins.py` 的 `LivePlugin`、`PluginManifest`、`PluginActionSpec`、`LiveSessionHost` | `live/plugins/registry.py` 的 `LivePluginRegistry` 及 `LivePluginRegistryAdapter`，后者由运行时 Hub 装配；会话、互斥槽位、礼物效果、事件和轮播由直播领域管理。 |
+| `live` | `core/live_plugins.py` 的 `LivePlugin`、`PluginManifest`、`PluginActionSpec`、`LiveSessionHost` | `live/plugins/registry.py` 的 `LivePluginRegistry` 及 `LivePluginRegistryAdapter`，后者由运行时 Hub 装配；会话、互斥槽位、礼物效果、事件和轮播由直播领域管理。待播内容依赖可撤回来源时，使用同协议文件的 LiveSourceProof 和可选 LiveSourceValidator，经直播注册表隔离校验。 |
 
 以下是各领域容易漏掉的边界。
 
