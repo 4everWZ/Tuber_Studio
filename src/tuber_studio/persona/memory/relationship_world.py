@@ -65,6 +65,9 @@ def project_relationship(
 
 def interaction_view(runtime, character, account_id, platform, uid, *, channel: str) -> dict:
     """Build one scope-checked prompt across native and legacy interaction transports."""
+    projection = getattr(getattr(runtime, "world_state", None), "social_context", None)
+    if callable(projection):
+        return projection(character, account_id, platform, uid, channel=channel)
     memory = getattr(runtime, "daily_memory", None)
     return runtime.relationships.prompt_directive_view(
         character["id"], platform, uid, account_id=account_id,

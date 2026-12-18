@@ -708,10 +708,11 @@ class IntentPublisher(IntentCreationMixin):
 
             def admit(ticket):
                 verify_topic_copy(self.browsing, row)
-                if row["kind"] in {"top_level","reply_public"} and row["target"].get("bvid"):
+                if row["kind"] in _COMMENT_KINDS:
+                    resource = self._channel("resource_key")(row["target"]) or row["target"].get("bvid")
                     reserve_expression(
                         self.browsing.store, ticket, account=account, character=character["id"],
-                        resource=row["target"]["bvid"], text=row["text"],
+                        resource=resource, text=row["text"],
                         decision=row["target"].get("interaction_id"), automatic=automatic,
                     )
                 self._reserve_daily_reply(ticket, row)

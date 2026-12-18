@@ -21,7 +21,10 @@ def text_generation_slot(runtime):
     fn = getattr(runtime, "chat_text_generation", None)
     return (fn or runtime.operator_generation)()
 
-async def generate_owner_command(runtime, instruction, content, model, *, max_tokens=512, schema=None, background=False):
+
+async def generate_owner_command(
+    runtime, instruction, content, model, *, max_tokens=512, schema=None, background=False
+):
     messages = [{"role": "system", "content": instruction}, {"role": "user", "content": dump(content)}]
     try:
         slot = runtime.offline_generation("background") if background else text_generation_slot(runtime)

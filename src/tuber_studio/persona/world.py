@@ -132,6 +132,23 @@ class WorldState:
             if content_hash(self._saved(character, saved["account_id"])) != saved["stamp"]:
                 raise MemoryChanged("号主保存的记忆已变化，请重新生成")
 
+    def social_context(self, character, account_id, platform, uid, *, channel):
+        """Project the current relationship and discrete affect, independently of fictional stories."""
+        view = self.relationships.prompt_directive_view(
+            character["id"], platform, uid, account_id=account_id, character=character,
+            private_owner=self.memory.private_owner, channel=channel,
+        )
+        if not view:
+            return {}
+        if not self.memory.preference((account_id, character["id"], character["version"]))["enabled"]:
+            return {key: view[key] for key in ("stage", "tier") if key in view}
+        if account_id and uid and self.affect is not None:
+            key = f"{account_id}:{character['id']}:{platform}:{uid}"
+            emotion = self.affect.project_directive(key).avatar_emotion
+            if emotion and emotion != "idle":
+                view["current_emotion"] = emotion
+        return view
+
     def live_context(self, character, session_id, event):
         account = str((event.get("metadata") or {}).get("_live_account") or event.get("account_id") or "")
         platform = str(event.get("platform") or "")

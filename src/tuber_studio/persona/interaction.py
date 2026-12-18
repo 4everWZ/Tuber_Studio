@@ -100,7 +100,16 @@ class Interaction:
             "pending": bool(pending or self.ledger.has_pending(pair)),
             "previously_closed": last.get("action") in {"silence", "meme", "like"},
             "relationship_stage": relation.get("stage", "") if isinstance(relation, dict) else "",
-            "expression_desire": state.get("expression_desire") if isinstance(state, dict) else None,
+            **(
+                {"current_emotion": relation["current_emotion"]}
+                if isinstance(relation, dict) and relation.get("current_emotion")
+                else {}
+            ),
+            **(
+                {"expression_desire": state["expression_desire"]}
+                if isinstance(state, dict) and "expression_desire" in state
+                else {}
+            ),
             "available_actions": sorted(set(allowed) | {"silence"}),
         }
 

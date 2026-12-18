@@ -142,12 +142,10 @@ class Identities:
 
     def actor_view(self, t, account, uid):
         role = self.runtime.character
-        return self.runtime.relationships.prompt_directive_view(
-            role["id"],
+        return self.runtime.world_state.social_context(
+            role,
+            self.scope()[0],
             account["platform"],
             uid,
-            account_id=self.scope()[0],
-            character=role,
-            private_owner=self.runtime.daily_memory.private_owner,
             channel="direct_message" if t["scope"] == "direct" else "comment_reply",
         )

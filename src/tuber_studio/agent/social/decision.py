@@ -24,7 +24,7 @@ class Decisions:
                 "按当前心情、关系和话题决定是否回应。先看有没有找自己、未答的问题或没完成的约定。"
                 "用 signals 描述这次有没有新信息、情绪变化、表达欲和相关性。topic 用能承接前文的简短主题。"
                 "pending 表示仍欠答复或行动，resolved 只在原问题或约定确实已解决时使用。"
-                "普通附和无需回敬，群里别抢别人的话。silence 表示自然收尾。"
+                "普通附和无需回敬，群里没被点名时，只有独立补充才接话，在 contribution 中概括增量。silence 表示自然收尾。"
                 "在 available_actions 内选动作。meme 只选一个候选 meme_id，不写字；reply_meme 才搭配正文。"
                 "按候选的动作、情绪、关系与互动方向选图，避免连续重复。"
                 "outreach 是号主私下提供的联系缘由，由你决定是否主动联系，不转述内部要求。"
@@ -57,7 +57,7 @@ class Decisions:
             event=event,
             addressed=bool(payload.get("addressed", True)),
             relationship=payload.get("relationship"),
-            world=payload.get("story"),
+            participation="discussion" if payload.get("addressed") is False else "direct",
             allowed=allowed,
             text=payload.get("input", payload.get("outreach", "")),
         )
