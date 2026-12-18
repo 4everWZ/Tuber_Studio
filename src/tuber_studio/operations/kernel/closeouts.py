@@ -67,13 +67,16 @@ class OperationCloseouts:
                 video_start_at REAL, video_end_at REAL, config TEXT NOT NULL, brief TEXT,
                 dynamic_status TEXT NOT NULL, dynamic_id INTEGER, dynamic_error TEXT, dynamic_retry_at REAL NOT NULL DEFAULT 0,
                 video_status TEXT NOT NULL, video_job_id TEXT, video_error TEXT, video_requested INTEGER DEFAULT 0,
-                retry_at REAL NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0,
+                retry_at REAL NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, video_revision REAL,
                 UNIQUE(schedule_id, period_start_at));
             CREATE INDEX IF NOT EXISTS schedule_closeouts_recent
                 ON operation_schedule_closeouts(schedule_id, period_end_at DESC);
         """)
-        if "dynamic_retry_at" not in {row[1] for row in self.store.db.execute("PRAGMA table_info(operation_schedule_closeouts)")}:
+        columns = {row[1] for row in self.store.db.execute("PRAGMA table_info(operation_schedule_closeouts)")}
+        if "dynamic_retry_at" not in columns:
             self.store.db.execute("ALTER TABLE operation_schedule_closeouts ADD COLUMN dynamic_retry_at REAL NOT NULL DEFAULT 0")
+        if "video_revision" not in columns:
+            self.store.db.execute("ALTER TABLE operation_schedule_closeouts ADD COLUMN video_revision REAL")
 
     @staticmethod
     def config(row):
@@ -153,7 +156,10 @@ class OperationCloseouts:
             if (row["video_status"] != "render_failed" or config.video_mode != "automatic_publish"
                     or not row["video_start_at"] <= now < row["video_end_at"]):
                 raise ValueError("仅可在原自动投稿授权时段内恢复制片")
-        self._save(run_id, video_status="preparing", video_requested=int(not automatic), video_error=None)
+        self._save(
+            run_id, video_status="preparing", video_requested=int(not automatic), video_error=None,
+            retry_at=0, video_revision=row["video_revision"] if automatic else None,
+        )
         self.kick(now)
         return self._serialize(self._row(run_id))
 
@@ -167,7 +173,7 @@ class OperationCloseouts:
     @staticmethod
     def _video_ready_at(row):
         if row["video_status"] == "preparing":
-            return 0
+            return row["retry_at"]
         if row["video_status"] == "scheduled":
             return row["video_start_at"]
         if row["video_status"] in {"submitted", "publish_uncertain"}:
@@ -290,6 +296,20 @@ class OperationCloseouts:
                 state = "uncertain" if post.get("status") in {"publishing", "publish_uncertain"} else "failed"
                 self._save(row["id"], dynamic_status=state, dynamic_error=public_error(error))
 
+    def _defer_video(self, row, render, now):
+        fresh = self._row(row["id"])
+        if not fresh or fresh["cancelled"]:
+            return
+        if fresh["video_requested"] or render.get("revision") is None:
+            self._save(row["id"], video_status="render_failed", video_error=render.get("error") or "请手动续渲")
+        elif now >= row["video_end_at"]:
+            self._save(row["id"], video_status="window_missed", video_error="已离开制作时段，保留配音工程")
+        else:
+            self._save(
+                row["id"], video_status="preparing", video_error="直播优先，已保留工程，时段内自动重试",
+                retry_at=min(now + 30, row["video_end_at"]), video_revision=render["revision"],
+            )
+
     async def _video(self, row, config, clock):
         video_at = self._video_ready_at(row)
         if video_at is None or clock() < video_at:
@@ -319,6 +339,11 @@ class OperationCloseouts:
             if job and job["status"] in {"published", "publish_uncertain", "publishing"}:
                 self._save_video_publication(row["id"], await skill.refresh_video_publication(job_id), clock())
                 return
+            if row["video_revision"] is not None and (
+                not job or job["status"] != "project_ready" or job.get("updated_at") != row["video_revision"]
+            ):
+                self._save(row["id"], video_status="render_failed", video_error="复盘工程已变更，停止自动制作，请手动处理")
+                return
             if job is None:
                 brief = await self._brief(row, character, for_video=True)
                 self._guard(row)
@@ -328,10 +353,20 @@ class OperationCloseouts:
             if job["status"] not in {"rendered", "ready_for_review"}:
                 if job["status"] != "project_ready":
                     await skill.generate_remotion_project({"job_id": job_id})
+                self._guard(row)
+                if not manual and clock() >= row["video_end_at"]:
+                    self._save(row["id"], video_status="window_missed", video_error="已离开制作时段，保留配音工程")
+                    return
                 render = await skill.render_remotion_video({"job_id": job_id})
+                if render.get("paused"):
+                    self._defer_video(row, render, clock())
+                    return
                 if not render.get("ok"):
                     raise ValueError(render.get("error") or "视频渲染或质检失败")
+                if render.get("content_hash") and (skill.get_job(job_id) or {}).get("content_hash") != render["content_hash"]:
+                    raise ValueError("复盘成片已变更，请手动处理")
             self._guard(row)
+            manual = manual or bool(self._row(row["id"])["video_requested"])
         except Exception as error:
             current = self._row(row["id"])
             if current and not current["cancelled"]:

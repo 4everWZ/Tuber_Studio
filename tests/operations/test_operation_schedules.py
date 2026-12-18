@@ -592,3 +592,54 @@ async def test_daily_window_stop_on_end_false_preserves_24h_inbox(browsing, monk
     assert browsing.policy()["inbox_enabled"] is True
     assert browsing.operations.policy()["enabled"] is True
     assert len(browsing.schedules.closeouts.list(schedule["id"])) == 1
+
+
+@pytest.mark.parametrize("next_step", ["resume", "edited", "expired"])
+async def test_scheduled_video_waits_for_live_without_replanning_or_reusing_manual_edits(browsing, next_step):
+    await _prepare_ready(browsing)
+    events = []
+    job = {"id": "recap-job", "status": "project_ready", "updated_at": 1.0}
+
+    def plan(_, *, job_key):
+        events.append("plan")
+        return {"job_id": job["id"]}
+
+    async def render(args):
+        assert args["job_id"] == job["id"]
+        events.append("render")
+        if events.count("render") == 1:
+            return {"ok": False, "paused": True, "revision": job["updated_at"], "error": "直播优先"}
+        job.update(status="ready_for_review", updated_at=2.0, content_hash="a" * 64)
+        return {"ok": True, "content_hash": job["content_hash"]}
+
+    async def publish(args, *, scheduled_guard):
+        scheduled_guard()
+        assert args["expected_content_hash"] == job["content_hash"]
+        events.append("publish")
+        return {"status": "published", "platform_state": "public_visible"}
+
+    browsing.runtime.remotion_skill = SimpleNamespace(
+        status=dict, get_job=lambda _: job, plan_operations_recap=plan,
+        render_remotion_video=render, stage_or_publish_bilibili_video=publish,
+    )
+    schedule = await browsing.schedules.create({
+        "kind": "duration", "duration_minutes": 60, "scope_discovery": False,
+        "closeout": {"video_mode": "automatic_publish", "video_start": "22:00", "video_end": "23:00"},
+    }, now=_at(20, 0))
+    await _tick_with_closeout(browsing, _at(21, 0))
+    await _tick_with_closeout(browsing, _at(22, 0))
+    closeouts = browsing.schedules.closeouts
+    pending = closeouts.list(schedule["id"])[0]
+    assert pending["video_status"] == "preparing" and pending["video_job_id"] == job["id"]
+    assert 0 < closeouts.next_delay(_at(22, 0)) < 60
+    await _tick_with_closeout(browsing, _at(22, 0) + 1)
+    assert events == ["plan", "render"]
+    if next_step == "edited":
+        job.update(status="ready_for_review", updated_at=5.0, content_hash="b" * 64)
+    for minute in (1, 2):
+        await _tick_with_closeout(browsing, _at(23 if next_step == "expired" else 22, minute))
+    result = closeouts.list(schedule["id"])[0]
+    assert result["video_status"] == {
+        "resume": "published", "edited": "render_failed", "expired": "window_missed",
+    }[next_step], result["last_error"]
+    assert events == ["plan", "render"] + (["render", "publish"] if next_step == "resume" else [])

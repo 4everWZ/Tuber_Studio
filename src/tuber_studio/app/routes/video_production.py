@@ -100,7 +100,7 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
     def _present_job(job: dict[str, Any]) -> dict[str, Any]:
         skill = _skill()
         job_id = str(job["id"])
-        running = job_id in active_renders and not active_renders[job_id].done()
+        running = job_id in skill.render_executions
         # Strip raw local paths from API view while keeping relative media URLs.
         sanitized = {k: v for k, v in job.items() if k not in {"project_dir", "output_path", "cover_path"}}
         return sanitized | {
@@ -216,10 +216,9 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             raise HTTPException(409, "请先生成配音与 Remotion 工程后再渲染")
         try:
             skill.require_project_available(job)
+            skill.check_render_slot(job)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
-        if job_id in active_renders and not active_renders[job_id].done():
-            raise HTTPException(409, "该视频任务正在渲染中，请稍候")
 
         render_args = RenderRemotionVideoArgs(
             job_id=job_id,
@@ -241,20 +240,12 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
                 "job": _present_job(updated) if updated else None,
             }
 
-        skill._update_job(job_id, status="rendering", error=None)
-
-        async def _run_render() -> None:
-            try:
-                await skill.render_remotion_video(render_args)
-            except Exception as exc:
-                current = skill.get_job(job_id)
-                if current and current.get("status") == "rendering":
-                    skill._update_job(job_id, status="render_failed", error=str(exc)[:240])
-            finally:
-                active_renders.pop(job_id, None)
-
-        task = asyncio.create_task(_run_render())
+        try:
+            task = skill.enqueue_render(render_args).task
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
         active_renders[job_id] = task
+        task.add_done_callback(lambda done: active_renders.pop(job_id, None))
         fresh = skill.get_job(job_id)
         return {
             "ok": True,

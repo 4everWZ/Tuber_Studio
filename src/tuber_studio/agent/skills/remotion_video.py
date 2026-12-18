@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import shutil
@@ -55,6 +54,7 @@ from .remotion_recap import (
     recap_plan_fields,
     stage_and_bind_watched_keyframes,
 )
+from .remotion_render import RenderExecution, RenderRemotionVideoArgs, VideoRenderMixin
 from .video_plugins import get_video_plugin_hub
 
 __all__ = [
@@ -170,15 +170,6 @@ class GenerateRemotionProjectArgs(StrictModel):
     reference_voice_id: str | None = Field(default=None, max_length=80, description="可选指定参考音色 ID。")
 
 
-class RenderRemotionVideoArgs(StrictModel):
-    job_id: str = Field(min_length=1, max_length=80, description="已生成 Remotion 工程的任务 ID。")
-    composition_id: str = Field(default="AquaVideo", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,40}$", description="Remotion 合成组件 ID。")
-    concurrency: int = Field(default=4, ge=1, le=4, description="Remotion 渲染并发线程数。")
-    preset: Literal["final", "preview_720p"] = Field(default="final", description="渲染分辨率预设：final（1080p 成片）或 preview_720p（720p 快速预览）。")
-    transparent: bool = Field(default=False, description="是否保留透明通道；默认不透明合成启用 JPEG 加速编码。")
-    dry_run: bool = Field(default=False, description="跳过真实 npx/ffmpeg 子进程，输出干跑校验结果。")
-
-
 def assert_public_video_sources(
     plan: VideoScriptPlan | dict[str, Any], *, store=None, unified_memory=None, character_id: str = "", extra_texts: Sequence[str] = (), hub=None
 ) -> VideoScriptPlan:
@@ -200,7 +191,7 @@ def assert_public_video_sources(
     return validated
 
 
-class RemotionVideoSkill(VideoPublicationMixin):
+class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin):
     """Orchestrates the 6-stage Remotion Code-as-Video production & Bilibili publishing pipeline."""
 
     _render_semaphore: asyncio.Semaphore | None = None
@@ -212,6 +203,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
         self.planner_fn, self.tts_fn, self.web_fetch_fn = planner_fn, tts_fn, web_fetch_fn
         self.subprocess_runner, self.ffprobe_runner, self.biliup_runner = subprocess_runner, ffprobe_runner, biliup_runner
         self._own_semaphore, self.active_job_ids = render_semaphore, set()
+        self.render_executions: dict[str, RenderExecution] = {}
         self.active_publication_ids: set[str] = set()
         self._install_storage()
 
@@ -280,7 +272,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
         acct = getattr(self.runtime, "account", None)
         if acct is not None and hasattr(acct, "display_account_id") and (uid := str(acct.display_account_id() or "")):
             return uid
-        return str(b.account) if (b := self._browsing_service()) is not None and getattr(b, "account", None) else ""
+        if (b := self._browsing_service()) is not None and getattr(b, "account", None):
+            return str(b.account)
+        operations = getattr(self.runtime, "operations", None)
+        return str(operations.policy().get("account_id") or "") if operations else ""
 
     def policy(self) -> VideoProductionPolicy:
         saved = self.store.get(VIDEO_PRODUCTION_POLICY_KEY) or {}
@@ -395,10 +390,12 @@ class RemotionVideoSkill(VideoPublicationMixin):
         self._touch_video_cache(target_dir)
         return plan.model_copy(update={"scenes": [VideoSceneSpec.model_validate(sc) for sc in updated_scenes]}), target_dir
 
-    async def plan_video_script(self, arguments: PlanVideoScriptArgs | dict[str, Any]) -> dict[str, Any]:
+    async def plan_video_script(
+        self, arguments: PlanVideoScriptArgs | dict[str, Any], *, watched: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Stage 1 & 2: Select strictly public sources, research, and plan a cinematic VideoScriptPlan."""
         args = arguments if isinstance(arguments, PlanVideoScriptArgs) else PlanVideoScriptArgs.model_validate(arguments)
-        char = self._current_character()
+        char, account_id = self._current_character(), self._account_id()
         char_id, unified = str(char.get("id") or ""), getattr(self.runtime, "unified_memory", None)
         _ra.assert_public_texts([args.topic, args.style_note, args.brief_text], contains_credential_fn=contains_memory_credential, store=self.store, unified_memory=unified, character_id=char_id)
         available_memes = _ra.load_whale_meme_catalog(self._assets_root(), meme_catalog=self._meme_catalog(), character_id=char_id or "whale")
@@ -408,7 +405,20 @@ class RemotionVideoSkill(VideoPublicationMixin):
                 raise ValueError(f"置顶表情 {raw_id} 不存在、未启用或仅限互动使用")
             if canonical not in pinned_meme_ids:
                 pinned_meme_ids.append(canonical)
-        candidates, public_memories = self._public_candidates_and_memories(topic=args.topic, candidate_bvids=args.candidate_bvids, character_id=char_id)
+        if watched is None:
+            candidates, public_memories = self._public_candidates_and_memories(
+                topic=args.topic, candidate_bvids=args.candidate_bvids, character_id=char_id,
+            )
+        else:
+            # Scheduled plans use the scoped watch record, never a matching BV from another account.
+            if args.candidate_bvids != [watched.get("bvid")]:
+                raise ValueError("选题与观看来源不符")
+            _ra.assert_public_texts(
+                [watched["summary"], *watched["segments_preview"], watched["owner"], *watched["tags"]],
+                contains_credential_fn=contains_memory_credential, store=self.store,
+                unified_memory=unified, character_id=char_id,
+            )
+            candidates, public_memories = [watched], []
         research_bundle = await _rr.fetch_deep_reference_materials(args.reference_urls, fetch_fn=self.web_fetch_fn or fetch_excerpt, include_workspace_docs=args.include_workspace_docs, workspace_root=self._assets_root(), topic=args.topic, video_mode=args.video_mode, candidates=candidates)
         ref_pages, ref_diagnostics = research_bundle.get("pages") or [], research_bundle.get("diagnostics") or []
         if ref_pages:
@@ -443,6 +453,10 @@ class RemotionVideoSkill(VideoPublicationMixin):
                     plan = plan.model_copy(update={"scenes": [sc.model_copy(update={"visual_props": sc.visual_props.model_copy(update={"uploaded_image_file": rebound[id(sc)]})}) if id(sc) in rebound else sc for sc in plan.scenes]})
             _ra.assert_no_desktop_sources(self.store, (source.source_id for source in plan.sources))
             plan = _ra.finalize_rich_plan_fields(plan, topic=args.topic, brief_text=args.brief_text, reference_urls=args.reference_urls, video_mode=args.video_mode, ref_sources=ref_sources)
+            if watched is not None and any(
+                source.bvid != watched["bvid"] or source.kind != "watched_video" for source in plan.sources
+            ):
+                raise ValueError("自主制片脚本包含未绑定的来源")
             creator_hints = {str(c.get("bvid")): str(c.get("owner") or c.get("author") or "") for c in candidates if isinstance(c, dict) and c.get("bvid") and (c.get("owner") or c.get("author"))}
             plan, bound_dir = self._attach_watched_keyframes(job_id, Path(project_dir_str) if project_dir_str else None, plan, creator_hints=creator_hints)
             if bound_dir is not None and not project_dir_str:
@@ -453,7 +467,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
             with self.store.db:
                 self.store.db.execute(
                     "INSERT INTO remotion_video_jobs(id,account_id,character_id,character_version,status,publish_mode,title,content_hash,plan_json,project_dir,planner_source,planner_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (job_id, self._account_id(), char_id, int(char.get("version") or 1), "script_planned", self.policy().publish_mode, validated.title, plan_hash, validated.model_dump_json(), project_dir_str, planner_source, planner_error, now, now),
+                    (job_id, account_id, char_id, int(char.get("version") or 1), "script_planned", self.policy().publish_mode, validated.title, plan_hash, validated.model_dump_json(), project_dir_str, planner_source, planner_error, now, now),
                 )
         except BaseException:
             if created_project_dir is not None and created_project_dir.exists() and not linked(created_project_dir):
@@ -530,6 +544,7 @@ class RemotionVideoSkill(VideoPublicationMixin):
             raise ValueError("找不到指定视频任务")
         if job.get("status") in {"published", "publish_uncertain", "rendering"}:
             raise ValueError(f"当前状态（{job['status']}）不允许{action}")
+        self.require_project_available(job)
         return job
 
     def list_job_uploads(self, job_or_id: dict[str, Any] | str) -> list[dict[str, Any]]:
@@ -685,9 +700,9 @@ class RemotionVideoSkill(VideoPublicationMixin):
             raise ValueError("渲染目录不能使用符号链接")
         project_dir = _ra.safe_child_path(self.renders_root, job_id)
         plan, _ = self._attach_watched_keyframes(job_id, project_dir, plan)
-        plan, _ = await hub.resolve_media_slots(job_id=job_id, project_dir=project_dir, plan=plan, runtime=self.runtime, store=self.store, character=char)
         self.active_job_ids.add(job_id)
         try:
+            plan, _ = await hub.resolve_media_slots(job_id=job_id, project_dir=project_dir, plan=plan, runtime=self.runtime, store=self.store, character=char)
             public_dir, audio_dir = project_dir / "public", project_dir / "public/audio"
             audio_dir.mkdir(parents=True, exist_ok=True)
             wav_spec: tuple[int, int, int] | None = None
@@ -800,122 +815,6 @@ class RemotionVideoSkill(VideoPublicationMixin):
             return {"ok": True, "job_id": job_id, "status": "project_ready", "project_dir": str(project_dir), "props_path": str(props_path), "manifest_path": str(manifest_path), "srt_path": str(srt_path), "vtt_path": str(vtt_path), "total_frames": manifest["total_frames"], "total_duration_seconds": manifest["total_duration_seconds"], "project_hash": project_hash}
         finally:
             self.active_job_ids.discard(job_id)
-
-    async def _run_exec(self, cmd: list[str], *, cwd: Path, timeout: float) -> tuple[int, str, str]:
-        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except BaseException:
-            with suppress(ProcessLookupError):
-                proc.kill()
-            await proc.wait()
-            raise
-        return (proc.returncode if proc.returncode is not None else -1, stdout_b.decode("utf-8", errors="replace"), stderr_b.decode("utf-8", errors="replace"))
-
-    async def _postprocess_render(
-        self, output_path: Path, project_dir: Path, *, expected_duration: float, scenes: Sequence[dict[str, Any]] = (), fps: int = 30
-    ) -> tuple[bool, Path | None, Path | None, list[dict[str, Any]]]:
-        if not (ffmpeg := shutil.which("ffmpeg")) or not output_path.is_file():
-            return False, None, None, []
-        loudnorm_applied, norm_tmp = False, project_dir / "output.loudnorm.mp4"
-        try:
-            code, _, _ = await self._run_exec([ffmpeg, "-y", "-hide_banner", "-i", str(output_path), "-c:v", "copy", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(norm_tmp)], cwd=project_dir, timeout=120.0)
-            if code == 0 and norm_tmp.is_file() and norm_tmp.stat().st_size > 0:
-                norm_tmp.replace(output_path)
-                loudnorm_applied = True
-        finally:
-            norm_tmp.unlink(missing_ok=True)
-        cover_path = project_dir / "cover.png"
-        ccode, _, _ = await self._run_exec([ffmpeg, "-y", "-hide_banner", "-ss", f"{min(1.0, max(0.0, expected_duration * 0.35)):.2f}", "-i", str(output_path), "-frames:v", "1", str(cover_path)], cwd=project_dir, timeout=30.0)
-        sheet_path, scene_frames = await _raqc.extract_scene_contact_sheet(output_path, scenes, fps=fps, project_dir=project_dir, run_exec=self._run_exec, ffmpeg_bin=ffmpeg)
-        return loudnorm_applied, (cover_path if ccode == 0 and cover_path.is_file() else None), sheet_path, scene_frames
-
-    async def render_remotion_video(self, arguments: RenderRemotionVideoArgs | dict[str, Any]) -> dict[str, Any]:
-        """Stage 4 & 5: Render Remotion project under concurrency guard and enforce FFmpeg/FFprobe QC."""
-        args = arguments if isinstance(arguments, RenderRemotionVideoArgs) else RenderRemotionVideoArgs.model_validate(arguments)
-        job = self.get_job(args.job_id)
-        if job is None or not job.get("project_dir") or not job.get("manifest"):
-            raise ValueError("找不到已完成工程准备的视频任务")
-        self.require_project_available(job)
-        project_dir = Path(job["project_dir"])
-        if not project_dir.resolve().is_relative_to(self.renders_root.resolve()) or linked(project_dir):
-            raise ValueError("视频工程目录不在受控范围内")
-        if not (props_path := project_dir / "props.json").is_file():
-            raise ValueError("视频工程缺少 props.json")
-        is_preview = args.preset == "preview_720p"
-        output_path = project_dir / ("output.preview_720p.mp4" if is_preview else "output.mp4")
-        props_data = json.loads(props_path.read_text(encoding="utf-8"))
-        base_w, base_h = int(props_data.get("width") or 1920), int(props_data.get("height") or 1080)
-        prev_w, prev_h = (720, 1280) if base_h > base_w else (1280, 720)
-        effective_props_path = props_path
-        if is_preview:
-            props_data["width"], props_data["height"] = prev_w, prev_h
-            effective_props_path = project_dir / "props.preview_720p.json"
-            _ra._write_json(effective_props_path, props_data)
-        policy, public_dir = self.policy(), project_dir / "public"
-        cmd = [
-            "npx", "remotion", "render", args.composition_id, str(output_path),
-            f"--props={effective_props_path}", f"--concurrency={min(args.concurrency, policy.max_render_concurrency)}",
-        ]
-        if not args.transparent:
-            cmd.extend(["--image-format=jpeg", "--jpeg-quality=88"])
-        self.active_job_ids.add(args.job_id)
-        try:
-            self._update_job(args.job_id, status="rendering", qc_json=None, error=None)
-            async with self._get_semaphore():
-                if callable(self.subprocess_runner):
-                    code, _out, stderr = await self.subprocess_runner(cmd, project_dir, policy.render_timeout_seconds)
-                elif args.dry_run:
-                    output_path.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
-                    code, stderr = 0, ""
-                else:
-                    studio = (self.studio_dir if self._shared_studio_installed() else project_dir).resolve()
-                    cli = studio / "node_modules/@remotion/cli/remotion-cli.js"
-                    if not (node_bin := shutil.which("node")) or not cli.is_file():
-                        error = "渲染工程缺少本地 Node.js 或 Remotion CLI"
-                        self._update_job(args.job_id, status="render_failed", error=error)
-                        raise ValueError(error)
-                    real_cmd = [
-                        node_bin, str(cli), "render", str(studio / "src/index.ts"), *cmd[3:],
-                        *([f"--public-dir={public_dir}"] if public_dir.is_dir() else []),
-                    ]
-                    if (browser_path := _ra._detect_browser_executable()[0]):
-                        real_cmd.append(f"--browser-executable={browser_path}")
-                    code, _out, stderr = await self._run_exec(real_cmd, cwd=studio, timeout=policy.render_timeout_seconds)
-                if code != 0:
-                    err_msg = _ra._sanitize_diagnostic(stderr) or "Remotion 渲染失败"
-                    self._update_job(args.job_id, status="render_failed", error=err_msg)
-                    raise ValueError(f"Remotion 渲染失败: {err_msg[:200]}")
-            manifest = job["manifest"]
-            expected = float(manifest.get("total_duration_seconds") or 0.0)
-            scenes_meta = manifest.get("scenes") or (job.get("plan") or {}).get("scenes") or ()
-            if not args.dry_run and not callable(self.subprocess_runner):
-                loudnorm_applied, cover_path, sheet_path, scene_frames = await self._postprocess_render(output_path, project_dir, expected_duration=expected, scenes=scenes_meta, fps=int(manifest.get("fps") or 30))
-            else:
-                loudnorm_applied, cover_path, sheet_path, scene_frames = False, None, None, []
-            probe = await _raqc.probe_rendered_video(
-                output_path, expected_duration=expected, dry_run=args.dry_run,
-                ffprobe_runner=self.ffprobe_runner, run_exec=self._run_exec,
-                width=prev_w if is_preview else base_w, height=prev_h if is_preview else base_h,
-            )
-            qc_report = _raqc.validate_qc_probe(probe, output_path, expected)
-            qc_report |= {"dry_run": args.dry_run, "preset": args.preset, "loudnorm_applied": loudnorm_applied, "cover_generated": cover_path is not None, "contact_sheet_generated": sheet_path is not None, "scene_frames": len(scene_frames)}
-            if not qc_report["passed"]:
-                self._update_job(args.job_id, status="qc_failed", qc_json=dump(qc_report), output_path=str(output_path), cover_path=str(cover_path or ""), error="；".join(qc_report["issues"]))
-                return {"ok": False, "job_id": args.job_id, "status": "qc_failed", "output_path": str(output_path), "cover_path": str(cover_path or ""), "qc_report": qc_report}
-            file_sha256 = hashlib.sha256(output_path.read_bytes()).hexdigest()
-            next_status = "ready_for_review" if policy.publish_mode == "preview_review" else "rendered"
-            self._update_job(args.job_id, status=next_status, qc_json=dump(qc_report), output_path=str(output_path), cover_path=str(cover_path or ""), content_hash=file_sha256, error=None)
-            self._touch_video_cache(project_dir, lease_seconds=1800, enforce=True)
-            return {"ok": True, "job_id": args.job_id, "status": next_status, "output_path": str(output_path), "cover_path": str(cover_path or ""), "content_hash": file_sha256, "qc_report": qc_report}
-        except (Exception, asyncio.CancelledError) as exc:
-            current = self.get_job(args.job_id)
-            if current and current["status"] == "rendering":
-                error = _ra._sanitize_diagnostic(str(exc)) or ("渲染已取消" if isinstance(exc, asyncio.CancelledError) else "渲染失败")
-                self._update_job(args.job_id, status="render_failed", error=error)
-            raise
-        finally:
-            self.active_job_ids.discard(args.job_id)
 
     def _verified_publication_plan(self, job, character):
         return assert_public_video_sources(

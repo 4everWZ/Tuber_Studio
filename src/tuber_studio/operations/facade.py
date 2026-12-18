@@ -54,7 +54,7 @@ from .kernel.overrides import (
 )
 from .kernel.quotas import day_window
 from .kernel.schedules import OperationScheduleCreate, OperationScheduleOptions, OperationScheduleUpdate
-from .pulse import heartbeat_pulse_snapshot, select_video_candidates
+from .pulse import heartbeat_pulse_snapshot, latest_completed_video, select_video_candidates
 
 
 def operation_control_provider() -> OperationsControlProvider:
@@ -74,7 +74,7 @@ def history_scope(browsing) -> tuple[str, str, int]:
 
 def business_timezone(browsing) -> str:
     """Return the configured business timezone name for operations."""
-    if browsing is None:
+    if not callable(getattr(browsing, "policy", None)):
         return "Asia/Taipei"
     return browsing.policy().get("business_timezone", "Asia/Taipei")
 
@@ -984,6 +984,7 @@ __all__ = [
     "resource_key",
     "restore_history_scope",
     "run_preview_browse",
+    "latest_completed_video",
     "select_video_candidates",
     "set_browsing_enabled",
     "set_dynamics_policy",
