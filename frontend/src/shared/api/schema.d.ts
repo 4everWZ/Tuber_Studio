@@ -3928,6 +3928,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/interactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recent Interactions */
+        get: operations["recent_interactions_api_v1_operations_interactions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/issues/acknowledge": {
         parameters: {
             query?: never;
@@ -7845,6 +7862,24 @@ export interface components {
             /** Observed At */
             observed_at: number;
         };
+        /** InteractionRecord */
+        InteractionRecord: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "reply" | "like" | "meme" | "reply_meme" | "silence";
+            /** At */
+            at: number;
+            /** Channel */
+            channel: string;
+            /** Pending */
+            pending: boolean;
+            /** Reason */
+            reason: string;
+            /** Reopened */
+            reopened: boolean;
+        };
         /** IssueObservation */
         IssueObservation: {
             /** Id */
@@ -8100,6 +8135,7 @@ export interface components {
             description?: string | null;
             /** Emotions */
             emotions?: string[] | null;
+            interaction_labels?: components["schemas"]["MemeInteractionLabels"] | null;
             /** Meme Style */
             meme_style?: ("chibi_reaction" | "text_macro" | "gif_motion" | "scene_art") | null;
             /** Tags */
@@ -8120,13 +8156,45 @@ export interface components {
             action: "approve" | "reject";
             /** Character */
             character?: string | null;
+            /** Edits */
+            edits?: {
+                [key: string]: components["schemas"]["MemeInboxApprove"];
+            };
             /** Item Ids */
             item_ids: string[];
             /** Usage Scope */
             usage_scope?: ("all_channels" | "interaction_only") | null;
         };
-        /** MemeLabels */
-        MemeLabels: {
+        /** MemeInteractionLabels */
+        MemeInteractionLabels: {
+            /**
+             * Action Description
+             * @default
+             */
+            action_description: string;
+            /**
+             * Emotion Progression
+             * @default
+             */
+            emotion_progression: string;
+            /**
+             * Interaction Direction
+             * @default
+             */
+            interaction_direction: string;
+            /**
+             * Relationship Context
+             * @default
+             */
+            relationship_context: string;
+        };
+        /** MemeLabelEdit */
+        MemeLabelEdit: {
+            /**
+             * Action Description
+             * @default
+             */
+            action_description: string;
             /** Caption Text */
             caption_text?: string;
             /**
@@ -8135,12 +8203,33 @@ export interface components {
              */
             description: string;
             /**
+             * Emotion Progression
+             * @default
+             */
+            emotion_progression: string;
+            /** Emotions */
+            emotions?: ("idle" | "cheerful" | "angry" | "shy" | "confused" | "excited")[] | null;
+            /**
+             * Interaction Direction
+             * @default
+             */
+            interaction_direction: string;
+            /**
              * Meme Style
              * @enum {string}
              */
             meme_style?: "chibi_reaction" | "text_macro" | "gif_motion" | "scene_art";
+            /**
+             * Relationship Context
+             * @default
+             */
+            relationship_context: string;
+            /** Release Manual Fields */
+            release_manual_fields?: string[];
             /** Tags */
             tags?: string[];
+            /** Title */
+            title?: string | null;
             /** Usage Triggers */
             usage_triggers?: string[];
         };
@@ -8213,6 +8302,8 @@ export interface components {
         };
         /** MemeRetagBatchRequest */
         MemeRetagBatchRequest: {
+            /** Asset Ids */
+            asset_ids?: string[] | null;
             /** Character */
             character?: string | null;
             /**
@@ -8327,6 +8418,11 @@ export interface components {
         };
         /** MemeUpload */
         MemeUpload: {
+            /**
+             * Action Description
+             * @default
+             */
+            action_description: string;
             /** Caption Text */
             caption_text?: string;
             /** Character */
@@ -8338,16 +8434,31 @@ export interface components {
              * @default
              */
             description: string;
+            /**
+             * Emotion Progression
+             * @default
+             */
+            emotion_progression: string;
             /** Emotions */
             emotions: string[];
             /** Import Id */
             import_id?: string | null;
+            /**
+             * Interaction Direction
+             * @default
+             */
+            interaction_direction: string;
             license: components["schemas"]["MemeLicense"];
             /**
              * Meme Style
              * @enum {string}
              */
             meme_style?: "chibi_reaction" | "text_macro" | "gif_motion" | "scene_art";
+            /**
+             * Relationship Context
+             * @default
+             */
+            relationship_context: string;
             source: components["schemas"]["MemeSource"];
             /** Tags */
             tags?: string[];
@@ -9391,6 +9502,11 @@ export interface components {
              */
             draft_id: string;
             /**
+             * Meme Id
+             * @default
+             */
+            meme_id: string;
+            /**
              * Mention
              * @default
              */
@@ -9407,7 +9523,10 @@ export interface components {
             reply_to: string;
             /** Request Id */
             request_id: string;
-            /** Text */
+            /**
+             * Text
+             * @default
+             */
             text: string;
         };
         /** ShareMessage */
@@ -9526,6 +9645,38 @@ export interface components {
             /** Updated At */
             updated_at: number;
         };
+        /** SocialMediaOptions */
+        SocialMediaOptions: {
+            /**
+             * Bundled
+             * @default false
+             */
+            bundled: boolean;
+            /** Candidates */
+            candidates?: components["schemas"]["SocialMeme"][];
+            /** Mimes */
+            mimes?: string[];
+            /**
+             * Standalone
+             * @default false
+             */
+            standalone: boolean;
+        };
+        /** SocialMeme */
+        SocialMeme: {
+            /** Label */
+            label: string;
+            /** Labels */
+            labels: {
+                [key: string]: unknown;
+            };
+            /** Meme Id */
+            meme_id: string;
+            /** Mime */
+            mime: string;
+            /** Url */
+            url: string;
+        };
         /** SocialMessage */
         SocialMessage: {
             /** At */
@@ -9539,6 +9690,16 @@ export interface components {
             forwarded: boolean;
             /** Id */
             id: string;
+            /**
+             * Meme Id
+             * @default
+             */
+            meme_id: string;
+            /**
+             * Meme Url
+             * @default
+             */
+            meme_url: string;
             /** Mentioned */
             mentioned: boolean;
             /** Name */
@@ -9613,6 +9774,7 @@ export interface components {
         /** SocialThread */
         SocialThread: {
             conversation: components["schemas"]["SocialConversation"];
+            media?: components["schemas"]["SocialMediaOptions"];
             /** Messages */
             messages: components["schemas"]["SocialMessage"][];
             /** Relationship */
@@ -10216,6 +10378,26 @@ export interface components {
              * @default true
              */
             supports_generated_illustration: boolean;
+            /**
+             * Supports Image Only
+             * @default false
+             */
+            supports_image_only: boolean;
+            /**
+             * Supports Image With Text
+             * @default true
+             */
+            supports_image_with_text: boolean;
+            /**
+             * Supports Like
+             * @default false
+             */
+            supports_like: boolean;
+            /**
+             * Supports Native Emoji
+             * @default false
+             */
+            supports_native_emoji: boolean;
         };
         /**
          * VisualSelfAnchorSettings
@@ -34216,6 +34398,26 @@ export interface operations {
             };
         };
     };
+    recent_interactions_api_v1_operations_interactions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InteractionRecord"][];
+                };
+            };
+        };
+    };
     automation_issues_acknowledge_api_v1_operations_issues_acknowledge_post: {
         parameters: {
             query?: never;
@@ -44398,7 +44600,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MemeLabels"];
+                "application/json": components["schemas"]["MemeLabelEdit"];
             };
         };
         responses: {

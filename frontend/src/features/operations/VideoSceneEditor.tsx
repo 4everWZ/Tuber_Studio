@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { apiGet, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
-import type { ReplayStatus } from "../live/replay/model";
+import type { components } from "@/shared/api/schema";
 import type { VideoJobRecord, VideoSceneSpec } from "./videoStudioTypes";
 
+type ReplayStatus = components["schemas"]["ReplayStatus"];
 type Original = NonNullable<VideoSceneSpec["original"]>;
 
 function OriginalPreview({ original, clips }: { original: Original; clips?: ReplayStatus["clips"] }) {
