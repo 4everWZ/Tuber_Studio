@@ -1,14 +1,9 @@
 """Private operator conversation facade assembling L0-L3 chat modules."""
 
-import asyncio
 from contextlib import asynccontextmanager
 
-import httpx
-from fastapi import HTTPException
-
 from ...core.identity import without_model_identity
-from ...core.meter import budgeted_call
-from ...core.store import dump
+from ..owner_model import generate_owner_command
 from . import dispatcher as capability_dispatcher
 from . import router as turn_router
 from .context import ChatContext
@@ -28,7 +23,6 @@ from .models import (
     VideoRange,
     VideoSelection,
     VoiceRoute,
-    chat_model_provider,
     text_generation_slot,
 )
 from .transport import ChatTransport
@@ -105,23 +99,8 @@ class OperatorChat:
     def pending(self):
         return self.context.pending
 
-    async def _model(self, instruction, content, model, *, max_tokens=512, schema=None, background=False):
-        messages = [{"role": "system", "content": instruction}, {"role": "user", "content": dump(content)}]
-        try:
-            slot = self.runtime.offline_generation("background") if background else text_generation_slot(self.runtime)
-            async with slot, asyncio.timeout(90):
-                with without_model_identity():
-                    provider = self.runtime.operation_llm if background else chat_model_provider(self.runtime)
-                    generate = getattr(provider, "generate_operator_json", provider.generate_json)
-                    value = await budgeted_call(
-                        provider,
-                        lambda: generate(messages, schema or model.model_json_schema(), max_tokens=max_tokens),
-                        messages,
-                        max_tokens=max_tokens,
-                    )
-            return model.model_validate(value)
-        except (ValueError, TimeoutError, httpx.HTTPError) as error:
-            raise HTTPException(503, "模型暂时无法理解这条消息，可重试或使用快捷操作。") from error
+    async def _model(self, *args, **kwargs):
+        return await generate_owner_command(self.runtime, *args, **kwargs)
 
     @asynccontextmanager
     async def _generation_slot(self):

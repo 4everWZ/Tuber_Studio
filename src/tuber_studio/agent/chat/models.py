@@ -18,6 +18,8 @@ from ...core.models import StrictModel, content_hash
 from ...operations.facade import OperationScheduleOptions
 from ...persona.characters.front_persona import without_address
 from ..memory_organizer import recall as recall_memory
+from ..owner_model import chat_model_provider as chat_model_provider
+from ..owner_model import text_generation_slot as text_generation_slot
 from .lookup.operator_task_patch import TaskPatch
 from .lookup.personal_agent import CAPABILITIES, Arrangement, ConversationObject
 from .lookup.workshop_lookup import LOOKUP_TOOL, WorkshopLookup
@@ -34,17 +36,6 @@ def verify_call(origin, key, scope):
     if not hmac.compare_digest(bound, origin.scope_signature):
         raise HTTPException(409, "通话授权已变化，请重新开始通话")
 
-
-def chat_model_provider(runtime):
-    """Resolve foreground text chat provider (9B /llm/v1 in runtime; test doubles preserved)."""
-    fn = getattr(runtime, "foreground_chat_llm", None)
-    return fn() if callable(fn) else (getattr(runtime, "chat_llm", None) or runtime.llm)
-
-
-def text_generation_slot(runtime):
-    """Enter strict-priority foreground chat slot, falling back cleanly for minimal test doubles."""
-    fn = getattr(runtime, "chat_text_generation", None)
-    return (fn or runtime.operator_generation)()
 
 _BV = re.compile(r"(?:https://www\.bilibili\.com/video/)?(BV[0-9A-Za-z]{10})/?")
 _MENTIONED_BV = re.compile(r"(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])")

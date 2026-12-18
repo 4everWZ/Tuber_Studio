@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import defaultdict
+from functools import partial
 
+from ..owner_model import generate_owner_command
 from .accounts import Accounts
 from .decision import Decisions
 from .identity import Identities
@@ -30,4 +32,4 @@ class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, Con
         self.wake = asyncio.Event()
         self.work = {}
         self.next_poll = {}
-        self.command_model = None
+        self.command_model = partial(generate_owner_command, runtime)

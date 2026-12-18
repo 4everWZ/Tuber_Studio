@@ -11,7 +11,11 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from ..agent.api import create_workbench_task_runtime as create_task_runtime
+from ..agent.chat.lookup.reply_operations import attach_reply_operations
+from ..agent.memory_organizer.writer import connect_private_writer
+from ..agent.skills import register_remotion_tools
 from ..agent.tasks.tools import register_device_tools
+from ..agent.voice import origin as voice_origin
 from ..core.auth import AuthSessions
 from ..core.authority import acquire_business_writer
 from ..core.config import Settings
@@ -111,8 +115,6 @@ def register_all_routes(
     register_persona_routes(app, settings, runtime, store, comments, memes, auth.require_admin)
     register_agenda_routes(app, runtime, auth.require_admin)
     register_replay_routes(app, runtime, auth.require_admin)
-    runtime.social.command_model = operator_chat._model
-    Interaction(runtime.store)
     register_interaction_routes(app, runtime, auth.require_admin)
     register_social_routes(app, runtime, auth.require_admin)
     register_operations_routes(
@@ -201,6 +203,16 @@ def create_app(
     runtime.browsing = browsing
     runtime.visual_provider = visual
     runtime.tasks = create_task_runtime(runtime, store, browsing)
+    # Owner identity and channel grants must precede every consumer, including headless workers.
+    registry = runtime.plugins.get_registry("channel")
+    runtime.daily_memory.private_owner = runtime.tasks.identity.principal
+    runtime.private_sharing.bind_authority(runtime.tasks.identity, registry)
+    runtime.relationships.bind_channels(registry)
+    Interaction(store)
+    connect_private_writer(runtime)
+    voice_origin.install(store.db)
+    runtime.reply_operations = attach_reply_operations(runtime.tasks, comments, messages)
+    register_remotion_tools(runtime.tasks, runtime=runtime, store=store, browsing=browsing)
 
     release_handle: weakref.finalize | None = None
     lifespan = build_lifespan(

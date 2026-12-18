@@ -109,7 +109,14 @@ class DailyMemoryRepository:
         default = {"enabled": True, "revision": 0}
         legacy = self.store.get(f"memory_preference:{account}:{character}", default)
         if not self.private_owner:
-            return legacy
+            # A detached worker may still see an existing owner opt-out before authority binds.
+            # Preserve legacy-only stores, but never fall back to opt-in past an explicit denial.
+            disabled = self.store.one(
+                """SELECT 1 FROM kv WHERE key GLOB 'owner_memory_preference:*'
+                AND substr(key,-length(?))=? AND json_extract(value,'$.enabled')=0 LIMIT 1""",
+                (f":{character}", f":{character}"),
+            )
+            return {**legacy, "enabled": False} if disabled else legacy
         principal = self.store.get(f"owner_memory_preference:{self.private_owner}:{character}", default)
         return {"enabled": principal["enabled"] and legacy["enabled"],
                 "revision": principal["revision"] + legacy["revision"]}

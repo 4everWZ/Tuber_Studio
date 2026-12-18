@@ -21,7 +21,7 @@ from ...agent.api.owner_memory import (
 )
 from ...agent.chat import OperatorChat
 from ...agent.chat.dispatcher.control_handlers import cancel_control_batch as _cancel_control_batch
-from ...agent.chat.lookup.reply_operations import ReplySelection, attach_reply_operations
+from ...agent.chat.lookup.reply_operations import ReplySelection
 from ...agent.chat.models import ChatTurn, ControlConfirmation
 from ...agent.goals import (
     AlwaysOnGoalRunner,
@@ -41,8 +41,6 @@ from ...agent.memory_organizer.owner_memory import (
     citation,
     private_rows,
 )
-from ...agent.memory_organizer.writer import connect_private_writer
-from ...agent.skills import register_remotion_tools
 from ...agent.voice import avatar as voice_avatar
 from ...agent.voice import origin as voice_origin
 from ...agent.voice import private_call as voice_private_call
@@ -99,11 +97,7 @@ def register_agent_routes(
     guards = call_guards if call_guards is not None else {}
     app.state.call_guards = guards
 
-    connect_private_writer(runtime)
-    voice_origin.install(runtime.store.db)
     operator_chat = OperatorChat(runtime, store, browsing, dynamics)
-    reply_ops = attach_reply_operations(runtime.tasks, comments, messages)
-    register_remotion_tools(runtime.tasks, runtime=runtime, store=store, browsing=browsing)
     register_task_routes(app, runtime.tasks, require_admin)
 
     # --- Operator Chat (14) ---
@@ -399,7 +393,7 @@ def register_agent_routes(
     @app.post(sel_prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def create_reply_selection(body: ReplySelection):
         try:
-            return reply_ops.select(body)
+            return runtime.reply_operations.select(body)
         except ValueError as error:
             raise HTTPException(409, str(error)) from None
 
