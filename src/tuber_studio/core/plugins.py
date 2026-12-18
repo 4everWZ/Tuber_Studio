@@ -28,6 +28,7 @@ PluginDomain = Literal[
     "video_media_slot",
     "video_audio_pack",
     "skill",
+    "activity",
     "live",
 ]
 PluginOrigin = Literal["builtin", "local_dir", "entry_point"]
@@ -364,6 +365,7 @@ class PluginRegistry(Generic[T]):
         fn: Any,
         *args: Any,
         timeout_seconds: float | None = 30.0,
+        mark_success: bool = True,
         **kwargs: Any,
     ) -> IsolationResult:
         """Execute a sync (or coroutine) callable with timeout & exception isolation."""
@@ -397,7 +399,8 @@ class PluginRegistry(Generic[T]):
             self._mark_isolation_failure(plugin_id, reason=type(exc).__name__, error=err)
             return IsolationResult(False, None, err)
 
-        self._mark_isolation_success(plugin_id)
+        if mark_success:
+            self._mark_isolation_success(plugin_id)
         return IsolationResult(True, value, None)
 
     async def arun_isolated(

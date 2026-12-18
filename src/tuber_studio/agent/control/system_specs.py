@@ -17,6 +17,7 @@ from ...core.control_plane import (
 from ...infra.media.control_specs import CACHE_CLEANUP_SPEC, CACHE_CONTROL_SPECS
 from ...live.facade import live_facade
 from ...operations import facade as ops_facade
+from ..agenda.control_specs import AGENDA_CONTROL_SPECS
 from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
 from ..skills.control_specs import VIDEO_CONTROL_SPECS, VIDEO_SUBMISSION_SPEC
 
@@ -464,6 +465,7 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
 
 
 _POLICIES = {
+    "agenda": AGENDA_CONTROL_SPECS,
     "heartbeat": HEARTBEAT_CONTROL_SPECS,
     "cache": CACHE_CONTROL_SPECS,
     "remotion_skill": VIDEO_CONTROL_SPECS,
@@ -478,6 +480,8 @@ def _policy_snapshot(runtime: Any) -> dict[str, Any]:
         if not callable(read):
             continue
         policy = read()
+        if hasattr(policy, "model_dump"):
+            policy = policy.model_dump(mode="json")
         for spec in specs:
             if spec.risk_tier != "T2":
                 key = spec.model_binding.split(".", 1)[1]
@@ -835,6 +839,8 @@ def apply_runtime_plugin_update(
         if config is not None:
             hub.set_config(domain, plugin_id, config)
 
+    if domain == "activity" and (agenda := getattr(runtime, "agenda", None)):
+        agenda.wake()
     updated_meta = next((m for m in registry.list_meta() if m.id == plugin_id), meta)
     updated_health = next((h for h in registry.list_health() if h.plugin_id == plugin_id), None)
     updated_config = registry.get_config(plugin_id) if callable(getattr(registry, "get_config", None)) else {}

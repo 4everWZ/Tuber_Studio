@@ -33,6 +33,8 @@ MAX_MODULE_LINES = 1000
 # Core orchestrators that must remain decoupled from concrete plugin implementations.
 # Modules scheduled for Phases 2-4 are skipped gracefully until created on disk.
 CORE_ORCHESTRATORS: tuple[str, ...] = (
+    "agent/agenda/service.py",
+    "agent/agenda/planning.py",
     "agent/heartbeat/service.py",
     "agent/heartbeat/digest.py",
     "agent/heartbeat/observation_hook.py",
@@ -144,6 +146,9 @@ def _resolve_import_from_targets(
 
 
 def _forbidden_plugin_prefix(target_module: str) -> str | None:
+    for module in ("agent.skills.video_activity", "live.session.agenda", "operations.agenda"):
+        if target_module == f"{PACKAGE_NAME}.{module}" or target_module.startswith(f"{PACKAGE_NAME}.{module}."):
+            return module
     for prefix in CONCRETE_PLUGIN_PACKAGE_PREFIXES:
         if target_module.startswith(f"{prefix}."):
             remainder = target_module[len(prefix) + 1 :]
