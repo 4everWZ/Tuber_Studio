@@ -1,14 +1,10 @@
 """Exercise the built automation page with an isolated scheduler and offline providers."""
 
-import asyncio
-import socket
 from datetime import date, timedelta
 
-import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
-from tests.support.fake_bilibili import ControlledPlatform
-from tuber_studio.app import create_app
+from tests.support.agenda_browser import run_schedule_studio
 
 SCHEDULES = "/api/v1/operations/automation/schedules"
 
@@ -63,27 +59,12 @@ def check_schedule_form(origin, token):
             expect(banner).to_have_count(0)
             expect(summary).to_contain_text("晚间计划")
             expect(summary).to_contain_text("自动停止")
+            page.goto("about:blank")
+            page.close()
             context.close()
         finally:
             browser.close()
 
 
-async def test_schedule_expiry_form_roundtrip(settings, monkeypatch):
-    token = "isolated-schedule-browser"
-    monkeypatch.setenv("TUBER_ADMIN_TOKEN", token)
-    settings.admin_token = token
-    settings.data["features"]["live_enabled"] = False
-    app = create_app(settings, adapter=ControlledPlatform())
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
-        running = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            while not server.started:
-                if running.done():
-                    await running
-                await asyncio.sleep(0.02)
-            await asyncio.to_thread(check_schedule_form, f"http://127.0.0.1:{listener.getsockname()[1]}", token)
-        finally:
-            server.should_exit = True
-            await running
+def test_schedule_expiry_form_roundtrip(settings, monkeypatch):
+    run_schedule_studio(settings, monkeypatch, check_schedule_form)
