@@ -107,6 +107,7 @@ def test_plugin_wiring_registers_observation_plugins_and_keeps_fictional_off(set
     ids = {meta.id for meta in registry.list_meta()}
     assert ids == {
         "system_evolution", "ai_feeds", "bilibili_sightings", "operator_drop", "fictional_life",
+        "business_calendar",
         "desktop_perception",
     }
     assert registry.is_enabled("fictional_life") is False

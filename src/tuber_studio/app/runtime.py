@@ -105,7 +105,6 @@ class Runtime:
         self.voices = VoiceService(settings)
         self.daily_memory = DailyMemoryService(store)
         self.activity_state = AlwaysOnActivityService(store)
-        self.fictional_life = FictionalLifeService(store)
         self.unified_memory = UnifiedMemoryStore(store)
         self.private_sharing = PrivateSharing(store, self.daily_memory, self.unified_memory)
         self.episodic_fts = EpisodicFtsIndex(store)
@@ -127,6 +126,7 @@ class Runtime:
         )
         self.live_facade = create_live_facade(self.live)
         self.plugins = build_runtime_plugin_hub(self)
+        self.fictional_life = FictionalLifeService(store, calendar=self.plugins.get_registry("observation").calendar)
         self.visual_provider = None
         self.tool_registry = build_default_tool_registry(
             daily_memory=self.daily_memory,

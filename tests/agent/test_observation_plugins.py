@@ -134,6 +134,7 @@ async def test_registry_registers_builtins_and_isolates_failures(store):
         "bilibili_sightings",
         "operator_drop",
         "fictional_life",
+        "business_calendar",
         "desktop_perception",
     }
     assert registry.is_enabled("fictional_life") is False

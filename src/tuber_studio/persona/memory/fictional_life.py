@@ -63,8 +63,9 @@ class LifeSource(StrictModel):
 
 
 class FictionalLifeService:
-    def __init__(self, store):
+    def __init__(self, store, *, calendar=calendar_opportunities):
         self.store = store
+        self.calendar = calendar
         self._locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS fictional_life_windows(
@@ -163,7 +164,7 @@ class FictionalLifeService:
                 return dict(row)
             if not still_authorized():
                 raise PermissionError("角色生活的执行授权已变化。")
-            opportunities = calendar_opportunities(now, timezone)
+            opportunities = self.calendar(now, timezone)
             source_data = [LifeSource.model_validate(source).model_dump() for source in sources]
             owner_tainted = any(source["scope"] != "public" for source in source_data)
             public_allowed = bool(public_allowed and not owner_tainted)

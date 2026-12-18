@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -117,6 +118,19 @@ class ObservationContext(StrictModel):
     cursor: str | None = None
     config: dict[str, Any] = Field(default_factory=dict)
     extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class CalendarOpportunity(StrictModel):
+    id: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=80)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    source: str = Field(pattern=r"^https://", max_length=400)
+    timezone: str = Field(min_length=1, max_length=80)
+
+
+@runtime_checkable
+class CalendarSource(Protocol):
+    def calendar(self, now: datetime, timezone: str) -> list[CalendarOpportunity]: ...
 
 
 class OwnerExperience(StrictModel):

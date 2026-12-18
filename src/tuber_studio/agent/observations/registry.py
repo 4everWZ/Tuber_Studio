@@ -5,9 +5,12 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ...core.observations import (
     DESKTOP_PERCEPTION,
+    CalendarOpportunity,
+    CalendarSource,
     CapabilityObserver,
     DesktopObservationEvent,
     ObservationContext,
@@ -21,6 +24,7 @@ from ...core.plugins import PluginMeta, PluginRegistry
 from ...persona.memory.observations import ObservationLedger, assert_safe_observation_text, observation_policy
 from .ai_feeds import AIFeedsPlugin
 from .bilibili_sightings import BilibiliSightingsPlugin
+from .business_calendar import BusinessCalendarPlugin
 from .desktop_perception import DesktopPerceptionPlugin
 from .fictional_life_adapter import FictionalLifePlugin
 from .operator_drop import OperatorDropPlugin
@@ -32,6 +36,29 @@ class ObservationPluginRegistry(PluginRegistry[ObservationSourcePlugin]):
 
     def __init__(self, *, store: Any = None) -> None:
         super().__init__("observation", store=store)
+
+    def calendar(self, now, timezone: str) -> list[dict[str, str]]:
+        """Dates are opportunities only. No ledger entry or publishing side effect."""
+        if not observation_policy(self.store).enabled:
+            return []
+        day = now.astimezone(ZoneInfo(timezone)).date().isoformat()
+
+        def read(source: CalendarSource):
+            values = [CalendarOpportunity.model_validate(v) for v in source.calendar(now, timezone)]
+            for value in values:
+                assert_safe_observation_text(value.title, field_name="title")
+                if value.date != day or value.timezone != timezone:
+                    raise ValueError("日历来源与业务日期不一致")
+            return values
+
+        result = {}
+        for plugin in self.enabled_plugins():
+            if "calendar" in plugin.meta.capabilities and isinstance(plugin, CalendarSource):
+                outcome = self.run_isolated(plugin.meta.id, read, plugin, timeout_seconds=None)
+                if outcome.ok:
+                    for item in outcome.result:
+                        result.setdefault(item.id, item.model_dump())
+        return list(result.values())
 
     def owner_experiences(
         self, *, character_id: str, account_id: str, now: float | None = None,
@@ -236,6 +263,7 @@ def register_builtin_observation_plugins(
             store=resolved_store,
         ),
         DesktopPerceptionPlugin(resolved_ledger),
+        BusinessCalendarPlugin(),
     )
     return [registry.register(plugin, replace=replace) for plugin in plugins]
 
