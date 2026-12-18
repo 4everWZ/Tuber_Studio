@@ -156,7 +156,7 @@ class VideoEvolution(Experiments, Feedback):
         if (
             self.skill.planner_fn
             or not callable(getattr(llm, "generate_json", None))
-            or all(t.clip_id for t in topics)
+            or (all(t.clip_id for t in topics) and not self.skill.environment_status()["omni_llm"]["ready"])
         ):
             return EditorialChoice(
                 id=topics[0].id,

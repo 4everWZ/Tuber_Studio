@@ -335,6 +335,11 @@ async def test_director_can_choose_or_decline_but_cannot_import_new_evidence(run
     assert (await editor.choose(slate)).id == selected.id
     reply["id"] = ""
     assert not (await editor.choose(slate)).id
+    clips = [topic.model_copy(update={"clip_id": str(i)}) for i, topic in enumerate(slate)]
+    monkeypatch.setattr(rt.remotion_skill, "environment_status", lambda: {"omni_llm": {"ready": True}})
+    assert not (await editor.choose(clips)).id
+    monkeypatch.setattr(rt.remotion_skill, "environment_status", lambda: {"omni_llm": {"ready": False}})
+    assert (await editor.choose(clips)).id == clips[0].id
     reply["id"] = "made_up"
     with pytest.raises(ValueError, match="绑定"):
         await editor.choose(slate)
@@ -357,3 +362,41 @@ def test_comparison_cannot_mix_voice_inputs_or_template_versions(studio):
     ready(rt, variant["id"], b"comparison")
     rt.remotion_skill._update_job(variant["id"], manifest_json=dump({"voice_key": "different-voice"}))
     assert not client.get(url + "/evolution").json()["experiments"][0]["can_vote"]
+
+
+async def test_passing_on_a_slate_does_not_consume_first_source(runtime, monkeypatch):
+    from tuber_studio.agent.skills.creation.models import Brief, EditorialChoice
+
+    rt = runtime
+    await rt.agenda.close()
+    skill = rt.remotion_skill
+    monkeypatch.setattr(skill, "_account_id", lambda: "100")
+    skill.planner_fn = script
+    editor = rt.video_evolution
+    editor.add_brief(Brief(topic="昨天的纸船", evidence="观察不同纸张的吸水速度"))
+    original = next(item for item in editor.opportunities() if item.topic == "昨天的纸船")
+    plugin = rt.plugins.get_registry("activity").get("video")
+    ctx = ActivityContext(
+        account_id="100",
+        character_id=rt.character["id"],
+        character_version=rt.character["version"],
+        now=time.time(),
+        timezone="Asia/Taipei",
+        allowed=True,
+        fixed=False,
+        occurrence="",
+    )
+
+    async def abstain(_):
+        return EditorialChoice(id="", question="", development="", audience="", reason="今天先不做")
+
+    monkeypatch.setattr(editor, "choose", abstain)
+    await plugin.advance(ctx)
+    assert (await plugin._task).ok
+    assert not plugin.inspect(ctx).demand
+    fixed = ctx.model_copy(update={"occurrence": "next", "fixed": True})
+    assert original in plugin._next(fixed)[0].topics
+    editor.add_brief(Brief(topic="今天的冰块", evidence="比较不同表面的融化速度"))
+    fresh = ctx.model_copy(update={"now": time.time()})
+    assert original in plugin._next(fresh)[0].topics
+    assert not skill.list_jobs()

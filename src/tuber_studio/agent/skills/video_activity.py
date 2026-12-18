@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...core.activity import ActivityContext, ActivityOffer
+from ...core.models import content_hash
 from ...core.plugins import PluginMeta
 from ...core.video_creation import Topic
 from .remotion_original import original_only
@@ -20,6 +21,11 @@ class _Work:
     job_id: str = ""
     revision: float = 0
     topics: tuple[Topic, ...] = ()
+
+
+def _declined_key(ctx: ActivityContext, topics) -> str:
+    """A pass is specific to the offered choices. Never spend an individual source on a pass."""
+    return "declined:" + content_hash([ctx.occurrence, [topic.model_dump() for topic in topics]])
 
 
 def _scope(ctx: ActivityContext) -> tuple[str, str, int]:
@@ -124,6 +130,8 @@ class VideoActivityPlugin:
             clips = [t for t in topics if t.clip_id]
             if clips:
                 topics = clips
+        if _declined_key(ctx, topics) in used:
+            return None, "idle", "本轮没有想做的题目，等待新材料或下一场"
         return _Work("planning", topics[0].id, topics=tuple(topics)), "", ""
 
     def _missing(self, work: _Work) -> str:
@@ -228,7 +236,8 @@ class VideoActivityPlugin:
         if not self._matches(ctx) or self._next(ctx)[0] != work:
             return None, work
         if not choice or not choice.id:
-            self._checkpoint(ctx, work, "declined", "")
+            declined = _Work("planning", _declined_key(ctx, work.topics))
+            self._checkpoint(ctx, declined, "declined", "")
             return None, work
         topic = next(item for item in work.topics if item.id == choice.id)
         work = _Work("planning", topic.id, topics=work.topics)
