@@ -1,0 +1,237 @@
+"""Quality checks and version-bound publication with local fixtures and no platform writes."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.support.operations_helpers import ControlledPlatform
+from tuber_studio.agent.skills.remotion_audio_qc import probe_rendered_video, validate_qc_probe
+from tuber_studio.agent.skills.remotion_inputs import inspect_render_inputs
+from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill
+from tuber_studio.app import create_app
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires FFmpeg")
+@pytest.mark.parametrize(("amplitude", "issue"), [(0, "静音"), (0.25, None), (1.25, "削波")])
+async def test_decoded_frames_and_audio_peaks(tmp_path, amplitude, issue):
+    output = tmp_path / "sample.mkv"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32:rate=10:duration=1",
+        "-f", "lavfi", "-i", f"aevalsrc={amplitude}*sin(440*2*PI*t):d=1:s=24000",
+        "-c:v", "ffv1", "-c:a", "pcm_f32le", str(output),
+    ], check=True, timeout=10)
+    probe = await probe_rendered_video(output, expected_duration=1, dry_run=False)
+    qc = validate_qc_probe(probe, output, 1, expected_frames=10)
+    assert qc["decoded_frames"] == 10
+    assert qc["passed"] == (issue is None)
+    if issue:
+        assert issue in " ".join(qc["issues"])
+    else:
+        missing = validate_qc_probe(probe, output, 1, expected_frames=11)
+        assert not missing["passed"] and "帧数" in missing["issues"][0]
+    json.dumps(qc, allow_nan=False)
+
+
+def test_original_without_captions_requires_matching_source_and_staged_bytes(tmp_path):
+    public = tmp_path / "public"
+    public.mkdir()
+    (public / "narration.wav").write_bytes(b"original track")
+    clip = public / "cut.mp4"
+    clip.write_bytes(b"verified")
+    original = {"video_file": clip.name, "asset_id": "recording",
+                "stamp": [clip.stat().st_size, clip.stat().st_mtime_ns]}
+    scene = {"scene_id": "a", "original": original, "start_frame": 0, "duration_frames": 10}
+    props = {"scenes": [scene], "cues": [], "totalFrames": 10, "fps": 10}
+    manifest = {"scenes": [scene], "cues": [], "total_frames": 10, "fps": 10}
+    assert not inspect_render_inputs(tmp_path, manifest, props)["issues"]
+    altered = props | {"scenes": [scene | {"original": original | {"asset_id": "other"}}]}
+    assert "原声" in inspect_render_inputs(tmp_path, manifest, altered)["issues"][0]
+    clip.write_bytes(b"changed bytes")
+    assert "版本" in inspect_render_inputs(tmp_path, manifest, props)["issues"][0]
+
+
+@pytest.fixture
+async def rendered(settings, tmp_path, monkeypatch):
+    runtime = create_app(settings, adapter=ControlledPlatform()).state.runtime
+    runtime.account.credentials = {"sessdata": "fixture-session", "csrf": "fixture-csrf", "uid": "100"}
+    await runtime.account.account_id()
+
+    async def no_upload(**kwargs):
+        pytest.fail("unexpected platform write")
+
+    async def renderer(cmd, cwd, timeout):
+        Path(cmd[cmd.index("render") + 2]).write_bytes(b"same bytes on every render")
+        return 0, "", ""
+
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", no_upload)
+    skill = RemotionVideoSkill(
+        runtime, runtime.store, renders_root=tmp_path, subprocess_runner=renderer,
+        ffprobe_runner=lambda _, duration: {"has_video": True, "has_audio": True, "duration_seconds": duration},
+    )
+    key = skill.plan_operations_recap({
+        "title": "回放样片", "period_label": "回放时段", "watched_videos": 2,
+        "public_comments": 1, "public_dynamics": 0,
+    })["job_id"]
+    await skill.generate_remotion_project({"job_id": key, "tts_mode": "dry_run"})
+    result = await skill.render_remotion_video({"job_id": key})
+    assert result["ok"] and result["qc_report"]["generated"]
+    return skill, key
+
+
+def _review_body(skill, key):
+    review = skill.review_state(skill.get_job(key))
+    return {
+        "decision": "approved", "narrative": True, "visuals": True, "audio": True,
+        "expected_content_hash": review["content_hash"], "version": review["version"],
+    }
+
+
+async def test_review_bindings_persist_and_invalidate_even_for_identical_rerender(rendered):
+    skill, key = rendered
+    job = skill.get_job(key)
+    gate = skill.publication_gate(job)
+    assert not gate["can_publish"] and not gate["can_auto_publish"]
+    assert not skill.review_state(job)["deliverable"]
+    body = _review_body(skill, key)
+    args = {"job_id": key, "approved": True, "expected_version": body["version"],
+            "expected_content_hash": body["expected_content_hash"]}
+    with pytest.raises(ValueError, match="复看"):
+        await skill.stage_or_publish_bilibili_video(args, require_review=True)
+    with pytest.raises(ValueError, match="声音"):
+        skill.review_cut(key, body | {"audio": False})
+    skill.review_cut(key, body | {"decision": "returned", "audio": False, "note": "声音太小"})
+    assert "退回" in skill.publication_gate(skill.get_job(key))["auto_reason"]
+    with pytest.raises(ValueError, match="退回"):
+        await skill.stage_or_publish_bilibili_video(args)
+    assert skill.review_cut(key, body)["deliverable"]
+    restarted = RemotionVideoSkill(skill.runtime, skill.store, renders_root=skill.renders_root.parent)
+    restored = restarted.publication_gate(restarted.get_job(key))
+    assert restored["can_publish"], restored["reason"]
+    assert restarted.review_state(restarted.get_job(key))["history"][1]["note"] == "声音太小"
+    skill.update_job_plan(key, {"summary": "新的简介会改变投稿内容"})
+    assert skill.review_state(skill.get_job(key))["status"] == "stale"
+    with pytest.raises(ValueError, match="版本"):
+        await skill.stage_or_publish_bilibili_video(args, require_review=True)
+    updated = _review_body(skill, key)
+    skill.review_cut(key, updated)
+    render = await skill.render_remotion_video({"job_id": key})
+    assert render["content_hash"] == body["expected_content_hash"]
+    assert render["version"] != updated["version"]
+    with pytest.raises(ValueError, match="版本"):
+        skill.review_cut(key, updated)
+    assert not skill.review_state(skill.get_job(key))["deliverable"]
+
+
+async def test_verified_manual_submission_blocks_account_swap_and_last_moment_withdrawal(rendered, monkeypatch):
+    skill, key = rendered
+    body = _review_body(skill, key)
+    skill.review_cut(key, body)
+    args = {"job_id": key, "approved": True, "expected_version": body["version"],
+            "expected_content_hash": body["expected_content_hash"]}
+    credentials = skill.runtime.account.credentials
+    skill.runtime.account.credentials = credentials | {"uid": "200"}
+    reason = skill.publication_gate(skill.get_job(key))["reason"]
+    assert "绑定账号" in reason
+    with pytest.raises(ValueError, match=reason):
+        await skill.stage_or_publish_bilibili_video(args, require_review=True)
+    skill.runtime.account.credentials = credentials
+    withdrawn = False
+
+    def assert_sources(job):
+        if withdrawn:
+            raise ValueError("素材已撤回")
+
+    async def withdraw(**kwargs):
+        nonlocal withdrawn
+        withdrawn = True
+        async with kwargs["submission_guard"]():
+            pytest.fail("withdrawn material reached submit")
+
+    monkeypatch.setattr(skill.runtime, "video_evolution", SimpleNamespace(assert_sources=assert_sources), raising=False)
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", withdraw)
+    result = await skill.stage_or_publish_bilibili_video(args, require_review=True)
+    assert result["error"] == skill.publication_gate(skill.get_job(key))["reason"] == "素材已撤回"
+    assert not skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+
+
+async def test_missing_media_and_bad_subtitle_block_before_encoding(rendered):
+    skill, key = rendered
+    folder = Path(skill.get_job(key)["project_dir"])
+
+    def broken_probe(*args):
+        raise ValueError("解码异常")
+
+    skill.ffprobe_runner = broken_probe
+    failed = await skill.render_remotion_video({"job_id": key})
+    assert failed["status"] == "qc_failed" and failed["qc_report"]["generated"]
+    assert Path(failed["output_path"]).is_file()
+    assert not skill.review_state(skill.get_job(key))["deliverable"]
+    props_file = folder / "props.json"
+    props = json.loads(props_file.read_text(encoding="utf-8"))
+    props["cues"][0]["start_frame"] = -1
+    props_file.write_text(json.dumps(props), encoding="utf-8")
+    (folder / "public/narration.wav").unlink()
+    result = await skill.render_remotion_video({"job_id": key})
+    assert result["status"] == "qc_failed" and not result["qc_report"]["generated"]
+    assert "字幕" in result["error"] and "narration.wav" in result["qc_report"]["missing_assets"]
+    assert not skill.publication_gate(skill.get_job(key))["can_publish"]
+
+
+async def test_submission_rechecks_revocation_and_uncertain_resolution(rendered, monkeypatch):
+    skill, key = rendered
+    skill.configure_policy({"publish_mode": "auto_publish", "auto_publish_enabled": True})
+    calls = []
+
+    def manual_only(plan, *, automatic=False):
+        if automatic:
+            raise ValueError("旧高光没有自动授权")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(skill, "verify_original_media", manual_only)
+        assert "旧高光" in skill.publication_gate(skill.get_job(key), scheduled=True)["auto_reason"]
+
+    async def send(**kwargs):
+        if not calls:
+            skill.configure_policy({"auto_publish_enabled": False})
+        calls.append("upload")
+        async with kwargs["submission_guard"]():
+            calls.append("submit")
+            raise TimeoutError("no receipt")
+
+    async def readback(receipt, account_id):
+        assert receipt["aid"] == 123 and account_id == "100"
+        return {"state": "public_visible"}
+
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", send)
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.verify_bilibili_video_publication", readback)
+    args = {"job_id": key, "publish_mode": "auto_publish"}
+    assert skill.publication_gate(skill.get_job(key), scheduled=True)["can_auto_publish"]
+    revoked = await skill.stage_or_publish_bilibili_video(args, scheduled_guard=lambda: None)
+    assert "自动投稿" in revoked["error"] and calls == ["upload"]
+    assert not skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+
+    skill.configure_policy({"auto_publish_enabled": True})
+    lost = await skill.stage_or_publish_bilibili_video(args, scheduled_guard=lambda: None)
+    assert lost["status"] == "publish_uncertain" and not lost["publication_id"]
+    assert skill.publication_gate(skill.get_job(key))["readback_only"]
+    assert (await skill.stage_or_publish_bilibili_video(args))["action"] == "blocked_uncertain"
+    ops = skill.runtime.browsing.operations
+    attempt = ops.get_attempt(lost["write_token"])
+    ops.reconcile_attempt(lost["write_token"], account_id="100", binding=attempt["binding"], receipt={"aid": 123})
+    found = await skill.refresh_video_publication(key)
+    assert found["publication_id"] == "123" and found["platform_state"] == "public_visible"
+    assert (await skill.stage_or_publish_bilibili_video(args))["action"] == "already_published"
+    duplicate = skill.plan_operations_recap({
+        "title": "相同成片另一副本", "period_label": "回放时段", "watched_videos": 2,
+        "public_comments": 1, "public_dynamics": 0,
+    })["job_id"]
+    await skill.generate_remotion_project({"job_id": duplicate, "tts_mode": "dry_run"})
+    await skill.render_remotion_video({"job_id": duplicate})
+    assert skill.publication_gate(skill.get_job(duplicate))["readback_only"]
+    assert (await skill.refresh_video_publication(duplicate))["publication_id"] == "123"
+    assert skill.get_job(duplicate)["write_token"] == lost["write_token"]
+    assert calls == ["upload", "upload", "submit"]

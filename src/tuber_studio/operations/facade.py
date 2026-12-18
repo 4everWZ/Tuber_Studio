@@ -8,15 +8,8 @@ import time
 from ..core.control_plane import ControlScope
 from ..persona.assets.illustration_policy import IllustrationPolicy
 from .activity import acknowledge_issues, activity, clear_issues, history, issue_history
-from .channels.attachments.attachments import (
-    checked_image,
-    comment_payload,
-    image_scope,
-    row_ref,
-)
-from .channels.attachments.attachments import (
-    decision as image_decision,
-)
+from .channels.attachments.attachments import checked_image, comment_payload, image_scope, row_ref
+from .channels.attachments.attachments import decision as image_decision
 from .channels.comments.assignment import CommentOrder, assign_comment
 from .channels.comments.assignment import receipt_view as comment_assignment_receipt
 from .channels.comments.timeline import (
@@ -31,11 +24,7 @@ from .channels.direct_messages import MessagePolicy
 from .channels.dynamics import DynamicsPolicy
 from .channels.dynamics.observation_sources import promote_observation_to_dynamic_draft
 from .control_specs import OPERATIONS_INTERNAL_ONLY_FIELDS, OperationsControlProvider
-from .inbox.activity_feed import (
-    ActivityFeedCollector,
-    messages_center_view,
-    resolve_activity_route,
-)
+from .inbox.activity_feed import ActivityFeedCollector, messages_center_view, resolve_activity_route
 from .kernel.caption_corrections import CORRECTED_VIDEOS, corrected_caption
 from .kernel.control import OperationsPolicy, canonical_intent
 from .kernel.feedback import FeedbackPublication
@@ -796,6 +785,17 @@ def _operations_host(target):
     return getattr(raw, "operations", raw)
 
 
+def assert_video_write_allowed(target, *, account_id, character, automatic, scheduled):
+    """Read-only preflight. Scheduled closeouts have an independent grant, checked again by reserve."""
+    ops = _operations_host(target)
+    if ops is None or not hasattr(ops, "assert_allowed"):
+        raise ValueError("OperationsControl 未就绪，无法预约平台投稿")
+    if scheduled:
+        return ops.assert_review_writable(account_id)
+    return ops.assert_allowed(automatic=automatic, channel="video_publish", account_id=account_id,
+                              character=character)
+
+
 def reserve_write_attempt(
     target,
     *,
@@ -873,7 +873,8 @@ def find_write_attempt_by_intent(target, *, account_id: str, character_id: str, 
     if not _facade_table_exists(store, "operation_write_attempts"):
         return None
     row = store.one(
-        "SELECT token, status, resolved_status, receipt, error, started_at FROM operation_write_attempts "
+        "SELECT w.token,status,resolved_status,COALESCE(r.receipt,w.receipt) AS receipt,error,started_at "
+        "FROM operation_write_attempts w LEFT JOIN operation_write_resolutions r ON r.token=w.token "
         "WHERE account_id=? AND character_id=? AND intent=? ORDER BY started_at DESC LIMIT 1",
         (str(account_id or ""), str(character_id or ""), intent),
     )
@@ -885,6 +886,7 @@ def find_write_attempt_by_intent(target, *, account_id: str, character_id: str, 
 
 
 __all__ = [
+    "assert_video_write_allowed",
     "BrowsingPolicy",
     "CommentOrder",
     "assign_comment",

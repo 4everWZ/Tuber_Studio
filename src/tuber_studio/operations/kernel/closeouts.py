@@ -350,8 +350,10 @@ class OperationCloseouts:
                 job_id = skill.plan_operations_recap(brief, job_key=row["id"])["job_id"]
                 self._save(row["id"], video_job_id=job_id)
                 job = skill.get_job(job_id)
-            if job["status"] not in {"rendered", "ready_for_review"}:
-                if job["status"] != "project_ready":
+            render_version = None
+            if job["status"] not in {"rendered", "ready_for_review", "publish_failed"}:
+                reusable = job["status"] in {"render_failed", "qc_failed"} and job.get("manifest")
+                if job["status"] != "project_ready" and not reusable:
                     await skill.generate_remotion_project({"job_id": job_id})
                 self._guard(row)
                 if not manual and clock() >= row["video_end_at"]:
@@ -363,8 +365,11 @@ class OperationCloseouts:
                     return
                 if not render.get("ok"):
                     raise ValueError(render.get("error") or "视频渲染或质检失败")
+                render_version = render.get("version")
                 if render.get("content_hash") and (skill.get_job(job_id) or {}).get("content_hash") != render["content_hash"]:
                     raise ValueError("复盘成片已变更，请手动处理")
+            else:
+                render_version = skill.review_state(job)["version"]
             self._guard(row)
             manual = manual or bool(self._row(row["id"])["video_requested"])
         except Exception as error:
@@ -388,6 +393,8 @@ class OperationCloseouts:
                 args = {"job_id": job_id, "publish_mode": "auto_publish"}
                 if job.get("content_hash"):
                     args["expected_content_hash"] = job["content_hash"]
+                if render_version:
+                    args["expected_version"] = render_version
                 result = await skill.stage_or_publish_bilibili_video(
                     args, scheduled_guard=assert_window,
                 )

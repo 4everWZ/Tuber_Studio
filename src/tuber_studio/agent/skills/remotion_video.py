@@ -237,6 +237,7 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
                 if col_name not in existing_cols:
                     self.store.db.execute(f"ALTER TABLE remotion_video_jobs ADD COLUMN {col_name} {col_def}")
 
+            self._install_review_storage()
             self.store.db.execute(
                 "CREATE TABLE IF NOT EXISTS remotion_fork_audio("
                 "job_id TEXT PRIMARY KEY REFERENCES remotion_video_jobs(id) ON DELETE CASCADE,"

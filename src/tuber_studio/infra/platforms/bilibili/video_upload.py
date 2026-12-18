@@ -44,7 +44,9 @@ def video_receipt_ids(receipt) -> dict[str, str | int]:
     return result
 
 
-async def verify_bilibili_video_publication(receipt, account_id: str, *, client: httpx.AsyncClient | None = None):
+async def verify_bilibili_video_publication(
+    receipt, account_id: str, *, client: httpx.AsyncClient | None = None, include_stats: bool = False,
+):
     """Read the exact creator-center receipt through the anonymous video page API."""
     ids = video_receipt_ids(receipt)
     if not ids:
@@ -82,7 +84,15 @@ async def verify_bilibili_video_publication(receipt, account_id: str, *, client:
         return {"state": "mismatch", "reason": "页面投稿编号或作者与提交回执不一致"}
     url = (f"https://www.bilibili.com/video/{found['bvid']}" if "bvid" in found else
            f"https://www.bilibili.com/video/av{found['aid']}")
-    return {"state": "public_visible", "url": url}
+    result = {"state": "public_visible", "url": url}
+    if include_stats or isinstance(row.get("stat"),dict):
+        stats = row.get("stat") if isinstance(row.get("stat"), dict) else {}
+        result["metrics"] = {
+            key: stats[key] for key in ("view", "like", "coin", "favorite", "share", "reply", "danmaku")
+            if type(stats.get(key)) is int and stats[key] >= 0
+        }
+        result["ids"] = found
+    return result
 
 _PARENT_TO_HUMAN_TYPE2: dict[int, int] = {
     181: 1001, 11: 1001, 23: 1001, 5: 1002, 3: 1003, 129: 1004,
