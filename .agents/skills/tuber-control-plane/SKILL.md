@@ -25,4 +25,6 @@ pnpm --dir frontend run check:openapi
 pnpm --dir frontend run typecheck
 ```
 
+新增可编辑资源按[资源控制规范](../../../docs/specs/foundation/control-plane.md#号主授权的资源设计与编辑)走领域插件与受限提案。用 `tests/architecture/test_resource_plugins.py`、`tests/app/test_resource_control.py` 守住无 Chat 装配、字段边界、撤权再授权、回执恢复和私有反馈。首个实现的跨入口验收在 `tests/browser/resource_edit_acceptance.py`。
+
 根据变更选择浏览器入口。工作台写入后从 Chat 或 API 查询，再反向修改，刷新页面并重启隔离服务。核验冲突、无权提交和实际执行端读取的有效配置。把永久行为写回原规范，把未实测的设备或平台事项保留在 [当前计划](../../../docs/plans/current.md)。

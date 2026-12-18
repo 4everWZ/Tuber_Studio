@@ -44,6 +44,29 @@
 | **T1（高影响 / 启停 / 排班 / 公开记忆）** | 启动或优雅收尾直播会话（`live.session.start` / `live.session.wind_down`）、开启自主运营（`operations.automation.start`）、创建定时排班（`live.schedule.create` / `operations.schedules.create`）、写入或更新**公开记忆**（`persona.memory.public.save` / `memory.public.update`）。 | 生成 `ControlPlanPreview` 并绑定 `optimistic_scope_hash`，暂停等待号主确认；`memory.public.*` 在预览阶段通过 `preview_value()` 写入脱敏后的精确公开文本到 `diff.after`，确认后按同一脱敏文本写入 `UnifiedMemoryStore(scope="public")`；取消通过 `control-cancel` 幂等作废待确认预览且零副作用。 | `control_confirmation`：支持双作用域切换（`仅本次有效` / `永久设置`，当全部执行项均同时允许时）、逐项勾选框、可读中文 Before → After 差异列表（区分总开关关闭基线）、「确认执行所选项」「刷新状态」与「取消」按钮；取消后转入`已取消`终态。 |
 | **T2（高危 / 凭据 / 自动发布 / 清库）** | 所有 `*_auto_publish` / `auto_send` 自动外发开关、Gateway/API 凭据（`system.provider_credentials`）、网关地址（`system.gateway_endpoint`）、B 站登录（`system.bilibili_login`）、号主绑定（`system.owner_binding`）、清库（`system.database_cleanup`）、长期记忆/历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）。 | **严禁经聊天自动或半自动执行**；混合批次中将 T2 操作拆入 `blocked_t2_ops` 并附上 `settings_href`，其余 T0/T1 正常编排预览/执行；纯 T2 请求直接拦截。 | 在 `control_receipt` / `control_confirmation` 中提示未执行项与跳转入口，或渲染独立 `control_t2_blocked` 卡片，直达 `#settings` / `#automation` / `#accounts`。 |
 
+### 号主授权的资源设计与编辑
+
+资源插件与通用设置共用风险分级、预览、乐观锁、审计和 `control_updated` 通知。可编辑资源必须声明 `ResourcePlugin` 和所属域的 `ControlFieldSpec`。首个实现是 `persona/characters/` 的 `character_card`，控制目标 `persona.card.edit` 是 T1 操作。确认时只把服务器保存的提案编号交给专属 provider。通用设置编译器无法直接构造这个操作。角色可以自主选择设计内容，权限、确认与应用结果由服务端判断。
+
+1. **入口和范围。** `app/plugin_wiring.py` 装配领域插件和号主命令技能。工坊普通 Chat 只处理经过服务端核验、能够定位目标的当前指令。转述、混合上下文、语音、临时会话和社交通道不能用这项技能提交修改。工作台使用管理接口。角色卡限当前激活的卡片，创作字段来自插件目录。指定字段时模型只看到所选字段、现值和目标。指定原文及撤销不调用模型。全卡自主设计也只能在获准的创作字段内选择。
+2. **提案和校验。** `agent/control/resources.py` 调用领域校验和预览。纯建议 `suggestion` 不入提案表，没有可执行授权。可确认方案 `pending` 绑定号主、账号、角色、授权代次、插件版本、运行时作用域、修订和变更内容。模型不能自行确认。相同请求号和参数复用提案，换参数拒绝。预览有效期 30 分钟，与临时内容的生效时间独立。
+3. **确认和回执。** 模型返回后和提交前复核授权，写入锁内重核修订、字段差异与影响。插件停用再启用、切号再切回也会使旧授权失效。最终状态为 `applied`、`cancelled`、`conflict` 或 `expired`。同次确认只记一条领域修订。提交中断后先按提案 ID 核对已落库的领域回执。动作审计按控制批次查询，具体撤销以领域当前修订及可逆性为准。详见[角色修订契约](runtime-and-characters.md#角色内容修订与临时覆盖)。
+4. **反馈和可见性。** 提案和追加反馈归号主私有。观察插件 `resource_changes` 仅向当前号主的 World State 提供同账号、同角色已应用的目标、设计理由、实际变动、当前状态和明确反馈。没有反馈就标明尚无反馈。关闭记忆引用、关闭观察或进入临时会话不自动注入。旧反馈保留在记录里，面板和投影取最近一次。对外社交可以使用生效的人设，无法通过该投影读取私有目标或反馈。
+
+#### 管理接口
+
+路径相对 `/api/v1/control/resources`，数据结构以 `core/resource_plugins.py` 和生成的 OpenAPI 为准。所有请求使用现有管理认证，响应禁止缓存。
+
+| 请求 | 语义 |
+| --- | --- |
+| GET 根路径 | 已启用的能力、当前资源和插件声明的可编辑字段 |
+| GET `/{plugin_id}/{resource_id}` | 有效快照、修订历史和本作用域最近 50 份提案 |
+| POST `/{plugin_id}/{resource_id}/design` | 传 `request_id`、`expected_revision`、`goal`。可指定 `fields`、`duration_minutes`、`proposal_only` 或与字段一一对应的 `exact` |
+| POST `/{plugin_id}/{resource_id}/undo` | 传请求编号、当前修订及预期修订，返回撤销提案 |
+| GET `/proposals/{proposal_id}/detail` | 核对最新状态、冲突、过期与已提交修订 |
+| POST `/proposals/{proposal_id}/confirm` 或 `/cancel` | 对已有提案执行确认或取消。以返回的状态判断是否生效，不能仅看 HTTP 成功 |
+| POST `/proposals/{proposal_id}/feedback` | 用 `text` 为已应用的方案追加号主实际反馈 |
+
 ## 四、Base + Override 生命周期
 
 为严格区分「今晚这场临时改一下」与「以后默认都这样」，控制面将持久配置（**Base**）与临时覆盖（**Override**）隔离：

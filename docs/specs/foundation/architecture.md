@@ -103,6 +103,7 @@ flowchart TD
 
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
+| `resource` | `ResourcePlugin`（`core/resource_plugins.py`） | 领域插件拥有字段、预览、修订、撤销与到期恢复。[控制面](control-plane.md#号主授权的资源设计与编辑) 绑定号主授权和提案，Chat、工作台和 HTTP 共用服务。 |
 | `video_topic` | `VideoTopicPlugin` | 以创作者身份与时点读取获准选题。 |
 | `video_feedback` | `VideoFeedbackPlugin` | 验证原投稿与作者，读取公开指标和同稿观众反馈。 |
 | `video_experiment` | `VideoExperimentPlugin` | 声明可比较的因素，生成单项变化，应用获选参数。以上三项契约见 core/video_creation.py。 |
