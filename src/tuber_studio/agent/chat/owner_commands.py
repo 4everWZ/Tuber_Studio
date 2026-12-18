@@ -1,10 +1,10 @@
-"""Dispatch opt-in interactive skills from the authenticated Studio conversation only."""
+"""Dispatch opt-in interactive skills from a server-verified owner turn."""
 
 from __future__ import annotations
 
 from fastapi import HTTPException
 
-from ...core.skill_plugins import OwnerCommandPlugin, OwnerTurn
+from ...core.skill_plugins import OwnerTurn, execute_command, matching_commands
 
 
 def _registry(ctx):
@@ -17,16 +17,7 @@ async def owner_command(ctx, data, request_id, char, account, pending, model):
     if (not registry or data._owner_authorized is None or data.intent is not None or data.temporary or data.call_scope
             or data.video_selection or data.opened_artifact or data.creative_goal_id):
         return None
-    matches = []
-    for entry in registry.list_meta():
-        if "owner_command" not in entry.capabilities or not registry.is_enabled(entry.id):
-            continue
-        skill = registry.get(entry.id)
-        if not isinstance(skill, OwnerCommandPlugin):
-            continue
-        parsed = await registry.arun_isolated(entry.id, skill.match_owner_command, data.message)
-        if parsed.ok and parsed.result is not None:
-            matches.append((skill, parsed.result))
+    matches = await matching_commands(registry, data.message)
     if not matches:
         return None
     if len(matches) != 1:
@@ -45,15 +36,7 @@ async def owner_command(ctx, data, request_id, char, account, pending, model):
 
     turn = OwnerTurn(request_id, data.message, pending.conversation, scope, verify)
 
-    async def run():
-        response = await skill.handle_owner_command(turn, selection, model)
-        if not isinstance(response, dict) or not isinstance(response.get("reply_text"), str):
-            raise ValueError("委派技能返回了无效结果")
-        return dict(response)
-
-    result = await registry.arun_isolated(
-        skill.meta.id, run, timeout_seconds=getattr(skill, "execution_timeout", 30.0),
-    )
+    result = await execute_command(registry, skill, turn, selection, model)
     if not result.ok:
         raise HTTPException(503, "本次操作未完整结束，请在原会话核对记录。")
     ctx.check_scope(char, account)

@@ -41,3 +41,31 @@ class OwnerCommandPlugin(Protocol):
     async def handle_owner_command(self, turn: OwnerTurn, selection: Any, model: Callable) -> dict: ...
     def current_receipt(self, reference: str) -> dict | None: ...
     def health(self) -> PluginHealth: ...
+
+
+async def matching_commands(registry, text):
+    matches = []
+    for entry in registry.list_meta():
+        if "owner_command" not in entry.capabilities or not registry.is_enabled(entry.id):
+            continue
+        skill = registry.get(entry.id)
+        if not isinstance(skill, OwnerCommandPlugin):
+            continue
+        parsed = await registry.arun_isolated(entry.id, skill.match_owner_command, text)
+        if parsed.ok and parsed.result is not None:
+            matches.append((skill, parsed.result))
+    return matches
+
+
+async def execute_command(registry, skill, turn, selection, model):
+    async def run():
+        response = await skill.handle_owner_command(turn, selection, model)
+        if not isinstance(response, dict) or not isinstance(response.get("reply_text"), str):
+            raise ValueError("委派技能返回了无效结果")
+        return dict(response)
+
+    return await registry.arun_isolated(
+        skill.meta.id,
+        run,
+        timeout_seconds=getattr(skill, "execution_timeout", 30.0),
+    )
