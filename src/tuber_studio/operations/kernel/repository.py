@@ -102,6 +102,12 @@ async def restore_history_scope(store, bilibili_account, character, checked_sign
     return key
 
 
+def main_decision_summary(decision):
+    """Reusable watch judgement without a private draft, selected names or raw evidence."""
+    fields = ("action", "reason", "explanation", "interest", "video_preference", "preference_reason", "coverage_required")
+    return {key: decision[key] for key in fields if key in decision}
+
+
 def infer_round_pipeline(config, preview, explicit=None):
     """Determine canonical source_pipeline ('discovery'|'inbox'|'manual') for a round."""
     if explicit in {"discovery", "inbox", "manual"}:
@@ -183,6 +189,11 @@ class BrowsingRepository:
                 source_pipeline TEXT,
                 UNIQUE(account_id,character_id,source_key));
             CREATE INDEX IF NOT EXISTS browsing_intents_round ON browsing_intents(round_id,kind);
+            CREATE TABLE IF NOT EXISTS browsing_comment_topics(
+                intent_id TEXT PRIMARY KEY REFERENCES browsing_intents(id) ON DELETE CASCADE,
+                root_intent_id TEXT NOT NULL REFERENCES browsing_intents(id) ON DELETE CASCADE,
+                topic_id TEXT NOT NULL, bvid TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS browsing_topic_roots ON browsing_comment_topics(bvid,root_intent_id);
             CREATE TABLE IF NOT EXISTS browsing_events(
                 id TEXT PRIMARY KEY,account_id TEXT,kind TEXT,source_key TEXT,timestamp REAL,
                 status TEXT,payload TEXT,error TEXT,created_at REAL,

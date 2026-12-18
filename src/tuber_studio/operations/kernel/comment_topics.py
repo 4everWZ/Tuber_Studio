@@ -1,0 +1,196 @@
+"""Evidence-bound identities for main comments and their original-floor follow-ups."""
+
+import json
+import math
+import unicodedata
+from dataclasses import dataclass
+
+from ...core.models import content_hash
+from ...infra.platforms.bilibili.urls import COMMENT_ID
+from .control import canonical_intent
+
+TOPIC_INSTRUCTION = (
+    "想发主评时，在 topic 写明具体理由，并从本片已读材料中连续摘录一句作为 quote。"
+    "和已有主评及续谈比较，首次或确实独立的新话题选 independent，previous_intent_id 填最近主评 ID，首次留空。"
+    "同一件事的新细节选 supplement 并指向要续的原主评 ID。重复选 same，拿不准选 uncertain。"
+)
+
+
+def _normalized(text):
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def _rows(browsing, row, bvid):
+    # Include old video-wide reservations even when their target lacks a BV field.
+    legacy = canonical_intent("bilibili", bvid, "top-level", row["character_id"])
+    return browsing.store.all(
+        "SELECT i.id,i.kind,i.status,i.target,i.text,i.receipt,t.root_intent_id,t.topic_id "
+        "FROM browsing_intents i LEFT JOIN browsing_comment_topics t ON t.intent_id=i.id "
+        "WHERE i.account_id=? AND i.character_id=? AND (t.bvid=? OR (i.kind='top_level' AND "
+        "(i.source_key=? OR CASE WHEN json_valid(i.target) THEN json_extract(i.target,'$.bvid') END=?))) "
+        "ORDER BY i.kind='top_level' DESC, i.created_at DESC, i.rowid DESC",
+        (row["account_id"], row["character_id"], bvid, legacy, bvid),
+    )
+
+
+def _object(raw):
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _history(rows, bvid):
+    history = []
+    for record in rows:
+        target, receipt = _object(record["target"]), _object(record["receipt"])
+        topic = target.get("topic") if isinstance(target.get("topic"), dict) else {}
+        rpid = str(receipt.get("rpid") or "")
+        if (record["status"] != "published" or not COMMENT_ID.fullmatch(rpid) or target.get("bvid") != bvid
+                or receipt.get("code", 0) != 0 or (receipt.get("video_id") or bvid) != bvid):
+            rpid = ""
+        public = bool(rpid and not target.get("memory_audit"))
+        anchor = topic.get("anchor")
+        grounded = bool(
+            public and record["topic_id"] and topic.get("quote") and isinstance(anchor, dict)
+            and anchor.get("cid") and anchor.get("passage")
+            and (record["kind"] != "top_level" or (
+                record["root_intent_id"] == record["id"] and record["topic_id"] == content_hash(anchor)
+            ))
+        )
+        history.append({
+            "intent_id": record["id"], "kind": record["kind"], "status": record["status"], "rpid": rpid,
+            "grounded": grounded,
+            "text": record["text"] if public else "", "quote": topic.get("quote", "") if public else "",
+        })
+    return history
+
+
+def topic_history(browsing, row, bvid):
+    """Only receipt-backed, public text is presented as something the account said."""
+    return _history(_rows(browsing, row, bvid), bvid)
+
+
+def can_consider_topic(history, context, account):
+    if any(not item["grounded"] for item in history):
+        return False
+    known = {item["rpid"] for item in history if item["kind"] == "top_level"}
+    return not any(
+        str(item.get("platform_user_id") or item.get("user_id")) == str(account)
+        and str(item.get("parent_comment_id") or "0") in {"0", str(item.get("comment_id"))}
+        and str(item.get("comment_id")) not in known
+        for item in (context or {}).get("items", [])
+    )
+
+
+def _anchor(segment):
+    text = _normalized(segment["text"])
+    if not text or not segment.get("cid"):
+        return None
+    result = {"cid": str(segment["cid"]), "passage": content_hash(text)}
+    start, end = segment.get("start"), segment.get("end")
+    if all(type(t) in (int, float) and math.isfinite(t) for t in (start, end)) and 0 <= start <= end:
+        result.update(start=start, end=end)
+    return result
+
+
+def _overlap(first, second):
+    if first["passage"] == second["passage"]:
+        return True
+    if first["cid"] != second["cid"]:
+        return False
+    if "start" not in first or "start" not in second:
+        return True
+    return (first["start"] == second["start"]
+            or max(first["start"], second["start"]) < min(first["end"], second["end"]))
+
+
+@dataclass(frozen=True)
+class TopicPlan:
+    kind: str
+    source: str
+    target: dict
+    previous: list
+    topic_id: str = ""
+    root_intent_id: str = ""
+
+    def unchanged(self, browsing, row):
+        return self.previous == _rows(browsing, row, self.target["bvid"])
+
+    def link(self, db, identity):
+        if self.topic_id:
+            db.execute(
+                "INSERT INTO browsing_comment_topics(intent_id,root_intent_id,topic_id,bvid) VALUES(?,?,?,?)",
+                (identity, self.root_intent_id or identity, self.topic_id, self.target["bvid"]),
+            )
+
+
+def plan_topic(browsing, row, target, response, segments):
+    """Bind a model judgement to immutable evidence. Never let wording alone open a second root."""
+    bvid = target["bvid"]
+    rows = _rows(browsing, row, bvid)
+    history = _history(rows, bvid)
+    claim = getattr(response, "topic", None)
+    if not can_consider_topic(history, None, row["account_id"]):
+        return None
+    if rows and not claim:
+        return None
+    if claim:
+        quote = claim.quote.strip()
+        if (claim.relation not in {"independent", "supplement"} or not claim.reason.strip()
+                or not _normalized(quote)):
+            return None
+        matched = [s for s in segments if quote in s["text"] and (not claim.evidence_id or s["id"] == claim.evidence_id)]
+        if len(matched) != 1 or not (anchor := _anchor(matched[0])):
+            return None
+        topic = claim.model_dump() | {"evidence_id": matched[0]["id"], "quote": quote, "anchor": anchor}
+    elif len(segments) == 1 and (anchor := _anchor(segments[0])):
+        # A legacy provider may leave no explicit topic on its first root.
+        topic = {"evidence_id": segments[0]["id"], "quote": segments[0]["text"][:300], "anchor": anchor}
+    else:
+        # A first explicit assignment can be literal text without video material.
+        # Such a receipt must never silently authorize another independent root.
+        topic = {}
+    target = target | {"topic": topic}
+    if not rows:
+        if claim and (claim.relation != "independent" or claim.previous_intent_id):
+            return None
+        return TopicPlan("top_level", "top-level", target, rows, content_hash(topic["anchor"]) if topic else "")
+    if any(_normalized(record["text"] or "") == _normalized(response.text) for record in rows):
+        return None
+    for record in rows:
+        previous = _object(record["target"])
+        old = previous["topic"]
+        if (str(previous.get("oid")) != str(target["oid"]) or _overlap(old["anchor"], topic["anchor"])
+                or _normalized(old["quote"]) == _normalized(topic["quote"])):
+            return None
+    if claim.relation == "supplement":
+        original = next((item for item in history if item["kind"] == "top_level"
+                         and item["intent_id"] == claim.previous_intent_id), None)
+        if not original or not original["text"]:
+            return None
+        topic_id = next(record["topic_id"] for record in rows if record["id"] == original["intent_id"])
+        parent = original["rpid"]
+        return TopicPlan("reply_public", parent, target | {
+            "root": parent, "parent": parent, "recipient": str(row["account_id"]),
+            "resource_type": "video", "source_text": original["text"],
+        }, rows, topic_id, original["intent_id"])
+    if claim.previous_intent_id != history[0]["intent_id"]:
+        return None
+    topic_id = content_hash(topic["anchor"])
+    return TopicPlan("top_level", "top-level:" + topic_id, target, rows, topic_id)
+
+
+def verify_self_followup(browsing, row):
+    """A self-addressed reply must still point at the confirmed root it was planned for."""
+    target = row["target"]
+    rows = _rows(browsing, row, target["bvid"])
+    link = next((record for record in rows if record["id"] == row["id"]), None)
+    if link and link["kind"] == "reply_public":
+        for record, item in zip(rows, _history(rows, target["bvid"]), strict=True):
+            if (item["kind"] == "top_level" and item["grounded"] and item["intent_id"] == link["root_intent_id"]
+                    and record["topic_id"] == link["topic_id"] and item["rpid"] == target["parent"] == target["root"]
+                    and item["text"] == target["source_text"] and _normalized(item["text"]) != _normalized(row["text"])):
+                return
+    raise ValueError("无法核实本人原楼和续谈依据，请重新审核")

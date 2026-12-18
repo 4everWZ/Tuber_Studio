@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from ...core.identity import captured_identity, owner_address_label, owner_uids
 from ...core.meter import GenerationMeter
-from ...core.models import content_hash
+from ...core.models import content_hash, tool_function
+from ...core.store import dump
 from ...core.text import assess_avalon_risk, operation_output_diagnostics
 from ...persona.context.temporal import (
     build_activity_recency_hint,
@@ -20,6 +21,7 @@ from ...persona.context.temporal import (
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
+from .comment_topics import TOPIC_INSTRUCTION
 from .generation import generate_with_recovery, hold_comment_body
 from .l2_bridge import (
     ContextNode,
@@ -30,7 +32,7 @@ from .l2_bridge import (
     fork_top_level_comment_branch,
     render_openai_messages,
 )
-from .models import ResponseDecision
+from .models import ResponseDecision, VideoCommentSubmission
 from .session import OperationTurnResult, run_tool_session
 from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession, detect_internal_protocol_leak
 
@@ -349,6 +351,9 @@ def _build_browsing_tree(
             "如果你想发表一条视频主评，请根据本片真实字幕、画面与关键帧细节，用 1-2 句简短口语（通常 10-40 字）直接切入一个具体画面或细节开聊；"
             "不复述全片或分点总结，不编造未在片中出现的细节。"
         )
+        objectives.append("发主评请用 submit_video_comment。" + TOPIC_INSTRUCTION)
+        if history := bound.get("topic_history"):
+            objectives.append("本视频的主评记录（最近的在前）：" + dump(history))
     else:
         objectives.append("本次仅观看与评估，不可发表公开留言；处理完互动偏好后请调用 skip_reply。")
     if video_actions:
@@ -420,12 +425,9 @@ async def run_native_browsing_response(
         decision._turn_result = None
         return decision
 
-    recent_account_texts, same_bv_recent_count = _recent_account_context(
+    _, same_bv_recent_count = _recent_account_context(
         engine, str(row.get("account_id") or ""), bvid
     )
-    if recent_account_texts:
-        bound = dict(bound)
-        bound["recent_account_texts"] = recent_account_texts[:10]
 
     tree, branch_id = _build_browsing_tree(
         engine,
@@ -552,10 +554,19 @@ async def run_native_browsing_response(
                     tool_session,
                     tool_names=exposed_tools,
                     spoken_kind="top_level" if kind == "top_level" else "reply_public",
+                    terminal_tool=tool_function(
+                        "submit_video_comment", "提交正文及与此前主评的关系和原片依据。", VideoCommentSubmission,
+                    ) if kind == "top_level" and allow_public else None,
+                    require_tool=lambda: bool(data.get("topic_history")),
                     max_output_tokens=output_tokens,
                     guard=guard,
                 )
+                if res.terminal_issue:
+                    raise ValueError(res.terminal_issue)
+                submission = (VideoCommentSubmission.model_validate(res.terminal_arguments)
+                              if res.terminal_arguments is not None else None)
                 return {
+                    "topic": submission.topic.model_dump() if submission else None,
                     "action": res.action,
                     "text": res.text,
                     "skip_reason": res.skip_reason,
@@ -582,6 +593,8 @@ async def run_native_browsing_response(
     }
     if profile_revision is not None:
         binding["profile_revision"] = profile_revision
+    if kind == "top_level":
+        binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence")))
     if memory_audit:
         binding["memory_audit"] = memory_audit
     identity = content_hash(binding)
@@ -602,7 +615,7 @@ async def run_native_browsing_response(
         )
         if turn.action == "speak" and not allow_public:
             raise ValueError("本次未开放公开留言，可调用 skip_reply")
-        return turn.model_dump()
+        return turn.model_dump() | {"topic": payload.get("topic")}
 
     spoken_kind = "top_level" if kind == "top_level" else "reply_public"
 
@@ -735,6 +748,7 @@ async def run_native_browsing_response(
         decision = ResponseDecision(
             action="reply_public",
             reason="specific_detail",
+            topic=turn_payload.get("topic") if isinstance(turn_payload, dict) else None,
             explanation="基于当前上下文自然表达",
             text=turn_result.text,
             evidence_ids=prov,

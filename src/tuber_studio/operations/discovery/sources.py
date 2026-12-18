@@ -7,10 +7,11 @@ import time
 from ...core.store import dump
 from ...infra.inference.providers import public_error
 from ..kernel.activity import issue_history
-from ..kernel.control import canonical_intent
+from ..kernel.comment_topics import topic_history
 from ..kernel.evidence import EvidenceUnavailable
 from ..kernel.models import BrowsePlan, CandidateBatchPlan
 from ..kernel.repository import (
+    main_decision_summary,
     remember_discovery_account,
     resolve_history_scope,
 )
@@ -657,7 +658,7 @@ async def plan_batch(browsing, row, candidates):
         "这一批视频已按BV号去重。按你的兴趣决定想看哪些和先后顺序；"
         "可以少看或全部跳过，每个候选必须恰好有一个watch/comments/skip/later去向和具体原因。"
         "workers是你想同时交给视频子Agent处理的数量，不超过max_workers。"
-        "already_commented表示已有视频主回复，不再重复发主回复，但可以继续翻评论、回复新留言。"
+        "already_commented表示已有主评记录，可以继续翻评论、回复新留言。独立的新话题可依据原片另聊，补充接原楼。"
         "watch_state区分new、started、reading、viewed和complete；只有fully_read=true才表示完整读过可用内容。"
         "choices是以每个候选BV号为唯一键的对象，每项给action、具体explanation和整数priority。"
         "priority越大越先处理，同优先级沿用候选顺序。"
@@ -687,6 +688,8 @@ async def plan_batch(browsing, row, candidates):
 def candidate_view(browsing, row, item):
     bvid = item["bvid"]
     progress = browsing.repo.content_progress(row, bvid)
+    decision = (progress or {}).get("main_decision")
+    history = topic_history(browsing, row, bvid)
     started = bool(
         browsing.store.one(
             "SELECT 1 FROM browsing_watch_starts WHERE account_id=? AND character_id=? AND bvid=? LIMIT 1",
@@ -703,21 +706,13 @@ def candidate_view(browsing, row, item):
         if row["config"].get("reply_enabled") or row["config"].get("comment_like_enabled")
         else ["watch", "skip", "later"],
         "fully_read": bool(progress and progress["fully_read"]),
-        "main_decision": progress.get("main_decision") if progress else None,
+        "main_decision": main_decision_summary(decision) if decision else None,
         "comment_progress": {
             "next_page": browsing.store.get(
                 f"browsing_comment_page:{row['account_id']}:{row['character_id']}:{bvid}", 1
             )
         },
         "last_visit": visit["last"] if visit else None,
-        "already_commented": bool(
-            browsing.store.one(
-                "SELECT id FROM browsing_intents WHERE account_id=? AND character_id=? AND source_key=?",
-                (
-                    row["account_id"],
-                    row["character_id"],
-                    canonical_intent("bilibili", bvid, "top-level", row["character_id"]),
-                ),
-            )
-        ),
+        "already_commented": bool(history),
+        **({"topic_history": history} if history else {}),
     }

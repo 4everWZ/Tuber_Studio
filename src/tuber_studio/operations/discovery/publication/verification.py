@@ -9,6 +9,7 @@ from ....core.store import dump
 from ....core.text import validate_comment_body
 from ....infra.platforms.bilibili.client import PlatformReadError
 from ...channels.comments.timeline import comment_is_third_party, comment_thread_context
+from ...kernel.comment_topics import verify_self_followup
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.feedback import publication_binding as make_publication_binding
 from ...kernel.generation import generate_with_recovery
@@ -378,6 +379,8 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
     operator_reply = publisher._channel("operator_reply")
     resource_key = publisher._channel("resource_key")
     verified = await publisher._verify_reply_source(target, account)
+    if kind == "reply_public" and target.get("bvid") and str(target.get("recipient")) == str(account):
+        verify_self_followup(publisher.browsing, row)
     store = publisher.browsing.store
     items = verified.get("items") or []
     with store.db:

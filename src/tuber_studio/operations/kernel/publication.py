@@ -4,8 +4,6 @@ import asyncio
 import json
 import math
 import time
-from contextlib import nullcontext
-from uuid import uuid4
 
 from ...core.errors import PlatformRejected, UnknownPublication
 from ...core.identity import runtime_identity
@@ -18,17 +16,15 @@ from . import sends as _sends
 from .context import read_round
 from .control import canonical_intent
 from .feedback import FeedbackPublication, PublicationContext
-from .generation import generation_requires_review
+from .intent_creation import _COMMENT_KINDS, IntentCreationMixin
 from .quotas import send_coin_with_quota
-from .repository import infer_round_pipeline
 from .sends import current_send
 
-_COMMENT_KINDS = {"top_level", "reply_public"}
 _ENGAGEMENT_CHANNELS = {"video_like": "video_likes", "video_fav": "video_favorites", "video_coin": "video_coins", "comment_like": "comment_likes", "dynamic_like": "dynamic_likes"}
 _ENGAGEMENT_KINDS = _ENGAGEMENT_CHANNELS.keys()
 
 
-class IntentPublisher:
+class IntentPublisher(IntentCreationMixin):
     """Shared publication store and read-only reconciler across Discovery and Inbox pipelines."""
 
     visibility_recheck_delay: float = 12.0
@@ -96,150 +92,6 @@ class IntentPublisher:
             row["source_key"],
             policy["max_replies_per_video"],
             policy["business_timezone"],
-        )
-
-    def _intent(
-        self,
-        row,
-        kind,
-        target,
-        response,
-        material_keys,
-        evidence_ids,
-        *,
-        transaction_owned=False,
-        source_pipeline=None,
-    ):
-        queue_image = self._channel("queue_image")
-        character = self.browsing.store.character(row["character_id"], row["character_version"])
-        target = target | {
-            "generation_identity": getattr(response, "_generation_identity", None)
-            or runtime_identity(self.browsing.runtime, character, row["account_id"])
-        }
-        if response._generation_id:
-            target["generation_continuation_id"] = response._generation_id
-        target.update(getattr(response, "_mention_selection", {}))
-        if response._memory_audit:
-            self.browsing.runtime.validate_memory_delivery(response._memory_audit)
-            target["memory_audit"] = response._memory_audit
-        resource = target.get("bvid") or "dynamic:" + str(target["oid"])
-        if kind == "top_level":
-            source = "top-level"
-        elif kind == "video_like":
-            source = "like"
-        elif kind == "video_fav":
-            source = "favorite"
-        elif kind == "video_coin":
-            source = "coin"
-        else:
-            source = str(target.get("parent", "0"))
-        source_key = (
-            self._comment_like_key(target)
-            if kind == "comment_like"
-            else self._dynamic_like_key(target["dynamic_id"])
-            if kind == "dynamic_like"
-            else canonical_intent("bilibili", resource, source, row["character_id"])
-        )
-        if kind == "reply_public" and (
-            target.get("bvid")
-            and self.browsing.repo.video_reply_limit_reached(row, target["bvid"])
-            or self.source_intent(row, source_key)
-        ):
-            return None
-        if kind == "top_level":
-            def public_material():
-                segments = []
-                for key in material_keys:
-                    evidence = self.browsing.evidence.load(key)
-                    if evidence["metadata"]["bvid"] == target["bvid"]:
-                        segments.extend(
-                            {k: s[k] for k in ("id", "cid", "start", "end", "text") if k in s}
-                            for s in self.browsing._segments(evidence)
-                            if s["id"] in evidence_ids
-                        )
-                return {"bvid": target["bvid"], "public_comment": target.get("source_text", ""), "evidence": segments}
-
-            image_ref = queue_image(
-                self.browsing.runtime, "browsing", row | {"kind": kind, "target": target}, public_material, response.text
-            )
-            if image_ref:
-                target = target | {"image_ref": image_ref}
-        identity, now = str(uuid4()), time.time()
-        body_issue = (
-            comment_body_issue(response.text, recipient_name=target.get("recipient_name") or "")
-            if kind in _COMMENT_KINDS
-            else None
-        )
-        auto = (
-            not row["preview"]
-            and not body_issue
-            and not target.get("pending_mentions")
-            and self.browsing.operations.policy()["enabled"]
-            and self.browsing.operations.policy()["epoch"] == row["epoch"]
-            and self._action_allowed(kind, self.browsing.effective())
-            and not generation_requires_review(self.browsing.store, getattr(response, "_generation_id", None))
-        )
-        pipeline = infer_round_pipeline(
-            row.get("config") or {},
-            bool(row.get("preview")),
-            explicit=source_pipeline or row.get("source_pipeline"),
-        )
-        store = self.browsing.store
-        covered_ids = response.covered_comments if kind == "reply_public" else []
-        coverage = [
-            canonical_intent("bilibili", resource, value, row["character_id"])
-            for value in covered_ids
-            if value != source
-        ]
-        if covered_ids:
-            target["covered_comment_ids"] = covered_ids
-        with nullcontext() if transaction_owned else store.db:
-            if coverage:
-                if not transaction_owned:
-                    store.db.execute("BEGIN IMMEDIATE")
-                if any(self.source_intent(row, key) for key in [source_key, *coverage]):
-                    return None
-            inserted = store.db.execute(
-                "INSERT OR IGNORE INTO browsing_intents(id,account_id,character_id,character_version,source_key,"
-                "kind,round_id,epoch,auto_authorized,status,text,reason,target,evidence,material_keys,"
-                "input_version,receipt,visibility,error,created_at,updated_at,source_pipeline) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    identity,
-                    row["account_id"],
-                    row["character_id"],
-                    row["character_version"],
-                    source_key,
-                    kind,
-                    row["id"],
-                    row["epoch"],
-                    int(auto),
-                    "private_handoff" if kind == "private_handoff" else "pending_review",
-                    "" if kind == "private_handoff" else response.text.strip(),
-                    response.explanation.strip() or response.reason,
-                    dump(target),
-                    dump(sorted(evidence_ids)),
-                    dump(material_keys),
-                    dump([self.browsing.evidence.load(k)["source_version"] for k in material_keys]),
-                    None,
-                    "not_checked",
-                    body_issue,
-                    now,
-                    now,
-                    pipeline,
-                ),
-            )
-            if inserted.rowcount:
-                store.db.executemany(
-                    "INSERT INTO browsing_reply_coverage VALUES(?,?,?,?) "
-                    "ON CONFLICT(account_id,character_id,source_key) DO UPDATE SET intent_id=excluded.intent_id",
-                    [(row["account_id"], row["character_id"], key, identity) for key in coverage],
-                )
-        return self.browsing.repo.decode(
-            self.browsing.store.one(
-                "SELECT * FROM browsing_intents WHERE account_id=? AND character_id=? AND source_key=?",
-                (row["account_id"], row["character_id"], source_key),
-            )
         )
 
     def has_intent(self, comment, character):

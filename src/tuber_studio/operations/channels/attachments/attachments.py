@@ -10,7 +10,7 @@ from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID
 from ....persona.assets.workstation_images import gateway_base
 from ...kernel.models import PENDING_IMAGE_STATES
 from .capabilities import comment_attachment_allowed, video_top_level_images
-from .images import image_permissions
+from .images import ImageScope, image_permissions
 
 TEXT_ONLY_IMAGE = {"text_only": True}
 
@@ -39,15 +39,7 @@ def image_scope(channel, row):
             row["platform_user_id"],
         ]
     elif channel == "browsing":
-        target = row["target"]
-        source = [
-            "video",
-            target["bvid"],
-            str(target["oid"]),
-            str(target["root"]),
-            str(target["parent"]),
-            str(target.get("recipient") or ""),
-        ]
+        source = ImageScope.video_source(row["target"])
     elif channel == "messages":
         source = ["message", row["source_kind"], str(row["source_id"]), row["platform_user_id"]]
     elif channel == "dynamics":

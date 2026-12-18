@@ -7,7 +7,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from .quotas import publication_time
-from .repository import resolve_history_scope
+from .repository import main_decision_summary, resolve_history_scope
 
 _AUTO = "r.preview=0 AND (json_extract(r.config,'$.discovery_publish')=1 OR json_extract(r.config,'$.autonomous_batch')=1)"
 _PRIORITY = "json_extract(r.config,'$.full_video')=1"
@@ -151,9 +151,9 @@ def _video_data(browsing, *, day=None, visible_since=None, round_id=None):
         + ",COALESCE(i.source_pipeline, r.source_pipeline, CASE WHEN json_extract(r.config,'$.interaction_only')=1 "
         "THEN 'inbox' WHEN r.preview=1 THEN 'manual' ELSE 'discovery' END) AS item_pipeline,"
         "CASE WHEN (" + _AUTO + " OR (" + _QUEUED_REPLY + ")) THEN 1 ELSE 0 END AS automatic_video "
-        "FROM browsing_intents i JOIN browsing_rounds r ON r.id=i.round_id "
+        "FROM browsing_intents i LEFT JOIN browsing_rounds r ON r.id=i.round_id "
         "WHERE i.account_id=? AND i.character_id=? AND i.kind IN ('top_level','reply_public') "
-        "AND (? IS NULL OR r.id=?)",
+        "AND (r.id IS NOT NULL OR json_extract(i.target,'$.delegation_id') IS NOT NULL) AND (? IS NULL OR i.round_id=?)",
         (*scope, round_id, round_id),
     )
     failures = store.all(
@@ -313,19 +313,7 @@ def _video_data(browsing, *, day=None, visible_since=None, round_id=None):
             result["fully_read"] = progress["read_state"] == "complete"
             result["title"] = progress["title"] or result["title"]
             decision = _json(progress["main_decision"], {})
-            result["main_decision"] = {
-                key: decision[key]
-                for key in (
-                    "action",
-                    "reason",
-                    "explanation",
-                    "interest",
-                    "video_preference",
-                    "preference_reason",
-                    "coverage_required",
-                )
-                if key in decision
-            }
+            result["main_decision"] = main_decision_summary(decision)
             if result["watched"] and decision.get("explanation"):
                 result["reason"] = decision["explanation"]
             if (
@@ -583,7 +571,9 @@ def activity(
         bvid = target.get("bvid")
         comment_kind = "top_level" if row["kind"] == "top_level" else "reply"
         recipient = target.get("recipient_name") or ""
-        if row["kind"] == "top_level" and bvid in by_video:
+        if (target.get("topic") or {}).get("reason"):
+            reason = target["topic"]["reason"]
+        elif row["kind"] == "top_level" and bvid in by_video and not target.get("delegation_id"):
             reason = (by_video[bvid].get("main_decision") or {}).get("explanation") or by_video[bvid]["reason"]
         else:
             reason = comment_reasons.get((bvid, str(target.get("parent") or ""))) or ""
@@ -596,9 +586,9 @@ def activity(
             continue
         resource = resource_key(target)
         root = target.get("root")
-        if comment_kind == "top_level" and not root:
+        if comment_kind == "top_level" and str(root or "0") == "0":
             root = _confirmed_comment_id(row["status"], _json(row.get("receipt"), {}), comment_id_pattern)
-        details = thread_details(resource, root, target.get("parent") or root, row, target)
+        details = thread_details(resource, root, root if comment_kind == "top_level" else target.get("parent") or root, row, target)
         if details:
             listed_threads.add((resource, str(root), row["round_id"]))
         add(

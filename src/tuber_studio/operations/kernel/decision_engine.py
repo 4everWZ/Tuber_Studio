@@ -15,6 +15,7 @@ from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
 from .browsing_turns import run_native_browsing_response
+from .comment_topics import TOPIC_INSTRUCTION, topic_history
 from .control import social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
 from .inputs import (
@@ -335,6 +336,7 @@ class ResponseEngine:
                 allow_visual=allow_visual,
                 grouped_comment_refs=response_input.grouped_comment_refs,
                 comment_video_available=response_input.comment_video_available,
+                video_topic=data.get("kind") == "top_level",
             )
         elif schema is CandidateBatchPlan:
             allowed_videos = [item["bvid"] for item in data["candidates"]]
@@ -729,6 +731,8 @@ class ResponseEngine:
                 else {}
             ),
         }
+        if kind == "top_level" and material:
+            data["topic_history"] = topic_history(self.browsing, row, material["metadata"]["bvid"])
         if dynamic_source:
             reference = "dynamic:" + dynamic_source["dynamic_id"]
             data["dynamic_evidence"] = reference
@@ -827,6 +831,8 @@ class ResponseEngine:
                 else None
             )
 
+        if kind == "top_level":
+            instruction += TOPIC_INSTRUCTION
         response = await self._model(
             row, ResponseDecision, data, instruction, metrics, diagnose=diagnose, web_search_links=source_links
         )

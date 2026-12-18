@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import time
 from typing import Any, Literal
 from uuid import uuid4
@@ -15,7 +16,7 @@ from ....core.channel_plugins import (
     VisualChannelProfile,
 )
 from ....core.image_plugins import AdapterRef, ImageBackendPlugin, ImageGenerationRequest
-from ....core.models import StrictModel
+from ....core.models import StrictModel, content_hash
 from ....core.store import dump
 from ....infra.inference.http_api import InferenceBudgetExceeded
 from ....infra.inference.responses_provider import ResponsesClient
@@ -144,6 +145,16 @@ class ImageScope(StrictModel):
     channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset"]
     source_id: str = Field(min_length=1, max_length=512)
 
+    @staticmethod
+    def video_source(target):
+        source = [
+            "video", target["bvid"], str(target["oid"]), str(target["root"]), str(target["parent"]),
+            str(target.get("recipient") or ""),
+        ]
+        if anchor := (target.get("topic") or {}).get("anchor"):
+            source.append(content_hash(anchor))
+        return source
+
     def permits_decision(self):
         if self.channel != "comment":
             return True
@@ -151,10 +162,13 @@ class ImageScope(StrictModel):
             source = json.loads(self.source_id)
         except ValueError:
             return False
-        return (
-            isinstance(source, list) and len(source) == 7 and source[1] == "video"
-            and video_top_level_images(source[1], source[4], source[5])
-        )
+        # Existing seven-field references remain readable. A new main comment
+        # may add only its immutable topic anchor to distinguish sibling drafts.
+        if not isinstance(source, list) or len(source) not in (7, 8) or source[1] != "video":
+            return False
+        if len(source) == 8 and not (isinstance(source[7], str) and re.fullmatch("[0-9a-f]{64}", source[7])):
+            return False
+        return video_top_level_images(source[1], source[4], source[5])
 
 
 def scope_key(scope):

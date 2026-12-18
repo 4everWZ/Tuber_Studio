@@ -407,6 +407,19 @@ class ContentDecision(StrictModel):
         return self
 
 
+class CommentTopic(StrictModel):
+    relation: Literal["same", "supplement", "independent", "uncertain"]
+    reason: str = Field(min_length=1, max_length=300, description="和此前主评相比，这次具体想说什么、有什么不同")
+    evidence_id: str = Field(default="", max_length=240, description="已读的原片片段 ID，未提供时留空")
+    quote: str = Field(default="", max_length=300, description="原片片段中的连续原文，用于定位，不写进正文")
+    previous_intent_id: str = Field(default="", max_length=128, description="补充所指的原主评 ID，独立话题填最近主评 ID，首次留空")
+
+
+class VideoCommentSubmission(StrictModel):
+    content: str = Field(min_length=1, description="准备发出的完整评论正文")
+    topic: CommentTopic
+
+
 class ResponseDecision(StrictModel):
     _generation_id: str | None = PrivateAttr(default=None)
     _generation_identity: dict | None = PrivateAttr(default=None)
@@ -447,6 +460,7 @@ class ResponseDecision(StrictModel):
     covered_comments: list[str] = Field(default_factory=list, max_length=8)
     visual_targets: list[VisualTarget] = Field(default_factory=list, max_length=8)
     source_quote: str = Field(default="", max_length=240)
+    topic: CommentTopic | None = None
 
     @model_validator(mode="after")
     def visual_targets_only_for_watch_frames(self):
@@ -537,6 +551,7 @@ def response_schema(
     allow_visual=True,
     grouped_comment_refs=(),
     comment_video_available=False,
+    video_topic=False,
 ):
     """Legacy structural schema helper with citation-ID ceremony retired."""
     reasons = {
@@ -592,6 +607,7 @@ def response_schema(
                     **({"source_quote": {"type": "string", "minLength": 2, "maxLength": 240}}
                        if comment_lookup else {}),
                     **({"mentions": MENTION_REQUESTS} if sending else {}),
+                    **({"topic": CommentTopic.model_json_schema()} if sending and video_topic else {}),
                     "text": {
                         "type": "string",
                         "minLength": 1 if sending else 0,

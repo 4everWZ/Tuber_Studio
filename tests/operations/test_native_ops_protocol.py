@@ -177,7 +177,7 @@ async def test_responses_payload_has_zero_citation_ceremony_and_exposes_all_8_to
     expected_top_level_tools = [
         name for name in ALL_OPERATION_TOOL_NAMES if name not in {"queue_dm_handoff", "propose_follow"}
     ]
-    assert [t["name"] for t in payload["tools"]] == expected_top_level_tools
+    assert [t["name"] for t in payload["tools"]] == [*expected_top_level_tools, "submit_video_comment"]
     assert "response_format" not in payload
     dumped = json.dumps(payload, ensure_ascii=False)
     for forbidden in ("[ref:", "text_ref", "quote_ref", "public_text_ref", "evidence_ids", "[e1|", '"ref:1"'):

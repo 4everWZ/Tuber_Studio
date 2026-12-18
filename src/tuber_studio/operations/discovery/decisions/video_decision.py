@@ -9,6 +9,7 @@ from ....core.meter import BrowsingBudgetDeferred, GenerationMeter
 from ....core.models import content_hash
 from ....core.text import operation_character
 from ....infra.inference.providers import public_error
+from ...kernel.comment_topics import can_consider_topic, topic_history
 from ...kernel.context import agent_depth
 from ...kernel.control import canonical_intent
 from ...kernel.decision_engine import decision_explanation
@@ -245,12 +246,8 @@ class VideoDecisionMixin:
         """Use the ordinary source key, owner check and publication boundary."""
         metadata = material["metadata"]
         bvid = metadata["bvid"]
-        scope = canonical_intent("bilibili", bvid, "top-level", row["character_id"])
-        if self.browsing.publication.source_intent(row, scope) or any(
-            str(item.get("platform_user_id") or item.get("user_id")) == row["account_id"]
-            and str(item.get("parent_comment_id") or "0") in {"0", str(item.get("comment_id"))}
-            for item in context["items"]
-        ):
+        history = topic_history(self.browsing, row, bvid)
+        if not can_consider_topic(history, context, row["account_id"]):
             return
         progress = self.browsing.repo.content_progress(row, bvid) or {}
         saved = progress.get("main_decision") or {}
@@ -314,8 +311,10 @@ class VideoDecisionMixin:
         slots = ExitStack()
         try:
             progress = self.browsing.repo.content_progress(row, material["metadata"]["bvid"])
+            history = topic_history(self.browsing, row, material["metadata"]["bvid"])
             main_decision = (progress or {}).get("main_decision")
-            if main_decision and main_decision.get("action") == "wait":
+            if main_decision and (main_decision.get("action") == "wait"
+                                  or history and main_decision.get("action") == "reply_public"):
                 main_decision = None
             if main_decision:
                 direct_response = ResponseDecision.model_validate(main_decision)
@@ -339,15 +338,7 @@ class VideoDecisionMixin:
             elif row["config"].get("autonomous_batch"):
                 segments = self.browsing._segments(material)
                 references = {segment["id"] for segment in segments}
-                existing_top = self.browsing.store.one(
-                    "SELECT id FROM browsing_intents WHERE account_id=? AND character_id=? AND source_key=?",
-                    (
-                        row["account_id"],
-                        row["character_id"],
-                        canonical_intent("bilibili", material["metadata"]["bvid"], "top-level", row["character_id"]),
-                    ),
-                )
-                if references and not existing_top and not main_decision:
+                if references and not main_decision and can_consider_topic(history, None, row["account_id"]):
                     admission = slots.enter_context(
                         self.browsing.comment_admission.slot(row, "top_level", material["metadata"]["bvid"], direct=False)
                     )
@@ -358,12 +349,7 @@ class VideoDecisionMixin:
                         if row["config"]["top_level_enabled"]
                         else {"items": []}
                     )
-                    own_top = any(
-                        str(item.get("platform_user_id") or item.get("user_id")) == str(row["account_id"])
-                        and str(item.get("parent_comment_id") or "0") in {"0", str(item.get("comment_id"))}
-                        for item in context.get("items", [])
-                    )
-                    if not own_top:
+                    if can_consider_topic(history, context, row["account_id"]):
                         direct_response = await self._response(
                             row, material, context, references, "top_level", metrics, video_actions=True
                         )
@@ -462,35 +448,19 @@ class VideoDecisionMixin:
             bvid = material["metadata"]["bvid"]
             aid = str(material["metadata"]["aid"])
             status = "comments_checked" if saved_decisions else "viewed_without_comment"
-            source_key = canonical_intent("bilibili", bvid, "top-level", row["character_id"])
-            existing = self.browsing.store.one(
-                "SELECT id FROM browsing_intents WHERE account_id=? AND character_id=? AND source_key=?",
-                (row["account_id"], row["character_id"], source_key),
-            )
             chosen = {ref for d in actionable for ref in d.evidence_ids} if actionable else set()
             comment_actions = row["config"].get("reply_enabled") or row["config"].get("comment_like_enabled")
             if not chosen and comment_actions:
                 chosen = {segment["id"] for segment in self.browsing._segments(material)}
 
             need_comments = actionable and (row["config"]["top_level_enabled"] or comment_actions)
-            if need_comments and not existing and context is None:
+            if need_comments and can_consider_topic(history, None, row["account_id"]) and context is None:
                 context = await self.browsing.video_comment_context(row, bvid)
-
-            items_list = context.get("items", []) if isinstance(context, dict) else []
-            has_own_top_level = any(
-                str(c.get("platform_user_id") or c.get("user_id")) == str(row["account_id"])
-                and (
-                    not c.get("parent_comment_id")
-                    or str(c.get("parent_comment_id")) in ("0", "", "None", str(c.get("comment_id")))
-                )
-                for c in items_list
-            )
-            already_commented = bool(existing or has_own_top_level)
 
             if (
                 actionable
                 and row["config"]["top_level_enabled"]
-                and not already_commented
+                and can_consider_topic(history, context, row["account_id"])
                 and (direct_response is None or direct_response.action == "reply_public")
                 and (
                     row["config"].get("autonomous_batch")
@@ -517,10 +487,13 @@ class VideoDecisionMixin:
                     intent = self.browsing.publication._intent(
                         row, "top_level", target, response, [result["material_key"]], response.evidence_ids
                     )
-                    payload["intent_id"] = intent["id"]
-                    status = "selected"
-                    if intent["auto_authorized"]:
-                        self.browsing.queue_publication(intent["id"])
+                    if intent:
+                        payload["intent_id"] = intent["id"]
+                        status = "selected"
+                        if intent["auto_authorized"]:
+                            self.browsing.queue_publication(intent["id"])
+                    else:
+                        payload["reason"] = "话题重复、依据不足或原楼尚待核对，本次未新增评论"
 
             slots.close()
             like_enabled = row["config"].get("video_like_enabled", False)

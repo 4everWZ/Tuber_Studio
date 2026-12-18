@@ -102,7 +102,7 @@ class BrowsingEvidence:
         self.directory.mkdir(exist_ok=True)
         _ev_repo.ensure_browsing_evidence_tables(self.store)
 
-    def load(self, identity, *, allow_expired=False):
+    def load(self, identity, *, allow_expired=False, touch=True):
         if not isinstance(identity, str) or not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", identity):
             raise EvidenceUnavailable("invalid", "浏览材料标识无效")
         row = self.store.one("SELECT * FROM browsing_materials WHERE id=?", (identity,))
@@ -119,7 +119,8 @@ class BrowsingEvidence:
                 raise ValueError
         except (ValueError, KeyError, TypeError) as error:
             raise EvidenceUnavailable("changed", "浏览材料无法读取，需重新取材") from error
-        self.runtime.cache.touch(path)
+        if touch:
+            self.runtime.cache.touch(path)
         return material
 
     @staticmethod
