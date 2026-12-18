@@ -1,31 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MemePickerModal,
-  MentionLinksAndEditor,
   OperationContinuationCard,
   StatusPill,
   useUnsavedGuard,
   type MemeAsset,
-  type MentionSaveItem,
 } from "@/shared";
-import { apiGet, apiPost, apiPut, studioPath } from "@/shared/api/client";
+import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
-import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
-import { defaultMemePreviewUrl } from "@/shared/ui/MemePickerModal";
+import { DynamicHistory } from "./DynamicHistory";
+import { DynamicPostEvidence, type DynamicReviewInput } from "./DynamicPostEvidence";
+import { DynamicPublishedActions } from "./DynamicPublishedActions";
+import { formatDateTime } from "./DynamicSources";
 import type { ParsedRoute } from "@/shell/navigation";
 import { useOperationsControl } from "@/shared/operations/operationsStore";
 import { DynamicPolicyForm } from "./PolicyForms";
 import styles from "./operations.module.css";
 import type {
-  DynamicCommentCard,
   DynamicDecision,
   DynamicEditResult,
   DynamicMaterials,
   DynamicMemory,
   DynamicPolicy,
   DynamicPost,
-  DynamicSourceItem,
 } from "./types";
 
 const POST_STATUS_LABELS: Record<string, string> = {
@@ -39,51 +37,10 @@ const POST_STATUS_LABELS: Record<string, string> = {
   invalidated: "已失效",
 };
 
-const DECISION_STATUS_LABELS: Record<string, string> = {
-  completed: "已完成",
-  posted: "已生成",
-  skipped: "暂不发动态",
-  failed: "失败",
-  cancelled: "已取消",
-  queued: "排队中",
-  running: "处理中",
-};
-
 const TERMINAL_POST_STATUSES = new Set(["published", "rejected", "invalidated"]);
-const MEME_CACHE_TTL_MS = 30_000;
 const BG_REFRESH_THROTTLE_MS = 8_000;
 const ACCEPT_ALL_CHANNELS_MEMES = (asset: MemeAsset) =>
   (asset.usage_scope || "all_channels") === "all_channels";
-
-interface MemeCacheEntry {
-  fetchedAt: number;
-  assets: Map<string, MemeAsset>;
-}
-
-function safeHttpsUrl(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("https://")) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractBvid(url: string): string | null {
-  const match = /\b(BV[0-9A-Za-z]+)\b/.exec(url);
-  return match ? match[1] : null;
-}
-
-function formatDateTime(value: number | string | null | undefined): string {
-  if (value == null || value === "") return "—";
-  const date = new Date(typeof value === "number" ? value * 1000 : value);
-  return Number.isNaN(date.getTime())
-    ? String(value)
-    : date.toLocaleString("zh-CN", { hour12: false });
-}
 
 function postStatusTone(status: string): "good" | "amber" | "bad" | "neutral" {
   if (status === "published") return "good";
@@ -91,71 +48,6 @@ function postStatusTone(status: string): "good" | "amber" | "bad" | "neutral" {
   if (status === "rejected" || status === "publish_failed") return "bad";
   if (status === "publish_uncertain" || status === "invalidated") return "amber";
   return "neutral";
-}
-
-function collectDeduplicatedCardLinks(card: DynamicCommentCard | null): {
-  links: Array<{ bvid: string; url: string }>;
-  linkedBvids: Set<string>;
-} {
-  const links: Array<{ bvid: string; url: string }> = [];
-  const linkedBvids = new Set<string>();
-  const seenUrls = new Set<string>();
-  if (!card) return { links, linkedBvids };
-
-  for (const link of card.links || []) {
-    const safeUrl = safeHttpsUrl(link.url);
-    if (!safeUrl) continue;
-    const bvid = link.bvid || extractBvid(safeUrl) || "";
-    if (bvid && linkedBvids.has(bvid)) continue;
-    if (seenUrls.has(safeUrl)) continue;
-    if (bvid) linkedBvids.add(bvid);
-    seenUrls.add(safeUrl);
-    links.push({ bvid, url: safeUrl });
-  }
-  return { links, linkedBvids };
-}
-
-function SourceItemsList({
-  sources,
-  excludedBvids,
-}: {
-  sources: DynamicSourceItem[];
-  excludedBvids?: Set<string>;
-}) {
-  if (!sources.length) {
-    return <p className="hint">暂无参考来源记录。</p>;
-  }
-  return (
-    <ul className={styles.recordList}>
-      {sources.map((src, idx) => {
-        const safeUrl = safeHttpsUrl(src.source_url);
-        const bvid = safeUrl ? extractBvid(safeUrl) : null;
-        const hideUrl = Boolean(bvid && excludedBvids?.has(bvid));
-        return (
-          <li key={src.id || `${idx}`} className={styles.recordListItem}>
-            <div className={styles.recordMeta}>
-              {src.type ? <strong>{src.type}</strong> : <strong>来源 #{idx + 1}</strong>}
-              {safeUrl && !hideUrl && (
-                <a href={safeUrl} target="_blank" rel="noopener noreferrer">
-                  {bvid ? `查看来源 · ${bvid}` : "查看原来源"}
-                </a>
-              )}
-            </div>
-            {src.text && <p style={{ margin: "4px 0 0" }}>{src.text}</p>}
-            {src.participants && src.participants.length > 0 && (
-              <p className="hint" style={{ margin: "4px 0 0" }}>
-                参与者：
-                {src.participants
-                  .map((p) => (p.name ? `${p.name}${p.uid != null ? ` (UID:${p.uid})` : ""}` : String(p.uid ?? "")))
-                  .filter(Boolean)
-                  .join("、")}
-              </p>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
 }
 
 export function DynamicsPage({ route }: { route: ParsedRoute }) {
@@ -189,26 +81,17 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
   const [busy, setBusy] = useState(false);
 
   const [memePickerOpen, setMemePickerOpen] = useState(false);
-  const [memeAssets, setMemeAssets] = useState<Map<string, MemeAsset>>(() => new Map());
-  const [failedCardPages, setFailedCardPages] = useState<Set<string>>(() => new Set());
   const [memoryErrors, setMemoryErrors] = useState<Map<number, string>>(() => new Map());
 
   const [editRequestIdInput, setEditRequestIdInput] = useState(routeEditRequestId);
   const [editResult, setEditResult] = useState<DynamicEditResult | null>(null);
   const [editApplyBusy, setEditApplyBusy] = useState(false);
   const [editApplyError, setEditApplyError] = useState("");
-  const [publishedEditText, setPublishedEditText] = useState("");
-  const [publishedIncludeLinks, setPublishedIncludeLinks] = useState(true);
-  const [publishedIncludeCard, setPublishedIncludeCard] = useState(false);
-  const [publishedActionBusy, setPublishedActionBusy] = useState(false);
-  const [publishedActionError, setPublishedActionError] = useState("");
-  const [publishedActionNote, setPublishedActionNote] = useState("");
 
   const refreshSeqRef = useRef(0);
   const lastBgRefreshAtRef = useRef(0);
   const memoriesLoadedRef = useRef(false);
   const prevFingerprintRef = useRef("");
-  const memeCacheRef = useRef<Map<string, MemeCacheEntry>>(new Map());
 
   const hasDirtyDrafts = useMemo(() => {
     for (const [postId, editedText] of draftEdits.entries()) {
@@ -232,30 +115,6 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
       setEditApplyError("");
     }
   }, [routeEditRequestId]);
-
-  const loadMemeMetadata = useCallback(async (characterId: string | undefined) => {
-    const key = characterId || "_default";
-    const cached = memeCacheRef.current.get(key);
-    if (cached && Date.now() - cached.fetchedAt < MEME_CACHE_TTL_MS) {
-      setMemeAssets(cached.assets);
-      return;
-    }
-    try {
-      const res = await apiGet<
-        "/api/v1/persona/memes",
-        { assets?: MemeAsset[] } | MemeAsset[]
-      >("/api/v1/persona/memes");
-      const list = Array.isArray(res) ? res : res.assets || [];
-      const map = new Map<string, MemeAsset>();
-      for (const item of list) {
-        map.set(item.asset_id, item);
-      }
-      memeCacheRef.current.set(key, { fetchedAt: Date.now(), assets: map });
-      setMemeAssets(map);
-    } catch {
-      // Meme metadata lookup failure shouldn't block dynamic review
-    }
-  }, []);
 
   const refreshDynamics = useCallback(
     async (options?: { background?: boolean; force?: boolean }) => {
@@ -440,13 +299,6 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
     return !filteredPosts.some((p) => p.id === activePost.id);
   }, [activePost, detachedPost, filteredPosts]);
 
-  // Fetch meme metadata when selected post changes
-  useEffect(() => {
-    if (activePost?.meme_id) {
-      void loadMemeMetadata(activePost.character_id || sysStatus?.character?.id || undefined);
-    }
-  }, [activePost?.id, activePost?.meme_id, activePost?.character_id, sysStatus?.character?.id, loadMemeMetadata]);
-
   const activeDraftText = activePost
     ? (draftEdits.get(activePost.id) ?? activePost.content ?? "")
     : "";
@@ -460,8 +312,11 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
   );
   const awaitingChoice = activePost?.illustration_choice === "awaiting_choice";
 
+  const needsMentionReview = Boolean(
+    activePost?.presentation?.mention_review || activePost?.pending_mentions?.length
+  );
   const canPublish = Boolean(
-    activePost && !isDetached && activePost.status === "approved" && !busy
+    activePost && !isDetached && activePost.status === "approved" && !busy && !needsMentionReview && activeDraftText === activePost.content
   );
 
   async function handleEvaluate() {
@@ -501,13 +356,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
 
   async function submitPostReview(
     post: DynamicPost,
-    payload: {
-      action: "edit" | "approve" | "reject" | "reselect_image";
-      text?: string;
-      meme_id?: string | null;
-      review_key?: string;
-      mentions?: MentionSaveItem[];
-    },
+    payload: DynamicReviewInput,
     successNotice: string
   ) {
     if (busy) return;
@@ -521,7 +370,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
         typeof payload
       >("/api/v1/operations/dynamics/posts/{post_id}/review", {
         pathParams: { post_id: post.id },
-        body: payload,
+        body: { ...payload, review_key: post.review_key },
       });
 
       if (payload.action === "edit" || payload.action === "approve" || payload.action === "reject") {
@@ -649,124 +498,6 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
       setEditApplyBusy(false);
     }
   }
-
-  async function handleEditPublishedPost(post: DynamicPost) {
-    if (publishedActionBusy || !publishedEditText.trim()) return;
-    setPublishedActionBusy(true);
-    setPublishedActionError("");
-    setPublishedActionNote("");
-    try {
-      const res = await apiPost<
-        "/api/v1/operations/dynamics/posts/{post_id}/edit",
-        DynamicEditResult,
-        {
-          caption: string;
-          include_source_links: boolean;
-          include_comment_card: boolean;
-          apply: boolean;
-        }
-      >("/api/v1/operations/dynamics/posts/{post_id}/edit", {
-        pathParams: { post_id: post.id },
-        body: {
-          caption: publishedEditText,
-          include_source_links: publishedIncludeLinks,
-          include_comment_card: Boolean(cardData && publishedIncludeCard),
-          apply: true,
-        },
-      });
-      setEditRequestIdInput(res.request_id);
-      setEditResult(res);
-      if (res.status === "applied") {
-        const msg = "已修改 B 站原动态并同步保存。";
-        setPublishedActionNote(msg);
-        emitNotice(msg);
-      } else if (res.status === "pending_verification") {
-        const msg = "已提交修改请求，结果待核对，可在上方点击「核对编辑结果」确认。";
-        setPublishedActionNote(msg);
-        emitNotice(msg);
-      }
-      await refreshDynamics({ force: true });
-    } catch (err) {
-      const msg = errorMessage(err, "原地修改已发动态失败。");
-      setPublishedActionError(msg);
-      emitNotice(msg, true);
-    } finally {
-      setPublishedActionBusy(false);
-    }
-  }
-
-  async function handleRedraftPost(post: DynamicPost, textOverride?: string) {
-    if (publishedActionBusy) return;
-    setPublishedActionBusy(true);
-    setPublishedActionError("");
-    setPublishedActionNote("");
-    try {
-      const created = await apiPost<
-        "/api/v1/operations/dynamics/posts/{post_id}/redraft",
-        DynamicPost,
-        { text?: string; include_source_links: boolean }
-      >("/api/v1/operations/dynamics/posts/{post_id}/redraft", {
-        pathParams: { post_id: post.id },
-        body: {
-          text: textOverride ?? post.content ?? "",
-          include_source_links: publishedIncludeLinks,
-        },
-      });
-      setPostView("pending");
-      setDetachedPost(null);
-      setSelectedPostId(created.id);
-      setActionStatus(`已复制为新草稿 #${created.id}，审核后可重新发布。`);
-      emitNotice(`已生成新草稿 #${created.id}，可审核后重新发布。`);
-      await refreshDynamics({ force: true });
-    } catch (err) {
-      const msg = errorMessage(err, "复制为新草稿失败。");
-      setPublishedActionError(msg);
-      emitNotice(msg, true);
-    } finally {
-      setPublishedActionBusy(false);
-    }
-  }
-
-  const cardData = activePost
-    ? activePost.comment_card || activePost.source_comment_card || null
-    : null;
-  const { links: cardLinks, linkedBvids } = useMemo(
-    () => collectDeduplicatedCardLinks(cardData),
-    [cardData]
-  );
-
-  const hasSourceLinkCandidates = Boolean(
-    activePost?.sources?.some((s) => Boolean(s.source_url)) || cardLinks.length > 0
-  );
-  const hasUnattachedCard = Boolean(cardData && !activePost?.comment_card);
-  useEffect(() => {
-    setPublishedEditText(activePost?.content ?? "");
-    setPublishedIncludeLinks(hasSourceLinkCandidates);
-    setPublishedIncludeCard(hasUnattachedCard);
-    setPublishedActionError("");
-    setPublishedActionNote("");
-  }, [activePost?.id, activePost?.content, activePost?.status, hasSourceLinkCandidates, hasUnattachedCard]);
-
-  const selectedMemeAsset =
-    activePost?.meme_id ? memeAssets.get(activePost.meme_id) ?? null : null;
-  const activeIllustrationState = illustrationStatus(activePost?.illustration);
-  const activeIllustrationHref = activePost
-    ? illustrationUrl("dynamics", activePost.id, activePost.illustration)
-    : "";
-  const activeMemePreviewHref =
-    activeIllustrationHref ||
-    (activePost?.meme_id
-      ? defaultMemePreviewUrl({ asset_id: activePost.meme_id })
-      : "");
-
-  const cardPageCount = useMemo(() => {
-    if (!cardData) return 0;
-    if (typeof cardData.page_count === "number" && cardData.page_count > 0) {
-      return cardData.page_count;
-    }
-    if (cardData.comments && cardData.comments.length > 0) return 1;
-    return 0;
-  }, [cardData]);
 
   return (
     <section data-section="dynamics" className="win-page-view">
@@ -1047,7 +778,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
                       <button
                         type="button"
                         data-approve-dynamic=""
-                        disabled={busy || awaitingChoice}
+                        disabled={busy || awaitingChoice || needsMentionReview}
                         onClick={() =>
                           void submitPostReview(
                             activePost,
@@ -1104,88 +835,22 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
                   )}
                 </div>
 
-                {!isDetached && activePost.status === "published" && (
-                  <div className={styles.memeAttachmentPreview} data-published-edit-box="">
-                    <strong>原地编辑已发动态 / 复制重发</strong>
-                    <p className="hint" style={{ margin: "4px 0 8px" }}>
-                      可直接在 B 站修改这条已发动态的正文并补回来源链接，或复制一份为新草稿重新发布。
-                    </p>
-                    <label>
-                      修改后的正文
-                      <textarea
-                        rows={4}
-                        data-published-edit-textarea=""
-                        value={publishedEditText}
-                        disabled={publishedActionBusy}
-                        onChange={(e) => setPublishedEditText(e.target.value)}
-                      />
-                    </label>
-                    <label className="check-field" style={{ marginTop: 8 }}>
-                      <input
-                        type="checkbox"
-                        data-published-include-links=""
-                        checked={publishedIncludeLinks}
-                        disabled={publishedActionBusy}
-                        onChange={(e) => setPublishedIncludeLinks(e.target.checked)}
-                      />{" "}
-                      附带原来源链接
-                    </label>
-                    {cardData && (
-                      <label className="check-field" style={{ marginTop: 4 }}>
-                        <input
-                          type="checkbox"
-                          data-published-include-card=""
-                          checked={publishedIncludeCard}
-                          disabled={publishedActionBusy}
-                          onChange={(e) => setPublishedIncludeCard(e.target.checked)}
-                        />{" "}
-                        附带原评论卡片图
-                      </label>
-                    )}
-                    <div className="row-actions" style={{ marginTop: 8 }}>
-                      <button
-                        type="button"
-                        data-submit-published-edit=""
-                        disabled={publishedActionBusy || !publishedEditText.trim()}
-                        onClick={() => void handleEditPublishedPost(activePost)}
-                      >
-                        {publishedActionBusy ? "提交中…" : "修改 B 站原动态"}
-                      </button>
-                      <button
-                        type="button"
-                        data-redraft-dynamic=""
-                        disabled={publishedActionBusy}
-                        onClick={() => void handleRedraftPost(activePost, publishedEditText)}
-                      >
-                        复制为新草稿重新发布
-                      </button>
-                    </div>
-                    {publishedActionNote && (
-                      <p className="hint" role="status" style={{ marginTop: 6 }}>
-                        {publishedActionNote}
-                      </p>
-                    )}
-                    {publishedActionError && (
-                      <p className="hint err" role="alert" style={{ marginTop: 6 }}>
-                        {publishedActionError}
-                      </p>
-                    )}
-                  </div>
+                {!isDetached && ["published", "rejected", "invalidated"].includes(activePost.status) && (
+                  <DynamicPublishedActions
+                    activePost={activePost}
+                    onRefresh={() => refreshDynamics({ force: true })}
+                    onEdit={(result) => {
+                      setEditRequestIdInput(result.request_id);
+                      setEditResult(result);
+                    }}
+                    onRedraft={(created) => {
+                      setPostView("pending");
+                      setDetachedPost(null);
+                      setSelectedPostId(created.id);
+                      setActionStatus(`已复制为新草稿 #${created.id}，审核后可重新发布。`);
+                    }}
+                  />
                 )}
-
-                {!isDetached &&
-                  (activePost.status === "rejected" || activePost.status === "invalidated") && (
-                    <div className="row-actions" style={{ marginTop: 8 }}>
-                      <button
-                        type="button"
-                        data-redraft-dynamic=""
-                        disabled={publishedActionBusy}
-                        onClick={() => void handleRedraftPost(activePost)}
-                      >
-                        复制为新草稿
-                      </button>
-                    </div>
-                  )}
 
                 {actionStatus && (
                   <p className="hint" role="status" style={{ marginTop: 8 }}>
@@ -1198,219 +863,14 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
                   </p>
                 )}
 
-                {/* Mentions */}
-                <div style={{ marginTop: 12 }}>
-                  <MentionLinksAndEditor
-                    mentions={activePost.mentions || []}
-                    pending={activePost.pending_mentions || []}
-                    editable={isSelectedEditable && !busy}
-                    onSave={async (items) => {
-                      await submitPostReview(
-                        activePost,
-                        { action: "edit", mentions: items },
-                        "动态 @ 提及已保存。"
-                      );
-                    }}
-                  />
-                </div>
-
-                {/* Meme / Illustration Preview */}
-                <div className={styles.memeAttachmentPreview} data-dynamic-illustration="">
-                  <div className={styles.recordMeta}>
-                    <strong>配图 / 表情</strong>
-                    {activePost.meme_id && (
-                      <span className="hint">
-                        ID: {activePost.meme_id}
-                        {selectedMemeAsset
-                          ? selectedMemeAsset.enabled === false
-                            ? "（已禁用）"
-                            : "（可用）"
-                          : memeAssets.size > 0
-                            ? "（图库中未找到该配图）"
-                            : ""}
-                      </span>
-                    )}
-                    {activePost.illustration_choice && (
-                      <span className="hint" data-dynamic-meme-name="">
-                        {activePost.illustration_choice === "awaiting_choice"
-                          ? "等待重新选图"
-                          : activePost.illustration_choice === "text_only"
-                            ? "纯文字"
-                            : `选择：${activePost.illustration_choice}`}
-                      </span>
-                    )}
-                    {activeIllustrationState && (
-                      <StatusPill
-                        label={activeIllustrationState}
-                        tone={activePost.illustration?.error ? "amber" : "neutral"}
-                      />
-                    )}
-                  </div>
-
-                  {activeMemePreviewHref && (
-                    <img
-                      src={activeMemePreviewHref}
-                      alt={selectedMemeAsset?.title || activePost.meme_id || "动态配图"}
-                    />
-                  )}
-
-                  {isSelectedEditable && (
-                    <div className="row-actions" style={{ marginTop: 6 }}>
-                      <button
-                        type="button"
-                        data-dynamic-pick-meme=""
-                        disabled={busy}
-                        onClick={() => setMemePickerOpen(true)}
-                      >
-                        更换配图
-                      </button>
-                      <button
-                        type="button"
-                        data-dynamic-reselect-image=""
-                        disabled={busy}
-                        onClick={() =>
-                          void submitPostReview(
-                            activePost,
-                            { action: "reselect_image" },
-                            "已重选或跳过动态配图。"
-                          )
-                        }
-                      >
-                        重选或跳过配图
-                      </button>
-                      {(activePost.meme_id || activeMemePreviewHref || awaitingChoice) && (
-                        <button
-                          type="button"
-                          data-dynamic-clear-meme=""
-                          disabled={busy}
-                          onClick={() =>
-                            void submitPostReview(
-                              activePost,
-                              { action: "edit", meme_id: null },
-                              "已清除动态配图。"
-                            )
-                          }
-                        >
-                          清除配图
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Comment Card Attachment */}
-                {cardData && (
-                  <div className={styles.memeAttachmentPreview} data-dynamic-comment-card="">
-                    <strong>附带评论卡片</strong>
-                    {cardData.comments && cardData.comments.length > 0 && (
-                      <ol data-comment-card-participants="" style={{ margin: "6px 0" }}>
-                        {cardData.comments.map((c, idx) => {
-                          const safeCommentUrl = safeHttpsUrl(c.url);
-                          return (
-                            <li key={`${idx}-${c.author || "u"}`}>
-                              <strong>{c.author || "匿名用户"}</strong>
-                              {c.uid != null && <span className="hint"> (UID:{c.uid})</span>}
-                              {c.reply_to
-                                ? ` 回复 ${c.reply_to}`
-                                : c.parent_comment_id != null
-                                  ? ` 回复 #${c.parent_comment_id}`
-                                  : ""}
-                              {" · "}
-                              <span className="hint">
-                                {c.time_label || formatDateTime(c.created_at)}
-                              </span>
-                              {c.quote && <p style={{ margin: "2px 0" }}>{c.quote}</p>}
-                              {safeCommentUrl && (
-                                <a
-                                  href={safeCommentUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                >
-                                  查看原评论
-                                </a>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    )}
-
-                    {typeof cardData.omitted === "number" && cardData.omitted > 0 && (
-                      <p className="hint">已略去 {cardData.omitted} 条未展示评论。</p>
-                    )}
-                    {typeof cardData.missing === "number" && cardData.missing > 0 && (
-                      <p className="hint">另有 {cardData.missing} 条关联评论已缺失或不可读。</p>
-                    )}
-
-                    {cardLinks.length > 0 && (
-                      <div className="row-actions" data-comment-card-links="">
-                        {cardLinks.map((lnk) => (
-                          <a
-                            key={lnk.url}
-                            href={lnk.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {lnk.bvid ? `打开原评论 · ${lnk.bvid}` : "打开原评论"}
-                          </a>
-                        ))}
-                      </div>
-                    )}
-
-                    {Array.from({ length: cardPageCount }, (_, idx) => idx + 1).map((page) => {
-                      const errKey = `${activePost.id}:${page}`;
-                      if (failedCardPages.has(errKey)) {
-                        return (
-                          <p key={page} className="hint err" data-comment-card-error="">
-                            评论引用图第 {page} 页加载失败，请点击上方原评论链接查看。
-                          </p>
-                        );
-                      }
-                      return (
-                        <img
-                          key={page}
-                          className={styles.commentCardImage}
-                          src={studioPath(
-                            `/api/v1/operations/dynamics/posts/${activePost.id}/comment-card?page=${page}`
-                          )}
-                          alt={`动态 #${activePost.id} 评论卡片第 ${page} 页`}
-                          onError={() => {
-                            setFailedCardPages((prev) => {
-                              const next = new Set(prev);
-                              next.add(errKey);
-                              return next;
-                            });
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Sources & Outgoing Links */}
-                {(activePost.sources?.length || activePost.outgoing_links?.length) ? (
-                  <div style={{ marginTop: 12 }} data-dynamic-sources="">
-                    <h3>引用来源与外链</h3>
-                    <SourceItemsList
-                      sources={activePost.sources || []}
-                      excludedBvids={linkedBvids}
-                    />
-                    {(activePost.outgoing_links || [])
-                      .map((u) => safeHttpsUrl(u))
-                      .filter((u): u is string => {
-                        if (!u) return false;
-                        const bv = extractBvid(u);
-                        return !(bv && linkedBvids.has(bv));
-                      })
-                      .map((u) => (
-                        <p key={u} style={{ margin: "4px 0" }}>
-                          <a href={u} target="_blank" rel="noopener noreferrer">
-                            {u}
-                          </a>
-                        </p>
-                      ))}
-                  </div>
-                ) : null}
+                <DynamicPostEvidence
+                  activePost={activePost}
+                  activeDraftText={activeDraftText}
+                  isSelectedEditable={isSelectedEditable}
+                  busy={busy}
+                  setMemePickerOpen={setMemePickerOpen}
+                  submitPostReview={submitPostReview}
+                />
 
                 {activePost.continuation && (
                   <div style={{ marginTop: 12 }}>
@@ -1437,132 +897,15 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
         </div>
       </section>
 
-      {/* 4. Latest Materials */}
-      <section className="panel" data-dynamic-materials="" style={{ marginBottom: 16 }}>
-        <h2>近期可取材材料</h2>
-        {materialsLoadError ? (
-          <div className="feature-note" role="alert">
-            <span>近期可取材材料读取失败：{materialsLoadError}</span>
-            <button
-              type="button"
-              className="win-btn"
-              style={{ marginLeft: 10 }}
-              onClick={() => void refreshDynamics({ force: true })}
-            >
-              重试
-            </button>
-          </div>
-        ) : (
-          <SourceItemsList sources={materials?.sources || []} />
-        )}
-      </section>
-
-      {/* 5. Decisions History */}
-      <section className="panel" data-dynamic-decisions="" style={{ marginBottom: 16 }}>
-        <h2>动态评估决策历史</h2>
-        {decisions.length === 0 ? (
-          <p className="hint">暂无动态评估决策记录。</p>
-        ) : (
-          <div className={styles.tableWrap}>
-            <table>
-              <thead>
-                <tr>
-                  <th>编号</th>
-                  <th>动作与状态</th>
-                  <th>触发方式</th>
-                  <th>原因 / 说明</th>
-                  <th>续跑</th>
-                </tr>
-              </thead>
-              <tbody>
-                {decisions.map((dec) => (
-                  <tr key={dec.id} data-decision-id={String(dec.id)}>
-                    <td>
-                      #{dec.id}
-                      <span className={styles.cellSub}>{formatDateTime(dec.created_at)}</span>
-                    </td>
-                    <td>
-                      <StatusPill
-                        label={`${dec.action} · ${DECISION_STATUS_LABELS[dec.status] || dec.status}`}
-                        tone={
-                          dec.status === "failed"
-                            ? "bad"
-                            : dec.status === "completed" || dec.status === "posted"
-                              ? "good"
-                              : "neutral"
-                        }
-                      />
-                    </td>
-                    <td>{dec.manual ? "手动触发" : "自主巡航"}</td>
-                    <td>{dec.error || dec.reason || "—"}</td>
-                    <td>
-                      {dec.continuation ? (
-                        <OperationContinuationCard
-                          value={dec.continuation}
-                          channel="dynamics"
-                          localId={dec.id}
-                          entityStatus={dec.status}
-                          onRefresh={() => refreshDynamics({ force: true })}
-                        />
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* 6. Public Memories */}
-      <section className="panel" data-dynamic-memories="">
-        <h2>公开动态记忆</h2>
-        {memories.length === 0 ? (
-          <p className="hint">暂无动态记忆条目。</p>
-        ) : (
-          <div className={styles.tableWrap}>
-            <table>
-              <thead>
-                <tr>
-                  <th>允许公开提及</th>
-                  <th>类型</th>
-                  <th>记忆内容</th>
-                </tr>
-              </thead>
-              <tbody>
-                {memories.map((mem) => (
-                  <tr key={mem.id} data-memory-id={String(mem.id)}>
-                    <td>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(mem.public)}
-                          aria-label={`记忆 #${mem.id} 允许公开提及`}
-                          onChange={(e) => void handleToggleMemoryPublic(mem, e.target.checked)}
-                        />
-                      </label>
-                    </td>
-                    <td>
-                      {mem.kind || "memory"}
-                      {mem.fictional ? <span className={styles.cellSub}>设定</span> : null}
-                    </td>
-                    <td>
-                      {mem.text}
-                      {memoryErrors.get(mem.id) && (
-                        <p className="hint err" role="alert">
-                          {memoryErrors.get(mem.id)}
-                        </p>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <DynamicHistory
+        materials={materials}
+        materialsLoadError={materialsLoadError}
+        decisions={decisions}
+        memories={memories}
+        memoryErrors={memoryErrors}
+        handleToggleMemoryPublic={handleToggleMemoryPublic}
+        onRefresh={() => refreshDynamics({ force: true })}
+      />
 
       <MemePickerModal
         open={memePickerOpen}

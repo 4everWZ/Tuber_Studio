@@ -604,6 +604,8 @@ export interface DynamicPost {
   sources?: DynamicSourceItem[];
   presentation?: {
     image_choice?: string;
+    mention_review?: string;
+    invitations?: Array<{ uid: string; label: string; reason: string }>;
     points?: Array<{ text: string }>;
   } | null;
   mentions?: MentionItem[];

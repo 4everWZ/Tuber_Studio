@@ -48,6 +48,19 @@ def review_in_browser(origin, token, check_mention):
                 expect(page.locator("[data-dynamic-sources]").get_by_text(original, exact=True)).to_be_visible()
             posted = page.locator("[data-dynamic-textarea]").input_value()
             if check_mention:
+                editor = page.locator("[data-dynamic-mentions]")
+                expect(editor.get_by_role("link", name="@珊瑚")).to_have_count(0)
+                editor.get_by_text("编辑 @", exact=True).click()
+                editor.get_by_role("button", name="添加 @").click()
+                editor.get_by_label("正文中的 @昵称").fill("@珊瑚")
+                editor.get_by_label("B 站 UID 或昵称").fill("73")
+                with page.expect_response(lambda response: response.url.endswith("/review")) as saved:
+                    editor.get_by_role("button", name="保存提及").click()
+                assert saved.value.ok
+                reviewed = saved.value.json()
+                assert reviewed["presentation"]["mention_origin"] == "operator"
+                assert len(reviewed["outgoing_links"]) == 1
+                assert len(reviewed["sources"]) == 2
                 mention = page.get_by_role("link", name="@珊瑚")
                 expect(mention).to_have_attribute("href", "https://space.bilibili.com/73")
                 with page.expect_popup() as destination:
@@ -146,7 +159,7 @@ async def test_merge_sources_review_then_submit_once(settings, monkeypatch):
         return {"action": "post", "reason": "大家都喜欢同一段变光", "source_ids": source_ids,
                 "points": [{"text": "蓝转暖像海底的日出", "source_ids": source_ids}],
                 "content": "两个人把那段灯光都看成了海底日出。@珊瑚 下次一起看这段！",
-                "mentions": [{"label": "@珊瑚", "account": "73"}],
+                "mentions": [],
                 "next_evaluation_seconds": 1800}
 
     monkeypatch.setattr(model, "generate_json", generate, raising=False)
@@ -166,6 +179,8 @@ async def test_merge_sources_review_then_submit_once(settings, monkeypatch):
             assert len(post["sources"]) == 2 and post["presentation"]["points"]
             if not gateway:
                 assert post["receipt"]["mention_uids"] == ["73"]
+                payload = "".join(node["raw_text"] for node in requests[0]["content"]["contents"])
+                assert payload.count(VIDEO) == 1
             assert (await state.dynamics.publish(post["id"], expected_text=post["content"]))["status"] == "published"
             assert len(requests) == 1
         finally:

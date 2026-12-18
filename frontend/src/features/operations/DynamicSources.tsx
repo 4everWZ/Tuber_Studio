@@ -1,0 +1,92 @@
+import styles from "./operations.module.css";
+import type { DynamicSourceItem, DynamicCommentCard } from "./types";
+
+export function safeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractBvid(url: string): string | null {
+  const match = /\b(BV[0-9A-Za-z]+)\b/.exec(url);
+  return match ? match[1] : null;
+}
+
+export function formatDateTime(value: number | string | null | undefined): string {
+  if (value == null || value === "") return "—";
+  const date = new Date(typeof value === "number" ? value * 1000 : value);
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString("zh-CN", { hour12: false });
+}
+
+export function collectDeduplicatedCardLinks(card: DynamicCommentCard | null): {
+  links: Array<{ bvid: string; url: string }>;
+  linkedBvids: Set<string>;
+} {
+  const links: Array<{ bvid: string; url: string }> = [];
+  const linkedBvids = new Set<string>();
+  const seenUrls = new Set<string>();
+  if (!card) return { links, linkedBvids };
+
+  for (const link of card.links || []) {
+    const safeUrl = safeHttpsUrl(link.url);
+    if (!safeUrl) continue;
+    const bvid = link.bvid || extractBvid(safeUrl) || "";
+    if (bvid && linkedBvids.has(bvid)) continue;
+    if (seenUrls.has(safeUrl)) continue;
+    if (bvid) linkedBvids.add(bvid);
+    seenUrls.add(safeUrl);
+    links.push({ bvid, url: safeUrl });
+  }
+  return { links, linkedBvids };
+}
+
+export function SourceItemsList({
+  sources,
+  excludedBvids,
+}: {
+  sources: DynamicSourceItem[];
+  excludedBvids?: Set<string>;
+}) {
+  if (!sources.length) {
+    return <p className="hint">暂无参考来源记录。</p>;
+  }
+  return (
+    <ul className={styles.recordList}>
+      {sources.map((src, idx) => {
+        const safeUrl = safeHttpsUrl(src.source_url);
+        const bvid = safeUrl ? extractBvid(safeUrl) : null;
+        const hideUrl = Boolean(bvid && excludedBvids?.has(bvid));
+        return (
+          <li key={src.id || `${idx}`} className={styles.recordListItem}>
+            <div className={styles.recordMeta}>
+              {src.type ? <strong>{src.type}</strong> : <strong>来源 #{idx + 1}</strong>}
+              {safeUrl && !hideUrl && (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                  {bvid ? `查看来源 · ${bvid}` : "查看原来源"}
+                </a>
+              )}
+            </div>
+            {src.text && <p style={{ margin: "4px 0 0" }}>{src.text}</p>}
+            {src.participants && src.participants.length > 0 && (
+              <p className="hint" style={{ margin: "4px 0 0" }}>
+                参与者：
+                {src.participants
+                  .map((p) => (p.name ? `${p.name}${p.uid != null ? ` (UID:${p.uid})` : ""}` : String(p.uid ?? "")))
+                  .filter(Boolean)
+                  .join("、")}
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

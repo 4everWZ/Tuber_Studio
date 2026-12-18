@@ -38,6 +38,38 @@ describe("DynamicsPage", () => {
     clearDirtyRegistry();
   });
 
+  it("preserves the current caption and checks the version when clearing a blocked invitation", async () => {
+    const user = userEvent.setup();
+    let post = makePost(7, { presentation: { mention_review: "邀请关系已失效" } });
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/posts")) return jsonResponse([post]);
+      if (url.endsWith("/review")) {
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        post = { ...post, content: body.text, presentation: {}, review_key: "rk-new" };
+        return jsonResponse(post);
+      }
+      if (url.endsWith("/policy")) return jsonResponse({ enabled: true });
+      if (url.endsWith("/materials")) return jsonResponse({ sources: [] });
+      return jsonResponse([]);
+    }));
+    const { container } = render(<DynamicsPage route={parseHashRoute("#dynamics")} />);
+    await user.click(await screen.findByText(/#7 · 待审核/));
+    const approve = container.querySelector("[data-approve-dynamic]") as HTMLButtonElement;
+    expect(approve).toBeDisabled();
+    expect(screen.getByText("邀请关系已失效")).toBeVisible();
+    const caption = container.querySelector("[data-dynamic-textarea]") as HTMLTextAreaElement;
+    fireEvent.change(caption, { target: { value: "袖口比剧情还抢戏。" } });
+    await user.click(screen.getByText("编辑 @"));
+    await user.click(screen.getByRole("button", { name: "保存提及" }));
+    await waitFor(() => expect(approve).toBeEnabled());
+    expect(requests).toEqual([{ action: "edit", mentions: [], text: "袖口比剧情还抢戏。", review_key: "rk-7" }]);
+    expect(screen.queryByText("邀请关系已失效")).not.toBeInTheDocument();
+    expect(caption.value).toBe("袖口比剧情还抢戏。");
+  });
+
   it("preserves inline draft edits across manual refreshes and clears them on reject", async () => {
     const user = userEvent.setup();
     let currentPosts: DynamicPost[] = [makePost(1), makePost(2)];
