@@ -18,6 +18,7 @@ from ...persona.control_specs import (
 )
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.memory.dreaming import MemoryDreamingService
+from .persona_world import register_world_routes
 
 
 class ActivityStateSettingsUpdate(StrictModel):
@@ -40,6 +41,7 @@ class MemoryDreamingRunRequest(StrictModel):
 def register_persona_routine_routes(app, prefix: str, deps, runtime, store, settings, error_responses) -> None:
     """Register activity-state and memory-dreaming endpoints on the persona router."""
     del settings
+    register_world_routes(app, prefix, deps, runtime, error_responses)
 
     def _activity_service() -> AlwaysOnActivityService:
         svc = getattr(runtime, "activity_state", None)

@@ -44,7 +44,7 @@ from ..persona.context.delivery import comment_scope
 from ..persona.context.manager import ContextManager
 from ..persona.context.temporal import format_volatile_clock
 from ..persona.context.tools import build_default_tool_registry
-from ..persona.control_specs import always_on_activity_enabled, fictional_life_enabled
+from ..persona.control_specs import always_on_activity_enabled
 from ..persona.memory.activity_state import AlwaysOnActivityService
 from ..persona.memory.core_memory import missing_slots
 from ..persona.memory.daily import DailyMemoryService, MemoryChanged
@@ -55,6 +55,7 @@ from ..persona.memory.relationships import Relationships
 from ..persona.memory.sharing import PrivateSharing
 from ..persona.memory.unified import UnifiedMemoryStore
 from ..persona.runtime.bootstrap import build_persona_runtime
+from ..persona.world import WorldState
 from .live_frame import build_live_world_state_messages
 from .plugin_wiring import build_runtime_plugin_hub
 
@@ -180,6 +181,10 @@ class Runtime:
         )
         self.cache.meme_inbox_evicted_callback = self.meme_harvester.on_cache_evicted
         self.persona_runtime = build_persona_runtime(settings, store, llm_provider=self.operation_llm)
+        self.world_state = WorldState(
+            store, self.relationships, self.daily_memory, self.unified_memory, self.activity_state, self.fictional_life,
+            self.plugins, self.persona_runtime.affect, lambda: business_timezone(getattr(self, "browsing", None)),
+        )
 
     @property
     def character(self):
@@ -596,6 +601,7 @@ class Runtime:
         mode="live",
         *,
         context=None,
+        owner_world=None,
         allow_live_decisions: bool = False,
     ):
         """Generate once with source memory; lexical diagnostics never rewrite speech."""
@@ -638,8 +644,12 @@ class Runtime:
 
         if memory_refs:
             remember_dependency()
-        unified_scope = "owner" if mode == "operator_chat" else "public"
-        unified_items = self.unified_memory.for_prompt(unified_scope, character_id=character["id"], limit=15)
+        if mode == "operator_chat":
+            owner_world = owner_world or self.world_state.owner_context(character, memory_scope[0] if memory_scope else "")
+            unified_items = owner_world.saved
+            memory_audit.update(owner_world.audit or {})
+        else:
+            unified_items = self.unified_memory.for_prompt("public", character_id=character["id"], limit=15)
         daily_memory_enabled = preference["enabled"] if preference else not hasattr(self, "browsing")
         is_live_world_state = (
             mode == "live"
@@ -660,26 +670,21 @@ class Runtime:
         )
         activity_summary = ""
         activity_scope = "owner" if mode == "operator_chat" else "public"
-        if always_on_activity_enabled(self.store) and hasattr(self, "activity_state"):
-            if mode == "live":
-                activity_summary = self.activity_state.snapshot(
-                    character["id"],
-                    scope="public",
-                    account_id=str(event.get("account_id") or ""),
-                    tz_name=tz_name,
-                )["summary"]
-            else:
-                activity_summary = self.activity_state.prompt_summary(
-                    character["id"],
-                    scope=activity_scope,
-                    account_id=str(event.get("account_id") or ""),
-                    tz_name=tz_name,
-                )
+        activity_account = str(event.get("account_id") or "")
+        if mode == "live":
+            activity_account = str((event.get("metadata") or {}).get("_live_account") or activity_account)
+        if mode == "operator_chat":
+            activity_summary = owner_world.activity
+        elif always_on_activity_enabled(self.store) and hasattr(self, "activity_state"):
+            activity_summary = self.activity_state.prompt_summary(
+                character["id"], scope="public" if mode == "live" else activity_scope,
+                account_id=activity_account, tz_name=tz_name,
+            )
         local_clock = format_volatile_clock(tz_name=tz_name)
         if is_live_world_state:
             brain = getattr(self.live, "cognitive_brain", None)
             fictional_life, fictional_binding = self.fictional_context(
-                character["id"], str(event.get("account_id") or (event.get("metadata") or {}).get("_live_account") or ""),
+                character["id"], activity_account,
                 public=True,
             )
             if fictional_binding:
@@ -708,6 +713,8 @@ class Runtime:
             )
         else:
             extra = []
+            if mode == "operator_chat" and (owner_text := owner_world.text_context()):
+                extra.append({"role": "user", "kind": "context", "content": owner_text})
             if unified_items:
                 extra.append(
                     {
@@ -951,32 +958,15 @@ class Runtime:
         return reply, audit
 
     def fictional_context(self, character_id, account_id, *, public=False):
-        if not fictional_life_enabled(self.store):
-            return None, None
-        snapshot = self.fictional_life.snapshot(account_id=account_id, character_id=character_id, public=public)
-        projection = snapshot | {"events": snapshot["events"][:2]}
-        if not projection["events"] and not projection["next_intent"]:
-            return None, None
-        return projection, {
-            "account_id": account_id, "character_id": character_id, "public": public,
-            "events": {event["id"]: content_hash(event) for event in projection["events"]},
-            "intent": content_hash(projection["next_intent"]) if projection["next_intent"] else None,
-        }
+        return self.world_state.fictional_context(character_id, account_id, public=public)
 
     def validate_memory_delivery(self, audit, *, historical=False):
-        self.private_sharing.validate((audit or {}).get("private_sharing"), self.character)
-        if audit and not historical and (fictional := audit.get("fictional_life")):
-            if not fictional_life_enabled(self.store):
-                raise MemoryChanged("角色故事当前已关闭，请重新生成")
-            latest = self.fictional_life.snapshot(
-                account_id=fictional["account_id"], character_id=fictional["character_id"], public=fictional["public"],
-            )
-            by_id = {event["id"]: content_hash(event) for event in latest["events"]}
-            intent = fictional["intent"]
-            if any(by_id.get(identifier) != stamp for identifier, stamp in fictional["events"].items()) or (
-                intent is not None and content_hash(latest["next_intent"]) != intent
-            ):
-                raise MemoryChanged("角色故事的可见性或来源已变化，请重新生成")
+        if audit and audit.get("private_sharing"):
+            self.private_sharing.validate(audit["private_sharing"], self.character)
+        if audit and not historical:
+            self.world_state.validate_story(audit)
+            if audit.get("owner_experiences") or audit.get("owner_saved"):
+                self.world_state.validate_owner(audit, self.character)
         if not audit or not (audit.get("organized_memory") or "memory_preference_revision" in audit or audit.get("handoff")):
             return
         scope = tuple(audit["memory_scope"])

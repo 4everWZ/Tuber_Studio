@@ -242,6 +242,48 @@ class Relationships:
         """Resolve current, authorized bindings on read. Never merge stored per-channel profiles."""
         scoped = bool(uid and (account_id or channel != "live"))
         data = self._user_data(account_id, character_id, platform, uid) if scoped else {}
+        peers = ()
+        if account_id and character and character.get("id") == character_id and uid:
+            peers = linked_actors(character, platform, uid, private_owner, self._channels)
+        return self._project_actor(
+            platform, uid, data, peers, lambda actor: self._user_data(account_id, character_id, *actor),
+            owner=owner, now=now, channel=channel,
+            live_key=(session_id, str(account_id), character_id, platform, uid) if session_id else None,
+        )
+
+    def world_people(self, character, account, memory, now):
+        """One joined read and one verified identity group per overview, regardless of audience size."""
+        char = character["id"]
+        scope = self.owner_scope(character, account, memory)
+        owner_key = (scope.platform, scope.uid) if scope else None
+        group = ()
+        if account and scope:
+            group = (owner_key, *linked_actors(character, *owner_key, memory.private_owner, self._channels))
+        table = "account_relations" if account else "relations"
+        where = " AND r.account_id=?" if account else ""
+        rows = self.store.all(
+            f"SELECT u.platform, u.platform_user_id, u.display_name, r.data FROM {table} r "
+            f"JOIN users u ON u.id=r.user_id WHERE r.character_id=?{where} ORDER BY r.rowid DESC",
+            (char, account) if account else (char,),
+        )
+        names = {owner_key: "号主"} if owner_key else {}
+        data = {}
+        for row in rows:
+            key = row["platform"], row["platform_user_id"]
+            data[key] = json.loads(row["data"])
+            if row["platform"] != "studio":
+                names.setdefault(key, row["display_name"])
+        for key, name in names.items():
+            peers = [peer for peer in group if peer != key] if key in group else ()
+            view = self._project_actor(
+                *key, data.get(key, {}), peers, lambda actor: data.get(actor, {}),
+                owner=key == owner_key, now=now, channel="comment_reply",
+            )
+            if view["enabled"]:
+                platform, uid = key
+                yield name, platform, "" if platform == "studio" else uid, view
+
+    def _project_actor(self, platform, uid, data, peers, lookup, *, owner, now, channel, live_key=None):
         if not uid or data.get("personalization_enabled") is False:
             return {
                 "enabled": False, "owner": owner, "tier": "", "stage": "", "cues": [],
@@ -249,20 +291,16 @@ class Relationships:
             }
         local = self._state_from_data(data, actor_key=f"{platform}:{uid}")
         states = [local] if "schema_version" in data or "affinity" in data else []
-        if session_id and channel == "live" and not data:
-            key = (session_id, str(account_id), character_id, platform, uid)
-            entry = self._live_record(key, time.time() if now is None else now, actor_key=local.actor_key)
+        if live_key and channel == "live" and not data:
+            entry = self._live_record(live_key, time.time() if now is None else now, actor_key=local.actor_key)
             if entry["recent"]:
                 states.append(entry["state"])
-        peers = ()
-        if account_id and character and character.get("id") == character_id:
-            peers = linked_actors(character, platform, uid, private_owner, self._channels)
-            for peer_platform, peer_uid in dict.fromkeys(peers):
-                peer = self._user_data(account_id, character_id, peer_platform, peer_uid)
-                if peer.get("personalization_enabled") is False:
-                    continue
-                if "schema_version" in peer or "affinity" in peer:
-                    states.append(self._state_from_data(peer, actor_key=f"{peer_platform}:{peer_uid}"))
+        for peer_platform, peer_uid in dict.fromkeys(peers):
+            peer = lookup((peer_platform, peer_uid))
+            if peer.get("personalization_enabled") is False:
+                continue
+            if "schema_version" in peer or "affinity" in peer:
+                states.append(self._state_from_data(peer, actor_key=f"{peer_platform}:{peer_uid}"))
         return project_relationship(
             merge_relationship_states(states or [local], self._rules), self._rules,
             owner=owner, linked_owner=bool(peers), now=time.time() if now is None else now,

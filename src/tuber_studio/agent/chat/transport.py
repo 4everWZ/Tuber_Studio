@@ -431,9 +431,10 @@ class ChatTransport:
             owner_scope = None
             if data.intent is None or data.intent.action == "chat":
                 memory = runtime.daily_memory
-                owner_scope = runtime.relationships.owner_scope(char, account, memory)
                 scope = runtime.memory_organizer.scope()
                 preference = memory.preference(scope)
+                if preference["enabled"]:
+                    owner_scope = runtime.relationships.owner_scope(char, account, memory)
                 query = data.message
                 from .models import memory_query
                 cleaned_q = memory_query(query, char)
@@ -525,15 +526,14 @@ class ChatTransport:
                     async with self._generation_slot():
                         try:
                             history_policy = history_preference(runtime)
-                            relationship = runtime.relationships.owner_view(
-                                char, account, runtime.daily_memory, affect=runtime.persona_runtime.affect,
-                            )
+                            world = runtime.world_state.owner_context(char, account)
+                            relationship = world.relationship
                             if history_policy["history_enabled"]:
                                 relation = {"tier": relationship.tier}
                                 if relationship.affect_projection and relationship.affect_projection.tone_hint:
                                     relation["tone_hint"] = relationship.affect_projection.tone_hint
                                 reply_obj, offline_audit = await runtime.generate_reply(
-                                    scope, char, event, relationship=relation, mode="operator_chat",
+                                    scope, char, event, relationship=relation, mode="operator_chat", owner_world=world,
                                 )
                             else:
                                 offline_notes = private_rows(runtime, data.message)
@@ -549,12 +549,13 @@ class ChatTransport:
                                         "organized_memory": [mem.organized_reference(note) for note in offline_notes],
                                     }
                                     memory_notes = (dump([note["anecdote"] for note in offline_notes]),)
-                                unified = runtime.unified_memory.for_prompt("owner", character_id=char["id"], limit=15)
+                                if world_text := world.text_context():
+                                    memory_notes += (world_text,)
                                 messages = build_owner_chat_context(
                                     char,
                                     event,
                                     account_facts=operating_account_facts(runtime.account.status()),
-                                    memories=unified,
+                                    memories=world.saved,
                                     memory_notes=memory_notes,
                                     tier=relationship.tier,
                                     affect_projection=relationship.affect_projection,
@@ -566,6 +567,7 @@ class ChatTransport:
                                 char, account, runtime.daily_memory,
                             ):
                                 raise HTTPException(409, "关系或记忆授权已变化，请重新发送")
+                            offline_audit.update(world.audit or {})
                             runtime.validate_memory_delivery(offline_audit)
                         except (ValueError, TimeoutError, httpx.HTTPError) as error:
                             raise HTTPException(503, "暂时无法生成回复，请重试。") from error

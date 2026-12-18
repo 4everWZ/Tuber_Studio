@@ -17,7 +17,7 @@ from ...core.models import content_hash
 from ...core.store import dump
 from ...infra.inference import realtime_voice as _realtime_voice
 from ...persona.characters.performance import performance
-from ...persona.control_specs import effective_scene_mode
+from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
 from ...persona.memory.daily import contains_memory_credential
 from ...persona.memory.sources import original_turn
 from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
@@ -156,6 +156,21 @@ async def read_call_voice(runtime, character):
     return voice, reference
 
 
+def call_world(runtime, character, account_id, *, temporary=False):
+    """Stamp only durable inputs. A drifting clock or transient mood must not hang up a call."""
+    world = runtime.world_state.owner_context(character, account_id, temporary=temporary)
+    if temporary:
+        return world, None, [], None
+    story, story_binding = runtime.fictional_context(character["id"], account_id)
+    saved = world.saved
+    stamp = content_hash([
+        world.relationship.scope,
+        [belief.model_dump(mode="json") for belief in world.relationship.verified_beliefs],
+        world.audit, story_binding, saved, always_on_activity_enabled(runtime.store),
+    ])
+    return world, story, saved, stamp
+
+
 async def create_call_ticket(request_origin: str, root_path: str, runtime, operator_chat, options: CallOptions):
     """Mint a realtime Omni ticket and assemble scoped voice call instructions."""
     service = private_service(runtime.settings)
@@ -193,12 +208,10 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
     notes = [row["anecdote"] for row in rows]
     persona_rt = getattr(runtime, "persona_runtime", None)
     compiler = getattr(persona_rt, "compiler", None) or PersonaPromptCompiler()
-    affect_buf = getattr(persona_rt, "affect", None)
     store = getattr(runtime, "store", None)
     scene_key = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
-    relationship = runtime.relationships.owner_view(
-        character, grant[0], runtime.daily_memory, temporary=options.temporary, affect=affect_buf,
-    )
+    world, story, unified_notes, world_stamp = call_world(runtime, character, grant[0], temporary=options.temporary)
+    relationship = world.relationship
     owner_addr = owner_address_label(character) if (character.get("owner_address") or character.get("bilibili_owner")) else None
     instructions = [
         compiler.compile_voice_instructions(
@@ -208,17 +221,17 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
             channel="private_call",
             affect_projection=relationship.affect_projection,
             verified_beliefs=relationship.verified_beliefs,
+            activity_state=world.activity or None,
             owner_address=owner_addr,
         ),
         private_participant_instructions(
             character, operating_account=operating_account_facts(runtime.account.status())
         ),
     ]
-    unified_notes = (
-        []
-        if options.temporary
-        else runtime.unified_memory.for_prompt("owner", character_id=character["id"], limit=15)
-    )
+    if world.context:
+        instructions.append(world.context)
+    if story:
+        instructions.append("【角色故事里的虚构日常】\n" + dump(story))
     if unified_notes:
         instructions.append(
             "号主已保存的长期记忆：\n" + "\n".join(f"- {item['content']}" for item in unified_notes)
@@ -236,6 +249,9 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
     show = performance(runtime.store)
     socket_origin = browser_socket_origin(origin)
     socket_prefix = root_path.rstrip("/") if socket_origin == request_origin else ""
+    # Memory corrections still accept only the original MemoryUse. Live audio also
+    # guards its instruction sources, even for calls with no inherited topic.
+    use = {"ids": [row["id"] for row in rows], "stamp": read_stamp(runtime, rows)} if world_stamp else None
     return {
         "socket": socket_origin + socket_prefix + "/v1/realtime",
         "ticket": ticket,
@@ -255,8 +271,8 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
         "correction_targets": [
             row["id"] for row in rows if correctable_preference(row, runtime.daily_memory.private_owner)
         ],
-        "memory_use": {"ids": [row["id"] for row in rows], "stamp": read_stamp(runtime, rows)}
-        if rows or topic_source else None,
+        "memory_use": use if rows or topic_source else None,
+        "call_use": {**use, "world_stamp": world_stamp, "topic_source": topic_source} if use else None,
         **({"topic_source": topic_source} if topic_source else {}),
         "instructions": instruction_text,
     }

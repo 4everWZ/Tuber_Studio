@@ -408,6 +408,8 @@ class LiveSessionState:
             "session_milestones": milestones,
             "visual_scene": visual_scene,
         }
+        if isinstance(event, dict) and event.get("platform_user_id"):
+            projected.update(self.runtime.world_state.live_context(self.runtime.character, self.session_id, event))
         if self.game_livestream.is_active():
             game_snap = self.game_livestream.planner.get_snapshot(self.game_livestream.active_game_id)
             if (

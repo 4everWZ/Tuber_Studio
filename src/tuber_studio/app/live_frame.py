@@ -120,7 +120,6 @@ def build_live_world_state_messages(
     world_state = live.project_world_state(event, scene=scene)
     snapshot: dict[str, Any] = {
         "world_state": world_state,
-        "confirmed_relationship": relationship or {},
     }
     consumed_interrupted = interrupted_spoken
     if consumed_interrupted is None and callable(getattr(live, "consume_interrupted_spoken", None)):

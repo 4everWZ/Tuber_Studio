@@ -14,8 +14,7 @@ from ...core.store import dump
 from ...core.turns import model_request_guard
 from ...persona.characters.embodiment import visual_self_anchor_enabled
 from ...persona.context.temporal import format_volatile_clock
-from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
-from ...persona.memory.activity_state import AlwaysOnActivityService
+from ...persona.control_specs import effective_scene_mode
 from ...persona.memory.relationships import DEFAULT_OWNER_TIER
 from ...persona.runtime import PersonaPromptCompiler, match_active_lore, normalize_scene_mode
 from ..tasks.history import build_shared_task_summary as build_shared_task_summary
@@ -225,26 +224,20 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         rendered_clock = workbench_fields(" ".join("{{" + field + "}}" for field in clock_fields), local)
         clock_hint = f"本轮参考的当前本地时间：{rendered_clock}。用角色口吻自然简短接一句，精确数值会在末尾附带。"
 
-    unified_memories = (
-        []
-        if data.temporary
-        else runtime.unified_memory.for_prompt("owner", character_id=char["id"], limit=15)
-    )
     if isinstance(local, dict):
         tz_name = str(local.get("timezone") or "Asia/Taipei")
     else:
         tz_info = getattr(local, "tzinfo", None)
         tz_name = str(getattr(tz_info, "key", None) or tz_info or "Asia/Taipei")
-    activity_summary = ""
     store = getattr(runtime, "store", None)
-    if not data.temporary and always_on_activity_enabled(store) and store is not None:
-        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(store)
-        activity_summary = activity_svc.prompt_summary(
-            char["id"],
-            scope="owner",
-            account_id=str((account_facts or {}).get("uid") or ""),
-            tz_name=tz_name,
-        )
+    world = runtime.world_state.owner_context(
+        char, account, temporary=data.temporary, focused=discussed_facts is not None,
+    )
+    relationship = world.relationship
+    activity_summary = world.activity
+    if world.audit:
+        audit = (audit or {}) | world.audit
+        streamable = False
     local_clock = "" if data.temporary else format_volatile_clock(tz_name=tz_name)
     visual_anchor_blocks: list[dict] = []
     embodiment = getattr(runtime, "embodiment", None)
@@ -258,20 +251,15 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         visual_anchor_blocks = embodiment.build_visual_anchor_block(char["id"])
     persona_rt = getattr(runtime, "persona_runtime", None)
     compiler = getattr(persona_rt, "compiler", None) or PersonaPromptCompiler()
-    affect_buf = getattr(persona_rt, "affect", None)
     scene_mode = normalize_scene_mode(effective_scene_mode(store), default="chat") if store is not None else "chat"
     owner_addr = owner_address_label(char)
     actor_identity = {"tier": "bound_owner", "owner_address": owner_addr, "is_owner": True}
-    relationship = runtime.relationships.owner_view(
-        char, account, runtime.daily_memory, temporary=data.temporary, affect=affect_buf,
-    )
-
     prefix = _thin_system_messages(
         char,
         request_id,
         data.message,
         notes=notes,
-        unified_memories=unified_memories,
+        unified_memories=world.saved,
         task_summaries=task_summaries,
         account_facts=account_facts,
         temporary=data.temporary,
@@ -316,6 +304,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
             char,
         ),
     }
+    if discussed_facts is None and (world_text := world.text_context()):
+        directive_msg["content"] += "\n" + world_text
     current = {"role": "user", "content": current_content}
 
     first_text = None

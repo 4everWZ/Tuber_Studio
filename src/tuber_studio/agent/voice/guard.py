@@ -2,11 +2,13 @@
 import asyncio
 from uuid import UUID
 
+from pydantic import Field
+
 from ...core.models import StrictModel, content_hash
 from ...persona.memory.daily import MemoryChanged
 from ..memory_organizer.use import MemoryUse, check_use, read_stamp
 from ..tasks.history import history_preference
-from .private_call import inherited_topic, shared_call_facts
+from .private_call import call_world, inherited_topic, shared_call_facts
 
 
 class TopicSource(StrictModel):
@@ -18,13 +20,18 @@ class TopicSource(StrictModel):
 
 class CallUse(MemoryUse):
     topic_source: TopicSource | None = None
+    world_stamp: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def check_call_use(runtime, use, operator_chat=None):
-    if use.ids or not (use.topic_source and use.topic_source.shared_stamp):
+    if use.ids or not (use.world_stamp or use.topic_source and use.topic_source.shared_stamp):
         check_use(runtime, use)
     elif read_stamp(runtime, []) != use.stamp:
         raise MemoryChanged("通话授权已变化")
+    if use.world_stamp:
+        _, _, _, current = call_world(runtime, runtime.character, runtime.tasks.scope()[0])
+        if current != use.world_stamp:
+            raise MemoryChanged("通话引用的关系、记忆或经历已变化，请重新连接")
     if source := use.topic_source:
         if history_preference(runtime)["history_revision"] != source.history_revision:
             raise MemoryChanged("私聊话题已失效")
