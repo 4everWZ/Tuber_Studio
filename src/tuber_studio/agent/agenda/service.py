@@ -6,6 +6,7 @@ import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from ...core.activity import ActivityContext, ActivityOffer
+from ...core.video_creation import production_account
 from .control_specs import AGENDA_CONTROL_SPECS, WINDOW_CONTROL_SPECS
 from .models import (
     ActivityStatus,
@@ -79,12 +80,7 @@ class AgendaService:
 
     def _scope(self, now=None):
         role = self.runtime.character
-        account = getattr(self.runtime, "account", None)
-        account = (
-            getattr(account, "display_account_id", lambda: "")()
-            or getattr(getattr(self.runtime, "browsing", None), "account", "")
-            or self.runtime.operations.policy().get("account_id")
-        )
+        account = production_account(self.runtime)
         ctx = ActivityContext(
             now=time.time() if now is None else now,
             timezone=self.timezone_provider(),

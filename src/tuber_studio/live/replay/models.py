@@ -4,6 +4,8 @@ from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from ...core.control_plane import ControlFieldSpec
 from ...core.models import StrictModel
+from ...core.replay import MIN_CLIP_MS as MIN_CLIP_MS
+from ...core.replay import ClipSpan
 from ...infra.media.creative_space import DEFAULT_QUOTA_GIB, SpaceStatus
 
 
@@ -19,6 +21,7 @@ class ReplayUpdate(StrictModel):
 
 
 class ReplayEvent(StrictModel):
+    end_ms: int | None = None
     source_at_ms: int | None = None
     at_ms: int
     kind: Literal["barrage", "speech", "emotion", "gap"]
@@ -35,20 +38,6 @@ class SegmentView(StrictModel):
     start_ms: int
     end_ms: int
     url: str
-
-
-MIN_CLIP_MS = 1000
-
-
-class ClipSpan(StrictModel):
-    start_ms: StrictInt = Field(ge=0)
-    end_ms: StrictInt = Field(gt=0)
-
-    @model_validator(mode="after")
-    def legal(self):
-        if self.end_ms - self.start_ms < MIN_CLIP_MS:
-            raise ValueError("每段选区至少一秒")
-        return self
 
 
 class CandidateView(StrictModel):

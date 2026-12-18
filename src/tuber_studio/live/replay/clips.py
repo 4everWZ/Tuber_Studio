@@ -4,12 +4,28 @@ import json
 import time
 
 from ...core.replay import MAX_DRIFT_MS
+from ...core.video_creation import production_account
 from ...infra.media.creative_space import SpaceConflict
 from .archive import cut_events, events_for, plan_ranges, set_ranges
 from .capture import Media, directory, new_id
 
 
 class Highlights:
+    def can_adapt(self, clip_id, *, automatic=False):
+        """Legacy clips require a deliberate owner action. Never infer an account from a title."""
+        if not self.store.one("SELECT 1 FROM replay_clips WHERE id=?", (clip_id,)):
+            return False
+        row = self.store.one("SELECT * FROM replay_owners WHERE owner_id=?", (clip_id,))
+        if not row:
+            return not automatic
+        character = self.runtime.character
+        account = production_account(self.runtime)
+        return (
+            row["character_id"] == character["id"]
+            and row["character_version"] == character["version"]
+            and (row["account_id"] == account if row["account_id"] else not automatic)
+        )
+
     def _candidate(self, recording, key):
         row = self.store.one(
             "SELECT * FROM replay_candidates WHERE recording_id=? AND id=?", (recording, key)
@@ -127,6 +143,11 @@ class Highlights:
                         timeline,
                         time.time(),
                     ),
+                )
+                db.execute(
+                    "INSERT INTO replay_owners SELECT ?,account_id,character_id,character_version "
+                    "FROM replay_owners WHERE owner_id=?",
+                    (key, body.recording_id),
                 )
                 set_ranges(db, key, body.ranges)
                 if events is None:

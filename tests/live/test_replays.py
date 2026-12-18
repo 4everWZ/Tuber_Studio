@@ -361,3 +361,22 @@ async def test_bad_selector_does_not_mutate_live_facts_or_block_other_candidates
     health = {item.plugin_id: item.status for item in registry.list_health()}
     assert health["bad_ranges"] == "degraded" and health["after_bad"] != "degraded"
     assert runtime.live.state == "live" and not status.space.reserved_bytes
+
+
+def test_speech_subtitle_ends_on_selected_clock_without_crossing_a_cut():
+    import json
+
+    from tuber_studio.live.replay.archive import cut_events
+
+    parts = [({"id": "a"}, 100, 1600), ({"id": "b"}, 1600, 3000), ({"id": "d"}, 5400, 7100)]
+    timeline = json.loads(
+        cut_events(
+            parts,
+            [
+                {"kind": "speech", "at_ms": 1250, "end_ms": 1841},
+                {"kind": "speech", "at_ms": 2466, "end_ms": 3650},
+                {"kind": "speech", "at_ms": 5884, "end_ms": 6910},
+            ],
+        )
+    )
+    assert [(e["at_ms"], e["end_ms"]) for e in timeline] == [(1150, 1741), (2366, 2900), (3384, 4410)]

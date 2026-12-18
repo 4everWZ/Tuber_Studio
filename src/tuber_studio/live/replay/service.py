@@ -122,6 +122,26 @@ class ReplayService(Capture, ProgramEvents, Highlights):
             candidates=[CandidateView(**c, ranges=ranges_for(self.store, c["id"])) for c in candidates],
         )
 
+    def get_clip(self, key):
+        row = self.store.one("SELECT * FROM replay_clips WHERE id=?", (key,))
+        if not row or not (url := self.url(row["asset_id"])):
+            raise ValueError("独立高光不存在或素材已失效")
+        return self.clip_view(row, url)
+
+    def clip_view(self, r, url):
+        return ClipView(
+            id=r["id"],
+            ranges=ranges_for(self.store, r["id"]),
+            asset_id=r["asset_id"],
+            recording_id=r["recording_id"],
+            title=r["title"],
+            url=url,
+            start_ms=r["start_ms"],
+            end_ms=r["end_ms"],
+            duration_ms=r["duration_ms"],
+            events=[public_event(e) for e in json.loads(r["events"])],
+        )
+
     def status(self):
         live = self.runtime.live
         recordings = self.store.all("SELECT * FROM replay_recordings ORDER BY started_at DESC")
@@ -141,18 +161,7 @@ class ReplayService(Capture, ProgramEvents, Highlights):
             space=self.space.status(),
             recordings=[self.recording_view(row) for row in recordings],
             clips=[
-                ClipView(
-                    id=r["id"],
-                    ranges=ranges_for(self.store, r["id"]),
-                    asset_id=r["asset_id"],
-                    recording_id=r["recording_id"],
-                    title=r["title"],
-                    url=url,
-                    start_ms=r["start_ms"],
-                    end_ms=r["end_ms"],
-                    duration_ms=r["duration_ms"],
-                    events=[public_event(e) for e in json.loads(r["events"])],
-                )
+                self.clip_view(r, url)
                 for r in clips
                 if (url := self.url(r["asset_id"]))
             ],

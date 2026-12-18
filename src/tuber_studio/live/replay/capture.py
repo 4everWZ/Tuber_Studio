@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from ...core.replay import MAX_DRIFT_MS, SEGMENT_BYTES, SEGMENT_SECONDS
 from ...core.validation import linked
+from ...core.video_creation import production_account
 from ...infra.media.creative_space import SpaceConflict, SpaceInsufficient
 from .models import CaptureTicket
 
@@ -70,10 +71,16 @@ class Capture:
             self.warning = "空间不足，无法开始录制。直播不受影响"
             raise
         try:
-            self.store.execute(
-                "INSERT INTO replay_recordings(id,session_id,started_at,state,last_seen) VALUES(?,?,?,'recording',?)",
-                (key, session_id, now, now),
-            )
+            character = self.runtime.character
+            with self.space.transaction() as db:
+                db.execute(
+                    "INSERT INTO replay_owners VALUES(?,?,?,?)",
+                    (key, production_account(self.runtime), character["id"], character["version"]),
+                )
+                db.execute(
+                    "INSERT INTO replay_recordings(id,session_id,started_at,state,last_seen) VALUES(?,?,?,'recording',?)",
+                    (key, session_id, now, now),
+                )
         except BaseException:
             self.release_hold()
             raise

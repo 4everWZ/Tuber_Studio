@@ -24,7 +24,7 @@ class ProgramEvents:
     def elapsed(self):
         return max(0, round((time.time() - self.active["started_at"]) * 1000))
 
-    def note(self, kind, text, *, at_ms=None, speaker="", emotion="", source=None):
+    def note(self, kind, text, *, at_ms=None, end_ms=None, speaker="", emotion="", source=None):
         if (
             not self.active
             or self.active.get("ended_at")
@@ -32,7 +32,8 @@ class ProgramEvents:
         ):
             return
         self.store.execute(
-            "INSERT OR IGNORE INTO replay_events VALUES(?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO replay_events(recording_id,at_ms,kind,text,speaker,emotion,source,end_ms) "
+            "VALUES(?,?,?,?,?,?,?,?)",
             (
                 self.active["id"],
                 self.elapsed() if at_ms is None else at_ms,
@@ -41,6 +42,7 @@ class ProgramEvents:
                 speaker,
                 emotion,
                 source or new_id(),
+                end_ms,
             ),
         )
 
@@ -81,6 +83,7 @@ class ProgramEvents:
                 "speech",
                 playback["text"],
                 at_ms=self.spoken_start,
+                end_ms=now if now > self.spoken_start else None,
                 emotion=playback.get("emotion") or "",
                 source=f"{job_id}:{playback.get('generation', 0)}:{self.spoken_start}",
             )

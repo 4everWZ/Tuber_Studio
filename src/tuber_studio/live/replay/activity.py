@@ -26,9 +26,10 @@ class HighlightActivity:
     def pending(self, ctx):
         return self.runtime.store.one(
             "SELECT c.* FROM replay_candidates c JOIN replay_recordings r ON r.id=c.recording_id "
-            "JOIN sessions s ON r.session_id=s.id WHERE c.state='pending' AND s.character_id=? AND s.character_version=? "
+            "JOIN replay_owners s ON r.id=s.owner_id WHERE c.state='pending' AND s.character_id=? AND s.character_version=? "
+            "AND s.account_id=? "
             "AND r.state='ended' AND r.expires_at>? ORDER BY r.started_at,c.start_ms LIMIT 1",
-            (ctx.character_id, ctx.character_version, time.time()),
+            (ctx.character_id, ctx.character_version, ctx.account_id, time.time()),
         )
 
     def inspect(self, ctx):

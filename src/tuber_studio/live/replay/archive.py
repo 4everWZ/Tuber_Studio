@@ -7,6 +7,9 @@ from .models import ReplayEvent
 
 def initialize(store):
     store.db.executescript("""
+        CREATE TABLE IF NOT EXISTS replay_owners(
+            owner_id TEXT PRIMARY KEY,account_id TEXT NOT NULL,character_id TEXT NOT NULL,character_version INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS replay_recordings(
             id TEXT PRIMARY KEY,session_id TEXT NOT NULL,started_at REAL NOT NULL,ended_at REAL,
             expires_at REAL,state TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',last_seen REAL NOT NULL
@@ -36,11 +39,13 @@ def initialize(store):
             events TEXT NOT NULL,created_at REAL NOT NULL
         );
     """)
+    if "end_ms" not in {r[1] for r in store.db.execute("PRAGMA table_info(replay_events)")}:
+        store.execute("ALTER TABLE replay_events ADD COLUMN end_ms INTEGER")
 
 
 def events_for(store, recording_id):
     return store.all(
-        "SELECT at_ms,kind,text,speaker,emotion,source FROM replay_events WHERE recording_id=? ORDER BY at_ms,rowid",
+        "SELECT at_ms,end_ms,kind,text,speaker,emotion,source FROM replay_events WHERE recording_id=? ORDER BY at_ms,rowid",
         (recording_id,),
     )
 
@@ -75,13 +80,22 @@ def cut_events(parts, events):
     """Rebase events on actual retained intervals (including overlap trimming)."""
     output = []
     offset = 0
-    for segment, left, right in parts:
+    # A line can straddle adjacent files. Stop it at a real edit, never carry
+    # its subtitle across an omitted interval into another reaction.
+    boundaries = [right for _, _, right in parts]
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i][2] == parts[i + 1][1]:
+            boundaries[i] = boundaries[i + 1]
+    for i, (segment, left, right) in enumerate(parts):
         for event in events:
             if left <= event["at_ms"] < right:
                 output.append(
                     event
                     | {
                         "at_ms": offset + event["at_ms"] - left,
+                        "end_ms": offset + min(boundaries[i], event["end_ms"]) - left
+                        if event.get("end_ms")
+                        else None,
                         "parent_at_ms": event["at_ms"],
                         "source_at_ms": event.get("source_at_ms", event["at_ms"]),
                         "segment_id": event.get("segment_id", segment["id"]),
