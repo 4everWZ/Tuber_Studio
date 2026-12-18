@@ -99,7 +99,9 @@ flowchart TD
 
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
-| `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
+| `replay_media` | `ReplayMediaPlugin` | 录播媒体实测、压缩及截取。与高光候选协议一起定义在 core/replay.py。 |
+| `highlight_selector` | `HighlightSelector` | 根据公开时轴提议选段。live/replay 校验实际覆盖区间、维护来源与保存结果。 |
+| `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片和高光切片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
 | `channel` | `ChannelPlugin`、`VisualChannelProfile` | 各外部社交/消息渠道（如 B 站及后续 QQ / 微信等），零核心改动插拔接入 |
 | `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
