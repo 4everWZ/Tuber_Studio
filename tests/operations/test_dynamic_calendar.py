@@ -12,7 +12,7 @@ from tuber_studio.persona.control_specs import PERSONA_FICTIONAL_LIFE_ENABLED_KE
 from tuber_studio.persona.memory.recall import RecallQuery, search_public
 
 
-@pytest.mark.parametrize("case", ["skip", "disable", "tomorrow"])
+@pytest.mark.parametrize("case", ["skip", "disable", "tomorrow", "unbound"])
 async def test_calendar_is_optional_and_revalidated_before_posting(browsing, monkeypatch, case):
     service = browsing.dynamics
     service.account.display_account_id = lambda: "100"
@@ -31,6 +31,9 @@ async def test_calendar_is_optional_and_revalidated_before_posting(browsing, mon
     async def respond(inputs, **options):
         prompt = json.dumps(inputs, ensure_ascii=False)
         assert event["id"] in prompt and "圣诞节" in prompt
+        assert options["tool_choice"] == "required"
+        if case == "unbound":
+            return ResponseTurn("raw", (), caption, {})
         if case == "skip":
             action = FunctionCall("pass", "skip_reply", {"reason": "defer", "explanation": "先睡会儿"})
         else:
@@ -48,6 +51,9 @@ async def test_calendar_is_optional_and_revalidated_before_posting(browsing, mon
         return
     assert decision["post_id"], decision.get("error")
     post = service._post(decision["post_id"])
+    if case == "unbound":
+        assert post["status"] == "pending_review" and "回执" in post["error"]
+        return
     assert service._valid_sources(post) and post["status"] == "pending_review"
     assert service._outgoing_text(post, caption) == caption
     visual = []

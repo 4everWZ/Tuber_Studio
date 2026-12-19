@@ -312,6 +312,10 @@ def _is_public_interaction(source: dict[str, Any]) -> bool:
     return kind == "closeout_event" and source.get("event_kind") in {"public_reply", "public_comment"}
 
 
+def _requires_binding(source):
+    return source.get("type") == "calendar_opportunity" or _is_public_interaction(source)
+
+
 def _source_evidence_text(source: dict[str, Any]) -> list[str]:
     return [
         piece for piece in (
@@ -496,7 +500,7 @@ async def evaluate_native_dynamic(
     )
     if source_binding:
         parts.append(
-            "采用公开互动作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
+            "采用公开互动或日历作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
             "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
         )
     branch = tree.add_node(
@@ -627,7 +631,7 @@ async def evaluate_native_dynamic(
             guard=checked_tool_guard,
             terminal_tool=draft_tool if source_binding else None,
             require_tool=lambda: any(
-                _is_public_interaction(source) for source in (*public_sources, *recalled_materials.values())
+                _requires_binding(source) for source in (*public_sources, *recalled_materials.values())
             ) if source_binding else None,
         )
         return {
@@ -676,7 +680,7 @@ async def evaluate_native_dynamic(
             illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
         else:
             source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
-            if source_binding and any(_is_public_interaction(source) for source in candidates.values()):
+            if source_binding and any(_requires_binding(source) for source in candidates.values()):
                 review = "动态原稿没有结构化素材回执，保留原文待审"
         invitations = (arguments or {}).get("invitations", [])
         mentions, mention_review = [], ""
