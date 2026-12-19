@@ -19,6 +19,7 @@ from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
 from ..skills.control_specs import VIDEO_SUBMISSION_SPEC
 from ..social.control_specs import SOCIAL_OWNER_ACTIONS
+from .reasoning import control_specs as reasoning
 from .system_policies import POLICIES as _POLICIES
 from .system_policies import policy_snapshot as _policy_snapshot
 
@@ -480,6 +481,7 @@ def _health_summary(runtime: Any) -> dict[str, Any]:
 
 
 _SPECS: tuple[ControlFieldSpec, ...] = (
+    *reasoning.REASONING_CONTROL_SPECS,
     *(spec for specs in _POLICIES.values() for spec in specs),
     VIDEO_SUBMISSION_SPEC,
     CACHE_CLEANUP_SPEC,
@@ -847,6 +849,7 @@ class SystemControlProvider:
     """System domain control provider (sanitized health/plugins + plugin toggle + explicit T2 gates)."""
 
     domain: ControlDomain = "system"
+    validate_selected = staticmethod(reasoning.validate_selected)
 
     def specs(self) -> list[ControlFieldSpec]:
         return list(_SPECS)
@@ -872,6 +875,7 @@ class SystemControlProvider:
         return {
             "system.health": _health_summary(runtime),
             "system.plugins": _sanitized_plugins_summary(runtime),
+            **reasoning.snapshot(runtime),
             **_policy_snapshot(runtime),
         }
 
@@ -880,6 +884,7 @@ class SystemControlProvider:
         del scope
         plugins = _sanitized_plugins_summary(runtime)
         return {
+            **reasoning.snapshot(runtime),
             **_policy_snapshot(runtime),
             "plugins": [(item["domain"], item["id"], item["version"]) for item in plugins["plugins"]],
             "enabled": [(item["domain"], item["plugin_id"], item["enabled"]) for item in plugins["health"]],
@@ -894,6 +899,8 @@ class SystemControlProvider:
             return _health_summary(runtime)
         if target == "system.plugins":
             return _sanitized_plugins_summary(runtime)
+        if spec in reasoning.REASONING_CONTROL_SPECS:
+            return reasoning.snapshot(runtime)[target]
         if spec.risk_tier != "T2" and (spec.read_only or any(spec in specs for specs in _POLICIES.values())):
             return _policy_snapshot(runtime).get(target)
         if target == "system.plugin_toggle":
@@ -953,6 +960,10 @@ class SystemControlProvider:
             raise ValueError(f"未知系统控制项：{op.target}")
         if spec.risk_tier == "T2":
             raise PermissionError(f"「{spec.title}」需在工作台 {spec.settings_href} 页面手动设置")
+        if spec in reasoning.REASONING_CONTROL_SPECS:
+            if scope not in spec.allowed_scopes:
+                raise ValueError(f"「{spec.title}」不支持作用域 {scope}")
+            return reasoning.apply(runtime, op)
         if op.target == "system.plugin_toggle":
             if scope not in spec.allowed_scopes:
                 raise ValueError(f"「{spec.title}」不支持作用域 {scope}")

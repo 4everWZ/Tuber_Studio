@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from ...agent.control.engine import ControlConflictError
+from ...agent.control.reasoning import control_specs as reasoning
 from ...agent.control.service import ControlService
 from ...core.control_plane import ControlBatch
 from ...core.models import StrictModel
@@ -45,6 +46,17 @@ def register_control_routes(app, runtime, require_admin) -> None:
     @app.get(prefix + "/catalog", **rk)
     async def control_catalog():
         return controls.catalog()
+
+    @app.get(prefix + "/reasoning", **rk)
+    async def control_reasoning() -> reasoning.ReasoningStatus:
+        return await reasoning.status(runtime)
+
+    @app.patch(prefix + "/reasoning", **rk)
+    async def update_reasoning(body: reasoning.ReasoningPatch) -> reasoning.ReasoningStatus:
+        try:
+            return await reasoning.update(controls, body)
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
 
     @app.get(prefix + "/events", **rk)
     async def control_events():

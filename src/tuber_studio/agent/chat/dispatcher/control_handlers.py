@@ -37,6 +37,7 @@ from ..lookup import operator_facts
 from ..sse_events import calm_constraint_message
 
 _SYSTEM_CUE = re.compile(
+    r"推理强度|思考强度|effort|"
     r"系统健康|健康摘要|系统状态|网关.*健康|配额.*健康|健康度|27[Bb]|模型.*状态|部署模式|"
     r"凭据|密钥|api[_ -]?key|网关|登录|号主绑定|清库|清理.{0,4}库|记忆总开关|历史引用.{0,4}开关",
     re.I,
@@ -309,7 +310,7 @@ def _read_control_domains(
 
     selected_values = exact_matches or broad_matches or readable_values
     if "system.health" in readable_values and (
-        "system.health" in selected_values or _HEALTH_QUERY_CUE.search(text) or domains == ["system"]
+        "system.health" in selected_values or _HEALTH_QUERY_CUE.search(text)
     ):
         return _health_read_response(
             dispatcher,
@@ -351,7 +352,7 @@ async def handle_configure_control(
     )
     scope_hint = getattr(intent, "control_scope_hint", None) or "auto"
     control_mode = getattr(intent, "control_mode", None) or "auto"
-    if control_mode == "read" and domains != ["system"]:
+    if control_mode == "read":
         from ...control import infer_control_scope
 
         read_scope, _ = infer_control_scope(ctx.runtime, data.message, scope_hint)

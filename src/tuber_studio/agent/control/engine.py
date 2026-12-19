@@ -499,6 +499,21 @@ class ControlPlaneEngine:
             warnings=warnings,
         )
 
+    async def _validate_selected(self, runtime, ops, scope):
+        """Check live capabilities before any field changes, including during undo."""
+        def identity():
+            authority = getattr(getattr(runtime, "tasks", None), "scope", None)
+            return authority() if callable(authority) else _runtime_identity_tuple(runtime, scope)
+
+        for domain in dict.fromkeys(op.domain for op in ops):
+            validate = getattr(self.registry.provider(domain), "validate_selected", None)
+            if not callable(validate):
+                continue
+            before = identity()
+            await validate(runtime, [op for op in ops if op.domain == domain])
+            if before != identity():
+                raise ControlConflictError("授权已变化，请重新发起调整。", code="CONTROL_SCOPE_CONFLICT")
+
     async def commit_batch(
         self,
         runtime: Any,
@@ -544,6 +559,7 @@ class ControlPlaneEngine:
 
         selected_ops = [op for op, _ in selected_pairs]
         selected_diffs = [diff for _, diff in selected_pairs]
+        await self._validate_selected(runtime, selected_ops, batch.scope)
         if batch.scope == "schedule":
             creates = [op.domain for op in selected_ops if op.target in _SCHEDULE_CREATIONS]
             if any(
@@ -764,18 +780,22 @@ class ControlPlaneEngine:
                 error="相关配置在执行后已被再次修改，为避免覆盖最新设置已拒绝撤销。",
             )
 
-        restored: list[ControlDiffItem] = []
-        for idx in reversed(reversible_indices):
-            before_item = before_items[idx]
-            after_item = after_items[idx]
-            prov = self.registry.provider(before_item["domain"])
-            undo_op = ControlOp(
+        undo_ops = [
+            ControlOp(
                 op_id=f"undo_{before_item['op_id']}",
                 domain=before_item["domain"],
                 target=before_item["target"],
                 value=before_item["value"],
                 params={"undo_batch_id": batch_id},
             )
+            for before_item in (before_items[idx] for idx in reversed(reversible_indices))
+        ]
+        await self._validate_selected(runtime, undo_ops, scope)
+        restored: list[ControlDiffItem] = []
+        for idx, undo_op in zip(reversed(reversible_indices), undo_ops):
+            before_item = before_items[idx]
+            after_item = after_items[idx]
+            prov = self.registry.provider(before_item["domain"])
             await _maybe_await(prov.apply_op(runtime, undo_op, scope=scope, schedule_ref=None))
             spec = self.registry.spec_for(before_item["domain"], before_item["target"])
             restored.append(

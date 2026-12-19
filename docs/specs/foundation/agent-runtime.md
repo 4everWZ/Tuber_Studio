@@ -10,7 +10,7 @@
 - **两层扁平派发与防套娃（深度 ≤ 1，参考 Dots / Muse）：** 前台路由为第一层（Layer 1），`TaskRuntime` + `delegation.advance()` 为第二层（Layer 2），最大派发深度严格限制为 `1`——`ACTIVE_TASK_EXECUTION`（`ContextVar`）在 `_invoke()` 与 `delegation.advance()` 期间激活，`TaskRuntime.create()` 检测到嵌套调用即拒绝（`ValueError`），且后台工作菜单永不暴露 `delegate_task`。
 - **窄工具集 `TaskProfile` 与检测结果摘要压缩：** `delegate_task` 可选声明 `profile`（`meme_harvest` / `video_production` / `media_inspection` / `general_research`），`delegation.advance()` 按 `TASK_TOOL_PROFILES[profile]` 与当前获准私有工具求交严格收窄后台可用工具菜单（`read_tools` 在此窄集内继续收敛）；`sync_meme_sources`（`responses_only=True`）等后台检测/采集工具只在本地 `runtime/meme_inbox/` 与 SQLite 留存图像与全量明细，仅向模型回传含 `evidence_id` 的精简结构化统计摘要，避免原始字节或大表撑爆上下文。
 - **前台快查不污染多轮历史与图库入口分离：** `instant_read` 支持只读轻量入口 `meme_gallery_status`（调用 `meme_harvester_status` 当场读取待审箱数量、主图库数量与最多 20 条订阅源同步状态，不触发网络同步），而订阅源同步与批量视觉筛选走后台 `delegate_task(profile="meme_harvest")`；`assistant_history()` 对所有 `instant_read` 回合只保留简洁自然语言 `reply_text`（隔离 `tool_receipt` / `card.data` / `direct_context` 及 `{`/`[` 开头原始 JSON），确保后续 `front_dialogue` 多轮对话不被结构化载荷污染。
-- **前台文字表达与 Omni 语音分工（`agent/chat/front_dialogue.py`、`agent/chat/l2_bridge.py`、`agent/voice/`）：** Chats 前台文字接话通过 `persona/context/tree.py`（`owner_chat` `Base -> Branch` + 4 支柱 `self_model` + 严格 `scope="owner"` Layer 1 记忆）与 `chat_profile(omni)` 运行在 `llm-default`（`/llm/v1/chat/completions`，`enable_thinking=False`）最高优 `"chat"` 车道（`chat_text_generation()`）上，彻底与 Omni 音频生成解耦；`omni-default` 仅用于 `agent/voice/` 私有语音通话（听、说、打断），通过同一套 `runtime.tasks` 交办与共享摘要协同工作，挂断后后台任务继续推进，但不向文字 Chats 泄露原始通话转录全文。
+- **前台文字表达与 Omni 语音分工（`agent/chat/front_dialogue.py`、`agent/chat/l2_bridge.py`、`agent/voice/`）：** Chats 前台文字接话通过 `persona/context/tree.py`（`owner_chat` `Base -> Branch` + 4 支柱 `self_model` + 严格 `scope="owner"` Layer 1 记忆）与 `chat_profile(omni)` 运行在 `llm-default`（`/llm/v1/chat/completions`，默认开启思考）最高优 `"chat"` 车道（`chat_text_generation()`）上，彻底与 Omni 音频生成解耦；`omni-default` 仅用于 `agent/voice/` 私有语音通话（听、说、打断），通过同一套 `runtime.tasks` 交办与共享摘要协同工作，挂断后后台任务继续推进，但不向文字 Chats 泄露原始通话转录全文。
 - **执行、平静反馈与 SSE 推流层（`agent/chat/dispatcher/`、`agent/chat/sse_events.py`、`agent/chat/transport.py`）：** `delegate_task` 须先在 `runtime.tasks` 落盘并获得真实 `task_id` 后才发送前台「已开始」承接语；校验授权、作用域、记忆撤销与任务版本后执行即时读取／控制／立项，通过 `/api/v1/agent/chat/stream` 流式返回当前轮次（发出 `tool_activity` 供前端渲染折叠「思考与工具」胶囊、`memory_updated` 供渲染可点击「已更新记忆」胶囊直达 `ManageMemoriesModal`、`stage` 标识当前阶段），并通过 `calm_constraint_message` 将内部委派／校验约束转译为平静自然语言（不泄露异常堆栈或退役称呼「工坊号主」）；后台完成、待审批回执与主动脉冲经 `GET /api/v1/agent/chat/events` 主动推送，后台中间工具日志不灌入文字聊天上下文。钟点与日期取工坊本地时钟。即时工具按当前原话和可见对象执行；写入另核对目标、权限和当前版本。
 
 观看统计、已读视频及片段、公开评论和动态记录通过 `workshop_lookup` 接入 Chats 与后台任务。业务日以工坊时区为准，观看数按 BV 去重，分别读回已取得内容、完整覆盖和正在读取。统计用观看账本与已保存结果，具体内容回到字幕、转写、采样画面或评论原文。标题相同时保留 BV 与作者供选，链接由真实 BV、分 P、时码或平台编号生成。动态草稿可以查阅，发布状态和链接来自已确认的提交记录。后台从聊天接手时，已关联的材料可按当前授权重新读取，并把这次读取作为任务证据保存。
@@ -43,7 +43,7 @@
 
 号主在桌面和手机工作台接续同一个 Agent 的聊天或任务，可以闲聊、提问、交代一份工作、中途改要求、打开活动看进度或叫停。Agent 能接住当前话题、回忆相关信息、查资料、动用获准工具并交付结果。大肥鱼接入后沿用同一套交互。视频、直播和游戏各有自己的场景与控制入口，任务、可用经历和状态经业务主机接续。
 
-普通聊天由 `chat_llm`（`llm-default`，`enable_thinking=False`）纯文字流式接话。需要事实时，`router` 按当前对象与最近上下文路由到对应读取动作或后台任务，回复与转述均以 `DeliveryPacket` 中的实际回执为准。暂时读不到时指出具体对象，需要补充或消歧时由 `clarify` 问缺的那项。耗时工作先由 `delegate_task` 持久化 `task_id` 后再返回自然承接语，号主可继续闲聊。聊天交办需要决定、完成或失败时，经 `/api/chat/intelligent/events` 与原对话同步，也可从私有活动打开。公开发声使用场景自身的权限、时限和交付回执。角色语气和日常表达沿用角色卡。
+普通聊天由 `chat_llm`（`llm-default`，默认开启思考）纯文字流式接话。需要事实时，`router` 按当前对象与最近上下文路由到对应读取动作或后台任务，回复与转述均以 `DeliveryPacket` 中的实际回执为准。暂时读不到时指出具体对象，需要补充或消歧时由 `clarify` 问缺的那项。耗时工作先由 `delegate_task` 持久化 `task_id` 后再返回自然承接语，号主可继续闲聊。聊天交办需要决定、完成或失败时，经 `/api/chat/intelligent/events` 与原对话同步，也可从私有活动打开。公开发声使用场景自身的权限、时限和交付回执。角色语气和日常表达沿用角色卡。
 
 普通私有通话使用网关以 `omni.asr.v1` 签名的最终来话转写，与文字 Chats 共用同一后台 `turn_router` 路由。明确语音交办使用 Chats 的任务入口，任务和原对话回执绑定通话及话轮。同一次来话重送返回原回执。语音改口和停止只绑定本次通话中能明确指向的任务。通话可以继续双工接话，分流器只决定交办动作。需要决定、待核对与最终结果通过新消息与推送事件回到原对话，挂断后可查看。同一任务修订和实质结果只显示对应的交付。清空私聊后，已有工作继续在活动区交付。通话内选朗读时，独立朗读使用当前角色音色，并在播放前复核任务版本和授权。临时通话保持只聊。
 
@@ -87,7 +87,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 | 工具调用 | 调用 ID、工具与参数、对应任务、授权及前置状态、尝试、结果或待核对状态。涉及外部动作时先持久化执行意图，再交给适配器，并以适配器的实际结果推进。 |
 | 计划与通知 | 一次／周期／事件触发条件、时区、可执行渠道、暂停／撤销、最近及下次触发、重复和失效处理。通知带任务或来源链接，去重后发给获准的受众。 |
 
-每轮交互先由后台 `router` 判断直接聊天或执行动作，再分派给前台文字接话或领域执行器。自然接话由 `chat_llm`（`llm-default`，`enable_thinking=False`）读取角色卡和获准私聊历史流式生成正文。号主问到当前钟点、日期或星期时，工坊按业务时区补上所问的准确值。旧钟点回复保留在聊天历史。工具路径才打开对应领域或已绑定的引用，领域工具在 `dispatcher` 中验证授权后读取或执行，产出标准化 `DeliveryPacket` 后交由前台角色化转述（直接涉及作用域或设置确权的状态按执行回执原文展示）。长任务带入目标、相关材料、约束和交付标准。JSON、SSE 和通话文字共用路由、执行、推流与持久化入口。显式工具与快捷操作走同一执行边界。
+前台和后台委派分别读取[推理强度](omni-deployment.md#推理强度和预算)，两者默认均为 `high`。每轮交互先由后台 `router` 判断直接聊天或执行动作，再分派给前台文字接话或领域执行器。自然接话由 `chat_llm`（`llm-default`，默认开启思考）读取角色卡和获准私聊历史流式生成正文。号主问到当前钟点、日期或星期时，工坊按业务时区补上所问的准确值。旧钟点回复保留在聊天历史。工具路径才打开对应领域或已绑定的引用，领域工具在 `dispatcher` 中验证授权后读取或执行，产出标准化 `DeliveryPacket` 后交由前台角色化转述（直接涉及作用域或设置确权的状态按执行回执原文展示）。长任务带入目标、相关材料、约束和交付标准。JSON、SSE 和通话文字共用路由、执行、推流与持久化入口。显式工具与快捷操作走同一执行边界。
 
 已明确能力和动作而尚未指出单项对象时，支持选择的领域或 `turn_router` 消歧分支可先列出当前获准候选供选择。动态发布交办与原消息一起保存，锁定当前账号、角色版本及已有草稿。执行层在原对话展示可展开的正文、配图、目标账号和确认按钮。确认携带当前步骤、任务修订与所选草稿编号；窗口十五分钟后失效，已发生变更的稿件单独重新确认。评论和私信队列打开各自的审核入口。
 

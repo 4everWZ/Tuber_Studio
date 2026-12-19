@@ -22,7 +22,7 @@ from tuber_studio.operations.kernel.turns import OperationTurns
 from tuber_studio.persona.runtime.observer import OBSERVER_SYSTEM_PROMPT
 
 
-def test_chat_profile_derives_text_llm_with_thinking_disabled():
+def test_chat_profile_derives_text_llm_with_thinking_enabled():
     omni = {
         "base_url": "https://gateway.example/v1",
         "model": "omni-default",
@@ -33,7 +33,7 @@ def test_chat_profile_derives_text_llm_with_thinking_disabled():
     derived = chat_profile(omni)
     assert derived["base_url"] == "https://gateway.example/llm/v1"
     assert derived["model"] == "llm-default"
-    assert derived["enable_thinking"] is False
+    assert derived["enable_thinking"] is True
     assert derived["max_tokens"] == 2048
     assert derived["temperature"] == 0.4
 
@@ -41,13 +41,15 @@ def test_chat_profile_derives_text_llm_with_thinking_disabled():
 async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monkeypatch):
     seen_paths = []
     seen_chat_bodies = []
+    routed_efforts = []
 
     def gateway_handler(request: httpx.Request) -> httpx.Response:
         seen_paths.append(request.url.path)
         if request.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "omni-default", "max_model_len": 8192}]})
         if request.url.path == "/llm/v1/models":
-            return httpx.Response(200, json={"data": [{"id": "llm-default", "max_model_len": 16384}]})
+            return httpx.Response(200, json={"data": [{"id": "llm-default", "max_model_len": 16384,
+                                                     "reasoning_efforts": ["low", "medium", "high"]}]})
         if request.url.path == "/llm/v1/chat/prompt_tokens":
             return httpx.Response(200, json={"count": 24})
         if request.url.path == "/v1/chat/completions":
@@ -55,6 +57,7 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
 
         body = json.loads(request.content)
         if request.url.path == "/llm/v1/responses":
+            routed_efforts.append(body["reasoning"]["effort"])
             return httpx.Response(
                 200,
                 json={
@@ -113,7 +116,7 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
     assert isinstance(runtime.chat_llm, APIProvider)
     assert runtime.llm.config["model"] == "omni-default"
     assert runtime.chat_llm.config["model"] == "llm-default"
-    assert runtime.chat_llm.config.get("enable_thinking") is False
+    assert runtime.chat_llm.config.get("enable_thinking") is True
     assert runtime.foreground_chat_llm() is runtime.chat_llm
 
     async with (
@@ -124,6 +127,9 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
             headers={"Authorization": f"Bearer {cfg.admin_token}"},
         ) as client,
     ):
+        (await client.patch("/api/v1/control/reasoning", json={
+            "chat_effort": "medium", "subagent_effort": "low",
+        })).raise_for_status()
         reply = (
             (
                 await client.post(
@@ -135,6 +141,8 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
         )
         assert reply["reply_text"] == "海风很轻。"
 
+        assert routed_efforts == ["medium"]
+        assert any(b.get("reasoning_effort") == "medium" for b in seen_chat_bodies)
         chat_ctx = ChatContext(runtime, runtime.store, runtime.browsing, app.state.dynamics)
         ack = await acknowledge_delegation(
             chat_ctx,
@@ -182,12 +190,13 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
     assert len(foreground_bodies) >= 4
     for body in foreground_bodies:
         assert body["model"] == "llm-default"
-        assert body["chat_template_kwargs"]["enable_thinking"] is False, (
+        assert body["chat_template_kwargs"]["enable_thinking"] is True, (
             f"Unexpected enable_thinking={body['chat_template_kwargs']} for prompt: "
             f"{body['messages'][0]['content'][:120]}"
         )
     assert observer_bodies
     for body in observer_bodies:
+        assert body["reasoning_effort"] == "high"
         assert body["model"] == "llm-default"
         system_prompt = body["messages"][0]["content"]
         assert system_prompt.startswith(OBSERVER_SYSTEM_PROMPT)

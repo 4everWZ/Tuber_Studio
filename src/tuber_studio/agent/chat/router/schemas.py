@@ -312,7 +312,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                     "直播间/场次/插件组合与互斥开关/点歌/玩法/礼物语义目录/任务结束后下播(wind_down)/画布/OC变体选 live；"
                     "自主运营/刷视频/inbox私信/配额/发评方式/定时排班选 operations；"
                     "对话场景模式 daily/radio/gaming/casual、音色、桌面宠物、公开或私密记忆、表情包收割配置与订阅源同步选 persona；"
-                    "系统与27B网关/配额健康度或高危权限选 system）。"
+                    "推理强度、系统与网关/配额健康度或高危权限选 system）。"
                 ),
             },
             "scope_hint": {
@@ -343,7 +343,7 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
         menu.append(
             tool(
                 "direct_action",
-                "单轮立即查看/修改控制配置、长期记忆或执行控制（凡是调整或查询 live 直播场次/预设/插件组合与互斥/礼物语义规则/任务结束后下播/OC变体/点歌/玩法/节目单/预约、operations 自主运营管道/配额/发评方式/定时排班、persona 场景模式/音色/桌面宠物/公开或私密记忆/图库收割配置、system 健康度与受保护权限引导，统一选 configure_control(domains, scope_hint, mode)；也可用于开启自主运营 start_operations、定时自主运营 schedule_operations、记忆快捷操作 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频/抽帧、游戏或直播交接、停止 stop；纯闲聊或假设禁止选此项）。",
+                "单轮立即查看/修改控制配置、长期记忆或执行控制（凡是调整或查询 live 直播场次/预设/插件组合与互斥/礼物语义规则/任务结束后下播/OC变体/点歌/玩法/节目单/预约、operations 自主运营管道/配额/发评方式/定时排班、persona 场景模式/音色/桌面宠物/公开或私密记忆/图库收割配置、system 推理强度/健康度/受保护权限引导，统一选 configure_control(domains, scope_hint, mode)；也可用于开启自主运营 start_operations、定时自主运营 schedule_operations、记忆快捷操作 save_memory|update_memory|delete_memory|forget_memory、排队看完整视频/抽帧、游戏或直播交接、停止 stop；纯闲聊或假设禁止选此项）。",
                 with_clarification(direct_props),
                 required=("action",),
             )

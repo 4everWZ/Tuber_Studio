@@ -10,7 +10,7 @@ _CONTROL_DOMAIN_HINTS = {
     "live": "直播场次、预设、OC 变体、画布布局、点歌与互动玩法",
     "operations": "自主运营管道、配额、发评方式、定时排班与自动发布边界",
     "persona": "对话场景模式(daily/radio/gaming/casual)、音色、桌面宠物、公开/私密记忆与图库收割配置",
-    "system": "27B 网关/模型/配额健康度只读查看，以及凭据/登录/绑定/清库等高危设置引导",
+    "system": "前台 Chat 和子代理 Subagents 推理强度、网关/模型/配额健康度查看及高危设置引导",
 }
 
 
@@ -34,7 +34,7 @@ def _build_router_messages(char, data, packet, *, allow_identity_read=True):
             if allow_identity_read
             else "。"
         )
-        + "\n6. 仅明确要配置或查询控制域（直播场次/预设/画布/点歌/玩法 live、自主运营管道/配额/排班 operations、场景模式/音色/宠物/公开或私密记忆/图库收割 persona、系统健康与高危权限引导 system）时选 direct_action(action=configure_control, domains=[...], scope_hint=..., mode=...)；"
+        + "\n6. 仅明确要配置或查询控制域（直播场次/预设/画布/点歌/玩法 live、自主运营管道/配额/排班 operations、场景模式/音色/宠物/公开或私密记忆/图库收割 persona、推理强度/系统健康/高危权限引导 system）时选 direct_action(action=configure_control, domains=[...], scope_hint=..., mode=...)；"
         "或明确要立即开启自主运营（start_operations）、按时长或时间段定时开启/安排/查看/取消自主运营（schedule_operations）、快捷保存/更新/忘记私有记忆（save_memory/update_memory/delete_memory）、排完整看视频或停止（stop）时才选 direct_action。\n"
         "7. 当 candidates 中存在多个同类型对象（如多条视频）且只说“那条/那个”未给出序号/标题/BV 时 -> clarify；若候选分别对应评论与回复且对方明确说“那条评论”，直接按对应 object_ref 调 recall_memory。\n"
         "8. 只针对最后一条 user JSON 中的 message 字段决策；历史对话与 clarification 仅为可选背景。若对方换了新话题（如问当前时间/日期/星期、闲聊、或问别的事），必须完全忽略 clarification，严禁填 clarification_id，也严禁重复上轮澄清问题；仅当 message 明确在回答 clarification.question 时才填 clarification_id。"

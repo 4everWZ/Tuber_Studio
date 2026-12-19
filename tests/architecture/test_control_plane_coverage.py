@@ -10,6 +10,7 @@ import pytest
 from pydantic import BaseModel, TypeAdapter
 
 from tuber_studio.agent.control import ControlRegistry, SystemControlProvider
+from tuber_studio.agent.control.reasoning.control_specs import ReasoningPolicy
 from tuber_studio.agent.heartbeat import HeartbeatPolicy
 from tuber_studio.agent.skills import StageOrPublishVideoArgs, VideoProductionPolicy
 from tuber_studio.agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
@@ -74,7 +75,7 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
         DomainCoverageSpec(
             domain="system",
             provider_factory=SystemControlProvider,
-            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy, SocialAccess, SocialPolicy),
+            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy, SocialAccess, SocialPolicy, ReasoningPolicy),
         ),
         DomainCoverageSpec(
             domain="live",
@@ -268,8 +269,11 @@ def test_control_plane_model_field_coverage(coverage: DomainCoverageSpec) -> Non
             binding_key = f"{cls_name}.{field_name}"
             spec = bound.get(binding_key)
             if coverage.domain == "system" and spec:
-                # The narration speed is an explicitly owner-editable system policy.
-                assert spec.read_only == (binding_key != "VideoProductionPolicy.default_narration_speed")
+                assert spec.read_only == (binding_key not in {
+                    "VideoProductionPolicy.default_narration_speed",
+                    "ReasoningPolicy.chat_effort",
+                    "ReasoningPolicy.subagent_effort",
+                })
                 assert spec.allowed_scopes == ["persistent"]
                 assert spec.value_schema == TypeAdapter(model_cls.model_fields[field_name].rebuild_annotation()).json_schema()
             if spec is None and binding_key not in internal_only:

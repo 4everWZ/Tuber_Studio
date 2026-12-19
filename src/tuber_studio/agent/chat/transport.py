@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from ...core.identity import operating_account_facts, owner_address_label
 from ...core.sse import encode_event
 from ...core.store import dump
+from ...infra.inference.reasoning import DEFAULT_EFFORT, current_efforts, effort_scope
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from ..control.updates import ControlUpdates
 from ..memory_organizer.owner_memory import private_rows
@@ -209,7 +210,8 @@ class ChatTransport:
             data.conversation_id or ctx.conversation(char),
         )
         try:
-            return await self._send(data, request_id, pending, emit, call_origin, call_task, action_runner=action_runner)
+            with effort_scope(current_efforts(ctx.store)["chat_effort"]):
+                return await self._send(data, request_id, pending, emit, call_origin, call_task, action_runner=action_runner)
         except asyncio.CancelledError:
             if not pending.stopped:
                 raise
@@ -739,12 +741,14 @@ class ChatTransport:
                 if reply_text and observer_authorized():
                     owner_name = owner_address_label(char)
                     source_id = f"owner_chat:{request_id}"
-                    schedule_runtime_post_turn(
-                        runtime, channel="owner_chat", character_id=owner_scope.character_id,
-                        platform=owner_scope.platform, uid=owner_scope.uid, display_name=owner_name,
-                        account_id=owner_scope.account_id, user_text=data.message, assistant_text=reply_text,
-                        source_id=source_id, authorized=observer_authorized, affect_key=owner_scope.affect_key,
-                    )
+                    # The detached observer is independent of the foreground turn.
+                    with effort_scope(DEFAULT_EFFORT):
+                        schedule_runtime_post_turn(
+                            runtime, channel="owner_chat", character_id=owner_scope.character_id,
+                            platform=owner_scope.platform, uid=owner_scope.uid, display_name=owner_name,
+                            account_id=owner_scope.account_id, user_text=data.message, assistant_text=reply_text,
+                            source_id=source_id, authorized=observer_authorized, affect_key=owner_scope.affect_key,
+                        )
             return ctx.visible(result)
 
     async def clear(self):

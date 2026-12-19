@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.store import dump
 from ...infra.inference.http_api import InferenceBudgetExceeded, InferenceQueueBusy
+from ...infra.inference.reasoning import current_efforts, effort_scope
 from ..creative.workspace import CreativeWorkspace
 from . import delegation as task_delegation
 from .archived_video import ArchiveUnavailable
@@ -717,11 +718,12 @@ class TaskRuntime:
 
     async def _advance(self, task):
         try:
-            if task["pending_control"]:
-                await self._finish_control(task)
-            else:
-                self._validate_reads(task["steps"], task["plan"])
-                await self._step(task)
+            with effort_scope(current_efforts(self.store)["subagent_effort"]):
+                if task["pending_control"]:
+                    await self._finish_control(task)
+                else:
+                    self._validate_reads(task["steps"], task["plan"])
+                    await self._step(task)
         except InferenceQueueBusy as busy:
             fresh = self.executable(task["id"])
             if fresh and fresh["revision"] == task["revision"]:
