@@ -1,0 +1,11 @@
+# Mount only managed snapshots, never the parent containing deployment credentials.
+services:
+  tuber-core:
+    environment:
+      TUBER_BACKUP_ROOT: /var/lib/tuber-backups
+    volumes:
+      - type: bind
+        source: ${TUBER_BACKUP_DIRECTORY:?set an existing private managed backup directory}
+        target: /var/lib/tuber-backups
+        bind:
+          create_host_path: false

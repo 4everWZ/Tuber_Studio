@@ -53,11 +53,13 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
             runtime.meme_harvester.start()
             runtime.social.start()
             runtime.history_storage.start()
+            runtime.backup_rotation.start()
             yield
         finally:
             try:
                 try:
                     async with asyncio.timeout(SERVICE_CLOSE_BUDGET_SECONDS):
+                        await runtime.backup_rotation.close()
                         await runtime.history_storage.close()
                         await runtime.resources.close()
                         await runtime.social.close()

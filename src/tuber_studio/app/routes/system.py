@@ -25,6 +25,7 @@ from ...infra.inference.validation import validate_image
 from ...infra.media.cache import CachePolicy
 from ...persona.characters.performance import Performance, performance, save_performance
 from ..errors import ErrorEnvelope
+from .backup_rotation import register_backup_rotation
 from .control_sync import control_dependencies
 from .history_storage import register_history_storage
 
@@ -83,6 +84,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     admin_dep = [Depends(auth.require_admin)]
     prefix = "/api/v1/system"
     register_history_storage(app, runtime, admin_dep, ERROR_RESPONSES)
+    register_backup_rotation(app, runtime, admin_dep, ERROR_RESPONSES)
 
     @app.post(
         prefix + "/auth/login",

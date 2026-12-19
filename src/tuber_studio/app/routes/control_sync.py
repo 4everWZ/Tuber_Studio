@@ -1,6 +1,14 @@
 """Bind existing domain mutations to the runtime control lock and update stream."""
 
+import hashlib
+
 from fastapi import Depends, Request
+
+
+def session_binding(request):
+    # A preview must stay with the authenticated session that created it.
+    credential = request.headers.get("authorization") or request.headers.get("cookie", "")
+    return hashlib.sha256(credential.encode()).digest()
 
 
 def control_dependencies(dependencies, runtime, *domains, scope=None):

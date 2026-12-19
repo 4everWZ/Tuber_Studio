@@ -14,7 +14,7 @@ from ...core.control_plane import (
     ControlScope,
     RiskTier,
 )
-from ...core.control_specs import DATABASE_CLEANUP_SPEC
+from ...core.control_specs import BACKUP_ROTATION_SPEC, DATABASE_CLEANUP_SPEC
 from ...infra.media.control_specs import CACHE_CLEANUP_SPEC
 from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
@@ -549,6 +549,7 @@ _SPECS: tuple[ControlFieldSpec, ...] = (
         read_only=False,
     ),
     DATABASE_CLEANUP_SPEC,
+    BACKUP_ROTATION_SPEC,
     ControlFieldSpec(
         domain="system",
         target="system.memory_master_switch",

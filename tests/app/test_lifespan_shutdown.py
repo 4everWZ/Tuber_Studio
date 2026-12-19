@@ -34,6 +34,7 @@ class _FakeRuntime(_FakeSubService):
         super().__init__("runtime", events, hang=(hang_sub == "runtime"))
         self.resources = _FakeSubService("resources", events)
         self.history_storage = _FakeSubService("history_storage", events)
+        self.backup_rotation = _FakeSubService("backup_rotation", events)
         self.social = _FakeSubService("social", events)
         self.tasks = _FakeSubService("tasks", events, hang=(hang_sub == "tasks"))
         self.meme_harvester = _FakeSubService("meme_harvester", events, hang=(hang_sub == "meme_harvester"))

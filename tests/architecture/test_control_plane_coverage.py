@@ -162,6 +162,7 @@ _PROTECTED_TARGETS = {
         "system.bilibili_login": None,
         "system.owner_binding": None,
         "system.database_cleanup": None,
+        "system.backup_rotation": "BackupRequest",
         "system.memory_master_switch": None,
         "system.history_master_switch": None,
     },

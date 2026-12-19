@@ -6373,6 +6373,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/backup-rotation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Backup Rotation */
+        get: operations["backup_rotation_api_v1_system_backup_rotation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/backup-rotation/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Backup Rotation */
+        post: operations["apply_backup_rotation_api_v1_system_backup_rotation_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/backup-rotation/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Backup Rotation */
+        post: operations["preview_backup_rotation_api_v1_system_backup_rotation_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/cache": {
         parameters: {
             query?: never;
@@ -7125,6 +7176,106 @@ export interface components {
             authenticated: boolean;
             /** Scope */
             scope?: string | null;
+        };
+        /** BackupItem */
+        BackupItem: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "keep" | "compress" | "verify" | "remove" | "blocked";
+            /** Compressed */
+            compressed: boolean;
+            /** Created At */
+            created_at: number;
+            /** Id */
+            id: string;
+            /** Pinned */
+            pinned: boolean;
+            /** Problem */
+            problem: string;
+            /** Reason */
+            reason: string;
+            /** Revision */
+            revision: string;
+            /** Size */
+            size: number;
+            /** Verified */
+            verified: boolean;
+        };
+        /** BackupPolicy */
+        BackupPolicy: {
+            /** 每日回退点（天） */
+            daily: number;
+            /** Enabled */
+            enabled: boolean;
+            /** 最近备份份数 */
+            latest: number;
+            /** 每月回退点（月） */
+            monthly: number;
+            /** 每周回退点（周） */
+            weekly: number;
+        };
+        /** BackupPolicyField */
+        BackupPolicyField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Maximum */
+            maximum: number;
+            /** Minimum */
+            minimum: number;
+        };
+        /** BackupPreview */
+        BackupPreview: {
+            /** Description */
+            description: string;
+            /** Expires At */
+            expires_at: number;
+            /** Reclaimable Bytes */
+            reclaimable_bytes: number;
+            /** Remove Ids */
+            remove_ids: string[];
+            /** Token */
+            token: string;
+        };
+        /** BackupRequest */
+        BackupRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "rotate" | "pin" | "unpin" | "policy";
+            /** Id */
+            id?: string | null;
+            policy?: components["schemas"]["BackupPolicy"] | null;
+            /** Revision */
+            revision: string;
+        };
+        /** BackupStatus */
+        BackupStatus: {
+            /** Available */
+            available: boolean;
+            /** Busy */
+            busy: boolean;
+            /** Error */
+            error: string | null;
+            /** Items */
+            items: components["schemas"]["BackupItem"][];
+            /** Last Run */
+            last_run: number | null;
+            /** Name */
+            name: string;
+            policy: components["schemas"]["BackupPolicy"];
+            /** Policy Fields */
+            policy_fields: components["schemas"]["BackupPolicyField"][];
+            /** Report */
+            report: string;
+            /** Revision */
+            revision: string;
+            /** Total Bytes */
+            total_bytes: number;
         };
         /** BilibiliOwner */
         BilibiliOwner: {
@@ -9653,7 +9804,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "resource" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "backup_store" | "resource" | "live";
             /** Enabled */
             enabled: boolean;
             /** Last Error */
@@ -9677,7 +9828,7 @@ export interface components {
          */
         PluginListResponse: {
             /** Domains */
-            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "resource" | "live")[];
+            domains: ("channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "backup_store" | "resource" | "live")[];
             /** Health */
             health: components["schemas"]["PluginHealth"][];
             /** Plugins */
@@ -9708,7 +9859,7 @@ export interface components {
              * Domain
              * @enum {string}
              */
-            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "resource" | "live";
+            domain: "channel" | "observation" | "meme_source" | "image_backend" | "video_template" | "video_media_slot" | "video_audio_pack" | "video_topic" | "video_feedback" | "video_experiment" | "skill" | "activity" | "replay_media" | "highlight_selector" | "history_storage" | "backup_store" | "resource" | "live";
             /** Id */
             id: string;
             /** Name */
@@ -49765,6 +49916,290 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenResetResponse"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    backup_rotation_api_v1_system_backup_rotation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatus"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_backup_rotation_api_v1_system_backup_rotation_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HistoryConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatus"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_backup_rotation_api_v1_system_backup_rotation_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPreview"];
                 };
             };
             /** @description Invalid request parameters */

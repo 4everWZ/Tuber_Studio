@@ -1,5 +1,6 @@
 """High-risk storage maintenance remains an owner-only workbench action."""
 
+from .backup_rotation import BackupRequest
 from .control_plane import ControlFieldSpec
 from .history_storage import HistoryRequest
 
@@ -14,4 +15,17 @@ DATABASE_CLEANUP_SPEC = ControlFieldSpec(
     kind="action",
     settings_href="#settings",
     read_only=False,
+)
+
+BACKUP_ROTATION_SPEC = ControlFieldSpec(
+    domain="system",
+    target="system.backup_rotation",
+    title="部署备份保护和轮转",
+    description="仅号主可在存储与维护中确认调整保留策略、保护回退点或执行轮转。",
+    value_schema=BackupRequest.model_json_schema(),
+    risk_tier="T2",
+    allowed_scopes=["persistent"],
+    kind="action",
+    model_binding="BackupRequest",
+    settings_href="#settings",
 )
