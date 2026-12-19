@@ -32,6 +32,27 @@ def backlog(browsing, count):
     return row
 
 
+async def test_candidate_wait_and_recent_task_use_video_lookups_across_batches(browsing):
+    await authorize(browsing)
+    row = backlog(browsing, 2)
+    bvid = candidate(1)["bvid"]
+    db = browsing.store.db
+    # A batch-first key alone walks all prior rounds once per postponed candidate.
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        assert browsing.repo.batches.waiting_until(row, bvid) is None
+    finally:
+        db.set_trace_callback(None)
+    wait = next(sql for sql in statements if "FROM browsing_video_work" in sql)
+    plan = [step[3] for step in db.execute("EXPLAIN QUERY PLAN " + wait)]
+    assert any("SEARCH i " in step and "(bvid=?)" in step for step in plan), plan
+    recent = db.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM browsing_tasks WHERE bvid=? AND updated_at>?", (bvid, 0)
+    ).fetchall()
+    assert any("SEARCH browsing_tasks" in step[3] for step in recent)
+
+
 def planning_model(windows, old_ids=()):
     async def generate(messages, schema, *, max_tokens):
         assert schema["title"] == "CandidateBatchPlan"

@@ -142,6 +142,7 @@ class BrowsingRepository:
                 status TEXT NOT NULL,position INTEGER NOT NULL,task_id TEXT,error TEXT,
                 PRIMARY KEY(batch_id,bvid));
             CREATE INDEX IF NOT EXISTS browsing_batch_pending ON browsing_batch_items(batch_id,status,position);
+            CREATE INDEX IF NOT EXISTS browsing_batch_video ON browsing_batch_items(bvid);
             CREATE TABLE IF NOT EXISTS browsing_batch_comment_pages(
                 batch_id TEXT NOT NULL,bvid TEXT NOT NULL,document TEXT NOT NULL,
                 PRIMARY KEY(batch_id,bvid));
@@ -178,6 +179,7 @@ class BrowsingRepository:
                 lease_until REAL DEFAULT 0,attempts INTEGER DEFAULT 0,input_version TEXT,material_key TEXT,
                 payload TEXT,error TEXT,created_at REAL,updated_at REAL);
             CREATE INDEX IF NOT EXISTS browsing_tasks_round ON browsing_tasks(round_id,status);
+            CREATE INDEX IF NOT EXISTS browsing_task_video_time ON browsing_tasks(bvid,updated_at);
             CREATE TABLE IF NOT EXISTS browsing_video_progress(
                 account_id TEXT NOT NULL,character_id TEXT NOT NULL,bvid TEXT NOT NULL,
                 material TEXT NOT NULL,decisions TEXT NOT NULL,updated_at REAL NOT NULL,
