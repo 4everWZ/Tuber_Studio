@@ -27,8 +27,10 @@ from ..agent.skills.resource_command import ResourceCommand
 from ..agent.skills.video_activity import VideoActivityPlugin
 from ..agent.skills.video_plugins import register_all_video_plugins
 from ..agent.social.service import SocialService
+from ..agent.tasks.task_archive import TaskArchive
 from ..core.activity import ActivityPlugin
 from ..core.channel_plugins import ChannelPluginRegistry
+from ..core.history_storage import HistoryStoragePlugin
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..core.replay import HighlightSelector, ReplayMediaPlugin
 from ..core.video_creation import VideoExperimentPlugin, VideoFeedbackPlugin, VideoTopicPlugin
@@ -45,6 +47,8 @@ from ..live.replay.highlights import RepeatedTopic
 from ..live.replay.service import ReplayService
 from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
+from ..operations.kernel.event_archive import EventArchive
+from ..operations.kernel.visit_archive import VisitArchive
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.characters.editing import character_editor
 from ..persona.characters.resource import CharacterResource
@@ -131,10 +135,18 @@ def wire_media_services(runtime):
     runtime.live.roast_radio.bind_public_topics(roast_topics)
 
 
+def history_registry(store=None) -> PluginRegistry[HistoryStoragePlugin]:
+    registry = PluginRegistry("history_storage", store=store, track_grants=True)
+    for plugin in (TaskArchive(), EventArchive(), VisitArchive()):
+        registry.register(plugin)
+    return registry
+
+
 def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     """Build and populate the unified L0 PluginHub for a Runtime instance."""
     store = getattr(runtime, "store", None)
     hub = PluginHub()
+    hub.register_registry("history_storage", history_registry(store))
     activities: PluginRegistry[ActivityPlugin] = PluginRegistry("activity", store=store)
     for activity in (DiscoveryActivityPlugin, InteractionActivityPlugin, LiveActivityPlugin):
         activities.register(activity(runtime))

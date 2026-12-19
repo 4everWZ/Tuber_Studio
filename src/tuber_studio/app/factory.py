@@ -31,6 +31,7 @@ from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
 from ..persona.interaction import Interaction
 from .errors import install_error_handlers
+from .history_storage import HistoryStorage
 from .lifespan import build_lifespan
 from .middleware import AuthContext, register_http_middleware
 from .routes import (
@@ -208,6 +209,10 @@ def create_app(
     runtime.browsing = browsing
     runtime.visual_provider = visual
     runtime.tasks = create_task_runtime(runtime, store, browsing)
+    runtime.history_storage = HistoryStorage(
+        runtime.store, runtime.settings.runtime / "studio.sqlite3", runtime.plugins.get_registry("history_storage"),
+        is_active=lambda: runtime.live.busy or runtime.generation_active(),
+    )
     # Owner identity and channel grants must precede every consumer, including headless workers.
     registry = runtime.plugins.get_registry("channel")
     runtime.daily_memory.private_owner = runtime.tasks.identity.principal

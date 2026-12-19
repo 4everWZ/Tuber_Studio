@@ -26,6 +26,7 @@ from ...infra.media.cache import CachePolicy
 from ...persona.characters.performance import Performance, performance, save_performance
 from ..errors import ErrorEnvelope
 from .control_sync import control_dependencies
+from .history_storage import register_history_storage
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorEnvelope, "description": "Invalid request parameters"},
@@ -81,6 +82,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     attempts_by_ip = login_attempts if login_attempts is not None else {}
     admin_dep = [Depends(auth.require_admin)]
     prefix = "/api/v1/system"
+    register_history_storage(app, runtime, admin_dep, ERROR_RESPONSES)
 
     @app.post(
         prefix + "/auth/login",

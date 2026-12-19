@@ -14,6 +14,7 @@ from ...core.control_plane import (
     ControlScope,
     RiskTier,
 )
+from ...core.control_specs import DATABASE_CLEANUP_SPEC
 from ...infra.media.control_specs import CACHE_CLEANUP_SPEC
 from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
@@ -547,18 +548,7 @@ _SPECS: tuple[ControlFieldSpec, ...] = (
         settings_href="#accounts",
         read_only=False,
     ),
-    ControlFieldSpec(
-        domain="system",
-        target="system.database_cleanup",
-        title="运行库清理与重置",
-        description="不可逆清理或压缩运行库历史数据。",
-        value_schema={"type": "object", "additionalProperties": True},
-        risk_tier="T2",
-        allowed_scopes=["persistent"],
-        kind="action",
-        settings_href="#settings",
-        read_only=False,
-    ),
+    DATABASE_CLEANUP_SPEC,
     ControlFieldSpec(
         domain="system",
         target="system.memory_master_switch",
