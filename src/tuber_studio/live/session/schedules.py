@@ -15,6 +15,7 @@ from ...infra.inference.providers import public_error
 from .overrides import validate_session_override
 from .schedule_models import LiveScheduleCreate as LiveScheduleCreate
 from .schedule_models import LiveScheduleUpdate as LiveScheduleUpdate
+from .schedule_models import LiveScheduleWindow
 
 
 class LiveSchedules:
@@ -577,8 +578,8 @@ class LiveSchedules:
             await self._clear_overrides_for_ended(ended_rows)
         return await self._restore_operations_if_needed(ended_rows, now=now)
 
-    async def create(self, payload: dict | LiveScheduleCreate, *, now: float | None = None) -> dict:
-        """Validate, persist, and immediately activate if the live schedule covers `now`."""
+    def preview_create(self, payload: dict | LiveScheduleCreate, *, now: float | None = None):
+        """Validate and compute the exact window used by the creation path."""
         if not self.live_enabled():
             raise ValueError("直播功能未启用（features.live_enabled=false），请先开启直播功能后再创建直播计划")
         model = (
@@ -588,8 +589,6 @@ class LiveSchedules:
         )
         now = time.time() if now is None else float(now)
         tz = model.timezone or self._default_timezone()
-        schedule_id = f"lsc-{uuid4().hex[:12]}"
-
         start_at: float | None = None
         end_at: float | None = None
         duration_minutes = model.duration_minutes
@@ -641,6 +640,15 @@ class LiveSchedules:
                 span_min = round((nxt_e - nxt_s) / 60) if (nxt_s and nxt_e) else 60
                 base_duration = model.base_duration_minutes or max(1, span_min)
 
+        return model, tz, now, LiveScheduleWindow(start_at, end_at, duration_minutes, base_duration, activate_now, last_run_key)
+
+    async def create(self, payload: dict | LiveScheduleCreate, *, now: float | None = None) -> dict:
+        """Validate, persist, and immediately activate if the live schedule covers `now`."""
+        model, tz, now, window = self.preview_create(payload, now=now)
+        schedule_id = f"lsc-{uuid4().hex[:12]}"
+        start_at, end_at, duration_minutes = window.start, window.end, window.duration
+        base_duration, activate_now, last_run_key = window.base_duration, window.active, window.key
+        start_time, end_time = model.start_time, model.end_time
         paused_ops = False
         snapshot: dict = {}
         validated_override = model.session_override or {}

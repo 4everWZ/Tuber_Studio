@@ -22,7 +22,7 @@ from ...core.control_plane import (
     ControlUndoResult,
 )
 from .audit import ControlAuditStore
-from .registry import ControlRegistry
+from .registry import ControlRegistry, _runtime_identity_tuple
 
 _SCHEDULE_CREATIONS = frozenset({"schedule.create", "schedules.create"})
 
@@ -334,6 +334,16 @@ class ControlPlaneEngine:
                 result[domain] = ov
         return result
 
+    def _schedule_values(self, runtime, ops, scope):
+        if scope != "schedule":
+            return {}
+        values = {}
+        for domain in dict.fromkeys(op.domain for op in ops):
+            validate = getattr(self.registry.provider(domain), "preview_schedule_batch", None)
+            if callable(validate):
+                values.update(validate(runtime, [op for op in ops if op.domain == domain]))
+        return values
+
     def preview_batch(self, runtime: Any, batch: ControlBatch) -> ControlPlanPreview:
         """Deterministically expand macros, split T2 ops, validate values, and compute diffs & scope hash."""
         expanded = self._expand_batch_ops(batch.ops)
@@ -452,7 +462,14 @@ class ControlPlaneEngine:
                     diffs = [diff for _, diff in kept]
                     if "operations" in blocked_creates:
                         ops_master_inactive_warning = False
+            creates = [op.domain for op in executable_ops if op.target in _SCHEDULE_CREATIONS]
+            if any(diff.kind == "field" and creates.count(diff.domain) != 1 for diff in diffs):
+                raise ValueError("排班字段必须与创建排班一同设置；已有排班请使用排班编辑入口")
 
+        schedule_values = self._schedule_values(runtime, executable_ops, batch.scope)
+        if schedule_values:
+            diffs = [diff.model_copy(update={"after": schedule_values[diff.op_id]})
+                     if diff.op_id in schedule_values else diff for diff in diffs]
         if not touched_domains:
             touched_domains = ["live"]
         scope_hash = self.registry.scope_hash(runtime, touched_domains, scope=batch.scope)
@@ -473,7 +490,7 @@ class ControlPlaneEngine:
             scope=batch.scope,
             scope_source=batch.scope_source,
             dual_scope=dual_scope,
-            schedule_ref=batch.schedule_ref,
+            schedule_ref=(next(iter(schedule_values.values())) if len(schedule_values) == 1 else batch.schedule_ref),
             max_risk_tier=max_tier,
             optimistic_scope_hash=scope_hash,
             executable_ops=executable_ops,
@@ -527,26 +544,25 @@ class ControlPlaneEngine:
 
         selected_ops = [op for op, _ in selected_pairs]
         selected_diffs = [diff for _, diff in selected_pairs]
-        if batch.scope == "schedule" and not (batch.schedule_ref or {}).get("schedule_id"):
+        if batch.scope == "schedule":
             creates = [op.domain for op in selected_ops if op.target in _SCHEDULE_CREATIONS]
             if any(
                 diff.kind != "action" and "schedule" in diff.allowed_scopes and creates.count(diff.domain) != 1
                 for diff in selected_diffs
             ):
                 raise ValueError("排班临时设置需要同时选择对应的创建排班操作")
+        # A partial confirmation may alter the effective schedule. Validate the
+        # selected combination before staging any override or starting a run.
+        schedule_values = self._schedule_values(runtime, selected_ops, batch.scope)
+        if schedule_values:
+            selected_pairs = [
+                (op, diff.model_copy(update={"after": schedule_values[op.op_id]}))
+                if op.op_id in schedule_values else (op, diff) for op, diff in selected_pairs
+            ]
+            selected_diffs = [diff for _, diff in selected_pairs]
         max_tier = "T1" if any(diff.risk_tier == "T1" for diff in selected_diffs) else "T0"
 
-        character = getattr(runtime, "character", None) or {}
-        character_id = str(character.get("id") or "")
-        account_id = ""
-        browsing = getattr(runtime, "browsing", None)
-        if browsing is not None:
-            try:
-                from ...operations.facade import history_scope
-
-                account_id = str(history_scope(browsing)[0] or "")
-            except Exception:
-                account_id = ""
+        account_id, character_id, _, _ = _runtime_identity_tuple(runtime, batch.scope)
 
         batch_id = uuid4().hex
         created_at = time.time()

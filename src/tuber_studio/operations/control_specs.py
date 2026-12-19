@@ -173,6 +173,15 @@ def _schedule_risk(payload: dict[str, Any]) -> RiskTier:
     return "T1"
 
 
+def _schedule_create_rule(value, staged_override):
+    payload = dict(value)
+    explicit = validate_operation_override(payload.get("session_override"))
+    staged = validate_operation_override(staged_override)
+    combined = validate_operation_override(flatten_dotted_dict(staged) | flatten_dotted_dict(explicit))
+    payload["session_override"] = combined
+    return OperationScheduleCreate.model_validate(payload)
+
+
 def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, TypeAdapter[Any]]]:
     specs: list[ControlFieldSpec] = []
     validators: dict[str, TypeAdapter[Any]] = {}
@@ -595,6 +604,21 @@ class OperationsControlProvider:
             return {"schedule_id": sid, **model.model_dump(mode="json", exclude_unset=True)}
         return None
 
+    def preview_schedule_batch(self, runtime, ops):
+        creates = [op for op in ops if op.target == "schedules.create"]
+        if not creates:
+            return {}
+        fields = {op.target: op.value for op in ops if _SPEC_BY_TARGET[op.target].kind == "field"}
+        if fields and len(creates) != 1:
+            raise ValueError("排班临时设置需要同时选择唯一的创建排班操作")
+        svc = _operations_service(runtime)
+        result = {}
+        for op in creates:
+            rule = _schedule_create_rule(op.value, fields)
+            svc.schedules.preview_create(rule)
+            result[op.op_id] = rule.model_dump(mode="json", exclude_none=True)
+        return result
+
     def schedule_batch(self, runtime):
         return _operations_service(runtime).overrides.schedule_batch()
 
@@ -769,21 +793,8 @@ class OperationsControlProvider:
             sid, changes = self._checked_update(svc, val)
             return await svc.schedules.update(sid, changes)
         if op.target == "schedules.create":
-            raw_payload = dict(val)
-            staged_override = svc.overrides.pop_staged_schedule_patch()
-            explicit_override = validate_operation_override(raw_payload.get("session_override"))
-            combined = validate_operation_override(staged_override)
-            if explicit_override:
-                combined = validate_operation_override(
-                    flatten_dotted_dict(combined) | flatten_dotted_dict(explicit_override)
-                )
-            raw_payload["session_override"] = combined
-            pipelines = combined.get("pipelines") if isinstance(combined.get("pipelines"), dict) else {}
-            if "scope_discovery" not in raw_payload and "discovery_enabled" in pipelines:
-                raw_payload["scope_discovery"] = bool(pipelines["discovery_enabled"])
-            if "scope_inbox" not in raw_payload and "inbox_enabled" in pipelines:
-                raw_payload["scope_inbox"] = bool(pipelines["inbox_enabled"])
-            return await svc.schedules.create(raw_payload)
+            rule = _schedule_create_rule(val, svc.overrides.pop_staged_schedule_patch())
+            return await svc.schedules.create(rule)
 
         patch = {op.target: val}
         validate_operation_override(patch)

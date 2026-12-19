@@ -203,7 +203,12 @@ class ControlRegistry:
     ) -> str:
         """Compute deterministic optimistic lock hash over identity and requested domain snapshots."""
         requested = sorted({str(d) for d in domains if d in self._providers})
-        snapshots = self.snapshot(runtime, requested, scope=scope)
+        snapshots = {
+            domain: getattr(self._providers[domain], "scope_snapshot", self._providers[domain].read_snapshot)(
+                runtime, scope=scope,
+            )
+            for domain in requested
+        }
         identity = _runtime_identity_tuple(runtime, scope)
         return compute_scope_hash(identity, snapshots)
 

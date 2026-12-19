@@ -417,8 +417,8 @@ class OperationSchedules:
                     self.notify_admission_change()
                 raise
 
-    async def create(self, payload: dict | OperationScheduleCreate, *, now: float | None = None) -> dict:
-        """Validate, persist, and immediately activate if the new schedule covers `now`."""
+    def preview_create(self, payload: dict | OperationScheduleCreate, *, now: float | None = None):
+        """The same model and window resolution used by workbench submission."""
         model = (
             payload
             if isinstance(payload, OperationScheduleCreate)
@@ -426,10 +426,14 @@ class OperationSchedules:
         )
         now = time.time() if now is None else float(now)
         tz = model.timezone or self._default_timezone()
+        return model, tz, resolve_window(model, tz, now), now
+
+    async def create(self, payload: dict | OperationScheduleCreate, *, now: float | None = None) -> dict:
+        """Validate, persist, and immediately activate if the new schedule covers `now`."""
+        model, tz, window, now = self.preview_create(payload, now=now)
         account_id, character_id, character_version = self._scope_snapshot()
         schedule_id = f"sch-{uuid4().hex[:12]}"
 
-        window = resolve_window(model, tz, now)
         start_at, end_at, duration_minutes = window.start, window.end, window.minutes
         start_time, end_time = model.start_time, model.end_time
         activate_now, last_run_key = window.active, window.key

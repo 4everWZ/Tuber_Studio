@@ -28,6 +28,8 @@ from .games.interactive_rules import (
 from .media import MusicSettings, Scene
 from .music.online_songs import SongRequestSettings
 from .options import LiveOptions
+from .override_rules import validate_session_override
+from .schedule_models import LiveScheduleCreate
 
 try:
     from ..persona.control_specs import clear_persona_overrides as _clear_persona_overrides
@@ -462,28 +464,12 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         _custom_spec(
             "schedule.create",
             "创建定时直播计划",
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["duration", "once_window", "daily_window"]},
-                    "label": {"type": "string", "maxLength": 120},
-                    "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
-                    "start_at": {"type": "number"},
-                    "end_at": {"type": "number"},
-                    "start_local": {"type": "string"},
-                    "end_local": {"type": "string"},
-                    "start_time": {"type": "string"},
-                    "end_time": {"type": "string"},
-                    "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
-                    "timezone": {"type": "string"},
-                    "session_override": {"type": "object"},
-                },
-                "required": ["kind"],
-            },
+            LiveScheduleCreate.model_json_schema(),
             description="创建一次性、按时长或每日循环直播排班（可附带当场临时覆盖）",
             risk_tier="T1",
             allowed_scopes=_SCHEDULE_ONLY,
             kind="action",
+            model_binding=LiveScheduleCreate.__name__,
         )
     )
     return specs, validators
@@ -610,6 +596,41 @@ class LiveControlProvider:
     """DomainControlProvider implementation for the L3 live domain."""
 
     domain: ControlDomain = "live"
+
+    def bind_schedule(self, op: ControlOp, schedule_ref: dict | None) -> ControlOp:
+        if op.target != "schedule.create":
+            return op
+        payload = dict(schedule_ref or {}) | (op.value if isinstance(op.value, dict) else {}) | op.params
+        payload.pop("schedule_id", None)
+        return op.model_copy(update={"value": payload, "params": {}})
+
+    @staticmethod
+    def _schedule_rule(payload, staged):
+        payload = dict(payload)
+        explicit = validate_session_override(payload.get("session_override"))
+        staged = validate_session_override(staged)
+        payload["session_override"] = validate_session_override(
+            flatten_dotted_dict(staged) | flatten_dotted_dict(explicit),
+        )
+        return LiveScheduleCreate.model_validate(payload)
+
+    def schedule_batch(self, runtime):
+        return _live_session(runtime).overrides.schedule_batch()
+
+    def preview_schedule_batch(self, runtime, ops):
+        creates = [op for op in ops if op.target == "schedule.create"]
+        if not creates:
+            return {}
+        fields = {op.target: op.value for op in ops if _SPEC_BY_TARGET[op.target].kind == "field"}
+        if fields and len(creates) != 1:
+            raise ValueError("排班临时设置需要对应唯一的创建排班操作")
+        session = _live_session(runtime)
+        result = {}
+        for op in creates:
+            rule = self._schedule_rule(op.value, fields)
+            session.live_schedules.preview_create(rule)
+            result[op.op_id] = rule.model_dump(mode="json", exclude_none=True)
+        return result
 
     def specs(self) -> list[ControlFieldSpec]:
         return list(_SPECS)
@@ -851,21 +872,9 @@ class LiveControlProvider:
 
         if scope == "schedule":
             if op.target == "schedule.create":
-                raw_payload = dict(schedule_ref or {})
-                if isinstance(val, dict):
-                    raw_payload.update(val)
-                if isinstance(op.params, dict):
-                    raw_payload.update(op.params)
-                raw_payload.pop("schedule_id", None)
-                staged_override = session.overrides.pop_staged_schedule_patch()
-                explicit_override = session.overrides.validate_override(raw_payload.get("session_override"))
-                combined = session.overrides.validate_override(staged_override)
-                if explicit_override:
-                    combined = session.overrides.validate_override(
-                        flatten_dotted_dict(combined) | flatten_dotted_dict(explicit_override)
-                    )
-                raw_payload["session_override"] = combined
-                created = await session.live_schedules.create(raw_payload)
+                payload = self.bind_schedule(op, schedule_ref).value
+                rule = self._schedule_rule(payload, session.overrides.pop_staged_schedule_patch())
+                created = await session.live_schedules.create(rule)
                 if isinstance(created, dict):
                     return {
                         key: created[key]

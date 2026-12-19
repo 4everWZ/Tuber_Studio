@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ...core.control_plane import expand_dotted_dict
 from ...operations.facade import OperationScheduleCreate, OperationScheduleUpdate
 
 
@@ -75,6 +76,10 @@ def bind_creation(spec: dict, now: datetime, schedule_ref: dict | None, ops: lis
     bound = []
     for op in ops:
         if op.target != "schedules.create":
+            for name in ("discovery", "inbox"):
+                scope_key = f"scope_{name}"
+                if op.target == f"pipelines.{name}_enabled" and scope_key in spec:
+                    op = op.model_copy(update={"value": spec[scope_key]})
             bound.append(op)
             continue
         payload = (schedule_ref or {}) | (op.value or {}) | (op.params or {})
@@ -91,5 +96,16 @@ def bind_creation(spec: dict, now: datetime, schedule_ref: dict | None, ops: lis
         if {"end_local", "end_at", "duration_minutes"}.intersection(selected):
             for key in ("end_local", "end_at", "duration_minutes"):
                 payload.pop(key, None)
+        # The structured owner selection must also govern an inferred nested
+        # override; the canonical rule promotes pipeline flags to scope fields.
+        override = (payload | selected).get("session_override")
+        if isinstance(override, dict):
+            override = expand_dotted_dict(override)
+            pipelines = override.get("pipelines")
+            if isinstance(pipelines, dict):
+                for name in ("discovery", "inbox"):
+                    if f"scope_{name}" in selected and f"{name}_enabled" in pipelines:
+                        pipelines[f"{name}_enabled"] = selected[f"scope_{name}"]
+            selected["session_override"] = override
         bound.append(op.model_copy(update={"value": payload | selected, "params": {}}))
     return bound

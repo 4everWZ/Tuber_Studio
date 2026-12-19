@@ -330,6 +330,7 @@ class OperationOverrideLayer:
                 "overrides": {},
                 "flat_overrides": {},
                 "count": 0,
+                "created_at": None,
                 "updated_at": None,
             }
         flat = row["flat_overrides"]
@@ -340,6 +341,7 @@ class OperationOverrideLayer:
             "overrides": deepcopy(row["overrides"]),
             "flat_overrides": deepcopy(flat),
             "count": len(flat),
+            "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
 

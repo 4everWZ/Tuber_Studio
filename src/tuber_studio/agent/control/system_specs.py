@@ -875,6 +875,16 @@ class SystemControlProvider:
             **_policy_snapshot(runtime),
         }
 
+    def scope_snapshot(self, runtime: Any, *, scope: ControlScope = "persistent") -> dict[str, Any]:
+        """Configuration drift excludes transient health counters and connection probes."""
+        del scope
+        plugins = _sanitized_plugins_summary(runtime)
+        return {
+            **_policy_snapshot(runtime),
+            "plugins": [(item["domain"], item["id"], item["version"]) for item in plugins["plugins"]],
+            "enabled": [(item["domain"], item["plugin_id"], item["enabled"]) for item in plugins["health"]],
+        }
+
     def read_value(self, runtime: Any, target: str, *, scope: ControlScope = "persistent") -> Any:
         del scope
         spec = _SPEC_BY_TARGET.get(target)

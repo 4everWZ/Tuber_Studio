@@ -209,6 +209,7 @@ def active_persona_overrides(store: Any) -> dict[str, Any]:
             "overrides": {},
             "flat_overrides": {},
             "count": 0,
+            "created_at": None,
             "updated_at": None,
         }
     flat = row["flat_overrides"]
@@ -218,6 +219,7 @@ def active_persona_overrides(store: Any) -> dict[str, Any]:
         "overrides": deepcopy(row["overrides"]),
         "flat_overrides": deepcopy(flat),
         "count": len(flat),
+        "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
