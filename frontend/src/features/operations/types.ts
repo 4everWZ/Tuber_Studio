@@ -557,6 +557,7 @@ export interface DynamicSourceCoordinate {
 }
 
 export interface DynamicSourceItem {
+  calendar?: { source: string; date: string; title: string; timezone: string };
   id?: string;
   type?: string;
   text?: string;

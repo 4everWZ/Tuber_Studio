@@ -3,13 +3,37 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from ....core.observations import is_desktop_observation
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import comment_href
 from ....persona.memory.observations import ObservationLedger
+from ....persona.memory.recall import resolve_timezone
 from .materials import MaterialFilter
+
+
+def calendar_sources(service, bound_ids, query, *, now=None):
+    """A current, optional source. Reading it neither advances a story nor schedules a post."""
+    plugins = getattr(service.runtime, "plugins", None)
+    if not plugins or query.resource or query.root:
+        return []
+    if bound_ids and not any(key.startswith("calendar:") for key in bound_ids):
+        return []
+    clock = now or datetime.now(UTC)
+    registry = plugins.get_registry("observation")
+    result = []
+    for event in registry.calendar(clock, resolve_timezone(service)):
+        key = f"calendar:{event['date']}:{event['id']}"
+        if bound_ids and key not in bound_ids:
+            continue
+        result.append({
+            "id": key, "type": "calendar_opportunity", "calendar": event, "fictional": False,
+            "text": f"{event['date']} · {event['title']}（{event['timezone']}）",
+            "observed_at": clock.timestamp(),
+        })
+    return result
 
 
 def _observation_source_url(evidence: dict[str, Any]) -> str | None:

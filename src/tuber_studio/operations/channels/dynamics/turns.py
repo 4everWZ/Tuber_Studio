@@ -237,6 +237,8 @@ def _format_dynamic_sources(
             text = str(src.get("text") or "")
             note = f"（来自 {author}）" if author else ""
             lines.append(f"- {text}{note}{age_suffix}")
+        elif stype == "calendar_opportunity":
+            lines.append(f"- [本地日历 · 可选话题] {src['text']}")
         elif stype == "fictional_life_event":
             lines.append(f"- [角色故事 · 虚构{age_suffix}] {src['text']}")
         else:

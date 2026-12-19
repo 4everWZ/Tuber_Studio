@@ -62,17 +62,18 @@ export function SourceItemsList({
   return (
     <ul className={styles.recordList}>
       {sources.map((src, idx) => {
-        const safeUrl = safeHttpsUrl(src.source_url);
+        const calendar = src.type === "calendar_opportunity" ? src.calendar : undefined;
+        const safeUrl = safeHttpsUrl(calendar?.source ?? src.source_url);
         const bvid = safeUrl ? extractBvid(safeUrl) : null;
         const hideUrl = Boolean(bvid && shown.has(bvid));
         if (bvid) shown.add(bvid);
         return (
           <li key={src.id || `${idx}`} className={styles.recordListItem}>
             <div className={styles.recordMeta}>
-              {src.type ? <strong>{src.type}</strong> : <strong>来源 #{idx + 1}</strong>}
+              {src.type ? <strong>{calendar ? "本地日历" : src.type}</strong> : <strong>来源 #{idx + 1}</strong>}
               {safeUrl && !hideUrl && (
                 <a href={safeUrl} target="_blank" rel="noopener noreferrer">
-                  {bvid ? `查看来源 · ${bvid}` : "查看原来源"}
+                  {bvid ? `查看来源 · ${bvid}` : calendar ? "核对日历" : "查看原来源"}
                 </a>
               )}
             </div>

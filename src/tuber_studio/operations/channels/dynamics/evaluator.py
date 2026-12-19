@@ -45,7 +45,7 @@ from .materials import (
     source_links,
 )
 from .mention_intent import invitation_options
-from .observation_sources import public_observation_sources
+from .observation_sources import calendar_sources, public_observation_sources
 from .repository import (
     MAX_SAFE_INTEGER,
     _content_hash,
@@ -197,7 +197,7 @@ class DynamicsEvaluatorMixin:
         account_id = self._source_account()
         query = query or MaterialFilter()
         scope, preference = self._memory_preference()
-        result = []
+        result = calendar_sources(self, bound_ids, query)
         if preference["enabled"]:
             result.extend(self.daily_memory.public_incident_sources(char["id"], char["version"],
                                                                   material_query=query, bound_ids=bound_ids))
