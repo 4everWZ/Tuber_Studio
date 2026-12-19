@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MentionLinksAndEditor, StatusPill, type MemeAsset, type MentionSaveItem } from "@/shared";
-import { apiGet, studioPath } from "@/shared/api/client";
+import { apiRequest, studioPath } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
 import { defaultMemePreviewUrl } from "@/shared/ui/MemePickerModal";
@@ -44,11 +44,10 @@ export function DynamicPostEvidence({
       return;
     }
     try {
-      const res = await apiGet<
-        "/api/v1/persona/memes",
-        { assets?: MemeAsset[] } | MemeAsset[]
-      >("/api/v1/persona/memes");
-      const list = Array.isArray(res) ? res : res.assets || [];
+      const res = await apiRequest<{ items?: MemeAsset[]; assets?: MemeAsset[] } | MemeAsset[]>(
+        `/api/v1/persona/memes?picker=true${characterId ? `&character=${encodeURIComponent(characterId)}` : ""}`
+      );
+      const list = Array.isArray(res) ? res : res.items || res.assets || [];
       const map = new Map<string, MemeAsset>();
       for (const item of list) {
         map.set(item.asset_id, item);

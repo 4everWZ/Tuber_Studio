@@ -313,3 +313,88 @@
   justify-content: space-between;
   gap: 8px;
 }
+
+.galleryOverview {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--win-border-light, #e2e8f0);
+  background: var(--surface, #f8fafc);
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.galleryOverview p {
+  margin: 5px 0 0;
+}
+
+.overviewCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 18px;
+}
+
+.overviewCounts span {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.overviewCounts strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.curationInfo {
+  display: grid;
+  gap: 5px;
+  border-top: 1px solid var(--win-border-light, #e2e8f0);
+  padding-top: 8px;
+  margin: 8px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.curationInfo p {
+  margin: 0;
+}
+
+.curationInfo button {
+  font-size: 11px;
+  padding: 5px 8px;
+  min-height: 30px;
+}
+
+.reviewReason {
+  border-left: 3px solid var(--accent, #376f91);
+  padding-inline-start: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin: 4px 0;
+}
+
+.retryList {
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.retryList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 8px 0;
+  border-top: 1px solid var(--win-border-light, #e2e8f0);
+}
+
+.retryList p {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

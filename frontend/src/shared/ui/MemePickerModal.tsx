@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { apiGet, studioPath } from "../api/client";
+import { apiRequest, studioPath } from "../api/client";
 import { errorMessage } from "../lib/errors";
 
 export interface MemeSourceInfo {
@@ -18,6 +18,41 @@ export interface MemeLicenseInfo {
 }
 
 export type MemeUsageScope = "all_channels" | "interaction_only";
+
+export interface MemeCuration {
+  favorite: boolean;
+  managed_by: "owner" | "aqua" | "none";
+  uses: number;
+  last_used_at: number | null;
+  reason: string;
+  group: string;
+}
+
+export interface MemeAccess {
+  tier: "owner" | "approved" | "trusted" | "reviewed" | "private" | "legacy";
+  status: "active" | "limited" | "disabled" | "blocked" | "revoked";
+  reason: string;
+  max_scope: MemeUsageScope;
+  private: boolean;
+  source_id: string;
+}
+
+export const MEME_ACCESS_LABELS: Record<MemeAccess["status"], string> = {
+  active: "可用",
+  limited: "限用",
+  disabled: "已停用",
+  blocked: "已禁止",
+  revoked: "授权已撤回",
+};
+
+export const MEME_TIER_LABELS: Record<MemeAccess["tier"], string> = {
+  owner: "号主上传",
+  approved: "核准图包",
+  trusted: "可信来源",
+  reviewed: "人工核准",
+  private: "私聊来源",
+  legacy: "历史资产",
+};
 
 export interface MemeAsset {
   asset_id: string;
@@ -47,10 +82,20 @@ export interface MemeAsset {
   emotions?: string[];
   source?: MemeSourceInfo | null;
   license?: MemeLicenseInfo | null;
+  curation?: MemeCuration;
+  access?: MemeAccess;
 }
 
 export interface MemeListResponse {
   items?: MemeAsset[];
+  character_id?: string;
+}
+
+/** The generic picker has no private conversation identity. Scoped thread candidates
+ * are supplied by their own authorized service. */
+export function memeAvailable(asset: MemeAsset, privateConversation = false): boolean {
+  return Boolean(asset.enabled && !asset.missing &&
+    (!asset.access || ((!asset.access.private || privateConversation) && ["active", "limited"].includes(asset.access.status))));
 }
 
 export interface MemePickerModalProps {
@@ -62,6 +107,7 @@ export interface MemePickerModalProps {
   showSources?: boolean;
   resetLabel?: string;
   loadItems?: () => Promise<MemeListResponse>;
+  messageDraftId?: number;
   previewUrl?: (asset: MemeAsset) => string;
   accept?: (asset: MemeAsset) => boolean;
   onSelect: (assetId: string | null, asset: MemeAsset | null) => Promise<void> | void;
@@ -113,6 +159,11 @@ export function MemeMetadataDetails({ asset }: { asset: MemeAsset }) {
       <p>
         适用范围：{usageScopeLabel(asset.usage_scope)}
       </p>
+      {asset.access && <>
+        <p>入库依据：{MEME_TIER_LABELS[asset.access.tier]}</p>
+        <p>使用状态：{MEME_ACCESS_LABELS[asset.access.status]} · {asset.access.private ? "限原会话" : usageScopeLabel(asset.access.max_scope)}</p>
+        {asset.access.reason && <p>{asset.access.reason}</p>}
+      </>}
       <p>
         来源：{source.author || "未提供"}
         {source.author_id ? ` (${source.author_id})` : ""}
@@ -183,6 +234,7 @@ export function MemePickerModal({
   showSources = false,
   resetLabel,
   loadItems,
+  messageDraftId,
   previewUrl = defaultMemePreviewUrl,
   accept = DEFAULT_ACCEPT,
   onSelect,
@@ -204,9 +256,13 @@ export function MemePickerModal({
     try {
       const result = loadItems
         ? await loadItems()
-        : await apiGet<"/api/v1/persona/memes", MemeListResponse>("/api/v1/persona/memes");
+        : await apiRequest<MemeListResponse>(messageDraftId === undefined
+          ? "/api/v1/persona/memes?picker=true"
+          : `/api/v1/persona/memes?message_draft_id=${messageDraftId}`);
       if (seq !== requestSeqRef.current) return;
-      const available = (result.items || []).filter((item) => item.enabled && !item.missing && accept(item));
+      const available = (result.items || []).filter((item) => memeAvailable(item, messageDraftId !== undefined && !loadItems) && accept(item))
+        .sort((a, b) => Number(Boolean(b.curation?.favorite)) - Number(Boolean(a.curation?.favorite))
+          || (b.curation?.uses ?? 0) - (a.curation?.uses ?? 0));
       setItems(available);
       setStatusText(available.length ? `${available.length} 张可用图片` : emptyText);
     } catch (error) {
@@ -218,7 +274,7 @@ export function MemePickerModal({
         setLoading(false);
       }
     }
-  }, [accept, emptyText, loadItems]);
+  }, [accept, emptyText, loadItems, messageDraftId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -309,11 +365,12 @@ export function MemePickerModal({
             >
               <MemePreviewBox asset={asset} url={previewUrl(asset)} />
               <strong>{asset.title || asset.asset_id}</strong>
+              {asset.curation?.favorite && <span className="badge">已收藏</span>}
               <span
                 className={asset.usage_scope === "interaction_only" ? "badge amber" : "badge"}
                 data-usage-scope={asset.usage_scope || "all_channels"}
               >
-                {usageScopeLabel(asset.usage_scope)}
+                {asset.access?.private ? "限原会话" : usageScopeLabel(asset.usage_scope)}
               </span>
               <small>{asset.license?.name || "许可未提供"}</small>
             </button>
@@ -342,7 +399,7 @@ export function MemePickerModal({
             onClose();
           }}
         >
-          管理表情包图库 →
+          表情包采集与整理 →
         </a>
         <button
           type="button"

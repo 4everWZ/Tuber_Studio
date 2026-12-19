@@ -291,7 +291,7 @@ export function MessageDraftEditor({
           >
             使用纯文字
           </button>
-          <a href="#assets">管理表情包图库 →</a>
+          <a href="#assets">表情包采集与整理 →</a>
         </div>
       )}
 
@@ -587,6 +587,7 @@ export function MessageDraftEditor({
       </pre>
       <MemePickerModal
         open={Boolean(memePickerMode)}
+        messageDraftId={memePickerMode?.draftId}
         selectedAssetId={memePickerMode?.selectedAssetId}
         description="选择启用的图片，保存后重新审核。"
         accept={ACCEPT_ALL_MEMES}

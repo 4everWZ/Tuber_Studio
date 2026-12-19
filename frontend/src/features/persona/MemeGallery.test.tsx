@@ -151,7 +151,7 @@ describe("MemeGallery & AssetsPage", () => {
     expect(card2.textContent).toContain("害羞 · 脸红");
     expect(card2.textContent).toContain("缩在气泡里");
     expect(card2.querySelector<HTMLTextAreaElement>('[name="interaction_direction"]')?.value).toBe("受到惊吓后看向对方");
-    expect(card2.textContent).toContain("人工修订");
+    await waitFor(() => expect(card2.textContent).toContain("人工修订"));
 
     // Clear filter and verify delete guard on enabled meme-1 -> disable -> delete
     fireEvent.change(filterInput, { target: { value: "" } });
@@ -302,13 +302,13 @@ describe("MemeGallery & AssetsPage", () => {
         sha256: "b".repeat(64),
         bytes: 2048,
         image_info: { width: 150, height: 150, frames: 1, animated: false },
-        title: "待视觉打标图",
+        title: "来源待核准图",
         emotions: ["idle"],
         tags: ["评论捡图"],
         description: "",
         usage_scope: "interaction_only",
-        ai_tagged: false,
-        status: "pending_vision",
+        ai_tagged: true,
+        status: "pending",
         source: { kind: "bilibili_comment", author: "路人", url: "https://www.bilibili.com/video/BV1xx411c7mD" },
       },
     ];
@@ -353,11 +353,12 @@ describe("MemeGallery & AssetsPage", () => {
         memes = memes.map((m) => (m.asset_id === "m_all" ? { ...m, ...body } : m));
         return jsonResponse(memes[0]);
       }
-      if (url === "/api/v1/persona/memes/inbox" && method === "GET") {
+      if (url === "/api/v1/persona/memes/inbox?status=all" && method === "GET") {
         return jsonResponse({
           items: inbox,
-          pending_count: inbox.length,
-          pending_vision_count: inbox.filter((i) => i.status === "pending_vision").length,
+          pending_count: inbox.filter((i) => i.status === "pending").length,
+          pending_vision_count: 1,
+          retries: [{ queue_id: "q1", status: "retag", attempts: 2, last_error: "视觉服务暂不可用" }],
           cache: { bytes: 6144, limit_bytes: 0, max_items: 0, unlimited: true },
         });
       }
@@ -383,7 +384,11 @@ describe("MemeGallery & AssetsPage", () => {
         return jsonResponse({ rejected: true });
       }
       if (url === "/api/v1/persona/memes/inbox/batch" && method === "POST") {
-        inbox = inbox.filter((i) => !(body.item_ids as string[]).includes(i.item_id));
+        inbox = inbox.map((i) => (body.item_ids as string[]).includes(i.item_id) ? {...i, status: "ignored"} : i);
+        return jsonResponse({ ok: true });
+      }
+      if (url === "/api/v1/persona/memes/inbox/inb_2/restore" && method === "POST") {
+        inbox = inbox.map((i) => i.item_id === "inb_2" ? {...i, status: "pending"} : i);
         return jsonResponse({ ok: true });
       }
       if (url === "/api/v1/persona/memes/sources" && method === "GET") {
@@ -449,13 +454,12 @@ describe("MemeGallery & AssetsPage", () => {
     const scopeToggleCall = calls.find((c) => c.url === "/api/v1/persona/memes/m_all" && c.method === "PUT");
     expect(scopeToggleCall?.body).toEqual({ usage_scope: "interaction_only" });
 
-    // Switch to 待审收件箱 tab
-    fireEvent.click(screen.getByRole("tab", { name: /待审收件箱/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /待审与处理/ }));
     await waitFor(() => {
       expect(container.querySelector("[data-inbox-summary]")?.textContent).toContain("不限");
     });
     expect(screen.getByText("AI 置信度 91%")).toBeInTheDocument();
-    expect(screen.getByText("等待视觉打标 (pending_vision)")).toBeInTheDocument();
+    expect(screen.getByText("视觉服务暂不可用")).toBeInTheDocument();
     expect(
       container.querySelector('img[src="/api/v1/persona/memes/inbox/inb_1/preview"]')
     ).not.toBeNull();
@@ -470,26 +474,31 @@ describe("MemeGallery & AssetsPage", () => {
       expect(container.querySelector("[data-inbox-badge]")?.textContent).toBe("1");
     });
 
-    // Batch select remaining item & reject
+    // Ignore the remaining item without blocking it, then restore the decision.
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
-    fireEvent.click(screen.getByRole("button", { name: "批量拒绝" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量忽略" }));
     await waitFor(() => {
       expect(container.querySelector("[data-inbox-badge]")?.textContent).toBe("0");
     });
+    expect(calls.find((c) => c.url.endsWith("/inbox/batch"))?.body).toMatchObject({ action: "ignore" });
+    fireEvent.click(screen.getByRole("button", { name: /忽略与禁止记录/ }));
+    expect(screen.getByText("已忽略")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "撤销处理" }));
+    await waitFor(() => expect(container.querySelector("[data-inbox-badge]")?.textContent).toBe("1"));
 
     // Switch to 订阅源管理 tab
-    fireEvent.click(screen.getByRole("tab", { name: "订阅源管理" }));
+    fireEvent.click(screen.getByRole("tab", { name: "来源与自动入库" }));
     await waitFor(() => {
       expect(screen.getByText("GitHub 表情包仓库")).toBeInTheDocument();
     });
     expect(screen.getByText(/HTTP 403 rate limited/)).toBeInTheDocument();
 
-    // Switch add source kind to bilibili_creator -> auto_approve must NOT be shown
+    // All subscription kinds can declare trust, separate from licensing.
     const addForm = container.querySelector<HTMLFormElement>("[data-add-source-form]")!;
     fireEvent.change(addForm.querySelector<HTMLSelectElement>('select[name="source_kind"]')!, {
       target: { value: "bilibili_creator" },
     });
-    expect(addForm.querySelector('input[name="auto_approve"]')).toBeNull();
+    expect(addForm.querySelector('input[name="auto_approve"]')).toBeInTheDocument();
 
     fireEvent.change(addForm.querySelector<HTMLInputElement>('input[name="source_name"]')!, {
       target: { value: "二创作者B" },

@@ -44,7 +44,7 @@ export function MemeLabelEditor({ asset, busy, onSave, onRetag }: {
 }) {
   const [original, setOriginal] = useState(() => textFields(asset));
   const [draft, setDraft] = useState(() => textFields(asset));
-  const [locked, setLocked] = useState<string[]>([]);
+  const [locked, setLocked] = useState<string[]>(asset.manual_fields || []);
   useEffect(() => {
     const next = textFields(asset);
     setOriginal(next);

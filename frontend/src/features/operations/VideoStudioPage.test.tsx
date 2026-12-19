@@ -743,7 +743,7 @@ describe("VideoStudioPage", () => {
         overviewCalls += 1;
         return jsonResponse(overviewCalls >= 3 ? overviewWithClip : SAMPLE_OVERVIEW);
       }
-      if (url.endsWith("/api/v1/persona/memes") && method === "GET") {
+      if (url.includes("/api/v1/persona/memes?picker=true") && method === "GET") {
         return jsonResponse({
           items: [
             {

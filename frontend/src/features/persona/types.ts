@@ -440,6 +440,7 @@ export interface PersonaContextStatus {
 export type OrganizedMemoryChange = ApiComponents["schemas"]["OrganizedMemoryChange"];
 export type MemeUploadPayload = ApiComponents["schemas"]["MemeUpload"] & {
   usage_scope?: MemeUsageScope;
+  private_target?: string;
 };
 
 export interface MemeInboxImageInfo {
@@ -474,6 +475,8 @@ export interface MemeInboxItem {
   confidence?: number;
   ai_tagged?: boolean | number;
   status?: string;
+  review_reason?: string;
+  license_required?: boolean;
   source?: MemeSourceInfo | null;
   license?: MemeLicenseInfo | null;
   subscription_id?: string;
@@ -496,6 +499,14 @@ export interface MemeInboxResponse {
   pending_count?: number;
   pending_vision_count?: number;
   cache?: MemeInboxCacheStats;
+  retries?: {
+    queue_id: string;
+    title?: string;
+    attempts: number;
+    last_error?: string;
+    status: "queued" | "pending_vision" | "retag";
+    updated_at?: number;
+  }[];
 }
 
 export type MemeSubscriptionKind = "remote_feed" | "bilibili_creator";

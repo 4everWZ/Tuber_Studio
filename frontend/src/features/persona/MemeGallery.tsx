@@ -1,45 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { StatusPill, type StatusPillTone } from "@/shared";
-import { apiDelete, apiGet, apiPut, apiRequest, studioPath } from "@/shared/api/client";
+import { apiDelete, apiGet, apiPut, apiRequest } from "@/shared/api/client";
 import { emitWorkspaceIssue, errorMessage } from "@/shared/lib/errors";
+import { useAppSession } from "@/shared/hooks/useAppSession";
 import {
-  MemeMetadataDetails,
-  MemePreviewBox,
-  SOURCE_KIND_LABELS,
-  safeExternalUrl,
   usageScopeLabel,
+  memeAvailable,
   type MemeAsset,
   type MemeListResponse,
   type MemeUsageScope,
 } from "@/shared/ui/MemePickerModal";
+import { MemeCard, InboxCard, MemeRetryPanel, MEME_EMOTIONS, formatBytesText, makeInboxDraft, type InboxDraft, type CurationAction, type InboxAction } from "./MemeGalleryCards";
+import { MemeSourcesPanel } from "./MemeSourcesPanel";
 import styles from "./MemeGallery.module.css";
-import { INTERACTION_FIELDS, MemeLabelEditor, type MemeLabelPatch } from "./MemeLabelEditor";
+import { INTERACTION_FIELDS, type MemeLabelPatch } from "./MemeLabelEditor";
 import type {
-  MemeHarvesterConfig,
   MemeInboxItem,
   MemeInboxResponse,
-  MemeSourcesResponse,
-  MemeSubscription,
-  MemeSubscriptionKind,
   MemeUploadPayload,
 } from "./types";
 
-const MEME_EMOTIONS: ReadonlyArray<[string, string]> = [
-  ["idle", "平常"],
-  ["cheerful", "开心"],
-  ["angry", "生气"],
-  ["shy", "害羞"],
-  ["confused", "困惑"],
-  ["excited", "兴奋"],
-];
-
-const MEME_EMOTION_MAP = Object.fromEntries(MEME_EMOTIONS);
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 type GalleryTab = "gallery" | "inbox" | "sources";
 type UsageScopeFilter = "all" | MemeUsageScope;
-type InteractionLabels = Record<(typeof INTERACTION_FIELDS)[number][0], string>;
-
+type GalleryFilter = "all" | "favorite" | "frequent" | "aqua" | "restricted";
+type InboxFilter = "pending" | "history";
+type PrivateTarget = { id: string; label: string };
 interface BatchItem {
   file: File;
   importId: string;
@@ -50,22 +36,6 @@ interface UploadFailure {
   name: string;
   message: string;
 }
-
-interface InboxDraft {
-  title: string;
-  tagsText: string;
-  emotions: string[];
-  description: string;
-  usage_scope: MemeUsageScope;
-  interaction_labels: InteractionLabels;
-}
-
-const DEFAULT_HARVESTER_CONFIG: MemeHarvesterConfig = {
-  comment_harvest_enabled: true,
-  default_sync_interval_hours: 12,
-  meme_inbox_limit_mib: 512,
-  meme_inbox_max_items: 200,
-};
 
 function readImageBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -87,336 +57,11 @@ function parseTags(raw: string): string[] {
     .filter(Boolean);
 }
 
-function formatBytesText(value?: number): string {
-  if (typeof value !== "number" || value < 0) return "大小未知";
-  if (value >= 1_048_576) return `${(value / 1_048_576).toFixed(1)} MiB`;
-  if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
-  return `${value} B`;
-}
-
-function formatSyncTime(ts?: number | null): string {
-  if (!ts) return "尚未同步";
-  const d = new Date(ts * 1000);
-  return Number.isNaN(d.getTime()) ? String(ts) : d.toLocaleString("zh-CN", { hour12: false });
-}
-
-const SOURCE_TARGET_KIND_LABELS: Record<string, string> = {
-  manifest: "标准清单",
-  github_dir: "GitHub 目录",
-  space_dynamic: "UP 主空间动态",
-  article: "专栏文章",
-  readlist: "文集",
-};
-
-const SOURCE_SYNC_STATUS_LABELS: Record<string, string> = {
-  idle: "待同步",
-  ok: "已同步",
-  synced: "已同步",
-  syncing: "同步中",
-  running: "同步中",
-  error: "同步失败",
-  failed: "同步失败",
-};
-
-function sourceStatusTone(status?: string): StatusPillTone {
-  if (status === "ok" || status === "synced") return "good";
-  if (status === "error" || status === "failed") return "bad";
-  if (status === "syncing" || status === "running") return "blue";
-  return "neutral";
-}
-
-function makeInboxDraft(item: MemeInboxItem): InboxDraft {
-  return {
-    title: item.title || "",
-    tagsText: (item.tags || []).join("、"),
-    emotions: item.emotions && item.emotions.length > 0 ? [...item.emotions] : ["idle"],
-    description: item.description || "",
-    usage_scope: item.usage_scope || "all_channels",
-    interaction_labels: Object.fromEntries(INTERACTION_FIELDS.map(([field]) => [field, item[field] || ""])) as InteractionLabels,
-  };
-}
-
-function MemeCard({
-  asset,
-  busy,
-  onSaveLabels,
-  onRetag,
-  onToggleEnabled,
-  onToggleUsageScope,
-  onDelete,
-}: {
-  asset: MemeAsset;
-  busy: boolean;
-  onSaveLabels: (asset: MemeAsset, patch: MemeLabelPatch) => Promise<void>;
-  onRetag: (asset: MemeAsset) => Promise<void>;
-  onToggleEnabled: (asset: MemeAsset) => Promise<void>;
-  onToggleUsageScope: (asset: MemeAsset) => Promise<void>;
-  onDelete: (asset: MemeAsset) => Promise<void>;
-}) {
-  const effectiveScope: MemeUsageScope = asset.usage_scope || "all_channels";
-  const statusLine = `${asset.missing ? "文件缺失" : asset.enabled ? "已启用" : "已禁用"} · ${(asset.emotions || [])
-    .map((item) => MEME_EMOTION_MAP[item] || item)
-    .join(" / ")}`;
-  const sizeLine = `${asset.width ?? "—"} × ${asset.height ?? "—"} · ${
-    asset.animated ? `${asset.frames ?? 0} 帧动图` : "静态图"
-  } · ${formatBytesText(asset.bytes)}`;
-
-  return (
-    <article className="meme-card">
-      <MemePreviewBox asset={asset} />
-      <h3 className={styles.cardTitle}>{asset.title}</h3>
-      <div className={styles.badgeRow}>
-        <StatusPill
-          tone={effectiveScope === "interaction_only" ? "amber" : "blue"}
-          label={usageScopeLabel(effectiveScope)}
-          data-state={effectiveScope}
-        />
-        {asset.source?.kind && (
-          <StatusPill
-            tone="neutral"
-            label={SOURCE_KIND_LABELS[asset.source.kind] || asset.source.kind}
-          />
-        )}
-      </div>
-      <p className={`hint ${styles.cardText}`}>{statusLine}</p>
-      <p className={`hint ${styles.cardText}`}>{sizeLine}</p>
-      <MemeMetadataDetails asset={asset} />
-      {asset.tags && asset.tags.length > 0 && <p className={styles.cardTags}>{asset.tags.join(" · ")}</p>}
-      {asset.description && <p className={styles.cardText}>{asset.description}</p>}
-      <MemeLabelEditor asset={asset} busy={busy}
-        onSave={(patch) => onSaveLabels(asset, patch)} onRetag={() => onRetag(asset)} />
-      <div className={`actions ${styles.cardActions}`}>
-        <button
-          type="button"
-          aria-pressed={Boolean(asset.enabled)}
-          data-unavailable={String(Boolean(asset.missing))}
-          disabled={busy || Boolean(asset.missing)}
-          onClick={() => void onToggleEnabled(asset)}
-        >
-          {asset.enabled ? "禁用" : "启用"}
-        </button>
-        <button
-          type="button"
-          data-toggle-usage-scope=""
-          disabled={busy}
-          onClick={() => void onToggleUsageScope(asset)}
-        >
-          {effectiveScope === "interaction_only" ? "切换为全渠道" : "切换为仅互动"}
-        </button>
-        <button
-          type="button"
-          className="danger"
-          data-unavailable={String(Boolean(asset.enabled))}
-          title={asset.enabled ? "请先禁用再删除" : "草稿正在引用的图片由服务保护，无法删除"}
-          disabled={busy || Boolean(asset.enabled)}
-          onClick={() => {
-            if (window.confirm(`删除「${asset.title}」？正在被草稿引用的图片无法删除。`)) {
-              void onDelete(asset);
-            }
-          }}
-        >
-          删除
-        </button>
-      </div>
-    </article>
-  );
-}
-
-function InboxCard({
-  item,
-  draft,
-  selected,
-  busy,
-  onToggleSelect,
-  onChangeDraft,
-  onApprove,
-  onReject,
-}: {
-  item: MemeInboxItem;
-  draft: InboxDraft;
-  selected: boolean;
-  busy: boolean;
-  onToggleSelect: (itemId: string, checked: boolean) => void;
-  onChangeDraft: (itemId: string, patch: Partial<InboxDraft>) => void;
-  onApprove: (item: MemeInboxItem, draft: InboxDraft) => Promise<void>;
-  onReject: (item: MemeInboxItem) => Promise<void>;
-}) {
-  const source = item.source || {};
-  const sourceKindLabel = (source.kind && SOURCE_KIND_LABELS[source.kind]) || source.kind || "未知来源";
-  const sourceUrl = safeExternalUrl(source.url);
-  const info = item.image_info || {};
-  const width = item.width ?? info.width;
-  const height = item.height ?? info.height;
-  const animated = item.animated ?? info.animated;
-  const frames = item.frames ?? info.frames;
-  const previewSrc = studioPath(
-    item.preview_url || `/api/v1/persona/memes/inbox/${encodeURIComponent(item.item_id)}/preview`
-  );
-  const isPendingVision = item.status === "pending_vision" || item.ai_tagged === false || item.ai_tagged === 0;
-
-  return (
-    <article className={`meme-card ${styles.inboxCard}`} data-inbox-item={item.item_id}>
-      <div className={styles.inboxCardHeader}>
-        <label className={styles.inboxCheckboxLabel}>
-          <input
-            type="checkbox"
-            checked={selected}
-            disabled={busy}
-            aria-label={`选择待审图片 ${draft.title || item.item_id}`}
-            onChange={(event) => onToggleSelect(item.item_id, event.target.checked)}
-          />
-          <span>批量勾选</span>
-        </label>
-        <StatusPill
-          tone={isPendingVision ? "amber" : "good"}
-          label={
-            item.status === "pending_vision"
-              ? "等待视觉打标 (pending_vision)"
-              : isPendingVision
-                ? "待人工补标"
-                : typeof item.confidence === "number"
-                  ? `AI 置信度 ${Math.round(item.confidence * 100)}%`
-                  : "AI 已打标"
-          }
-        />
-      </div>
-
-      <div className="meme-preview">
-        <img loading="lazy" src={previewSrc} alt={draft.title || "待审表情包"} />
-      </div>
-
-      <div className={styles.badgeRow}>
-        <StatusPill tone="blue" label={sourceKindLabel} />
-        <StatusPill
-          tone={draft.usage_scope === "interaction_only" ? "amber" : "neutral"}
-          label={usageScopeLabel(draft.usage_scope)}
-        />
-      </div>
-
-      <p className={`hint ${styles.cardText}`}>
-        作者：{source.author || "未提供"}
-        {source.author_id ? ` (${source.author_id})` : ""}
-        {sourceUrl && (
-          <>
-            {" · "}
-            <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
-              查看来源
-            </a>
-          </>
-        )}
-      </p>
-      <p className={`hint ${styles.cardText}`}>
-        {width ?? "—"} × {height ?? "—"} · {animated ? `${frames ?? 0} 帧动图` : "静态图"} ·{" "}
-        {formatBytesText(item.bytes)}
-      </p>
-
-      <div className={styles.inboxFormFields}>
-        <label>
-          标题
-          <input
-            type="text"
-            name="inbox_title"
-            maxLength={120}
-            value={draft.title}
-            disabled={busy}
-            onChange={(event) => onChangeDraft(item.item_id, { title: event.target.value })}
-          />
-        </label>
-        <label>
-          题材标签
-          <input
-            type="text"
-            name="inbox_tags"
-            placeholder="逗号或顿号分隔"
-            value={draft.tagsText}
-            disabled={busy}
-            onChange={(event) => onChangeDraft(item.item_id, { tagsText: event.target.value })}
-          />
-        </label>
-        <fieldset className={styles.emotions} style={{ margin: "4px 0" }}>
-          <legend>情绪</legend>
-          {MEME_EMOTIONS.map(([key, labelText]) => (
-            <label key={key}>
-              <input
-                type="checkbox"
-                checked={draft.emotions.includes(key)}
-                disabled={busy}
-                onChange={(event) => {
-                  const checked = event.target.checked;
-                  const nextEmotions = checked
-                    ? [...new Set([...draft.emotions, key])]
-                    : draft.emotions.filter((e) => e !== key);
-                  onChangeDraft(item.item_id, { emotions: nextEmotions });
-                }}
-              />
-              {labelText}
-            </label>
-          ))}
-        </fieldset>
-        <label>
-          画面描述
-          <textarea
-            rows={2}
-            maxLength={400}
-            name="inbox_description"
-            value={draft.description}
-            disabled={busy}
-            onChange={(event) => onChangeDraft(item.item_id, { description: event.target.value })}
-          />
-        </label>
-        <label>
-          许可与来源说明
-          <span className="hint">{item.license?.name || "未提供"} {item.license?.note || ""}</span>
-        </label>
-        {INTERACTION_FIELDS.map(([field, label]) => (
-          <label key={field}>
-            {label}
-            <textarea rows={2} maxLength={200} value={draft.interaction_labels[field]} disabled={busy}
-              onChange={(event) => onChangeDraft(item.item_id, {
-                interaction_labels: { ...draft.interaction_labels, [field]: event.target.value },
-              })} />
-          </label>
-        ))}
-        <label>
-          适用范围
-          <select
-            name="inbox_usage_scope"
-            value={draft.usage_scope}
-            disabled={busy}
-            onChange={(event) =>
-              onChangeDraft(item.item_id, { usage_scope: event.target.value as MemeUsageScope })
-            }
-          >
-            <option value="all_channels">全渠道（含动态与视频）</option>
-            <option value="interaction_only">仅评论与私信互动</option>
-          </select>
-        </label>
-      </div>
-
-      <div className={`actions ${styles.cardActions}`}>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || !draft.title.trim() || draft.emotions.length === 0}
-          onClick={() => void onApprove(item, draft)}
-        >
-          批准入库
-        </button>
-        <button
-          type="button"
-          className="danger"
-          disabled={busy}
-          onClick={() => void onReject(item)}
-        >
-          拒绝（拉黑）
-        </button>
-      </div>
-    </article>
-  );
-}
-
 export function MemeGallery({ onChange }: { onChange?: () => void }) {
   const [activeTab, setActiveTab] = useState<GalleryTab>("gallery");
+  const { status } = useAppSession();
+  const currentCharacterId = status?.character?.id;
+  const [characterId, setCharacterId] = useState("");
 
   // Formal gallery state
   const [items, setItems] = useState<MemeAsset[]>([]);
@@ -430,6 +75,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   const [filterText, setFilterText] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState("");
   const [usageScopeFilter, setUsageScopeFilter] = useState<UsageScopeFilter>("all");
+  const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>("all");
 
   // Upload form state
   const [batch, setBatch] = useState<BatchItem[]>([]);
@@ -437,6 +83,9 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   const [uploadTags, setUploadTags] = useState("");
   const [uploadDescription, setUploadDescription] = useState("");
   const [uploadUsageScope, setUploadUsageScope] = useState<MemeUsageScope>("all_channels");
+  const [privateTarget, setPrivateTarget] = useState("");
+  const [privateTargets, setPrivateTargets] = useState<PrivateTarget[]>([]);
+  const [privateTargetsError, setPrivateTargetsError] = useState("");
   const [emotions, setEmotions] = useState<string[]>(["idle"]);
   const [author, setAuthor] = useState("");
   const [licenseName, setLicenseName] = useState("");
@@ -450,23 +99,11 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   const [inboxItems, setInboxItems] = useState<MemeInboxItem[]>([]);
   const [inboxCache, setInboxCache] = useState<MemeInboxResponse["cache"] | null>(null);
   const [inboxPendingVisionCount, setInboxPendingVisionCount] = useState(0);
+  const [retries, setRetries] = useState<NonNullable<MemeInboxResponse["retries"]>>([]);
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>("pending");
   const [inboxDrafts, setInboxDrafts] = useState<Record<string, InboxDraft>>({});
   const [selectedInboxIds, setSelectedInboxIds] = useState<string[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
-
-  // Sources & Harvester config state
-  const [sources, setSources] = useState<MemeSubscription[]>([]);
-  const [harvesterConfig, setHarvesterConfig] = useState<MemeHarvesterConfig>(DEFAULT_HARVESTER_CONFIG);
-  const [sourcesLoading, setSourcesLoading] = useState(false);
-  const [newSourceKind, setNewSourceKind] = useState<MemeSubscriptionKind>("remote_feed");
-  const [newSourceTargetKind, setNewSourceTargetKind] = useState("manifest");
-  const [newSourceName, setNewSourceName] = useState("");
-  const [newSourceUrl, setNewSourceUrl] = useState("");
-  const [newSourceInterval, setNewSourceInterval] = useState(12);
-  const [newSourceAutoApprove, setNewSourceAutoApprove] = useState(false);
-  const [newSourceLicenseName, setNewSourceLicenseName] = useState("");
-  const [newSourceLicenseUrl, setNewSourceLicenseUrl] = useState("");
-  const [newSourceLicenseNote, setNewSourceLicenseNote] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sequenceRef = useRef(0);
@@ -477,12 +114,15 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     setLoadError("");
     setStateText("正在读取图库…");
     try {
-      const result = await apiGet<"/api/v1/persona/memes", MemeListResponse>("/api/v1/persona/memes");
+      const result = await apiGet<"/api/v1/persona/memes", MemeListResponse>("/api/v1/persona/memes", {
+        query: { character: currentCharacterId },
+      });
       if (seq !== sequenceRef.current) return;
       const listItems = Array.isArray(result.items) ? result.items : [];
       setItems(listItems);
+      setCharacterId(result.character_id || currentCharacterId || "");
       setStateText(
-        `${listItems.length} 张图片 · ${listItems.filter((item) => item.enabled && !item.missing).length} 张可用`
+        `${listItems.length} 张图片 · ${listItems.filter((item) => memeAvailable(item)).length} 张可用`
       );
     } catch (error) {
       if (seq !== sequenceRef.current) return;
@@ -497,16 +137,17 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
         setLoaded(true);
       }
     }
-  }, []);
+  }, [currentCharacterId]);
 
   const refreshInbox = useCallback(async (silent = false) => {
     if (!silent) setInboxLoading(true);
     try {
-      const res = await apiRequest<MemeInboxResponse>("/api/v1/persona/memes/inbox");
+      const res = await apiRequest<MemeInboxResponse>("/api/v1/persona/memes/inbox?status=all");
       const list = Array.isArray(res?.items) ? res.items : [];
       setInboxItems(list);
       setInboxCache(res?.cache ?? null);
       setInboxPendingVisionCount(typeof res?.pending_vision_count === "number" ? res.pending_vision_count : 0);
+      setRetries(res.retries ?? []);
       setInboxDrafts((prev) => {
         const next: Record<string, InboxDraft> = {};
         for (const item of list) {
@@ -514,7 +155,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
         }
         return next;
       });
-      setSelectedInboxIds((prev) => prev.filter((id) => list.some((item) => item.item_id === id)));
+      setSelectedInboxIds((prev) => prev.filter((id) => list.some((item) => item.item_id === id &&
+        item.status !== "ignored" && item.status !== "rejected")));
     } catch (error) {
       if (!silent) {
         const msg = errorMessage(error);
@@ -526,34 +168,6 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     }
   }, []);
 
-  const refreshSources = useCallback(async () => {
-    setSourcesLoading(true);
-    try {
-      const [sourcesRes, configRes] = await Promise.all([
-        apiRequest<MemeSourcesResponse>("/api/v1/persona/memes/sources"),
-        apiRequest<Partial<MemeHarvesterConfig>>("/api/v1/persona/memes/harvester/config").catch(() => null),
-      ]);
-      const list = Array.isArray(sourcesRes?.items)
-        ? sourcesRes.items
-        : Array.isArray(sourcesRes?.sources)
-          ? sourcesRes.sources
-          : [];
-      setSources(list);
-      const mergedConfig = {
-        ...DEFAULT_HARVESTER_CONFIG,
-        ...(sourcesRes?.config || {}),
-        ...(configRes || {}),
-      };
-      setHarvesterConfig(mergedConfig);
-    } catch (error) {
-      const msg = errorMessage(error);
-      emitWorkspaceIssue(msg, "#assets");
-      setFeedback({ text: `订阅源读取失败：${msg}`, error: true });
-    } finally {
-      setSourcesLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     void refresh();
     void refreshInbox(true);
@@ -562,10 +176,19 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
   useEffect(() => {
     if (activeTab === "inbox") {
       void refreshInbox(false);
-    } else if (activeTab === "sources") {
-      void refreshSources();
     }
-  }, [activeTab, refreshInbox, refreshSources]);
+  }, [activeTab, refreshInbox]);
+
+  useEffect(() => {
+    let mounted = true;
+    setPrivateTargets([]);
+    setPrivateTarget("");
+    setPrivateTargetsError("");
+    void apiRequest<{ items?: PrivateTarget[] }>("/api/v1/persona/memes/private-targets")
+      .then((result) => { if (mounted) setPrivateTargets(result.items || []); })
+      .catch((error) => { if (mounted) setPrivateTargetsError(errorMessage(error)); });
+    return () => { mounted = false; };
+  }, [currentCharacterId, status?.account_id]);
 
   async function runAction(work: () => Promise<void>) {
     if (pending) return;
@@ -591,6 +214,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
         },
       );
       await refresh();
+      await refreshInbox(true);
       setFeedback({ text: `重标 ${result.updated} 张，失败 ${result.failed} 张，剩余 ${result.remaining} 张。${result.errors?.[0]?.error || ""}`,
         error: result.failed > 0 });
     });
@@ -600,14 +224,13 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    data.set("auto_approve", "false");
+    data.set("auto_approve", data.has("auto_approve") ? "true" : "false");
     await runAction(async () => {
-      const result = await apiRequest<{ accepted: number; skipped: number }>("/api/v1/persona/memes/import-pack", {
+      const result = await apiRequest<{ accepted: number; skipped: number; auto_approved?: number; added_inbox?: number; pending_vision?: number }>("/api/v1/persona/memes/import-pack", {
         method: "POST", body: data,
       });
-      await refreshInbox();
-      setActiveTab("inbox");
-      setFeedback({ text: `图包导入待审流程，接收 ${result.accepted} 张，跳过 ${result.skipped} 张。`, error: false });
+      await Promise.all([refresh(), refreshInbox()]);
+      setFeedback({ text: `图包已处理：自动入库 ${result.auto_approved ?? 0} 张，待审 ${result.added_inbox ?? 0} 张，等待视觉处理 ${result.pending_vision ?? 0} 张，跳过 ${result.skipped} 张。`, error: false });
       form.reset();
     });
   }
@@ -618,6 +241,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     setUploadTags("");
     setUploadDescription("");
     setUploadUsageScope("all_channels");
+    setPrivateTarget("");
     setEmotions(["idle"]);
     setAuthor("");
     setLicenseName("");
@@ -644,7 +268,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       emotion_progression: "",
       interaction_direction: "",
       relationship_context: "",
-      usage_scope: uploadUsageScope,
+      usage_scope: privateTarget ? "interaction_only" as const : uploadUsageScope,
+      ...(privateTarget ? { private_target: privateTarget } : {}),
       emotions,
       source: {
         kind: "user_upload" as const,
@@ -694,7 +319,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       }
 
       if (batch.some((item) => item.done)) {
-        await refresh();
+        await Promise.all([refresh(), refreshInbox(true)]);
       }
       if (nextFailures.length === 0) {
         const count = batch.length;
@@ -723,6 +348,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           description: draft.description.trim(),
           interaction_labels: draft.interaction_labels,
           usage_scope: draft.usage_scope,
+          ...(draft.license_name.trim() ? { license_name: draft.license_name.trim(), license_url: draft.license_url.trim(), license_note: draft.license_note.trim() } : {}),
         },
       });
       await Promise.all([refreshInbox(true), refresh()]);
@@ -730,18 +356,19 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     });
   }
 
-  async function handleRejectInboxItem(item: MemeInboxItem) {
+  async function handleInboxAction(item: MemeInboxItem, action: InboxAction) {
     await runAction(async () => {
-      await apiRequest(`/api/v1/persona/memes/inbox/${encodeURIComponent(item.item_id)}/reject`, {
+      await apiRequest(`/api/v1/persona/memes/inbox/${encodeURIComponent(item.item_id)}/${action}`, {
         method: "POST",
         body: {},
       });
       await refreshInbox(true);
-      setFeedback({ text: `已拒绝「${item.title || item.item_id}」并加入拉黑记录。`, error: false });
+      const label = { ignore: "已忽略本次", reject: "已禁止再次采集", restore: "已撤销处理，请重新核准" }[action];
+      setFeedback({ text: `${label}「${item.title || item.item_id}」。`, error: false });
     });
   }
 
-  async function handleBatchInbox(action: "approve" | "reject") {
+  async function handleBatchInbox(action: "approve" | "ignore" | "reject") {
     if (selectedInboxIds.length === 0) return;
     await runAction(async () => {
       const edits = Object.fromEntries(selectedInboxIds.flatMap((id) => {
@@ -749,6 +376,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
         return draft ? [[id, {
           title: draft.title.trim(), tags: parseTags(draft.tagsText), emotions: draft.emotions,
           description: draft.description.trim(), interaction_labels: draft.interaction_labels, usage_scope: draft.usage_scope,
+          ...(draft.license_name.trim() ? { license_name: draft.license_name.trim(), license_url: draft.license_url.trim(), license_note: draft.license_note.trim() } : {}),
         }]] : [];
       }));
       const result = await apiRequest<{ succeeded: string[]; failed: { item_id: string; error: string }[] }>("/api/v1/persona/memes/inbox/batch", {
@@ -764,78 +392,21 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       setSelectedInboxIds(failures.map((item) => item.item_id));
       await Promise.all([refreshInbox(true), action === "approve" ? refresh() : Promise.resolve()]);
       setFeedback({
-        text: (action === "approve" ? `已批量批准 ${count} 条入库。` : `已批量拒绝并拉黑 ${count} 条候选。`)
+        text: ({ approve: `已批量批准 ${count} 条入库。`, ignore: `已忽略本次 ${count} 条候选。`, reject: `已禁止再次采集 ${count} 条候选。` }[action])
           + (failures.length ? `失败 ${failures.length} 条：${failures[0].error}` : ""),
         error: failures.length > 0,
       });
     });
   }
 
-  async function handleSaveHarvesterConfig(event: FormEvent) {
-    event.preventDefault();
+  async function curate(asset: MemeAsset, action: CurationAction, group?: string) {
     await runAction(async () => {
-      const updated = await apiRequest<MemeHarvesterConfig>("/api/v1/persona/memes/harvester/config", {
-        method: "PUT",
-        body: harvesterConfig,
+      if (!characterId || (currentCharacterId && characterId !== currentCharacterId)) throw new Error("角色尚未就绪，请刷新图库后重试。");
+      await apiRequest(`/api/v1/persona/memes/${encodeURIComponent(asset.asset_id)}/curation`, {
+        method: "POST", body: { character_id: characterId, action, ...(group !== undefined ? { group } : {}) },
       });
-      setHarvesterConfig((prev) => ({ ...prev, ...updated }));
-      setFeedback({ text: "采集与收件箱全局设置已保存。", error: false });
-    });
-  }
-
-  async function handleSyncSources(sourceId?: string) {
-    await runAction(async () => {
-      await apiRequest("/api/v1/persona/memes/sources/sync", {
-        method: "POST",
-        body: sourceId ? { source_id: sourceId } : {},
-      });
-      await Promise.all([refreshSources(), refreshInbox(true), refresh()]);
-      setFeedback({
-        text: sourceId ? "已触发该订阅源同步。" : "已触发全部订阅源同步。",
-        error: false,
-      });
-    });
-  }
-
-  async function handleAddSource(event: FormEvent) {
-    event.preventDefault();
-    if (!newSourceName.trim() || !newSourceUrl.trim()) {
-      setFeedback({ text: "请填写订阅源名称与地址 / ID。", error: true });
-      return;
-    }
-    await runAction(async () => {
-      const body =
-        newSourceKind === "remote_feed"
-          ? {
-              kind: "remote_feed",
-              target_kind: newSourceTargetKind,
-              name: newSourceName.trim(),
-              url: newSourceUrl.trim(),
-              sync_interval_hours: newSourceInterval,
-              auto_approve: newSourceAutoApprove,
-              license_name: newSourceLicenseName.trim(),
-              license_url: newSourceLicenseUrl.trim(),
-              license_note: newSourceLicenseNote.trim(),
-            }
-          : {
-              kind: "bilibili_creator",
-              target_kind: newSourceTargetKind,
-              name: newSourceName.trim(),
-              url: newSourceUrl.trim(),
-              sync_interval_hours: newSourceInterval,
-            };
-      await apiRequest("/api/v1/persona/memes/sources", {
-        method: "POST",
-        body,
-      });
-      setNewSourceName("");
-      setNewSourceUrl("");
-      setNewSourceAutoApprove(false);
-      setNewSourceLicenseName("");
-      setNewSourceLicenseUrl("");
-      setNewSourceLicenseNote("");
-      await refreshSources();
-      setFeedback({ text: "已添加新的表情包订阅源。", error: false });
+      await refresh();
+      setFeedback({ text: `「${asset.title}」已更新。`, error: false });
     });
   }
 
@@ -857,31 +428,37 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
     const scope = asset.usage_scope || "all_channels";
     if (usageScopeFilter !== "all" && scope !== usageScopeFilter) return false;
     if (activeTagFilter && !(asset.tags || []).includes(activeTagFilter)) return false;
+    if (galleryFilter === "favorite" && !asset.curation?.favorite) return false;
+    if (galleryFilter === "frequent" && !(asset.curation?.uses ?? 0)) return false;
+    if (galleryFilter === "aqua" && asset.curation?.managed_by !== "aqua") return false;
+    if (galleryFilter === "restricted" && (!asset.access || (asset.access.status === "active" && !asset.access.private))) return false;
     if (!normalizedQuery) return true;
     return [asset.title, asset.description, asset.caption_text, ...(asset.tags || []), ...(asset.usage_triggers || []),
       ...INTERACTION_FIELDS.map(([field]) => asset[field])].some((value) =>
       value?.normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery)
     );
-  });
+  }).sort((a, b) => galleryFilter === "frequent" ? (b.curation?.uses ?? 0) - (a.curation?.uses ?? 0) : 0);
 
-  const allInboxSelected = inboxItems.length > 0 && selectedInboxIds.length === inboxItems.length;
+  const inboxPendingItems = inboxItems.filter((item) => item.status !== "ignored" && item.status !== "rejected");
+  const inboxHistoryItems = inboxItems.filter((item) => item.status === "ignored" || item.status === "rejected");
+  const visibleInboxItems = inboxFilter === "pending" ? inboxPendingItems : inboxHistoryItems;
+  const allInboxSelected = inboxPendingItems.length > 0 && selectedInboxIds.length === inboxPendingItems.length;
 
   return (
     <article className="panel meme-library">
       <div className="panel-heading">
-        <h2>角色图库</h2>
-        <button
+        <h2>采集与整理</h2>
+        {activeTab !== "sources" && <button
           data-meme-refresh=""
           type="button"
-          disabled={pending || loading || inboxLoading || sourcesLoading}
+          disabled={pending || loading || inboxLoading}
           onClick={() => {
-            if (activeTab === "gallery") void refresh();
+            if (activeTab === "gallery") void Promise.all([refresh(), refreshInbox(true)]);
             else if (activeTab === "inbox") void refreshInbox(false);
-            else void refreshSources();
           }}
         >
-          {activeTab === "gallery" ? "刷新图库" : activeTab === "inbox" ? "刷新收件箱" : "刷新订阅源"}
-        </button>
+          {activeTab === "gallery" ? "刷新图库" : "刷新收件箱"}
+        </button>}
       </div>
 
       <div className={styles.tabBar} role="tablist" aria-label="图库管理分页">
@@ -892,7 +469,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           className={`${styles.tabBtn} ${activeTab === "gallery" ? styles.tabBtnActive : ""}`.trim()}
           onClick={() => setActiveTab("gallery")}
         >
-          正式图库
+          图库与收藏
         </button>
         <button
           type="button"
@@ -901,9 +478,9 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           className={`${styles.tabBtn} ${activeTab === "inbox" ? styles.tabBtnActive : ""}`.trim()}
           onClick={() => setActiveTab("inbox")}
         >
-          <span>待审收件箱</span>
+          <span>待审与处理</span>
           <span className="badge amber" data-inbox-badge="">
-            {inboxItems.length}
+            {inboxPendingItems.length}
           </span>
         </button>
         <button
@@ -913,7 +490,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           className={`${styles.tabBtn} ${activeTab === "sources" ? styles.tabBtnActive : ""}`.trim()}
           onClick={() => setActiveTab("sources")}
         >
-          订阅源管理
+          来源与自动入库
         </button>
       </div>
 
@@ -922,14 +499,25 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       </p>
 
       {activeTab === "gallery" && (
-        <div role="tabpanel" aria-label="正式图库">
+        <div role="tabpanel" aria-label="图库与收藏">
+          <div className={styles.galleryOverview}>
+            <div>
+              <strong>当前角色 · {status?.character?.display_name || status?.character?.name || characterId || "读取中"}</strong>
+              <p className="hint">所有角色共用素材原件，收藏和使用记录随角色保留。</p>
+            </div>
+            <div className={styles.overviewCounts}>
+              <span>收藏 <strong>{items.filter((item) => item.curation?.favorite).length}</strong></span>
+              <span>自主整理 <strong>{items.filter((item) => item.curation?.managed_by === "aqua").length}</strong></span>
+              <span>待重标/重试 <strong>{retries.length}</strong></span>
+            </div>
+          </div>
           <div className="actions">
             <button type="button" disabled={pending || loading} onClick={() => void retagGallery()}>
               批量重标缺少互动标签的图片（每批20张）
             </button>
           </div>
           <details className={`meme-upload ${styles.uploadDetails}`}>
-            <summary>导入 ZIP 图包到待审</summary>
+            <summary>导入 ZIP 图包</summary>
             <form onSubmit={(event) => void importPack(event)}>
               <fieldset className={styles.fields} disabled={pending}>
                 <label>ZIP 图包<input name="file" type="file" accept=".zip,application/zip" required /></label>
@@ -938,7 +526,12 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                   <option value="vlm_enrich">参考来源标签并补充</option>
                   <option value="trust_manifest">采用已核验的清单标签</option>
                 </select></label>
-                <p className="hint">图包中的逐图来源和许可会保存。导入后先在待审收件箱检查再入图库。</p>
+                <label className="check-field">
+                  <input type="checkbox" name="auto_approve" defaultChecked />
+                  号主已核准此图包的来源，允许在许可范围内自动入库
+                </label>
+                <label>图包许可（逐图清单未提供时填写）<input name="license_name" maxLength={120} /></label>
+                <p className="hint">逐图来源与许可会保留。缺少许可或需要确认用途的素材进入待审；视觉失败进入重试。外发仍须通过发送渠道的权限核验。</p>
                 <button type="submit" disabled={pending}>导入图包</button>
               </fieldset>
             </form>
@@ -947,6 +540,14 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
             <summary>导入图片</summary>
             <form data-meme-upload="" onSubmit={(event) => void handleUploadSubmit(event)}>
               <fieldset data-meme-upload-fields="" className={styles.fields} disabled={pending}>
+                <label>素材保存范围
+                  <select value={privateTarget} onChange={(event) => setPrivateTarget(event.target.value)}>
+                    <option value="">共享图库</option>
+                    {privateTargets.map((target) => <option key={target.id} value={target.id}>限原会话 · {target.label}</option>)}
+                  </select>
+                </label>
+                {privateTargetsError && <p className="hint error-text">会话范围读取失败：{privateTargetsError}</p>}
+                {privateTarget && <p className="hint">原会话素材只在该会话内选用，其他渠道与公开候选不可见。</p>}
                 <div className="form-grid">
                   <label>
                     图片文件
@@ -997,7 +598,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                     适用范围
                     <select
                       name="usage_scope"
-                      value={uploadUsageScope}
+                      disabled={Boolean(privateTarget)}
+                      value={privateTarget ? "interaction_only" : uploadUsageScope}
                       onChange={(event) => setUploadUsageScope(event.target.value as MemeUsageScope)}
                     >
                       <option value="all_channels">全渠道（含动态与视频）</option>
@@ -1128,6 +730,13 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
           </ul>
 
           <div className={styles.filterBar}>
+            <div className={styles.tagPills} role="group" aria-label="收藏与整理筛选">
+              {([
+                ["all", "全部素材"], ["favorite", "收藏"], ["frequent", "常用"], ["aqua", "Aqua 自主整理"], ["restricted", "限用与撤回"],
+              ] as const).map(([key, label]) => <button key={key} type="button"
+                className={`${styles.pillBtn} ${galleryFilter === key ? styles.pillBtnActive : ""}`}
+                aria-pressed={galleryFilter === key} onClick={() => setGalleryFilter(key)}>{label}</button>)}
+            </div>
             <div className={styles.filterRow}>
               <label style={{ marginTop: 0 }}>
                 搜索图库
@@ -1193,7 +802,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
             <div data-meme-grid="" className="meme-grid">
               {visibleItems.length === 0 ? (
                 <p className="hint">
-                  {normalizedQuery || activeTagFilter || usageScopeFilter !== "all"
+                  {normalizedQuery || activeTagFilter || usageScopeFilter !== "all" || galleryFilter !== "all"
                     ? "没有匹配的图片。"
                     : "图库还没有图片。"}
                 </p>
@@ -1202,7 +811,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                 <MemeCard
                   key={asset.asset_id}
                   asset={asset}
-                  busy={pending || loading}
+                  busy={pending || loading || Boolean(currentCharacterId && currentCharacterId !== characterId)}
+                  onCurate={curate}
                   onSaveLabels={async (target, patch) => {
                     await runAction(async () => {
                       await apiRequest<MemeAsset, MemeLabelPatch>(
@@ -1265,7 +875,21 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       )}
 
       {activeTab === "inbox" && (
-        <div role="tabpanel" aria-label="待审收件箱">
+        <div role="tabpanel" aria-label="待审与处理">
+          <MemeRetryPanel retries={retries} pendingVision={inboxPendingVisionCount} busy={pending || inboxLoading}
+            onRetry={() => void runAction(async () => {
+              await apiRequest("/api/v1/persona/memes/sources/sync", { method: "POST", body: {} });
+              await Promise.all([refreshInbox(), refresh()]);
+              setFeedback({ text: "自动处理队列已刷新。", error: false });
+            })} />
+          <div className={styles.tabBar} role="group" aria-label="待审筛选">
+            <button type="button" aria-pressed={inboxFilter === "pending"} onClick={() => {
+              setInboxFilter("pending"); setSelectedInboxIds([]);
+            }}>需号主判断 ({inboxPendingItems.length})</button>
+            <button type="button" aria-pressed={inboxFilter === "history"} onClick={() => {
+              setInboxFilter("history"); setSelectedInboxIds([]);
+            }}>忽略与禁止记录 ({inboxHistoryItems.length})</button>
+          </div>
           <p className="hint" data-inbox-summary="">
             收件箱占用：{formatBytesText(inboxCache?.bytes ?? 0)} /{" "}
             {inboxCache?.unlimited || inboxCache?.limit_bytes === 0
@@ -1273,7 +897,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
               : typeof inboxCache?.limit_bytes === "number"
                 ? formatBytesText(inboxCache.limit_bytes)
                 : "默认上限"}{" "}
-            · 待审条数：{inboxItems.length} /{" "}
+            · 待审条数：{inboxPendingItems.length} /{" "}
             {inboxCache?.max_items === 0
               ? "不限"
               : typeof inboxCache?.max_items === "number"
@@ -1282,13 +906,13 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
             {inboxPendingVisionCount > 0 ? ` · 等待视觉打标 ${inboxPendingVisionCount} 条` : ""}
           </p>
 
-          {inboxItems.length > 0 && (
+          {inboxFilter === "pending" && inboxPendingItems.length > 0 && (
             <div className={styles.batchToolbar} data-inbox-batch-bar="">
               <button
                 type="button"
                 disabled={pending || inboxLoading}
                 onClick={() =>
-                  setSelectedInboxIds(allInboxSelected ? [] : inboxItems.map((item) => item.item_id))
+                  setSelectedInboxIds(allInboxSelected ? [] : inboxPendingItems.map((item) => item.item_id))
                 }
               >
                 {allInboxSelected ? "取消全选" : "全选"}
@@ -1299,31 +923,37 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                   <button
                     type="button"
                     className="primary"
-                    disabled={pending || inboxLoading}
+                    disabled={pending || inboxLoading || inboxPendingItems.some((item) =>
+                      selectedInboxIds.includes(item.item_id) && item.license_required && !inboxDrafts[item.item_id]?.license_name.trim())}
                     onClick={() => void handleBatchInbox("approve")}
                   >
                     批量批准
                   </button>
                   <button
                     type="button"
-                    className="danger"
                     disabled={pending || inboxLoading}
-                    onClick={() => void handleBatchInbox("reject")}
+                    onClick={() => void handleBatchInbox("ignore")}
                   >
-                    批量拒绝
+                    批量忽略
+                  </button>
+                  <button type="button" className="danger" disabled={pending || inboxLoading}
+                    onClick={() => {
+                      if (window.confirm(`禁止选中的 ${selectedInboxIds.length} 项，并阻止再次采集？`)) void handleBatchInbox("reject");
+                    }}>
+                    批量禁止
                   </button>
                 </>
               )}
             </div>
           )}
 
-          {inboxLoading && inboxItems.length === 0 ? (
+          {inboxLoading && visibleInboxItems.length === 0 ? (
             <p className="hint">正在读取待审收件箱…</p>
-          ) : inboxItems.length === 0 ? (
-            <p className="hint">待审收件箱暂无候选图片。</p>
+          ) : visibleInboxItems.length === 0 ? (
+            <p className="hint">{inboxFilter === "pending" ? "暂无需要号主判断的素材。" : "没有忽略或禁止记录。"}</p>
           ) : (
             <div className={styles.inboxGrid} data-inbox-grid="">
-              {inboxItems.map((item) => {
+              {visibleInboxItems.map((item) => {
                 const draft = inboxDrafts[item.item_id] ?? makeInboxDraft(item);
                 return (
                   <InboxCard
@@ -1344,7 +974,7 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
                       }))
                     }
                     onApprove={handleApproveInboxItem}
-                    onReject={handleRejectInboxItem}
+                    onAction={handleInboxAction}
                   />
                 );
               })}
@@ -1354,350 +984,8 @@ export function MemeGallery({ onChange }: { onChange?: () => void }) {
       )}
 
       {activeTab === "sources" && (
-        <div role="tabpanel" aria-label="订阅源管理" className={styles.sourcesSection}>
-          <section className={styles.subSection}>
-            <div className="panel-heading">
-              <h3>全局采集与收件箱策略</h3>
-              <button
-                type="button"
-                disabled={pending || sourcesLoading}
-                onClick={() => void handleSyncSources()}
-              >
-                立即全部同步
-              </button>
-            </div>
-            <form onSubmit={(event) => void handleSaveHarvesterConfig(event)}>
-              <label className="check-field">
-                <input
-                  type="checkbox"
-                  name="comment_harvest_enabled"
-                  checked={harvesterConfig.comment_harvest_enabled}
-                  disabled={pending}
-                  onChange={(event) =>
-                    setHarvesterConfig((prev) => ({
-                      ...prev,
-                      comment_harvest_enabled: event.target.checked,
-                    }))
-                  }
-                />
-                <span>B 站评论区顺手捡图（仅复用已读取评论，零额外爬取）</span>
-              </label>
-              <div className="form-grid" style={{ marginTop: 10 }}>
-                <label>
-                  默认同步间隔（小时）
-                  <input
-                    type="number"
-                    name="default_sync_interval_hours"
-                    min={1}
-                    max={168}
-                    value={harvesterConfig.default_sync_interval_hours}
-                    disabled={pending}
-                    onChange={(event) =>
-                      setHarvesterConfig((prev) => ({
-                        ...prev,
-                        default_sync_interval_hours: Math.max(1, Number(event.target.value) || 12),
-                      }))
-                    }
-                  />
-                </label>
-                <label>
-                  收件箱最大缓存（MiB，0 表示不限）
-                  <input
-                    type="number"
-                    name="meme_inbox_limit_mib"
-                    min={0}
-                    max={8192}
-                    value={harvesterConfig.meme_inbox_limit_mib}
-                    disabled={pending}
-                    onChange={(event) =>
-                      setHarvesterConfig((prev) => ({
-                        ...prev,
-                        meme_inbox_limit_mib: Math.max(0, Number(event.target.value) || 0),
-                      }))
-                    }
-                  />
-                </label>
-                <label>
-                  收件箱最大条数（0 表示不限）
-                  <input
-                    type="number"
-                    name="meme_inbox_max_items"
-                    min={0}
-                    max={10000}
-                    value={harvesterConfig.meme_inbox_max_items}
-                    disabled={pending}
-                    onChange={(event) =>
-                      setHarvesterConfig((prev) => ({
-                        ...prev,
-                        meme_inbox_max_items: Math.max(0, Number(event.target.value) || 0),
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-              <div className="actions" style={{ marginTop: 10 }}>
-                <button type="submit" className="primary" disabled={pending}>
-                  保存设置
-                </button>
-              </div>
-            </form>
-          </section>
-
-          <section className={styles.subSection}>
-            <h3>添加订阅源</h3>
-            <form onSubmit={(event) => void handleAddSource(event)} data-add-source-form="">
-              <div className="form-grid">
-                <label>
-                  订阅源类型
-                  <select
-                    name="source_kind"
-                    value={newSourceKind}
-                    disabled={pending}
-                    onChange={(event) => {
-                      const nextKind = event.target.value as MemeSubscriptionKind;
-                      setNewSourceKind(nextKind);
-                      setNewSourceTargetKind(nextKind === "remote_feed" ? "manifest" : "space_dynamic");
-                      if (nextKind !== "remote_feed") {
-                        setNewSourceAutoApprove(false);
-                      }
-                    }}
-                  >
-                    <option value="remote_feed">远程订阅源（GitHub / 远程清单）</option>
-                    <option value="bilibili_creator">B 站二创追踪</option>
-                  </select>
-                </label>
-                <label>
-                  目标形态
-                  <select
-                    name="target_kind"
-                    value={newSourceTargetKind}
-                    disabled={pending}
-                    onChange={(event) => setNewSourceTargetKind(event.target.value)}
-                  >
-                    {newSourceKind === "remote_feed" ? (
-                      <>
-                        <option value="manifest">标准清单 (manifest)</option>
-                        <option value="github_dir">GitHub 目录 (github_dir)</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="space_dynamic">UP 主空间动态 (space_dynamic)</option>
-                        <option value="article">专栏文章 (article)</option>
-                        <option value="readlist">文集 (readlist)</option>
-                      </>
-                    )}
-                  </select>
-                </label>
-              </div>
-              <div className="form-grid">
-                <label>
-                  订阅源名称
-                  <input
-                    type="text"
-                    name="source_name"
-                    required
-                    placeholder="例如 Aqua 二创图包"
-                    value={newSourceName}
-                    disabled={pending}
-                    onChange={(event) => setNewSourceName(event.target.value)}
-                  />
-                </label>
-                <label>
-                  {newSourceKind === "remote_feed" ? "清单或 GitHub 目录 URL" : "UP 主链接 / UID / cv / rl"}
-                  <input
-                    type="text"
-                    name="source_url"
-                    required
-                    placeholder={
-                      newSourceKind === "remote_feed"
-                        ? "https://github.com/owner/repo/tree/main/memes"
-                        : "https://space.bilibili.com/12345 或 cv12345 / rl12345"
-                    }
-                    value={newSourceUrl}
-                    disabled={pending}
-                    onChange={(event) => setNewSourceUrl(event.target.value)}
-                  />
-                </label>
-              </div>
-              <div className="form-grid">
-                <label>
-                  同步间隔（小时）
-                  <input
-                    type="number"
-                    name="sync_interval_hours"
-                    min={1}
-                    max={168}
-                    value={newSourceInterval}
-                    disabled={pending}
-                    onChange={(event) => setNewSourceInterval(Math.max(1, Number(event.target.value) || 12))}
-                  />
-                </label>
-                {newSourceKind === "remote_feed" && (
-                  <label>
-                    许可名称（可选）
-                    <input
-                      type="text"
-                      name="source_license_name"
-                      placeholder="例如 CC-BY-4.0"
-                      value={newSourceLicenseName}
-                      disabled={pending}
-                      onChange={(event) => setNewSourceLicenseName(event.target.value)}
-                    />
-                  </label>
-                )}
-              </div>
-              {newSourceKind === "remote_feed" && (
-                <>
-                  <div className="form-grid">
-                    <label>
-                      许可链接（可选）
-                      <input
-                        type="url"
-                        name="source_license_url"
-                        value={newSourceLicenseUrl}
-                        disabled={pending}
-                        onChange={(event) => setNewSourceLicenseUrl(event.target.value)}
-                      />
-                    </label>
-                    <label>
-                      许可备注（可选）
-                      <input
-                        type="text"
-                        name="source_license_note"
-                        value={newSourceLicenseNote}
-                        disabled={pending}
-                        onChange={(event) => setNewSourceLicenseNote(event.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <label className="check-field" style={{ marginTop: 8 }}>
-                    <input
-                      type="checkbox"
-                      name="auto_approve"
-                      checked={newSourceAutoApprove}
-                      disabled={pending}
-                      onChange={(event) => setNewSourceAutoApprove(event.target.checked)}
-                    />
-                    <span>自动入库（仅清单自带完整标题与情绪时跳过人工审核）</span>
-                  </label>
-                </>
-              )}
-              <div className="actions" style={{ marginTop: 10 }}>
-                <button type="submit" className="primary" disabled={pending}>
-                  添加订阅源
-                </button>
-              </div>
-            </form>
-          </section>
-
-          <section className={styles.subSection}>
-            <h3>已配置订阅源 ({sources.length})</h3>
-            {sourcesLoading && sources.length === 0 ? (
-              <p className="hint">正在读取订阅源…</p>
-            ) : sources.length === 0 ? (
-              <p className="hint">暂未配置远程订阅源或二创追踪。</p>
-            ) : (
-              <div className={styles.sourceList} data-sources-list="">
-                {sources.map((src) => {
-                  const safeUrl = safeExternalUrl(src.url);
-                  return (
-                    <article key={src.source_id} className={styles.sourceCard} data-source-id={src.source_id}>
-                      <div className={styles.sourceCardHeader}>
-                        <div className={styles.badgeRow} style={{ margin: 0 }}>
-                          <strong>{src.name}</strong>
-                          <StatusPill
-                            tone="blue"
-                            label={SOURCE_KIND_LABELS[src.kind] || src.kind}
-                          />
-                          <StatusPill
-                            tone="neutral"
-                            label={SOURCE_TARGET_KIND_LABELS[src.target_kind] || src.target_kind}
-                          />
-                          {src.kind === "remote_feed" && src.auto_approve && (
-                            <StatusPill tone="good" label="自动入库" />
-                          )}
-                          <StatusPill
-                            tone={sourceStatusTone(src.last_status)}
-                            label={
-                              SOURCE_SYNC_STATUS_LABELS[src.last_status || "idle"] ||
-                              src.last_status ||
-                              "待同步"
-                            }
-                          />
-                        </div>
-                        <div className="actions">
-                          <button
-                            type="button"
-                            disabled={pending}
-                            onClick={() =>
-                              void runAction(async () => {
-                                await apiRequest(
-                                  `/api/v1/persona/memes/sources/${encodeURIComponent(src.source_id)}`,
-                                  {
-                                    method: "PATCH",
-                                    body: { enabled: !src.enabled },
-                                  }
-                                );
-                                await refreshSources();
-                                setFeedback({
-                                  text: src.enabled ? `已禁用订阅源「${src.name}」。` : `已启用订阅源「${src.name}」。`,
-                                  error: false,
-                                });
-                              })
-                            }
-                          >
-                            {src.enabled ? "禁用" : "启用"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={pending || !src.enabled}
-                            onClick={() => void handleSyncSources(src.source_id)}
-                          >
-                            立即同步
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            disabled={pending}
-                            onClick={() => {
-                              if (window.confirm(`确认删除订阅源「${src.name}」？`)) {
-                                void runAction(async () => {
-                                  await apiRequest(
-                                    `/api/v1/persona/memes/sources/${encodeURIComponent(src.source_id)}`,
-                                    { method: "DELETE" }
-                                  );
-                                  await refreshSources();
-                                  setFeedback({ text: `已删除订阅源「${src.name}」。`, error: false });
-                                });
-                              }
-                            }}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                      <p className="hint" style={{ margin: 0 }}>
-                        {safeUrl ? (
-                          <a href={safeUrl} target="_blank" rel="noopener noreferrer">
-                            {src.url}
-                          </a>
-                        ) : (
-                          <span>{src.url}</span>
-                        )}
-                        {" · "}间隔 {src.sync_interval_hours}h · 上次同步：{formatSyncTime(src.last_synced_at)}
-                      </p>
-                      {src.last_error && (
-                        <p className="hint error-text" style={{ margin: 0 }}>
-                          同步错误：{src.last_error}
-                        </p>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+        <MemeSourcesPanel pending={pending} runAction={runAction} setFeedback={setFeedback}
+          onSync={async () => { await Promise.all([refreshInbox(true), refresh()]); }} />
       )}
     </article>
   );

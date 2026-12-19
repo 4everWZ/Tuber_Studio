@@ -64,7 +64,7 @@ export function AssetsPage() {
       <div className="page-heading win-heading">
         <div className="heading-title-box">
           <p className="eyebrow">角色动态表情与预录音效库</p>
-          <h1>素材与表情包图库</h1>
+          <h1>素材与表情包</h1>
         </div>
         <a href="#cache-panel" className="win-link-btn">
           媒体与资产缓存 →
@@ -72,7 +72,7 @@ export function AssetsPage() {
       </div>
 
       <div className="win-group-box">
-        <div className="win-group-title">动态配图与表情包资产库</div>
+        <div className="win-group-title">表情包与配图</div>
         <div id="meme-gallery">
           <MemeGallery />
         </div>
