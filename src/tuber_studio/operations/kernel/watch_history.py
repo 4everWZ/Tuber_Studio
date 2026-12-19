@@ -3,6 +3,7 @@
 import json
 
 from ...core.store import dump
+from .visit_archive import archived_visits
 
 
 def bind_watch_history(store, seeds=None):
@@ -63,6 +64,14 @@ def _complete(row):
 class WatchHistory:
     def __init__(self, store):
         self.store = store
+
+    def archived_comment_ids(self, account, character, window):
+        return {
+            f"comment:{resource}:{root}:{comment}"
+            for resource, root, comment, _, _ in archived_visits(
+                self.store, account, character, window["start_at"], window["next_at"]
+            )
+        }
 
     def day(self, account, character, window):
         if not account or not character:

@@ -24,6 +24,10 @@ def empty_interrupted_rounds(store):
             "SELECT 1 FROM browsing_comment_observations WHERE round_id=? LIMIT 1", (row["id"],)
         ):
             continue
+        if "comment_visit_archives" in tables and store.one(
+            "SELECT 1 FROM comment_visit_archives WHERE round_id=? LIMIT 1", (row["id"],)
+        ):
+            continue
         if "operation_continuations" in tables and store.one(
             "SELECT 1 FROM operation_continuations WHERE parent_round_id=?", (row["id"],)
         ):

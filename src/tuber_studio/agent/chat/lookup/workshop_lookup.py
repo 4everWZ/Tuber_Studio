@@ -103,6 +103,13 @@ def _videos(store, account, character, args, day_ids):
 
 
 def _comments(store, account, character, args, window):
+    with store.read_snapshot():
+        return _read_comments(store, account, character, args, window)
+
+
+def _read_comments(store, account, character, args, window):
+    history = getattr(store, "watch_history", None)
+    archived = history.archived_comment_ids(account, character, window) if window.get("day") and history else ()
     rows = store.all(
         "WITH scoped AS MATERIALIZED (SELECT resource,root_id,comment_id,text,author_name,author_uid,"
         "COALESCE((SELECT MAX(observed_at) FROM browsing_comment_observations o "
@@ -114,12 +121,13 @@ def _comments(store, account, character, args, window):
         " SELECT 1 FROM browsing_comment_observations o WHERE o.account_id=browsing_comment_timeline.account_id "
         " AND o.character_id=browsing_comment_timeline.character_id AND o.resource=browsing_comment_timeline.resource "
         " AND o.root_id=browsing_comment_timeline.root_id AND o.comment_id=browsing_comment_timeline.comment_id "
-        " AND o.observed_at>=? AND o.observed_at<?))) "
+        " AND o.observed_at>=? AND o.observed_at<?) OR "
+        " 'comment:'||resource||':'||root_id||':'||comment_id IN (SELECT value FROM json_each(?)))) "
         "SELECT *, (SELECT COUNT(*) FROM json_each(?) WHERE instr(lower(text||' '||COALESCE(author_name,'')),value)>0) hits "
         "FROM scoped WHERE (? IS NULL OR identity=?) AND (json_array_length(?)=0 OR hits>0) "
         "ORDER BY hits DESC,updated_at DESC,identity LIMIT 6",
         (account, character, window.get("day"), window.get("start_at"), window.get("next_at"),
-         _terms(args), args.identity, args.identity, _terms(args)),
+         json.dumps(list(archived)), _terms(args), args.identity, args.identity, _terms(args)),
     )
     return [{"kind": "public_comment", "identity": row["identity"], "title": row["author_name"] or "评论",
              "revision": row["updated_at"], "state": "read", "href": href,

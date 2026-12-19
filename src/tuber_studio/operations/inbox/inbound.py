@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 from ...core.identity import ACTOR_TIER_PRIORITY, resolve_actor_identity
+from ..kernel.event_archive import recent_event_rows
 from ..kernel.feedback import generation_view
 
 INBOUND_KIND_TO_PIPELINE_KIND = {
@@ -206,7 +207,7 @@ def inbox(browsing) -> dict:
     """Read-only projection of notification/own-content events and cursors (isolated from DM text)."""
     rows = [
         browsing.repo.decode(item)
-        for item in browsing.store.all("SELECT * FROM browsing_events ORDER BY timestamp DESC LIMIT 100")
+        for item in recent_event_rows(browsing.store)
     ]
     account = getattr(browsing, "account", None) or (
         browsing.discovery.history_scope()[0] if getattr(browsing, "discovery", None) else ""

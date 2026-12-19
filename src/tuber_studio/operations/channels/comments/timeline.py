@@ -11,6 +11,7 @@ from ....core.models import content_hash
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href, public_discussion_url
 from ...kernel.inputs import bind_response_actors
 from ...kernel.quotas import publication_time
+from ...kernel.visit_archive import archived_visits
 
 __all__ = [
     "COMMENT_ID",
@@ -290,14 +291,25 @@ def observe_thread(store, row, resource, items, *, via, resource_author_uid=None
 
 
 def comment_activity(store, account_id, character_id, *, start, end, round_id=None):
+    with store.read_snapshot():
+        return _read_comment_activity(store, account_id, character_id, start=start, end=end, round_id=round_id)
+
+
+def _read_comment_activity(store, account_id, character_id, *, start, end, round_id=None):
     if not _table(store, "browsing_comment_observations"):
         return []
-    return store.all(
+    rows = store.all(
         "SELECT resource,root_id,round_id,MAX(observed_at) AS observed_at FROM browsing_comment_observations "
         "WHERE account_id=? AND character_id=? AND observed_at>=? AND observed_at<? "
         "AND (? IS NULL OR round_id=?) GROUP BY resource,root_id,round_id ORDER BY observed_at DESC",
         (str(account_id), character_id, start, end, round_id, round_id),
     )
+    merged = {(r["resource"], r["root_id"], r["round_id"]): r for r in rows}
+    for res, root, _, seen, rnd in archived_visits(store, account_id, character_id, start, end, round_id):
+        key = (res, root, rnd)
+        if key not in merged or merged[key]["observed_at"] < seen:
+            merged[key] = dict(resource=res, root_id=root, round_id=rnd, observed_at=seen)
+    return sorted(merged.values(), key=lambda r: r["observed_at"], reverse=True)
 
 
 def comment_thread(store, resource, root_id, *, account_id=None, character_id=None):
