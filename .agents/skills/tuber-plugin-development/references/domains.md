@@ -4,6 +4,7 @@
 
 | 领域 | L0 入口 | 实现、装配和调用位置 |
 | --- | --- | --- |
+| `history_storage` | `core/history_storage.py` 的 `HistoryStoragePlugin` | 所属域维护冷热投影、事务处理、还原和清理范围。`app/plugin_wiring.py` 统一装配。对照[历史存储](../../../../docs/specs/foundation/history-storage.md)验证禁用可读、跨入口一致、清理授权和回退。 |
 | `resource` | `core/resource_plugins.py` 的 `ResourcePlugin` | 领域 `control_specs.py` 与修订存储，`app/plugin_wiring.py` 装配。Chat、工作台和管理 API 复用 `agent/control/resources.py`。按[资源契约](../../../../docs/specs/foundation/control-plane.md#号主授权的资源设计与编辑)核对字段投影、授权代次、回执与到期回收。 |
 | `channel` | `core/channel_plugins.py` 的 `ChannelPlugin`、`VisualChannelProfile`、`ScopedVisualChannel`、`ChannelReader`、`ChannelWriter`、`ChannelResult`、`ChannelPluginRegistry` | `infra/platforms/bilibili/channel_plugin.py`、`infra/platforms/qq/`、`infra/platforms/weixin/` 的 `register_builtin_*`。对话收发的 `SocialChannel`、`SocialAdapter`、`SocialProfile`、`Inbound`、`Outbound`、`Delivery` 位于 `core/social.py`。公共社交及账户服务位于 `agent/social/`，运营持有各自发布状态和审批。 |
 | `observation` | `core/observations.py` 的 `ObservationSourcePlugin.collect(ctx)`、`ObservationItem`、`ObservationContext`，可选 `CalendarSource`、`OwnerExperienceSource`、`CapabilityObserver` | `agent/observations/registry.py`（`ObservationPluginRegistry`、`register_builtin_observation_plugins`）；记录归 `persona/memory/observations.py`，定时与主动表达通过 Agent。 |
