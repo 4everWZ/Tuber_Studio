@@ -14,10 +14,19 @@
 | --- | --- | --- |
 | **L0 原语层** | `src/tuber_studio/core/control_plane.py` | 定义零内部依赖的契约类型：`RiskTier`、`ControlScope`、`ControlDomain`（`live` \| `operations` \| `persona` \| `system`）、`ControlKind`、`ControlFieldSpec`、`ControlOp`、`ControlBatch`、`ControlDiffItem`、`BlockedT2Item`、`ControlPlanPreview`、`ControlExecutionReceipt`、`ControlUndoResult`、`DomainControlProvider` 协议，以及 `compute_scope_hash` / `merge_effective_dict`。 |
 | **L2/L3 领域声明与覆盖层** | 各域 `control_specs.py`（`live` / `operations` 经 `facade.py` 暴露；`persona` 位于 L2 `persona/control_specs.py`）与 `overrides.py` / `schedules.py` | 声明 `ControlFieldSpec`（含 `risk_tier`、`allowed_scopes`、`model_binding` 与 `settings_href`）及 `*_INTERNAL_ONLY_FIELDS` 说明；管理 Base + Override 叠加读取、预设宏展开、T1 预览脱敏与场次/排班自动清理。 |
-| **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | `ControlRegistry` 聚合全部 4 个域；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 单域及跨多域复合编译。 |
-| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona,agent}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/{control-confirm,control-cancel,refresh-confirmation}`、`/api/v1/persona/scene-mode`、`/api/v1/persona/activity-state/settings` 及 `/api/v1/operations/messages/policy` 等路由。各工作台从共享领域状态读生效配置，前端通过 SSE `control_updated` 和 `tuber:control-sync` 同步 `ControlBatchCard` 与 `SessionOverrideBanner`。界面显示时区独立于 B 站浏览器指纹。 |
+| **L3 控制引擎与路由层** | `src/tuber_studio/agent/control/` 与 `agent/chat/` | 每个运行时由 `ControlService` 统一持有四域 `ControlRegistry`、审计、执行锁和待确认预览；`ControlPlaneEngine` 负责宏展开、T2 拆出拦截、Pydantic 校验、乐观锁校验、批内失败逆序回滚、`control_audit` 落库与防漂移撤销；`compiler.py` 负责 Stage-2 单域及跨多域复合编译。Chat 仅将服务状态呈现为卡片。 |
+| **L4 HTTP 与前端同步层** | `app/routes/{control,live,operations,persona,agent}.py`、`frontend/src/` | 暴露 `/api/v1/control/*`、`/api/v1/agent/chat/turns/{request_id}/{control-confirm,control-cancel,refresh-confirmation}`、`/api/v1/persona/scene-mode`、`/api/v1/persona/activity-state/settings` 及 `/api/v1/operations/messages/policy` 等路由。各工作台从共享领域状态读生效配置，认证的 `/api/v1/control/events` 通过 SSE `control_updated` 和 `tuber:control-sync` 通知跨入口回读。界面显示时区独立于 B 站浏览器指纹。 |
 
 > **依赖边界提示：** `agent/` 仅通过 `live.facade`、`operations.facade`、`persona.control_specs`（L2）获取 `DomainControlProvider`，禁止直接跨导入其他 L3 域内部实现；L2 `persona` 严禁反向导入 `live`、`operations` 或 `agent`。
+
+### 独立执行与跨入口同步
+
+控制目录、临时覆盖查询及清理、控制批次确认、撤销、更新通知均可独立注册与运行，无需初始化 Chat、对话会话或转录表。获验证身份的社交号主命令和 Chat 通过同一个运行时服务校验并执行可写 T0 控制。工作台领域接口继续使用所属域的模型和服务，成功写入后由控制更新流通知其他入口回读，未通过校验及只读查询不产生配置更新。
+
+- `POST /api/v1/control/previews/{request_id}` 使用 `ControlBatch` 生成并持久化预览；`POST .../confirm` 选择执行项，可切换预览明确允许的 `persistent` 与 `session` 作用域。两个作用域分别记录乐观并发快照。确认前复核号主授权代次与角色、账号；重复确认同一选项返回原回执。
+- `POST .../refresh` 刷新当前授权范围内的预览，`POST .../cancel` 作废预览。旧版未持有独立授权绑定的未执行预览须重新提出。已执行及取消状态持久保存，普通 Chat 记录读取这些状态，即使经另一入口完成也能显示最终结果。
+- 会话覆盖的撤销绑定原授权代次、覆盖创建时间及排班编号；原场次结束后即使新场次恰好使用相同设置，也不能沿用旧撤销授权。持久设置仍按当前账号、角色与已执行字段的实际值核验漂移。
+- 工作台控制流与原 Chat 回执流分开，控制流恢复连接时刷新设置。旧 Chat 事件流仍供兼容读取，客户端对同一控制更新只通过一个 SSE 入口刷新。
 
 ## 二、四域注册清单与字段边界
 
@@ -74,7 +83,7 @@
 1. **三类作用域（`ControlScope`）：**
    - `persistent`：直接写入领域持久配置（Base）。
    - `session`：写入各域 SQLite 覆盖表（`live_session_overrides`、`operation_session_overrides`、`persona_session_overrides`），进程重启后仍可从 SQLite 恢复；`live` 尚未开播时暂存（staged），开播时激活。
-   - `schedule`：随 `live_schedules.session_override` / `operation_schedules.session_override` 保存（校验时拒绝未知键与 T2 键）；在排班窗口进入激活期时自动写入 Override 层。
+   - `schedule`：随 `live_schedules.session_override` / `operation_schedules.session_override` 保存（校验时拒绝未知键与 T2 键）；在排班窗口进入激活期时自动写入 Override 层。创建预览和所选执行子集须通过同一领域排班模型及时间窗解析，临时覆盖仅保存在当前请求上下文。已有排班须使用域内排班编辑入口，以合并后的原时间规则和覆盖配置进行校验，避免普通字段批次把目标排班的改动错误撤销到当前场次。
 2. **生效读取与工作台编辑规则：**
    - 状态接口（如 `/api/v1/live/*`、`/api/v1/operations/automation`、`/api/v1/persona/scene-mode`）统一返回 `merge_effective_dict(base, overrides)` 后的生效状态，并附带 `active_overrides`。
    - 当对应域 `active_overrides.active` 为真时，工作台页面发起的常规变更默认写入当前激活的 Override 层（不污染持久 Base），除非调用方显式指定 `scope="persistent"`。

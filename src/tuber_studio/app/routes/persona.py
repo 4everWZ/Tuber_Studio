@@ -45,6 +45,7 @@ from ...persona.characters.editing import CharacterInputError, character_editor
 from ...persona.characters.pets import PetSelection
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
+from .control_sync import control_dependencies
 from .memes import register_meme_routes
 from .persona_embodiment import register_persona_embodiment_routes
 from .persona_routine import register_persona_routine_routes
@@ -279,7 +280,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         scope, token = memory_scope()
         return runtime.daily_memory.preference(scope) | history_preference(runtime) | {"scope": token}
 
-    @app.put(prefix + "/daily-memory/preferences", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.put(prefix + "/daily-memory/preferences", dependencies=control_dependencies(deps, runtime, "persona"), responses=ERROR_RESPONSES, tags=["persona"])
     async def set_memory_preference(data: MemoryPreference):
         scope, token = memory_scope(data.scope)
         result = runtime.daily_memory.set_preference(scope, data.enabled)
@@ -647,7 +648,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def read_illustration_policy():
         return illustration_policy(store)
 
-    @app.patch(prefix + "/illustrations/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.patch(prefix + "/illustrations/policy", dependencies=control_dependencies(deps, runtime, "operations"), responses=ERROR_RESPONSES, tags=["persona"])
     async def update_illustration_policy(value: IllustrationPolicy):
         changes = value.model_dump(exclude_unset=True)
         if not changes:
@@ -658,7 +659,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def pet_options(character_id: str):
         return await runtime.pets.options(character_id)
 
-    @app.put(prefix + "/pets/{character_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    @app.put(prefix + "/pets/{character_id}", dependencies=control_dependencies(deps, runtime, "persona"), responses=ERROR_RESPONSES, tags=["persona"])
     async def select_pet(character_id: str, body: PetSelection):
         return await runtime.pets.select(character_id, body.asset_id)
 
@@ -684,7 +685,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
     async def get_scene_mode():
         return _scene_mode_view()
 
-    @app.put(prefix + "/scene-mode", **rk)
+    @app.put(prefix + "/scene-mode", **(rk | {"dependencies": control_dependencies(rk["dependencies"], runtime, "persona")}))
     async def set_scene_mode(body: SceneModeUpdate):
         overrides = (
             _ctrl_specs.active_persona_overrides(store) if _ctrl_specs

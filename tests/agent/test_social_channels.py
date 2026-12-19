@@ -326,7 +326,7 @@ async def test_owner_setting_updates_workbench_and_reads_back_workbench_change(r
     s.ingest(s.connected("wire"), [direct("proof", s.challenge(key).code)])
     set_access(s, owner_commands=True)
     transport = state.operator_chat.transport
-    stream = transport.delivery_events()
+    stream = state.runtime.control_service.updates.events()
     assert "event: ready" in await anext(stream)
     observer = transport.subscribe_deliveries()
     command = "/设置 默认讲述配音速度（倍）"
@@ -352,6 +352,11 @@ async def test_owner_setting_updates_workbench_and_reads_back_workbench_change(r
             assert policy["default_narration_speed"] == 1.5
             await s.process(mid)
             (await api.put(videos + "/policy", json={"default_narration_speed": 0.75})).raise_for_status()
+            chunk = await asyncio.wait_for(anext(stream), 2)
+            assert "event: control_updated" in chunk
+            data = json.loads(chunk.split("data: ", 1)[1].strip())
+            assert data["domains"] == ["system"] and data["action"] == "updated"
+            assert observer.get_nowait() == {"event": "control_updated", "payload": data}
             _, query = receive(s, direct("read", command))
             await s.process(query)
             assert "0.75" in wire.calls[-1].text

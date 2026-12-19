@@ -1,6 +1,6 @@
 """CapabilityDispatcher entry point coordinating domain dispatch modules."""
 
-from ...control import ControlAuditStore, ControlPlaneEngine, ControlRegistry
+from ...control.service import ControlService
 from ..context import ChatContext
 from . import action_handlers, control_handlers, publication_handlers, read_handlers, scope_guard
 
@@ -30,14 +30,14 @@ _READ_KINDS = frozenset({
 class CapabilityDispatcher:
     """Executes resolved intents against domain services and builds DeliveryPackets."""
 
-    def __init__(self, context: ChatContext, *, generation_slot, model_caller, on_control_updated=None):
+    def __init__(self, context: ChatContext, *, generation_slot, model_caller):
         self.ctx = context
         self._generation_slot = generation_slot
         self._model = model_caller
-        self.on_control_updated = on_control_updated
-        self.control_registry = ControlRegistry.for_runtime(context.runtime)
-        self.control_audit = ControlAuditStore(context.store)
-        self.control_engine = ControlPlaneEngine(self.control_registry, self.control_audit)
+        self.controls = ControlService.for_runtime(context.runtime)
+        self.control_registry = self.controls.registry
+        self.control_audit = self.controls.audit
+        self.control_engine = self.controls.engine
 
     def notify_control_updated(
         self,
@@ -48,14 +48,9 @@ class CapabilityDispatcher:
         action: str = "applied",
         active_overrides: dict | None = None,
     ) -> None:
-        if callable(self.on_control_updated):
-            self.on_control_updated(
-                domains=domains,
-                scope=scope,
-                batch_id=batch_id,
-                action=action,
-                active_overrides=active_overrides,
-            )
+        self.controls.notify(
+            domains, scope=scope, batch_id=batch_id, action=action, active_overrides=active_overrides,
+        )
 
     def delegation_reads(self):
         return action_handlers.delegation_reads(self)

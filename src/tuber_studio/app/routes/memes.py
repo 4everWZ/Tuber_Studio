@@ -27,6 +27,7 @@ from ...persona.assets.harvester.vlm_screener import parse_import_pack_payload, 
 from ...persona.assets.meme_policy import CurationCommand, admission, audience_key
 from ...persona.assets.memes import INTERACTION_LABEL_FIELDS, MemeLabelEdit, MemeLabels
 from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
+from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 
 
@@ -225,7 +226,7 @@ def register_meme_routes(app, settings, runtime, store, memes, require_admin, *,
     async def get_meme_harvester_config():
         return runtime.meme_harvester.full_config()
 
-    @app.put(prefix + "/memes/harvester/config", **rk)
+    @app.put(prefix + "/memes/harvester/config", **(rk | {"dependencies": control_dependencies(rk["dependencies"], runtime, "persona")}))
     async def update_meme_harvester_config(body: MemeHarvesterConfigPatch):
         return await runtime.meme_harvester.update_config(body.model_dump(exclude_unset=True))
 

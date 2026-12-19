@@ -5,10 +5,7 @@ import re
 
 from ...core.control_plane import ControlBatch, ControlOp
 from ...core.plugins import PluginHealth, PluginMeta
-from .audit import ControlAuditStore
-from .engine import ControlPlaneEngine
-from .registry import ControlRegistry
-from .updates import ControlUpdates
+from .service import ControlService
 
 
 class OwnerSettingCommand:
@@ -37,7 +34,8 @@ class OwnerSettingCommand:
     async def handle_owner_command(self, turn, selection, model):
         turn.verify()
         key, raw = selection
-        registry = ControlRegistry.for_runtime(self.runtime)
+        controls = ControlService.for_runtime(self.runtime)
+        registry = controls.registry
         provider = registry.provider("system")
         fields = [
             spec
@@ -59,22 +57,13 @@ class OwnerSettingCommand:
                     raise ValueError
                 op = ControlOp(domain=field.domain, target=field.target, value=value)
                 batch = ControlBatch(scope="persistent", ops=[op])
-                engine = ControlPlaneEngine(registry, ControlAuditStore(self.runtime.store))
-                preview = engine.preview_batch(self.runtime, batch)
+                preview = controls.preview(batch)
                 batch.optimistic_scope_hash = preview.optimistic_scope_hash
-                turn.verify()
-                receipt = await engine.commit_batch(self.runtime, batch, request_id=turn.request_id)
+                receipt = await controls.apply_t0(batch, request_id=turn.request_id, verify=turn.verify)
                 if receipt.status not in ("applied", "noop"):
                     raise ValueError
             except (ValueError, PermissionError):
                 return {"reply_text": "设置未通过校验，请在工作台核对当前值和范围。"}
-            if receipt.status == "applied":
-                ControlUpdates.for_runtime(self.runtime).notify(
-                    domains=sorted({op.domain for op in receipt.applied_ops}),
-                    scope=receipt.scope,
-                    batch_id=receipt.batch_id,
-                    active_overrides=receipt.active_overrides,
-                )
         turn.verify()
         result = provider.read_value(self.runtime, field.target)
         return {"reply_text": f"{field.title}当前为 {result}。"}

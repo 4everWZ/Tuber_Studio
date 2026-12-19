@@ -5,6 +5,7 @@ import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { occupancyText, tokenCount } from "@/shared/lib/display";
 import { errorMessage } from "@/shared/lib/errors";
 import { RememberButton } from "@/shared/ui/RememberButton";
+import { useControlRefresh } from "@/shared/ui/SessionOverrideBanner";
 import { ManageMemoriesModal } from "./ManageMemoriesModal";
 import { MemorySummaryDialog } from "./MemorySummaryDialog";
 import styles from "./Personalization.module.css";
@@ -416,6 +417,14 @@ export function PersonalizationPage() {
     loadActivityState,
     loadMemoryDreaming,
   ]);
+
+  const onControlRefresh = useCallback(() => {
+    void loadPreference({ background: true });
+    void loadMemoryStats();
+    void loadActivityState(activeCharacterId, activityScope);
+    void loadMemoryDreaming(activeCharacterId);
+  }, [activeCharacterId, activityScope, loadPreference, loadMemoryStats, loadActivityState, loadMemoryDreaming]);
+  useControlRefresh("persona", onControlRefresh);
 
   // 15s background polling
   useEffect(() => {

@@ -1,14 +1,17 @@
-"""L4 Control Plane routes (`/api/v1/control/*` and `/api/v1/agent/chat/turns/{request_id}/control-confirm`)."""
+"""Authenticated runtime control APIs independent of the operator conversation."""
 
 from __future__ import annotations
 
-import inspect
 from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
+from ...agent.control.engine import ControlConflictError
+from ...agent.control.service import ControlService
+from ...core.control_plane import ControlBatch
 from ...core.models import StrictModel
 from .system import ERROR_RESPONSES
 
@@ -16,85 +19,88 @@ __all__ = ["ControlConfirmRequest", "register_control_routes"]
 
 
 class ControlConfirmRequest(StrictModel):
-    """Payload for confirming a T1 control plan preview on an operator chat turn."""
+    """Payload for selecting operations from a bound control preview."""
 
     selected_op_ids: list[str] = Field(default_factory=list)
     scope_override: Literal["persistent", "session", "schedule"] | None = None
 
 
-def register_control_routes(app, runtime, operator_chat, require_admin) -> None:
-    """Register unified `/api/v1/control/*` and turn confirmation routes."""
-    deps = [Depends(require_admin)]
+def _control_error(error):
+    if isinstance(error, ControlConflictError):
+        return HTTPException(
+            409, {"code": error.code, "message": str(error), "details": {"conflicts": error.conflicts}},
+        )
+    if isinstance(error, LookupError):
+        return HTTPException(404, str(error))
+    if isinstance(error, PermissionError):
+        return HTTPException(403, str(error))
+    return HTTPException(400, str(error))
+
+
+def register_control_routes(app, runtime, require_admin) -> None:
+    controls = ControlService.for_runtime(runtime)
     prefix = "/api/v1/control"
+    rk = {"dependencies": [Depends(require_admin)], "responses": ERROR_RESPONSES, "tags": ["control"]}
 
-    async def _refresh_live_overlay() -> None:
-        live = getattr(runtime, "live", None)
-        send_overlay = getattr(live, "send_overlay", None)
-        if callable(send_overlay):
-            maybe = send_overlay({"type": "scene"})
-            if inspect.isawaitable(maybe):
-                await maybe
-
-    @app.get(prefix + "/catalog", dependencies=deps, responses=ERROR_RESPONSES, tags=["control"])
+    @app.get(prefix + "/catalog", **rk)
     async def control_catalog():
-        return operator_chat.control_catalog()
+        return controls.catalog()
 
-    @app.get(prefix + "/overrides", dependencies=deps, responses=ERROR_RESPONSES, tags=["control"])
+    @app.get(prefix + "/events", **rk)
+    async def control_events():
+        return StreamingResponse(controls.updates.events(), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
+    @app.get(prefix + "/overrides", **rk)
     async def control_overrides(domain: str | None = Query(default=None)):
         try:
-            return operator_chat.control_overrides(domain)
-        except (KeyError, LookupError, ValueError) as exc:
-            raise HTTPException(404, str(exc)) from exc
+            return controls.overrides(domain)
+        except (KeyError, LookupError, ValueError) as error:
+            raise HTTPException(404, str(error)) from None
 
-    @app.delete(prefix + "/overrides/{domain}", dependencies=deps, responses=ERROR_RESPONSES, tags=["control"])
+    @app.delete(prefix + "/overrides/{domain}", **rk)
     async def clear_control_overrides(domain: str):
         try:
-            result = operator_chat.clear_control_overrides(domain)
-            if inspect.isawaitable(result):
-                result = await result
-        except (KeyError, LookupError, ValueError) as exc:
-            raise HTTPException(404, str(exc)) from exc
-        if domain == "live":
-            await _refresh_live_overlay()
-        return result
+            return await controls.clear_overrides(domain)
+        except (KeyError, LookupError, ValueError) as error:
+            raise HTTPException(404, str(error)) from None
 
-    @app.post(prefix + "/audit/{batch_id}/undo", dependencies=deps, responses=ERROR_RESPONSES, tags=["control"])
+    @app.post(prefix + "/audit/{batch_id}/undo", **rk)
     async def undo_control_batch(batch_id: str):
         try:
-            result = operator_chat.undo_control_batch(batch_id)
-            if inspect.isawaitable(result):
-                result = await result
-        except (KeyError, LookupError) as exc:
-            raise HTTPException(404, str(exc)) from exc
-        if isinstance(result, dict) and result.get("status") in {"conflict", "not_reversible", "already_undone"}:
-            status = result["status"]
-            code = "CONTROL_UNDO_CONFLICT" if status == "conflict" else "CONTROL_UNDO_INVALID"
-            raise HTTPException(
-                409,
-                {
-                    "code": code,
-                    "message": str(result.get("error") or "无法撤销该控制批次"),
-                    "details": {"conflicts": result.get("conflicts") or [], "status": status},
-                },
-            )
-        await _refresh_live_overlay()
-        return result
+            result = await controls.undo(batch_id)
+        except (LookupError, ControlConflictError, ValueError) as error:
+            raise _control_error(error) from None
+        if result.status in {"conflict", "not_reversible", "already_undone"}:
+            code = "CONTROL_UNDO_CONFLICT" if result.status == "conflict" else "CONTROL_UNDO_INVALID"
+            raise HTTPException(409, {"code": code, "message": result.error or "无法撤销该控制批次",
+                                     "details": {"conflicts": result.conflicts, "status": result.status}})
+        return result.model_dump(mode="json")
 
-    @app.post(
-        "/api/v1/agent/chat/turns/{request_id}/control-confirm",
-        dependencies=deps,
-        responses=ERROR_RESPONSES,
-        tags=["agent"],
-    )
-    async def confirm_control_batch(request_id: UUID, data: ControlConfirmRequest):
+    @app.post(prefix + "/previews/{request_id}", **rk)
+    async def stage_control_preview(request_id: UUID, batch: ControlBatch):
         try:
-            result = operator_chat.confirm_control_batch(
-                str(request_id),
-                data.selected_op_ids,
-                scope_override=data.scope_override,
-            )
-            if inspect.isawaitable(result):
-                result = await result
-            return result
-        except (KeyError, LookupError) as exc:
-            raise HTTPException(404, str(exc)) from exc
+            return await controls.stage(str(request_id), batch)
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.post(prefix + "/previews/{request_id}/confirm", **rk)
+    async def confirm_control_preview(request_id: UUID, body: ControlConfirmRequest):
+        try:
+            return await controls.confirm(str(request_id), body.selected_op_ids, scope_override=body.scope_override)
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.post(prefix + "/previews/{request_id}/refresh", **rk)
+    async def refresh_control_preview(request_id: UUID):
+        try:
+            return await controls.refresh(str(request_id))
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.post(prefix + "/previews/{request_id}/cancel", **rk)
+    async def cancel_control_preview(request_id: UUID):
+        try:
+            return await controls.cancel(str(request_id))
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None

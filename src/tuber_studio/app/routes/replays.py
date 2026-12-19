@@ -17,6 +17,7 @@ from ...live.replay.models import (
     ReplayUpdate,
     SegmentView,
 )
+from .control_sync import control_dependencies
 
 
 @contextmanager
@@ -47,7 +48,7 @@ def register_replay_routes(app, runtime, require_admin):
         response.headers["Cache-Control"] = "no-store"
         return runtime.replays.signal()
 
-    @router.put("/policy")
+    @router.put("/policy", dependencies=control_dependencies([], runtime, "system"))
     async def save_policy(body: ReplayUpdate) -> ReplayStatus:
         with _translate():
             return runtime.replays.configure(body)

@@ -21,6 +21,18 @@ export function dispatchControlSync(detail: ControlSyncEventDetail): void {
   );
 }
 
+export function useControlRefresh(domain: string, refresh: () => void): void {
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<ControlSyncEventDetail>).detail;
+      const domains = detail?.domains ?? (detail?.domain ? [detail.domain] : []);
+      if (!domains.length || domains.includes(domain)) refresh();
+    };
+    window.addEventListener(CONTROL_SYNC_EVENT, sync);
+    return () => window.removeEventListener(CONTROL_SYNC_EVENT, sync);
+  }, [domain, refresh]);
+}
+
 export interface DomainOverrideState {
   active?: boolean;
   scope?: string | null;

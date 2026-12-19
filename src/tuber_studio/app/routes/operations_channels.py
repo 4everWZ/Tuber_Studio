@@ -26,6 +26,7 @@ from ...operations.channels.comments.workbench import (
 )
 from ...operations.channels.direct_messages import MessagePolicy
 from ...operations.channels.mentions import bind_mentions
+from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 
 
@@ -348,7 +349,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     async def dynamic_policy():
         return dynamics.policy()
 
-    @app.put(prefix + "/dynamics/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/dynamics/policy", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def set_dynamic_policy(data: dict = Body(...)):
         return await dynamics.set_policy(data)
 
@@ -528,7 +529,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     async def get_message_policy():
         return messages.policy()
 
-    @app.put(prefix + "/messages/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/messages/policy", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def message_policy(value: MessagePolicy):
         return await messages.configure(value.model_dump())
 

@@ -47,6 +47,7 @@ from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.sources import memory_transaction
 from .agent_tasks import register_task_routes
 from .agent_voice import register_voice_routes
+from .control import ControlConfirmRequest
 from .system import ERROR_RESPONSES
 
 __all__ = ["register_agent_routes", "register_task_routes"]
@@ -185,6 +186,17 @@ def register_agent_routes(
         request_id: UUID, action: Literal["start", "save", "live"], data: ControlConfirmation
     ):
         return await operator_chat.confirm_control(str(request_id), action, data)
+
+    @app.post(
+        prefix + "/chat/turns/{request_id}/control-confirm",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["agent"],
+    )
+    async def confirm_control_batch(request_id: UUID, body: ControlConfirmRequest):
+        return await operator_chat.confirm_control_batch(
+            str(request_id), body.selected_op_ids, scope_override=body.scope_override,
+        )
 
     @app.post(
         prefix + "/chat/turns/{request_id}/refresh-confirmation",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import time
@@ -16,7 +15,6 @@ from ....core.control_plane import (
     ControlDiffItem,
     ControlExecutionReceipt,
     ControlOp,
-    ControlPlanPreview,
     ControlScope,
     flatten_dotted_dict,
 )
@@ -25,6 +23,16 @@ from ....live.facade import live_facade
 from ....operations.facade import browsing_status, list_operation_schedules
 from ...control import ControlClarificationNeeded, ControlConflictError, compile_control_batch
 from ...control.schedule_payload import bind_creation, schedule_changes
+from ..control_cards import (
+    _confirmation_card_data,
+    _confirmation_summary_text,
+    _format_health_reply,
+    _is_pure_health_read,
+    _receipt_card_data,
+    _receipt_summary_text,
+    _t2_blocked_card_data,
+    project_control_turn,
+)
 from ..lookup import operator_facts
 from ..sse_events import calm_constraint_message
 
@@ -58,7 +66,6 @@ _PERSONA_CUE = re.compile(
     r"图库|表情包|待审箱|订阅源|评论.{0,4}收[图割]|同步间隔|harvester",
     re.I,
 )
-_SCOPE_LABELS = {"session": "仅本次有效", "persistent": "永久设置", "schedule": "排班预设"}
 
 
 def _matches_dynamic_live_plugin(message: str, runtime: Any) -> bool:
@@ -124,160 +131,8 @@ def _infer_domains(
     return domains or list(default_domains or ["live"])
 
 
-def _format_health_reply(health: Any) -> str:
-    if not isinstance(health, dict):
-        return "已读取当前系统健康摘要。"
-    model = health.get("model") if isinstance(health.get("model"), dict) else {}
-    gateway = health.get("gateway") if isinstance(health.get("gateway"), dict) else {}
-    ops = health.get("operations") if isinstance(health.get("operations"), dict) else {}
-    quotas = ops.get("quotas") if isinstance(ops.get("quotas"), dict) else (
-        health.get("quotas") if isinstance(health.get("quotas"), dict) else {}
-    )
-    schedules = health.get("schedules") if isinstance(health.get("schedules"), dict) else {}
-    parts: list[str] = []
-    chat_m = model.get("chat_model") or model.get("active_model") or "未配置"
-    bg_m = model.get("background_model") or model.get("responses_model") or "未配置"
-    parts.append(f"模型：对话 {chat_m} / 后台 {bg_m}")
-    gw_ok = "正常" if gateway.get("connected") else "未连接"
-    if gateway.get("latency_ms") is not None:
-        gw_ok += f"（{gateway['latency_ms']} ms）"
-    parts.append(f"网关：{gw_ok}")
-    hr_lim = quotas.get("max_per_hour")
-    hr_used = quotas.get("used_per_hour", 0)
-    day_lim = quotas.get("max_per_day")
-    day_used = quotas.get("used_per_day", 0)
-    if hr_lim is not None or day_lim is not None:
-        hr_text = "不限" if hr_lim == 0 else str(hr_lim)
-        day_text = "不限" if day_lim == 0 else str(day_lim)
-        parts.append(f"配额：每小时 {hr_used}/{hr_text}，每日 {day_used}/{day_text}")
-    vis = ops.get("visibility_risk") if isinstance(ops.get("visibility_risk"), dict) else {}
-    if vis.get("active"):
-        parts.append("可见性风险保护中")
-    sched_n = schedules.get("total_active_count", 0)
-    if sched_n:
-        parts.append(f"活跃/待执行排班 {sched_n} 项")
-    return "当前系统与配额健康摘要：" + "；".join(parts) + "。"
-
-
-def _is_pure_health_read(diffs: list[Any]) -> bool:
-    return bool(diffs) and all(
-        getattr(item, "domain", None) == "system" and getattr(item, "target", None) == "system.health"
-        for item in diffs
-    )
-
-
-def _receipt_card_data(
-    receipt: ControlExecutionReceipt, *, scope_source: str = "explicit", undone: bool = False
-) -> dict[str, Any]:
-    diff_items = [item.model_dump(mode="json") for item in (receipt.diffs or receipt.applied_ops)]
-    return {
-        "batch_id": receipt.batch_id, "request_id": receipt.request_id, "scope": receipt.scope,
-        "scope_source": scope_source, "status": "undone" if undone else receipt.status,
-        "max_risk_tier": receipt.max_risk_tier, "applied_ops": diff_items, "diffs": diff_items,
-        "blocked_t2": [item.model_dump(mode="json") for item in receipt.blocked_t2_ops],
-        "active_overrides": receipt.active_overrides, "undoable": bool(receipt.undoable and not undone),
-        "undone": undone, "undone_at": receipt.undone_at, "created_at": receipt.created_at,
-    }
-
-
-def _confirmation_card_data(preview: ControlPlanPreview, *, request_id: str) -> dict[str, Any]:
-    allowed_scopes = ["session", "persistent"] if preview.dual_scope else [preview.scope]
-    master_inactive = any("自主运营总开关处于关闭状态" in w for w in preview.warnings)
-    diffs = []
-    for item in preview.diffs:
-        dumped = item.model_dump(mode="json")
-        if (
-            master_inactive
-            and dumped.get("domain") == "operations"
-            and dumped.get("target") in {"pipelines.inbox_enabled", "pipelines.discovery_enabled"}
-            and dumped.get("before") is True
-        ):
-            dumped["before"] = "未运行（总开关关闭）"
-        diffs.append(dumped)
-    return {
-        "request_id": str(request_id), "scope": preview.scope, "scope_source": preview.scope_source,
-        "dual_scope": preview.dual_scope, "allowed_scopes": allowed_scopes,
-        "max_risk_tier": preview.max_risk_tier, "optimistic_scope_hash": preview.optimistic_scope_hash,
-        "diffs": diffs, "blocked_t2": [item.model_dump(mode="json") for item in preview.blocked_t2_ops],
-        "warnings": list(preview.warnings), "schedule_ref": preview.schedule_ref,
-    }
-
-
-def _t2_blocked_card_data(preview: ControlPlanPreview) -> dict[str, Any]:
-    return {
-        "scope": preview.scope,
-        "blocked_t2": [item.model_dump(mode="json") for item in preview.blocked_t2_ops],
-        "reason": "所涉及的设置属于高风险权限项，需在工作台对应设置页手动操作。",
-    }
-
-
-def schedule_display_fragment(sched: Any) -> str:
-    if not isinstance(sched, dict):
-        return ""
-    label = str(sched.get("label") or "").strip()
-    if sched.get("status") in {"paused", "cancelled"}:
-        action = "暂停" if sched["status"] == "paused" else "取消"
-        return f"已{action}定时自主运营计划（{label}）。"
-    if sched.get("status") == "active" and (sched.get("end_local_display") or sched.get("end_local")):
-        end_disp = sched.get("end_local_display") or sched.get("end_local")
-        return f"已开启自主运营（{label}），预计将于 {end_disp} {operator_facts.schedule_end_action(sched)}。"
-    ending = f"，到期后{operator_facts.schedule_end_action(sched)}" if sched.get("stop_on_end") is False else ""
-    if sched.get("kind") == "daily_window" and sched.get("start_time") and sched.get("end_time"):
-        days = "、".join(sched.get("weekday_labels") or ()) or "每天"
-        next_disp = sched.get("next_start_local_display")
-        extra = f"（下次于 {next_disp} 开启）" if next_disp else ""
-        return f"已设置{days} {sched['start_time']}–{sched['end_time']} 自动运营{extra}{ending}。"
-    start_disp = sched.get("start_local_display") or sched.get("start_local")
-    end_disp = sched.get("end_local_display") or sched.get("end_local")
-    if start_disp and end_disp:
-        return f"已预约在 {start_disp} 至 {end_disp} 自动开启自主运营{ending}。"
-    return f"已创建定时自主运营计划（{label}）{ending}。" if label else ""
-
-
-def _receipt_summary_text(receipt: ControlExecutionReceipt, *, already_off: bool = False) -> str:
-    if _is_pure_health_read(receipt.diffs):
-        text = _format_health_reply(receipt.diffs[0].after)
-        if receipt.blocked_t2_ops:
-            text += f"另有 {len(receipt.blocked_t2_ops)} 项高风险设置需在设置页手动操作。"
-        return text
-
-    sched_msgs = [
-        schedule_display_fragment(diff.after)
-        for diff in receipt.diffs
-        if diff.target in {"schedules.create", "schedules.update", "schedule.create"}
-    ]
-    sched_msgs = [m for m in sched_msgs if m]
-    if sched_msgs:
-        text = " ".join(sched_msgs)
-    elif len(receipt.diffs) == 1 and receipt.diffs[0].target == "automation.stop":
-        text = "自主运营当前已停止。" if already_off else "已请求自主运营收尾。"
-    elif receipt.diffs and all(diff.target == "schedules.cancel" for diff in receipt.diffs):
-        cancelled_n = sum(1 for diff in receipt.diffs if diff.target == "schedules.cancel")
-        text = f"已取消 {cancelled_n} 项定时自主运营计划。"
-    else:
-        label = _SCOPE_LABELS.get(receipt.scope, receipt.scope)
-        count = len(receipt.diffs or receipt.applied_ops)
-        text = f"已执行 {count} 项控制调整（{label}）。"
-    if receipt.blocked_t2_ops:
-        text += f"另有 {len(receipt.blocked_t2_ops)} 项高风险设置需在设置页手动操作。"
-    return text
-
-
-def _confirmation_summary_text(preview: ControlPlanPreview) -> str:
-    label = _SCOPE_LABELS.get(preview.scope, preview.scope)
-    text = f"已整理好 {len(preview.diffs)} 项调整（{label}），确认后执行。"
-    if preview.blocked_t2_ops:
-        text += f"已跳过 {len(preview.blocked_t2_ops)} 项高风险设置。"
-    return text
-
-
 def _collect_all_overrides(dispatcher: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for domain, provider in dispatcher.control_registry.providers().items():
-        ov = provider.active_overrides(dispatcher.ctx.runtime)
-        if isinstance(ov, dict) and ov.get("active"):
-            out[domain] = ov
-    return out
+    return dispatcher.controls.active_overrides()
 
 
 def _health_read_response(
@@ -338,10 +193,9 @@ async def _execute_or_preview_batch(
     already_off: bool = False,
 ) -> dict[str, Any]:
     ctx = dispatcher.ctx
-    engine = dispatcher.control_engine
-    audit = dispatcher.control_audit
+    controls = dispatcher.controls
 
-    preview = engine.preview_batch(ctx.runtime, batch)
+    preview = controls.preview(batch)
     if not preview.executable_ops and preview.blocked_t2_ops:
         return {
             "reply_text": "所涉及的设置属于高风险权限项，请前往对应设置页手动调整。",
@@ -350,7 +204,7 @@ async def _execute_or_preview_batch(
 
     if preview.max_risk_tier == "T0":
         try:
-            receipt = await engine.commit_batch(ctx.runtime, batch, request_id=request_id)
+            receipt = await controls.apply_t0(batch, request_id=request_id)
         except ControlConflictError as err:
             return {"reply_text": str(err), "card": None}
         except ValueError as err:
@@ -362,13 +216,6 @@ async def _execute_or_preview_batch(
             )
 
         domains_touched = sorted({d.domain for d in receipt.applied_ops} or set(domains))
-        dispatcher.notify_control_updated(
-            domains=domains_touched,
-            scope=receipt.scope,
-            batch_id=receipt.batch_id,
-            action="applied",
-            active_overrides=receipt.active_overrides,
-        )
         return {
             "reply_text": _receipt_summary_text(receipt, already_off=already_off),
             "binding": ctx.control_binding(char),
@@ -376,7 +223,10 @@ async def _execute_or_preview_batch(
             "tool_receipt": {"action": "control", "group": ",".join(domains_touched), "batch_id": receipt.batch_id},
         }
 
-    audit.save_pending_preview(request_id, batch.model_dump(mode="json"))
+    try:
+        preview = await controls.stage(request_id, batch)
+    except (ControlConflictError, ValueError) as err:
+        return {"reply_text": calm_constraint_message(err), "card": None}
     return {
         "reply_text": _confirmation_summary_text(preview),
         "binding": ctx.control_binding(char),
@@ -737,250 +587,100 @@ def _ensure_not_cancelled(card_data: dict[str, Any]) -> None:
         )
 
 
+def _control_error(error):
+    if isinstance(error, ControlConflictError):
+        return HTTPException(409, detail={"code": error.code, "message": str(error), "details": {"conflicts": error.conflicts}})
+    if isinstance(error, LookupError):
+        return HTTPException(404, str(error))
+    return HTTPException(400, calm_constraint_message(error))
+
+
+def _save_result(ctx, request_id, result):
+    result["binding"] = ctx.control_binding(ctx.runtime.character)
+    result["account_id"] = ctx.account()
+    if "execution_scope" in result:
+        result["execution_scope"] = ctx.runtime.tasks.scope()
+    ctx.store.execute("UPDATE operator_chat_turns SET result=? WHERE request_id=?", (dump(result), request_id))
+    return ctx.visible_turn(ctx.current_turn(request_id))
+
+
 async def confirm_control_batch(
-    dispatcher: Any,
-    request_id: str,
-    selected_op_ids: list[str],
-    *,
+    dispatcher: Any, request_id: str, selected_op_ids: list[str], *,
     scope_override: ControlScope | None = None,
 ) -> dict[str, Any]:
-    """Confirm and execute selected operations from a T1 control_confirmation card."""
-    ctx, engine, audit = dispatcher.ctx, dispatcher.control_engine, dispatcher.control_audit
-
+    ctx = dispatcher.ctx
     async with ctx.lock:
         row = ctx.current_turn(request_id)
-        char = ctx.runtime.character
-        result = json.loads(row["result"])
+        result = project_control_turn(dispatcher.controls, request_id, json.loads(row["result"]))
         card = result.get("card") or {}
-        card_data = card.get("data") if isinstance(card.get("data"), dict) else {}
-        _ensure_not_cancelled(card_data)
+        _ensure_not_cancelled(card.get("data") or {})
         if card.get("type") == "control_receipt":
             return ctx.visible_turn(row)
         if card.get("type") != "control_confirmation":
             raise HTTPException(404, "这段对话没有对应的控制确认卡片")
-        if result.get("binding", {}).get("scope", [])[:3] != ctx.control_binding(char).get("scope", [])[:3]:
-            raise HTTPException(409, detail={"code": "CONTROL_SCOPE_CONFLICT", "message": "账号或角色已切换，请重新操作。"})
-
-        pending_raw = audit.get_pending_preview(request_id)
-        if pending_raw is None:
-            raise HTTPException(409, detail={"code": "CONTROL_PREVIEW_MISSING", "message": "确认预览已失效，请重新发起控制请求。"})
-        batch = ControlBatch.model_validate(pending_raw)
-
-        # Verify optimistic scope lock against the original preview snapshot before applying scope override.
         try:
-            current_preview = engine.preview_batch(ctx.runtime, batch)
-        except ValueError as err:
-            raise HTTPException(400, str(err)) from None
-        if batch.optimistic_scope_hash and batch.optimistic_scope_hash != current_preview.optimistic_scope_hash:
-            raise HTTPException(409, detail={"code": "CONTROL_SCOPE_CONFLICT", "message": "当前状态已发生变化，请先刷新状态后再确认。"})
-
-        effective_batch = batch
-        if scope_override is not None and scope_override != batch.scope:
-            if not card.get("data", {}).get("dual_scope"):
-                raise HTTPException(400, "当前批次不支持切换作用域")
-            effective_batch = batch.model_copy(
-                update={"scope": scope_override, "scope_source": "explicit", "optimistic_scope_hash": ""}
-            )
-
-        try:
-            receipt = await engine.commit_batch(
-                ctx.runtime, effective_batch, request_id=request_id, selected_op_ids=selected_op_ids
-            )
-        except ControlConflictError as err:
-            raise HTTPException(409, detail={"code": err.code, "message": str(err)}) from None
-        except ValueError as err:
-            raise HTTPException(400, calm_constraint_message(err)) from None
-
-        audit.delete_pending_preview(request_id)
-        result["card"] = {"type": "control_receipt", "data": _receipt_card_data(receipt, scope_source=effective_batch.scope_source)}
+            receipt = await dispatcher.controls.confirm(request_id, selected_op_ids, scope_override=scope_override)
+        except (ControlConflictError, ValueError, LookupError) as error:
+            raise _control_error(error) from None
+        record = dispatcher.controls.audit.preview_record(request_id)
+        scope_source = record["resolution"]["scope_source"]
+        result["card"] = {"type": "control_receipt", "data": _receipt_card_data(receipt, scope_source=scope_source)}
         result["reply_text"] = _receipt_summary_text(receipt)
-        result["binding"] = ctx.control_binding(char)
-        result["account_id"] = ctx.account()
-        if "execution_scope" in result:
-            result["execution_scope"] = ctx.runtime.tasks.scope()
-        ctx.store.execute("UPDATE operator_chat_turns SET result=? WHERE request_id=?", (dump(result), request_id))
-
-        domains_touched = sorted({d.domain for d in receipt.applied_ops} or {"live"})
-        dispatcher.notify_control_updated(
-            domains=domains_touched, scope=receipt.scope, batch_id=receipt.batch_id,
-            action="applied", active_overrides=receipt.active_overrides,
-        )
-        return ctx.visible_turn(ctx.current_turn(request_id))
+        return _save_result(ctx, request_id, result)
 
 
 async def refresh_control_confirmation(dispatcher: Any, request_id: str) -> dict[str, Any]:
-    """Recompute live diffs and optimistic_scope_hash on a pending control_confirmation card."""
-    ctx, engine, audit = dispatcher.ctx, dispatcher.control_engine, dispatcher.control_audit
-
+    ctx = dispatcher.ctx
     async with ctx.lock:
         row = ctx.current_turn(request_id)
-        result = json.loads(row["result"])
+        result = project_control_turn(dispatcher.controls, request_id, json.loads(row["result"]))
         card = result.get("card") or {}
-        card_data = card.get("data") if isinstance(card.get("data"), dict) else {}
-        _ensure_not_cancelled(card_data)
+        _ensure_not_cancelled(card.get("data") or {})
         if card.get("type") != "control_confirmation":
             raise HTTPException(404, "这段对话没有对应的控制确认卡片")
-        if result.get("account_id", ctx.account()) != ctx.account():
-            raise HTTPException(409, "请切换到原账号查看这项操作。")
-
-        pending_raw = audit.get_pending_preview(request_id)
-        if pending_raw is None:
-            raise HTTPException(409, "确认预览已失效，请重新发起控制请求。")
-        batch = ControlBatch.model_validate(pending_raw)
-        preview = engine.preview_batch(ctx.runtime, batch)
-        audit.save_pending_preview(
-            request_id, batch.model_copy(update={"optimistic_scope_hash": preview.optimistic_scope_hash}).model_dump(mode="json")
-        )
-
-        result["binding"] = ctx.control_binding(ctx.runtime.character)
-        result["account_id"] = ctx.account()
+        try:
+            preview = await dispatcher.controls.refresh(request_id)
+        except (ControlConflictError, ValueError, LookupError) as error:
+            raise _control_error(error) from None
         result["card"] = {"type": "control_confirmation", "data": _confirmation_card_data(preview, request_id=request_id)}
-        ctx.store.execute("UPDATE operator_chat_turns SET result=? WHERE request_id=?", (dump(result), request_id))
-        return ctx.visible_turn(ctx.current_turn(request_id))
+        return _save_result(ctx, request_id, result)
 
 
 async def cancel_control_batch(dispatcher: Any, request_id: str) -> dict[str, Any]:
-    """Cancel a pending T1 control_confirmation batch without executing or creating overrides/schedules."""
     ctx = dispatcher.ctx
-    audit = dispatcher.control_audit
-
     async with ctx.lock:
         row = ctx.current_turn(request_id)
-        char = ctx.runtime.character
-        result = json.loads(row["result"])
+        result = project_control_turn(dispatcher.controls, request_id, json.loads(row["result"]))
         card = result.get("card") or {}
-        card_data = dict(card.get("data")) if isinstance(card.get("data"), dict) else {}
-        if card.get("type") == "control_receipt" and card_data.get("status") != "cancelled":
+        if card.get("type") == "control_receipt":
             raise HTTPException(409, "该次控制调整已执行，无法取消。")
-        if card.get("type") not in {"control_confirmation", "control_receipt"}:
+        if card.get("type") != "control_confirmation":
             raise HTTPException(404, "这段对话没有对应的控制确认卡片")
-        if card_data.get("status") == "cancelled" or card_data.get("cancelled"):
-            audit.delete_pending_preview(request_id)
+        if (card.get("data") or {}).get("cancelled"):
             return ctx.visible_turn(row)
-        binding = result.get("binding")
-        if isinstance(binding, dict) and binding.get("scope", [])[:3] != ctx.control_binding(char).get("scope", [])[:3]:
-            raise HTTPException(409, detail={"code": "CONTROL_SCOPE_CONFLICT", "message": "账号或角色已切换，请重新操作。"})
-
-        audit.delete_pending_preview(request_id)
-        card_data["status"] = "cancelled"
-        card_data["cancelled"] = True
-        card_data["message"] = "已取消本次控制调整。"
-        result["card"] = {"type": card.get("type"), "data": card_data}
-        result["reply_text"] = "已取消本次控制调整。"
-        result["binding"] = ctx.control_binding(char)
-        result["account_id"] = ctx.account()
-        ctx.store.execute("UPDATE operator_chat_turns SET result=? WHERE request_id=?", (dump(result), request_id))
-        return ctx.visible_turn(ctx.current_turn(request_id))
+        try:
+            await dispatcher.controls.cancel(request_id)
+        except (ControlConflictError, ValueError, LookupError) as error:
+            raise _control_error(error) from None
+        result = project_control_turn(dispatcher.controls, request_id, result)
+        return _save_result(ctx, request_id, result)
 
 
 async def undo_control_batch(dispatcher: Any, batch_id: str) -> dict[str, Any]:
-    """Undo a previously applied control batch after verifying no drift has occurred."""
-    ctx = dispatcher.ctx
-    engine = dispatcher.control_engine
-    audit = dispatcher.control_audit
-
-    async with ctx.lock:
-        record = audit.get_batch(batch_id)
-        if record is None:
-            raise HTTPException(404, "找不到对应的控制执行记录")
-        char = ctx.runtime.character
-        if record["character_id"] != char["id"] or record["account_id"] != ctx.account():
-            raise HTTPException(
-                409,
-                detail={"code": "CONTROL_SCOPE_CONFLICT", "message": "请切换回原账号和角色后再撤销。"},
-            )
-
-        undo_result = await engine.undo_batch(ctx.runtime, batch_id)
-        if undo_result.status == "conflict":
-            raise HTTPException(
-                409,
-                detail={
-                    "code": "CONTROL_UNDO_CONFLICT",
-                    "message": undo_result.error or "配置已被其他操作修改，无法安全撤销。",
-                    "details": {"conflicts": undo_result.conflicts},
-                },
-            )
-        if undo_result.status in {"not_reversible", "already_undone"}:
-            raise HTTPException(
-                409,
-                detail={
-                    "code": "CONTROL_UNDO_INVALID",
-                    "message": undo_result.error or "该控制记录不支持撤销。",
-                },
-            )
-
-        req_id = record["request_id"]
-        if req_id and (turn_row := ctx.turn(req_id)):
-            turn_res = json.loads(turn_row["result"])
-            card = turn_res.get("card") or {}
-            if card.get("type") == "control_receipt" and (card.get("data") or {}).get("batch_id") == batch_id:
-                card["data"]["status"] = "undone"
-                card["data"]["undone"] = True
-                card["data"]["undoable"] = False
-                card["data"]["undone_at"] = undo_result.undone_at
-                turn_res["card"] = card
-                ctx.store.execute(
-                    "UPDATE operator_chat_turns SET result=? WHERE request_id=?",
-                    (dump(turn_res), req_id),
-                )
-
-        domains_touched = sorted({op.domain for op in undo_result.restored_ops} or {"live"})
-        dispatcher.notify_control_updated(
-            domains=domains_touched,
-            scope=record["scope"],
-            batch_id=batch_id,
-            action="undone",
-            active_overrides=_collect_all_overrides(dispatcher),
-        )
-        return undo_result.model_dump(mode="json")
+    try:
+        result = await dispatcher.controls.undo(batch_id)
+    except (ControlConflictError, ValueError, LookupError) as error:
+        raise _control_error(error) from None
+    return result.model_dump(mode="json")
 
 
 def control_catalog(dispatcher: Any) -> dict[str, Any]:
-    """Return all registered ControlFieldSpecs flat and grouped by domain."""
-    specs = dispatcher.control_registry.catalog()
-    by_domain: dict[str, list[dict[str, Any]]] = {}
-    serialized: list[dict[str, Any]] = []
-    for spec in specs:
-        item = spec.model_dump(mode="json")
-        serialized.append(item)
-        by_domain.setdefault(spec.domain, []).append(item)
-    return {"specs": serialized, "domains": by_domain}
+    return dispatcher.controls.catalog()
 
 
 def control_overrides(dispatcher: Any, domain: str | None = None) -> dict[str, Any]:
-    """Return active session/schedule overrides across all or a specific domain."""
-    registry = dispatcher.control_registry
-    if domain is not None:
-        if not registry.has_domain(domain):
-            raise HTTPException(404, f"未知控制域：{domain}")
-        ov = registry.provider(domain).active_overrides(dispatcher.ctx.runtime)
-        return {"overrides": {domain: ov}}
-    return {"overrides": _collect_all_overrides(dispatcher)}
+    return dispatcher.controls.overrides(domain)
 
 
 async def clear_control_overrides(dispatcher: Any, domain: str) -> dict[str, Any]:
-    """Clear active overrides for a domain and notify SSE subscribers."""
-    registry = dispatcher.control_registry
-    if not registry.has_domain(domain):
-        raise HTTPException(404, f"未知控制域：{domain}")
-    prov = registry.provider(domain)
-    res = prov.clear_overrides(dispatcher.ctx.runtime)
-    if inspect.isawaitable(res):
-        res = await res
-    cleared_domains = [domain]
-    if domain == "live" and registry.has_domain("persona"):
-        persona_prov = registry.provider("persona")
-        persona_ov = persona_prov.active_overrides(dispatcher.ctx.runtime)
-        if isinstance(persona_ov, dict) and persona_ov.get("active"):
-            p_res = persona_prov.clear_overrides(dispatcher.ctx.runtime)
-            if inspect.isawaitable(p_res):
-                await p_res
-            cleared_domains.append("persona")
-    dispatcher.notify_control_updated(
-        domains=cleared_domains,
-        scope="persistent",
-        batch_id=None,
-        action="cleared",
-        active_overrides=_collect_all_overrides(dispatcher),
-    )
-    return {"domain": domain, "cleared": True, "active_overrides": res}
+    return await dispatcher.controls.clear_overrides(domain)

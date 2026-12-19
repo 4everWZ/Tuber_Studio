@@ -762,6 +762,12 @@ class ChatContext:
 
     def visible_turn(self, row):
         result = json.loads(row["result"])
+        if (result.get("card") or {}).get("type") in {"control_confirmation", "control_receipt"}:
+            # Control state is owned by the runtime service; a transcript is only a projection.
+            from .control_cards import project_control_turn
+
+            controls = self.runtime.control_service
+            result = project_control_turn(controls, row["request_id"], result)
         if delivery := result.get("task_delivery"):
             turn = {
                 "request_id": row["request_id"],

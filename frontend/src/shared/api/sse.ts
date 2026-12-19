@@ -235,6 +235,19 @@ export async function subscribeAgentChatEvents(options: SubscribeChatEventsOptio
   });
 }
 
+/** Control state is available even when the conversation API is unavailable. */
+export async function subscribeControlEvents(options: SubscribeChatEventsOptions): Promise<void> {
+  await streamSseRequest<void>("/api/v1/control/events", {
+    method: "GET",
+    signal: options.signal,
+    requireDone: false,
+    onUnauthorized: options.onUnauthorized,
+    onEvent(event, data) {
+      options.onEvent(event, data);
+    },
+  });
+}
+
 export interface BatchPublishStreamOptions<TBody = unknown, TResult = unknown> {
   body: TBody;
   signal?: AbortSignal;

@@ -20,6 +20,7 @@ from ...agent.skills.remotion_video import (
 )
 from ...core.models import StrictModel
 from ...operations.facade import select_video_candidates
+from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 from .video_evolution import register_video_evolution_routes
 
@@ -165,7 +166,7 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
             "environment": skill.environment_status(),
         }
 
-    @app.put(prefix + "/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/policy", dependencies=control_dependencies(deps, runtime, "system"), responses=ERROR_RESPONSES, tags=["operations"])
     async def update_video_policy(body: VideoPolicyPatch):
         patch = body.model_dump(exclude_none=True)
         if not patch:

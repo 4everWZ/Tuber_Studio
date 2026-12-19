@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { parseHashRoute } from "@/shell/navigation";
 import { VideoStudioPage } from "./VideoStudioPage";
 
@@ -234,6 +235,27 @@ const SAMPLE_OVERVIEW = {
 };
 
 describe("VideoStudioPage", () => {
+  it("refreshes the shared video policy without replacing unsaved edits", async () => {
+    const policy = { ...SAMPLE_OVERVIEW.policy };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ ...SAMPLE_OVERVIEW, policy })
+    );
+    render(<VideoStudioPage route={parseHashRoute("#videos")} />);
+    const speed = await screen.findByLabelText("默认讲述配音速度（倍）");
+    const concurrency = screen.getByLabelText("渲染并发");
+    fireEvent.change(concurrency, { target: { value: "3" } });
+    const initial = fetch.mock.calls.length;
+    policy.default_narration_speed = 1.5;
+    dispatchControlSync({ domains: ["live"] });
+    expect(fetch).toHaveBeenCalledTimes(initial);
+    dispatchControlSync({ domains: ["system"] });
+    await waitFor(() => expect(speed).toHaveValue(1.5));
+    policy.default_narration_speed = 1.75;
+    dispatchControlSync({ refresh: true });
+    await waitFor(() => expect(speed).toHaveValue(1.75));
+    expect(concurrency).toHaveValue(3);
+  });
+
   it("registers a public clue, opens its evidence, and selects its persisted plan", async () => {
     const user = userEvent.setup();
     const clue = { id: "interest1", kind: "interest", topic: "公开选题", evidence: "公开来源摘要", source_label: "号主线索",

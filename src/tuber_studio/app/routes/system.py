@@ -25,6 +25,7 @@ from ...infra.inference.validation import validate_image
 from ...infra.media.cache import CachePolicy
 from ...persona.characters.performance import Performance, performance, save_performance
 from ..errors import ErrorEnvelope
+from .control_sync import control_dependencies
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorEnvelope, "description": "Invalid request parameters"},
@@ -208,7 +209,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     async def retention_policy():
         return runtime.retention.policy() | {"error": runtime.retention_error}
 
-    @app.put(prefix + "/retention", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    @app.put(prefix + "/retention", dependencies=control_dependencies(admin_dep, runtime, "system"), responses=ERROR_RESPONSES, tags=["system"])
     async def retention_settings(data: dict = Body(...)):
         if set(data) != {"days"}:
             raise ValueError("仅接受days；null表示不自动清理")
@@ -232,7 +233,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
             raise HTTPException(409, "正在生成或播放，请暂停并等待当前任务结束后清理")
         return await runtime.cleanup_retention(before)
 
-    @app.put(prefix + "/settings/providers", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    @app.put(prefix + "/settings/providers", dependencies=control_dependencies(admin_dep, runtime, "system"), responses=ERROR_RESPONSES, tags=["system"])
     async def provider_settings(data: dict = Body(...)):
         try:
             # The account may have been verified after startup; bind its baseline before replacement.
@@ -297,7 +298,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     async def read_performance():
         return performance(runtime.store)
 
-    @app.put(prefix + "/settings/performance", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    @app.put(prefix + "/settings/performance", dependencies=control_dependencies(admin_dep, runtime, "system"), responses=ERROR_RESPONSES, tags=["system"])
     async def update_performance(body: Performance):
         return save_performance(runtime.store, body)
 
@@ -305,7 +306,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
     async def cache_status():
         return runtime.cache.status()
 
-    @app.put(prefix + "/cache", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    @app.put(prefix + "/cache", dependencies=control_dependencies(admin_dep, runtime, "system"), responses=ERROR_RESPONSES, tags=["system"])
     async def cache_policy(data: CachePolicy):
         return await runtime.cache.configure(data.model_dump(exclude_unset=True))
 
@@ -324,7 +325,7 @@ def register_system_routes(app, settings, runtime, comments, dynamics, auth, log
             "status": runtime.heartbeat.status(refresh_snapshot=True),
         }
 
-    @app.put(prefix + "/heartbeat", dependencies=admin_dep, responses=ERROR_RESPONSES, tags=["system"])
+    @app.put(prefix + "/heartbeat", dependencies=control_dependencies(admin_dep, runtime, "system"), responses=ERROR_RESPONSES, tags=["system"])
     async def update_heartbeat_settings(body: HeartbeatPolicyPatch):
         patch = body.model_dump(exclude_unset=True)
         if not patch:

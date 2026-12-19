@@ -3,6 +3,7 @@ import { apiRequest } from "@/shared/api/client";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { errorMessage } from "@/shared/lib/errors";
 import { StatusPill } from "@/shared/ui/StatusPill";
+import { useControlRefresh } from "@/shared/ui/SessionOverrideBanner";
 
 export interface HeartbeatPolicyData {
   enabled: boolean;
@@ -108,12 +109,19 @@ export function HeartbeatPolicyPanel() {
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const editedFields = useRef(new Set<keyof HeartbeatPolicyData>());
+  const pendingRef = useRef(false);
+  const queuedRefresh = useRef(false);
 
   useUnsavedGuard("heartbeat-policy-panel", dirty);
 
   const applyResponse = useCallback((data: HeartbeatEndpointResponse, overwriteForm: boolean) => {
-    if (data.policy && (overwriteForm || !dirtyRef.current)) {
-      setForm({ ...DEFAULT_POLICY, ...data.policy });
+    if (data.policy) {
+      const policy = { ...DEFAULT_POLICY, ...data.policy };
+      if (overwriteForm || !dirtyRef.current) setForm(policy);
+      else setForm((current) => ({ ...policy, ...Object.fromEntries(
+        [...editedFields.current].map((key) => [key, current[key]]),
+      ) }));
     }
     if (data.status) {
       setStatus({
@@ -133,37 +141,56 @@ export function HeartbeatPolicyPanel() {
     setLoaded(true);
   }, []);
 
-  const refresh = useCallback(async () => {
-    setPending(true);
+  const refresh = useCallback(async (background = false) => {
+    if (pendingRef.current) {
+      if (background) queuedRefresh.current = true;
+      return;
+    }
+    pendingRef.current = true;
+    if (!background) setPending(true);
     try {
       const data = await apiRequest<HeartbeatEndpointResponse>("/api/v1/system/heartbeat", {
         method: "GET",
       });
-      applyResponse(data, true);
-      setResultText("");
-      setIsError(false);
+      applyResponse(data, !background);
+      if (!background) {
+        editedFields.current.clear();
+        dirtyRef.current = false;
+        setDirty(false);
+        setResultText("");
+        setIsError(false);
+      }
     } catch (error) {
       setLoaded(true);
       setResultText(errorMessage(error));
       setIsError(true);
     } finally {
-      setPending(false);
+      pendingRef.current = false;
+      if (!background) setPending(false);
+      if (queuedRefresh.current) {
+        queuedRefresh.current = false;
+        void refresh(true);
+      }
     }
   }, [applyResponse]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  const onControlRefresh = useCallback(() => { void refresh(true); }, [refresh]);
+  useControlRefresh("system", onControlRefresh);
 
   function updateField<K extends keyof HeartbeatPolicyData>(key: K, value: HeartbeatPolicyData[K]) {
     dirtyRef.current = true;
+    editedFields.current.add(key);
     setDirty(true);
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (pending) return;
+    if (pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
     setResultText("");
     setIsError(false);
@@ -177,14 +204,16 @@ export function HeartbeatPolicyPanel() {
         quiet_hours_end: form.quiet_hours_end.trim(),
         curiosity_research_enabled: form.curiosity_research_enabled,
       };
-      const updated = await apiRequest<HeartbeatEndpointResponse, typeof payload>(
+      const patch = Object.fromEntries([...editedFields.current].map((key) => [key, payload[key as keyof typeof payload]]));
+      const updated = await apiRequest<HeartbeatEndpointResponse, typeof patch>(
         "/api/v1/system/heartbeat",
         {
           method: "PUT",
-          body: payload,
+          body: patch,
         }
       );
       dirtyRef.current = false;
+      editedFields.current.clear();
       setDirty(false);
       applyResponse(updated, true);
       setResultText("心跳策略已保存");
@@ -192,7 +221,12 @@ export function HeartbeatPolicyPanel() {
       setResultText(errorMessage(error));
       setIsError(true);
     } finally {
+      pendingRef.current = false;
       setPending(false);
+      if (queuedRefresh.current) {
+        queuedRefresh.current = false;
+        void refresh(true);
+      }
     }
   }
 

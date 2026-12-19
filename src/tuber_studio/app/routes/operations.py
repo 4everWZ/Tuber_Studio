@@ -24,6 +24,7 @@ from ...operations.facade import (
     messages_center_view,
     reject_follow_draft,
 )
+from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 
 DISCOVERY_SETTING_FIELDS = frozenset(
@@ -252,7 +253,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
     async def automation_status():
         return _enrich_automation_status(browsing, browsing.status(), messages=message_service)
 
-    @app.put(prefix + "/automation/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/automation/settings", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_settings(
         data: dict = Body(...),
         scope: Literal["persistent", "session"] | None = Query(default=None),
@@ -276,7 +277,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
     async def automation_preflight(data: dict = Body(default={})):
         return await browsing.preflight(for_automation=bool(data.get("for_automation", True)))
 
-    @app.post(prefix + "/automation/enable", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/automation/enable", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_enable(data: dict = Body(...)):
         if set(data) != {"enabled"}:
             raise ValueError("只接受enabled字段")
@@ -298,14 +299,14 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
             raise ValueError("手工入口只允许只读预览")
         return await browsing.run(preview=True, video=data.get("video"))
 
-    @app.post(prefix + "/automation/stop", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/automation/stop", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_stop(data: dict = Body(default={})):
         if set(data) - {"emergency"} or type(data.get("emergency", False)) is not bool:
             raise ValueError("emergency须为布尔值")
         res = await browsing.stop(emergency=data.get("emergency", False))
         return _enrich_automation_status(browsing, res, messages=message_service)
 
-    @app.post(prefix + "/automation/reset-stop", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/automation/reset-stop", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_reset_stop():
         if browsing.operations.draining:
             raise ValueError("当前停运尚未收齐任务")
@@ -319,7 +320,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
             "active_schedule": browsing.schedules.active(),
         }
 
-    @app.post(prefix + "/automation/schedules", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/automation/schedules", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations", scope="schedule"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_schedule_create(body: OperationScheduleCreate):
         schedule = await browsing.schedules.create(body)
         return {
@@ -329,7 +330,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
 
     @app.patch(
         prefix + "/automation/schedules/{schedule_id}",
-        dependencies=deps,
+        dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations", scope="schedule"),
         responses=ERROR_RESPONSES,
         tags=["operations"],
     )
@@ -351,7 +352,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
 
     @app.delete(
         prefix + "/automation/schedules/{schedule_id}",
-        dependencies=deps,
+        dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations", scope="schedule"),
         responses=ERROR_RESPONSES,
         tags=["operations"],
     )
@@ -386,13 +387,13 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
             visible_since=browsing.store.get("browsing_history_visible_since", 0),
         )
 
-    @app.post(prefix + "/discovery/enable", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/discovery/enable", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_discovery_enable(data: dict = Body(...)):
         if "enabled" not in data or set(data) - {"enabled"} or type(data["enabled"]) is not bool:
             raise ValueError("enabled须为布尔值且不允许额外字段")
         return await browsing.set_discovery_enabled(data["enabled"])
 
-    @app.put(prefix + "/discovery/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/discovery/settings", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def configure_discovery_settings(
         data: dict = Body(...),
         scope: Literal["persistent", "session"] | None = Query(default=None),
@@ -418,13 +419,13 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
     async def automation_inbox():
         return browsing.inbox() | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
-    @app.post(prefix + "/inbox/enable", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.post(prefix + "/inbox/enable", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def automation_inbox_enable(data: dict = Body(...)):
         if "enabled" not in data or set(data) - {"enabled"} or type(data["enabled"]) is not bool:
             raise ValueError("enabled须为布尔值且不允许额外字段")
         return await browsing.set_inbox_enabled(data["enabled"])
 
-    @app.put(prefix + "/inbox/settings", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/inbox/settings", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def configure_inbox_settings(
         data: dict = Body(...),
         scope: Literal["persistent", "session"] | None = Query(default=None),
@@ -459,7 +460,7 @@ def register_browsing_routes(app, browsing, require_admin, *, messages=None, acc
     async def get_control_quotas():
         return _quota_status_snapshot(browsing) | {"active_overrides": _overrides_payload(browsing, messages=message_service)}
 
-    @app.put(prefix + "/control/quotas", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    @app.put(prefix + "/control/quotas", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def update_control_quotas(
         body: QuotaControlPatch,
         scope: Literal["persistent", "session"] | None = Query(default=None),

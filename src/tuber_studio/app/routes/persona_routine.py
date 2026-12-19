@@ -18,6 +18,7 @@ from ...persona.control_specs import (
 )
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.memory.dreaming import MemoryDreamingService
+from .control_sync import control_dependencies
 from .persona_world import register_world_routes
 
 
@@ -82,7 +83,7 @@ def register_persona_routine_routes(app, prefix: str, deps, runtime, store, sett
             "fictional_life_enabled": fictional_life_enabled(store),
         }
 
-    @app.put(prefix + "/activity-state/settings", dependencies=deps, responses=error_responses, tags=["persona"])
+    @app.put(prefix + "/activity-state/settings", dependencies=control_dependencies(deps, runtime, "persona"), responses=error_responses, tags=["persona"])
     async def update_activity_state_settings(body: ActivityStateSettingsUpdate):
         provider = PersonaControlProvider()
         for target, val in (

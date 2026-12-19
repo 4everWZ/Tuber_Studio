@@ -3,6 +3,7 @@
 from fastapi import Depends, HTTPException, Response
 
 from ...agent.agenda.models import AgendaConflict, AgendaSkip, AgendaStatus, AgendaUpdate
+from .control_sync import control_dependencies
 
 
 def register_agenda_routes(app, runtime, require_admin):
@@ -23,10 +24,10 @@ def register_agenda_routes(app, runtime, require_admin):
         response.headers["Cache-Control"] = "no-store"
         return runtime.agenda.status()
 
-    @app.put(route, **kwargs)
+    @app.put(route, **(kwargs | {"dependencies": control_dependencies(kwargs["dependencies"], runtime, "system", "operations", "live")}))
     async def update_agenda(body: AgendaUpdate, response: Response) -> AgendaStatus:
         return await mutate(body, response)
 
-    @app.post(route + "/skip", **kwargs)
+    @app.post(route + "/skip", **(kwargs | {"dependencies": control_dependencies(kwargs["dependencies"], runtime, "system", "operations", "live")}))
     async def skip_agenda_occurrence(body: AgendaSkip, response: Response) -> AgendaStatus:
         return await mutate(body, response)

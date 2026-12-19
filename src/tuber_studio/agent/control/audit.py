@@ -22,14 +22,18 @@ CREATE TABLE IF NOT EXISTS control_audit(
     before_json TEXT NOT NULL,
     after_json TEXT NOT NULL,
     created_at REAL NOT NULL,
-    undone_at REAL
+    undone_at REAL,
+    context_json TEXT
 );
 CREATE INDEX IF NOT EXISTS control_audit_lookup
     ON control_audit(character_id, account_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS control_pending_previews(
     request_id TEXT PRIMARY KEY,
     batch_json TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    binding_json TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    resolution_json TEXT
 );
 """
 
@@ -49,6 +53,7 @@ def _decode_row(row: Any) -> dict[str, Any]:
         "after": json.loads(data["after_json"]),
         "created_at": float(data["created_at"]),
         "undone_at": float(data["undone_at"]) if data["undone_at"] is not None else None,
+        "context": json.loads(data["context_json"]) if data.get("context_json") else None,
     }
 
 
@@ -59,6 +64,15 @@ class ControlAuditStore:
         self.store = store
         self.db = store.db
         self.db.executescript(_SCHEMA)
+        audit_columns = {row[1] for row in self.db.execute("PRAGMA table_info(control_audit)")}
+        if "context_json" not in audit_columns:
+            self.db.execute("ALTER TABLE control_audit ADD COLUMN context_json TEXT")
+        existing = {row[1] for row in self.db.execute("PRAGMA table_info(control_pending_previews)")}
+        for name, definition in (
+            ("binding_json", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'pending'"), ("resolution_json", "TEXT"),
+        ):
+            if name not in existing:
+                self.db.execute(f"ALTER TABLE control_pending_previews ADD COLUMN {name} {definition}")
         self.db.commit()
 
     def record_batch(
@@ -136,6 +150,10 @@ class ControlAuditStore:
                 )
         return self.get_batch(batch_id)
 
+    def bind_batch_context(self, batch_id: str, context: dict) -> None:
+        with self.db:
+            self.db.execute("UPDATE control_audit SET context_json=? WHERE batch_id=?", (dump(context), batch_id))
+
     def mark_undone(
         self,
         batch_id: str,
@@ -175,22 +193,41 @@ class ControlAuditStore:
         ).fetchall()
         return [_decode_row(row) for row in rows]
 
-    def save_pending_preview(self, request_id: str, batch_payload: dict[str, Any]) -> None:
+    def save_pending_preview(self, request_id: str, batch_payload: dict[str, Any], *, binding: dict | None = None) -> None:
         """Persist a compiled T1 batch pending confirmation keyed by request_id."""
         with self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO control_pending_previews(request_id, batch_json, created_at) "
-                "VALUES (?,?,?)",
-                (str(request_id), dump(batch_payload), time.time()),
+                "INSERT INTO control_pending_previews(request_id,batch_json,created_at,binding_json) VALUES(?,?,?,?) "
+                "ON CONFLICT(request_id) DO UPDATE SET batch_json=excluded.batch_json,binding_json=excluded.binding_json "
+                "WHERE control_pending_previews.status='pending'",
+                (str(request_id), dump(batch_payload), time.time(), dump(binding) if binding is not None else None),
             )
 
     def get_pending_preview(self, request_id: str) -> dict[str, Any] | None:
         """Load a pending T1 batch payload by request_id."""
         row = self.db.execute(
-            "SELECT batch_json FROM control_pending_previews WHERE request_id=?",
+            "SELECT batch_json FROM control_pending_previews WHERE request_id=? AND status='pending'",
             (str(request_id),),
         ).fetchone()
         return json.loads(row["batch_json"]) if row is not None else None
+
+    def preview_record(self, request_id: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM control_pending_previews WHERE request_id=?", (str(request_id),)).fetchone()
+        if row is None:
+            return None
+        return {
+            "batch": json.loads(row["batch_json"]),
+            "binding": json.loads(row["binding_json"]) if row["binding_json"] else None,
+            "status": row["status"],
+            "resolution": json.loads(row["resolution_json"]) if row["resolution_json"] else None,
+        }
+
+    def resolve_preview(self, request_id: str, status: str, resolution: dict | None = None) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE control_pending_previews SET status=?,resolution_json=? WHERE request_id=? AND status='pending'",
+                (status, dump(resolution) if resolution is not None else None, str(request_id)),
+            )
 
     def delete_pending_preview(self, request_id: str) -> None:
         """Remove a pending T1 batch after confirmation."""

@@ -13,6 +13,7 @@ from ...core.image_plugins import ImageBackendPlugin, ImageCapabilities
 from ...core.models import StrictModel
 from ...persona.characters import embodiment as _emb
 from ...persona.characters import references as _refs
+from .control_sync import control_dependencies
 
 
 class ImageAdapterInfo(StrictModel):
@@ -141,7 +142,7 @@ def register_persona_embodiment_routes(app: Any, settings: Any, runtime: Any, st
     async def get_embodiment_settings():
         return {"enabled": _emb.visual_self_anchor_enabled(store)}
 
-    @app.put(ep + "/settings", **rk)
+    @app.put(ep + "/settings", **(rk | {"dependencies": control_dependencies(rk["dependencies"], runtime, "persona")}))
     async def update_embodiment_settings(body: _emb.VisualSelfAnchorSettings):
         return _emb.save_visual_self_anchor_enabled(store, body.enabled)
 
@@ -153,7 +154,7 @@ def register_persona_embodiment_routes(app: Any, settings: Any, runtime: Any, st
     async def get_embodiment_state(character_id: str):
         return _embodiment_service().get_state(character_id)
 
-    @app.patch(ep + "/{character_id}/state", **rk)
+    @app.patch(ep + "/{character_id}/state", **(rk | {"dependencies": control_dependencies(rk["dependencies"], runtime, "persona")}))
     async def update_embodiment_state(character_id: str, body: _emb.EmbodimentStatePatch):
         return _embodiment_service().update_state(character_id, body)
 

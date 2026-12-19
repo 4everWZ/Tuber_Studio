@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearDirtyRegistry } from "@/shared/lib/dirtyRegistry";
+import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import { HeartbeatPolicyPanel, type HeartbeatEndpointResponse } from "./HeartbeatPolicyPanel";
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -118,5 +119,33 @@ describe("HeartbeatPolicyPanel", () => {
     expect(sent.max_unreplied_pulses).toBe(0);
     expect(sent.quiet_hours_start).toBe("");
     expect(container.querySelector("#heartbeat-quiet-pill")?.textContent).toBe("正常时段");
+  });
+
+  it("merges an external control update while retaining unsaved fields and saves only the edits", async () => {
+    let policy = { max_pulses_per_day: 3, max_unreplied_pulses: 1 };
+    const fetchSpy = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        policy = { ...policy, ...JSON.parse(String(init.body ?? "{}")) };
+      }
+      return jsonResponse({ policy });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { container } = render(<HeartbeatPolicyPanel />);
+    const maxDailyInput = container.querySelector<HTMLInputElement>('input[name="max_pulses_per_day"]')!;
+    const maxUnrepliedInput = container.querySelector<HTMLInputElement>('input[name="max_unreplied_pulses"]')!;
+    await waitFor(() => expect(maxDailyInput.value).toBe("3"));
+
+    fireEvent.change(maxDailyInput, { target: { value: "5" } });
+    policy.max_unreplied_pulses = 4;
+    act(() => dispatchControlSync({ domains: ["system"], refresh: true }));
+    await waitFor(() => expect(maxUnrepliedInput.value).toBe("4"));
+    expect(maxDailyInput.value).toBe("5");
+
+    fireEvent.submit(container.querySelector("#heartbeat-policy-form")!);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("心跳策略已保存"));
+    const putCall = fetchSpy.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({ max_pulses_per_day: 5 });
+    expect(policy).toEqual({ max_pulses_per_day: 5, max_unreplied_pulses: 4 });
   });
 });

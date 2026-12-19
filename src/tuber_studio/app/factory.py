@@ -111,7 +111,7 @@ def register_all_routes(
     )
     app.state.operator_chat = operator_chat
     register_observation_routes(app, runtime, store, browsing, dynamics, auth.require_admin)
-    register_control_routes(app, runtime, operator_chat, auth.require_admin)
+    register_control_routes(app, runtime, auth.require_admin)
     register_resource_routes(app, runtime, auth)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_plugin_routes(app, runtime, auth)

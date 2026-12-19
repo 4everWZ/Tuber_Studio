@@ -3,6 +3,7 @@ import { MemePickerModal, StatusPill, type MemeAsset, type StatusPillTone } from
 import { studioPath } from "@/shared/api/client";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import { formatRelativeTime } from "@/shared/lib/formatters";
+import { useControlRefresh } from "@/shared/ui/SessionOverrideBanner";
 import { defaultMemePreviewUrl } from "@/shared/ui/MemePickerModal";
 import type { ParsedRoute } from "@/shell/navigation";
 import { VideoPitchIdeasCard } from "./VideoPitchIdeasCard";
@@ -155,10 +156,13 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const jobFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const requestId = useRef(0);
   const fetchOverview = useCallback(async (silent = false) => {
+    const id = ++requestId.current;
     if (!silent) setLoading(true);
     try {
       const data = await videoRequest<VideoListResponse>("/api/v1/operations/videos");
+      if (id !== requestId.current) return;
       setJobs(data.jobs || []);
       setPolicy(data.policy);
       setEnvironment(data.environment || null);
@@ -166,15 +170,16 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
       setOpportunities(data.opportunities || []);
       setLoadError("");
     } catch (err) {
-      setLoadError(errorMessage(err));
+      if (id === requestId.current) setLoadError(errorMessage(err));
     } finally {
-      if (!silent) setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void fetchOverview(false);
   }, [fetchOverview]);
+  useControlRefresh("system", useCallback(() => { void fetchOverview(true); }, [fetchOverview]));
 
   useEffect(() => {
     if (route.routeKind) {

@@ -145,3 +145,72 @@ def test_video_ui_browser_roundtrip(settings, monkeypatch, tmp_path):
         assert asset.references and not asset.can_delete
 
     run_schedule_studio(settings, monkeypatch, check, tmp_path, live_enabled=True, prepare=prepare, verify=verify)
+
+
+def test_withdrawn_source_keeps_review_history_and_allows_return(settings, monkeypatch):
+    from tests.support.video_production import ready, script
+    from tuber_studio.agent.skills.creation.models import Brief
+
+    job = {}
+
+    async def prepare(runtime):
+        skill = runtime.remotion_skill
+        skill.planner_fn = script
+        evolution = runtime.video_evolution
+        evolution.add_brief(Brief(topic="制片授权回放", evidence="本地公开资料"))
+        selected = next(item for item in evolution.opportunities() if item.removable)
+        result = await evolution.create(selected)
+        job.update(ready(runtime, result["job_id"]))
+        state = skill.review_state(job)
+        skill.review_cut(job["id"], {
+            "decision": "approved", "narrative": True, "audio": True, "visuals": True,
+            "expected_content_hash": job["content_hash"], "version": state["version"],
+        })
+        evolution.withdraw(selected.id)
+
+    def check_review(origin, token):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel="msedge", args=["--disable-background-networking"])
+            try:
+                page = browser.new_page(viewport={"width": 1366, "height": 900})
+                page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
+                page.goto(origin)
+                page.locator("#token").fill(token)
+                page.locator("#login-form button").click()
+                page.locator("#workspace-sidebar").wait_for()
+                page.goto(origin + "/#videos/" + job["id"])
+                page.get_by_text("环境就绪度与制片策略（Remotion / FFmpeg / 渲染浏览器 / 发布闸门）").click()
+                speed = page.get_by_label("默认讲述配音速度（倍）")
+                expect(speed).to_have_value("1.25")
+                concurrency = page.get_by_label("渲染并发", exact=True)
+                concurrency.fill("3")
+                changed = page.request.put(
+                    origin + "/api/v1/operations/videos/policy", headers={"Authorization": "Bearer " + token},
+                    data={"default_narration_speed": 1.5},
+                )
+                assert changed.ok, changed.text()
+                expect(speed).to_have_value("1.5")
+                expect(concurrency).to_have_value("3")
+                page.get_by_role("tab", name="成片预览与发布").click()
+                panel = page.get_by_role("region", name="人工成片复核")
+                expect(panel.get_by_role("alert")).to_contain_text("撤回")
+                expect(panel.get_by_text("来源待复核")).to_be_visible()
+                for checkbox in panel.get_by_role("checkbox").all():
+                    checkbox.check()
+                expect(panel.get_by_role("button", name="通过当前版本")).to_be_disabled()
+                expect(page.get_by_role("button", name="确认投稿到 B 站")).to_be_disabled()
+                panel.get_by_label("复核记录 / 退回原因").fill("请更换已撤回的素材")
+                with page.expect_response(lambda r: r.url.endswith("/review")) as saved:
+                    panel.get_by_role("button", name="退回修改").click()
+                assert saved.value.ok, saved.value.text()
+                expect(panel.get_by_text("历史复核（2）")).to_be_visible()
+            finally:
+                browser.close()
+
+    def verify(runtime):
+        skill = runtime.remotion_skill
+        cut = skill.get_job(job["id"])
+        assert skill.review_state(cut)["status"] == "returned"
+        assert not cut["receipt"]
+
+    run_schedule_studio(settings, monkeypatch, check_review, prepare=prepare, verify=verify)

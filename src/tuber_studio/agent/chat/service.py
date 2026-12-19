@@ -65,7 +65,6 @@ class OperatorChat:
             generation_slot=self._generation_slot,
             model_caller=self._model,
         )
-        self.dispatcher.on_control_updated = self.transport.notify_control_updated
 
     @property
     def runtime(self):

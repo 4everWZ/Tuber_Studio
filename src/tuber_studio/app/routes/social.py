@@ -19,6 +19,7 @@ from ...agent.social.models import (
     SocialThread,
     Update,
 )
+from .control_sync import control_dependencies
 
 
 @contextmanager
@@ -37,7 +38,7 @@ def register_social_routes(app, runtime, require_admin):
     async def social_overview() -> SocialOverview:
         return runtime.social.overview()
 
-    @router.put("/policy")
+    @router.put("/policy", dependencies=control_dependencies([], runtime, "system"))
     async def social_access(body: Update) -> SocialOverview:
         with _checked():
             runtime.social.save_policy(body)
