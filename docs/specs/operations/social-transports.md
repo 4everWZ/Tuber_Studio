@@ -20,6 +20,23 @@
 
 这三个适配器均未开放单次图文、原生表情或点赞。iLink 的[图片说明文字](https://github.com/Tencent/openclaw-weixin/blob/main/src/messaging/send.ts)需要单独发一条消息。自动决策和工作台均只提供可用的动作，不将图文拆成多次提交。图片不能同时引用或提及。单图不填占位正文，被拒或未取得回执时不补发文字。只有核实成功的图片才记入图库使用记录，动图是否播放仍需在接收端检查。
 
+## 语音消息
+
+工坊支持异步语音条。当前三个适配器都没有接听或拨打实时电话的信令与双向音轨，工坊内的语音通话单独运行。接入新的语音渠道沿用 [SocialChannel](../../../src/tuber_studio/core/social.py) 和 [语音消息服务](../../../src/tuber_studio/agent/social/voice.py)。
+
+| 身份 | 收件 | 发件 |
+| --- | --- | --- |
+| QQ 机器人 | 验签后读取原生语音的参考转写，缺失时只下载经校验的语音来源。普通附件不触发转写 | 单聊和群聊都用 [QQ 富媒体](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html) 的 SILK 语音。上传 `file_type=3`，`srv_send_msg=false`，再提交一次 `msg_type=7` |
+| 普通微信号 | 需本机桥和宿主支持读取原生 Audio | 需宿主支持发送原生 SILK 语音及返回对应类型，按下方桥接说明验证 |
+| iLink | 仅绑定者单聊的 [VoiceItem](https://github.com/Tencent/openclaw-weixin/blob/main/src/api/types.ts)。优先平台转写，缺失时按 [CDN 接收协议](https://github.com/Tencent/openclaw-weixin/blob/main/src/cdn/pic-decrypt.ts) 取原音 | 未开放原生语音发送，仍可用已授权的文字或图片回复 |
+
+升级时按锁文件重建环境镜像，确保 `silk-python` 与 FFmpeg 可用。普通微信需同步升级本机桥。旧账号不自动增权，重新连接后在「渠道权限」分别开启私聊、群聊对应的接收和发送语音权限。新权限沿用 `system.social.capabilities` 的号主授权。群消息仍受提及、成员状态和静音限制。
+
+- 收件先校验会话、原消息和授权。可用的平台转写优先，缺失时经受限解码后送已配置的 Omni 转写。音频按单条最大 5 MiB、解码后 60 秒控制。手动模式会转写获准接收的语音，主动起草或自动回复仍须满足作息与运营授权。急停暂停处理。语音转写不能核验身份，也不执行号主命令。
+- 发送时 `POST /conversations/{key}/send` 带 `request_id`、`voice: true` 和非空 `text` 口播稿。回复、草稿沿用 `reply_to`、`draft_id`。不可同时带图、引用或提及。会话详情的 `media.can_send_voice` 和 `media.voice_speed` 给出可用性和配音速度。发送采用当前角色参考音色，逐句核对合成结果，再以 1.25 倍速编码。超长拒绝整条发送。
+- 对语音来信，社交决策仍可选择沉默、表情或正常回复。仅对已获语音发送权限的纯文字答复预选语音，手工审核可以明确切换。配音失败保留待审稿，提交失败不补发文字，结果不明只核对原回执。
+- 消息的 `voice` 标明语音，`text` 分别展示收到的转写与发出的口播稿，`duration_ms=0` 表示未测时长。工坊不提供语音条音频下载，不将原始字节写入消息表或公共试听目录。临时媒体来源加密保存，处理完成后去除。平台回执无法证明对方播放过。
+
 ## QQ 开放平台
 
 填 AppID 和 AppSecret，用[平台凭证与本人接口](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html)核实机器人。将工作台给出的 `/api/v1/operations/social/callbacks/qq` 单独映射到公网 HTTPS，保留请求头与原始字节。无需开放管理接口。先完成[地址验证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/event-emit/webhook.html)，再接收[经过签名验证的回调](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/sign.html)。本机与平台时钟相差超过 5 分钟会拒绝回调。
@@ -51,11 +68,19 @@ const bridge = await attachWechaty(bot, {
 - 仅当宿主能按平台原记录核实账号、对象、正文、提及及回执时，才配置 `readback` 并传入 `async verifyReceipt({accountId, scope, peer, text, mention, receipt})`。查询核实后返回 `true`。无返回 ID、连接中断或记录不全时，禁止通过重发验证。
 - 若宿主已验证微信适配器可使用 [FileBox](https://github.com/huan/file-box) 发送图片，从宿主的 `file-box` 导入 `FileBox`，连同已验证的图片权限传入 `attachWechaty`。桥接只接收图像字节，不读取路径或远程 URL。回查图片另需 `async verifyImageReceipt({accountId, scope, peer, image, receipt})`，用原平台记录核对图片指纹 `image.sha256`、目标和回执后返回 `true`。文本回查不能核实图片，没有图片回查能力时保持原状态。
 
+### 普通微信语音条
+
+语音条按接收与发送、好友与群分别核验。仅在对应的 `direct` 或 `group` 基础上声明下列能力，群消息仍需按实际提及情况开启 `mentions` 或 `unmentioned`。桥接未提供实时语音通话。
+
+- 接收用 `receive_voice_direct` 或 `receive_voice_group`。宿主须支持 [Wechaty 原生 Audio、按 ID 查缓存及读取 FileBox](https://wechaty.js.org/docs/api/message)。收件队列只记录语音来源。获准读取后，桥接通过本机 `/v1/voice` 核对登录会话、原消息、发送人、好友或群成员状态，再取音频。缓存过期或重启后无法找回原消息时，语音可能无法转写。
+- 发送用 `voice_direct` 或 `voice_group`，同时传入宿主的 `FileBox`。先确认适配器能按 [PadLocal 语音协议](https://github.com/wechaty/puppet-padlocal/wiki/API-%E4%BD%BF%E7%94%A8%E6%96%87%E6%A1%A3-%28TypeScript-JavaScript%29) 将 `.sil`、`audio/silk` 和毫秒时长 `metadata.voiceLength` 作为原生语音发送。桥接限制单条 60 秒、5 MiB，只发语音。仅能发文件的适配器应关闭发送能力。
+- 受理须核对本人、目标、原生 Audio 类型和消息 ID。附件、无 ID 或结果不明时保持待核对，不补发。启用 `readback` 后还需单独提供 `async verifyVoiceReceipt({accountId, scope, peer, voice, receipt})`，从平台原记录核实身份、目标、回执、语音类型和内容指纹 `voice.sha256` 后才返回 `true`。接收端播放另行验收。
+
 ## 微信 iLink
 
 按[腾讯公布的绑定与消息协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md)走本人扫码绑定，点击「检查验证状态」，仅在手机提示时输入配对数字。长轮询保存游标，断开时通知服务端停止。扫码者、机器人、普通账号各自绑定，不能凭扫码获得号主权限。协议类型中的 `group_id` 不构成普通微信群能力证明。
 
-离线验收用 `uv run --locked pytest tests/infra/test_social_transports.py tests/agent/test_social_channels.py tests/app/test_social_identity.py` 和 `node --test connectors/wechaty/bridge.test.mjs`。平台确认发送与接收端实际显示、播放需分开记录。
+离线验收用 `uv run --locked pytest tests/infra/test_social_transports.py tests/infra/test_qq_voice.py tests/infra/test_personal_voice.py tests/infra/test_ilink_voice.py tests/agent/test_social_channels.py tests/agent/test_social_voice.py tests/app/test_social_identity.py tests/browser/social_acceptance.py` 和 `node --test connectors/wechaty/bridge.test.mjs`。平台确认发送与接收端实际显示、播放需分开记录。
 
 ## 工作台与接口
 

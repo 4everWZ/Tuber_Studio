@@ -18,10 +18,11 @@ from tuber_studio.core.social import (
     SessionExpired,
     SocialAdapter,
     SocialProfile,
+    VoiceInput,
 )
 
 from ..social_http import SocialHTTP, TransportError, required
-from .ilink_media import stage_image
+from .ilink_media import download_voice, stage_image, voice_proof, voice_source
 from .personal import WeixinChannel
 
 _BASE = "https://ilinkai.weixin.qq.com"
@@ -49,31 +50,42 @@ def _event(session: dict, msg: dict) -> Inbound | None:
     sender = required(msg, "from_user_id")
     if sender != session["user_id"] or msg.get("to_user_id") not in ("", None, session["bot_id"]):
         return None
+    items = msg.get("item_list") or []
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        return None
+    native_voice = (
+        len(items) == 1 and items[0].get("type") == 3 and isinstance(items[0].get("voice_item"), dict)
+    )
     parts = [
         item["text_item"]["text"]
-        for item in msg.get("item_list") or []
+        for item in items
         if item.get("type") == 1 and (item.get("text_item") or {}).get("text")
     ]
     mid = msg.get("message_id")
-    if not parts or type(mid) not in (int, str) or not mid:
+    if (not parts and not native_voice) or type(mid) not in (int, str) or not mid:
         return None
     # The optional ref_msg carries an embedded item rather than a trustworthy
     # conversation-level ID. Keep it outside the unquoted command path.
-    nested = any("ref_msg" in item or item.get("type") != 1 for item in msg["item_list"])
+    nested = any("ref_msg" in item or (not native_voice and item.get("type") != 1) for item in items)
+    context = {
+        "context_token": msg.get("context_token"),
+        "bot_id": session["bot_id"],
+        "user_id": sender,
+        "message_id": str(mid),
+    }
+    if native_voice:
+        context["voice_source"] = voice_source(items[0]["voice_item"])
+        context["voice_source"]["proof"] = voice_proof(session, context)
     return Inbound(
         id=str(mid),
         scope="direct",
         sender=sender,
         peer=sender,
         forwarded=nested,
+        voice=native_voice,
         text="\n".join(parts),
         at=msg.get("create_time_ms", 0) / 1000,
-        context={
-            "context_token": msg.get("context_token"),
-            "bot_id": session["bot_id"],
-            "user_id": sender,
-            "message_id": str(mid),
-        },
+        context=context,
     )
 
 
@@ -95,7 +107,7 @@ class WeixinILinkChannel(SocialAdapter):
             fields=[
                 LoginField(key="verify_code", label="手机要求配对时填写数字", secret=True, required=False)
             ],
-            capabilities=["direct", "image_direct", "gif_direct"],
+            capabilities=["direct", "image_direct", "gif_direct", "receive_voice_direct"],
             polling=True,
         )
 
@@ -195,11 +207,15 @@ class WeixinILinkChannel(SocialAdapter):
         events = [event for msg in data.get("msgs") or [] if (event := _event(session, msg))]
         return Batch(events=events, cursor=data.get("get_updates_buf") or cursor)
 
+    async def download_voice(self, session: dict, context: dict) -> VoiceInput:
+        return await download_voice(self.http.transport, session, context)
+
     async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
         context = message.context
         token = context.get("context_token")
         if (
             message.scope != "direct"
+            or message.voice
             or not self.accepts_content(message)
             or message.mention
             or message.quote

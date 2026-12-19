@@ -26,6 +26,8 @@
 
 `ChannelPlugin` 只要求 `meta`、`visual_profile()`、`health()`。读、写可选协议和 `SocialChannel` 扩展按明确 capability 挂载。实现新的消息渠道时复用账号、逐人关系、共享社交决策、发件箱和回执的流程。`VisualChannelProfile` 与 `ScopedVisualChannel` 区分发送位置、账号实时报出的静图/GIF/原生表情/点赞、单发、图文和大小限制。通用服务根据 `allows_image` 和实际账号授权判断。传输只执行指定的获准动作，返回 verified/accepted/uncertain/rejected，按业务契约区分平台确认和接收端播放。
 
+接入[语音消息](../../../../docs/specs/operations/social-transports.md#语音消息)按位置分别声明接收、发送及编码。插件核验事件、来源与传输结果，共用社交服务持有授权、转写、配音、去重和回执。用 `tests/agent/test_social_voice.py` 检查撤权、凭据隔离和未知提交，用各适配器回放核对原生消息类型。
+
 新增 `meme_source` 时按[图库授权契约](../../../../docs/specs/operations/memes.md#采集授权与整理)提供来源证据和用途上限，禁止用插件 ID 或标签可信度授予外发权。登记、重试和提交都要复核授权。以 `tests/architecture/test_meme_acquisition.py`、`tests/app/test_meme_curation.py` 和 `tests/browser/gallery_curation_acceptance.py` 验证无 Chat 的领域边界、撤权、同图跨会话隔离和回执幂等。
 
 `ChannelWriter.preflight/submit/reconcile` 由 `ChannelPluginRegistry` 隔离调用；社交传输 `send(session, message, before_send)` 遵循 `BeforeSend(upload=...)`，媒体准备与最终发送分别复核。凭据留在 `infra/platforms`，导入公开来源不扩大账号权限。公共回应的模型只读公开行动。身份以实际 UID、目标来源和授权为准。参见 `docs/specs/operations/social-transports.md`、`private-messages.md`、`comment-operations.md`、`dynamic-operations.md`。

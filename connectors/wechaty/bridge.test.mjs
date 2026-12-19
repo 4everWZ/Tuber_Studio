@@ -184,3 +184,86 @@ test("FileBox media binds capability, scope, bytes and receipt independently of 
   assert.equal((await api("readback",{message:{...message,image:{...image,data:undefined}}})).state,"accepted");
   assert.deepEqual(writes,[[{bytes,name:"image.gif"}]]);
 });
+
+test("native audio needs a scoped grant, compatible FileBox, native receipt and independent readback", async t => {
+  const {bot, writes, contact} = fixture();
+  const settings = {...config, capabilities:[...config.capabilities, "voice_direct", "readback"],
+    verifyReceipt:async () => true};
+  const FileBox = {fromBuffer:(bytes,name) => ({bytes,name})};
+  await assert.rejects(attachWechaty(bot, {...settings,FileBox}));
+  bot.Message.Type.Audio = 2;
+  await assert.rejects(attachWechaty(bot, settings));
+  const server = await attachWechaty(bot, {...settings,FileBox});
+  t.after(() => server.close());
+  const api = client(server.port);
+  await api("connect");
+  const bytes = Buffer.from("\x02#!SILK_V3\x04\x00test");
+  const voice = {codec:"silk", duration_ms:1000, sha256:createHash("sha256").update(bytes).digest("hex"),
+    data:bytes.toString("base64")};
+  const message = {...outgoing, text:"", voice};
+  for (const change of [{scope:"group",peer:"room"}, {mention:"friend"}, {image:{}}, {text:"script"},
+    {voice:{...voice,duration_ms:60001}}, {voice:{...voice,codec:"wav"}}, {voice:{...voice,sha256:"0".repeat(64)}}]) {
+    assert.equal((await api("send",{message:{...message,...change}})).state, "rejected");
+  }
+  assert.deepEqual(writes,[]);
+  const say = contact.say;
+  contact.say = async (...args) => ({...await say.call(contact, ...args),type:() => 1}); // Attachment
+  for (const action of ["send","send","readback"]) {
+    assert.equal((await api(action,{message})).state, "uncertain");
+  }
+  assert.deepEqual(writes, [[{bytes,name:"voice.sil",mimeType:"audio/silk",metadata:{voiceLength:1000}}]]);
+  contact.say = async (...args) => ({...await say.call(contact, ...args),type:() => bot.Message.Type.Audio});
+  const sent = {...message, id:"native"};
+  assert.equal((await api("send",{message:sent})).state,"accepted");
+  assert.equal((await api("send",{message:{...sent,voice:{...voice,duration_ms:900}}})).state,"rejected");
+  assert.equal((await api("readback",{message:{...sent,voice:{...voice,data:undefined}}})).state,"accepted");
+  assert.equal(writes.length,2);
+});
+
+test("voice downloads are lazy, bound to native event, session, sender and current membership", async t => {
+  const {bot, incoming, room, self, contact} = fixture();
+  bot.Message.Type.Audio = 2;
+  const settings = {...config, capabilities:[...config.capabilities,"receive_voice_group"]};
+  await assert.rejects(attachWechaty(bot, settings));
+  let downloads = 0;
+  const now = new Date();
+  const event = {...incoming, date:() => now, type:() => 2, room:() => room,
+    toFileBox:async () => {
+      downloads++;
+      return {toBuffer:async () => Buffer.from("fixture")};
+    }};
+  bot.Message.find = async () => event;
+  const server = await attachWechaty(bot, settings);
+  t.after(() => server.close());
+  const api = client(server.port);
+  await api("connect");
+  bot.emit("message", {...event, id:"ungranted", room:() => undefined});
+  bot.emit("message", {...event, id:"attachment", type:() => 1});
+  bot.emit("message", event);
+  const {events} = await api("poll",{cursor:""});
+  assert.deepEqual(events.map(e => [e.voice,e.text,e.id]),[[true,"","event"]]);
+  assert.equal(downloads,0);
+  const source = {account_id:"self",scope:"group",peer:"room",sender:"friend",id:"event"};
+  for (const change of [{id:"x"}, {peer:"other"}, {sender:"other"}, {account_id:"other"}]) {
+    assert.equal((await api("voice",{source:{...source,...change}})).data,undefined);
+  }
+  bot.Message.find = async () => ({...event, type:() => 1});
+  assert.equal((await api("voice",{source})).data,undefined);
+  assert.equal(downloads,0);
+  bot.Message.find = async () => event;
+  assert.equal((await api("voice",{source})).data, Buffer.from("fixture").toString("base64"));
+  bot.emit("room-leave",room,[self],contact,new Date());
+  assert.equal((await api("voice",{source})).data,undefined);
+  await api("connect");
+  assert.equal((await api("voice",{source})).data,undefined);
+  assert.equal(downloads,1);
+  bot.emit("message",event);
+  event.toFileBox = async () => ({
+    toBuffer:async () => {
+      bot.emit("logout");
+      return Buffer.from("discard");
+    },
+  });
+  const response = await api("voice",{source},token,401);
+  assert.equal(response.data,undefined);
+});

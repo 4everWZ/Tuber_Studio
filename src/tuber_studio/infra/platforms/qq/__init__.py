@@ -16,10 +16,12 @@ from tuber_studio.core.social import (
     SessionExpired,
     SocialAdapter,
     SocialProfile,
+    VoiceInput,
     Webhook,
 )
 
 from ..social_http import SocialHTTP, TransportError, required
+from .voice import VOICE_UPLOAD_BYTES, download_voice, is_silk
 from .webhook import verify
 
 _API = "https://api.bot.qq.com"
@@ -30,7 +32,7 @@ def _content(message: Outbound) -> dict:
         raise ValueError
     if message.mention or "<@" in message.text:
         raise ValueError
-    body = {"msg_type": 7} if message.image else {"msg_type": 0, "content": message.text}
+    body = {"msg_type": 7} if message.image or message.voice else {"msg_type": 0, "content": message.text}
     if message.reply_to:
         context = message.context
         wire_id = required(context, "msg_id")
@@ -95,7 +97,12 @@ class QQChannel(SocialAdapter):
                 "proactive_group",
                 "image_direct",
                 "image_group",
+                "voice_direct",
+                "voice_group",
+                "receive_voice_direct",
+                "receive_voice_group",
             ],
+            voice_codec="silk",
             webhook=True,
         )
 
@@ -128,9 +135,19 @@ class QQChannel(SocialAdapter):
     async def callback(self, session: dict, headers: dict[str, str], body: bytes) -> Webhook:
         return verify(session, headers, body)
 
+    async def download_voice(self, session: dict, context: dict) -> VoiceInput:
+        return await download_voice(self.http.transport, session, context)
+
     async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
         if not self.accepts_content(message):
-            return Delivery(state="rejected", reason="QQ 只支持单发 PNG、JPEG 或正文")
+            return Delivery(state="rejected", reason="QQ 只支持单发 PNG、JPEG、语音或正文")
+        if message.voice and (
+            message.image
+            or message.voice.codec != "silk"
+            or not is_silk(message.voice.content)
+            or len(message.voice.content) > VOICE_UPLOAD_BYTES
+        ):
+            return Delivery(state="rejected", reason="QQ 语音编码或大小不符合要求")
         try:
             body = _content(message)
         except ValueError:
@@ -138,21 +155,29 @@ class QQChannel(SocialAdapter):
         headers = await self._authorize(session)
         kind = "groups" if message.scope == "group" else "users"
         endpoint = f"{_API}/v2/{kind}/{message.peer}"
-        if image := message.image:
-            status, data = await self.http.request(
-                "POST",
-                endpoint + "/files",
-                headers=headers,
-                data={
-                    "file_type": 1,
-                    "srv_send_msg": False,
-                    "file_name": "image.png" if image.mime == "image/png" else "image.jpg",
-                    "file_data": base64.b64encode(image.content).decode("ascii"),
-                },
-                before_send=lambda: before_send(upload=True),
+        if media := message.image or message.voice:
+            file_type, name = (
+                (3, "voice.silk")
+                if message.voice
+                else (1, "image.png" if message.image.mime == "image/png" else "image.jpg")
             )
+            try:
+                status, data = await self.http.request(
+                    "POST",
+                    endpoint + "/files",
+                    headers=headers,
+                    data={
+                        "file_type": file_type,
+                        "srv_send_msg": False,
+                        "file_name": name,
+                        "file_data": base64.b64encode(media.content).decode("ascii"),
+                    },
+                    before_send=lambda: before_send(upload=True),
+                )
+            except TransportError:
+                return Delivery(state="rejected", reason="QQ 媒体上传失败，未提交消息")
             if status != 200 or data.get("code") or not data.get("file_info"):
-                return Delivery(state="rejected", reason="QQ 图片上传失败，未提交消息")
+                return Delivery(state="rejected", reason="QQ 媒体上传失败，未提交消息")
             body["media"] = {"file_info": required(data, "file_info")}
         try:
             status, response = await self.http.request(

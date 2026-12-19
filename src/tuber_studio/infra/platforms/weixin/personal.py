@@ -7,6 +7,7 @@ import re
 
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import (
+    MAX_SOCIAL_VOICE_BYTES,
     Batch,
     BeforeSend,
     Delivery,
@@ -16,6 +17,7 @@ from tuber_studio.core.social import (
     SessionExpired,
     SocialAdapter,
     SocialProfile,
+    VoiceInput,
 )
 
 from ..social_http import SocialHTTP, TransportError, required
@@ -25,6 +27,14 @@ def _endpoint(port: str) -> str:
     if not re.fullmatch("[1-9][0-9]{0,4}", port) or not 1024 <= int(port) <= 65535:
         raise ValueError("请输入本机桥接端口")
     return f"http://127.0.0.1:{port}/v1"
+
+
+def _payload(message: Outbound) -> dict:
+    payload = message.model_dump(exclude={"context"}, exclude_none=True)
+    if message.voice:
+        # A bridge predating voice support must never interpret the script as a text message.
+        payload["text"] = ""
+    return payload
 
 
 class WeixinChannel(SocialAdapter):
@@ -58,7 +68,12 @@ class WeixinChannel(SocialAdapter):
                 "image_group",
                 "gif_direct",
                 "gif_group",
+                "voice_direct",
+                "voice_group",
+                "receive_voice_direct",
+                "receive_voice_group",
             ],
+            voice_codec="silk",
             polling=True,
         )
 
@@ -101,14 +116,41 @@ class WeixinChannel(SocialAdapter):
         batch = Batch(events=data["events"], cursor=required(data, "cursor"))
         if not batch.cursor.isascii() or not batch.cursor.isdigit() or int(batch.cursor) < int(cursor or 0):
             raise ValueError("微信游标异常")
+        for event in batch.events:
+            if event.voice:
+                event.context = {
+                    "voice_source": {
+                        "account_id": session["account_id"],
+                        "id": event.id,
+                        "scope": event.scope,
+                        "sender": event.sender,
+                        "peer": event.peer,
+                    }
+                }
         return batch
+
+    async def download_voice(self, session: dict, context: dict) -> VoiceInput:
+        source = context.get("voice_source")
+        if not isinstance(source, dict) or source.get("account_id") != session["account_id"]:
+            raise ValueError("微信语音来源无效")
+        data = await self._request(session, "voice", source=source)
+        encoded = data.get("data")
+        if (
+            not isinstance(encoded, str)
+            or not encoded
+            or len(encoded) > 4 * ((MAX_SOCIAL_VOICE_BYTES + 2) // 3)
+        ):
+            raise ValueError("微信语音已失效或超过大小限制")
+        return VoiceInput(content=base64.b64decode(encoded, validate=True))
 
     async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery:
         if message.quote or message.peer == session["account_id"] or not self.accepts_content(message):
             return Delivery(state="rejected", reason="微信发送目标或引用不可用")
-        payload = message.model_dump(exclude={"context"}, exclude_none=True)
+        payload = _payload(message)
         if message.image:
             payload["image"]["data"] = base64.b64encode(message.image.content).decode("ascii")
+        if message.voice:
+            payload["voice"]["data"] = base64.b64encode(message.voice.content).decode("ascii")
         try:
             data = await self._request(session, "send", before_send, message=payload)
         except TransportError:
@@ -116,9 +158,7 @@ class WeixinChannel(SocialAdapter):
         return _delivery(data)
 
     async def readback(self, session: dict, message: Outbound, receipt: str) -> Delivery:
-        data = await self._request(
-            session, "readback", message=message.model_dump(exclude={"context"}, exclude_none=True)
-        )
+        data = await self._request(session, "readback", message=_payload(message))
         result = _delivery(data)
         if result.state == "rejected":
             # An unavailable bridge capability or mismatched journal is no proof of a failed send.

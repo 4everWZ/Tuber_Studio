@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from tuber_studio.core.social import Inbound, Webhook
 
 from ..social_http import required
+from .voice import proof, voice_source
 
 _MEMBERSHIP = {
     "GROUP_ADD_ROBOT": "joined",
@@ -66,23 +67,37 @@ def _event(payload: dict) -> Inbound | None:
             item.get("is_you") is True and item.get("scope") != "all" for item in data.get("mentions") or ()
         )
     )
+    attachments = data.get("attachments") or []
+    message_type = data.get("message_type", 0)
+    voice = (
+        isinstance(attachments, list)
+        and len(attachments) == 1
+        and isinstance(attachments[0], dict)
+        and attachments[0].get("content_type") == "voice"
+        and (message_type == 0 or (message_type == 103 and bool(scene.get("ref_msg_idx"))))
+    )
+    context = {"msg_id": message_id, "msg_idx": index, "peer": peer, "group": group}
+    if voice:
+        context["voice_source"] = voice_source(attachments[0])
     return Inbound(
         id=index or message_id,
         scope="group" if group else "direct",
         peer=peer,
         sender=sender,
         name=author.get("member_nickname") or author.get("username") or "",
-        text=data.get("content") or "",
+        text="" if voice else data.get("content") or "",
+        voice=voice,
         mentioned=mentioned,
         quote=scene.get("ref_msg_idx", ""),
-        # Never treat a card, transcript, attachment or an unindexed quotation as a command.
+        # Preserve an original native voice message; the domain separately gates
+        # voice transcripts from owner-command handling.
         forwarded=bool(
-            data.get("attachments")
-            or data.get("message_type", 0) not in (0, 103)
-            or (data.get("message_type") == 103 and not scene.get("ref_msg_idx"))
+            (attachments and not voice)
+            or message_type not in (0, 103)
+            or (message_type == 103 and not scene.get("ref_msg_idx"))
         ),
         at=_timestamp(data["timestamp"]),
-        context={"msg_id": message_id, "msg_idx": index, "peer": peer, "group": group},
+        context=context,
     )
 
 
@@ -117,6 +132,8 @@ def verify(session: dict, headers: dict[str, str], body: bytes) -> Webhook:
         if payload["op"] != 0:
             return Webhook(status=400)
         event = _event(payload)
+        if event and event.voice:
+            event.context["voice_source"]["proof"] = proof(session, event.context)
     except InvalidSignature:
         return denied
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):

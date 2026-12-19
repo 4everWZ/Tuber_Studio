@@ -142,6 +142,7 @@ def test_registered_profiles_separate_bound_bot_from_personal_account():
         "direct",
         "image_direct",
         "gif_direct",
+        "receive_voice_direct",
     ]
     assert "group" in registry.get("weixin").social_profile().capabilities
     for channel in ("qq", "weixin", "weixin_ilink"):

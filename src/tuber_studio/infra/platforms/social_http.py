@@ -53,3 +53,35 @@ def required(data: dict, key: str) -> str:
     if not isinstance(value, str) or not value or value.strip() != value:
         raise ValueError("渠道缺少必要字段")
     return value
+
+
+async def download_media(transport, url: str, *, limit: int) -> bytes:
+    """Fetch a plugin-validated CDN URL without bot credentials, logging or redirects."""
+    request = httpx.Request("GET", url, headers={"Accept-Encoding": "identity"})
+    try:
+        async with transport or httpx.AsyncHTTPTransport(trust_env=False) as client:
+            async with asyncio.timeout(15):
+                response = await client.handle_async_request(request)
+                try:
+                    if (
+                        response.status_code != 200
+                        or response.headers.get("content-encoding", "identity").lower() != "identity"
+                    ):
+                        raise TransportError("媒体下载失败")
+                    if not 0 <= int(response.headers.get("content-length", "0")) <= limit:
+                        raise TransportError("媒体超过大小限制")
+                    if response.is_stream_consumed:
+                        data = response.content
+                    else:
+                        data = bytearray()
+                        async for chunk in response.aiter_raw():
+                            if len(data) + len(chunk) > limit:
+                                raise TransportError("媒体超过大小限制")
+                            data.extend(chunk)
+                    if not 0 < len(data) <= limit:
+                        raise TransportError("媒体大小不符合要求")
+                    return bytes(data)
+                finally:
+                    await response.aclose()
+    except (httpx.HTTPError, TimeoutError):
+        raise TransportError("媒体下载失败") from None
