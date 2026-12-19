@@ -216,12 +216,20 @@ class VoiceService:
             raise ValueError("角色参考录音为空或过大")
         return reference
 
-    async def synthesize(self, text, voice):
+    async def _speech_reference(self, text, voice):
         if voice["provider"] != "omni_reference":
             raise ValueError("此音色没有用于 Omni 朗读的参考录音，请选择已配置参考录音的音色")
         if not isinstance(text, str) or not text.strip() or len(text) > 4096:
             raise ValueError("合成文本须为1到4096字")
-        reference = await asyncio.to_thread(self._read_reference, voice)
+        return await asyncio.to_thread(self._read_reference, voice)
+
+    async def private_speech(self, text, voice):
+        """A private reply must never become a downloadable studio preview."""
+        reference = await self._speech_reference(text, voice)
+        return await omni_speech.render(self.client, self.model, text, reference)
+
+    async def synthesize(self, text, voice):
+        reference = await self._speech_reference(text, voice)
         identity = {
             "provider": "omni_reference",
             "endpoint": str(self.client.base_url),

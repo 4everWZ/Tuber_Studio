@@ -23,6 +23,8 @@ def inbound_reason(t, a, event):
     allowed = caps(a).capabilities
     if event.scope == "group" and ("mentions" if event.mentioned else "unmentioned") not in allowed:
         return "未授权该群消息类型"
+    if event.voice:
+        return "" if "receive_voice_" + event.scope in allowed else "未授权接收该会话的语音"
     if not event.text.strip():
         return "暂不支持该消息内容"
     return ""
@@ -82,7 +84,7 @@ class Threads:
     def conversations(self, scope, thread=""):
         rows = self.store.all(
             """SELECT t.*,a.owner AS verified_owner,
-            CASE WHEN m.text='' AND json_extract(NULLIF(m.audit,''),'$.meme_id')<>''
+            CASE WHEN m.voice THEN '［语音］' || m.text WHEN m.text='' AND json_extract(NULLIF(m.audit,''),'$.meme_id')<>''
                 THEN '［表情］' ELSE m.text END AS last_text,m.at,m.state
             FROM social_threads t JOIN social_accounts a USING(channel,account_id,scope_key)
             LEFT JOIN social_messages m ON m.rowid=(SELECT max(s.rowid) FROM social_messages s WHERE s.thread=t.id)

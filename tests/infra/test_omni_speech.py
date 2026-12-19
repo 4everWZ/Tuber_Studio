@@ -46,6 +46,21 @@ def gateway(settings, monkeypatch):
     return calls, state
 
 
+async def test_private_reply_validates_speech_without_creating_a_public_preview(settings, gateway):
+    calls, state = gateway
+    service = VoiceService(settings)
+    voice = settings.voice("whale_reference")
+    try:
+        assert (await service.private_speech("收到。", voice)).startswith(b"RIFF")
+        assert calls == [("收到。", settings.asset_path("assets/whale/ref.wav").read_bytes())]
+        state["transcript"] = "另一句话"
+        with pytest.raises(ValueError):
+            await service.private_speech("收到。", voice)
+        assert not list(settings.audio.glob("*.wav"))
+    finally:
+        await service.close()
+
+
 async def test_live_uses_selected_reference_for_each_sentence_and_cache(settings, gateway):
     calls, _ = gateway
     yaoyao = settings.runtime / "tts/ref/yaoyao-reference32k.wav"

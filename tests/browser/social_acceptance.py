@@ -1,7 +1,9 @@
 """Run the Studio's social workspace in Edge against isolated channel adapters."""
 
 import asyncio
+import math
 import os
+import struct
 import time
 
 from playwright.sync_api import expect, sync_playwright
@@ -10,7 +12,17 @@ from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio
 from tuber_studio.agent.social.models import Decision
 from tuber_studio.core.plugins import PluginMeta
-from tuber_studio.core.social import Batch, Delivery, Inbound, Login, LoginField, SocialAdapter, SocialProfile
+from tuber_studio.core.social import (
+    Batch,
+    Delivery,
+    Inbound,
+    Login,
+    LoginField,
+    SocialAdapter,
+    SocialProfile,
+    VoiceInput,
+)
+from tuber_studio.infra.media.social_voice import _wav, for_transcription
 
 
 class FixtureSocial(SocialAdapter):
@@ -24,6 +36,8 @@ class FixtureSocial(SocialAdapter):
         "readback",
         "proactive_direct",
         "gif_direct",
+        "voice_direct",
+        "receive_voice_direct",
     ]
 
     def __init__(self, channel, name, platform, account):
@@ -43,6 +57,7 @@ class FixtureSocial(SocialAdapter):
             fields=[LoginField(key="test_key", label="测试连接口令", secret=True)],
             capabilities=self.capabilities,
             webhook=True,
+            voice_codec="silk",
         )
 
     async def login(self, fields, session):
@@ -60,6 +75,9 @@ class FixtureSocial(SocialAdapter):
         batch = self.events[:]
         self.events.clear()
         return Batch(events=batch, cursor=str(time.time()))
+
+    async def download_voice(self, session, context):
+        return VoiceInput(transcript="能听见我吗？")
 
     async def send(self, session, message, before_send):
         before_send()
@@ -84,6 +102,7 @@ class FixtureSocial(SocialAdapter):
         mentioned=False,
         quote="",
         forwarded=False,
+        voice=False,
     ):
         self.events.append(
             Inbound(
@@ -96,6 +115,7 @@ class FixtureSocial(SocialAdapter):
                 mentioned=mentioned,
                 quote=quote,
                 forwarded=forwarded,
+                voice=voice,
                 at=time.time(),
             )
         )
@@ -138,6 +158,8 @@ def exercise(origin, token, first, other):
                 "发送回执核对",
                 "主动私聊",
                 "私聊 GIF",
+                "私聊接收语音",
+                "私聊发送语音",
             ):
                 permissions.get_by_role("checkbox", name=label, exact=True).check()
             permissions.get_by_role("button", name="保存权限", exact=True).click()
@@ -322,6 +344,21 @@ def exercise(origin, token, first, other):
             page.wait_for_function(
                 """[...document.querySelectorAll('img[alt="消息表情"]')].some(el => el.naturalWidth > 0)"""
             )
+            first.push("audio", "owner-test", "", voice=True, name="测试人物甲")
+            inbox.get_by_role("button", name="同步", exact=True).click()
+            expect(thread).to_contain_text("语音条")
+            thread.get_by_role("button", name="刷新消息", exact=True).click()
+            expect(thread).to_contain_text("能听见我吗？")
+            expect(thread).to_contain_text("语音转写")
+            thread.get_by_role("article").filter(has_text="能听见我吗？").get_by_role(
+                "button", name="回复", exact=True
+            ).click()
+            thread.get_by_role("checkbox", name="发送语音条").check()
+            thread.get_by_label("语音口播稿").fill("听得很清楚。")
+            thread.get_by_role("button", name="发送语音", exact=True).click()
+            expect(thread).to_contain_text("无法确认对方是否播放")
+            expect(thread).to_contain_text("听得很清楚。")
+            expect(thread.get_by_role("checkbox", name="发送语音条")).not_to_be_checked()
             page.get_by_role("link", name="互动判断").click()
             history = page.get_by_role("region", name="互动判断记录")
             expect(history).to_contain_text("自然收尾")
@@ -364,13 +401,20 @@ def test_social_browser(settings, monkeypatch):
                 return Decision(action="silence", reason="本地回放：暂不需要讲话")
             return Decision(action="reply", text="我看到了这条测试消息。", reason="本地回放")
 
+        async def private_speech(text, voice):
+            assert text == "听得很清楚。"
+            return _wav(b"".join(struct.pack("<h", int(4000 * math.sin(i / 10))) for i in range(24000)))
+
+        monkeypatch.setattr(runtime.voices, "private_speech", private_speech)
         monkeypatch.setattr(runtime.social, "decide", decide)
         registry = runtime.plugins.get_registry("channel")
         registry.register(first)
         registry.register(other)
 
     def verify(runtime):
-        assert len(first.sent) == 4
+        assert len(first.sent) == 5
+        assert first.sent[4].voice and first.sent[4].reply_to == "audio"
+        assert for_transcription(first.sent[4].voice.content)[1] == first.sent[4].voice.duration_ms
         assert first.sent[3].image and not first.sent[3].text
         assert first.sent[0].quote
         assert first.sent[1].mention == "member-test"

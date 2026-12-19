@@ -8,6 +8,12 @@ from ...core.models import content_hash
 from .accounts import caps
 from .models import Challenge
 
+OWNER_CHALLENGE_PREFIX = "AQUA-"
+
+
+def has_owner_challenge(text):
+    return text.strip().upper().startswith(OWNER_CHALLENGE_PREFIX)
+
 
 class Identities:
     def owner_endpoints(self, character):
@@ -99,7 +105,7 @@ class Identities:
             or a["owner"]
         ):
             raise ValueError("请先启用单独私聊，解除已有绑定并核对对方身份")
-        challenge = Challenge(code="AQUA-" + secrets.token_hex(12), expires_at=time.time() + 300)
+        challenge = Challenge(code=OWNER_CHALLENGE_PREFIX + secrets.token_hex(12), expires_at=time.time() + 300)
         self.store.execute(
             "INSERT OR REPLACE INTO social_challenges VALUES(?,?,?,?,?)",
             (t["channel"], key, content_hash(challenge.code), challenge.expires_at, a["epoch"]),
@@ -107,6 +113,8 @@ class Identities:
         return challenge
 
     def prove(self, db, t, a, event):
+        if event.voice:
+            return False
         challenge = self.store.one("SELECT * FROM social_challenges WHERE thread=?", (t["id"],))
         if not (
             challenge

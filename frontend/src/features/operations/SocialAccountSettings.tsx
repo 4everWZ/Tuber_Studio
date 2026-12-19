@@ -116,6 +116,11 @@ export function SocialAccountSettings({ account, overview, busy, mutate }: {
               </label>;
             })}
           </div>
+          {declared.some((name) => name.startsWith("voice_") || name.startsWith("receive_voice_")) && (
+            <p className={styles.minor}>
+              语音条会转写为文字，不接听实时电话。自动回应时，若同一会话已授权收发语音，对语音来信的纯文字回复会合成为语音条。群聊仍遵循提及设置。
+            </p>
+          )}
           <h3>号主身份</h3>
           {account.owner_uid ? <div className={styles.line}>
             <span>已验证 · {account.owner_uid}</span>

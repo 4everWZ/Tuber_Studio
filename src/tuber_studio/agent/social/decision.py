@@ -134,6 +134,7 @@ class Decisions:
             "story": story,
             "conversation": list(reversed(recent)),
             "input": m["text"],
+            "voice_transcript": bool(m["voice"]),
             "quoted": bool(m["quote"]),
             "forwarded": bool(m["forwarded"]),
         }
@@ -158,11 +159,11 @@ class Decisions:
                 audit["linked_sources"] = sources
         return payload, audit
 
-    def retain(self, t, a, mid, text, audit, *, action_id="", digest="", state="draft"):
+    def retain(self, t, a, mid, text, audit, *, action_id="", digest="", state="draft", voice=False):
         key = uuid4().hex
         self.store.execute(
             """INSERT INTO social_messages(id,thread,direction,wire_id,sender,name,text,at,
-            state,reply_to,grant,audit,request_hash) VALUES(?,?,'out',?,?,?,?,?,?,?,?,?,?)""",
+            state,reply_to,grant,audit,request_hash,voice) VALUES(?,?,'out',?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 key,
                 t["id"],
@@ -176,6 +177,7 @@ class Decisions:
                 self.guard_key(t, a),
                 dump(audit),
                 digest,
+                voice,
             ),
         )
         return key
@@ -253,7 +255,8 @@ class Decisions:
             if not text and not meme_id:
                 self.mark(mid, "silent", reason)
                 return
-            draft = self.retain(t, a, mid, text, audit)
+            voice = bool(m["voice"] and text and not meme_id and self.can_send_voice(t, a))
+            draft = self.retain(t, a, mid, text, audit, voice=voice)
             self.mark(mid, "draft", "已生成待审回复")
             if (
                 automatic
@@ -262,13 +265,14 @@ class Decisions:
             ):
                 await self.send(
                     key,
-                    Send(text=text, meme_id=meme_id, request_id=draft, draft_id=draft, reply_to=mid),
+                    Send(text=text, voice=voice, meme_id=meme_id, request_id=draft, draft_id=draft, reply_to=mid),
                     automatic=True,
                 )
 
     async def try_command(self, t, a, m):
         if (
             t["scope"] != "direct"
+            or m["voice"]
             or not caps(a).owner_commands
             or a["owner"] != m["sender"]
             or t["peer"] != m["sender"]

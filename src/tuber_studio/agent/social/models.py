@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool, StringConstraints, model_validator
 
 from ...core.interaction import Action
 from ...core.models import InteractionSignals, StrictModel
-from ...core.social import Scope, SocialProfile
+from ...core.social import SOCIAL_VOICE_SPEED, Scope, SocialProfile
 from ...persona.assets.meme_selection import CurationChoice
 
 Key = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
@@ -84,6 +84,8 @@ class SocialMessage(StrictModel):
     name: str
     text: str
     at: float
+    voice: bool = False
+    duration_ms: int = 0
     mentioned: bool
     forwarded: bool
     quote: str
@@ -104,6 +106,8 @@ class SocialMeme(StrictModel):
 
 
 class SocialMediaOptions(StrictModel):
+    can_send_voice: bool = False
+    voice_speed: float = SOCIAL_VOICE_SPEED
     standalone: bool = False
     bundled: bool = False
     mimes: list[str] = Field(default_factory=list)
@@ -153,11 +157,14 @@ class Send(StrictModel):
     meme_id: MemeId = ""
     reply_to: str = ""
     draft_id: str = ""
+    voice: StrictBool = False
     quote: StrictBool = False
     mention: str = ""
 
     @model_validator(mode="after")
     def check_content(self):
+        if self.voice and (not self.text or self.meme_id or self.mention or self.quote):
+            raise ValueError("请填写语音口播稿，不能附带图片、提及或引用")
         if not self.text and not self.meme_id:
             raise ValueError("请选择表情或填写正文")
         if self.meme_id and (self.mention or self.quote):

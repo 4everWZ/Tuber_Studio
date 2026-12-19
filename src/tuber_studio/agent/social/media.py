@@ -68,10 +68,11 @@ class Media:
         return profile.model_copy(update={"allowed_mimes": mimes})
 
     def media_options(self, t, a, context="", *, drafts=(), relationship=None):
+        voice = self.can_send_voice(t, a)
         try:
             profile = self.image_profile(t, a)
         except ValueError:
-            return SocialMediaOptions()
+            return SocialMediaOptions(can_send_voice=voice)
         catalog = self.runtime.pets.catalog
         character = self.runtime.character
         scope = audience(t, character["id"])
@@ -97,6 +98,7 @@ class Media:
             selected = set(drafts) - {asset["asset_id"] for asset in ranked}
             ranked.extend(asset for asset in eligible if asset["asset_id"] in selected)
         return SocialMediaOptions(
+            can_send_voice=voice,
             standalone=profile.supports_image_only,
             bundled=profile.supports_image_with_text,
             mimes=profile.allowed_mimes,

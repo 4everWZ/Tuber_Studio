@@ -28,6 +28,10 @@ const CAPABILITIES: Record<string, string> = {
   gif_direct: "私聊 GIF",
   image_group: "群聊静图",
   gif_group: "群聊 GIF",
+  receive_voice_direct: "私聊接收语音",
+  receive_voice_group: "群聊接收语音",
+  voice_direct: "私聊发送语音",
+  voice_group: "群聊发送语音",
 };
 
 const ACCOUNT_STATES: Record<string, string> = {

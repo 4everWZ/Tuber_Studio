@@ -8,6 +8,9 @@ from .channel_plugins import ChannelPlugin, VisualChannelProfile
 from .models import MAX_MEME_BYTES, StrictModel
 from .plugins import PluginHealth, PluginMeta
 
+MAX_SOCIAL_VOICE_BYTES = 5 * 1024 * 1024
+MAX_SOCIAL_VOICE_MS = 60_000
+SOCIAL_VOICE_SPEED = 1.25
 Scope = Literal["direct", "group"]
 
 
@@ -32,6 +35,7 @@ class SocialProfile(StrictModel):
     capabilities: list[str] = Field(default_factory=list)
     polling: bool = False
     webhook: bool = False
+    voice_codec: Literal["", "wav", "mp3", "silk"] = ""
 
 
 class Login(StrictModel):
@@ -54,6 +58,7 @@ class Inbound(StrictModel):
     mentioned: bool = False
     quote: str = Field(default="", max_length=256)
     forwarded: bool = False
+    voice: bool = False
     kind: Literal["message", "joined", "left", "revoked"] = "message"
     at: float = Field(0, ge=0, allow_inf_nan=False)
     context: dict[str, Any] = Field(default_factory=dict)
@@ -85,6 +90,26 @@ class SocialImage(StrictModel):
     content: bytes = Field(default=b"", exclude=True, repr=False, max_length=MAX_MEME_BYTES)
 
 
+class VoiceInput(StrictModel):
+    """Ephemeral authenticated platform transcript or encoded audio."""
+
+    content: bytes = Field(default=b"", exclude=True, repr=False, max_length=MAX_SOCIAL_VOICE_BYTES)
+    transcript: str = Field(default="", max_length=20000)
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if bool(self.content) == bool(self.transcript.strip()):
+            raise ValueError("语音来源不完整或冲突")
+        return self
+
+
+class SocialVoice(StrictModel):
+    codec: Literal["wav", "mp3", "silk"]
+    duration_ms: int = Field(gt=0, le=MAX_SOCIAL_VOICE_MS)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    content: bytes = Field(default=b"", exclude=True, repr=False, max_length=MAX_SOCIAL_VOICE_BYTES)
+
+
 class BeforeSend(Protocol):
     """Revalidate before staging media. Only the final submit consumes the write."""
 
@@ -101,6 +126,13 @@ class Outbound(StrictModel):
     mention: str = ""
     context: dict = Field(default_factory=dict)
     image: SocialImage | None = None
+    voice: SocialVoice | None = None
+
+    @model_validator(mode="after")
+    def voice_only(self):
+        if self.voice and (self.image or self.mention or self.quote or not self.text.strip()):
+            raise ValueError("语音只支持独立发送，需保留口播原文")
+        return self
 
 
 class Delivery(StrictModel):
@@ -114,6 +146,7 @@ class SocialChannel(ChannelPlugin, Protocol):
     async def login(self, fields: dict[str, str], session: dict) -> Login: ...
     async def poll(self, session: dict, cursor: str) -> Batch: ...
     async def callback(self, session: dict, headers: dict[str, str], body: bytes) -> Webhook: ...
+    async def download_voice(self, session: dict, context: dict) -> VoiceInput: ...
     async def send(self, session: dict, message: Outbound, before_send: BeforeSend) -> Delivery: ...
     async def readback(self, session: dict, message: Outbound, receipt: str) -> Delivery: ...
     async def logout(self, session: dict) -> None: ...
@@ -144,6 +177,13 @@ class SocialAdapter:
         )
 
     def accepts_content(self, message: Outbound) -> bool:
+        if message.voice:
+            profile = self.social_profile()
+            return bool(
+                message.voice.content
+                and message.voice.codec == profile.voice_codec
+                and f"voice_{message.scope}" in profile.capabilities
+            )
         image = message.image
         if not image:
             return bool(message.text.strip())
@@ -158,6 +198,9 @@ class SocialAdapter:
 
     def health(self) -> PluginHealth:
         return PluginHealth(plugin_id=self.meta.id, domain="channel", enabled=True, status="ready")
+
+    async def download_voice(self, session: dict, context: dict) -> VoiceInput:
+        raise ValueError("渠道未提供语音读取")
 
     async def poll(self, session, cursor):
         return Batch(cursor=cursor)

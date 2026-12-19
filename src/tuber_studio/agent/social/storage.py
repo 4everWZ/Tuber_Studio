@@ -48,6 +48,13 @@ def install(store):
         UPDATE social_messages SET state='uncertain',reason='进程中断，只能核对原提交' WHERE state='sending';
         UPDATE social_messages SET state='blocked',reason='处理已中断，请人工核对' WHERE state='processing';
         """)
+        columns = {row[1] for row in store.db.execute("PRAGMA table_info(social_messages)")}
+        for column in ("voice", "duration_ms"):
+            if column not in columns:
+                store.db.execute(f"ALTER TABLE social_messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        store.db.execute(
+            "UPDATE social_messages SET context='' WHERE voice=1 AND direction='in' AND text='' AND state='blocked' AND context<>''"
+        )
 
 
 class Secrets:

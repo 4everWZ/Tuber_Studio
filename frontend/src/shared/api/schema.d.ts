@@ -10442,6 +10442,11 @@ export interface components {
              * @default
              */
             text: string;
+            /**
+             * Voice
+             * @default false
+             */
+            voice: boolean;
         };
         /** ShareMessage */
         ShareMessage: {
@@ -10566,6 +10571,11 @@ export interface components {
              * @default false
              */
             bundled: boolean;
+            /**
+             * Can Send Voice
+             * @default false
+             */
+            can_send_voice: boolean;
             /** Candidates */
             candidates?: components["schemas"]["SocialMeme"][];
             /** Mimes */
@@ -10575,6 +10585,11 @@ export interface components {
              * @default false
              */
             standalone: boolean;
+            /**
+             * Voice Speed
+             * @default 1.25
+             */
+            voice_speed: number;
         };
         /** SocialMeme */
         SocialMeme: {
@@ -10600,6 +10615,11 @@ export interface components {
              * @enum {string}
              */
             direction: "in" | "out";
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
             /** Forwarded */
             forwarded: boolean;
             /** Id */
@@ -10640,6 +10660,11 @@ export interface components {
             state: string;
             /** Text */
             text: string;
+            /**
+             * Voice
+             * @default false
+             */
+            voice: boolean;
         };
         /** SocialOverview */
         SocialOverview: {
@@ -10679,6 +10704,12 @@ export interface components {
              * @default false
              */
             polling: boolean;
+            /**
+             * Voice Codec
+             * @default
+             * @enum {string}
+             */
+            voice_codec: "" | "wav" | "mp3" | "silk";
             /**
              * Webhook
              * @default false

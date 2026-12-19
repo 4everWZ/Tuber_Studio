@@ -14,9 +14,10 @@ from .outbox import Outbox
 from .sharing import ContactSharing
 from .storage import Secrets, install
 from .threads import Threads
+from .voice import VoiceMessages
 
 
-class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, ContactSharing, Media):
+class SocialService(Accounts, Identities, Threads, Inbox, Outbox, Decisions, ContactSharing, Media, VoiceMessages):
     def __init__(self, runtime):
         self.runtime = runtime
         self.store = runtime.store

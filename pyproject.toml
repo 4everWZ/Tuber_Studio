@@ -16,6 +16,7 @@ dependencies = [
     "qrcode>=8,<9",
     "quickjs-ng>=0.17,<1",
     "playwright>=1.58,<2",
+    "silk-python>=0.2.9,<0.3",
 ]
 
 [dependency-groups]

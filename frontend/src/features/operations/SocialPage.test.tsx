@@ -1,4 +1,4 @@
-import { render, screen, within, waitFor } from "@testing-library/react";
+import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseHashRoute } from "@/shell/navigation";
@@ -12,21 +12,148 @@ const base = {
 
 function fixture(): { overview: SocialOverview; threads: Record<string, SocialThread> } {
   const channels = ["alpha", "beta"].map((id) => ({ ...base, profile: {
-    id, name: id === "alpha" ? "甲插件" : "乙插件", platform: id, description: "测试说明", fields: [], capabilities: ["direct", "group", "quote"], polling: false, webhook: true,
+    id, name: id === "alpha" ? "甲插件" : "乙插件", platform: id, description: "测试说明", fields: [], capabilities: ["direct", "group", "quote"], polling: false, webhook: true, voice_codec: "" as const,
   } }));
   const conversations = channels.map((channel) => ({ id: channel.profile.id, channel: channel.profile.id, scope: "direct" as const,
     peer: "11", name: channel.profile.name + "对话", last_text: "来信", updated_at: 100, state: "received", muted: false, left: false, owner: false, person_id: "" }));
   const overview: SocialOverview = { channels, conversations, character: "Aqua", revision: "initial", policy: { channels: { alpha: { capabilities: ["direct", "quote"], mode: "manual", owner_commands: false } } } };
   const threads = Object.fromEntries(conversations.map((conversation) => [conversation.id, { conversation, relationship: "初识", messages: [
-    { id: "in-" + conversation.id, sender: "11", direction: "in" as const, name: conversation.name, text: "来信", meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "" },
+    { id: "in-" + conversation.id, sender: "11", direction: "in" as const, name: conversation.name, text: "来信", voice: false, duration_ms: 0, meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "" },
   ] }]));
   return { overview, threads };
 }
 
 const PREFIX = "/api/v1/operations/social";
 
+function voiceFixture() {
+  const { overview, threads } = fixture();
+  const capabilities = ["direct", "quote", "voice_direct", "receive_voice_direct"];
+  const account = overview.channels[0];
+  account.capabilities = capabilities;
+  account.profile.voice_codec = "silk";
+  account.profile.capabilities = [...capabilities, "group", "voice_group", "receive_voice_group"];
+  overview.policy.channels = { alpha: { capabilities, mode: "manual", owner_commands: false } };
+  const thread = threads.alpha;
+  thread.messages[0].voice = true;
+  thread.messages[0].duration_ms = 2000;
+  thread.media = { can_send_voice: true, voice_speed: 1.15, bundled: false, standalone: true,
+    candidates: [{ meme_id: "pic", label: "表情", labels: {}, mime: "image/png", url: "/img" }] };
+  return { overview, threads };
+}
+
 describe("social plugin workspace", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes a pending transcript without requiring a manual sync", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { overview, threads } = voiceFixture();
+    const message = threads.alpha.messages[0];
+    Object.assign(message, { state: "processing", text: "", duration_ms: 0 });
+    vi.stubGlobal("fetch", vi.fn(async (input: string) =>
+      Response.json(input.endsWith("/alpha") ? threads.alpha : overview)));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    expect(await screen.findByText("语音条")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "回复" })).toBeDisabled();
+    Object.assign(message, { state: "manual", text: "已完成转写", duration_ms: 2000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(screen.getByText("语音转写 · 2 秒")).toBeInTheDocument();
+    expect(screen.getByText("已完成转写")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "回复" })).toBeEnabled();
+  });
+
+  it("sends only a voice note, preserves its script across an error and isolates other sessions", async () => {
+    const user = userEvent.setup();
+    const { overview, threads } = voiceFixture();
+    const requests: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const path = input.replace(PREFIX, "");
+      if (!path) return Response.json(overview);
+      if (path.endsWith("/send")) {
+        requests.push(JSON.parse(String(init?.body)));
+        if (requests.length === 1) return Response.json({ message: "发送失败" }, { status: 503 });
+        threads.alpha.messages.push({ ...threads.alpha.messages[0], id: "sent", direction: "out",
+          state: "verified", text: "回复原文", receipt: "receipt", reply_to: "in-alpha", duration_ms: 3000 });
+        return Response.json(overview);
+      }
+      return Response.json(threads[path.split("/").at(-1) || ""]);
+    }));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    expect(await screen.findByText("语音转写 · 2 秒")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "回复" }));
+    await user.click(screen.getByRole("checkbox", { name: "引用原消息" }));
+    expect(screen.getByText("选择表情")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "发送语音条" }));
+    expect(screen.getByText(/1\.15 倍语速/)).toBeInTheDocument();
+    expect(screen.queryByText("选择表情")).not.toBeInTheDocument();
+    expect(screen.queryByText("引用原消息")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送语音" })).toBeDisabled();
+    await user.type(screen.getByLabelText("语音口播稿"), "回复原文");
+    await user.click(screen.getByRole("button", { name: "发送语音" }));
+    await screen.findByRole("alert");
+    expect(requests[0]).toMatchObject({ text: "回复原文", voice: true, quote: false, reply_to: "in-alpha" });
+    expect(requests[0]).not.toHaveProperty("mention");
+    expect(requests[0]).not.toHaveProperty("meme_id");
+    await user.click(screen.getByRole("button", { name: /乙插件 测试账号/ }));
+    expect(await screen.findByLabelText("回复正文")).toHaveValue("");
+    expect(screen.queryByLabelText("发送语音条")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /甲插件 测试账号/ }));
+    expect(await screen.findByLabelText("语音口播稿")).toHaveValue("回复原文");
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送语音" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "发送语音" }));
+    expect(await screen.findByText("语音口播稿 · 3 秒")).toBeInTheDocument();
+    expect(screen.getByText(/无法确认对方是否播放/)).toBeInTheDocument();
+    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(screen.getByLabelText("回复正文")).toHaveValue("");
+  });
+
+  it("keeps a voice draft selected after permission loss until the operator chooses text", async () => {
+    const user = userEvent.setup();
+    const { overview, threads } = voiceFixture();
+    const thread = threads.alpha;
+    thread.messages.push({ ...thread.messages[0], id: "draft", direction: "out",
+      state: "draft", text: "待审稿", reply_to: "in-alpha", duration_ms: 0 });
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/send")) requests.push(JSON.parse(String(init?.body)));
+      return Response.json(input.endsWith("/alpha") ? thread : overview);
+    }));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    await user.click(await screen.findByRole("button", { name: "编辑草稿" }));
+    expect(screen.getByLabelText("发送语音条")).toBeChecked();
+    expect(screen.getByLabelText("语音口播稿")).toHaveValue("待审稿");
+    thread.media!.can_send_voice = false;
+    await user.click(screen.getByRole("button", { name: "刷新消息" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("口播稿已保留");
+    expect(screen.getByRole("button", { name: "发送语音" })).toBeDisabled();
+    expect(requests).toEqual([]);
+    await user.click(screen.getByLabelText("发送语音条"));
+    await user.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(requests).toMatchObject([{ voice: false, text: "待审稿", draft_id: "draft" }]);
+  });
+
+  it("honors group-specific voice access and never combines voice with a mention", async () => {
+    const user = userEvent.setup();
+    const { overview, threads } = voiceFixture();
+    const thread = threads.alpha;
+    thread.conversation.scope = "group";
+    const capabilities = overview.channels[0].capabilities;
+    capabilities.push("group", "mention_send");
+    vi.stubGlobal("fetch", vi.fn(async (input: string) =>
+      Response.json(input.endsWith("/alpha") ? thread : overview)));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    await user.click(await screen.findByRole("button", { name: "回复" }));
+    await user.click(screen.getByLabelText("提及发言者"));
+    expect(screen.queryByLabelText("发送语音条")).not.toBeInTheDocument();
+    capabilities.push("voice_group");
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await user.click(await screen.findByLabelText("发送语音条"));
+    expect(screen.queryByLabelText("提及发言者")).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("发送语音条"));
+    expect(screen.getByLabelText("提及发言者")).not.toBeChecked();
+  });
 
   it("uses account-declared capabilities and preserves an editor per channel; unknown submissions retry with the same ID", async () => {
     const user = userEvent.setup();
@@ -67,7 +194,7 @@ describe("social plugin workspace", () => {
 
   it("renders live capabilities separately from unsupported declarations and saves the canonical policy revision", async () => {
     const user = userEvent.setup();
-    const { overview } = fixture();
+    const { overview } = voiceFixture();
     const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
       if (input.endsWith("/policy")) {
         const body = JSON.parse(String(init?.body));
@@ -81,12 +208,17 @@ describe("social plugin workspace", () => {
     const panel = within(await screen.findByRole("region", { name: "渠道权限" }));
     expect(panel.getByRole("checkbox", { name: "收发私聊" })).toBeChecked();
     expect(panel.getByRole("checkbox", { name: "收发群聊 · 不可用" })).toBeDisabled();
+    expect(panel.getByRole("checkbox", { name: "私聊接收语音" })).toBeChecked();
+    expect(panel.getByRole("checkbox", { name: "群聊发送语音 · 不可用" })).toBeDisabled();
+    expect(panel.getByRole("checkbox", { name: "群聊接收语音 · 不可用" })).toBeDisabled();
+    await user.click(panel.getByRole("checkbox", { name: "私聊发送语音" }));
     expect(panel.getByRole("checkbox", { name: /允许号主私聊委派/ })).toBeDisabled();
     await user.selectOptions(panel.getByLabelText("互动模式"), "draft");
     await user.click(panel.getByRole("button", { name: "保存权限" }));
     await waitFor(() => expect(panel.getByRole("button", { name: "保存权限" })).toBeDisabled());
     const saved = fetchMock.mock.calls.find(([path]) => path.endsWith("/policy"));
     expect(JSON.parse(String(saved?.[1]?.body)).policy.channels.alpha.mode).toBe("draft");
+    expect(JSON.parse(String(saved?.[1]?.body)).policy.channels.alpha.capabilities).toEqual(["direct", "quote", "receive_voice_direct"]);
   });
 
   it("grants and revokes one inbound memory for defined linked recipients", async () => {

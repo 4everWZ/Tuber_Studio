@@ -48,7 +48,18 @@ class Outbox:
             raise ValueError("原消息不适用于此会话或其授权已变化")
         return m
 
-    def outbound(self, t, a, mid, body, m):
+    def check_original(self, t, a, m, draft):
+        if not m:
+            return
+        fresh = self.source(t, a, m["id"])
+        if any(fresh[k] != m[k] for k in ("state", "wire_id", "sender", "context", "text")):
+            raise ValueError("原消息已变化，请刷新")
+        if fresh["state"] == "command" and not (
+            draft and json.loads(draft["audit"] or "{}").get("owner_binding") == a["binding"]
+        ):
+            raise ValueError("请使用已核验的委派回执")
+
+    def outbound(self, t, a, mid, body, m, *, voice=None):
         return Outbound(
             id=mid,
             scope=t["scope"],
@@ -59,6 +70,7 @@ class Outbox:
             mention=body.mention,
             context=self.secrets.read(m["context"], {}) if m else {},
             image=self.image_for_send(t, a, body),
+            voice=voice,
         )
 
     def check_draft(self, t, a, body):
@@ -81,7 +93,8 @@ class Outbox:
         async with self.outgoing[key]:
             t, a = self.conversation(key)
             # Keep the request hash of text-only submissions from previous versions.
-            digest = content_hash(body.model_dump(exclude=set() if body.meme_id else {"meme_id"}))
+            omitted = {key for key in ("meme_id", "voice") if not getattr(body, key)}
+            digest = content_hash(body.model_dump(exclude=omitted))
             previous = self.store.one(
                 "SELECT request_hash FROM social_messages WHERE thread=? AND direction='out' AND wire_id=?",
                 (key, body.request_id),
@@ -92,8 +105,6 @@ class Outbox:
                 return
             allowed = caps(a).capabilities
             m = self.source(t, a, body.reply_to) if body.reply_to else None
-            if m and m["state"] == "command" and not body.draft_id:
-                raise ValueError("请使用已核验的委派回执")
             if not m and "proactive_" + t["scope"] not in allowed:
                 raise ValueError("该账号未获准主动联系")
             if body.quote and (not m or "quote" not in allowed):
@@ -109,19 +120,38 @@ class Outbox:
             ):
                 raise ValueError("已有提交，请核对原回执")
             draft = self.check_draft(t, a, body) if body.draft_id else None
+            self.check_original(t, a, m, draft)
             epoch = self.runtime.operations.policy()["epoch"] if automatic else None
             self.authorize(t, a, automatic=automatic, epoch=epoch)
             mid = uuid4().hex
-            packet = self.outbound(t, a, mid, body, m)
             character_id = self.runtime.character["id"]
             plugin = self.registry.get(a["channel"])
+            target = voice = None
+            if body.voice:
+                try:
+                    target = self.voice_target(t, a)
+                    voice = await self.prepare_voice(body.text, target)
+                except ValueError:
+                    if draft:
+                        self.store.execute(
+                            """UPDATE social_messages SET reason='语音生成失败，未提交，已保留口播稿'
+                            WHERE id=? AND state='draft'""", (draft["id"],)
+                        )
+                    raise
+            packet = self.outbound(t, a, mid, body, m, voice=voice)
+            if target:
+                self.authorize(t, a, automatic=automatic, epoch=epoch)
+                self.check_original(t, a, m, draft)
+                self.verify_voice(t, a, packet, target)
+                if draft:
+                    self.check_draft(t, a, body)
             audit = draft["audit"] if draft else dump({"meme_id": body.meme_id}) if body.meme_id else ""
             session = self.secrets.read(a["token"])
             snapshot = packet.model_dump()
             self.store.execute(
                 """INSERT INTO social_messages
-                (id,thread,direction,wire_id,sender,name,text,at,quote,state,reply_to,grant,request_hash,context,audit)
-                VALUES(?,?,'out',?,?,?,?,?,?,'sending',?,?,?,?,?)""",
+                (id,thread,direction,wire_id,sender,name,text,at,quote,state,reply_to,grant,request_hash,context,audit,voice,duration_ms)
+                VALUES(?,?,'out',?,?,?,?,?,?,'sending',?,?,?,?,?,?,?)""",
                 (
                     mid,
                     key,
@@ -136,6 +166,8 @@ class Outbox:
                     digest,
                     self.secrets.seal(snapshot),
                     audit,
+                    body.voice,
+                    voice.duration_ms if voice else 0,
                 ),
             )
             entered = False
@@ -153,6 +185,8 @@ class Outbox:
                 self.authorize(t, a, automatic=automatic, epoch=epoch)
                 if draft:
                     self.check_draft(t, a, body)
+                self.check_original(t, a, m, draft)
+                self.verify_voice(t, a, packet, target)
                 if packet.image != self.image_for_send(t, a, body):
                     raise ValueError("待发图片已变化")
                 entered = not upload
