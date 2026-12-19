@@ -9,6 +9,7 @@ import pytest
 
 from tuber_studio.core.config import Settings
 from tuber_studio.core.errors import ContextWindowExceeded
+from tuber_studio.core.meter import GenerationMeter
 from tuber_studio.core.validation import endpoint
 from tuber_studio.infra.inference.http_api import (
     InferenceBudgetExceeded,
@@ -18,6 +19,7 @@ from tuber_studio.infra.inference.http_api import (
 from tuber_studio.infra.inference.providers import read_chat_stream
 from tuber_studio.infra.inference.reasoning import effort_scope
 from tuber_studio.infra.inference.responses_provider import ResponsesClient, thinking_budget
+from tuber_studio.operations.kernel.models import BrowsingPolicy
 
 TOOL = {"type": "function", "name": "lookup", "description": "Read the status of a ticket.",
         "parameters": {"type": "object", "properties": {"ticket": {"type": "string"}}, "required": ["ticket"],
@@ -31,6 +33,43 @@ def call_item(call_id, ticket):
 
 def completed(output):
     return {"id": "resp_first", "status": "completed", "output": output}
+
+
+async def test_responses_meter_snapshots_mutable_history_and_tool_definitions(runtime, monkeypatch):
+    calls = []
+    items = [{"type": "function_call_output", "call_id": "a", "output": "ok"}]
+    tool = TOOL | {"description": "read"}
+
+    async def serve(client, method, path, *, payload):
+        count = len(payload["input"][0]["output"]) + len(payload["tools"][0]["description"])
+        calls.append((path, count))
+        if path == "responses/prompt_tokens":
+            if count == 11:
+                items[0]["output"] = "changed during measurement"
+            return {"count": count}
+        return completed([{"type": "message", "content": [{"type": "output_text", "text": "done"}]}]) | {
+            "usage": {"input_tokens": count, "output_tokens": 1}
+        }
+
+    monkeypatch.setattr("tuber_studio.infra.inference.responses_provider.response_json", serve)
+    row, _ = runtime.browsing_repository.create_round(
+        "responses-snapshot", runtime.character, BrowsingPolicy().model_dump(), 0, True
+    )
+    options = {"tools": [tool], "previous_response_id": "resp_first"}
+    async with ResponsesClient({"base_url": "https://api.example/llm/v1", "model": "worker"}) as client:
+        assert await client.count_input_tokens(items, **options) == 6
+        items[0]["output"] = "longer"
+        assert await client.count_input_tokens(items, **options) == 10
+        assert await client.count_input_tokens(items, **options) == 10
+        tool["description"] = "fetch"
+        with GenerationMeter(runtime.browsing_repository, row["id"]):
+            assert (await client.create(items, **options)).text == "done"
+    assert calls == [
+        ("responses/prompt_tokens", 6), ("responses/prompt_tokens", 10),
+        ("responses/prompt_tokens", 11), ("responses", 11),
+    ]
+    budget = runtime.browsing_repository.round(row["id"])["budget"]
+    assert (budget["model_calls"], budget["input_tokens"], budget["output_tokens"]) == (1, 11, 1)
 
 
 async def test_settings_responses_discovers_effort_once_across_counts_tools_and_clients(settings, monkeypatch):

@@ -660,7 +660,10 @@ async def run_vlm_visual_review(
     try:
         async with asyncio.timeout(45.0), slot:
             with without_model_identity():
-                if use_responses_image:
+                if callable(generate_fn) and getattr(target_provider, "responses_images", False):
+                    # Let the provider choose its metered image client and context window.
+                    raw = await generate_fn(messages, schema, max_tokens=2048)
+                elif use_responses_image:
                     max_out = 2048
                     cfg = target_provider.config
                     model_name = cfg["model"] if isinstance(cfg, dict) else str(getattr(cfg, "model", ""))

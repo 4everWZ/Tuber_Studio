@@ -11,6 +11,7 @@ import struct
 import time
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 from PIL import Image
@@ -26,7 +27,7 @@ from tuber_studio.agent.skills.remotion_video import (
     plan_video_script,
 )
 from tuber_studio.app import create_app
-from tuber_studio.infra.inference.api_providers import APIProvider
+from tuber_studio.infra.inference.api_providers import APIProvider, create_llm
 
 
 def _make_png_bytes(color: tuple[int, int, int] = (14, 165, 233), size: tuple[int, int] = (48, 32)) -> bytes:
@@ -94,6 +95,43 @@ def _seed_watched_material(
             "INSERT OR REPLACE INTO browsing_materials(id,bvid,path,bytes,expires_at,created_at) VALUES(?,?,?,?,?,?)",
             (mat_id, bvid, rel_path, 1024, now + 3600.0, now),
         )
+
+
+async def test_visual_review_respects_the_configured_image_transport(settings, tmp_path, monkeypatch):
+    sheet = tmp_path / "contact_sheet.png"
+    sheet.write_bytes(_make_png_bytes())
+    seen = []
+
+    def handler(request):
+        path = request.url.path
+        seen.append(path)
+        if path == "/llm/v1/models":
+            return httpx.Response(200, json={"data": [{
+                "id": settings.data["omni"]["responses_model"], "max_model_len": 8192,
+                "reasoning_efforts": ["high"],
+            }]})
+        if path == "/llm/v1/responses/prompt_tokens":
+            return httpx.Response(200, json={"count": 120})
+        assert path == "/llm/v1/responses"
+        assert json.loads(request.content)["reasoning"]["effort"] == "high"
+        return httpx.Response(200, json={
+            "id": "response", "status": "completed", "usage": {"input_tokens": 120, "output_tokens": 32},
+            "output": [{"type": "message", "status": "completed", "content": [
+                {"type": "output_text", "text": json.dumps({"overall_score": 91, "scenes": []})},
+            ]}],
+        })
+
+    monkeypatch.setattr("tuber_studio.infra.inference.http_api.inference_transport",
+                        lambda _: httpx.MockTransport(handler))
+    settings.data["omni"]["base_url"] = "https://gateway.example/v1"
+    provider = create_llm(settings)
+    try:
+        result = await run_vlm_visual_review(SimpleNamespace(vision_llm=provider), sheet, [], {"scenes": []})
+        assert result["reviewed"] and result["overall_score"] == 91
+        assert provider.last_usage["prompt_tokens"] == 120
+        assert seen == ["/llm/v1/models", "/llm/v1/responses/prompt_tokens", "/llm/v1/responses"]
+    finally:
+        await provider.close()
 
 
 def test_vlm_visual_review_routes_through_responses_input_image_never_chat_completions(settings, tmp_path):

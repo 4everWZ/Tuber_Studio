@@ -52,7 +52,12 @@ def _has_image_parts(messages) -> bool:
 
 
 def create_llm(settings):
-    return APIProvider(settings.data["omni"], settings.provider_key("omni"))
+    provider = APIProvider(settings.data["omni"], settings.provider_key("omni"))
+    # The native Omni image relay omits usage. Route images directly to the
+    # metered Responses endpoint before issuing any generation request.
+    if provider.responses_images:
+        provider.image_provider = create_chat_llm(settings)
+    return provider
 
 
 def create_chat_llm(settings):
@@ -78,6 +83,8 @@ class APIProvider:
         self.last_tokens = self.server_tokens = None
         self.profile_error = None
         self.uses_model_card = config.get("context_source") == "model_card"
+        self.responses_images = self.uses_model_card and bool(config.get("prompt_token_endpoint"))
+        self.image_provider = None
         self.reasoning_efforts = ()
         self.window_observed_at = None
         if self.uses_model_card:
@@ -86,7 +93,11 @@ class APIProvider:
         self.count_lock = asyncio.Lock()
 
     async def close(self):
-        await self.client.aclose()
+        try:
+            await self.client.aclose()
+        finally:
+            if self.image_provider is not None:
+                await self.image_provider.close()
 
     def adopt_model_card(self, card):
         self.adopt_context_window(card.get("max_model_len"))
@@ -262,6 +273,10 @@ class APIProvider:
 
     async def count_tokens(self, messages, *, enable_thinking=None, schema=None):
         thinking = self._thinking(enable_thinking)
+        if self.image_provider is not None and _has_image_parts(messages):
+            return await self.image_provider.count_tokens(
+                provider_identity_messages(self, messages), enable_thinking=thinking, schema=schema
+            )
         await self.ensure_capacity()
         has_prompt_token_endpoint = bool(self.config.get("prompt_token_endpoint"))
         # Legacy one-token completion probes stay unstructured.
@@ -270,7 +285,7 @@ class APIProvider:
         )
         normalized = payload["messages"]
         has_images = _has_image_parts(normalized)
-        if self.background and not (has_images and self.uses_model_card and has_prompt_token_endpoint) and any(
+        if self.background and not (has_images and self.responses_images) and any(
             not isinstance(message.get("content"), str) for message in normalized
         ):
             raise ValueError("后台 Chat 仅计量文本，图像须使用后台 Responses")
@@ -280,10 +295,10 @@ class APIProvider:
             if digest in self.counts:
                 self.counts.move_to_end(digest)
                 return self.counts[digest]
-            if has_images and self.uses_model_card and has_prompt_token_endpoint:
+            if has_images and self.responses_images:
                 count = await count_image_prompt_tokens(
                     self.client, self.config["model"], normalized, enable_thinking=thinking,
-                    reasoning_efforts=self.reasoning_efforts,
+                    reasoning_efforts=self.reasoning_efforts, schema=schema,
                 )
             elif has_prompt_token_endpoint and all(isinstance(message.get("content"), str) for message in normalized):
                 result = await response_json(
@@ -300,8 +315,8 @@ class APIProvider:
             return count
 
     async def prefill(self, messages):
-        if self.background:
-            if await self.count_tokens(messages) + 1 > self.capacity_window:
+        if self.background or (self.responses_images and _has_image_parts(messages)):
+            if await self.count_tokens(messages) + 1 > (self.image_provider or self).capacity_window:
                 raise ContextWindowExceeded("重建原文超出API窗口预算")
             return True
         await self.ensure_capacity()
@@ -312,6 +327,10 @@ class APIProvider:
 
     async def summarize(self, messages, *, max_tokens=None):
         budget = self.config.get("compaction_max_tokens", 2048) if max_tokens is None else max_tokens
+        if self.responses_images and _has_image_parts(messages):
+            return await self.generate_text(
+                messages, max_tokens=budget, temperature=self.config.get("summary_temperature", 0.2)
+            )
         count = await self.count_tokens(messages)
         if count + budget > self.capacity_window:
             raise ContextWindowExceeded("API压缩输入超窗")
@@ -327,6 +346,9 @@ class APIProvider:
         enable_thinking = self._thinking(enable_thinking)
         schema = Reply.model_json_schema()
         schema["properties"]["reply_to"] |= {"items": {"type": "string", "enum": [event_id]}, "maxItems": 1}
+        if self.responses_images and _has_image_parts(messages):
+            value = await self.generate_json(messages, schema, max_tokens=budget, enable_thinking=enable_thinking)
+            return validate_reply(json.dumps(value, ensure_ascii=False), character, event_id, source_text)
         count = await self.count_tokens(messages, enable_thinking=enable_thinking, schema=schema)
         if count + budget > self.capacity_window:
             raise ContextWindowExceeded("输入超出API窗口预算；禁止静默丢弃历史")
@@ -348,12 +370,13 @@ class APIProvider:
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("文本输出预算须为正整数")
         normalized = single_system_messages(provider_identity_messages(self, messages))
-        image_prompt = self.uses_model_card and _has_image_parts(normalized)
+        image_prompt = self.responses_images and _has_image_parts(normalized)
         thinking = self._thinking(enable_thinking, default=True if image_prompt else None)
-        count = await self.count_tokens(messages, enable_thinking=thinking)
+        target = self.image_provider if image_prompt and self.image_provider is not None else self
+        count = await target.count_tokens(normalized if image_prompt else messages, enable_thinking=thinking)
         if use_remaining_window:
-            max_tokens = min(max_tokens, self.capacity_window - count)
-        if max_tokens < 1 or count + max_tokens > self.capacity_window:
+            max_tokens = min(max_tokens, target.capacity_window - count)
+        if max_tokens < 1 or count + max_tokens > target.capacity_window:
             raise ContextWindowExceeded("文本输入超出API窗口预算；禁止静默丢弃数据")
         if on_stage:
             on_stage("generating")
@@ -361,12 +384,12 @@ class APIProvider:
             resolved_temp = temperature if temperature is not None else self.config.get("temperature")
             timeout = self.config.get("prefill_timeout_seconds", 600)
             content, usage = await generate_image_text(
-                self.client,
-                self.config["model"],
+                target.client,
+                target.config["model"],
                 normalized,
                 max_tokens,
                 enable_thinking=thinking,
-                reasoning_efforts=self.reasoning_efforts,
+                reasoning_efforts=target.reasoning_efforts,
                 thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
                 temperature=resolved_temp,
                 on_content=on_content,
@@ -375,7 +398,7 @@ class APIProvider:
             if not content.strip():
                 raise ValueError("API未返回可见文本")
             actual_prompt = usage.get("prompt_tokens")
-            if type(actual_prompt) is int and actual_prompt + max_tokens > self.capacity_window:
+            if type(actual_prompt) is int and actual_prompt + max_tokens > target.capacity_window:
                 raise ContextWindowExceeded("API文本实际计量超窗；未采用结果")
             self.last_finish_reason = "stop"
             self.last_content = content
@@ -432,10 +455,8 @@ class APIProvider:
         return messages
 
     async def count_json_tokens(self, messages, schema, *, max_tokens):
-        """Size a text JSON request before selecting history or a source chunk."""
+        """Size a JSON request before selecting history or a source chunk."""
         messages = self.prepare_json_messages(messages, schema, max_tokens=max_tokens)
-        if _has_image_parts(messages):
-            raise ValueError("图像输入须由 Responses 计量")
         return await self.count_tokens(messages, schema=schema)
 
     async def generate_json(self, messages, schema, *, max_tokens, on_content=None, use_remaining_window=False,
@@ -445,14 +466,25 @@ class APIProvider:
         self.last_usage = {}
         self.last_content_characters = None
         messages = self.prepare_json_messages(messages, schema, max_tokens=max_tokens)
-        if self.background and any(isinstance(message["content"], list) for message in messages):
+        if (self.responses_images and _has_image_parts(messages)) or (
+            self.background and any(isinstance(message["content"], list) for message in messages)
+        ):
             thinking = self._thinking(enable_thinking, default=True)
+            target = self.image_provider or self
+            if not self.background:
+                await target.ensure_capacity()
+                if temperature is None:
+                    temperature = self.config.get("temperature", 0.7)
             value, self.last_usage = await generate_image_json(
-                self.client, self.config["model"], messages, schema, max_tokens,
+                target.client, target.config["model"], messages, schema, max_tokens,
                 enable_thinking=thinking, thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
-                reasoning_efforts=await self.reasoning_levels() if thinking else (),
+                reasoning_efforts=await target.reasoning_levels() if thinking else (),
+                on_content=on_content, temperature=temperature,
+                context_window=None if self.background else target.capacity_window,
+                use_remaining_window=use_remaining_window,
             )
             self.last_finish_reason = "stop"
+            self.last_tokens = self.last_usage["prompt_tokens"]
             self.last_content = json.dumps(value, ensure_ascii=False)
             self.last_content_characters = len(self.last_content)
             return value

@@ -1,14 +1,17 @@
 """Background language-model turns. The caller owns tools, history and side effects."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from weakref import WeakKeyDictionary
 
 import httpx
 
+from ...core.errors import ContextWindowExceeded
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
 from ...core.sse import event_data
@@ -159,14 +162,18 @@ def _convert_multimodal_messages(messages):
     return items
 
 
-def _image_payload(model, messages, enable_thinking, reasoning_efforts):
+def _image_payload(model, messages, enable_thinking, reasoning_efforts, schema=None):
     payload = {"model": model, "input": _convert_multimodal_messages(messages), "store": False}
+    if schema is not None:
+        payload["text"] = {"format": {
+            "type": "json_schema", "name": "frame_observation", "schema": deepcopy(schema), "strict": True,
+        }}
     return payload | reasoning_options(enable_thinking, reasoning_efforts, responses=True)
 
 
-async def count_image_prompt_tokens(client, model, messages, *, enable_thinking=None, reasoning_efforts=()):
+async def count_image_prompt_tokens(client, model, messages, *, enable_thinking=None, reasoning_efforts=(), schema=None):
     """Count prompt tokens for image-bearing messages via POST responses/prompt_tokens."""
-    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts)
+    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts, schema)
     measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=10)
     count = measured.get("count")
     if type(count) is not int or count < 1:
@@ -213,6 +220,8 @@ async def read_responses_text_stream(response, on_content, max_tokens):
     if any(type(count) is not int or count < 0 for count in tokens.values()):
         raise ValueError("后台 Responses 未返回有效图文用量")
     text = "".join(chunks)
+    if text and text.strip() != turn.text:
+        raise ValueError("Responses 流式增量与最终正文不一致")
     if not text and turn.text:
         text = turn.text
         on_content(text)
@@ -231,26 +240,41 @@ async def generate_image_text(
     temperature=None,
     on_content=None,
     timeout=None,
+    schema=None,
+    context_window=None,
+    use_remaining_window=False,
 ):
     """Generate visible natural text for multimodal messages via POST responses (SSE when on_content is set)."""
-    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts)
+    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts, schema)
     payload["max_output_tokens"] = max_tokens
     if enable_thinking:
         payload["thinking_token_budget"] = (
             thinking_tokens
-            if type(thinking_tokens) is int and thinking_tokens > 0
+            if type(thinking_tokens) is int and thinking_tokens >= 0
             else thinking_budget(max_tokens)
         )
     if temperature is not None:
         payload["temperature"] = temperature
     await prepare_model_request()
     reservation = None
-    if current_meter.get() is not None:
+    if context_window is not None or current_meter.get() is not None:
         measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=timeout)
         count = measured.get("count")
         if type(count) is not int or count < 1:
             raise ValueError("后台 Responses 未返回有效的图文输入计量")
+        if context_window is not None and count + max_tokens > context_window:
+            if not use_remaining_window or count >= context_window:
+                raise ContextWindowExceeded("图文输入超出API窗口预算")
+            max_tokens = payload["max_output_tokens"] = context_window - count
+            if enable_thinking:
+                payload["thinking_token_budget"] = min(payload["thinking_token_budget"], thinking_budget(max_tokens))
         reservation = reserve_generation(count, max_tokens)
+
+    def settle(tokens):
+        if context_window is not None and tokens["prompt_tokens"] + max_tokens > context_window:
+            raise ContextWindowExceeded("图文实际计量超窗；未采用结果")
+        settle_generation(reservation, tokens)
+
     mark_model_request()
     if on_content is None:
         try:
@@ -264,7 +288,7 @@ async def generate_image_text(
         tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
         if any(type(count) is not int or count < 0 for count in tokens.values()):
             raise ValueError("后台 Responses 未返回有效图文用量")
-        settle_generation(reservation, tokens)
+        settle(tokens)
         return _turn(data, set(), max_tokens).text, tokens
 
     stream_payload = payload | {"stream": True}
@@ -283,41 +307,20 @@ async def generate_image_text(
             raise
         mark_model_request()
         text, tokens = await _stream_once()
-    settle_generation(reservation, tokens)
+    settle(tokens)
     return text, tokens
 
 
 async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens,
-                              enable_thinking=True, reasoning_efforts=()):
-    """Read already bounded inline images through the background renderer."""
-    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts) | {
-        "max_output_tokens": max_tokens,
-        "text": {"format": {"type": "json_schema", "name": "frame_observation", "schema": schema, "strict": True}},
-    }
-    if enable_thinking:
-        payload["thinking_token_budget"] = thinking_tokens
-    await prepare_model_request()
-    reservation = None
-    if current_meter.get() is not None:
-        measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload)
-        count = measured.get("count")
-        if type(count) is not int or count < 1:
-            raise ValueError("后台 Responses 未返回有效的图文输入计量")
-        reservation = reserve_generation(count, max_tokens)
-    mark_model_request()
-    try:
-        data = await response_json(client, "POST", "responses", payload=payload)
-    except InferenceQueueBusy as error:
-        if not await defer_background_request(error.retry_after):
-            raise
-        mark_model_request()
-        data = await response_json(client, "POST", "responses", payload=payload)
-    usage = data.get("usage") or {}
-    tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
-    if any(type(count) is not int or count < 0 for count in tokens.values()):
-        raise ValueError("后台 Responses 未返回有效图文用量")
-    settle_generation(reservation, tokens)
-    return parse_json_object(_turn(data, set(), max_tokens).text), tokens
+                              enable_thinking=True, reasoning_efforts=(), on_content=None,
+                              temperature=None, context_window=None, use_remaining_window=False):
+    """Use the same image transport and metering as visible text, with the JSON format attached."""
+    text, tokens = await generate_image_text(
+        client, model, messages, max_tokens, schema=schema, enable_thinking=enable_thinking,
+        thinking_tokens=thinking_tokens, reasoning_efforts=reasoning_efforts, on_content=on_content,
+        temperature=temperature, context_window=context_window, use_remaining_window=use_remaining_window,
+    )
+    return parse_json_object(text), tokens
 
 
 class _ModelCard:
@@ -402,7 +405,9 @@ class ResponsesClient:
         budget = self.config.max_output_tokens if max_output_tokens is None else max_output_tokens
         if type(budget) is not int or budget <= 0:
             raise ValueError("Responses 输出额度须为正整数")
-        definitions = list(tools)
+        # Freeze caller-owned history and tool schemas before the first await.
+        # The metered request must also be the one sent after admission or a queue retry.
+        input, definitions, tool_choice = deepcopy((input, list(tools), tool_choice))
         names = set()
         for tool in definitions:
             if not isinstance(tool, dict) or tool.get("type") != "function" or not isinstance(tool.get("name"), str):
@@ -439,13 +444,16 @@ class ResponsesClient:
         return await self._measure(payload)
 
     async def _measure(self, payload):
-        if self._last_token_count is not None and self._last_token_count[0] == payload:
+        # JSON schema field order can affect rendered tool tokens. Do not retain
+        # conversation text or inline images in the count cache.
+        key = hashlib.sha256(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()).digest()
+        if self._last_token_count is not None and self._last_token_count[0] == key:
             return self._last_token_count[1]
         measured = await response_json(self.client, "POST", "responses/prompt_tokens", payload=payload)
         count = measured.get("count")
         if type(count) is not int or count < 1:
             raise ValueError("后台 Responses 未实报有效输入计量")
-        self._last_token_count = payload, count
+        self._last_token_count = key, count
         return count
 
     async def create(self, input, *, defer_queue_busy=True, **options):

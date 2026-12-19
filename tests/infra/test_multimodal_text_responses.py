@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,12 +14,19 @@ import pytest
 from tuber_studio.core.errors import ContextWindowExceeded
 from tuber_studio.core.meter import GenerationMeter
 from tuber_studio.core.turns import operation_ticket
-from tuber_studio.infra.inference.api_providers import APIProvider, _has_image_parts
+from tuber_studio.infra.inference.api_providers import (
+    APIProvider,
+    _has_image_parts,
+    create_chat_llm,
+    create_llm,
+)
 from tuber_studio.infra.inference.responses_provider import (
     IncompleteResponseOutput,
     count_image_prompt_tokens,
     generate_image_text,
 )
+from tuber_studio.infra.inference.video_vision import ApiVideoEvidenceProvider
+from tuber_studio.live.scene import LiveScene
 from tuber_studio.operations.kernel.models import BrowsingPolicy
 from tuber_studio.operations.kernel.turns import OperationTurns
 
@@ -198,12 +208,14 @@ async def test_api_provider_routes_multimodal_count_and_text_to_responses(settin
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_multimodal_override_matches_preflight_and_metered_json(settings, runtime, enabled):
+@pytest.mark.parametrize("background", [False, True])
+async def test_multimodal_override_matches_preflight_and_metered_json(settings, runtime, enabled, background):
     calls = []
 
     def handler(request):
         body = json.loads(request.content)
         calls.append((request.url.path.rsplit("/", 1)[-1], body))
+        assert "/responses" in request.url.path
         if request.url.path.endswith("/prompt_tokens"):
             return httpx.Response(200, json={"count": 100 if body["chat_template_kwargs"]["enable_thinking"] else 80})
         return httpx.Response(200, json={
@@ -216,7 +228,7 @@ async def test_multimodal_override_matches_preflight_and_metered_json(settings, 
     provider = APIProvider(settings.data["omni"] | {
         "enable_thinking": not enabled, "context_source": "model_card",
         "prompt_token_endpoint": True, "thinking_token_limit": 13,
-    }, background=True)
+    }, background=background)
     provider.adopt_model_card({"max_model_len": 40960, "reasoning_efforts": ["low", "high"]})
     await provider.close()
     messages = _multimodal_messages()
@@ -245,6 +257,101 @@ async def test_multimodal_override_matches_preflight_and_metered_json(settings, 
             assert body["thinking_token_budget"] == 13
         else:
             assert "thinking_token_budget" not in body
+
+
+async def test_foreground_image_json_stream_uses_rendered_schema_and_remaining_window(settings):
+    requests, emitted = [], []
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    answer = '{"ok":true}'
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["text"]["format"]["schema"] == schema
+        assert body["reasoning"] == {"effort": "high"}
+        if request.url.path.endswith("/responses/prompt_tokens"):
+            return httpx.Response(200, json={"count": 3996})
+        assert request.url.path.endswith("/responses") and body["stream"]
+        completed = {
+            "id": "reply", "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}],
+            "usage": {"input_tokens": 3996, "output_tokens": 6},
+        }
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse_bytes([
+            ("response.output_text.delta", {"type": "response.output_text.delta", "delta": answer}),
+            ("response.completed", {"type": "response.completed", "response": completed}),
+        ]))
+
+    provider = create_chat_llm(settings)
+    provider.adopt_model_card({"max_model_len": 4096, "reasoning_efforts": ["high"]})
+    await provider.close()
+    async with httpx.AsyncClient(base_url="https://api.test/llm/v1/", transport=httpx.MockTransport(handler)) as client:
+        provider.client = client
+        result = await provider.generate_assistant_json(
+            _multimodal_messages(), schema, max_tokens=512, on_content=emitted.append, temperature=0.4
+        )
+    assert result == {"ok": True} and emitted == [answer]
+    assert requests[0]["input"] == requests[1]["input"]
+    assert requests[1]["max_output_tokens"] == 100 and requests[1]["thinking_token_budget"] == 25
+    assert requests[1]["temperature"] == 0.4
+    assert provider.last_usage == {"prompt_tokens": 3996, "completion_tokens": 6}
+
+
+async def test_omni_routes_images_to_metered_engine_before_generation_and_keeps_text_native(settings, monkeypatch):
+    paths, clients = [], []
+    settings.data["omni"].update(base_url="https://api.test/v1", model="voice", responses_model="vision")
+
+    def handler(request):
+        paths.append(request.url.path)
+        image = request.url.path.startswith("/llm/")
+        model = "vision" if image else "voice"
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{
+                "id": model, "max_model_len": 8192 if image else 4096, "reasoning_efforts": ["high"] if image else []
+            }]})
+        body = json.loads(request.content)
+        assert body["model"] == model
+        if request.url.path.endswith("/prompt_tokens"):
+            return httpx.Response(200, json={"count": 5000 if image else 100})
+        if image:
+            assert request.url.path == "/llm/v1/responses"
+            assert body["reasoning"] == {"effort": "high"}
+            return httpx.Response(200, json={
+                "id": "reply", "status": "completed",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"ok":true}'}]}],
+                "usage": {"input_tokens": 5000, "output_tokens": 7},
+            })
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": "text"}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 5},
+        })
+
+    real = httpx.AsyncClient
+
+    def client(**options):
+        clients.append(real(**options, transport=httpx.MockTransport(handler)))
+        return clients[-1]
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    provider = create_llm(settings)
+    plain = [{"role": "user", "content": "hello"}]
+    try:
+        assert await provider.generate_text(plain, max_tokens=128) == "text"
+        assert await provider.count_tokens(_multimodal_messages()) == 5000
+        assert await provider.generate_text(_multimodal_messages(), max_tokens=128) == '{"ok":true}'
+        assert await provider.generate_json(_multimodal_messages(), {"type": "object"}, max_tokens=128) == {"ok": True}
+        assert provider.last_usage == {"prompt_tokens": 5000, "completion_tokens": 7}
+        assert provider.capacity_window == 4096
+        assert await provider.count_tokens(plain) == 100
+    finally:
+        await provider.close()
+    assert len(clients) == 2 and all(c.is_closed for c in clients)
+    assert paths == [
+        "/v1/models", "/v1/chat/prompt_tokens", "/v1/chat/completions",
+        "/llm/v1/models", "/llm/v1/responses/prompt_tokens", "/llm/v1/responses",
+        "/llm/v1/responses/prompt_tokens", "/llm/v1/responses",
+    ]
 
 
 async def test_api_provider_keeps_text_only_messages_on_chat_completions(settings, monkeypatch):
@@ -489,6 +596,20 @@ async def test_generate_image_text_streams_incrementally_and_settles_meter(runti
         (
             200,
             {"content-type": "text/event-stream"},
+            _sse_bytes([
+                ("response.output_text.delta", {"type": "response.output_text.delta", "delta": "半句"}),
+                ("response.completed", {"type": "response.completed", "response": {
+                    "id": "resp_stream", "status": "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "半句话"}]}],
+                    "usage": {"input_tokens": 20, "output_tokens": 3},
+                }}),
+            ]),
+            ValueError,
+            "正文不一致",
+        ),
+        (
+            200,
+            {"content-type": "text/event-stream"},
             _sse_bytes(
                 [
                     (
@@ -585,3 +706,45 @@ async def test_generate_image_text_stream_propagates_cancellation(runtime):
     budget = runtime.browsing_repository.round(row["id"])["budget"]
     assert budget["model_calls"] == 1
     assert budget["output_tokens"] == 128
+
+
+@pytest.mark.parametrize("has_usage", [True, False])
+async def test_live_scene_uses_one_metered_image_generation_without_native_retry(settings, monkeypatch, has_usage):
+    settings.data["omni"].update(base_url="https://api.test/v1", model="voice", responses_model="vision")
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "vision", "max_model_len": 8192}]})
+        body = json.loads(request.content)
+        assert body["model"] == "vision" and body["input"][-1]["content"][0]["type"] == "input_image"
+        assert body["text"]["format"]["schema"]["properties"]["reply_to"]["items"]["enum"] == ["event"]
+        if request.url.path.endswith("/prompt_tokens"):
+            return httpx.Response(200, json={"count": 285})
+        return httpx.Response(200, json={
+            "id": "scene", "status": "completed",
+            "output": [{"type": "message", "content": [{
+                "type": "output_text", "text": '{"spoken_text":"看见了。","reply_to":["event"]}'
+            }]}],
+            "usage": {"input_tokens": 285, "output_tokens": 20} if has_usage else {},
+        })
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(handler)))
+    llm = create_llm(settings)
+    vision = ApiVideoEvidenceProvider(SimpleNamespace(llm=llm), {"model": "vision", "base_url": "https://api.test/v1"}, background=True)
+    png = base64.b64decode(TINY_PNG_URI.partition(",")[2])
+    scene = LiveScene("session", time.monotonic(), "桌面", png, "image/png", 1, 1)
+    args = (scene, [{"role": "user", "content": "看得到吗？"}], {"max_tokens": 128}, "event")
+    try:
+        if has_usage:
+            assert (await vision.generate_live_reply(*args)).spoken_text == "看见了。"
+            assert llm.last_usage == {"prompt_tokens": 285, "completion_tokens": 20}
+        else:
+            with pytest.raises(ValueError, match="图文用量"):
+                await vision.generate_live_reply(*args)
+    finally:
+        await vision.close()
+        await llm.close()
+    assert paths == ["/llm/v1/models", "/llm/v1/responses/prompt_tokens", "/llm/v1/responses"]
