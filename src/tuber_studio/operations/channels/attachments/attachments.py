@@ -119,7 +119,7 @@ def decision(runtime, channel, row, ref):
                 current = (
                     image_permissions(runtime.store)[0]
                     and catalog
-                    and catalog.read(job["asset_id"], row["character_id"])["asset"]["sha256"]
+                    and catalog.require_usage(job["asset_id"], **ImageScope(**scope).gallery_scope())["sha256"]
                 ) == job["asset_sha256"]
             except (LookupError, ValueError, OSError):
                 current = False
@@ -137,7 +137,7 @@ def decision(runtime, channel, row, ref):
         try:
             catalog = runtime.operation_images.catalog
             current = (image_permissions(runtime.store)[0] and catalog
-                       and catalog.read(job["asset_id"], row["character_id"])["asset"]["sha256"]) == job["asset_sha256"]
+                       and catalog.require_usage(job["asset_id"], **ImageScope(**scope).gallery_scope())["sha256"]) == job["asset_sha256"]
         except (LookupError, ValueError, OSError):
             current = False
         if not current:
@@ -224,9 +224,10 @@ def validate_comment_attachment_permissions(store, catalog, row, ref, *, runtime
     if not ref or not isinstance(ref, dict) or "asset_id" not in ref or catalog is None:
         return True, None
     try:
-        asset = catalog.resolve(ref["asset_id"], row["character_id"])
+        scope = ImageScope(**image_scope("browsing", row))
+        asset = catalog.require_usage(ref["asset_id"], **scope.gallery_scope())
     except (LookupError, ValueError, OSError):
-        return True, None
+        return False, "所选图片或授权已变化，请重新选图"
     return comment_attachment_allowed(store, row.get("account_id"), asset, runtime=runtime)
 
 
@@ -259,7 +260,8 @@ def checked_image(catalog, ref, character, *, runtime=None, scope=None):
         }
     if not isinstance(ref, dict) or set(ref) != {"asset_id", "sha256"} or catalog is None:
         raise ValueError("配图须使用已登记的工件及内容指纹")
-    image = catalog.read(ref["asset_id"], character)
+    audience = ImageScope.model_validate(scope).gallery_scope() if scope else None
+    image = catalog.read(ref["asset_id"], character, audience=audience)
     if image["asset"]["sha256"] != ref["sha256"]:
         raise ValueError("配图与审核的内容指纹不符")
     return image
@@ -293,7 +295,7 @@ def comment_payload(row, runtime=None, channel="comments"):
 def comment_image(catalog, payload, character, *, runtime=None, scope=None):
     if "meme_id" in payload:
         return checked_image(
-            catalog, {"asset_id": payload["meme_id"], "sha256": payload["asset_sha256"]}, character
+            catalog, {"asset_id": payload["meme_id"], "sha256": payload["asset_sha256"]}, character, scope=scope
         )
     if "artifact_id" in payload:
         return checked_image(

@@ -153,7 +153,7 @@ async def reconcile_intent(publisher, identity):
                 row = publisher.browsing.repo.decode(
                     publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
                 )
-                record_comment_image(publisher.browsing.comments.memes, row, payload, receipt)
+                record_comment_image(publisher.browsing.comments, row, payload, receipt)
         if status == "pending_recheck" and hasattr(publisher, "schedule_visibility_recheck"):
             publisher.schedule_visibility_recheck(identity, delay=0)
 

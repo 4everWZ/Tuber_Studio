@@ -213,6 +213,18 @@ async def test_text_plus_one_image_has_one_final_scene2_post_and_keeps_caption(d
     ) == [{"asset_id": asset["asset_id"]}]
 
 
+async def test_dynamic_gallery_ref_uses_submitted_image_for_receipt(dynamic_memes):
+    service, catalog, asset, state, _ = dynamic_memes
+    identity = await draft(dynamic_memes)
+    # Workstation gallery attachments bind a reference, without the legacy manual meme_id column.
+    service.store.execute("UPDATE dynamic_posts SET meme_id=NULL WHERE id=?", (identity,))
+    result = await service.publish(identity)
+    assert result["status"] == "published" and result["illustration"]["asset_id"] == asset["asset_id"]
+    service._status(identity, "published", receipt=result["receipt"])
+    [used] = catalog.recent_usage(channel="dynamics")
+    assert used["asset_id"] == asset["asset_id"] and len(posts(state)) == 1
+
+
 async def test_review_omission_retains_image_null_clears_and_text_path_stays_scene1(dynamic_memes):
     service, _, asset, state, _ = dynamic_memes
     identity = await draft(dynamic_memes)
@@ -435,10 +447,29 @@ async def test_dynamic_selector_attaches_to_the_unchanged_caption(dynamic_memes)
     assert json.loads(calls[0][0][1]["content"])["mode"] == "dynamic"
 
 
+async def test_replacing_the_selected_picture_does_not_transfer_the_favorite_intent(dynamic_memes, settings):
+    service, catalog, asset, state, _ = dynamic_memes
+    replacement = await catalog.register(
+        "whale", (settings.root / "assets/whale/gift.gif").read_bytes(), title="审核换图",
+        emotions=["cheerful"], source={"kind": "user_upload", "author": "fixture"}, license={"name": "fixture"},
+    )
+    service.store.set("illustration_policy", {"use_memes": True, "generate_images": False})
+    service.runtime.operation_llm.selection = {"asset_id": asset["asset_id"], "curation": "save"}
+    decision = await service.evaluate(manual=True)
+    identity = decision["post_id"]
+    assert service._post(identity)["meme_id"] == asset["asset_id"]
+    service.review(identity, "edit", meme_id=replacement["asset_id"])
+    service.review(identity, "approve")
+    await service.publish(identity)
+    [usage] = catalog.recent_usage()
+    assert len(posts(state)) == 1 and usage["asset_id"] == replacement["asset_id"]
+    assert not any(row["curation"]["favorite"] for row in catalog.management("whale"))
+
+
 @pytest.mark.parametrize("with_image", [False, True])
 @pytest.mark.parametrize("with_source", [False, True])
 async def test_valid_automatic_selection_posts_once_with_original_caption(dynamic_memes, with_image, with_source):
-    service, _, asset, state, memory = dynamic_memes
+    service, catalog, asset, state, memory = dynamic_memes
     if not with_source:
         service.mark_memory(memory, False)
     service.operations.configure({"enabled": True}, account_id="900", character=service.store.character())
@@ -446,7 +477,7 @@ async def test_valid_automatic_selection_posts_once_with_original_caption(dynami
     service.store.set("illustration_policy", {"use_memes": True, "generate_images": False})
     await service.set_policy({"enabled": True, "auto_publish": True})
     if with_image:
-        service.runtime.operation_llm.selection = {"asset_id": asset["asset_id"]}
+        service.runtime.operation_llm.selection = {"asset_id": asset["asset_id"], "curation": "save"}
     result = await service.evaluate()
     row = service._post(result["post_id"])
     assert row["status"] == "published" and row["content"] == CAPTION
@@ -455,4 +486,5 @@ async def test_valid_automatic_selection_posts_once_with_original_caption(dynami
     body = json.loads(posts(state)[0].content)["dyn_req"]
     assert body["scene"] == (2 if with_image else 1)
     assert body["content"]["contents"][0]["raw_text"] == CAPTION
+    assert bool(catalog.management("whale")[0]["curation"]["favorite"]) == with_image
     assert not service.store.all("SELECT * FROM meme_pins")

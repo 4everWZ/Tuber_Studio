@@ -7,6 +7,7 @@ from pydantic import Field, StrictBool, StringConstraints, model_validator
 from ...core.interaction import Action
 from ...core.models import InteractionSignals, StrictModel
 from ...core.social import Scope, SocialProfile
+from ...persona.assets.meme_selection import CurationChoice
 
 Key = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 
@@ -166,6 +167,7 @@ class Send(StrictModel):
 
 class Decision(StrictModel):
     action: Action
+    curation: CurationChoice = "auto"
     signals: InteractionSignals = Field(default_factory=InteractionSignals)
     meme_id: MemeId = ""
     text: str = Field(default="", max_length=4000)

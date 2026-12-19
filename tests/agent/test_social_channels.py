@@ -13,6 +13,7 @@ from tuber_studio.agent.social.service import SocialService
 from tuber_studio.app import create_app
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import Batch, Delivery, Inbound, Login, SocialAdapter, SocialProfile, Webhook
+from tuber_studio.persona.assets.meme_policy import CurationCommand, MemeGrant
 from tuber_studio.persona.interaction import Interaction
 
 
@@ -409,7 +410,7 @@ async def test_social_image_scope_draft_receipt_and_cooldown(images, monkeypatch
     draft = s.thread(key).messages[-1]
     assert draft.state == "draft" and draft.meme_id == image and draft.meme_url and not draft.text
     with monkeypatch.context() as override:
-        override.setattr("tuber_studio.agent.social.media.shortlist", lambda *args, **kwargs: [])
+        override.setattr("tuber_studio.agent.social.media.ranked_candidates", lambda *args, **kwargs: [])
         assert [item.meme_id for item in s.thread(key).media.candidates] == [image]
     with pytest.raises(ValueError):
         await s.send(key, Send(request_id="replace", draft_id=draft.id, reply_to=mid, text="替换为文字"))
@@ -464,7 +465,7 @@ async def test_automatic_image_never_adds_text_or_replays_event(images, monkeypa
 
     async def choose(payload):
         assert any(item["meme_id"] == image for item in payload["memes"])
-        return Decision(action="meme", meme_id=image, signals={"novelty": True})
+        return Decision(action="meme", meme_id=image, signals={"novelty": True}, curation="save")
 
     monkeypatch.setattr(s, "decide", choose)
     event = direct(text="我今天很开心")
@@ -477,6 +478,98 @@ async def test_automatic_image_never_adds_text_or_replays_event(images, monkeypa
     last = s.thread(key).messages[-1]
     assert last.state == state and last.meme_id == image and not last.text
     assert bool(s.runtime.pets.catalog.recent_usage(session_key=key)) == (state == "verified")
+    role = s.runtime.character["id"]
+    stored = next(item for item in s.runtime.pets.catalog.management(role) if item["asset_id"] == image)
+    assert stored["curation"]["favorite"] == (state == "verified")
+    assert stored["curation"]["uses"] == int(state == "verified")
+
+
+async def test_private_meme_is_selected_and_delivered_only_to_the_bound_peer(images, monkeypatch):
+    s, wire, _, _ = images
+    key, mid = receive(s, direct(text="我们的礼物梗呢"))
+    peer, other_mid = receive(s, direct("2").model_copy(update={"peer": "another", "sender": "another"}))
+    role = s.runtime.character["id"]
+    catalog = s.runtime.pets.catalog
+    scope = dict(channel="wire", account_id="bot", character_id=role, session_key=key)
+    content = (s.runtime.settings.root / "assets/whale/gift.gif").read_bytes()
+    item = await catalog.register(
+        role, content, title="我们的礼物梗", emotions=["cheerful"],
+        source={"kind": "user_upload", "author": "fixture"}, license={"name": "fixture"},
+        grant=MemeGrant(tier="private", usage_scope="interaction_only", **scope),
+    )
+    image = item["asset_id"]
+    assert image not in {option.meme_id for option in s.thread(peer).media.candidates}
+    with pytest.raises(ValueError):
+        await s.send(peer, Send(request_id="cross", reply_to=other_mid, meme_id=image))
+
+    async def decide(payload):
+        assert image in {entry["meme_id"] for entry in payload["memes"]}
+        return Decision(action="meme", meme_id=image, curation="save", signals={"desire": 0.8})
+
+    monkeypatch.setattr(s, "decide", decide)
+    await s.draft(key, mid)
+    draft = s.thread(key).messages[-1]
+    assert draft.meme_id == image and draft.meme_url
+    wire.result = "timeout"
+    await s.send(key, Send(request_id="origin", reply_to=mid, draft_id=draft.id, meme_id=image))
+    pending = s.thread(key).messages[-1]
+    assert pending.state == "uncertain" and not catalog.recent_usage(session_key=key)
+    assert len(wire.calls) == 1 and wire.calls[0].image.content == content
+
+    async def verify(session, packet, receipt):
+        assert packet.id == wire.calls[0].id and packet.image.meme_id == image
+        return Delivery(state="verified", receipt="verified-image")
+
+    monkeypatch.setattr(wire, "readback", verify)
+    restart = SocialService(s.runtime)
+    await restart.recheck(pending.id)
+    with pytest.raises(ValueError):
+        await restart.recheck(pending.id)
+    saved = next(row for row in catalog.management(role) if row["asset_id"] == image)
+    assert saved["curation"]["favorite"] and saved["curation"]["uses"] == 1
+    assert image not in {option.meme_id for option in restart.thread(peer).media.candidates}
+
+
+@pytest.mark.parametrize("owner_override", [False, True])
+async def test_archive_preserves_other_conversations_and_explicit_owner_choices(images, monkeypatch, owner_override):
+    s, wire, image, _ = images
+    role = s.runtime.character["id"]
+    catalog = s.runtime.pets.catalog
+    original, _ = receive(s, direct())
+    for i in range(2):
+        catalog.record_usage(
+            image, character_id=role, account_id="bot", channel="wire", session_key=original,
+            receipt_key=f"original-{i}", private=True,
+        )
+    key, mid = receive(s, direct("other", "开心呀").model_copy(update={"peer": "peer", "sender": "peer"}))
+
+    async def decide(payload):
+        entry = next(item for item in payload["memes"] if item["meme_id"] == image)
+        assert entry["labels"]["favorite"] and "familiar_here" not in entry["labels"]
+        assert not {"curation", "group", "uses", "reason", "session_key"}.intersection(entry["labels"])
+        return Decision(action="meme", meme_id=image, curation="archive", signals={"novelty": True})
+
+    monkeypatch.setattr(s, "decide", decide)
+    await s.draft(key, mid)
+    draft = s.thread(key).messages[-1]
+    if owner_override:
+        catalog.curate(image, CurationCommand(character_id=role, action="favorite", group="手工整理"))
+    await s.send(key, Send(request_id="archive", reply_to=mid, draft_id=draft.id, meme_id=image))
+    saved = next(row for row in catalog.management(role) if row["asset_id"] == image)["curation"]
+    assert saved["uses"] == 3 and saved["favorite"] is owner_override
+    assert saved["group"] == ("手工整理" if owner_override else "归档")
+    assert len(wire.calls) == 1 and len(catalog.recent_usage(session_key=original)) == 2
+
+
+async def test_gallery_revoke_during_send_blocks_before_transport(images):
+    s, wire, image, _ = images
+    key, mid = receive(s, direct())
+    catalog = s.runtime.pets.catalog
+    command = CurationCommand(character_id=s.runtime.character["id"], action="revoke")
+    wire.change = lambda: catalog.curate(image, command)
+    await s.send(key, Send(request_id="revoked", reply_to=mid, meme_id=image))
+    assert not wire.calls and not catalog.recent_usage(session_key=key)
+    assert s.thread(key).messages[-1].state == "rejected"
 
 
 async def test_scoped_media_profile_is_rechecked_at_submission(images, monkeypatch):

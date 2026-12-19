@@ -1,9 +1,21 @@
-"""Attachment capability for a Bilibili comment destination."""
+"""Attachment capability and audience for operations destinations."""
 
 from ....core.channel_plugins import VIDEO_COMMENT_CHANNEL
 from ....infra.platforms.bilibili.account import account_comment_capabilities
+from ....persona.assets.meme_selection import usage_scope
+from ....persona.assets.visual_director import canonical_visual_channel_id
 
 ANIMATED_MIMES = frozenset({"image/gif"})
+
+
+def message_scope(row):
+    return usage_scope(
+        canonical_visual_channel_id("direct_message"), row["account_id"], row["character_id"], row["platform_user_id"],
+    ) | {"private": True}
+
+
+def dynamic_scope(row):
+    return usage_scope("dynamics", row["account_id"], row["character_id"])
 
 
 def video_top_level_images(resource, root, parent):
@@ -60,6 +72,9 @@ def comment_attachment_allowed(store, account_id, image_or_asset, *, runtime=Non
             VIDEO_COMMENT_CHANNEL, account_id=str(account_id or ""), position="video_top_level",
         )
         mime = image_or_asset.get("mime_type") or (image_or_asset.get("image_info") or {}).get("mime_type")
+        scope = (image_or_asset.get("asset") or image_or_asset).get("usage_scope")
+        if scope and (not profile or scope not in profile.allowed_meme_scopes):
+            return False, "当前评论位置未授权使用此表情"
         if not profile or not profile.max_attachments or not profile.supports_image_with_text or (
             mime and not profile.allows_image(mime, with_text=True, size=len(image_or_asset.get("content") or b""))
         ):

@@ -25,6 +25,12 @@ def test_social_state_has_one_sql_owner_and_no_chat_dependency():
                     assert relative == "persona/interaction_ledger.py", relative
                 if "public_expression_claims" in sql:
                     assert relative == "operations/kernel/public_expression.py", relative
+                if "meme_preferences" in sql:
+                    assert relative in {"persona/assets/memes.py", "persona/assets/meme_curation.py"}, relative
+                if "meme_grants" in sql:
+                    assert relative in {
+                        "persona/assets/memes.py", "persona/assets/meme_curation.py", "persona/assets/gallery_search.py",
+                    }, relative
                 if "operator_chat_turns" in sql or "operator_conversation:" in sql:
                     assert not relative.startswith(("operations/", "persona/interaction", "agent/social/")), (
                         relative

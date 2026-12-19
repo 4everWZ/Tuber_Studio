@@ -13,6 +13,7 @@ from ..attachments import (
     row_ref,
 )
 from ..attachments import decision as image_decision
+from ..attachments.usage import message_scope
 from .media import check_direct_image, draft_body
 
 
@@ -70,7 +71,8 @@ class DirectMessagesReviewMixin:
         if meme_id and action != "reject":
             if not self.memes:
                 raise ValueError("表情组件尚未启用")
-            check_direct_image(self, row, self.memes.read(meme_id, row["character_id"]), with_text=False)
+            image = self.memes.read(meme_id, row["character_id"], audience=message_scope(row))
+            check_direct_image(self, row, image, with_text=False)
         if action == "copy" and row["status"] not in {"approved", "copied"}:
             raise ValueError("请先审核私信，再复制")
         text = text if text is not None else row["text"]
@@ -80,7 +82,7 @@ class DirectMessagesReviewMixin:
         ]
         owner = f"dm-draft:{identity}"
         if meme_id and action != "reject":
-            self.memes.pin(meme_id, row["character_id"], owner)
+            self.memes.pin(meme_id, row["character_id"], owner, audience=message_scope(row))
         try:
             self.store.execute(
                 "UPDATE dm_drafts SET text=?,status=?,message_kind=?,meme_id=?,image_ref=?,error=NULL,updated_at=? WHERE id=?",

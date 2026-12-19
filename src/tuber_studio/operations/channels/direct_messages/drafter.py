@@ -13,7 +13,7 @@ from ....core.models import OperationReply, content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
 from ....core.turns import operation_ready_at
 from ....infra.inference.providers import public_error
-from ....persona.assets.meme_selection import select_meme
+from ....persona.assets.meme_selection import select_meme, selection_cues
 from ....persona.interaction import Interaction
 from ....persona.memory.projection import automatic_public_memory
 from ....persona.memory.relationship_world import interaction_view
@@ -595,18 +595,24 @@ class DirectMessagesDrafterMixin:
                 shared = self._check_sharing(draft, check)
                 if shared:
                     preserve_attachments = False
+                if (signals := getattr(reply, "interaction", None)) and signals.desire is not None:
+                    event.setdefault("interaction", {})["expression_desire"] = signals.desire
                 if (reply and not shared and not preserve_attachments and draft["source_kind"] == "message" and can_react
                         and (not workstation_image_decisions(self.runtime) or
                              interaction.decide(**turn, reply=reply.spoken_text, preview=True).action == "silence")):
                     try:
                         selected = await select_meme(
-                            self.runtime, self.memes, character, event, reply.spoken_text, usage=message_scope(draft),
+                            self.runtime, self.memes, character, event, reply.spoken_text,
+                            usage=message_scope(draft), profile=profile,
                         )
                         if selected:
                             if not effective_illustration_policy(self.store).use_memes:
                                 raise ValueError("图库已关闭")
-                            check_direct_image(self, draft, self.memes.read(selected["asset_id"], character), with_text=False)
-                        check["meme_selection"] = {"state": "selected" if selected else "text"}
+                            image = self.memes.read(selected["asset_id"], character, audience=message_scope(draft))
+                            check_direct_image(self, draft, image, with_text=False)
+                        check["meme_selection"] = (
+                            {"state": "selected", **selected.get("selection", {})} if selected else {"state": "text"}
+                        )
                     except Exception:
                         selected = None
                         check["meme_selection"] = {"state": "failed", "reason": "表情选择无效，保留待审文字"}
@@ -654,7 +660,8 @@ class DirectMessagesDrafterMixin:
                 ref = queue_image(self.runtime, "messages", draft,
                                   {("incoming" if draft["source_kind"] == "message" else "public_comment"): source["content"],
                                    "recipient_uid": draft["platform_user_id"],
-                                   "reply_incoming_ids": reply_ids}, reply.spoken_text)
+                                   "reply_incoming_ids": reply_ids,
+                                   "interaction": selection_cues(event.get("interaction"))}, reply.spoken_text)
             self.store.execute(
                 "UPDATE dm_drafts SET status=?,resume_pending=0,next_attempt_at=0,text=?,answer_check=?,model=?,"
                 "image_ref=?,message_kind=?,meme_id=?,error=NULL,updated_at=? WHERE id=?",
@@ -672,8 +679,7 @@ class DirectMessagesDrafterMixin:
             )
             if selected:
                 owner = f"dm-draft:{identity}"
-                self.memes.read(selected["asset_id"], character)
-                self.memes.pin(selected["asset_id"], character, owner)
+                self.memes.pin(selected["asset_id"], character, owner, audience=message_scope(draft))
                 try:
                     self.store.execute(
                         "UPDATE dm_drafts SET message_kind='image',meme_id=? WHERE id=?",
@@ -890,7 +896,8 @@ class DirectMessagesDrafterMixin:
         text = draft_body(candidate["text"], image_only=bool(meme_id))
         owner = f"dm-draft:{identity}"
         if meme_id:
-            self.memes.pin(meme_id, prepared.character, owner)
+            draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+            self.memes.pin(meme_id, prepared.character, owner, audience=message_scope(draft))
         try:
             self.store.execute(
                 "UPDATE dm_drafts SET text=?,message_kind=?,meme_id=?,status='pending_review',error=NULL,updated_at=? WHERE id=?",

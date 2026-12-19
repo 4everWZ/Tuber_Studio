@@ -133,9 +133,7 @@ class Dynamics(
             if isinstance(illustration, dict) and illustration.get("asset_id"):
                 if not self.memes:
                     raise ValueError("表情组件尚未启用")
-                asset = self.memes.resolve(illustration["asset_id"], row["character_id"])
-                if asset.get("usage_scope", "all_channels") != "all_channels":
-                    raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
+                self._dynamic_asset(row, illustration["asset_id"])
         if action == "copy":
             if illustration or meme_id or row["comment_card"]:
                 raise ValueError("图文动态不能复制成纯文字，请审核后发布图文")
@@ -159,19 +157,14 @@ class Dynamics(
         if meme_id and action != "reject":
             if not self.memes:
                 raise ValueError("表情组件尚未启用")
-            resolved = self.memes.resolve(meme_id, row["character_id"])
-            if resolved.get("usage_scope", "all_channels") != "all_channels":
-                raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
+            resolved = self._dynamic_asset(row, meme_id)
             self.memes.pin(meme_id, row["character_id"], owner)
         status = {"approve": "approved", "reject": "rejected", "edit": "pending_review"}[action]
         bound_ref = illustration if action == "approve" else row["image_ref"]
         if "meme_id" in options:
             bound_ref = None
             if meme_id:
-                asset = self.memes.resolve(meme_id, row["character_id"])
-                if asset.get("usage_scope", "all_channels") != "all_channels":
-                    raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
-                bound_ref = {"asset_id": meme_id, "sha256": asset["sha256"]}
+                bound_ref = {"asset_id": meme_id, "sha256": resolved["sha256"]}
             presentation = (presentation or {}) | {"image_choice": "manual" if meme_id else "text_only"}
         elif (presentation or {}).get("image_choice") == "shared":
             if action == "approve":
@@ -257,18 +250,14 @@ class Dynamics(
         if row.get("illustration"):
             illustration = row["illustration"]
             if isinstance(illustration, dict) and illustration.get("asset_id") and self.memes:
-                asset = self.memes.resolve(illustration["asset_id"], character)
-                if asset.get("usage_scope", "all_channels") != "all_channels":
-                    raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
+                self._dynamic_asset(row, illustration["asset_id"])
             value.update(image_payload(illustration))
         elif not card and row.get("illustration_choice") == "awaiting_choice":
             raise ValueError("配图待决定，请重新选图或使用纯文字")
         elif row.get("meme_id"):
             if not self.memes:
                 raise ValueError("配图组件未挂载")
-            asset = self.memes.resolve(row["meme_id"], character)
-            if asset.get("usage_scope", "all_channels") != "all_channels":
-                raise ValueError("该表情仅限互动渠道（评论/私信），不能用于公开动态")
+            asset = self._dynamic_asset(row, row["meme_id"])
             value |= {"meme_id": row["meme_id"], "asset_sha256": asset["sha256"]}
         return value
 
@@ -468,8 +457,6 @@ class Dynamics(
                 raise ValueError("人物版本或公开来源已变化，需重新评估")
             validate_dynamic_mentions(self, row)
             card = row["comment_card"]
-            pages = self._publication_images(row)
-            image = (pages if len(pages) > 1 else pages[0]) if pages else None
             adapter = self.account.adapter
             account_id = (
                 await self.account.account_id()
@@ -486,6 +473,8 @@ class Dynamics(
                     "UPDATE dynamic_posts SET account_id=? WHERE id=?", (str(account_id), post_id)
                 )
                 row["account_id"] = str(account_id)
+            pages = self._publication_images(row)
+            image = (pages if len(pages) > 1 else pages[0]) if pages else None
             character = self.store.character(row["character_id"], row["character_version"])
             actual_binding = self._publication_binding(row, account_id, character)
             payload = self._outgoing(row, character)
@@ -583,11 +572,9 @@ class Dynamics(
                 if asset_id and pages:
                     gallery_item = pages[-1]
                     try:
-                        current_asset = self.memes.resolve(asset_id, character)
+                        current_asset = self._dynamic_asset(row, asset_id)
                         if current_asset["sha256"] != gallery_item["asset"]["sha256"]:
                             raise ValueError("配图原文已变化")
-                        if current_asset.get("usage_scope", "all_channels") != "all_channels":
-                            raise ValueError("该表情已改为仅限互动渠道，不能用于公开动态")
                     except ValueError:
                         raise PublishCancelled("当前配图已禁用、解绑或变化，取消发送") from None
                 try:

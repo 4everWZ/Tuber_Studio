@@ -155,7 +155,10 @@ async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_ope
         dynamics.review(post_id, "edit", mention_selection=selection)
     elif action == "image":
         dynamics.memes = SimpleNamespace(
-            resolve=lambda *_: {"sha256": "a" * 64}, pin=lambda *_: None, release=lambda *_, **__: None,
+            require_usage=lambda *_, **__: {
+                "sha256": "a" * 64, "mime_type": "image/png", "bytes": 128, "usage_scope": "all_channels",
+            },
+            pin=lambda *_: None, release=lambda *_, **__: None,
         )
         dynamics.review(post_id, "edit", meme_id="test-image")
     elif action == "edit":

@@ -847,6 +847,8 @@ class DynamicsEvaluatorMixin:
                             selection_failed = True
                         if not effective_illustration_policy(self.store).use_memes:
                             selected = None
+                        if selected and selected.get("selection"):
+                            data["presentation"]["meme_selection"] = selected["selection"]
                         if not authorized(include_enabled=False):
                             raise ValueError("选图期间运营来源或授权已变化")
                 data["next_evaluation_seconds"] = max(

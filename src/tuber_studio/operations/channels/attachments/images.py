@@ -21,8 +21,13 @@ from ....core.store import dump
 from ....infra.inference.http_api import InferenceBudgetExceeded
 from ....infra.inference.responses_provider import ResponsesClient
 from ....infra.platforms.bilibili.account import account_comment_capabilities
-from ....persona.assets.gallery_search import model_fields, shortlist
-from ....persona.assets.meme_selection import usage_scope
+from ....persona.assets.meme_selection import (
+    CurationChoice,
+    choice_fields,
+    ranked_candidates,
+    usage_scope,
+    with_curation,
+)
 from ....persona.assets.visual_director import (
     VisualDirector,
     canonical_visual_channel_id,
@@ -41,7 +46,7 @@ from ....persona.assets.workstation_images import (
 from ....persona.characters.embodiment import EmbodimentService
 from ....persona.characters.references import resolve_reference
 from ...kernel.overrides import effective_illustration_policy
-from .capabilities import comment_attachment_allowed, is_animated_image, video_top_level_images
+from .capabilities import comment_attachment_allowed, is_animated_image, message_scope, video_top_level_images
 from .trials import ImageTrials
 
 _DEFAULT_RESOLVE_REFERENCE = resolve_reference
@@ -147,7 +152,7 @@ class ImageScope(StrictModel):
     channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset"]
     source_id: str = Field(min_length=1, max_length=512)
 
-    def gallery_scope(self, channel):
+    def gallery_scope(self, channel=None):
         try:
             source = json.loads(self.source_id)
         except ValueError:
@@ -156,9 +161,12 @@ class ImageScope(StrictModel):
         if isinstance(source, list) and len(source) > 2:
             if source[1] == "video":
                 peer = source[2]
-            elif source[1] == "message":
-                peer = source[-1]
-        return usage_scope("dynamics" if self.channel == "dynamic" else channel, self.account_id, self.character_id, peer)
+            elif self.channel == "direct_message" and source[1] == "message" and len(source) == 5:
+                return message_scope(dict(
+                    account_id=self.account_id, character_id=self.character_id, platform_user_id=source[-1],
+                ))
+        channel = "dynamics" if self.channel == "dynamic" else channel or canonical_visual_channel_id(self.channel)
+        return usage_scope(channel, self.account_id, self.character_id, peer)
 
     @staticmethod
     def video_source(target):
@@ -198,6 +206,7 @@ def image_permissions(store):
 class GalleryImage(StrictModel):
     asset_id: str
     sha256: str
+    curation: CurationChoice = "auto"
 
 
 class CommentCardImage(StrictModel):
@@ -208,6 +217,7 @@ class CommentCardWithGalleryImage(StrictModel):
     comment_card_sha256: str
     asset_id: str
     sha256: str
+    curation: CurationChoice = "auto"
 
 
 async def choose(settings, material):
@@ -224,13 +234,15 @@ async def choose(settings, material):
         else {}
     )
     choices = ["text_only", *(["comment_card"] if card else []), *combo_choices, *generated, *gallery]
-    options["gallery"] = [model_fields(entry) for entry in gallery.values()]
+    options["gallery"] = [choice_fields(entry) for entry in gallery.values()]
     tool = {"type": "function", "name": "choose_illustration", "strict": True,
             "description": "根据交流决定纯文字、原评论图、已有图库图片、新情境插画或新反应图。",
             "parameters": {"type": "object", "additionalProperties": False,
                            "properties": {"choice": {"type": "string", "enum": choices},
                                           "prompt": {"type": "string", "description": "新的画面、动作或表情；使用已有素材或纯文字时留空。"}},
                            "required": ["choice", "prompt"]}}
+    if gallery:
+        with_curation(tool["parameters"])
     async with ResponsesClient.from_settings(settings) as client:
         turn = await client.create([{"role": "user", "content": dump(options)}], tools=[tool], tool_choice="required", store=False,
                                    instructions="你为当前渠道的这条草稿决定配图。先看 context 和 draft："
@@ -247,8 +259,10 @@ async def choose(settings, material):
     if len(turn.calls) != 1:
         raise ValueError("后台未给出唯一配图决定")
     action, = turn.calls
-    if action.name != "choose_illustration" or set(action.arguments) != {"choice", "prompt"}:
+    fields = set(action.arguments) - ({"curation"} if gallery else set())
+    if action.name != "choose_illustration" or fields != {"choice", "prompt"}:
         raise ValueError("后台配图决定无效")
+    preference = action.arguments.get("curation", "auto")
     choice = action.arguments["choice"]
     if choice not in choices:
         raise ValueError("所选图片不在本轮可用选项中")
@@ -258,9 +272,11 @@ async def choose(settings, material):
         return CommentCardImage(comment_card_sha256=card)
     if choice in combo_choices:
         aid = combo_choices[choice]
-        return CommentCardWithGalleryImage(comment_card_sha256=card, asset_id=aid, sha256=gallery[aid]["sha256"])
+        return CommentCardWithGalleryImage(
+            comment_card_sha256=card, asset_id=aid, sha256=gallery[aid]["sha256"], curation=preference,
+        )
     if choice in gallery:
-        return GalleryImage(asset_id=choice, sha256=gallery[choice]["sha256"])
+        return GalleryImage(asset_id=choice, sha256=gallery[choice]["sha256"], curation=preference)
     kind, variant = generated[choice]
     return ImageBrief(kind=kind, variant=variant, prompt=action.arguments["prompt"])
 
@@ -547,17 +563,18 @@ class OperationImages:
         )
         if gallery and self.catalog and rate_allowed:
             remaining = MAX_IMAGE_MATERIAL_BYTES - len(dump(material).encode())
-            raw_items = self.catalog.list(scope.character_id)
+            audience = scope.gallery_scope(profile.channel_id)
+            raw_items = self.catalog.eligible(scope.character_id, **audience)
             items = filter_gallery_candidates(raw_items, profile, excluded_asset_ids=excluded_assets)
             if scope.channel == "comment" and not caps["comment_gif_allowed"]:
                 items = [item for item in items if not is_animated_image(item)]
-            for item in shortlist(
+            for item in ranked_candidates(
                 items, material["draft"], material["context"],
-                store=self.store, **scope.gallery_scope(profile.channel_id),
+                store=self.store, audience=audience,
             ):
                 if item["asset_id"] in excluded_assets:
                     continue
-                candidate = model_fields(item) | {"sha256": item["sha256"]}
+                candidate = choice_fields(item) | {"sha256": item["sha256"]}
                 size = len(dump(candidate).encode()) + 2
                 if size <= remaining:
                     material["gallery"].append(candidate)
@@ -576,6 +593,7 @@ class OperationImages:
     def status(self, scope, job_id):
         row = self.store.one("SELECT j.job_id,j.status,j.artifact_id,j.error,j.plan_json,g.state AS remote_state,g.seed,"
                              "json_extract(j.brief,'$.asset_id') AS asset_id,json_extract(j.brief,'$.sha256') AS asset_sha256,"
+                             "json_extract(j.brief,'$.curation') AS curation,"
                              "json_extract(j.brief,'$.comment_card_sha256') AS comment_card_sha256,"
                              "CASE WHEN r.variant IS NOT NULL THEN COALESCE(json_extract(j.brief,'$.kind'),'scene') END AS kind,"
                              "r.character_version,r.variant,r.source AS reference_source,r.sha256 AS reference_sha256,"
@@ -762,7 +780,9 @@ class OperationImages:
                     if isinstance(brief, (GalleryImage, CommentCardWithGalleryImage)):
                         if not gallery or not self.catalog:
                             raise ValueError("所选图库图片或授权已变化")
-                        resolved = self.catalog.resolve(brief.asset_id, scope.character_id)
+                        if not any(item["asset_id"] == brief.asset_id for item in material["gallery"]):
+                            raise ValueError("所选图库图片不在当前候选中")
+                        resolved = self.catalog.require_usage(brief.asset_id, **scope.gallery_scope(profile.channel_id))
                         if (
                             resolved["sha256"] != brief.sha256
                             or resolved.get("usage_scope", "all_channels") not in profile.allowed_meme_scopes

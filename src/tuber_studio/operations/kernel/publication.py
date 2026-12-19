@@ -864,7 +864,7 @@ class IntentPublisher(IntentCreationMixin):
             if turn_id := row["target"].get("interaction_id"):
                 Interaction(self.browsing.store).confirm(turn_id, public_body=row["text"])
             if image:
-                self._channel("record_comment_image")(self.browsing.comments.memes, row, payload, receipt)
+                self._channel("record_comment_image")(self.browsing.comments, row, payload, receipt)
             if row["kind"] in _ENGAGEMENT_KINDS:
                 self.browsing.store.execute("UPDATE browsing_intents SET visibility='visible',visibility_checked_at=? WHERE id=?", (time.time(), identity))
                 return self.browsing.repo.decode(self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,)))

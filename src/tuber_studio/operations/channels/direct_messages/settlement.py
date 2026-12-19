@@ -23,7 +23,7 @@ from ..attachments import (
     wait_decision,
 )
 from ..attachments import decision as image_decision
-from ..attachments.usage import record_message_image
+from ..attachments.usage import message_scope, record_message_image
 from ..dynamics.materials import ensure_reflections
 from .drafter import DirectMessagesDrafterMixin
 from .media import check_direct_image
@@ -209,7 +209,7 @@ class DirectMessages(
         if row.get("message_kind") == "image":
             if not self.memes or not row.get("meme_id"):
                 raise ValueError("图片草稿缺少已登记表情")
-            asset = self.memes.resolve(row["meme_id"], character)
+            asset = self.memes.require_usage(row["meme_id"], **message_scope(row))
             return {"message_kind": "image", "meme_id": row["meme_id"], "asset_sha256": asset["sha256"]}
         return {"text": validate_operation_text(row["text"])}
 
@@ -283,7 +283,7 @@ class DirectMessages(
         async def revise_image(model, current, decision):
             assets = [
                 {key: asset[key] for key in ("asset_id", "title", "emotions")}
-                for asset in (self.memes.list(character) if self.memes else [])
+                for asset in (self.memes.eligible(character, **message_scope(row)) if self.memes else [])
                 if asset["enabled"] and not asset.get("missing")
             ]
             allowed = [asset["asset_id"] for asset in assets]
@@ -437,12 +437,8 @@ class DirectMessages(
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
             character = self.store.character(draft["character_id"], draft["character_version"])
             payload = feedback.coordinator.find("messages", identity)["feedback"]["sent_payload"]
-            record_message_image(self.memes, draft, payload, receipt)
-            spoken = (
-                f"[发送表情包：{payload['meme_id']}]"
-                if payload.get("message_kind") == "image"
-                else payload["text"]
-            )
+            record_message_image(self, draft, payload, receipt)
+            spoken = None if payload.get("message_kind") == "image" else payload["text"]
             check = json.loads(draft.get("answer_check") or "{}")
             if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
                 Interaction(self.store).confirm(turn_id)
@@ -663,7 +659,7 @@ class DirectMessages(
             elif row.get("message_kind") == "image":
                 if not self.memes or not row.get("meme_id"):
                     raise ValueError("图片草稿缺少已登记表情")
-                image = self.memes.read(row["meme_id"], character)
+                image = self.memes.read(row["meme_id"], character, audience=message_scope(row))
                 ref = {"asset_id": row["meme_id"], "sha256": image["asset"]["sha256"]}
                 if not hasattr(adapter, "send_image"):
                     raise ValueError("当前平台未提供图片私信接口，保留草稿")
@@ -710,7 +706,7 @@ class DirectMessages(
                     if image:
                         check_direct_image(self, row, image, with_text=composite)
                     if image and not composite:
-                        asset = self.memes.resolve(row["meme_id"], character)
+                        asset = self.memes.require_usage(row["meme_id"], **message_scope(row))
                         if asset["sha256"] != image["asset"]["sha256"]:
                             return False
                     if composite:
@@ -817,7 +813,7 @@ class DirectMessages(
 
                     try:
                         step("image", image_receipt)
-                        record_message_image(self.memes, row, payload, image_receipt)
+                        record_message_image(self, row, payload, image_receipt)
                         receipt = await adapter.send(row["platform_user_id"], row["text"], authorized=authorize_text,
                                                      expected_sender=account_id)
                         if not receipt.get("msg_key") or receipt["msg_key"] == image_receipt["msg_key"]:
@@ -911,9 +907,9 @@ class DirectMessages(
                 Interaction(self.store).confirm(turn_id)
             if image and self.memes:
                 if not composite:
-                    record_message_image(self.memes, row, payload, receipt)
+                    record_message_image(self, row, payload, receipt)
                 self.memes.release(f"dm-draft:{identity}")
-            spoken = f"[发送表情包：{image['asset']['title']}]" if image and not composite else row["text"]
+            spoken = None if image and not composite else row["text"]
             self.runtime.operation_context.record(
                 self.scope(row),
                 character,

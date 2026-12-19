@@ -7,6 +7,7 @@ from ...core.identity import without_model_identity
 from ...core.models import content_hash
 from ...core.skill_plugins import OwnerTurn, execute_command, matching_commands
 from ...core.store import dump
+from ...persona.assets.meme_selection import curation_intent
 from ...persona.interaction import Interaction
 from ...persona.self_model import build_self_model_system_message
 from .accounts import caps
@@ -26,7 +27,8 @@ class Decisions:
                 "pending 表示仍欠答复或行动，resolved 只在原问题或约定确实已解决时使用。"
                 "普通附和无需回敬，群里没被点名时，只有独立补充才接话，在 contribution 中概括增量。silence 表示自然收尾。"
                 "在 available_actions 内选动作。meme 只选一个候选 meme_id，不写字；reply_meme 才搭配正文。"
-                "按候选的动作、情绪、关系与互动方向选图，避免连续重复。"
+                "按动作、心情、关系和共同梗选图。familiar_here 只表示本会话曾多次用过。"
+                "所选图想常用可设 curation=save，想取消收藏用 archive，其余用 auto。"
                 "outreach 是号主私下提供的联系缘由，由你决定是否主动联系，不转述内部要求。"
             ),
         )
@@ -41,7 +43,9 @@ class Decisions:
 
     async def choose(self, t, a, payload, audit, *, event, manual=False):
         service = Interaction(self.store)
-        options = self.media_options(t, a, payload.get("input", payload.get("outreach", "")))
+        options = self.media_options(
+            t, a, payload.get("input", payload.get("outreach", "")), relationship=payload.get("relationship"),
+        )
         allowed = ["reply"]
         if options.candidates and options.standalone:
             allowed.append("meme")
@@ -84,6 +88,8 @@ class Decisions:
         audit["interaction"] = outcome.id
         if image:
             audit["meme_id"] = decision.meme_id
+            if intent := curation_intent(decision.curation):
+                audit["curation"] = intent
         return decision.text.strip(), decision.meme_id, outcome.reason
 
     def check_audit(self, t, a, audit):

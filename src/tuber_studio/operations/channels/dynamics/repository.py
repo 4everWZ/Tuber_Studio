@@ -2,9 +2,7 @@
 
 import hashlib
 import json
-import logging
 import re
-import sqlite3
 import time
 import unicodedata
 
@@ -15,6 +13,7 @@ from ....core.models import StrictModel, content_hash
 from ....persona.memory import recall as recall_memory
 from ...kernel.feedback import FeedbackPublication, continuation_view, generation_view
 from ..attachments import decision, image_choice, row_ref, uploads
+from ..attachments.usage import record_dynamic_image
 from .comment_card import comment_card
 from .materials import ensure_reflections, recorded_source_links
 
@@ -393,18 +392,11 @@ class DynamicsRepositoryMixin:
         if self.memes and status == "published" and receipt:
             # Both immediate receipts and later reconciliation settle through this path.
             row = self.store.one(
-                "SELECT account_id,character_id,meme_id FROM dynamic_posts WHERE id=?", (post_id,)
+                """SELECT id,account_id,character_id,character_version,image_ref,presentation,meme_id,send_payload
+                   FROM dynamic_posts WHERE id=?""", (post_id,)
             )
-            if row and row["meme_id"]:
-                try:
-                    self.memes.record_usage(
-                        row["meme_id"], account_id=row["account_id"], character_id=row["character_id"],
-                        channel="dynamics", session_key=f"dynamics:{row['account_id']}:{row['character_id']}",
-                        receipt_key=f"dynamic:{post_id}",
-                    )
-                except (sqlite3.Error, ValueError):
-                    # An optional ranking signal cannot invalidate a confirmed platform receipt.
-                    logging.getLogger(__name__).warning("动态已发布，表情使用记录未保存")
+            if row:
+                record_dynamic_image(self, row)
         if self.memes and status in {"invalidated", "rejected"}:
             self.memes.release(f"dynamic-draft:{post_id}")
 

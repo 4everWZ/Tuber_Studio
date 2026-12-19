@@ -94,6 +94,10 @@ async def test_autonomous_inbox_poll_uses_only_its_own_message(meme_messages, te
     messages, _, _, state = meme_messages
     now = int(time.time()) + 1
     private = "私信验收只在这一段可见"
+    monkeypatch.setattr(
+        messages.runtime.world_state, "social_context",
+        lambda *args, **kwargs: {"stage": "熟悉", "current_emotion": "cheerful", "private_note": "无需交给配图"},
+    )
 
     def respond(request):
         assert request.method == "GET"
@@ -137,6 +141,7 @@ async def test_autonomous_inbox_poll_uses_only_its_own_message(meme_messages, te
         "incoming": private,
         "recipient_uid": "123",
         "reply_incoming_ids": [row["source_id"]],
+        "interaction": {"current_emotion": "cheerful", "relationship_stage": "熟悉", "pending": False},
     }
     assert job["draft"] == row["text"]
     assert not state["requests"]

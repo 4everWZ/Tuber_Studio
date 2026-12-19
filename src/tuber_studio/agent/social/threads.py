@@ -117,7 +117,7 @@ class Threads:
             (key,),
         )
         view = self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {}
-        previews = self.media_previews(rows)
+        previews = self.media_previews(t, rows)
         context = next((m["text"] for m in reversed(rows) if m["direction"] == "in"), "")
         messages = [public_message(m, self.sharing_state(m, peers), previews) for m in rows]
         drafts = {m.meme_id for m in messages if m.direction == "out" and m.state == "draft" and m.meme_url}
@@ -125,7 +125,7 @@ class Threads:
             conversation=self.conversations(a["scope_key"], key)[0],
             relationship=view.get("stage", ""),
             messages=messages,
-            media=self.media_options(t, a, context, drafts=drafts),
+            media=self.media_options(t, a, context, drafts=drafts, relationship=view),
         )
 
     def message(self, key):

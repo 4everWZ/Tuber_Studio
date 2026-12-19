@@ -197,8 +197,7 @@ class Outbox:
                         )
                 if result.state == "verified":
                     self._confirm_interaction(audit)
-            if result.state == "verified":
-                self.record_image(t, packet, character_id)
+                    self.record_image(t, packet, character_id, result.receipt, audit)
 
     async def recheck(self, mid):
         m = self.message(mid)
@@ -228,7 +227,7 @@ class Outbox:
                 ).rowcount:
                     return
                 self._confirm_interaction(m["audit"])
-            self.record_image(t, packet, self.runtime.character["id"])
+                self.record_image(t, packet, self.runtime.character["id"], result.receipt, m["audit"])
         elif result.state == "rejected":
             self.store.execute(
                 """UPDATE social_messages SET state='rejected',reason=?

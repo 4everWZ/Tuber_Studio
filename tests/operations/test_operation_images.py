@@ -12,6 +12,7 @@ from PIL import Image
 
 from tuber_studio.operations.channels.attachments import images as ops
 from tuber_studio.operations.channels.attachments.attachments import decision, image_scope
+from tuber_studio.operations.channels.attachments.usage import record_message_image
 from tuber_studio.persona.assets.memes import MemeCatalog
 from tuber_studio.persona.assets.workstation_images import ImageBrief, image_payload
 from tuber_studio.persona.characters.references import Reference
@@ -78,7 +79,7 @@ async def test_gallery_filters_on_context_and_works_with_generation_off(runtime,
         offered, = json.loads(args[0][0]["content"])["gallery"]
         assert offered["tags"] == ["雨天", "撑伞"] and offered["description"] == umbrella["description"]
         return SimpleNamespace(calls=[SimpleNamespace(
-            name="choose_illustration", arguments={"choice": umbrella["asset_id"], "prompt": ""},
+            name="choose_illustration", arguments={"choice": umbrella["asset_id"], "prompt": "", "curation": "save"},
         )])
 
     @asynccontextmanager
@@ -88,7 +89,9 @@ async def test_gallery_filters_on_context_and_works_with_generation_off(runtime,
     monkeypatch.setattr(ops.ResponsesClient, "from_settings", client)
     images = runtime.operation_images
     images.catalog = catalog
-    scope = ops.ImageScope(account_id="owner", character_id="whale", channel="direct_message", source_id="thread")
+    row = dict(account_id="owner", character_id="whale", character_version=store.character()["version"],
+               platform_user_id="visitor", source_kind="message", source_id="inbound")
+    scope = ops.ImageScope(**image_scope("messages", row))
     job = images.decide(scope, request_key="rain", context={"incoming": "雨天出门记得撑伞"}, draft="这就来。")
     async with asyncio.timeout(3):
         while (status := images.status(scope, job["job_id"]))["status"] != "gallery":
@@ -96,6 +99,14 @@ async def test_gallery_filters_on_context_and_works_with_generation_off(runtime,
             await asyncio.sleep(0.01)
     assert status["asset_id"] == umbrella["asset_id"] and status["asset_sha256"] == umbrella["sha256"]
     assert not store.all("SELECT * FROM operation_image_gateway_receipts")
+    assert status["curation"] == "save" and not catalog.recent_usage()
+    service = SimpleNamespace(runtime=runtime, memes=catalog)
+    payload = dict(meme_id=umbrella["asset_id"], asset_sha256=umbrella["sha256"])
+    row["image_ref"] = {"job_id": job["job_id"]}
+    record_message_image(service, row, payload, {"msg_key": "image"})
+    record_message_image(service, row, payload, {"msg_key": "text", "image_msg_key": "image"})
+    saved = next(item for item in catalog.management("whale") if item["asset_id"] == umbrella["asset_id"])
+    assert saved["curation"]["favorite"] and saved["curation"]["uses"] == 1
 
 
 @pytest.fixture

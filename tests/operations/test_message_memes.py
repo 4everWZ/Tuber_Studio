@@ -11,8 +11,10 @@ import pytest
 from tuber_studio.infra.platforms.bilibili.account import BilibiliAccount
 from tuber_studio.infra.platforms.bilibili.client import PublishUncertain
 from tuber_studio.infra.platforms.bilibili.messages import BilibiliMessagesAdapter
+from tuber_studio.operations.channels.attachments.usage import message_scope
 from tuber_studio.operations.channels.comments import Comments
 from tuber_studio.operations.channels.direct_messages import DirectMessages
+from tuber_studio.persona.assets.meme_policy import CurationCommand, MemeGrant
 from tuber_studio.persona.assets.memes import MemeCatalog
 
 
@@ -279,6 +281,33 @@ async def test_disabled_after_upload_is_still_rejected_before_the_final_post(mem
     assert not messages.store.all("SELECT * FROM account_writes")
 
 
+@pytest.mark.parametrize("bundled", [False, True])
+async def test_private_conversation_scope_and_revocation_after_upload(meme_messages, bundled, settings):
+    messages, catalog, _, state = meme_messages
+    identity = await prepared(meme_messages, image=False, account_id="900")
+    row = messages.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+    origin = message_scope(row)
+    origin.pop("private")
+    private = await catalog.register(
+        "whale", (settings.root / "assets/whale/gift.gif").read_bytes(), title="原会话限定",
+        emotions=["cheerful"], source={"kind": "user_upload", "author": "fixture"},
+        license={"name": "fixture"}, grant=MemeGrant(tier="private", usage_scope="interaction_only", **origin),
+    )
+    key = private["asset_id"]
+    wrong = message_scope(row | {"platform_user_id": "999"})
+    assert key not in {item["asset_id"] for item in catalog.eligible("whale", **wrong)}
+    with pytest.raises(ValueError):
+        catalog.require_usage(key, **wrong)
+    edit = {"image_ref": {"asset_id": key, "sha256": private["sha256"]}} if bundled else {"meme_id": key}
+    messages.review(identity, "edit", **edit)
+    messages.review(identity, "approve")
+    state["after_upload"] = lambda: catalog.curate(key, CurationCommand(character_id="whale", action="revoke"))
+    with pytest.raises(ValueError):
+        await messages.send(identity)
+    assert len(uploads(state)) == 1 and not writes(state)
+    assert not catalog.recent_usage(session_key=origin["session_key"])
+
+
 async def test_image_only_review_with_empty_body_and_scoped_plugin_guard(meme_messages):
     from tuber_studio.app.routes.operations_channels import ReviewMessage
 
@@ -399,6 +428,54 @@ async def test_explicit_null_selector_can_keep_the_existing_automatic_text_path(
     identity = await prepared(meme_messages, image=False, automatic=True, account_id="900")
     row = messages.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
     assert row["status"] == "published" and not uploads(state) and len(writes(state)) == 1
+
+
+async def test_automatic_image_only_curates_on_delivery_without_spoken_placeholder(meme_messages, monkeypatch):
+    messages, catalog, asset, state = meme_messages
+    messages.operations.configure({"enabled": True}, account_id="900", character=messages.runtime.character)
+    messages.store.set("illustration_policy", {"use_memes": True, "generate_images": False})
+    await messages.configure({"enabled": True, "auto_send": True})
+
+    async def select(packet, schema, **kwargs):
+        assert "curation" in schema["properties"]
+        return {"asset_id": asset["asset_id"], "curation": "save"}
+
+    recorded = []
+    monkeypatch.setattr(messages.runtime.operation_llm, "generate_json", select)
+    monkeypatch.setattr(messages.runtime.operation_context, "record", lambda *a, **kw: recorded.append(a[3]))
+    identity = await prepared(meme_messages, image=False, automatic=True, account_id="900")
+    row = messages.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+    assert row["status"] == "published" and row["message_kind"] == "image" and row["text"] == ""
+    assert recorded == [None] and len(writes(state)) == 1
+    assert catalog.management("whale")[0]["curation"]["favorite"]
+
+
+@pytest.mark.parametrize("owner", [False, True])
+async def test_only_automatic_favorites_age_out_after_90_days_of_disuse(meme_messages, settings, owner):
+    _, catalog, old, _ = meme_messages
+    newer = await catalog.register(
+        "whale", (settings.root / "assets/whale/gift.gif").read_bytes(), title="另一张图", emotions=["cheerful"],
+        source={"kind": "user_upload", "author": "fixture"}, license={"name": "fixture"},
+    )
+    original = old["asset_id"]
+    scope = message_scope(dict(account_id="900", character_id="whale", platform_user_id="123"))
+    now = time.time()
+    for n in range(3):
+        catalog.record_usage(original, **scope, receipt_key=f"old-{n}", used_at=now - 90 * 86400 - 2 + n)
+
+    def preference():
+        return next(row for row in catalog.management("whale") if row["asset_id"] == original)["curation"]
+
+    assert preference()["group"] == "常用"
+    if owner:
+        catalog.curate(original, CurationCommand(character_id="whale", action="favorite", group="手动保留"))
+    catalog.record_usage(newer["asset_id"], **scope, receipt_key="before", used_at=now - 1)
+    assert preference()["favorite"]
+    catalog.record_usage(newer["asset_id"], **scope, receipt_key="after", used_at=now)
+    assert preference()["favorite"] is owner
+    assert preference()["group"] == ("手动保留" if owner else "归档")
+    assert catalog.require_usage(original, **scope)["sha256"] == old["sha256"]
+    assert preference()["uses"] == 3
 
 
 async def test_upload_cancellation_is_recoverable_without_a_final_message(meme_messages):
