@@ -5,7 +5,7 @@ import json
 from contextlib import ExitStack
 
 from ....core.errors import ContextWindowExceeded, SendLimitReached
-from ....core.meter import BrowsingBudgetDeferred, GenerationMeter
+from ....core.meter import BrowsingBudgetDeferred, GenerationMeter, count_json_tokens
 from ....core.models import content_hash
 from ....core.text import operation_character
 from ....infra.inference.providers import public_error
@@ -62,14 +62,10 @@ class VideoDecisionMixin:
         async def count(source):
             data, _ = presentation.present(source)
             _, messages, schema = self._model_input(row, ContentDecision, data, self._content_instruction())
-            if hasattr(self.browsing.runtime.operation_llm, "prepare_json_messages"):
-                messages = self.browsing.runtime.operation_llm.prepare_json_messages(
-                    messages, schema, max_tokens=output
-                )
             async with self.browsing.runtime.offline_generation():
                 self.browsing._check_round(row)
                 with GenerationMeter(self.browsing.repo, row["id"]):
-                    return await self.browsing.runtime.operation_llm.count_tokens(messages)
+                    return await count_json_tokens(provider, messages, schema, max_tokens=output)
 
         chunks, start = [], 0
         while start < len(segments):

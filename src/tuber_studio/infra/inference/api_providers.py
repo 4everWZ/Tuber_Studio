@@ -154,7 +154,7 @@ class APIProvider:
             raise ValueError("思考设置须为布尔值或None")
         return default if value is None else value
 
-    def chat_payload(self, messages, *, enable_thinking=None):
+    def chat_payload(self, messages, *, enable_thinking=None, schema=None):
         payload = {
             "model": self.config["model"],
             "messages": single_system_messages(provider_identity_messages(self, messages)),
@@ -162,6 +162,21 @@ class APIProvider:
         thinking = self._thinking(enable_thinking)
         if self.uses_model_card:
             payload.update(reasoning_options(thinking, self.reasoning_efforts))
+        # The gateway can render the selected response format into the prompt.
+        if schema is not None:
+            contract = self.config.get("structured_output")
+            if contract == "json_schema":
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "structured_reply", "schema": schema, "strict": True},
+                }
+            elif contract == "structural_tag":
+                payload["structured_outputs"] = {"structural_tag": json.dumps({
+                    "type": "structural_tag",
+                    "format": {"type": "json_schema", "json_schema": schema, "max_whitespace_cnt": 1},
+                }, ensure_ascii=False, separators=(",", ":"))}
+            else:
+                payload["response_format"] = {"type": "json_object"}
         return payload
 
     def _reserve_counted(self, count, output):
@@ -172,36 +187,23 @@ class APIProvider:
     def _thinking_budget(self, output):
         return min(thinking_budget(output), self.config.get("thinking_token_limit", output))
 
-    async def _complete(self, messages, *, budget, summary=False, structured=False, probe=False, schema=None,
+    async def _complete(self, messages, *, budget, summary=False, probe=False, schema=None,
                         on_content=None, temperature=None, enable_thinking=None):
         thinking = self._thinking(enable_thinking)
-        payload = self.chat_payload(messages, enable_thinking=thinking) | {"max_tokens": budget, "stream": False}
+        payload = self.chat_payload(messages, enable_thinking=thinking, schema=schema)
+        payload.update(max_tokens=budget, stream=False)
         if self.background and thinking:
             payload["thinking_token_budget"] = self._thinking_budget(budget)
         # Structured thinking can lose the final answer when the gateway
         # suppresses its separate reasoning field. Consumers read only content.
         if self.uses_model_card and not self.background:
-            payload["include_reasoning"] = structured and thinking is True
+            payload["include_reasoning"] = schema is not None and thinking is True
         if not probe:
             payload["temperature"] = temperature if temperature is not None else self.config.get(
                 "summary_temperature" if summary else "temperature", 0.2 if summary else 0.7
             )
             if self.uses_model_card:
                 payload.update({key: self.config[key] for key in ("top_k", "top_p") if key in self.config})
-        if structured:
-            contract = self.config.get("structured_output")
-            if schema is not None and contract == "json_schema":
-                payload["response_format"] = {
-                    "type": "json_schema",
-                    "json_schema": {"name": "structured_reply", "schema": schema, "strict": True},
-                }
-            elif schema is not None and contract == "structural_tag":
-                payload["structured_outputs"] = {"structural_tag": json.dumps({
-                    "type": "structural_tag",
-                    "format": {"type": "json_schema", "json_schema": schema, "max_whitespace_cnt": 1},
-                }, ensure_ascii=False, separators=(",", ":"))}
-            else:
-                payload["response_format"] = {"type": "json_object"}
         await prepare_model_request()
         reservation = (
             reserve_generation(
@@ -258,20 +260,22 @@ class APIProvider:
             settle_generation(reservation, usage)
         return message.get("content"), count
 
-    async def count_tokens(self, messages, *, enable_thinking=None):
+    async def count_tokens(self, messages, *, enable_thinking=None, schema=None):
         thinking = self._thinking(enable_thinking)
         await self.ensure_capacity()
-        payload = self.chat_payload(messages, enable_thinking=thinking)
+        has_prompt_token_endpoint = bool(self.config.get("prompt_token_endpoint"))
+        # Legacy one-token completion probes stay unstructured.
+        payload = self.chat_payload(
+            messages, enable_thinking=thinking, schema=schema if has_prompt_token_endpoint else None
+        )
         normalized = payload["messages"]
         has_images = _has_image_parts(normalized)
-        has_prompt_token_endpoint = bool(self.config.get("prompt_token_endpoint"))
         if self.background and not (has_images and self.uses_model_card and has_prompt_token_endpoint) and any(
             not isinstance(message.get("content"), str) for message in normalized
         ):
             raise ValueError("后台 Chat 仅计量文本，图像须使用后台 Responses")
-        digest = hashlib.sha256(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
-        ).hexdigest()
+        # Schema key order can affect the rendered prompt.
+        digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
         async with self.count_lock:
             if digest in self.counts:
                 self.counts.move_to_end(digest)
@@ -321,14 +325,14 @@ class APIProvider:
     async def generate(self, messages, character, event_id, source_text=None, *, enable_thinking: bool | None = None):
         budget = self.config.get("max_tokens", 1024)
         enable_thinking = self._thinking(enable_thinking)
-        count = await self.count_tokens(messages, enable_thinking=enable_thinking)
+        schema = Reply.model_json_schema()
+        schema["properties"]["reply_to"] |= {"items": {"type": "string", "enum": [event_id]}, "maxItems": 1}
+        count = await self.count_tokens(messages, enable_thinking=enable_thinking, schema=schema)
         if count + budget > self.capacity_window:
             raise ContextWindowExceeded("输入超出API窗口预算；禁止静默丢弃历史")
         reservation = self._reserve_counted(count, budget)
-        schema = Reply.model_json_schema()
-        schema["properties"]["reply_to"] |= {"items": {"type": "string", "enum": [event_id]}, "maxItems": 1}
         content, _ = await self._complete(
-            messages, budget=budget, structured=True, schema=schema, enable_thinking=enable_thinking
+            messages, budget=budget, schema=schema, enable_thinking=enable_thinking
         )
         reply = validate_reply(content, character, event_id, source_text)
         settle_generation(reservation, self.last_usage)
@@ -415,7 +419,24 @@ class APIProvider:
                 "content": "仅返回一个符合以下JSON Schema的JSON对象，省略代码围栏：" + schema_text,
             },
         ]
-        return single_system_messages(provider_identity_messages(self, messages))
+        messages = single_system_messages(provider_identity_messages(self, messages))
+        if self.background and all(
+            part.get("type") == "text"
+            for message in messages if isinstance(message["content"], list) for part in message["content"]
+        ):
+            messages = [
+                message | {"content": "\n".join(part["text"] for part in message["content"])}
+                if isinstance(message["content"], list) else message
+                for message in messages
+            ]
+        return messages
+
+    async def count_json_tokens(self, messages, schema, *, max_tokens):
+        """Size a text JSON request before selecting history or a source chunk."""
+        messages = self.prepare_json_messages(messages, schema, max_tokens=max_tokens)
+        if _has_image_parts(messages):
+            raise ValueError("图像输入须由 Responses 计量")
+        return await self.count_tokens(messages, schema=schema)
 
     async def generate_json(self, messages, schema, *, max_tokens, on_content=None, use_remaining_window=False,
                             temperature=None, enable_thinking: bool | None = None):
@@ -424,8 +445,7 @@ class APIProvider:
         self.last_usage = {}
         self.last_content_characters = None
         messages = self.prepare_json_messages(messages, schema, max_tokens=max_tokens)
-        parts = [part for message in messages if isinstance(message["content"], list) for part in message["content"]]
-        if self.background and any(part.get("type") != "text" for part in parts):
+        if self.background and any(isinstance(message["content"], list) for message in messages):
             thinking = self._thinking(enable_thinking, default=True)
             value, self.last_usage = await generate_image_json(
                 self.client, self.config["model"], messages, schema, max_tokens,
@@ -436,14 +456,8 @@ class APIProvider:
             self.last_content = json.dumps(value, ensure_ascii=False)
             self.last_content_characters = len(self.last_content)
             return value
-        if self.background:
-            messages = [
-                message | {"content": "\n".join(part["text"] for part in message["content"])}
-                if isinstance(message["content"], list) else message
-                for message in messages
-            ]
         enable_thinking = self._thinking(enable_thinking)
-        count = await self.count_tokens(messages, enable_thinking=enable_thinking)
+        count = await self.count_tokens(messages, enable_thinking=enable_thinking, schema=schema)
         requested_output = max_tokens
         if use_remaining_window:
             max_tokens = min(max_tokens, self.capacity_window - count)
@@ -451,7 +465,7 @@ class APIProvider:
             raise ContextWindowExceeded(f"结构化输入 {count} tokens，请求输出 {requested_output} tokens，"
                                         f"有效窗口 {self.capacity_window} tokens。")
         reservation = self._reserve_counted(count, max_tokens)
-        content, actual = await self._complete(messages, budget=max_tokens, structured=True, schema=schema,
+        content, actual = await self._complete(messages, budget=max_tokens, schema=schema,
                                                on_content=on_content, temperature=temperature,
                                                enable_thinking=enable_thinking)
         if actual + max_tokens > self.capacity_window:

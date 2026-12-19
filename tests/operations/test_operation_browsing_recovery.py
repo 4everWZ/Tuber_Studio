@@ -4,6 +4,8 @@ import asyncio
 import json
 from copy import deepcopy
 
+import pytest
+
 from tests.support.operations_helpers import browsing as browsing
 from tests.support.operations_helpers import finished
 from tuber_studio.operations.kernel.models import BrowsingPolicy
@@ -113,7 +115,8 @@ def full_input_counter(model, fixed):
     return counts, reservations
 
 
-async def test_full_prepared_input_chunks_preserve_text_with_65536_output_reservation(browsing):
+@pytest.mark.parametrize("structured_count", [False, True])
+async def test_full_prepared_input_chunks_preserve_text_with_65536_output_reservation(browsing, structured_count):
     await browsing.preflight()
     browsing.settings.data["omni"]["context_tokens"] = 131072
     config = browsing.policy() | {"decision_max_tokens": 65536}
@@ -133,7 +136,20 @@ async def test_full_prepared_input_chunks_preserve_text_with_65536_output_reserv
         "missing_parts": [],
     }
     original = deepcopy(material)
-    counts, reservations = full_input_counter(browsing.runtime.operation_llm, 57000)
+    model = browsing.runtime.operation_llm
+    counts, reservations = full_input_counter(model, 57000)
+    if structured_count:
+        count = model.count_tokens
+
+        async def count_wire(messages, schema, *, max_tokens):
+            assert schema["type"] == "object"
+            return await count(model.prepare_json_messages(messages, schema, max_tokens=max_tokens))
+
+        async def plain(_messages):
+            pytest.fail("Plain text accounting would omit the structured response format")
+
+        model.count_json_tokens = count_wire
+        model.count_tokens = plain
     chunks = await browsing.decisions._chunks(material, row)
     assert [source["id"] for chunk in chunks for source in chunk] == [str(index) for index in range(10)]
     assert [len(chunk) for chunk in chunks] == [3, 3, 3, 1]

@@ -25,11 +25,11 @@ Core 使用一个外部 Omni 网关和按该地址授权的普通应用凭据。
 
 ### 推理强度和预算
 
-工坊发起的文字接话、指令路由、委派、运营、视频读帧与直播生成默认开启思考，期望档位为 `high`。模型卡的 `reasoning_efforts` 决定可选档位。Chat Completions 传 `reasoning_effort`，Responses 传 `reasoning.effort`。计量与生成沿用同一选择。旧服务未声明档位或新卡不支持已保存的档位时，仅传启用选项并由服务决定实际强度。显式关闭时不传强度和正思考预算。实时回应的开关继续作用于直播等原有场景，原生双工音频解码由外部服务控制。
+工坊发起的文字接话、指令路由、委派、运营、视频读帧与直播生成默认开启思考，期望档位为 `high`。模型卡的 `reasoning_efforts` 决定可选档位。Chat Completions 传 `reasoning_effort`，Responses 传 `reasoning.effort`。计量与生成沿用同一选择。结构化 Chat 计量同时带生成使用的输出格式和 Schema，按实际请求区分缓存。网关若将格式渲染成提示文本，分块试算和父轮预占均应包含这部分输入。旧服务未声明档位或新卡不支持已保存的档位时，仅传启用选项并由服务决定实际强度。显式关闭时不传强度和正思考预算。实时回应的开关继续作用于直播等原有场景，原生双工音频解码由外部服务控制。
 
 [号主控制面](control-plane.md) 的 `GET/PATCH /api/v1/control/reasoning` 统一前台对话与子代理设置。前台按对话轮加载 `chat_effort`，涵盖当轮路由和角色接话。持久委派按执行步骤加载 `subagent_effort`，适用于恢复和继续交办。单次改档不打断进行中的调用。独立观察、自动运营等使用默认档位。模型卡暂不可用时保留已存选择，禁止盲写。
 
-强度不扩大上下文或输出限额。一般后台任务思考预算最多为输出上限的四分之一且不超过 1024 tokens。对话路由使用 640 / 160，视频逐帧观察保留独立预算。触发 `InferenceBudgetExceeded` 时记录脱敏的 `max_output_tokens`、`output_tokens` 与 `reasoning_tokens`，保留检查点及可读提示。前台只接收可见正文。
+强度不扩大上下文或输出限额。一般后台任务的输出上限低于 1024 tokens 时，思考预算取上限的四分之一。其余取一半，最多 2048 tokens。场景可进一步收紧。对话路由使用 640 / 160，视频逐帧观察保留独立预算。触发 `InferenceBudgetExceeded` 时记录脱敏的 `max_output_tokens`、`output_tokens` 与 `reasoning_tokens`，保留检查点及可读提示。前台只接收可见正文。
 
 ## 私有电话与直播回执
 

@@ -106,18 +106,26 @@ async def budgeted_call(provider, callback, messages, *, max_tokens, input_token
     return value
 
 
+async def count_json_tokens(provider, messages, schema, *, max_tokens):
+    """Use the provider's structured wire format for both packing and admission."""
+    count = getattr(provider, "count_json_tokens", None)
+    if callable(count):
+        return await count(messages, schema, max_tokens=max_tokens)
+    prepare = getattr(provider, "prepare_json_messages", None)
+    if callable(prepare):
+        messages = prepare(messages, schema, max_tokens=max_tokens)
+    return await provider.count_tokens(messages)
+
+
 async def budgeted_json(provider, messages, schema, *, max_tokens, input_tokens=None):
     if getattr(provider, "generation_metered", False):
         return await provider.generate_json(messages, schema, max_tokens=max_tokens)
-    counted = (
-        provider.prepare_json_messages(messages, schema, max_tokens=max_tokens)
-        if current_meter.get() is not None and hasattr(provider, "prepare_json_messages")
-        else messages
-    )
+    if current_meter.get() is not None and input_tokens is None:
+        input_tokens = await count_json_tokens(provider, messages, schema, max_tokens=max_tokens)
     return await budgeted_call(
         provider,
         lambda: provider.generate_json(messages, schema, max_tokens=max_tokens),
-        counted,
+        messages,
         max_tokens=max_tokens,
         input_tokens=input_tokens,
     )

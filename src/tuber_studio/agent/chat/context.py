@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from ...core.identity import operating_account_facts
+from ...core.meter import count_json_tokens
 from ...core.models import content_hash
 from ...core.store import dump
 from ...live.facade import live_facade
@@ -270,8 +271,9 @@ class ChatContext:
     async def fit_assistant_history(provider, prefix, history, current, schema, output):
         async def count(start):
             candidate = [*prefix, *history[start * 2:], current]
-            rendered = provider.prepare_json_messages(candidate, schema, max_tokens=output) if schema else candidate
-            return await provider.count_tokens(rendered)
+            if schema:
+                return await count_json_tokens(provider, candidate, schema, max_tokens=output)
+            return await provider.count_tokens(candidate)
 
         start, end = 0, len(history) // 2
         if end:

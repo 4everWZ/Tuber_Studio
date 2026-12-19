@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import BILIBILI_OWNER_INSTRUCTION, bilibili_owner_context, captured_identity
-from ...core.meter import GenerationMeter, budgeted_json
+from ...core.meter import GenerationMeter, budgeted_json, count_json_tokens
 from ...core.models import content_hash
 from ...core.store import dump
 from ...core.text import operation_character, operation_output_diagnostics
@@ -439,15 +439,8 @@ class ResponseEngine:
                 tokens = None
                 with GenerationMeter(self.browsing.repo, row["id"]):
                     if not getattr(self.browsing.runtime.operation_llm, "generation_metered", False):
-                        counted = (
-                            self.browsing.runtime.operation_llm.prepare_json_messages(
-                                packet, wire_schema, max_tokens=output
-                            )
-                            if hasattr(self.browsing.runtime.operation_llm, "prepare_json_messages")
-                            else packet
-                        )
-                        tokens = await self.browsing.runtime.operation_llm.count_tokens(counted)
                         provider = self.browsing.runtime.operation_llm
+                        tokens = await count_json_tokens(provider, packet, wire_schema, max_tokens=output)
                         if getattr(provider, "uses_model_card", False):
                             await provider.ensure_capacity()
                             window = provider.capacity_window

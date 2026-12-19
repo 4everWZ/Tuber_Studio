@@ -7,7 +7,7 @@ import pytest
 
 from tuber_studio.agent.chat import OperatorChat
 from tuber_studio.core.errors import ContextWindowExceeded, IncompleteCompaction
-from tuber_studio.core.meter import GenerationMeter
+from tuber_studio.core.meter import GenerationBudgetExceeded, GenerationMeter
 from tuber_studio.core.turns import operation_ticket
 from tuber_studio.infra.inference.api_providers import (
     APIProvider,
@@ -70,7 +70,9 @@ def transport(monkeypatch, settings):
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "remote-model"} | state.get("model_card", {})]})
         if request.url.path.endswith("/prompt_tokens"):
-            return httpx.Response(200, json={"count": state["count"]})
+            structured = not {"response_format", "structured_outputs"}.isdisjoint(json.loads(request.content))
+            count = state.get("structured_count", state["count"]) if structured else state["count"]
+            return httpx.Response(200, json={"count": count})
         body = json.loads(request.content)
         probe = body["max_tokens"] == 1
         reply = json.dumps(
@@ -196,17 +198,81 @@ async def test_chat_override_matches_meter_cache_probe_and_both_structured_paths
         await provider.close()
     posts = [json.loads(request.content) for request in captured if request.method == "POST"]
     assert [post["chat_template_kwargs"]["enable_thinking"] for post in posts] == [
-        True, False, False, True, False, False
+        True, False, False, *([True] if endpoint else []), True, False, False
     ]
-    assert posts[0]["messages"] == posts[1]["messages"] == posts[2]["messages"] == posts[3]["messages"]
-    assert posts[4]["messages"] == posts[5]["messages"]
+    assert all(post["messages"] == posts[0]["messages"] for post in posts[:-2])
+    assert posts[-2]["messages"] == posts[-1]["messages"]
     for post in posts:
         if not post["chat_template_kwargs"]["enable_thinking"] or not background:
             assert "thinking_token_budget" not in post
     if background:
-        assert posts[3]["thinking_token_budget"] == 17
+        assert posts[-3]["thinking_token_budget"] == 17
     else:
-        assert posts[3]["include_reasoning"] and not posts[5]["include_reasoning"]
+        assert posts[-3]["include_reasoning"] and not posts[-1]["include_reasoning"]
+
+
+@pytest.mark.parametrize("contract", ["json_object", "json_schema", "structural_tag"])
+@pytest.mark.parametrize("reply", [False, True])
+async def test_chat_structured_budget_counts_the_generated_format_separately_from_plain_text(
+    settings, runtime, store, transport, contract, reply
+):
+    captured, state = transport
+    state.update(model_card={"max_model_len": 40960}, count=205, structured_count=241,
+                 actual_count=241, completion=12)
+    provider = APIProvider(
+        settings.data["omni"] | {"model": "remote-model", "context_source": "model_card",
+                                "prompt_token_endpoint": True, "structured_output": contract, "max_tokens": 512},
+        background=True,
+    )
+    row, _ = runtime.browsing_repository.create_round(
+        "structured-test", runtime.character, BrowsingPolicy().model_dump(), 0, True
+    )
+    messages = [{"role": "user", "content": "观察"}]
+    schema = {"type": "object", "properties": {"spoken_text": {"type": "string"}}}
+    plain = messages if reply else provider.prepare_json_messages(messages, schema, max_tokens=512)
+    try:
+        assert await provider.count_tokens(plain) == 205
+        with GenerationMeter(runtime.browsing_repository, row["id"]):
+            for _ in range(2):
+                if reply:
+                    await provider.generate(messages, store.character(), "event")
+                else:
+                    await provider.generate_json(messages, schema, max_tokens=512)
+        assert await provider.count_tokens(plain) == 205
+    finally:
+        await provider.close()
+    budget = runtime.browsing_repository.round(row["id"])["budget"]
+    assert (budget["model_calls"], budget["input_tokens"], budget["output_tokens"]) == (2, 482, 24)
+    raw, counted, first, second = [json.loads(request.content) for request in captured if request.method == "POST"]
+    field = "structured_outputs" if contract == "structural_tag" else "response_format"
+    assert field not in raw and counted[field] == first[field] == second[field]
+    assert raw["messages"] == counted["messages"] == first["messages"] == second["messages"]
+
+
+async def test_json_preflight_reuses_structured_count_and_blocks_over_budget_before_generation(
+    settings, runtime, transport
+):
+    captured, state = transport
+    state.update(model_card={"max_model_len": 40960}, count=205, structured_count=241)
+    provider = APIProvider(
+        settings.data["omni"] | {"model": "remote-model", "context_source": "model_card",
+                                "prompt_token_endpoint": True, "structured_output": "json_schema"},
+        background=True,
+    )
+    row, _ = runtime.browsing_repository.create_round(
+        "structured-limit", runtime.character, BrowsingPolicy(max_input_tokens=240).model_dump(), 0, True
+    )
+    messages = [{"role": "user", "content": [{"type": "text", "text": "观察"}]}]
+    schema = {"type": "object", "properties": {"result": {"type": "string"}}}
+    try:
+        assert await provider.count_json_tokens(messages, schema, max_tokens=512) == 241
+        with GenerationMeter(runtime.browsing_repository, row["id"]), pytest.raises(GenerationBudgetExceeded):
+            await provider.generate_json(messages, schema, max_tokens=512)
+    finally:
+        await provider.close()
+    assert [r.url.path.rsplit("/", 1)[-1] for r in captured] == ["models", "prompt_tokens"]
+    assert json.loads(captured[-1].content)["messages"][-1]["content"] == "观察"
+    assert runtime.browsing_repository.round(row["id"])["budget"]["model_calls"] == 0
 
 
 @pytest.mark.parametrize("thinking", [True, False])
@@ -381,7 +447,7 @@ async def test_omni_chat_uses_the_reported_full_window_and_remaining_output_budg
         assert [request.url.path.rsplit("/", 1)[-1] for request in captured] == ["models", "prompt_tokens", "completions"]
         requests = [json.loads(request.content) for request in captured if request.method == "POST"]
         assert "max_tokens" not in requests[0] and requests[-1]["max_tokens"] == 460
-        assert {"response_format", "structured_outputs"}.isdisjoint(requests[0])
+        assert requests[0]["structured_outputs"] == requests[-1]["structured_outputs"]
         assert "response_format" not in requests[-1]
         assert json.loads(requests[-1]["structured_outputs"]["structural_tag"])["format"]["json_schema"] == schema
         assert requests[-1]["chat_template_kwargs"] == {"enable_thinking": True}
