@@ -425,11 +425,20 @@ class CommentReplySubmission(StrictModel):
     interaction: InteractionSignals
 
 
+COMMENT_INTERACTION_INSTRUCTION = (
+    "interaction 用 question 标明对方是否提问，novelty 和 contribution 标明有无新意及具体补充，"
+    "emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
+)
+COMMENT_REPLY_OBJECTIVE = (
+    "按楼层指向决定是否参与。回答问题、有独立补充或熟人之间有新变化时用 submit_comment_reply。"
+    "仅附和、转述或无需回应时用 skip_reply。"
+)
+
+
 def comment_reply_tool():
     return tool_function(
         "submit_comment_reply",
-        "提交一条回复。interaction.contribution 写具体补充或新笑点，evidence 可填已读片段 ID 或原文。"
-        "只是附和、求资源或转述时可直接 skip_reply。",
+        "提交一条回复。" + COMMENT_INTERACTION_INSTRUCTION + "evidence 可填已读片段 ID 或原文。",
         CommentReplySubmission,
     )
 

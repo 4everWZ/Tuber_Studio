@@ -35,7 +35,13 @@ from .l2_bridge import (
     fork_top_level_comment_branch,
     render_openai_messages,
 )
-from .models import CommentReplySubmission, ResponseDecision, VideoCommentSubmission, comment_reply_tool
+from .models import (
+    COMMENT_REPLY_OBJECTIVE,
+    CommentReplySubmission,
+    ResponseDecision,
+    VideoCommentSubmission,
+    comment_reply_tool,
+)
 from .session import OperationTurnResult, run_tool_session
 from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession, detect_internal_protocol_leak
 
@@ -312,8 +318,7 @@ def _build_browsing_tree(
         if bound.get("actor_roles"):
             extra_ctx["actor_roles"] = bound["actor_roles"]
         objective = (
-            "看楼层指向决定是否参与。路人讨论只在有具体补充、新笑点或熟人共同梗时用 submit_comment_reply，"
-            "写明这次具体多说了什么。明确找别人的话题、泛夸或没新内容时用 skip_reply。"
+            COMMENT_REPLY_OBJECTIVE
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
         )

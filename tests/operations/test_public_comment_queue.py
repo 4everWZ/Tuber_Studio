@@ -48,6 +48,34 @@ def test_verified_participation(mentioned, parent_author, verified, owner, role)
     assert participation(bound["thread"], "100") == role
 
 
+@pytest.mark.parametrize("choice", ["skip", "like_comment"])
+async def test_third_party_discussion_only_liked_by_explicit_choice(browsing, monkeypatch, choice):
+    from tests.support.operations_helpers import prepared_row
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+
+    row = await prepared_row(browsing)
+    parent, source = item("601"), item("602", uid="301", parent="601")
+    target = {"bvid": BV, "oid": "42", "root": "601", "parent": "602"}
+    thread = comment_thread_context(source, [parent, source], target)
+    choices = []
+
+    async def choose(messages, schema, **kwargs):
+        choices.append({branch["properties"]["action"]["enum"][0] for branch in schema["oneOf"]})
+        return {"action": choice, "text": "", "explanation": "对方是在跟楼主聊",
+                "reason": "no_interest" if choice == "skip" else "light_interaction"}
+
+    monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", choose)
+    for allowed in (False, True):
+        response = await browsing.decisions._response(
+            row, None, thread | {"_allow_comment_like": allowed}, {"public:602"},
+            "reply_public", {"lock_wait_seconds": 0},
+        )
+        assert response.action == (choice if allowed else "skip") and not response.text
+    assert len(choices) == 1 and {"skip", "like_comment"} <= choices[0]
+    assert "reply_public" not in choices[0]
+    assert not browsing.adapter.sent
+
+
 @pytest.mark.parametrize("operator_replied", [False, True])
 async def test_duplicate_notification_and_visit_share_context(browsing, monkeypatch, operator_replied):
     _, calls = await enable_comment_choices(browsing, monkeypatch)

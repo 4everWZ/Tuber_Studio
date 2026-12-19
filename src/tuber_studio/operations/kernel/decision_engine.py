@@ -32,6 +32,7 @@ from .inputs import (
     format_content_input,
 )
 from .models import (
+    COMMENT_INTERACTION_INSTRUCTION,
     CONTENT_DECISION_INTENT_GLOSS,
     RESPONSE_INSTRUCTION,
     CandidateBatchPlan,
@@ -876,9 +877,9 @@ class ResponseEngine:
             instruction += TOPIC_INSTRUCTION
         elif comment_reply:
             instruction += (
-                " 可在 interaction 标明话题、信息或情绪变化、未答问题、约定和表达欲。"
-                "未受邀讨论时用 novelty 和 contribution 标明独立补充或新笑点，"
-                "evidence 可填已读片段 ID 或原文，expression_pattern 可说明句式。首轮也可以选 skip 自然收尾。"
+                COMMENT_INTERACTION_INSTRUCTION
+                + "evidence 可填已读片段 ID 或原文，expression_pattern 可说明句式。"
+                "无需回应或只是在附和时选 skip。"
             )
         response = await self._model(
             row, ResponseDecision, data, instruction, metrics, diagnose=diagnose, web_search_links=source_links

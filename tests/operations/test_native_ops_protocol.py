@@ -135,12 +135,14 @@ async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, 
     def native_reply(request):
         packet = json.loads(request.content)
         payloads.append(json.dumps(packet["input"], ensure_ascii=False))
-        assert any(tool["name"] == "submit_comment_reply" for tool in packet["tools"])
+        tool = next(tool for tool in packet["tools"] if tool["name"] == "submit_comment_reply")
+        assert "novelty" in tool["description"] and "contribution" in tool["description"]
         return _resp_calls("c1", [("call_1", "submit_comment_reply", {"content": text, "interaction": signals})])
 
     async def structured_reply(messages, schema, **kwargs):
         payloads.append(messages[-1]["content"])
         assert "contribution" in json.dumps(schema)
+        assert any("novelty" in m["content"] and "contribution" in m["content"] for m in messages)
         return {"action": "reply_public", "reason": "specific_detail", "text": text,
                 "explanation": "针对实验", "interaction": signals}
 
@@ -161,6 +163,57 @@ async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, 
         assert decision.interaction.contribution == signals["contribution"]
         assert decision.text == text
     assert not browsing.adapter.sent
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_public_floor_closes_without_signals_and_reopens_for_questions(browsing, monkeypatch, native):
+    from tests.support.operations_helpers import authorize
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+    from tuber_studio.persona.interaction import Interaction
+
+    await authorize(browsing)
+    await browsing.preflight(for_automation=False)
+    character = browsing.runtime.character
+    row, _ = browsing.repo.create_round(
+        "100", character, browsing.effective() | {"decision_max_tokens": 1024},
+        browsing.operations.policy()["epoch"], False,
+    )
+    calls = []
+
+    def plain_text(request):
+        calls.append(json.loads(request.content)["input"])
+        return _resp_msg("reply", reply)
+
+    async def structured(messages, schema, **kwargs):
+        calls.append(messages)
+        return {"action": "reply_public", "text": reply, "reason": "light_interaction", "explanation": "接话"}
+
+    if native:
+        client = await _attach_responses(browsing.runtime, browsing.settings, plain_text)
+    else:
+        monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", structured)
+    parent = {"comment_id": "501", "platform_user_id": "100", "content": "风扇吹凉了饭。"}
+    try:
+        for event, text, reply, action in (
+            ("601", "哦", "好啊，那下次再聊。", "skip"),
+            ("602", "就是白饭配冷风啦。", "再吹可就冻成冰了。", "skip"),
+            ("603", "对了，风扇用几伏的？", "这台是十二伏。", "reply_public"),
+        ):
+            item = {"comment_id": event, "thread_id": "501", "parent_comment_id": "501",
+                    "platform_user_id": "300", "content": text}
+            target = {"bvid": BV, "oid": "42", "root": "501", "parent": event}
+            response = await browsing.decisions._response(
+                row, None, comment_thread_context(item, [parent, item], target), {"public:" + event},
+                "reply_public", {"lock_wait_seconds": 0},
+            )
+            assert response.action == action
+    finally:
+        if native:
+            await client.close()
+    question, echo, first = Interaction(browsing.store).records("100", character["id"])
+    assert question.reopened and question.pending
+    assert echo.action == first.action == "silence"
+    assert len(calls) == 3 and not browsing.adapter.sent
 
 
 def test_tool_definitions_and_post_guard_enforce_zero_citation_protocol():

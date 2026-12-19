@@ -13,6 +13,7 @@ from ..core.expression import repeated_expression, same_point
 from ..core.interaction import Outcome
 from ..core.models import InteractionSignals
 from .interaction_ledger import DecisionLedger, _key, public_proposal
+from .memory.relationships import is_familiar
 
 
 def _normalized(text):
@@ -152,7 +153,8 @@ class Interaction:
             if persist and self.ledger.exists(identity):
                 return Outcome(id=identity, action="silence", reason="同一来源已处理", duplicate=True)
             topic = _key(_normalized(signal.topic)) if signal.topic.strip() else ""
-            last = self.ledger.last(pair, topic)
+            previous = self.ledger.last(pair)
+            last = self.ledger.last(pair, topic) if topic and topic != previous.get("topic") else previous
             topic = topic or last.get("topic") or _key(pair)
             prior = self.ledger.has_pending(pair, topic)
             outstanding = bool(pending or signal.pending or (prior and (defer or not signal.resolved)))
@@ -161,14 +163,12 @@ class Interaction:
             uninvited = participation in ("discussion", "unknown")
             speech = proposed in ("reply", "reply_meme")
             duplicate_point = repeated_expression(reply, signal, history) if resource and speech else ""
-            independent = bool(
+            addition = bool(
                 signal.contribution.strip()
-                and signal.novelty is True
                 and not same_point(signal.contribution, text)
                 and not same_point(reply, text)
-                and signal.relevant is not False
-                and signal.desire != 0
             )
+            independent = addition and signal.novelty is True
             question = signal.question if signal.question is not None else bool(_QUESTION.search(text))
             ack = signal.acknowledgement if signal.acknowledgement is not None else _ack(text)
             repeated = last.get("incoming") == incoming or any(
@@ -179,7 +179,7 @@ class Interaction:
             desire = signal.desire
             if desire is None and isinstance(world, dict):
                 desire = world.get("expression_desire")
-            stage = (relationship or {}).get("stage") if isinstance(relationship, dict) else None
+            familiar = is_familiar(relationship)
             reason = "有新的问题或变化" if fresh else "结合当前关系和话题继续"
             choice = proposed
             if proposed == "silence":
@@ -190,6 +190,8 @@ class Interaction:
                 choice, reason = "silence", duplicate_point
             elif speech and participation == "third_party":
                 choice, reason = "silence", "对方在与别人交谈"
+            elif speech and participation and (signal.relevant is False or desire == 0):
+                choice, reason = "silence", "与当前话题无关" if signal.relevant is False else "本次没有表达意愿"
             elif (
                 speech
                 and uninvited
@@ -197,10 +199,13 @@ class Interaction:
                     independent
                     or prior
                     or pending
-                    or (stage and signal.relevant is True and signal.emotion_changed and signal.contribution)
+                    or (familiar and signal.relevant is True and signal.emotion_changed and addition)
                 )
             ):
-                choice, reason = "silence", "普通讨论中没有独立补充"
+                choice, reason = "silence", (
+                    "未说明补充是否有新意" if addition and signal.novelty is None
+                    else "普通讨论中没有独立补充"
+                )
             elif (
                 not addressed
                 and not (uninvited and independent)
@@ -211,13 +216,20 @@ class Interaction:
                         signal.relevant is not True
                         and not outstanding
                         and not signal.emotion_changed
-                        and not (signal.novelty is True and stage and desire and desire > 0)
+                        and not (signal.novelty is True and familiar and desire and desire > 0)
                     )
                 )
             ):
                 choice, reason = "silence", "未指向自己，暂不插话"
             elif not fresh and ack and _ack(reply) and proposed in ("reply", "reply_meme"):
                 choice, reason = "silence", "相互附和没有推进话题"
+            elif (
+                speech and resource and addressed and not (question or outstanding or signal.emotion_changed)
+                and (same_point(reply, text) or (previous and not independent))
+            ):
+                # A new topic label alone cannot reopen a closed exchange. Initial direct
+                # contact and real questions can still be answered without annotations.
+                choice, reason = "silence", "本楼没有新的问题、补充或情绪变化"
             elif proposed in ("reply", "reply_meme") and not reply.strip():
                 choice, reason = "silence", "没有可发送的正文"
             elif (
@@ -252,7 +264,7 @@ class Interaction:
                 pending=waiting,
                 reopened=bool(
                     fresh
-                    and last.get("action") in ("silence", "like", "meme")
+                    and previous.get("action") in ("silence", "like", "meme")
                     and choice in ("reply", "reply_meme")
                 ),
             )

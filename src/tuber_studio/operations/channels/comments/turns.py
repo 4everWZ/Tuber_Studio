@@ -32,7 +32,7 @@ from ...kernel.l2_bridge import (
     fork_comment_floor_branch,
     render_openai_messages,
 )
-from ...kernel.models import CommentReplySubmission, comment_reply_tool
+from ...kernel.models import COMMENT_REPLY_OBJECTIVE, CommentReplySubmission, comment_reply_tool
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import bind_mentions, detect_plain_mentions, mention_participants
@@ -162,10 +162,6 @@ async def generate_native_comment_reply(
     if materials:
         extra_ctx["comment_materials"] = materials
 
-    objective = (
-        "看清楼层指向，直接问题自然接话。路人讨论用 submit_comment_reply 写清具体补充或新笑点。"
-        "明确找别人、没新内容或不想参与时调用 skip_reply。"
-    )
     branch = fork_comment_floor_branch(
         tree,
         root_id=str(row["thread_id"]),
@@ -178,7 +174,7 @@ async def generate_native_comment_reply(
         owner_uids=owner_uids(character),
         owner_address=owner_address_label(character),
         speaker_identities=bound.get("speaker_identities"),
-        objective=objective,
+        objective=COMMENT_REPLY_OBJECTIVE,
         extra_context=extra_ctx or None,
         addressing=bound["thread"]["addressing"],
         video_author=actor_roles.get("video_author"),

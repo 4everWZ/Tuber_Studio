@@ -93,11 +93,13 @@ def _default_rules() -> FSMRules:
 
 
 def is_familiar(view_or_val: Any) -> bool:
-    """Return True when a relationship view/tier is FAMILIAR/CLOSE (or legacy int >= 60)."""
+    """Resolve an authorized tier, falling back to legacy scores or stage-only projections."""
     if isinstance(view_or_val, dict):
         raw_tier = str(view_or_val.get("tier") or "").strip().upper()
         if raw_tier:
             return raw_tier in FAMILIAR_TIERS
+        if "affinity" not in view_or_val and (stage := view_or_val.get("stage")):
+            return any(stage == _default_rules().tiers[tier].label for tier in FAMILIAR_TIERS)
         raw = view_or_val.get("affinity", 0)
     elif isinstance(view_or_val, str):
         upper = view_or_val.strip().upper()

@@ -88,6 +88,50 @@ def test_commitments_follow_scope_and_topic_across_preview_and_reentry(store):
     assert not service.should_listen(**scope, pending=True, text="好的")
 
 
+def test_public_participation_uses_familiarity_and_respects_an_explicit_decline(store):
+    service = Interaction(store)
+    scope = dict(
+        channel="public", account="acct", character="role", resource="video", thread="t",
+        actor="peer", event="1", participation="discussion", text="又碰见那只猫了。",
+        reply="我想起咱们上回一起找它的事了。", preview=True,
+    )
+    shared = dict(relevant=True, novelty=False, emotion_changed=True, contribution="共同经历")
+    for relationship in ({}, {"stage": "陌生"}, {"tier": "STRANGER", "stage": "熟悉"}, {"tier": "WARY"}):
+        assert service.decide(**scope, relationship=relationship, signals=shared).action == "silence"
+    for relationship in ({"tier": "FAMILIAR"}, {"tier": "CLOSE"}):
+        assert service.decide(**scope, relationship=relationship, signals=shared).action == "reply"
+        assert service.decide(**scope, relationship=relationship, signals=shared | {"desire": 0}).action == "silence"
+    missing = service.decide(**scope, signals={"contribution": "新发现"})
+    assert missing.action == "silence" and "未说明" in missing.reason
+    question = scope | {"participation": "direct", "text": "它后来回家了么？"}
+    for decline in ({"relevant": False}, {"desire": 0}):
+        result = service.decide(**question, signals=decline | {"novelty": True})
+        assert result.action == "silence" and result.pending
+    assert service.decide(**question).action == "reply"
+
+
+def test_public_continuation_depends_on_content_not_the_topic_label(store):
+    service = Interaction(store)
+    scope = dict(
+        channel="public", account="acct", character="role", resource="video", thread="t",
+        actor="peer", participation="direct", defer=True,
+    )
+
+    def turn(event, text, reply, **signals):
+        return service.decide(**scope, event=event, text=text, reply=reply, signals=signals)
+
+    first = turn("start", "刚装好散热器", "安装时记得留出风口。")
+    assert first.action == "reply"
+    assert turn("echo", "我留了出风口", "那就让风吹吧", topic="吹风").action == "silence"
+    assert turn("rename", "风量确实挺足", "那就是风量足了", topic="风量", novelty=True).action == "silence"
+    correction = turn(
+        "correction", "重新量了一遍", "电压读数要乘以探头的倍率。", topic="测量",
+        novelty=True, contribution="示波器读数需要换算",
+    )
+    assert correction.action == "reply" and correction.reopened
+    assert turn("feeling", "刚刚吓了一跳", "先缓缓。", emotion_changed=True).action == "reply"
+
+
 def test_live_first_turn_end_and_reopen_does_not_cancel_executed_effects(store):
     live = SimpleNamespace(session_id="session", store=store)
     event = dict(platform="demo", event_id="first", type="chat", platform_user_id="person", text="嗯嗯")
