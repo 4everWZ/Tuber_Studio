@@ -1,10 +1,16 @@
 import { OperationContinuationCard, StatusPill } from "@/shared";
 import type { DynamicDecision, DynamicMaterials, DynamicMemory } from "./types";
 import { SourceItemsList, formatDateTime } from "./DynamicSources";
+import { DynamicInterests, type Interest } from "./DynamicInterests";
 import styles from "./operations.module.css";
 
 const DECISION_STATUS_LABELS: Record<string, string> = {
   completed: "已完成",
+  deferred: "等待重评",
+  reconsidered: "已重新评估",
+  collect: "留作灵感",
+  merge: "合并灵感",
+  shelve: "搁置",
   posted: "已生成",
   skipped: "暂不发动态",
   failed: "失败",
@@ -16,9 +22,9 @@ const DECISION_STATUS_LABELS: Record<string, string> = {
 export function DynamicHistory({
   materials, materialsLoadError, decisions, memories, memoryErrors, handleToggleMemoryPublic, onRefresh,
 }: {
-  materials: DynamicMaterials | null;
+  materials: (DynamicMaterials & { interests?: Interest[] }) | null;
   materialsLoadError: string | null;
-  decisions: DynamicDecision[];
+  decisions: (DynamicDecision & { reconsider_at?: number; reconsidered_by?: number; post_error?: string })[];
   memories: DynamicMemory[];
   memoryErrors: Map<number, string>;
   handleToggleMemoryPublic: (memory: DynamicMemory, value: boolean) => Promise<void>;
@@ -46,6 +52,7 @@ export function DynamicHistory({
         )}
       </section>
 
+      {materials?.interests && <DynamicInterests items={materials.interests} refresh={onRefresh} />}
       {/* 5. Decisions History */}
       <section className="panel" data-dynamic-decisions="" style={{ marginBottom: 16 }}>
         <h2>动态评估决策历史</h2>
@@ -83,7 +90,10 @@ export function DynamicHistory({
                       />
                     </td>
                     <td>{dec.manual ? "手动触发" : "自主巡航"}</td>
-                    <td>{dec.error || dec.reason || "—"}</td>
+                    <td>{dec.post_error || dec.error || dec.reason || "—"}
+                      {dec.status === "deferred" && <div>预计重评 {formatDateTime(dec.reconsider_at)}</div>}
+                      {dec.reconsidered_by && <div>重评结果见 #{dec.reconsidered_by}</div>}
+                    </td>
                     <td>
                       {dec.continuation ? (
                         <OperationContinuationCard

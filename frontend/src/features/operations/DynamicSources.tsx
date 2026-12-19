@@ -52,7 +52,7 @@ export function SourceItemsList({
   sources,
   excludedBvids,
 }: {
-  sources: DynamicSourceItem[];
+  sources: (DynamicSourceItem & { read_state?: string })[];
   excludedBvids?: Set<string>;
 }) {
   if (!sources.length) {
@@ -71,12 +71,20 @@ export function SourceItemsList({
           <li key={src.id || `${idx}`} className={styles.recordListItem}>
             <div className={styles.recordMeta}>
               {src.type ? <strong>{calendar ? "本地日历" : src.type}</strong> : <strong>来源 #{idx + 1}</strong>}
+              {src.read_state && <span>{src.read_state === "complete" ? "已读完可用材料" :
+                src.read_state === "partial" ? "已读部分片段" : "仅评论"}</span>}
               {safeUrl && !hideUrl && (
                 <a href={safeUrl} target="_blank" rel="noopener noreferrer">
                   {bvid ? `查看来源 · ${bvid}` : calendar ? "核对日历" : "查看原来源"}
                 </a>
               )}
             </div>
+            {src.coordinates?.map((point, i) => {
+              const href = safeHttpsUrl(point.href);
+              return href && <a key={i} href={href} target="_blank" rel="noopener noreferrer">
+                P{point.part} · {point.start}s{" "}
+              </a>;
+            })}
             {src.text && <p style={{ margin: "4px 0 0" }}>{src.text}</p>}
             {src.participants && src.participants.length > 0 && (
               <p className="hint" style={{ margin: "4px 0 0" }}>

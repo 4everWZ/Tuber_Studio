@@ -227,6 +227,7 @@ export interface OperationScheduleCloseoutRun {
   video_start_at?: number | null;
   video_end_at?: number | null;
   dynamic_status: string;
+  dynamic_retry_at?: number;
   dynamic_id?: number | null;
   video_status: string;
   video_job_id?: string | null;
@@ -437,6 +438,16 @@ export interface MessagePolicyState {
 }
 
 export interface DynamicPolicy {
+  rhythm?: {
+    attempts_24h: number;
+    delivered_24h: number;
+    account_attempts_24h: number;
+    last_delivery?: number | null;
+    blocked_reason?: string;
+    reconsider_at?: number | null;
+    account_limits: { max_per_day?: number; max_per_hour?: number };
+  };
+  quiet_window_enabled?: boolean;
   enabled?: boolean;
   auto_publish?: boolean;
   evaluate_interval_seconds?: number;
@@ -447,6 +458,7 @@ export interface DynamicPolicy {
   backoff_until?: number | null;
   last_error?: string | null;
   base?: {
+    quiet_window_enabled?: boolean;
     enabled?: boolean;
     auto_publish?: boolean;
     evaluate_interval_seconds?: number;

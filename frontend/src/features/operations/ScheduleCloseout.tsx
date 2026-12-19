@@ -20,7 +20,7 @@ const MODE_LABELS = {
 };
 
 const DYNAMIC_STATES: Record<string, [label: string, tone: StatusPillTone]> = {
-  off: ["关闭", "neutral"], pending: ["等候生成", "blue"], review: ["待审核", "amber"],
+  skipped: ["暂不分享", "neutral"], off: ["关闭", "neutral"], pending: ["等候生成", "blue"], review: ["待审核", "amber"],
   published: ["已发布", "good"], failed: ["失败", "bad"], uncertain: ["发布待核对", "amber"],
   rejected: ["已拒绝", "neutral"], cancelled: ["已取消", "neutral"],
 };
@@ -194,6 +194,9 @@ export function ScheduleCloseoutRuns({ schedule, disabled, onPrepareVideo }: {
                       </button>
                     )}
                   </div>
+                  {run.dynamic_status === "pending" && !!run.dynamic_retry_at && (
+                    <p className="hint">预计 {periodTime(run.dynamic_retry_at * 1000)} 重新评估是否分享。</p>
+                  )}
                   {run.last_error && <p className="feature-note">{safeMessage(run.last_error)}</p>}
                   {error?.runId === run.id && <p className="feature-note" role="alert">{error.message}</p>}
                 </li>

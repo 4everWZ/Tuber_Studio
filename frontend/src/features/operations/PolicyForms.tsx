@@ -43,6 +43,7 @@ export function DynamicPolicyForm({
   const [evaluateInterval, setEvaluateInterval] = useState("1800");
   const [minPostInterval, setMinPostInterval] = useState("21600");
   const [maxPosts, setMaxPosts] = useState("2");
+  const [quiet, setQuiet] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [stateText, setStateText] = useState("");
@@ -58,6 +59,7 @@ export function DynamicPolicyForm({
     if (dirty || !policy) return;
     const saved = policy.base || policy;
     setEnabled(Boolean(saved.enabled));
+    setQuiet(Boolean(saved.quiet_window_enabled));
     setAutoPublish(saved.auto_publish !== false);
     setEvaluateInterval(String(saved.evaluate_interval_seconds ?? 1800));
     setMinPostInterval(String(saved.min_post_interval_seconds ?? 21600));
@@ -86,6 +88,7 @@ export function DynamicPolicyForm({
         auto_publish: autoPublish,
         evaluate_interval_seconds: parseStrictInt(evaluateInterval, "动态评估间隔", 1),
         min_post_interval_seconds: parseStrictInt(minPostInterval, "最短发布间隔", 0),
+        quiet_window_enabled: quiet,
         max_posts_per_day: parseStrictInt(maxPosts, "每日动态数", 0),
       };
       const updated = await apiPut<
@@ -170,6 +173,22 @@ export function DynamicPolicyForm({
             </label>
           </div>
 
+          <label>
+            <input type="checkbox" checked={quiet} onChange={event => {
+              setQuiet(event.target.checked);
+              setDirty(true);
+            }} /> 夜间静默（业务时区 23:30–09:00，含收尾）
+          </label>
+          {policy?.rhythm && (
+            <div data-dynamic-rhythm="">
+              <p>角色近 24 小时 · 送达 {policy.rhythm.delivered_24h} 条 · 尝试 {policy.rhythm.attempts_24h} 次
+                {policy.rhythm.last_delivery ? " · 最近送达 " + formatLocalDateTime(policy.rhythm.last_delivery) : ""}</p>
+              <p className="hint">当前账号动态尝试 {policy.rhythm.account_attempts_24h} 次 · 账号全渠道上限
+                每小时 {policy.rhythm.account_limits.max_per_hour || "不限"}，24 小时 {policy.rhythm.account_limits.max_per_day || "不限"}</p>
+              {policy.rhythm.blocked_reason && <p className="hint">{policy.rhythm.blocked_reason}
+                ，预计 {formatLocalDateTime(policy.rhythm.reconsider_at)} 可再评估。</p>}
+            </div>
+          )}
           <div className="form-grid" style={{ marginTop: 12 }}>
             <label>
               评估间隔（秒）
@@ -217,6 +236,12 @@ export function DynamicPolicyForm({
               />
             </label>
           </div>
+          <button type="button" className="win-btn" onClick={() => {
+            setMinPostInterval("0");
+            setDirty(true);
+          }}>允许近时连发</button>
+          <p className="hint">最短间隔 {saved?.min_post_interval_seconds ?? 21600} 秒 → {minPostInterval || "—"} 秒。
+            设为 0 后仍根据近期送达、题材和新意决定是否分享。收尾与普通动态共用额度。</p>
         </fieldset>
 
         <div className="actions" style={{ marginTop: 14 }}>

@@ -26,6 +26,7 @@ from ...operations.channels.comments.workbench import (
 )
 from ...operations.channels.direct_messages import MessagePolicy
 from ...operations.channels.mentions import bind_mentions
+from ...persona.interests import InterestAction
 from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 
@@ -344,14 +345,23 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     async def publish(draft_id: int):
         return await comments.publish(draft_id)
 
-    # --- Dynamics (13) ---
+    # --- Dynamics and the role's permitted interests ---
+    @app.get("/api/v1/persona/interests", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def persona_interests():
+        return dynamics.interest_list()
+
+    @app.post("/api/v1/persona/interests/{identity}/actions", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
+    async def persona_interest_action(identity: str, data: InterestAction):
+        return dynamics.interest_action(identity, data)
+
     @app.get(prefix + "/dynamics/policy", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def dynamic_policy():
-        return dynamics.policy()
+        return dynamics.rhythm_preview()
 
     @app.put(prefix + "/dynamics/policy", dependencies=control_dependencies(deps, getattr(browsing, 'runtime', None), "operations"), responses=ERROR_RESPONSES, tags=["operations"])
     async def set_dynamic_policy(data: dict = Body(...)):
-        return await dynamics.set_policy(data)
+        await dynamics.set_policy(data)
+        return dynamics.rhythm_preview()
 
     @app.get(prefix + "/dynamics/posts", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def dynamic_posts(status: str | None = None, limit: int = Query(50, ge=1, le=100)):
@@ -384,7 +394,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
 
     @app.get(prefix + "/dynamics/materials", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def dynamic_materials():
-        return dynamics.latest_materials()
+        return dynamics.latest_materials() | {"interests": dynamics.interest_list()}
 
     @app.put(
         prefix + "/dynamics/memories/{memory_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
