@@ -286,7 +286,9 @@ async def test_visual_variants_share_confirmed_receipt_cooldown(settings, store)
     assert catalog.record_usage(original["asset_id"], **receipt)["id"] == first["id"]
     assert len(catalog.recent_usage(session_key="t")) == 1
     catalog.enable(original["asset_id"], False)
-    catalog.delete(original["asset_id"])
+    with pytest.raises(ValueError, match="送达回执"):
+        catalog.delete(original["asset_id"])
+    assert catalog.read(original["asset_id"], "whale", allow_disabled=True)["content"] == _make_png(marker=1)
     candidates = shortlist(catalog.list("whale"), "打招呼", "早安", store=store,
                           channel="test", session_key="t", account_id="a", character_id="whale")
     assert [item["asset_id"] for item in candidates] == [different["asset_id"]]

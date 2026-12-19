@@ -150,6 +150,9 @@ class GalleryFtsIndex:
         asset_id = str(asset.get("asset_id") or "").strip()
         if not asset_id:
             return
+        if (asset.get("access") or {}).get("private") or not asset.get("enabled", True):
+            self.delete_asset(asset_id)
+            return
         title = _fts_field_text(str(asset.get("title") or ""))
         caption = _fts_field_text(str(asset.get("caption_text") or ""))
         triggers = _fts_field_text(" ".join(str(t) for t in (asset.get("usage_triggers") or ())))
@@ -172,7 +175,8 @@ class GalleryFtsIndex:
     def sync_items(self, items: Iterable[Mapping[str, Any]]) -> None:
         if not self.fts5_available:
             return
-        item_list = [item for item in items if isinstance(item, Mapping) and item.get("asset_id")]
+        item_list = [item for item in items if isinstance(item, Mapping) and item.get("asset_id")
+                     and not (item.get("access") or {}).get("private") and item.get("enabled", True)]
         if not item_list:
             return
         existing = {
@@ -295,8 +299,11 @@ def _cooldown_state(
     # The log tracks confirmed asset IDs. Apply the same pressure to exact copies and visual variants,
     # even when the original has since been disabled or deleted.
     if (excluded or channel_counts) and store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meme_assets'"):
-        hashes = {row["asset_id"]: (row["sha256"], row["dhash"] or "")
-                  for row in store.all("SELECT asset_id,sha256,dhash FROM meme_assets")}
+        # A private duplicate must not affect the ranking of shared images in another conversation.
+        visible = "SELECT asset_id,sha256,dhash FROM meme_assets"
+        if store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meme_grants'"):
+            visible += " WHERE asset_id NOT IN (SELECT asset_id FROM meme_grants WHERE audience<>'')"
+        hashes = {row["asset_id"]: (row["sha256"], row["dhash"] or "") for row in store.all(visible)}
         recent = (excluded | channel_counts.keys()) & hashes.keys()
         expanded_excluded, expanded_counts = set(excluded), dict(channel_counts)
         for aid, (digest, dhash) in hashes.items():

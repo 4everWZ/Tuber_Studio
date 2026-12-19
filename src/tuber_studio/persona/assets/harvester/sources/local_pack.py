@@ -15,6 +15,7 @@ from .....core.meme_plugins import MemeCandidate, MemePullResult, TagMode
 from .....core.plugins import PluginHealth, PluginMeta
 from .....core.validation import linked
 from ...memes import MAX_BYTES
+from .manifest_scope import manifest_scope
 
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -195,7 +196,7 @@ class LocalPackSourcePlugin:
         version="1.0.0",
         description="从本地目录、ZIP 压缩包或批量上传文件安全导入表情包，默认采用 VLM 实用重打标。",
         default_enabled=True,
-        capabilities=["pull", "zip", "directory", "incremental_cursor"],
+        capabilities=["pack_import", "pull", "zip", "directory", "incremental_cursor"],
         origin="builtin",
     )
     mode = "pull"
@@ -210,11 +211,8 @@ class LocalPackSourcePlugin:
         max_files = max(1, min(int(source_cfg.get("max_files") or DEFAULT_MAX_FILES), 500))
         max_total_bytes = max(MAX_BYTES, int(source_cfg.get("max_total_bytes") or DEFAULT_MAX_TOTAL_BYTES))
         tag_mode = _normalize_tag_mode(source_cfg.get("tag_mode"), "vlm_overwrite")
-        usage_scope = (
-            "interaction_only" if source_cfg.get("usage_scope") == "interaction_only" else "all_channels"
-        )
         default_author = str(source_cfg.get("author") or source_cfg.get("name") or "local_pack")[:300]
-        default_license = str(source_cfg.get("license_name") or "本地导入图包")[:300]
+        default_license = str(source_cfg.get("license_name") or "")[:300]
         default_license_url = str(source_cfg.get("license_url") or "")[:2048]
         default_license_note = str(source_cfg.get("license_note") or "")[:3000]
 
@@ -329,7 +327,7 @@ class LocalPackSourcePlugin:
             provenance = str((entry or {}).get("source") or (entry or {}).get("url")
                              or (credit or {}).get("url") or (credit or {}).get("repository") or "")[:2048]
             revision = str((entry or {}).get("revision") or (credit or {}).get("revision") or "")[:200]
-            entry_scope = "interaction_only" if (entry or {}).get("usage_scope") == "interaction_only" else usage_scope
+            entry_scope = manifest_scope(source_cfg, credit, entry)
             candidates.append(
                 MemeCandidate(
                     source_plugin_id=self.meta.id,
@@ -352,6 +350,7 @@ class LocalPackSourcePlugin:
                         "filename": PurePosixPath(rel).name,
                         "relative_path": rel,
                         "sha256": sha,
+                        "declared_sha256": str((entry or {}).get("sha256") or ""),
                         "source_kind": "local_pack",
                         "provenance_url": provenance,
                         "revision": revision,

@@ -31,6 +31,7 @@ from ....core.validation import linked
 from ....infra.platforms.bilibili.account import space_uid
 from ....infra.web_client.fetch import MAX_URL, public_https_address, public_ip
 from ..meme_dhash import compute_dhash
+from ..meme_policy import has_license
 from ..memes import (
     INTERACTION_LABEL_FIELDS,
     MAX_BYTES,
@@ -202,11 +203,10 @@ def _pragmatic_schema() -> dict[str, Any]:
         "type": "object",
         "additionalProperties": False,
         "required": [
-            "matches_character", "clean_ok", "confidence", "title", "emotions", "tags",
+            "clean_ok", "confidence", "title", "emotions", "tags",
             "description", "caption_text", "usage_triggers", "meme_style", "usage_scope", *sorted(INTERACTION_LABEL_FIELDS),
         ],
         "properties": {
-            "matches_character": {"type": "boolean"},
             "clean_ok": {"type": "boolean"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
             "title": {"type": "string", "minLength": 1, "maxLength": 120},
@@ -222,25 +222,6 @@ def _pragmatic_schema() -> dict[str, Any]:
     }
 
 
-def _build_character_clause(character: dict | None) -> str:
-    parts: list[str] = []
-    if isinstance(character, dict):
-        c_name = str(character.get("display_name") or character.get("name") or "").strip()
-        c_aliases = [str(a).strip() for a in (character.get("aliases") or ()) if str(a).strip()]
-        c_ident = str(
-            character.get("self_description") or (character.get("core") or {}).get("identity") or ""
-        ).strip()[:120]
-        if c_name:
-            parts.append(c_name)
-        if c_aliases:
-            parts.append(f"别名：{'/'.join(c_aliases[:4])}")
-        if c_ident:
-            parts.append(c_ident)
-    if parts:
-        return f"当前目标角色（{'；'.join(parts)}）及其 Q 版/二创形象"
-    return "当前目标虚拟主播/OC 角色及其 Q 版/二创形象"
-
-
 async def _invoke_pragmatic_api(
     provider: Any, frames: list[dict], *, context_hint: str, character: dict | None, runtime: Any,
 ) -> dict[str, Any]:
@@ -254,13 +235,11 @@ async def _invoke_pragmatic_api(
     if context_hint:
         content.append({"type": "text", "text": f"来源线索（仅供参考，须以画面所见为准）：{context_hint[:600]}"})
 
-    target_clause = _build_character_clause(character)
     messages = [
         {
             "role": "system",
             "content": (
                 "审核并标注表情包，返回严格 JSON。"
-                f"matches_character 判断画面主体是否为{target_clause}表情包；"
                 "clean_ok 判断画面是否干净合规（无色情暴力、无广告二维码、无无关截图或严重遮挡水印）；"
                 "confidence 为 0 到 1 的判断置信度；"
                 "title 为 1 到 120 字简短中文表情名；"
@@ -320,8 +299,8 @@ async def classify_meme_with_vlm(
     if not (has_pragmatic or has_legacy or has_api):
         return None, "视觉识别服务未就绪"
 
-    caps = provider.capabilities() if callable(getattr(provider, "capabilities", None)) else {}
     try:
+        caps = provider.capabilities() if callable(getattr(provider, "capabilities", None)) else {}
         frames = await asyncio.to_thread(
             _sample_frames_bounded, content, max_frames=int((caps or {}).get("max_frames") or 3),
             max_pixels=int((caps or {}).get("max_pixels") or 1024 * 1024), max_bytes=int((caps or {}).get("max_bytes") or 1024 * 1024),
@@ -365,12 +344,11 @@ async def classify_meme_with_vlm(
     if not isinstance(raw, dict):
         return None, "视觉分类返回格式无效"
 
-    is_match = bool(raw["matches_character"] if "matches_character" in raw else raw.get("is_whale_aqua"))
-    clean_ok = bool(raw.get("clean_ok"))
-    try:
-        confidence = float(raw.get("confidence", 0.0))
-    except (TypeError, ValueError):
-        confidence = 0.0
+    clean_ok, confidence = raw.get("clean_ok"), raw.get("confidence")
+    if type(clean_ok) is not bool or type(confidence) not in (float, int) or not 0 <= confidence <= 1:
+        return None, "视觉分类缺少有效的合规判断或置信度"
+    if confidence < VISION_PASS_CONFIDENCE:
+        return None, f"标签置信度不足（{confidence:.2f}），等待重新识别"
 
     vlm_tags = raw.get("tags", [])
     merged_tags = list(vlm_tags) if isinstance(vlm_tags, list) else []
@@ -390,7 +368,7 @@ async def classify_meme_with_vlm(
         interaction_data=raw,
     )
     return {
-        "matches_character": is_match, "is_whale_aqua": is_match, "clean_ok": clean_ok, "confidence": confidence,
+        "clean_ok": clean_ok, "confidence": confidence,
         "title": _clean_title(raw.get("title") or (source_title if tag_mode == "vlm_enrich" else "")),
         "emotions": _normalize_emotions(raw.get("emotions")), "labels": labels,
         "usage_scope": _normalize_usage_scope(raw.get("usage_scope"), fallback="all_channels"),
@@ -401,7 +379,7 @@ def has_trusted_manifest_metadata(entry: dict[str, Any] | None) -> bool:
     return (
         isinstance(entry, dict) and isinstance(entry.get("title"), str) and bool(entry["title"].strip())
         and isinstance(entry.get("emotions"), list) and bool(entry["emotions"])
-        and all(e in _VALID_EMOTIONS for e in entry["emotions"])
+        and all(isinstance(e, str) and e in _VALID_EMOTIONS for e in entry["emotions"])
     )
 
 
@@ -420,7 +398,7 @@ def labels_from_manifest_entry(entry: dict[str, Any], *, animated: bool = False)
 async def retag_existing_gallery(
     harvester_or_catalog: Any, *, store: Any = None, character_id: str = "",
     mode: TagMode = "vlm_overwrite", only_missing: bool = True, limit: int = 50, visual_provider: Any = None,
-    asset_ids: list[str] | None = None,
+    asset_ids: list[str] | None = None, retry: bool = True,
 ) -> dict[str, Any]:
     """Resumable batch VLM re-tagging of existing gallery assets."""
     if mode not in _VALID_TAG_MODES:
@@ -437,7 +415,7 @@ async def retag_existing_gallery(
         catalog, resolved_store = harvester_or_catalog, store if store is not None else getattr(harvester_or_catalog, "store", None)
         provider, runtime = visual_provider, None
 
-    target_char = str(character_id or "").strip() or "whale"
+    target_char = str(character_id or "").strip() or resolved_store.character()["id"]
     char_card: dict[str, Any] = {}
     if resolved_store is not None and callable(getattr(resolved_store, "character", None)):
         try:
@@ -449,6 +427,8 @@ async def retag_existing_gallery(
     candidates = [
         asset for asset in catalog.list(target_char, include_disabled=True)
         if not asset.get("missing") and (selected_ids is None or asset["asset_id"] in selected_ids)
+        and asset.get("access", {}).get("status") not in {"revoked", "blocked"}
+        and not asset.get("access", {}).get("private")
         and (not only_missing or not asset.get("retagged_at") and (
             not asset.get("usage_triggers") or not all(asset.get(field) for field in INTERACTION_LABEL_FIELDS)))
     ]
@@ -475,9 +455,12 @@ async def retag_existing_gallery(
         )
         if result is None:
             failed += 1
-            errors.append({"asset_id": aid, "error": str(vlm_err or "视觉识别失败")[:200]})
+            error = str(vlm_err or "视觉识别失败")[:200]
+            errors.append({"asset_id": aid, "error": error})
+            if retry and hasattr(harvester_or_catalog, "queue_retag"):
+                harvester_or_catalog.queue_retag(aid, error=error, mode=mode, character_id=target_char)
             continue
-        if not (result["matches_character"] and result["clean_ok"] and result["confidence"] >= VISION_PASS_CONFIDENCE):
+        if not result["clean_ok"]:
             failed += 1
             errors.append({"asset_id": aid, "error": "视觉重标未通过审核，保留原标签"})
             continue
@@ -490,6 +473,8 @@ async def retag_existing_gallery(
                 caption_text=labels.caption_text, usage_triggers=labels.usage_triggers, meme_style=labels.meme_style,
                 interaction_labels=labels.model_dump(include=INTERACTION_LABEL_FIELDS), manual=False, retagged=True,
             )
+            if hasattr(harvester_or_catalog, "finish_retag"):
+                harvester_or_catalog.finish_retag(aid)
             updated += 1
             updated_ids.append(aid)
         except Exception as err:
@@ -633,6 +618,21 @@ def ensure_harvester_tables(store: Any) -> None:
         );
         """
     )
+    # Missing evidence in pre-upgrade rows never implies a grant.
+    migrations = {
+        "meme_inbox": {"review_reason": "TEXT NOT NULL DEFAULT ''", "evidence": "TEXT NOT NULL DEFAULT '{}'"},
+        "meme_harvest_queue": {
+            "options": "TEXT NOT NULL DEFAULT '{}'", "sha256": "TEXT NOT NULL DEFAULT ''",
+            "dhash": "TEXT NOT NULL DEFAULT ''",
+        },
+        "meme_subscriptions": {"auth_revision": "INTEGER NOT NULL DEFAULT 0"},
+    }
+    with store.db:
+        for table, columns in migrations.items():
+            existing = {row["name"] for row in store.all(f"PRAGMA table_info({table})")}
+            for col, declaration in columns.items():
+                if col not in existing:
+                    store.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {declaration}")
     inbox_cols = {row["name"] for row in store.all("PRAGMA table_info(meme_inbox)")}
     with store.db:
         if "caption_text" not in inbox_cols:
@@ -681,7 +681,8 @@ async def promote_generated_artifact(
     info = await harvester.catalog.inspector.inspect(raw_content)
     sha256, dhash = hashlib.sha256(raw_content).hexdigest(), compute_dhash(raw_content)
     if dup := harvester.catalog.find_duplicate(sha256, dhash):
-        return {"promoted": False, "duplicate": True, "reason": "duplicate_catalog", "asset": dup}
+        visible = dup if not dup.get("access", {}).get("private") else None
+        return {"promoted": False, "duplicate": True, "reason": "duplicate_catalog", "asset": visible}
 
     final_title = _clean_title(title, fallback="")
     final_emotions = emotions
@@ -737,6 +738,7 @@ def format_source_row(row: dict) -> dict[str, Any]:
 
 
 def format_inbox_row(row: dict) -> dict[str, Any]:
+    license_data = json.loads(row["license"])
     return {
         "item_id": row["item_id"], "sha256": row["sha256"], "dhash": row["dhash"],
         "blob_name": row["blob_name"], "bytes": row["bytes"], **json.loads(row["image_info"]),
@@ -746,7 +748,9 @@ def format_inbox_row(row: dict) -> dict[str, Any]:
         "meme_style": row.get("meme_style") or "chibi_reaction", "usage_scope": row["usage_scope"],
         **MemeInteractionLabels.model_validate_json(row.get("interaction_labels") or "{}").model_dump(),
         "confidence": float(row["confidence"]), "ai_tagged": bool(row["ai_tagged"]),
-        "source": json.loads(row["source"]), "license": json.loads(row["license"]),
+        "source": json.loads(row["source"]), "license": license_data,
+        "license_required": not has_license(license_data.get("name", "")),
+        "review_reason": row["review_reason"] or "旧版待审，需确认来源和使用范围",
         "subscription_id": row["subscription_id"], "status": row["status"], "created_at": row["created_at"],
     }
 
@@ -771,7 +775,6 @@ def validate_subscription_create(data: dict, default_sync_hours: int) -> dict[st
             raise ValueError("远程订阅目标类型须为 manifest 或 github_dir")
         if target_kind == "github_dir" and _github_contents_api_url(raw_url) is None:
             raise ValueError("GitHub 目录链接须为 github.com/{owner}/{repo}/tree/{ref}/{path}")
-        auto_approve = bool(data.get("auto_approve", False))
     else:
         target_kind = data.get("target_kind") or "space_dynamic"
         if target_kind not in {"space_dynamic", "article", "readlist"}:
@@ -780,7 +783,7 @@ def validate_subscription_create(data: dict, default_sync_hours: int) -> dict[st
             space_uid(raw_url)
         elif target_kind == "readlist" and not RL_RE.fullmatch(raw_url):
             raise ValueError("文集链接须为 rl{id} 或 bilibili.com/read/readlist/rl{id}")
-        auto_approve = False
+    auto_approve = bool(data.get("auto_approve", False))
     license_url = str(data.get("license_url") or "").strip()
     if license_url:
         MemeLicense.provenance_url(license_url)
@@ -802,9 +805,7 @@ def validate_subscription_patch(row: dict, patch: dict, now: float) -> dict[str,
             raise ValueError("订阅名称不能为空")
         updates["name"] = name
     if "auto_approve" in patch and patch["auto_approve"] is not None:
-        if row["kind"] != "remote_feed" and patch["auto_approve"]:
-            raise ValueError("仅远程订阅源支持自动入库")
-        updates["auto_approve"] = int(bool(patch["auto_approve"])) if row["kind"] == "remote_feed" else 0
+        updates["auto_approve"] = int(bool(patch["auto_approve"]))
     if "sync_interval_hours" in patch and patch["sync_interval_hours"] is not None:
         hours = patch["sync_interval_hours"]
         if type(hours) is not int or not 1 <= hours <= 168:
@@ -830,7 +831,7 @@ class _PackImportBody(StrictModel):
     zip_base64: str | None = Field(default=None, min_length=4, max_length=32 * 1024 * 1024)
     files: list[_PackFileItem] = Field(default_factory=list, max_length=200)
     tag_mode: TagMode = "vlm_overwrite"
-    auto_approve: bool = False
+    auto_approve: bool = True
     author: str = Field(default="local_pack", min_length=1, max_length=300)
     license_name: str = Field(default="", max_length=300)
     license_url: str = Field(default="", max_length=2048)
@@ -846,7 +847,7 @@ def parse_import_pack_payload(
 ) -> dict[str, Any]:
     """Decode multipart, raw zip, or JSON pack import payload with strict path-traversal & link checks."""
     ctype = content_type.lower()
-    char_id, tag_mode, auto_approve = default_character_id, "vlm_overwrite", False
+    char_id, tag_mode, auto_approve = default_character_id, "vlm_overwrite", True
     author, license_name, license_url = "local_pack", "", ""
     pack_path: str | None = None
     zip_bytes: bytes | None = None
@@ -872,7 +873,7 @@ def parse_import_pack_payload(
         char_id = fields.get("character") or char_id
         if fields.get("tag_mode") in ("vlm_overwrite", "vlm_enrich", "trust_manifest"):
             tag_mode = fields["tag_mode"]
-        auto_approve = fields.get("auto_approve", "").lower() in {"1", "true", "yes"}
+        auto_approve = fields.get("auto_approve", "true").lower() in {"1", "true", "yes"}
         author = fields.get("author") or author
         license_name = fields.get("license_name") or ""
         license_url = fields.get("license_url") or ""

@@ -9,12 +9,11 @@ from .harvester.kernel import (
     HARVESTER_CONFIG_KEY,
     IMAGE_EXTS,
     INBOX_BLOB_RE,
-    MAX_QUEUE_ROWS,
-    PENDING_BLOB_RE,
     SYNC_TICK_SECONDS,
     HarvesterConfigUpdate,
     MemeHarvester,
 )
+from .harvester.queue import MAX_QUEUE_ROWS, PENDING_BLOB_RE
 from .harvester.sources import register_builtin_meme_source_plugins
 from .harvester.sources.bilibili_comments import (
     _character_cue_keywords,

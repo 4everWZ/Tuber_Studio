@@ -13,6 +13,7 @@ import httpx
 from .....core.meme_plugins import MemeCandidate, MemePullResult, TagMode
 from .....core.plugins import PluginHealth, PluginMeta
 from .github_tree import MAX_FEED_JSON_BYTES, _default_fetch_bytes, parse_public_https_url
+from .manifest_scope import manifest_scope
 
 
 class RemoteManifestSourcePlugin:
@@ -25,7 +26,7 @@ class RemoteManifestSourcePlugin:
         version="1.0.0",
         description="同步公开 HTTPS manifest.json 社区图包，保留作者与署名许可并支持 ETag/摘要增量跳过。",
         default_enabled=True,
-        capabilities=["pull", "ssrf_safe", "etag", "digest_cursor"],
+        capabilities=["subscription:manifest", "pull", "ssrf_safe", "etag", "digest_cursor"],
         origin="builtin",
     )
     mode = "pull"
@@ -104,18 +105,13 @@ class RemoteManifestSourcePlugin:
             )
             if not isinstance(lic, dict) or not lic.get("name"):
                 lic = {
-                    "name": source_cfg.get("license_name") or f"{sub_name} (远程订阅)",
+                    "name": source_cfg.get("license_name") or "",
                     "url": source_cfg.get("license_url") or raw_url,
                     "note": source_cfg.get("license_note") or "",
                 }
             src_url = str(entry.get("source") or resolved_url)
             if not src_url.startswith(("http://", "https://")):
                 src_url = resolved_url
-            entry_tag_mode = (
-                entry.get("tag_mode")
-                if entry.get("tag_mode") in ("vlm_overwrite", "vlm_enrich", "trust_manifest")
-                else default_tag_mode
-            )
             filename = str(entry.get("path") or Path(urlsplit(resolved_url).path).name)
             candidates.append(
                 MemeCandidate(
@@ -133,10 +129,8 @@ class RemoteManifestSourcePlugin:
                     author_id=str(entry.get("author_id") or "")[:120],
                     license_name=str(lic["name"])[:300],
                     license_url=str(lic.get("url") or "")[:2048],
-                    usage_scope=(
-                        "interaction_only" if entry.get("usage_scope") == "interaction_only" else "all_channels"
-                    ),
-                    tag_mode=entry_tag_mode,
+                    usage_scope=manifest_scope(source_cfg, credit, entry),
+                    tag_mode=default_tag_mode,
                     extra={
                         "filename": filename,
                         "source_kind": "remote_feed",

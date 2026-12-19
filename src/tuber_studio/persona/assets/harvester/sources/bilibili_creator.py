@@ -12,6 +12,7 @@ from .....core.meme_plugins import MemeCandidate, MemePullResult
 from .....core.plugins import PluginHealth, PluginMeta
 from .....infra.platforms.bilibili.account import space_uid
 from .....infra.platforms.bilibili.comment_materials import comment_image_url
+from .bilibili_images import read_image
 
 CV_RE = re.compile(r"^(?:https?://(?:www\.|m\.)?bilibili\.com/read/)?cv([1-9][0-9]{0,19})/?$", re.I)
 RL_RE = re.compile(
@@ -97,15 +98,17 @@ class BilibiliCreatorSourcePlugin:
         domain="meme_source",
         name="B站创作者空间",
         version="1.0.0",
-        description="从 B 站 UP 主动态、专栏及文集增量采集同人二创配图（进入待审箱人工核准）。",
+        description="从 B 站 UP 主动态、专栏及文集增量采集配图，保留出处与许可，交由图库核验。",
         default_enabled=True,
-        capabilities=["pull", "bilibili_space", "bilibili_article", "bilibili_readlist"],
+        capabilities=["subscription:space_dynamic", "subscription:article", "subscription:readlist", "pull", "bilibili_space", "bilibili_article", "bilibili_readlist"],
         origin="builtin",
     )
     mode = "pull"
 
     def __init__(self, *, browsing_provider: Callable[[], Any] | None = None) -> None:
         self._browsing_provider = browsing_provider
+
+    read_image = staticmethod(read_image)
 
     def health(self) -> PluginHealth:
         return PluginHealth(plugin_id=self.meta.id, domain="meme_source", enabled=True, status="ready")
@@ -146,7 +149,6 @@ class BilibiliCreatorSourcePlugin:
             author_id: str,
             src_url: str,
             source_note: str,
-            default_license_name: str,
             context_hint: str,
         ) -> None:
             candidates.append(
@@ -157,7 +159,7 @@ class BilibiliCreatorSourcePlugin:
                     author=author[:300],
                     author_id=author_id[:120],
                     description=context_hint[:200],
-                    license_name=str(source_cfg.get("license_name") or default_license_name)[:300],
+                    license_name=str(source_cfg.get("license_name") or "")[:300],
                     license_url=str(source_cfg.get("license_url") or src_url)[:2048],
                     usage_scope="all_channels",
                     tag_mode="vlm_overwrite",
@@ -202,7 +204,6 @@ class BilibiliCreatorSourcePlugin:
                         author_id=author_id,
                         src_url=src_url,
                         source_note=f"B站动态 {dyn_id}",
-                        default_license_name="B站创作者公开动态（待号主确认授权）",
                         context_hint=desc_text[:200] or sub_name,
                     )
         elif target_kind == "article":
@@ -223,7 +224,6 @@ class BilibiliCreatorSourcePlugin:
                             author_id=author_id,
                             src_url=src_url,
                             source_note=f"B站专栏 cv{cv_id} · {title[:80]}",
-                            default_license_name="B站创作者公开专栏（待号主确认授权）",
                             context_hint=title[:200],
                         )
                     new_cursor = f"cv:{cv_id}"
@@ -257,7 +257,6 @@ class BilibiliCreatorSourcePlugin:
                             author_id=author_id,
                             src_url=src_url,
                             source_note=f"B站专栏 cv{art_id} · {title[:80]}",
-                            default_license_name="B站创作者公开专栏（待号主确认授权）",
                             context_hint=title[:200],
                         )
         elif target_kind == "readlist":
@@ -288,7 +287,6 @@ class BilibiliCreatorSourcePlugin:
                         author_id=author_id,
                         src_url=src_url,
                         source_note=f"B站文集 rl{rl_id} · cv{art_id}",
-                        default_license_name="B站创作者公开文集（待号主确认授权）",
                         context_hint=title[:200],
                     )
         else:

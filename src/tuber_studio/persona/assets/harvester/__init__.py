@@ -16,12 +16,11 @@ from .kernel import (
     HARVESTER_CONFIG_KEY,
     IMAGE_EXTS,
     INBOX_BLOB_RE,
-    MAX_QUEUE_ROWS,
-    PENDING_BLOB_RE,
     SYNC_TICK_SECONDS,
     HarvesterConfigUpdate,
     MemeHarvester,
 )
+from .queue import MAX_QUEUE_ROWS, PENDING_BLOB_RE
 from .sources import register_builtin_meme_source_plugins
 from .sources.bilibili_comments import passes_comment_coarse_filter
 from .vlm_screener import (
@@ -37,6 +36,7 @@ from .vlm_screener import (
 
 
 class MemeUpload(MemeLabels):
+    private_target: str | None = Field(default=None, max_length=64)
     character: str | None = Field(default=None, min_length=1, max_length=50)
     title: str = Field(min_length=1, max_length=120)
     emotions: list[str] = Field(min_length=1, max_length=20)
@@ -60,6 +60,9 @@ class MemeAvailability(StrictModel):
 
 
 class MemeInboxApprove(StrictModel):
+    license_name: str | None = Field(default=None, min_length=1, max_length=300)
+    license_url: str | None = Field(default=None, max_length=2048)
+    license_note: str | None = Field(default=None, max_length=3000)
     title: str | None = Field(default=None, min_length=1, max_length=120)
     emotions: list[str] | None = Field(default=None, min_length=1, max_length=20)
     tags: list[str] | None = Field(default=None, max_length=12)
@@ -103,7 +106,7 @@ class MemePromoteGeneratedRequest(StrictModel):
 
 
 class MemeInboxBatch(StrictModel):
-    action: Literal["approve", "reject"]
+    action: Literal["approve", "ignore", "reject"]
     item_ids: list[str] = Field(min_length=1, max_length=100)
     usage_scope: Literal["all_channels", "interaction_only"] | None = None
     character: str | None = Field(default=None, min_length=1, max_length=50)
@@ -143,11 +146,8 @@ class MemeSyncRequest(StrictModel):
     source_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
-class MemeHarvesterConfigPatch(StrictModel):
-    comment_harvest_enabled: bool | None = None
-    default_sync_interval_hours: int | None = Field(default=None, ge=1, le=168)
-    meme_inbox_limit_mib: int | None = Field(default=None, ge=0, le=8192)
-    meme_inbox_max_items: int | None = Field(default=None, ge=0, le=10000)
+class MemeHarvesterConfigPatch(HarvesterConfigUpdate):
+    """Use the same validation as the harvester and control plane."""
 
 
 __all__ = [

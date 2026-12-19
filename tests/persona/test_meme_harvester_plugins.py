@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -98,7 +99,7 @@ class _PragmaticVision:
         if self.fail_on_call is not None and len(self.calls) == self.fail_on_call:
             raise RuntimeError("transient VLM failure")
         return {
-            "matches_character": True,
+            "matches_character": False,
             "clean_ok": True,
             "confidence": 0.93,
             "title": "VLM摸鱼图",
@@ -273,6 +274,7 @@ async def test_github_tree_recursive_nested_subdirs_and_tree_sha_cursor(settings
             "kind": "remote_feed",
             "target_kind": "github_dir",
             "name": "NestedGitHubPack",
+            "license_name": "样本许可",
             "url": "https://github.com/org/memes/tree/main/packs",
             "auto_approve": True,
         }
@@ -427,3 +429,259 @@ def test_persona_meme_phase3_routes_retag_import_pack_and_promote_generated(sett
         )
         retag.raise_for_status()
         assert "processed" in retag.json() and "remaining" in retag.json()
+
+
+async def test_pack_default_trust_review_recovery_and_scope(settings, store):
+    vision = _PragmaticVision(fail_on_call=1)
+    catalog, harvester = _setup(settings, store, vision=vision)
+    image = _make_png(pattern=1)
+    manifest = {"sources": {"artist": {"usage_scope": "interaction_only"}}, "entries": [{
+        "path": "image.png", "title": "来源标题", "emotions": ["idle"], "tags": ["原标签"],
+        "license": {"name": "样本许可"}, "credit": "artist", "usage_scope": "all_channels",
+    }]}
+    archive = _make_zip_bytes({"image.png": image, "manifest.json": json.dumps(manifest).encode()})
+    result = await harvester.import_local_pack(zip_bytes=archive, tag_mode="vlm_enrich")
+    assert result["pending_vision"] == 1 and result["added_inbox"] == 0 and result["skipped"] == 0
+    assert not catalog.list("whale")
+    catalog, harvester = _setup(settings, store, vision=vision)
+    assert (await harvester.sync_all(only_due=True))["queue"]["auto_approved"] == 1
+    item, = catalog.list("whale")
+    assert "原标签" in item["tags"] and item["usage_scope"] == "interaction_only"
+    assert item["access"]["tier"] == "approved" and item["access"]["max_scope"] == "interaction_only"
+    assert (await harvester.import_local_pack(zip_bytes=archive))["skipped"] == 1
+    assert len(vision.calls) == 2
+
+    # Even a valid trusted label set cannot confer a missing license or override a manual approval request.
+    manifest["entries"][0].pop("license")
+    archive = _make_zip_bytes({"image.png": _make_png(pattern=4), "manifest.json": json.dumps(manifest).encode()})
+    result = await harvester.import_local_pack(zip_bytes=archive, tag_mode="trust_manifest")
+    assert result["added_inbox"] == 1 and len(vision.calls) == 2
+    pending, = harvester.list_inbox()["items"]
+    assert pending["license_required"] and pending["review_reason"]
+    assert (await harvester.batch_inbox_action("approve", [pending["item_id"]]))["failed"]
+    result = await harvester.batch_inbox_action(
+        "approve", [pending["item_id"]], edits={pending["item_id"]: {"license_name": "核准后补充"}},
+    )
+    assert result["succeeded"] == [pending["item_id"]]
+    assert catalog.list("whale")[-1]["access"]["tier"] == "reviewed"
+
+
+async def test_ignore_restore_and_distinct_rejections(settings, store):
+    catalog, harvester = _setup(settings, store, vision=_PragmaticVision())
+    image = _make_png(pattern=3)
+    result = await harvester.import_local_pack(files=[("image.png", image)], auto_approve=False, license_name="真实许可")
+    assert result["added_inbox"] == 1
+    item, = harvester.list_inbox()["items"]
+    key, sha = item["item_id"], item["sha256"]
+    with pytest.raises(ValueError, match="许可"):
+        await harvester.approve_inbox_item(key, license_name="替换原声明")
+    assert (await harvester.batch_inbox_action("ignore", [key]))["succeeded"] == [key]
+    assert not catalog.is_rejected(sha) and harvester.list_inbox()["total"] == 0
+    assert harvester.list_inbox(status="all")["items"][0]["status"] == "ignored"
+    assert harvester.restore_inbox_item(key)["status"] == "pending"
+    assert harvester.reject_inbox_item(key)["rejected"] and catalog.is_rejected(sha)
+    catalog.record_rejected(sha, owner="independent")
+    catalog, harvester = _setup(settings, store, vision=_PragmaticVision())
+    harvester.restore_inbox_item(key)
+    assert catalog.is_rejected(sha)
+    catalog.undo_rejection(sha, owner="independent")
+    assert not catalog.is_rejected(sha)
+    assert harvester.preview_inbox_item(key)["content"] == image
+
+
+async def test_private_retry_dedup_and_retag_are_scoped(settings, store):
+    vision = _PragmaticVision(fail_on_call=1)
+    catalog, harvester = _setup(settings, store, vision=vision)
+    image = _make_png(pattern=2)
+    scope = dict(channel="sample", account_id="one", character_id="whale", session_key="thread")
+    cand = MemeCandidate(source_plugin_id="custom", external_ref="message", private=scope, license_name="原会话专用")
+    assert (await harvester.ingest_candidate(cand, image))["outcome"] == "pending_vision"
+    assert (await harvester.drain_queue())["added_inbox"] == 1
+    pending, = harvester.list_inbox()["items"]
+    with pytest.raises(ValueError, match="扩大"):
+        await harvester.approve_inbox_item(pending["item_id"], usage_scope="all_channels")
+    item = (await harvester.approve_inbox_item(pending["item_id"]))["asset"]
+    assert item["access"]["private"] and not catalog.list("whale")
+    assert [i["asset_id"] for i in catalog.list("whale", audience=scope | {"private": True})] == [item["asset_id"]]
+    duplicate = await harvester.import_local_pack(files=[("public.png", image)], license_name="其他许可")
+    assert duplicate["skipped"] == 1 and not catalog.list("whale")
+    promotion = await harvester.promote_generated_artifact_to_gallery(content=image)
+    assert promotion["duplicate"] and not promotion["asset"]
+    assert (await retag_existing_gallery(harvester, only_missing=False))["processed"] == 0
+    assert len(vision.calls) == 2
+
+
+async def test_source_revocation_before_commit_and_plugin_isolation(settings, store):
+    class Broken:
+        meta = PluginMeta(id="custom_bad", domain="meme_source", name="错误源", capabilities=["subscription:github_dir"])
+
+        async def pull(self, cfg, *, cursor=None):
+            return {"items": [{"source_plugin_id": "impersonation", "external_ref": "item"}]}
+
+    class Working:
+        meta = PluginMeta(id="custom_good", domain="meme_source", name="测试源", capabilities=["subscription:manifest"])
+
+        async def pull(self, cfg, *, cursor=None):
+            return {"items": [{
+                "source_plugin_id": self.meta.id, "external_ref": "image", "license_name": "样本许可",
+                "extra": {"content_bytes": _make_png(pattern=3)},
+            }]}
+
+    vision = _PragmaticVision()
+    catalog, harvester = _setup(settings, store, vision=vision)
+    registry = PluginRegistry("meme_source", store=store)
+    registry.register(Broken())
+    registry.register(Working())
+    harvester = MemeHarvester(settings, store, catalog=catalog, visual_provider=vision, source_registry=registry)
+    harvester.add_source({
+        "kind": "remote_feed", "name": "异常", "url": "https://github.com/org/repo/tree/main/images",
+        "target_kind": "github_dir",
+    })
+    sub = harvester.add_source({
+        "kind": "remote_feed", "name": "测试", "url": "https://example.org/images.json", "auto_approve": True,
+    })
+    key = sub["source_id"]
+    result = await harvester.sync_all(only_due=True)
+    assert [r["status"] for r in result["sources"]] == ["error", "ok"]
+    assert {h.plugin_id: h.status for h in registry.list_health()}["custom_bad"] == "degraded"
+    assert catalog.list("whale")[0]["access"]["source_id"] == key
+    harvester.update_source(key, {"enabled": False})
+    assert not catalog.list("whale") and not harvester.source_authorized(key)
+    harvester.update_source(key, {"enabled": True})
+    assert not catalog.list("whale") and harvester.source_authorized(key)
+
+    # Wait for the final catalog lock to prove an in-flight import cannot use a superseded grant.
+    gate = asyncio.Event()
+
+    class Delayed(Working):
+        async def pull(self, cfg, *, cursor=None):
+            data = await super().pull(cfg, cursor=cursor)
+            data["items"][0]["extra"]["content_bytes"] = _make_png(pattern=6)
+            return data
+
+    class Inspector(_FakeInspector):
+        calls = 0
+
+        async def inspect(self, content, *, mime=None):
+            self.calls += 1
+            if self.calls == 2:
+                gate.set()
+            return await super().inspect(content, mime=mime)
+
+    registry.register(Delayed(), replace=True)
+    catalog.inspector = Inspector()
+    async with catalog.lock:
+        sync = asyncio.create_task(harvester.sync_source(key))
+        await asyncio.wait_for(gate.wait(), timeout=2)
+        harvester.update_source(key, {"auto_approve": False})
+        harvester.update_source(key, {"auto_approve": True})
+    assert (await sync)["status"] == "error"
+    assert not catalog.list("whale") and len(catalog.list("whale", include_disabled=True)) == 1
+
+
+async def test_legacy_fallback_requires_new_grant_and_retag_retries_only_failures(settings, store):
+    vision = _PragmaticVision()
+    catalog, harvester = _setup(settings, store, vision=vision)
+    await harvester.import_local_pack(files=[("a.png", _make_png(pattern=1))], auto_approve=False, license_name="样本许可")
+    store.execute("UPDATE meme_inbox SET ai_tagged=0,confidence=0,evidence='{}',review_reason=''")
+    catalog, harvester = _setup(settings, store, vision=vision)
+    assert harvester.list_inbox()["pending_count"] == 0
+    assert harvester.list_inbox()["pending_vision_count"] == 1
+    assert (await harvester.drain_queue())["added_inbox"] == 1
+    assert not catalog.list("whale")
+    pending, = harvester.list_inbox()["items"]
+    item = (await harvester.approve_inbox_item(pending["item_id"], title="号主命名"))["asset"]
+    vision.fail_on_call = len(vision.calls) + 1
+    result = await retag_existing_gallery(harvester, only_missing=False)
+    assert result["failed"] == 1 and harvester.list_inbox()["retries"][0]["queue_id"] == item["asset_id"]
+    assert harvester.list_inbox()["retries"][0]["title"] == "号主命名"
+    assert (await harvester.sync_all(only_due=True))["queue"]["retagged"] == 1
+    assert not harvester.list_inbox()["retries"]
+    updated = catalog.list("whale")[0]
+    assert updated["title"] == "号主命名" and updated["retagged_at"]
+
+
+async def test_mismatched_manifest_digest_and_content_safety(settings, store):
+    catalog, harvester = _setup(settings, store, vision=_PragmaticVision())
+    img = _make_png(pattern=3)
+    manifest = json.dumps([{"path": "file.png", "sha256": "0" * 64}]).encode()
+    result = await harvester.import_local_pack(files=[("file.png", img), ("manifest.json", manifest)])
+    assert result["skipped"] == 1 and "SHA256" in result["results"][0]["reason"]
+    invalid = json.dumps([{"path": "file.png", "usage_scope": "unknown"}]).encode()
+    with pytest.raises(ValueError, match="用途范围"):
+        await harvester.import_local_pack(files=[("file.png", img), ("manifest.json", invalid)])
+
+    class Unsafe(_PragmaticVision):
+        async def classify_meme_image(self, *args, **kwargs):
+            return {"confidence": .91, "clean_ok": False}
+
+    harvester._visual_provider = Unsafe()
+    result = await harvester.import_local_pack(files=[("file.png", img)], license_name="样本许可")
+    assert result["results"][0]["outcome"] == "discarded"
+    assert not catalog.list("whale") and not harvester.list_inbox()["items"]
+    assert (await harvester.screen_stage1(img))["reason"] == "discard_cache"
+
+
+async def test_queue_does_not_reuse_retracted_subscription_or_disabled_plugin(settings, store):
+    vision = _PragmaticVision(fail_on_call=1)
+    catalog, harvester = _setup(settings, store, vision=vision)
+    sub = harvester.add_source({
+        "kind": "remote_feed", "name": "测试", "url": "https://example.org/images.json", "auto_approve": True,
+    })
+    key = sub["source_id"]
+    cand = MemeCandidate(
+        source_plugin_id="remote_manifest", external_ref="manifest:entry", license_name="原始授权",
+        usage_scope="interaction_only",
+    )
+    result = await harvester.ingest_candidate(
+        cand, _make_png(pattern=3), auto_approve=True, origin="subscription", subscription_id=key,
+    )
+    assert result["outcome"] == "pending_vision"
+    harvester.source_registry.set_enabled("remote_manifest", False)
+    assert (await harvester.drain_queue())["deferred"] == 1 and len(vision.calls) == 1
+    harvester.source_registry.set_enabled("remote_manifest", True)
+    harvester.update_source(key, {"enabled": False})
+    assert (await harvester.drain_queue())["deferred"] == 1 and len(vision.calls) == 1
+    harvester.update_source(key, {"enabled": True})
+    assert (await harvester.drain_queue())["added_inbox"] == 1
+    assert not catalog.list("whale")
+    item, = harvester.list_inbox()["items"]
+    assert item["usage_scope"] == "interaction_only" and item["review_reason"]
+    harvester.delete_source(key)
+    with pytest.raises(ValueError, match="订阅"):
+        await harvester.approve_inbox_item(item["item_id"])
+
+
+async def test_approval_and_pack_verify_owner_after_wait(settings, store):
+    allowed = True
+
+    def verify_owner():
+        if not allowed:
+            raise PermissionError("授权失效")
+
+    class RevokedVision(_PragmaticVision):
+        async def classify_meme_image(self, *args, **kwargs):
+            nonlocal allowed
+            allowed = False
+            raise RuntimeError("识别超时")
+
+    catalog, harvester = _setup(settings, store, vision=RevokedVision())
+    files = [("sample.png", _make_png(pattern=2))]
+    with pytest.raises(PermissionError, match="授权失效"):
+        await harvester.import_local_pack(files=files, license_name="现有许可", verify_owner=verify_owner)
+    assert not harvester.list_inbox()["retries"]
+    allowed = True
+    harvester._visual_provider = _PragmaticVision()
+    await harvester.import_local_pack(files=files, license_name="现有许可", auto_approve=False, verify_owner=verify_owner)
+    pending, = harvester.list_inbox()["items"]
+
+    class RevokedInspector(_FakeInspector):
+        async def inspect(self, *args, **kwargs):
+            nonlocal allowed
+            allowed = False
+            return await super().inspect(*args, **kwargs)
+
+    catalog.inspector = RevokedInspector()
+    with pytest.raises(PermissionError, match="授权失效"):
+        await harvester.batch_inbox_action("approve", [pending["item_id"]], verify_owner=verify_owner)
+    assert harvester.list_inbox()["pending_count"] == 1 and not catalog.list("whale")

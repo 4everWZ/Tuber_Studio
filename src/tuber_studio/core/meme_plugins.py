@@ -13,10 +13,19 @@ TagMode = Literal["vlm_overwrite", "vlm_enrich", "trust_manifest"]
 MemeStyle = Literal["chibi_reaction", "text_macro", "gif_motion", "scene_art"]
 
 
+class MemePrivateScope(StrictModel):
+    """Verified conversation identity supplied by a private source adapter."""
+
+    channel: str = Field(min_length=1, max_length=48)
+    account_id: str = Field(min_length=1, max_length=120)
+    character_id: str = Field(min_length=1, max_length=50)
+    session_key: str = Field(min_length=1, max_length=240)
+
+
 class MemeCandidate(StrictModel):
     """Normalized meme candidate emitted by a pull or push meme source plugin."""
 
-    source_plugin_id: str = Field(min_length=1, max_length=48)
+    source_plugin_id: str = Field(pattern=r"^[a-z0-9_]{1,48}$")
     source_url: str = ""
     external_ref: str = ""
     title: str = ""
@@ -26,6 +35,7 @@ class MemeCandidate(StrictModel):
     author_id: str = ""
     license_name: str = ""
     license_url: str = ""
+    private: MemePrivateScope | None = None
     usage_scope: Literal["all_channels", "interaction_only"] = "all_channels"
     tag_mode: TagMode = "vlm_overwrite"
     style: MemeStyle | None = None
@@ -55,3 +65,10 @@ class MemeSourcePlugin(Protocol):
 
     async def pull(self, source_cfg: dict[str, Any], *, cursor: str | None = None) -> MemePullResult: ...
     def normalize_push(self, payload: dict[str, Any]) -> list[MemeCandidate]: ...
+
+
+@runtime_checkable
+class MemeImageReader(Protocol):
+    """Optional source-specific transport for restricted image endpoints."""
+
+    async def read_image(self, url: str, *, browsing: Any, fetch_bytes: Any) -> bytes: ...

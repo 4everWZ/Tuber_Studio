@@ -66,7 +66,7 @@ class GitHubTreeSourcePlugin:
         version="1.0.0",
         description="通过 GitHub /git/trees 递归接口与增量 SHA 游标同步仓库多级目录图片。",
         default_enabled=True,
-        capabilities=["pull", "ssrf_safe", "recursive_tree", "incremental_sha_cursor", "etag"],
+        capabilities=["subscription:github_dir", "pull", "ssrf_safe", "recursive_tree", "incremental_sha_cursor", "etag"],
         origin="builtin",
     )
     mode = "pull"
@@ -90,7 +90,7 @@ class GitHubTreeSourcePlugin:
             if source_cfg.get("tag_mode") in ("vlm_overwrite", "vlm_enrich", "trust_manifest")
             else "vlm_overwrite"
         )
-        license_name = str(source_cfg.get("license_name") or f"{sub_name} (远程订阅)")[:300]
+        license_name = str(source_cfg.get("license_name") or "")[:300]
         license_url = str(source_cfg.get("license_url") or raw_url)[:2048]
         license_note = str(source_cfg.get("license_note") or "")[:3000]
 

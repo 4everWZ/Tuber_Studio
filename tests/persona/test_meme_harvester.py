@@ -181,8 +181,8 @@ async def test_stage1_dimension_filter_dhash_dedup_and_rejected_blacklist(settin
     assert not r_rejected["accepted"] and r_rejected["reason"] == "rejected_blacklist"
 
 
-async def test_stage2_outcomes_and_vision_unavailable_fallbacks(settings, store):
-    # 1. Explicit vision reject -> 7-day meme_discard_cache
+async def test_low_confidence_and_vision_failure_retry_after_restart(settings, store):
+    # Low confidence is retried. Generic memes need not look like the active character.
     bad_vision = FakeVision(
         {
             "is_whale_aqua": False,
@@ -203,14 +203,13 @@ async def test_stage2_outcomes_and_vision_unavailable_fallbacks(settings, store)
         license={"name": "comment"},
         usage_scope="interaction_only",
     )
-    assert res1["outcome"] == "discarded"
-    assert store.one("SELECT sha256 FROM meme_discard_cache") is not None
-    assert not list(harvester.inbox_dir.glob("*.gif"))
-    # Re-screening hits discard cache
-    r_cache = await harvester.screen_stage1(gif_bytes)
-    assert not r_cache["accepted"] and r_cache["reason"] == "discard_cache"
+    assert res1["outcome"] == "pending_vision"
+    assert store.one("SELECT sha256 FROM meme_discard_cache") is None
+    assert not harvester.list_inbox()["items"]
+    assert "置信度" in harvester.list_inbox()["retries"][0]["last_error"]
+    assert (await harvester.screen_stage1(gif_bytes))["reason"] == "duplicate_queue"
 
-    # 2. Vision unavailable + remote_feed auto_approve=True (no manifest) -> filename fallback into inbox (NEVER blind register!)
+    # A trusted source with an unavailable VLM must not require manual tagging.
     err_vision = FakeVision(error=RuntimeError("vision offline"))
     catalog2, _, harvester2 = _setup_harvester(settings, store, vision=err_vision)
     png_bytes = _make_png(140, 140, color=(10, 180, 140), draw_box=True)
@@ -222,10 +221,8 @@ async def test_stage2_outcomes_and_vision_unavailable_fallbacks(settings, store)
         auto_approve=True,
         filename_hint="aqua_happy-wink.png",
     )
-    assert res2["outcome"] == "inbox_fallback"
-    assert res2["item"]["ai_tagged"] is False
-    assert res2["item"]["emotions"] == ["idle"]
-    assert res2["item"]["title"] == "aqua happy wink"
+    assert res2["outcome"] == "pending_vision"
+    assert harvester2.list_inbox()["pending_vision_count"] == 2
     assert catalog2.list("whale", include_disabled=True) == []
 
     # 3. Vision unavailable + auto_approve=False -> pending_vision queue + retry on drain_queue
@@ -243,10 +240,10 @@ async def test_stage2_outcomes_and_vision_unavailable_fallbacks(settings, store)
     qrow = store.one("SELECT * FROM meme_harvest_queue WHERE queue_id=?", (res3["queue_id"],))
     assert qrow["status"] == "pending_vision" and qrow["cached_blob"].startswith(".pending-")
 
-    # Restore vision -> drain_queue completes it into meme_inbox
+    # Restore vision, including a non-character reaction, and retry the original permissions.
     harvester2._visual_provider = FakeVision(
         {
-            "is_whale_aqua": True,
+            "matches_character": False,
             "clean_ok": True,
             "confidence": 0.88,
             "title": "金黄大肥鱼",
@@ -256,7 +253,9 @@ async def test_stage2_outcomes_and_vision_unavailable_fallbacks(settings, store)
         }
     )
     drain = await harvester2.drain_queue()
-    assert drain["accepted"] == 1
+    assert drain["accepted"] == 3 and drain["added_inbox"] == 2
+    assert [item["title"] for item in catalog2.list("whale")] == ["金黄大肥鱼"]
+    assert harvester2.list_inbox()["pending_vision_count"] == 0
     assert store.one("SELECT * FROM meme_harvest_queue WHERE queue_id=?", (res3["queue_id"],)) is None
     inbox_items = harvester2.list_inbox()["items"]
     assert any(it["title"] == "金黄大肥鱼" and it["usage_scope"] == "interaction_only" for it in inbox_items)
@@ -356,11 +355,14 @@ async def test_channel_a_ssrf_etag_manifest_and_github_dir(settings, store, monk
     redir_res = await harvester.sync_source(bad_redir["source_id"])
     assert redir_res["status"] == "error" and "非公网" in redir_res["error"]
 
-    # Manifest with auto_approve=True + title + emotions skips Stage 2 and preserves GIF bytes
+    # Owner-authorized source and actual license evidence. A remote entry cannot skip recognition.
+    vision.error = None
+    vision.result = {"matches_character": False, "clean_ok": True, "confidence": .9, "title": "摇摆动图", "emotions": ["idle"]}
     sub_m = harvester.add_source(
         {
             "kind": "remote_feed",
             "name": "ManifestFeed",
+            "license_name": "样本许可",
             "target_kind": "manifest",
             "url": "https://cdn.example.org/manifest.json",
             "auto_approve": True,
@@ -369,14 +371,15 @@ async def test_channel_a_ssrf_etag_manifest_and_github_dir(settings, store, monk
     res_m1 = await harvester.sync_source(sub_m["source_id"])
     assert res_m1["status"] == "ok" and res_m1["accepted"] == 1
     assets = catalog.list("whale")
-    assert len(assets) == 1 and assets[0]["title"] == "测试摇摆"
+    assert len(assets) == 1 and assets[0]["title"] == "摇摆动图" and assets[0]["access"]["tier"] == "trusted"
     assert catalog.read(assets[0]["asset_id"], "whale")["content"] == gif_bytes
 
     # Second sync hits 304 Not Modified via If-None-Match
     res_m2 = await harvester.sync_source(sub_m["source_id"])
     assert res_m2["status"] == "not_modified" and etag_calls == 2
 
-    # GitHub dir with auto_approve=True and vision unavailable falls back to inbox (NOT catalog!)
+    # A provider outage goes to technical retry, then missing license goes to the owner's review.
+    vision.error = RuntimeError("unavailable")
     sub_gh = harvester.add_source(
         {
             "kind": "remote_feed",
@@ -387,10 +390,18 @@ async def test_channel_a_ssrf_etag_manifest_and_github_dir(settings, store, monk
         }
     )
     res_gh = await harvester.sync_source(sub_gh["source_id"])
-    assert res_gh["status"] == "ok" and res_gh["accepted"] == 1
-    assert len(catalog.list("whale")) == 1  # Still only the manifest one!
-    assert len(harvester.list_inbox()["items"]) == 1
-    assert harvester.list_inbox()["items"][0]["ai_tagged"] is False
+    assert res_gh["status"] == "ok" and res_gh["pending_vision"] == 1
+    assert len(catalog.list("whale")) == 1 and not harvester.list_inbox()["items"]
+    vision.error = None
+    assert (await harvester.drain_queue())["added_inbox"] == 1
+    item = harvester.list_inbox()["items"][0]
+    assert item["ai_tagged"] and item["license_required"] and item["review_reason"]
+    with pytest.raises(ValueError, match="来源|许可"):
+        await harvester.approve_inbox_item(item["item_id"])
+    accepted = await harvester.approve_inbox_item(item["item_id"], license_name="样本许可", license_note="补充说明")
+    assert accepted["asset"]["license"]["name"] == "样本许可"
+    assert "补充说明" in accepted["asset"]["license"]["note"]
+    assert "来源未声明许可" in accepted["asset"]["license"]["note"]
 
 
 async def test_channel_b_comment_piggybacking_hooks_and_queue_bound(settings, store):
@@ -719,10 +730,10 @@ def test_persona_rest_routes_for_harvester_inbox_sources_and_usage_scope(setting
         asset_id = uploaded.json()["asset_id"]
         assert uploaded.json()["usage_scope"] == "interaction_only"
 
-        # Toggle usage_scope via PUT /memes/{asset_id}
+        # PUT may narrow availability, but cannot expand the original grant.
         toggled = client.put(f"/api/v1/persona/memes/{asset_id}", json={"usage_scope": "all_channels"})
-        toggled.raise_for_status()
-        assert toggled.json()["usage_scope"] == "all_channels"
+        assert toggled.status_code == 400
+        assert app.state.memes.read(asset_id, "whale")["asset"]["usage_scope"] == "interaction_only"
 
         # Harvester config GET/PUT syncs with MediaCache
         cfg = client.get("/api/v1/persona/memes/harvester/config")
@@ -797,6 +808,11 @@ def test_persona_rest_routes_for_harvester_inbox_sources_and_usage_scope(setting
         approve_resp = client.post(
             f"/api/v1/persona/memes/inbox/{item_id}/approve",
             json={"title": "API核准", "usage_scope": "all_channels"},
+        )
+        assert approve_resp.status_code == 400
+        approve_resp = client.post(
+            f"/api/v1/persona/memes/inbox/{item_id}/approve",
+            json={"title": "API核准", "usage_scope": "interaction_only"},
         )
         approve_resp.raise_for_status()
         assert approve_resp.json()["approved"] is True

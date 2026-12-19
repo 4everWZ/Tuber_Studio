@@ -12,6 +12,7 @@ import json
 import re
 import time
 import unicodedata
+from contextlib import nullcontext
 from typing import Annotated, Literal, Protocol, get_args
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -23,13 +24,14 @@ from ...core.models import Emotion, StrictModel
 from ...core.validation import linked
 from ...infra.media.creative_space import budget
 from .gallery_search import delete_gallery_fts_asset, sync_gallery_fts_asset
+from .meme_curation import GalleryCuration, attach_grant, install_curation
 from .meme_dhash import compute_dhash, dhash_matches
 from .meme_inspection import MAX_BYTES, ImageInspector, _file_bytes, _format
 from .meme_inspection import MAX_FRAMES as MAX_FRAMES
 from .meme_inspection import MAX_PIXELS as MAX_PIXELS
 from .meme_labels import INTERACTION_LABEL_FIELDS, MemeInteractionLabels
+from .meme_policy import MemeGrant, UsageScope, access_view, allowed, audience_key
 
-UsageScope = Literal["all_channels", "interaction_only"]
 VALID_USAGE_SCOPES = frozenset(get_args(UsageScope))
 
 ASSET_ID = re.compile(r"meme_[a-f0-9]{32}")
@@ -37,8 +39,9 @@ BLOB_NAME = re.compile(r"[a-f0-9]{64}\.(gif|png|jpg|webp)")
 BUNDLED_MEME_NAME = re.compile(r"[a-z0-9-]+\.(gif|png|webp)")
 ASSET_SELECT = (
     "SELECT a.*,l.tags,l.description,l.caption_text,l.usage_triggers,l.meme_style,"
-    "l.interaction_labels,l.manual_fields,l.retagged_at "
-    "FROM meme_assets a LEFT JOIN meme_labels l USING(asset_id) "
+    "l.interaction_labels,l.manual_fields,l.retagged_at,g.tier,g.max_scope,g.source_id AS grant_source,"
+    "g.audience,g.character_id AS grant_character,g.restriction "
+    "FROM meme_assets a LEFT JOIN meme_labels l USING(asset_id) LEFT JOIN meme_grants g USING(asset_id) "
 )
 PRESETS = {
     "idle": ["idle"],
@@ -155,14 +158,14 @@ class MemeLabelEdit(MemeLabels):
 class MemeProvider(Protocol):
     """Replaceable catalog contract. Future generators must register bytes first."""
 
-    def list(self, character, *, include_disabled=False, usage_scope=None) -> list[dict]: ...
-    def read(self, asset_id, character, *, allow_disabled=False) -> dict: ...
-    def resolve(self, asset_id, character, *, allow_disabled=False) -> dict: ...
+    def list(self, character, *, include_disabled=False, usage_scope=None, audience=None, management=False) -> list[dict]: ...
+    def read(self, asset_id, character, *, allow_disabled=False, audience=None) -> dict: ...
+    def resolve(self, asset_id, character, *, allow_disabled=False, audience=None) -> dict: ...
     async def register(
         self, character, content, *, title, emotions, source, license, mime_type=None,
         enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None,
         caption_text="", usage_triggers=(), meme_style="chibi_reaction",
-        interaction_labels=None, manual_fields=(),
+        interaction_labels=None, manual_fields=(), grant=None, verify=None,
     ) -> dict: ...
     async def seed_existing(self, *, enabled=False) -> list[dict]: ...
     def enable(self, asset_id, enabled=True) -> dict: ...
@@ -171,19 +174,26 @@ class MemeProvider(Protocol):
     def find_duplicate(self, sha256: str, dhash: str = "") -> dict | None: ...
     def is_rejected(self, sha256: str, dhash: str = "") -> bool: ...
     def record_rejected(
-        self, sha256: str, dhash: str = "", *, source_kind: str = "", source_url: str = ""
+        self, sha256: str, dhash: str = "", *, source_kind: str = "", source_url: str = "", owner: str = ""
     ) -> dict: ...
     def delete(self, asset_id) -> dict: ...
-    def pin(self, asset_id, character, owner, *, seconds=None) -> None: ...
+    def pin(self, asset_id, character, owner, *, seconds=None, audience=None) -> None: ...
     def release(self, owner, *, keep_asset_id=None) -> None: ...
     def selection_schema(self, character, *, candidates=None) -> dict: ...
     def selection_prompt(self, character, *, candidates=None) -> str: ...
-    def select(self, selection, character, *, offered_ids=None) -> dict | None: ...
+    def select(self, selection, character, *, offered_ids=None, audience=None) -> dict | None: ...
     def record_usage(self, asset_id, *, account_id="", character_id="", channel="", session_key="",
-                     used_at=None, receipt_key=None) -> dict: ...
+                     used_at=None, receipt_key=None, private=False, curation=None) -> dict: ...
+    def management(self, character, *, usage_scope=None) -> list[dict]: ...
+    def public_picker(self, character, *, usage_scope=None) -> list[dict]: ...
+    def eligible(self, character, *, character_id, account_id, channel, session_key, private=False) -> list[dict]: ...
+    def require_usage(self, asset_id, *, character_id, account_id, channel, session_key, private=False) -> dict: ...
+    def curate(self, asset_id, command, *, source_authorized=None) -> dict: ...
+    def revoke_source(self, source_id) -> int: ...
+    def undo_rejection(self, sha256, *, owner) -> bool: ...
 
 
-class MemeCatalog:
+class MemeCatalog(GalleryCuration):
     def __init__(self, settings, store):
         self.settings, self.store = settings, store
         self.directory = settings.runtime / "memes"
@@ -276,6 +286,8 @@ class MemeCatalog:
             self.store.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS meme_usage_receipt_idx "
                                   "ON meme_usage_log(account_id,channel,receipt_key) WHERE receipt_key IS NOT NULL")
 
+        install_curation(self.store)
+
     def _safe_directory(self):
         for directory in (self.directory, self.library):
             if linked(directory):
@@ -317,6 +329,7 @@ class MemeCatalog:
         path = self._path(row)
         return {
             "asset_id": row["asset_id"],
+            "access": access_view(row),
             "title": row["title"],
             "emotions": json.loads(row["emotions"]),
             "tags": json.loads(row["tags"] or "[]"),
@@ -339,8 +352,10 @@ class MemeCatalog:
             "missing": not path.is_file(),
         }
 
-    def list(self, character, *, include_disabled=False, usage_scope=None):
-        self._character(character)
+    def list(self, character, *, include_disabled=False, usage_scope=None, audience=None, management=False):
+        role = self._character(character)
+        if audience and audience.get("character_id") != role:
+            raise ValueError("会话不属于当前角色")
         if usage_scope is not None:
             _validate_usage_scope(usage_scope)
             rows = self.store.all(
@@ -353,7 +368,11 @@ class MemeCatalog:
                 ASSET_SELECT + "WHERE a.deleted=0 AND (? OR a.enabled=1) ORDER BY a.created_at,a.asset_id",
                 (int(include_disabled),),
             )
-        return [self._public(row) for row in rows]
+        return [
+            self._public(row) for row in rows
+            if (not row.get("audience") or row["grant_character"] == role and (management or allowed(row, audience)))
+            and (include_disabled or allowed(row, audience))
+        ]
 
     @staticmethod
     def _metadata(title, emotions, source, license):
@@ -381,7 +400,7 @@ class MemeCatalog:
 
     def _insert(
         self, asset_id, title, emotions, digest, kind, name, info, size, source, license, enabled, labels,
-        *, usage_scope="all_channels", dhash="", manual_fields=()
+        *, usage_scope="all_channels", dhash="", manual_fields=(), grant=None
     ):
         usage_scope = _validate_usage_scope(usage_scope)
         with self.store.db:
@@ -408,15 +427,22 @@ class MemeCatalog:
                 ),
             )
             self._save_labels(asset_id, labels, manual_fields=manual_fields)
+            attach_grant(self.store.db, asset_id, grant)
 
     async def register(
         self, character, content, *, title, emotions, source, license, mime_type=None,
         enabled=True, tags=(), description="", import_id=None, usage_scope="all_channels", dhash=None,
         caption_text="", usage_triggers=(), meme_style="chibi_reaction",
-        interaction_labels=None, manual_fields=(),
+        interaction_labels=None, manual_fields=(), grant=None, verify=None,
     ):
-        self._character(character)
+        role = self._character(character)
         usage_scope = _validate_usage_scope(usage_scope)
+        if grant is not None:
+            grant = MemeGrant.model_validate(grant)
+            if grant.character_id and grant.character_id != role:
+                raise ValueError("不能为其他角色登记私图")
+            if grant.usage_scope == "interaction_only":
+                usage_scope = "interaction_only"
         title, source, license = self._metadata(title, emotions, source, license)
         labels = MemeLabels(
             tags=list(tags),
@@ -439,10 +465,26 @@ class MemeCatalog:
         asset_id = "meme_" + identity.hex
         async with self.lock:
             self._safe_directory()
+            if verify:
+                verify()
+            if self.is_rejected(digest, computed_dhash):
+                raise ValueError("该素材已禁止再次采集")
+            if grant is None and self.store.one(
+                "SELECT 1 FROM meme_grants g JOIN meme_assets a USING(asset_id) WHERE a.sha256=? "
+                "AND (g.audience<>'' OR g.restriction<>'' OR g.max_scope='interaction_only')", (digest,),
+            ):
+                raise ValueError("不能通过重新登记扩大已有授权")
             if import_id and (existing := self.store.one("SELECT sha256 FROM meme_assets WHERE asset_id=?", (asset_id,))):
                 if existing["sha256"] != digest:
                     raise ValueError("同一次导入的原文件发生变化，请重新选择文件")
+                if grant:
+                    matched = self._match_import(digest, grant, asset_id)
+                    if not matched:
+                        raise ValueError("本次导入的原会话或授权已变化")
+                    return matched
                 return self._public(self._row(asset_id))
+            if grant and (matched := self._match_import(digest, grant)):
+                return matched
             if self.store.one("SELECT COUNT(*) AS n FROM meme_assets WHERE deleted=0")["n"] >= 1024:
                 raise ValueError("图库最多1024个条目，请先删除不需要的表情")
             path, temporary = self.library / name, self.library / (".upload-" + uuid4().hex)
@@ -474,7 +516,7 @@ class MemeCatalog:
                     labels,
                     usage_scope=usage_scope,
                     dhash=computed_dhash,
-                    manual_fields=manual_fields,
+                    manual_fields=manual_fields, grant=grant,
                 )
             except BaseException:
                 if created and not self.store.one(
@@ -597,7 +639,11 @@ class MemeCatalog:
     def update_availability(self, asset_id, *, enabled=None, usage_scope=None):
         if enabled is None and usage_scope is None:
             raise ValueError("至少需要提供 enabled 或 usage_scope")
-        self._row(asset_id)
+        row = self._row(asset_id)
+        if enabled and row.get("restriction"):
+            raise ValueError("请先核实来源并恢复素材使用授权")
+        if usage_scope == "all_channels" and row.get("max_scope") == "interaction_only":
+            raise ValueError("不能超过素材原始许可范围")
         updates, params = [], []
         if enabled is not None:
             if type(enabled) is not bool:
@@ -609,7 +655,9 @@ class MemeCatalog:
             params.append(_validate_usage_scope(usage_scope))
         params.append(asset_id)
         self.store.execute(f"UPDATE meme_assets SET {', '.join(updates)} WHERE asset_id=?", tuple(params))
-        return self._public(self._row(asset_id))
+        result = self._public(self._row(asset_id))
+        sync_gallery_fts_asset(self.store, result)
+        return result
 
     def find_duplicate(self, sha256: str, dhash: str = "") -> dict | None:
         if isinstance(sha256, str) and sha256.strip():
@@ -638,7 +686,7 @@ class MemeCatalog:
         return False
 
     def record_rejected(
-        self, sha256: str, dhash: str = "", *, source_kind: str = "", source_url: str = ""
+        self, sha256: str, dhash: str = "", *, source_kind: str = "", source_url: str = "", owner: str = ""
     ) -> dict:
         if not isinstance(sha256, str) or not sha256.strip():
             raise ValueError("sha256 不能为空")
@@ -647,8 +695,10 @@ class MemeCatalog:
         clean_kind = str(source_kind or "")[:120]
         clean_url = str(source_url or "")[:2048]
         now = time.time()
-        with self.store.db:
-            existing = self.store.one("SELECT * FROM meme_rejected_hashes WHERE sha256=? LIMIT 1", (digest,))
+        with self.store._lock, nullcontext() if self.store.db.in_transaction else self.store.db:
+            existing = self.store.one(
+                "SELECT * FROM meme_rejected_hashes WHERE sha256=? AND owner=? LIMIT 1", (digest, owner),
+            )
             if existing:
                 self.store.db.execute(
                     "UPDATE meme_rejected_hashes SET dhash=?, source_kind=?, source_url=?, rejected_at=? WHERE id=?",
@@ -659,9 +709,9 @@ class MemeCatalog:
             else:
                 row_id = "rej_" + uuid4().hex
                 self.store.db.execute(
-                    "INSERT INTO meme_rejected_hashes(id,sha256,dhash,source_kind,source_url,rejected_at) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (row_id, digest, clean_dhash, clean_kind, clean_url, now),
+                    "INSERT INTO meme_rejected_hashes(id,sha256,dhash,source_kind,source_url,rejected_at,owner) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (row_id, digest, clean_dhash, clean_kind, clean_url, now, owner),
                 )
         return self.store.one("SELECT * FROM meme_rejected_hashes WHERE id=?", (row_id,))
 
@@ -674,6 +724,8 @@ class MemeCatalog:
         interaction_labels=None, manual=True, retagged=False, release_manual_fields=(),
     ):
         row = self._row(asset_id)
+        if not manual and (row.get("restriction") or row.get("audience")):
+            raise ValueError("授权已撤回或限原会话，不能自动更新标签")
         current = self._public(row)
         locked = set(current["manual_fields"])
         if labels is not None:
@@ -740,6 +792,7 @@ class MemeCatalog:
     def record_usage(
         self, asset_id: str, *, account_id: str = "", character_id: str = "",
         channel: str = "", session_key: str = "", used_at: float | None = None, receipt_key: str | None = None,
+        private: bool = False, curation: dict | None = None,
     ) -> dict:
         if not isinstance(asset_id, str) or not ASSET_ID.fullmatch(asset_id):
             raise ValueError("只能记录已登记 assetId 的表情使用")
@@ -749,7 +802,7 @@ class MemeCatalog:
         receipt = str(receipt_key or "").strip() or None
         if receipt and len(receipt) > 240:
             raise ValueError("表情使用回执标识过长")
-        with self.store.db:
+        with self.store._lock, nullcontext() if self.store.db.in_transaction else self.store.db:
             if receipt:
                 existing = self.store.one(
                     "SELECT * FROM meme_usage_log WHERE account_id=? AND channel=? AND receipt_key=?",
@@ -758,12 +811,20 @@ class MemeCatalog:
                 if existing:
                     if existing["asset_id"] != asset_id:
                         raise ValueError("同一表情使用回执对应不同素材")
+                    if existing["character_id"] != char_id or existing["session_key"] != sess:
+                        raise ValueError("同一表情使用回执不能跨角色或会话复用")
                     return existing
+            scope = dict(account_id=acct, character_id=char_id, channel=chan, session_key=sess, private=private)
+            grant = self.store.one("SELECT audience FROM meme_grants WHERE asset_id=?", (asset_id,))
+            if grant and grant["audience"] and (private is not True or audience_key(scope) != grant["audience"]):
+                raise ValueError("私图回执不属于原会话")
             cur = self.store.db.execute(
                 "INSERT INTO meme_usage_log(account_id,character_id,channel,session_key,asset_id,used_at,receipt_key) "
                 "VALUES(?,?,?,?,?,?,?)", (acct, char_id, chan, sess, asset_id, ts, receipt),
             )
             row_id = int(cur.lastrowid)
+            if receipt:
+                self._on_delivery(asset_id, scope, ts, curation)
         return {"id": row_id, "account_id": acct, "character_id": char_id, "channel": chan,
                 "session_key": sess, "asset_id": asset_id, "used_at": ts, "receipt_key": receipt}
 
@@ -787,18 +848,20 @@ class MemeCatalog:
             f"SELECT * FROM meme_usage_log {where} ORDER BY used_at DESC, id DESC LIMIT ?", (*params, bounded),
         )
 
-    def resolve(self, asset_id, character, *, allow_disabled=False):
-        asset = self._resolve(asset_id, character, allow_disabled=allow_disabled)
+    def resolve(self, asset_id, character, *, allow_disabled=False, audience=None):
+        asset = self._resolve(asset_id, character, allow_disabled=allow_disabled, audience=audience)
         self._checked_content(asset)
         return asset
 
-    def _resolve(self, asset_id, character, *, allow_disabled=False):
+    def _resolve(self, asset_id, character, *, allow_disabled=False, audience=None):
         if type(allow_disabled) is not bool:
             raise ValueError("预览权限标志须为布尔值")
-        self._character(character)
+        role = self._character(character)
         row = self._row(asset_id)
-        if not allow_disabled and not row["enabled"]:
-            raise ValueError("表情未启用")
+        if row.get("audience") and row["grant_character"] != role:
+            raise ValueError("私图不属于当前角色")
+        if not allow_disabled and not allowed(row, audience):
+            raise ValueError("表情未启用或当前会话未获得使用授权")
         path = self._path(row)
         if not path.is_file() or path.stat().st_size != row["bytes"] or not 0 < row["bytes"] <= MAX_BYTES:
             raise ValueError("表情文件缺失或大小已变化")
@@ -812,8 +875,8 @@ class MemeCatalog:
         _format(content, asset["mime_type"])
         return content
 
-    def read(self, asset_id, character, *, allow_disabled=False):
-        asset = self._resolve(asset_id, character, allow_disabled=allow_disabled)
+    def read(self, asset_id, character, *, allow_disabled=False, audience=None):
+        asset = self._resolve(asset_id, character, allow_disabled=allow_disabled, audience=audience)
         content = self._checked_content(asset)
         asset.pop("path")
         return {"asset": asset, "content": content, "mime_type": asset["mime_type"]}
@@ -840,7 +903,7 @@ class MemeCatalog:
         ]
         return "asset_id填写一项候选ID或null。当前角色的候选表情：" + json.dumps(cleaned, ensure_ascii=False)
 
-    def select(self, selection, character, *, offered_ids=None):
+    def select(self, selection, character, *, offered_ids=None, audience=None):
         if selection is None:
             return None
         value = MemeSelection.model_validate(selection)
@@ -848,10 +911,10 @@ class MemeCatalog:
             return None
         if offered_ids is not None and value.asset_id not in offered_ids:
             raise ValueError("表情不是本次提供的候选assetId")
-        return self.read(value.asset_id, character)["asset"]
+        return self.read(value.asset_id, character, audience=audience)["asset"]
 
-    def pin(self, asset_id, character, owner, *, seconds=None):
-        self.read(asset_id, character)
+    def pin(self, asset_id, character, owner, *, seconds=None, audience=None):
+        self.read(asset_id, character, audience=audience)
         if not isinstance(owner, str) or not 0 < len(owner) <= 160:
             raise ValueError("表情占用标识无效")
         if seconds is not None and (type(seconds) not in (int, float) or not 0 < seconds <= 31 * 86400):
@@ -875,6 +938,12 @@ class MemeCatalog:
         row = self._row(asset_id)
         if row["enabled"]:
             raise ValueError("删除前请先禁用表情")
+        if row.get("restriction") == "blocked":
+            raise ValueError("请先解除禁止，以保留撤销入口")
+        if self.store.one("SELECT 1 FROM meme_usage_log WHERE asset_id=? AND receipt_key IS NOT NULL", (asset_id,)):
+            raise ValueError("已有送达回执，请撤销使用授权并保留原件")
+        if self.store.one("SELECT 1 FROM meme_preferences WHERE asset_id=? AND favorite=1", (asset_id,)):
+            raise ValueError("素材仍被角色收藏，请先取消收藏")
         has_jobs = self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operation_image_jobs'")
         for table, field, path in (("drafts", "image_ref", "$"), ("dm_drafts", "image_ref", "$"),
                                    ("dynamic_posts", "image_ref", "$"), ("browsing_intents", "target", "$.image_ref")):

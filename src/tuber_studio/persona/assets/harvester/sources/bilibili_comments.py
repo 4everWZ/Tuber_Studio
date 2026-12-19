@@ -11,6 +11,7 @@ from .....infra.platforms.bilibili.comment_materials import (
     comment_image_url,
     without_article_links,
 )
+from .bilibili_images import read_image
 
 _AD_QR_RE = re.compile(
     r"(?:加[微vV]|微信[号：:\s]?[a-zA-Z0-9_-]{3,}|[vV][xX][:：\s]?[a-zA-Z0-9_-]{3,}|"
@@ -77,10 +78,12 @@ class BilibiliCommentsSourcePlugin:
         version="1.0.0",
         description="被动拾取 B 站评论区已读取附图，强制标注为仅限互动使用。",
         default_enabled=True,
-        capabilities=["push", "coarse_filter", "interaction_only"],
+        capabilities=["comment_attachments", "push", "coarse_filter", "interaction_only"],
         origin="builtin",
     )
     mode = "push"
+
+    read_image = staticmethod(read_image)
 
     def health(self) -> PluginHealth:
         return PluginHealth(plugin_id=self.meta.id, domain="meme_source", enabled=True, status="ready")
@@ -140,7 +143,7 @@ class BilibiliCommentsSourcePlugin:
                         author=resolved_author,
                         author_id=author_id[:120],
                         description=context_hint[:400],
-                        license_name="B站评论区公开配图（仅限互动使用，待号主确认授权）",
+                        license_name="",
                         license_url=src_url[:2048],
                         usage_scope="interaction_only",
                         tag_mode="vlm_overwrite",
