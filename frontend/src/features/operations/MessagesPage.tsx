@@ -9,6 +9,7 @@ import { emitNotice, errorMessage, webCharacterName } from "@/shared/lib/errors"
 import type { ParsedRoute } from "@/shell/navigation";
 import { contactLabel } from "./messageLabels";
 import { MessageDraftEditor, messageDraftState } from "./MessageDraftEditor";
+import { DraftDispositionNotice } from "./DraftDispositionNotice";
 export { messageDraftState, TriggerProvenanceDetails, parseTriggerSource } from "./MessageDraftEditor";
 import { MessagePolicyForm } from "./PolicyForms";
 import { formatRelationshipSummary } from "./relationshipSummary";
@@ -34,6 +35,7 @@ export function messagePolicyStatus(policy: MessagePolicyState | null | undefine
 export function MessagesPage({ route }: { route: ParsedRoute }) {
   const { status: sysStatus } = useAppSession();
   const routeInboxId = route.routeKind === "inbox" && route.routeId ? route.routeId : null;
+  const routeDraftId = route.routeKind === "drafts" && route.routeId ? Number(route.routeId) : null;
 
   const [value, setValue] = useState<MessagesListResponse | null>(null);
   const [selectedUser, setSelectedUser] = useState<string>("");
@@ -71,6 +73,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
   const prevScopeRef = useRef<{ account: string; character: string } | null>(null);
   const delegateRef = useRef(createReplyHandoff());
   const focusedInboxRef = useRef<string | null>(null);
+  const focusedDraftRef = useRef<string | null>(null);
   const targetMessageRefs = useRef<Record<number, HTMLElement | null>>({});
 
   const selectedDraft = useMemo(
@@ -227,6 +230,21 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           "/api/v1/operations/messages",
           { signal: controller.signal }
         );
+        let routeNotice = "";
+        if (routeDraftId && !nextVal.drafts.some((row) => row.id === routeDraftId)) {
+          try {
+            const draft = await apiGet<"/api/v1/operations/messages/drafts/{identity}", MessageDraft>(
+              "/api/v1/operations/messages/drafts/{identity}",
+              { pathParams: { identity: routeDraftId }, signal: controller.signal }
+            );
+            if (draft.account_id === nextVal.account_id && draft.character_id === nextVal.character_id) {
+              nextVal.drafts = [draft, ...nextVal.drafts];
+            }
+          } catch (error) {
+            if (isAbortError(error)) return;
+            routeNotice = `当前账号与角色下无法定位这条草稿。${errorMessage(error)}`;
+          }
+        }
         if (seq !== refreshSeqRef.current || controller.signal.aborted) return;
 
         let activeUser = selectedUser;
@@ -301,7 +319,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
 
         setLoadingList(false);
         setValue(nextVal);
-        setErrorText(scopeNotice);
+        setErrorText(scopeNotice || routeNotice);
         await loadConversation(nextVal, activeUser, inboxId);
       } catch (err) {
         if (seq === refreshSeqRef.current && !controller.signal.aborted && !isAbortError(err)) {
@@ -316,7 +334,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
         if (background) backgroundPendingRef.current = false;
       }
     },
-    [busy, selectedUser, selectedDraftId, edits, unsavedByAccount, inboxId, draftView, loadConversation]
+    [busy, selectedUser, selectedDraftId, edits, unsavedByAccount, inboxId, draftView, routeDraftId, loadConversation]
   );
 
   useEffect(() => {
@@ -329,10 +347,25 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     }
     void refreshMessages();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeInboxId]);
+  }, [routeInboxId, routeDraftId]);
 
   const refreshMessagesRef = useRef(refreshMessages);
   refreshMessagesRef.current = refreshMessages;
+
+  useEffect(() => {
+    if (!routeDraftId || !value) return;
+    const key = `${value.account_id}/${value.character_id}/${routeDraftId}`;
+    if (focusedDraftRef.current === key) return;
+    const draft = value.drafts.find((row) => row.id === routeDraftId);
+    if (!draft) return;
+    focusedDraftRef.current = key;
+    const user = `${draft.platform}|${draft.platform_user_id}`;
+    setInboxId(null);
+    setSelectedUser(user);
+    setSelectedDraftId(draft.id);
+    setDraftView(messageDraftState(draft).history ? "history" : "pending");
+    void loadConversation(value, user, null);
+  }, [routeDraftId, value, loadConversation]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -768,6 +801,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
               </button>
             )}
 
+            {selectedDraft?.status === "cancelled" && selectedDraft.error?.includes("沿用") &&
+              <DraftDispositionNotice channel="messages" id={selectedDraft.id} updatedAt={selectedDraft.updated_at} />}
             <MessageDraftEditor
               key={JSON.stringify([value?.account_id, value?.character_id, selectedDraftId])}
               value={value}
