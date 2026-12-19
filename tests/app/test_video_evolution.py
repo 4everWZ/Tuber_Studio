@@ -197,6 +197,27 @@ async def test_agenda_selects_independent_topic_and_contains_source_failure(runt
     assert rt.live.state == "stopped" and plugin.inspect(ctx).phase == "preparing"
 
 
+def test_interest_material_rechecked_for_video_after_interest_withdrawal(studio):
+    from tuber_studio.operations.channels.comments.timeline import observe_thread
+
+    client, rt = studio
+    observe_thread(
+        rt.store, {"account_id": "100", "character_id": rt.character["id"], "round_id": "read"},
+        "BV00TEST1234", [{"comment_id": "42", "user_id": "20", "username": "测试", "text": "窗台的纸鲸吹成了小扇子"}],
+        via="test",
+    )
+    interests = "/api/v1/persona/interests"
+    item = next(row for row in client.get(interests).json() if row["source_id"].startswith("comment:"))
+    action = interests + "/" + item["id"] + "/actions"
+    assert client.post(action, json={"expected_version": 0, "action": "save", "operation_id": "save"}).is_success
+    topic = next(row for row in client.get(ROOT).json()["opportunities"] if row["id"] == "interest:" + item["id"])
+    job = select(client, topic)
+    assert client.post(action, json={"expected_version": 1, "action": "drop", "operation_id": "drop"}).is_success
+    assert topic not in client.get(ROOT).json()["opportunities"]
+    blocked = client.post(ROOT + "/" + job["id"] + "/generate", json={})
+    assert blocked.status_code == 400 and "来源已变化" in blocked.text
+
+
 def test_public_sources_rechecked_after_visibility_change(studio):
     from tuber_studio.persona.control_overrides import PERSONA_FICTIONAL_LIFE_ENABLED_KEY
 

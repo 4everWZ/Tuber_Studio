@@ -68,6 +68,8 @@ class PublicExperiences(Source):
     meta = PluginMeta(id="public_experiences", domain="video_topic", name="角色公开经历与兴趣")
 
     def topics(self, scope, now):
+        dynamics = getattr(getattr(self.runtime, "browsing", None), "dynamics", None)
+        interests = getattr(dynamics, "public_interest_materials", lambda _: [])(scope)
         memories = automatic_public_memory(self.runtime, scope.key(), "video", limit=10).items
         return [
             Topic(
@@ -83,6 +85,11 @@ class PublicExperiences(Source):
             )
             for m in memories
             if m.get("content") and m["updated_at"] <= now
+        ] + [
+            Topic(id=item["id"], kind="interest", topic=item["topic"], evidence=item["evidence"],
+                  created_at=item["created_at"], interest_version=item["version"],
+                  source_label="角色兴趣 · 公开素材", reason="从仍在关注的公开素材中继续选题。")
+            for item in interests if item["created_at"] <= now
         ]
 
 

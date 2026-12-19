@@ -41,6 +41,7 @@ class Topic(StrictModel):
     removable: bool = False
     story_audit: dict = Field(default_factory=dict, exclude=True)
     memory_id: str = Field(default="", exclude=True)
+    interest_version: str = Field(default="", exclude=True)
     public_kind: str = "operator_topic"
     clip_id: str = ""
     watched: dict[str, Any] | None = Field(default=None, exclude=True)

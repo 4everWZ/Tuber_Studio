@@ -120,6 +120,12 @@ class VideoEvolution(Experiments, Feedback):
             scene_pause_seconds=policy.default_scene_pause_seconds,
         )
 
+    def _verify_interest(self, identity, version):
+        if version and not any(
+            item.id == identity and item.interest_version == version for item in self.opportunities()
+        ):
+            raise ValueError("兴趣或公开来源已变化，须重新选题")
+
     def assert_sources(self, job):
         row = self.store.one(
             "SELECT c.snapshot FROM video_lineage l JOIN video_topic_choices c USING("
@@ -135,6 +141,7 @@ class VideoEvolution(Experiments, Feedback):
             "SELECT 1 FROM video_briefs WHERE id=? AND withdrawn_at IS NULL", (source["id"],)
         ):
             raise ValueError("选题材料已撤回，不能继续使用")
+        self._verify_interest(source["id"], source.get("interest_version"))
         if audit := source.get("story_audit"):
             self.runtime.world_state.validate_story({"fictional_life": audit})
         if memory_id := source.get("memory_id"):
@@ -187,6 +194,7 @@ class VideoEvolution(Experiments, Feedback):
 
     async def create(self, topic, *, choice=None, automatic=False):
         scope = self.scope()
+        self._verify_interest(topic.id, topic.interest_version)
         key = (scope, topic.id)
         existing = self.store.one(
             "SELECT job_id FROM video_topic_choices WHERE account_id=? AND character_id=? "
@@ -230,7 +238,8 @@ class VideoEvolution(Experiments, Feedback):
             self.inflight.discard(key)
 
     def bind(self, scope, topic, result, choice):
-        snapshot = topic.model_dump() | {"story_audit": topic.story_audit, "memory_id": topic.memory_id}
+        snapshot = topic.model_dump() | {"story_audit": topic.story_audit, "memory_id": topic.memory_id,
+                                          "interest_version": topic.interest_version}
         with self.store._lock, self.store.db:
             self.store.db.execute(
                 "INSERT INTO video_topic_choices VALUES(?,?,?,?,?,?,?,?)",
