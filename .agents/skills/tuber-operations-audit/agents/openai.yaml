@@ -1,0 +1,6 @@
+interface:
+  display_name: "真实运营巡检"
+  short_description: "核查工作站实际互动质量、送达回执、推理用量和存储健康，区分真实数据与隔离回放。"
+  default_prompt: "请使用 $tuber-operations-audit 只读检查近期实际运营、异常、用量和性能，按版本和观察窗口给出脱敏证据。"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,38 @@
+# 工作站 HTTP 巡检
+
+## 执行
+
+从实际配置确认应用的入口（可以是已配置的反向代理前缀）和管理令牌。将入口、获准使用的管理令牌分别通过当前进程的 `TUBER_AUDIT_BASE_URL`、`TUBER_AUDIT_ADMIN_TOKEN` 提供，避免在命令、工具结果和版本记录展开值。工作站本地回环的现有无令牌访问同样可用。入口必须在授权范围内，远程访问沿既有 HTTPS 或可信隧道。无需生成或重置凭据。
+
+```powershell
+uv run --locked python .agents/skills/tuber-operations-audit/scripts/audit.py --since 2026-01-01T09:00:00+08:00 --until 2026-01-01T10:00:00+08:00
+```
+
+`--since` 和 `--until` 为半开区间 `[since, until)`，必须含时区偏移，按实际采样窗替换。可用 `--revision` 附带从部署证据核实的 Git 版本。脚本不会把此参数当作现场自动验证结果。`--timeout` 默认为 10 秒，可按现场延迟选择并说明，不自动重试。`--private-metrics` 需要时才读取私信列表，输出状态和失败阶段计数，不读取会话详情。`--day` 只在确认现运行账号的历史 scope 已初始化时添加，按应用的业务日统计完整一天，独立于 `--since/--until`。
+
+脚本串行 GET，拒绝重定向、代理和任意路径，响应仅在内存，输出字段按许可清单投影。发现 401、404、5xx、超时或接口结构不兼容会记录失败类型，不输出响应正文或异常细节，也不会用零补齐失败接口。结束时复取运营 scope，若账号、角色或角色版本中途改变，则需重新划窗。
+
+## 数据路径
+
+当前路由以 `src/tuber_studio/app/routes/` 为准。代码变化时先核对路由和领域投影，尤其 GET 是否隐含状态修改。
+
+| 路径 | 观察值与范围 |
+| --- | --- |
+| `GET /healthz` | 核心基本活性，单点耗时不代表整个网关健康。 |
+| `GET /api/v1/system/status` | 资源、上下文实报和运营开关。包含内部部署信息，禁止直接输出。 |
+| `GET /api/v1/operations/automation` | 运营状态、账号/角色范围、等待核对、错误是否存在、业务日观看计数。 |
+| `GET /api/v1/operations/interactions` | 当前账号和角色近期最多 40 个社交决定，按决定时间筛窗。决定不等于送达。 |
+| `GET /api/v1/operations/rounds` | 最近 30 个轮次，全局返回后按当前账号、角色和版本过滤。预算是账面值，创建于窗口内的完成轮与其它轮分别统计。 |
+| `GET /api/v1/operations/intents` | 最近 100 个非归档意图，按相同 scope。按创建时间与更新时间分别报告，只有已有有效回执的公开评论样本才计入已记录的送达，更新时间仍非提交时间。 |
+| `GET /api/v1/operations/comments/workbench?view=verify&limit=1` 和 `view=blocked` | 需要回执核对或被阻拦的工作台当前队列总量（包括可见范围的旧记录），不当作窗口新失败计数。 |
+| `GET /api/v1/operations/dynamics/posts?status=published&limit=100`，以及 `status=failed`、`status=publish_uncertain` | 各状态最近 100 个记录，按 scope 和 `published_at` / `updated_at` 分开计数。仅抓取这些终态或待核对状态，因为待审动态的列表读取可能触发图片任务。 |
+| `GET /api/v1/operations/messages`（可选） | 当前 scope 最近 100 份私信草稿，失败区分 send/generation。接收、图片上传和最终发送回执不可混算。 |
+| `GET /api/v1/operations/discovery/history?day=…&page_size=1`、`GET /api/v1/operations/activity?day=…&kind=comments&page_size=1`（可选） | 历史已恢复 scope 后的业务日聚合。旧版未绑定历史账号时此入口可能核验平台并保存绑定，确认已具备 scope 才执行，不能以巡检代替恢复。分页总数是当前查询聚合，并非提交或任务计数。 |
+| `GET /api/v1/system/backup-rotation` | 托管快照数、体积、验证、保护、阻塞和最近运行状态。未挂载不等于没有备份。 |
+| `GET /api/v1/system/history-storage` | 数据库、WAL、可复用页与冷存储统计、插件错误和维护状态，故障时零值无证明力。 |
+
+脚本的结果是一次实时观察，运行期间后台任务可能推进，不能当作同一数据库事务的完整快照。截断的近期列表不支持精确历史全量分母。若需全窗口的提交时间、逐请求用量和回访链路，应使用已授权、已停机生成的冷备隔离分析，或已有的准确 HTTP 查询。勿把多个不同时间口径的计数相除。检查 `source_pipeline`、预览轮和自主轮来源，人工动作与自动动作分开。
+
+## 修改后验证
+
+`uv run --locked pytest .agents/skills/tuber-operations-audit/scripts/test_audit.py tests/app/test_operations_audit.py` 覆盖脱敏、重定向拦截、变更范围告警和隔离工坊路由契约。未配置运营账号时保留健康和存储结果，退出码为 1，不能推断零失败。

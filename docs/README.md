@@ -14,7 +14,7 @@
 
 ## 仓库开发技能
 
-[插件接入与审查](../.agents/skills/tuber-plugin-development/SKILL.md) · [控制面与临时配置](../.agents/skills/tuber-control-plane/SKILL.md) · [社交隔离回放](../.agents/skills/tuber-social-replay/SKILL.md) · [工作站发布与恢复](../.agents/skills/tuber-workstation-release/SKILL.md)
+[插件接入与审查](../.agents/skills/tuber-plugin-development/SKILL.md) · [控制面与临时配置](../.agents/skills/tuber-control-plane/SKILL.md) · [真实运营巡检](../.agents/skills/tuber-operations-audit/SKILL.md) · [社交隔离回放](../.agents/skills/tuber-social-replay/SKILL.md) · [工作站发布与恢复](../.agents/skills/tuber-workstation-release/SKILL.md)
 
 ## 产品与技术规范
 
