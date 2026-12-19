@@ -4,11 +4,13 @@
 
 ## 当前运行基线（2026-12-19）
 
-工作站应用版本为 `113dcd8d`，交接记录单独提交。核心、阅读进程和网页入口使用 `tuber-studio-core:113dcd8d`，沿用独立推理服务。见[历史存储与路过回复回放](../evaluations/results/20261219-agent-history.md)及[网关联验](../evaluations/results/20261219-optimized-gateway-operations.md)。
+工作站应用版本为 `ec6568e5`，交接记录单独提交。核心、阅读进程和网页入口使用 `tuber-studio-core:ec6568e5`，沿用独立推理服务。见[历史存储与路过回复回放](../evaluations/results/20261219-agent-history.md)及[网关联验](../evaluations/results/20261219-optimized-gateway-operations.md)。
 
 - 每日 10:00–22:30 排班和自动运营授权保留，视频自主投稿关闭，2 份成片待审。QQ、普通微信和 iLink 未连接。历史 3 条私信和 1 条任务失败仍保留，不自动重发。Chat 和子代理采用 `high`。
 - 设置页可管理 Agent 历史存储。默认七天热存，空闲分批无损归档。只有冗余的旧观察时间和轮次关联支持号主预览确认清理，现场未清理。整理后库文件约 516.6 MiB，日常写入后会变化。
-- 当前回退点为 `d1b4cca2`，支持同一套冷表。最近冷备 `history-113dcd8d-20261219T120319Z/pre-deploy.sqlite3.gz`，配置 `deployment.env-before-113dcd8d-20261219T120319Z`。备份含 3,044 条账号写入、617 条观看进度、1 份控制预览。保留首次整理前的 `history-d1b4cca2-20261219T115402Z/pre-deploy.sqlite3.gz`。
+- 当前可回退应用为 `113dcd8d`。本次停机快照 `managed/pre-deploy-ec6568e5-20261219T141317Z.sqlite3.gz` 和 `deployment.env-before-ec6568e5-20261219T141317Z` 是一对。快照含 3,080 条原始写入、617 条观看进度和 1 份控制预览。运行中只经 HTTP 巡检。
+- Compose 保留 `workstation-backups.compose.yml`。核心只挂载私有托管子目录，后续部署使用[部署快照和自动轮转](specs/foundation/backup-rotation.md)。初始保留策略为最近 3 份，按日 7、按周 4、按月 3。设置页可保护指定回退点。见[首次清理与自动轮转实测](../evaluations/results/20261219-backup-rotation.md)。
+- 托管目录外保留首次冷表整理前的 `history-d1b4cca2-20261219T115402Z/pre-deploy.sqlite3.gz`、`history-113dcd8d-20261219T120319Z/pre-deploy.sqlite3.gz`、相应旧部署配置、迁移包及事故救援库与 WAL。旧命名专项快照已改存同名追加 `.gz`，有配套文件的整组追加 `.tar.gz`。两组重复件的保留名见本次清理记录。
 - 切回 `e70fb137` 等不识别冷表的版本前，必须用支持冷表的程序停机执行[全域还原](specs/foundation/history-storage.md)。恢复整库前核对新增回执、工程和授权，不得用旧快照覆盖新增写入。运行中只经 HTTP 巡检。
 
 ## 上一版本技术基线与运维记录

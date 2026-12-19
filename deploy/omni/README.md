@@ -28,6 +28,10 @@ curl --fail http://127.0.0.1:9020/healthz
 
 接收现有正式业务时，将已核验快照还原到独立 Docker 卷的 `/data/business`。同用 `-f deploy/omni/app-business-data.compose.yml` 接入 `TUBER_CORE_BUSINESS_VOLUME` 指定的卷。恢复和正式 Core 使用相同容器内路径，数据库的取材引用在恢复时重新绑定。正式数据按迁移工具的 `staged → active` 交接。在 staged 卷运行 `python /opt/tuber/core_entrypoint.py --stage-omni` 可在独占写锁下准备网关配置。角色音色选择按稳定 ID 迁移，凭据仅可在绑定的网关地址复用。任务及平台连接由正式 Core 激活后管理。
 
+## 工作站部署备份
+
+按[部署备份与自动轮转](../../docs/specs/foundation/backup-rotation.md)准备好私有托管目录，配置 `TUBER_BACKUP_DIRECTORY`，在原 Compose 参数末尾追加 `-f workstation-backups.compose.yml`。使用 `tuber_studio.app.backup_snapshot` 停机发布压缩快照。只把托管目录绑定给核心。部署配置、救援档案与密钥留在挂载范围外。
+
 ## 从电脑访问业务工作台
 
 ### 工作站 IP 入口
