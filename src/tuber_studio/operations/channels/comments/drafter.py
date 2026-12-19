@@ -10,7 +10,7 @@ from ....infra.platforms.bilibili.account import cached_account_actor
 from ....persona.memory.relationship_world import interaction_view
 from ...kernel.comment_evidence import comment_video_context, require_comment_evidence, viewing_issue
 from ...kernel.control import canonical_intent
-from ...kernel.inputs import bind_response_actors
+from ...kernel.inputs import bind_response_actors, public_interaction_context
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
 from .interaction import public_turn
 from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
@@ -207,7 +207,7 @@ class CommentsDrafterMixin:
                                           "target": context_thread["target"] | {"bvid": row["video_id"]}},
                         allow_public=True, allow_like=False, dynamic=False,
                     )
-                    event["interaction"] = interaction.context(**params)
+                    event["interaction"] = public_interaction_context(interaction, params)
                     if should_use_native_comment_turns(self):
                         reply, check = await generate_native_comment_reply(
                             self,

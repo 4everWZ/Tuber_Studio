@@ -30,6 +30,7 @@ from .inputs import (
     classification_view,
     compact_content_input,
     format_content_input,
+    public_interaction_context,
 )
 from .models import (
     COMMENT_INTERACTION_INSTRUCTION,
@@ -722,9 +723,7 @@ class ResponseEngine:
                 self.browsing.store, row, addressed, allow_public=allow_public,
                 allow_like=allow_comment_like, dynamic=dynamic_source,
             )
-            context["interaction"] = turn[0].context(**turn[1])
-            if dynamic_source:
-                context["interaction"]["available_actions"].append("like_dynamic")
+            context["interaction"] = public_interaction_context(turn[0], turn[1])
             if not (allow_public or allow_comment_like or dynamic_source):
                 reason = ("对方在与别人交谈，暂不插话" if turn[1]["participation"] == "third_party"
                           else "当前无获准的互动动作")
@@ -784,13 +783,8 @@ class ResponseEngine:
                 "owner_uid": dynamic_source.get("author_uid"),
             }
             data["evidence"].append({"id": reference, "text": dynamic_source["text"], "source_label": "原动态"})
-        if video_actions:
-            data["available_actions"] = {
-                "read_comments": data["allow_comments"],
-                "sample_frames": data["allow_visual"],
-            }
         if followup.get("status") == "completed":
-            data["completed_actions"] = [{"action": "sample_frames", "result": "已补看附近画面"}]
+            data["completed_actions"] = [{"action": "watch_frames", "result": "已补看附近画面"}]
         if not material and not comment_reply:
             data["allowed_evidence_ids"] = list(allowed)
         source_links = ()

@@ -282,6 +282,13 @@ def bind_response_actors(
     return result
 
 
+def public_interaction_context(service, params):
+    """Public tools and JSON schemas each declare their own permitted actions."""
+    context = service.context(**params)
+    # reply, like and silence belong to the shared social decision, not either wire protocol.
+    return {key: value for key, value in context.items() if key != "available_actions"}
+
+
 def compact_actor_context(bound, current_reference=None, *, current_text_ref=None):
     """Keep actor and thread context readable without synthetic *_ref pointer ceremony."""
     result = deepcopy(bound)

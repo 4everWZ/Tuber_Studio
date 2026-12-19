@@ -173,6 +173,7 @@ async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, 
         if native:
             await client.close()
     assert len(payloads) == 1 and "participation" in payloads[0] and "discussion" in payloads[0]
+    assert "available_actions" not in payloads[0]  # Internal verbs conflict with both wire protocols.
     assert decision.action == ("reply_public" if novel else "skip")
     if novel:
         assert decision.interaction.contribution == signals["contribution"]

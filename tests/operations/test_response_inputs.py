@@ -272,6 +272,8 @@ async def test_video_comment_uses_cached_video_only_after_quoting_the_request(
         actions = {b["properties"]["action"]["enum"][0] for b in schema["oneOf"]}
         if len(calls) == 1:
             header = json.loads(content.removeprefix("公开来源材料：").split("\n\n", 1)[0])
+            assert "available_actions" not in header["thread"]["interaction"]
+            assert "reply_public" in actions and "reply" not in actions
             assert "加盐之后" not in content and "title" not in header["video_source"]
             assert header["actor_roles"]["video_author"] == {
                 "uid": "200", "name": "盐水实验室", "is_self": False,
