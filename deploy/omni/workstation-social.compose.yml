@@ -1,0 +1,56 @@
+# Optional overlay after workstation.compose.yml. The host starts idle, with no inbound TCP.
+services:
+  tuber-core:
+    environment:
+      TUBER_WECHATY_SOCKET: /run/wechaty/control.sock
+    volumes:
+      - wechaty-ipc:/run/wechaty:ro
+    ports:
+      - "127.0.0.1:${TUBER_QQ_CALLBACK_PORT:-17852}:8444"
+
+  studio-edge:
+    volumes:
+      - type: bind
+        source: ./qq-callback.conf
+        target: /etc/studio/callbacks/qq.conf
+        read_only: true
+        bind:
+          create_host_path: false
+
+  wechaty-host:
+    image: ${TUBER_WECHATY_IMAGE:-tuber-wechaty:workstation}
+    build:
+      context: ../../connectors/wechaty
+    init: true
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,size=64m
+    volumes:
+      - wechaty-ipc:/run/wechaty
+      - wechaty-data:/var/lib/wechaty
+    networks: [wechaty]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          require('node:http').request({socketPath:'/run/wechaty/control.sock',path:'/health',method:'POST'},
+          res=>{res.resume();process.exitCode=res.statusCode===200?0:1}).end()
+      interval: 20s
+      start_period: 10s
+      timeout: 4s
+      retries: 3
+
+networks:
+  wechaty: {}
+
+volumes:
+  wechaty-ipc: {}
+  wechaty-data: {}

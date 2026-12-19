@@ -6,6 +6,7 @@ events {}
 
 http {
     include /etc/nginx/mime.types;
+    include /etc/studio/callbacks/*.conf;
     default_type application/octet-stream;
 
     map $http_upgrade $studio_connection {

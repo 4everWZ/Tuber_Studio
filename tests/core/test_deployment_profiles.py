@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -118,3 +119,19 @@ def test_video_checkpoint_pin_is_specific_to_background_model(tmp_path):
     loaded = Settings(runtime=tmp_path)
     assert loaded.video_config["model_revision"] == "background-pin"
     assert "model_revision" not in loaded.data["omni"]["video_options"]
+
+
+def test_workstation_social_overlay_only_relays_qq_callbacks_and_mounts_private_ipc():
+    root = Path(__file__).resolve().parents[2] / "deploy/omni"
+    overlay = (root / "workstation-social.compose.yml").read_text(encoding="utf8")
+    ingress = (root / "qq-callback.conf").read_text(encoding="utf8")
+    path = "/api/v1/operations/social/callbacks/qq"
+    assert "wechaty-ipc:/run/wechaty:ro" in overlay
+    assert "127.0.0.1:${TUBER_QQ_CALLBACK_PORT:-17852}:8444" in overlay
+    assert "include /etc/studio/callbacks/*.conf;" in render_config("/studio", "http://localhost:8000", "18443")
+    assert f"location = {path} " in ingress and ingress.count("proxy_pass ") == 1
+    assert f"proxy_pass http://127.0.0.1:9020{path};" in ingress
+    assert "proxy_pass_request_headers off;" in ingress and "location / { return 404; }" in ingress
+    assert "proxy_next_upstream off;" in ingress and "$request_method != POST" in ingress
+    for header in ("X-Bot-Appid", "X-Signature-Timestamp", "X-Signature-Ed25519"):
+        assert f"proxy_set_header {header} " in ingress
