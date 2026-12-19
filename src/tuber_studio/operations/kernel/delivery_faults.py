@@ -5,8 +5,7 @@ import time
 
 import httpx
 
-from ...core.errors import UnknownPublication
-from ...infra.platforms.bilibili.client import BilibiliAccountExpired, PlatformReadError
+from ...core.errors import PlatformReadError, UnknownPublication
 
 _LOG = logging.getLogger(__name__)
 
@@ -106,7 +105,7 @@ class DeliveryFaults:
             stage, state, reason = "submit", "rejected", "提交未通过，保留原记录供查看"
         elif isinstance(error, (PlatformReadError, TimeoutError, ConnectionError, httpx.TransportError)):
             stage = "read"
-            if isinstance(error, BilibiliAccountExpired) or status in (401, 403):
+            if getattr(error, "kind", None) == "permission" or status in (401, 403):
                 reason = "提交前读取受阻，请检查账号和读取权限"
             elif getattr(error, "kind", "network") in ("network", "timeout", "temporary"):
                 if count < 3:

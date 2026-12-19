@@ -10,6 +10,8 @@ from contextvars import ContextVar
 import httpx
 
 from ...core.errors import (
+    PlatformAccountExpired,
+    PlatformReadError,
     PlatformRejected,
     SendLimitReached,
     UnknownPublication,
@@ -20,7 +22,6 @@ from ...core.models import content_hash
 from ...core.store import dump
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import record_comment_capability_restriction
-from ...infra.platforms.bilibili.client import BilibiliAccountExpired, PlatformReadError
 from .control import COMMENT_WRITE_FILTER, REACTION_CHANNELS
 from .delivery_faults import DeliveryFaults
 from .quotas import DailyReplyLimitReached, publication_time
@@ -720,7 +721,7 @@ class OperationSends:
                                 if isinstance(error, (httpx.TransportError, TimeoutError)) and self.faults.interrupt(item, error):
                                     continue
                                 self._defer(item, error, max(now + 1, getattr(error, "next_at", now + 60)), "wait")
-                            except BilibiliAccountExpired as error:
+                            except PlatformAccountExpired as error:
                                 if self.faults.interrupt(item, error):
                                     continue
                                 self._defer(item, error, now + 60, "login")

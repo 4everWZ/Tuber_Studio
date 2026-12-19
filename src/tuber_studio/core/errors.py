@@ -9,6 +9,23 @@ class IncompleteCompaction(ValueError):
     pass
 
 
+class PlatformReadError(ValueError):
+    def __init__(self, kind, message, *, http_status=None, code=None):
+        self.kind = kind
+        self.http_status = http_status
+        self.code = code
+        super().__init__(message)
+
+    @classmethod
+    def restricted(cls, status):
+        return cls("restricted", f"平台限制读取（HTTP {status}），请稍后重试", http_status=status)
+
+
+class PlatformAccountExpired(PlatformReadError):
+    def __init__(self, message):
+        super().__init__("permission", message)
+
+
 class PlatformRejected(ValueError):
     def __init__(self, code, message, *, display_message=None, correctable=None):
         super().__init__(display_message or message)

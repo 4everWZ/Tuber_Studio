@@ -5,7 +5,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio
-from tuber_studio.infra.platforms.bilibili.client import PlatformReadError
+from tuber_studio.core.errors import PlatformReadError
 
 
 def seed_failures(state, adapter, monkeypatch):

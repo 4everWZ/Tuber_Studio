@@ -85,3 +85,23 @@ store.close()
         ],
         check=True,
     )
+
+
+def test_fault_notifications_and_private_reflections_are_event_consumers():
+    # The producer and the private consumers communicate via narrow callbacks.
+    # No concrete channel import, Chat bootstrap, foreign ledger scan or polling.
+    for name, foreign in (
+        ("agent/fault_mail.py", ("delivery_faults", "dm_inbox", "dm_drafts")),
+        ("agent/day_review.py", ("operation_schedules", "dynamic_posts", "dm_inbox")),
+        ("operations/kernel/delivery_faults.py", ("agent_fault_mail", "operator_chat_turns")),
+    ):
+        tree = ast.parse((SRC / name).read_text("utf8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                modules = [getattr(node, "module", "") or "", *(n.name for n in node.names)]
+                for module in modules:
+                    assert not {"chat", "platforms"}.intersection(module.split(".")), name
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not any(table in node.value.lower() for table in foreign), name
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                assert node.func.attr != "sleep", name

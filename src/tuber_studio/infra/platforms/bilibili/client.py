@@ -23,8 +23,9 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
+from ....core.errors import PlatformAccountExpired, platform_rejection
+from ....core.errors import PlatformReadError as PlatformReadError
 from ....core.errors import PublishUncertain as PublishUncertain
-from ....core.errors import platform_rejection
 from ....core.text import validate_comment_body
 from .comment_materials import comment_attachments
 from .web_session import _AV, _BV, WebSessionMixin, bilibili_web_headers
@@ -135,21 +136,8 @@ def _data(payload: object) -> dict:
     return data
 
 
-class PlatformReadError(ValueError):
-    def __init__(self, kind, message, *, http_status=None, code=None):
-        self.kind = kind
-        self.http_status = http_status
-        self.code = code
-        super().__init__(message)
-
-    @classmethod
-    def restricted(cls, status):
-        return cls("restricted", f"平台限制读取（HTTP {status}），请稍后重试", http_status=status)
-
-
-class BilibiliAccountExpired(PlatformReadError):
-    def __init__(self, message):
-        super().__init__("permission", message)
+class BilibiliAccountExpired(PlatformAccountExpired):
+    pass
 
 
 class BilibiliAdapter(WebSessionMixin):
