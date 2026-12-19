@@ -3,7 +3,7 @@ import { apiGet, type OperationJsonResponse } from "@/shared/api/client";
 import { useDisplayTimezone } from "@/shared/lib/displayTimezone";
 import { formatTimestamp } from "@/shared/lib/formatters";
 import { errorMessage } from "@/shared/lib/errors";
-import { draftChannels, draftDispositionReasons, draftHref, draftStorageLabels } from "../operations/DraftDispositionNotice";
+import { draftChannels, draftDispositionReasons, draftHref, draftStorageLabels } from "@/shared/operations/draftDispositions";
 
 const endpoint = "/api/v1/operations/draft-dispositions";
 type Page = OperationJsonResponse<typeof endpoint, "get">;
