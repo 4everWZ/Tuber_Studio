@@ -59,7 +59,7 @@ DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply
 class DynamicSourceEvidence(StrictModel):
     source_id: str = Field(min_length=1, max_length=280, description="已读取素材的 ID")
     source_excerpt: str = Field(min_length=1, max_length=300, description="从素材原文中逐字复制的短句，不含来源标签和作者栏")
-    caption_excerpt: str = Field(min_length=1, max_length=300, description="从正文逐字摘出对应短句。比较不同作品时，各自摘录体现共同观点的那一句。")
+    caption_excerpt: str = Field(min_length=1, max_length=300, description="从本次 content 中逐字复制的对应短句，可与素材原文不同")
 
 
 class CitedDraft(StrictModel):
@@ -84,7 +84,7 @@ _CITATION_ONLY_TOOL = tool_function(DYNAMIC_DRAFT_TOOL["name"], DYNAMIC_DRAFT_TO
 
 _EDITORIAL_FOCUS = (
     "先想想此刻真想跟关注你的人说什么。抓住一个让你在意的细节，聊你的反应、疑问或发现，篇幅由你决定。"
-    "只讲用得上的细节，略去浏览过程。自己的实际操作、次数和他人回应须有记录，猜想和感受用自己的口吻说。"
+    "小动作、夸张和联想可以自然写。好几件事让你想到一起时，聊聊那个联系，省去逐项汇报。"
     "聊过的事也可以再说，讲清这回的新变化、新理解，或者当初那件事后来怎样了。"
 )
 _EVERYDAY_TOPICS = "兴趣、创作、日常观察、角色小故事、心情或一句随想都能独立成稿，不必从视频或评论说起。"
@@ -108,7 +108,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
                 "public_comment 是读到的评论，watched_video 是读到的视频内容。"
                 "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
                 "有虚构标记的角色故事沿设定表达。"
-                "同一件事可以合着聊。points 摘录正文原句和对应的 source_ids，比较不同作品时标出共同观点所在的句子。"
+                "几条素材在讲同一件事时可以一起聊。points 记录要点和对应的 source_ids。"
                 "适合用多镜头展示的内容可以留给视频。暂时没想说的就选 wait。"
                 "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
                 "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"

@@ -9,7 +9,7 @@ from typing import Any
 
 from ....core.time import safe_zone
 from ....infra.platforms.bilibili.urls import COMMENT_ID
-from .materials import auto_material_review, published_reply_resource
+from .materials import published_reply_resource
 from .repository import _content_hash
 
 DYNAMIC_SOURCE_COOLDOWN_SECONDS = 7 * 86400
@@ -249,11 +249,7 @@ def guard_auto_dynamic(store, data, *, account_id, character_id, sources):
         (account_id, character_id, *_ACTIVE_DYNAMIC_STATUSES, now - DYNAMIC_SOURCE_COOLDOWN_SECONDS,
          _content_hash(data["content"])),
     )
-    guarded = apply_auto_source_dedup_guard(data, consumed, sources=sources, repeated_caption=bool(repeated))
-    if guarded.get("action") == "post" and not guarded.get("source_review"):
-        if review := auto_material_review(guarded, sources):
-            return guarded | {"source_review": review}
-    return guarded
+    return apply_auto_source_dedup_guard(data, consumed, sources=sources, repeated_caption=bool(repeated))
 
 
 def find_related_posts(
