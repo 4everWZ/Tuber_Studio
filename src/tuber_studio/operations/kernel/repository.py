@@ -199,6 +199,12 @@ class BrowsingRepository:
                 source_pipeline TEXT,
                 UNIQUE(account_id,character_id,source_key));
             CREATE INDEX IF NOT EXISTS browsing_intents_round ON browsing_intents(round_id,kind);
+            CREATE INDEX IF NOT EXISTS browsing_posted_main_root ON browsing_intents(
+                account_id,character_id,CAST(COALESCE(json_extract(receipt,'$.rpid'),json_extract(receipt,'$.comment_id')) AS TEXT))
+                WHERE kind='top_level' AND status='published' AND json_valid(receipt);
+            CREATE INDEX IF NOT EXISTS browsing_posted_reply_root ON browsing_intents(
+                account_id,character_id,CAST(json_extract(target,'$.root') AS TEXT))
+                WHERE kind='reply_public' AND status IN ('published','operator_replied') AND json_valid(target);
             CREATE TABLE IF NOT EXISTS browsing_comment_topics(
                 intent_id TEXT PRIMARY KEY REFERENCES browsing_intents(id) ON DELETE CASCADE,
                 root_intent_id TEXT NOT NULL REFERENCES browsing_intents(id) ON DELETE CASCADE,

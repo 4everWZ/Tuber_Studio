@@ -21,6 +21,7 @@ __all__ = [
     "comment_is_third_party",
     "comment_source",
     "comment_thread",
+    "thread_schema",
     "comment_thread_context",
     "confirmed_bot_comment_ids",
     "ensure_comment_timeline",
@@ -312,7 +313,17 @@ def _read_comment_activity(store, account_id, character_id, *, start, end, round
     return sorted(merged.values(), key=lambda r: r["observed_at"], reverse=True)
 
 
-def comment_thread(store, resource, root_id, *, account_id=None, character_id=None):
+def thread_schema(store):
+    """One schema inspection per projection. Never cache rows or credentials."""
+    tables = {row["name"] for row in store.all("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {
+        name: {col[1] for col in store.db.execute(f"PRAGMA table_info({name})")}
+        if name in {"drafts", "browsing_intents"} else set()
+        for name in tables
+    }
+
+
+def comment_thread(store, resource, root_id, *, account_id=None, character_id=None, schema=None):
     """Merge platform observations, historical imports and confirmed send receipts."""
     root_id = _id(root_id)
     result = {"resource": resource, "root_id": root_id, "resource_author_uid": None,
@@ -333,7 +344,9 @@ def comment_thread(store, resource, root_id, *, account_id=None, character_id=No
         if via and via not in item["discovered_via"]:
             item["discovered_via"].append(via)
 
-    if _table(store, "comments"):
+    if schema is None:
+        schema = thread_schema(store)
+    if "comments" in schema:
         for item in store.all(
             "SELECT comment_id,parent_comment_id,platform_user_id,display_name,content,created_at "
             "FROM comments WHERE platform='bilibili' AND video_id=? AND thread_id=?", (resource, root_id),
@@ -341,7 +354,7 @@ def comment_thread(store, resource, root_id, *, account_id=None, character_id=No
             add(item["comment_id"], via="imported", parent_comment_id=_id(item["parent_comment_id"]),
                 author_uid=_id(item["platform_user_id"]), author_name=item["display_name"],
                 text=item["content"], created_at=_timestamp(item["created_at"]))
-    if account_id and character_id and _table(store, "browsing_comment_observations"):
+    if account_id and character_id and "browsing_comment_observations" in schema:
         scope = (str(account_id), character_id, resource, root_id)
         for item in store.all(
             "SELECT * FROM browsing_comment_timeline WHERE account_id=? AND character_id=? AND resource=? "
@@ -357,9 +370,9 @@ def comment_thread(store, resource, root_id, *, account_id=None, character_id=No
             "AND resource=? AND root_id=? GROUP BY comment_id,via ORDER BY MIN(observed_at),via", scope,
         ):
             add(item["comment_id"], via=item["via"])
-    for item in _receipts(store, resource, root_id, account_id, character_id):
+    for item in _receipts(store, resource, root_id, account_id, character_id, schema):
         add(item["comment_id"], **{key: value for key, value in item.items() if key != "comment_id"})
-    for item in _event_replies(store, resource, root_id, account_id, character_id):
+    for item in _event_replies(store, resource, root_id, account_id, character_id, schema):
         current = comments.get(str(item["comment_id"]), {})
         if current.get("publication") != "confirmed":
             add(item["comment_id"], **{key: value for key, value in item.items() if key != "comment_id"})
@@ -374,23 +387,29 @@ def comment_thread(store, resource, root_id, *, account_id=None, character_id=No
     return result
 
 
-def _receipts(store, resource, root, account, character):
+def _receipts(store, resource, root, account, character, schema=None):
     if not account or not character:
         return
-    if _table(store, "browsing_intents"):
+    if schema is None:
+        schema = thread_schema(store)
+    if "browsing_intents" in schema:
         bvid, dynamic = (None, resource.removeprefix("dynamic:")) if resource.startswith("dynamic:") else (resource, None)
-        intent_cols = {col[1] for col in store.db.execute("PRAGMA table_info(browsing_intents)")}
+        intent_cols = schema["browsing_intents"]
         vis_sel = ",visibility" if "visibility" in intent_cols else ",NULL AS visibility"
+        # Keep the two indexed lookups separate. A combined OR makes SQLite scan
+        # every intent for this account and character once per observed floor.
+        fields = "SELECT id,round_id,text,receipt,target,status,updated_at" + vis_sel
+        select = fields + " FROM browsing_intents WHERE account_id=? AND character_id=? AND "
+        scope = (str(account), character)
         rows = store.all(
-            "SELECT id,round_id,text,receipt,target,status,updated_at" + vis_sel + " FROM browsing_intents "
-            "WHERE account_id=? AND character_id=? AND ("
-            "(kind='top_level' AND status='published' AND json_extract(target,'$.bvid')=? "
-            "AND CAST(COALESCE(json_extract(receipt,'$.rpid'),json_extract(receipt,'$.comment_id')) AS TEXT)=?) OR "
-            "(kind='reply_public' AND status IN ('published','operator_replied') "
-            "AND CAST(json_extract(target,'$.root') AS TEXT)=? AND "
+            select + "kind='top_level' AND status='published' AND json_valid(receipt) "
+            "AND json_extract(target,'$.bvid')=? "
+            "AND CAST(COALESCE(json_extract(receipt,'$.rpid'),json_extract(receipt,'$.comment_id')) AS TEXT)=? "
+            "UNION ALL " + select + "kind='reply_public' AND status IN ('published','operator_replied') "
+            "AND json_valid(target) AND CAST(json_extract(target,'$.root') AS TEXT)=? AND "
             "(json_extract(target,'$.bvid')=? OR (NULLIF(json_extract(target,'$.bvid'),'') IS NULL AND "
-            "COALESCE(CAST(json_extract(target,'$.dynamic_id') AS TEXT),CAST(json_extract(target,'$.oid') AS TEXT))=?))))",
-            (str(account), character, bvid, root, root, bvid, dynamic),
+            "COALESCE(CAST(json_extract(target,'$.dynamic_id') AS TEXT),CAST(json_extract(target,'$.oid') AS TEXT))=?))",
+            (*scope, bvid, root, *scope, root, bvid, dynamic),
         )
         for row in rows:
             target = _json(row["target"])
@@ -407,8 +426,8 @@ def _receipts(store, resource, root, account, character):
                            "text": anchor.get("text"), "created_at": _timestamp(anchor.get("created_at"))}
             if item := _reply(row, target, account):
                 yield item
-    if _table(store, "drafts") and _table(store, "comments"):
-        columns = {col[1] for col in store.db.execute("PRAGMA table_info(drafts)")}
+    if "drafts" in schema and "comments" in schema:
+        columns = schema["drafts"]
         if "account_id" not in columns:
             return
         draft_vis = ",d.visibility" if "visibility" in columns else ",NULL AS visibility"
@@ -424,8 +443,8 @@ def _receipts(store, resource, root, account, character):
                 yield item
 
 
-def _event_replies(store, resource, root, account, character):
-    if not account or not character or not _table(store, "browsing_events"):
+def _event_replies(store, resource, root, account, character, schema):
+    if not account or not character or "browsing_events" not in schema:
         return
     # Older notification rows only bind a role after the canonical key is saved.
     from ...kernel.control import canonical_intent

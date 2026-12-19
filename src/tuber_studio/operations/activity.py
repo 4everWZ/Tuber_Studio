@@ -1,11 +1,14 @@
 """Channel-bound activity, history, and issue projections for operations root callers."""
 
+from functools import partial
+
 from .channels.comments.timeline import (
     COMMENT_ID,
     comment_activity,
     comment_href,
     comment_thread,
     resource_key,
+    thread_schema,
 )
 from .channels.direct_messages.outreach import contact_state
 from .kernel.activity import (
@@ -60,7 +63,9 @@ def activity(
         visible_since=visible_since,
         round_id=round_id,
         paginate=paginate,
-        channels=ACTIVITY_CHANNELS,
+        channels=ACTIVITY_CHANNELS | {
+            "comment_thread": partial(comment_thread, schema=thread_schema(browsing.store)),
+        },
     )
 
 

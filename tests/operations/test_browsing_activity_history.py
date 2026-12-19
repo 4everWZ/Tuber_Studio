@@ -306,3 +306,19 @@ def test_archiving_hides_old_events_without_removing_real_receipts(service):
 def test_invalid_history_query_is_rejected(service, parameters):
     with pytest.raises(ValueError):
         history(service, **parameters)
+
+
+def test_comment_activity_uses_bounded_lookups_for_published_roots(service, monkeypatch):
+    store = service.store
+    query = store.all
+    plan = []
+
+    def trace(sql, args=()):
+        if "FROM browsing_intents" in sql:
+            plan.extend(row["detail"] for row in query("EXPLAIN QUERY PLAN " + sql, args))
+        return query(sql, args)
+
+    monkeypatch.setattr(store, "all", trace)
+    comment_thread(store, BV, "911", account_id="100", character_id="whale")
+    for index in ("browsing_posted_main_root", "browsing_posted_reply_root"):
+        assert any("SEARCH" in step and index in step and "<expr>=?" in step for step in plan), plan
