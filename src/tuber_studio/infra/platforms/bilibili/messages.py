@@ -12,7 +12,7 @@ import httpx
 
 from ....core.errors import PublishUncertain, platform_rejection
 from ....core.text import validate_operation_text
-from .client import _ERRORS, BilibiliAdapter, _positive_id
+from .client import _ERRORS, BilibiliAdapter, PlatformReadError, _positive_id
 from .images import upload_image
 
 ORIGIN = "https://api.vc.bilibili.com"
@@ -90,6 +90,19 @@ class MessagePreparationCancelled(asyncio.CancelledError):
 
 
 class BilibiliMessagesAdapter(BilibiliAdapter):
+    @staticmethod
+    def _read_failure(message, *, status=None, retry_after=None):
+        if status in (401, 403):
+            kind = "permission"
+        elif status is None or status in (408, 429) or 500 <= status <= 599:
+            kind = "network"
+        else:
+            kind = "blocked"
+        failure = PlatformReadError(kind, message, http_status=status)
+        if retry_after and retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 9:
+            failure.next_at = time.time() + int(retry_after)
+        return failure
+
     async def self_uid(self):
         if not self._sessdata:
             raise ValueError("读取私信需要配置账号 SESSDATA")

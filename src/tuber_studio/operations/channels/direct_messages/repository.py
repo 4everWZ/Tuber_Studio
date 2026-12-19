@@ -8,6 +8,7 @@ import time
 from ....core.store import dump
 from ....infra.platforms.bilibili.messages import message_sequence, parse_dm_history_row
 from ....persona.memory.daily.models import MemoryChanged
+from ...kernel.delivery_faults import install_faults, latest_fault
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
@@ -27,6 +28,7 @@ _RECEIPT_CHARACTERS = """
 
 class DirectMessagesRepositoryMixin:
     def _init_storage(self, store):
+        install_faults(store)
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS dm_inbox(id INTEGER PRIMARY KEY,platform TEXT NOT NULL,message_id TEXT NOT NULL,platform_user_id TEXT NOT NULL,display_name TEXT,content TEXT NOT NULL,sent_at REAL,character_id TEXT,received_at REAL,UNIQUE(platform,message_id));
             CREATE TABLE IF NOT EXISTS dm_drafts(id INTEGER PRIMARY KEY,platform TEXT NOT NULL,platform_user_id TEXT NOT NULL,display_name TEXT,source_kind TEXT,source_id INTEGER,character_id TEXT,character_version INTEGER,status TEXT,text TEXT,reason TEXT,answer_check TEXT,model TEXT,error TEXT,receipt TEXT,created_at REAL,updated_at REAL,UNIQUE(source_kind,source_id,character_id));
@@ -338,6 +340,7 @@ class DirectMessagesRepositoryMixin:
         return "generation"
 
     def _draft_view(self, row):
+        row = row | {"delivery_fault": latest_fault(self.store, row)}
         if stage := self._failure_stage(row):
             row = row | {"failure_stage": stage}
         if expired := self._expired_sharing(row):
@@ -395,7 +398,7 @@ class DirectMessagesRepositoryMixin:
             "drafts": [
                 self._draft_view(row)
                 for row in self.store.all(
-                    "SELECT * FROM dm_drafts WHERE platform=? AND platform_user_id=? AND character_id=? AND account_id=? ORDER BY id LIMIT 100",
+                    "SELECT * FROM dm_drafts WHERE platform=? AND platform_user_id=? AND character_id=? AND account_id=? ORDER BY id DESC LIMIT 100",
                     (platform, uid, character["id"], account_id),
                 )
             ],

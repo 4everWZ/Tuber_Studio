@@ -463,6 +463,16 @@ export interface MessageUser {
 }
 
 export interface MessageDraft {
+  delivery_fault?: {
+    id: number;
+    state: "waiting" | "blocked" | "uncertain" | "resolved" | "rejected" | "closed";
+    reason: string;
+    stage: string;
+    http_status: number | null;
+    occurrences: number;
+    updated_at: number;
+    wake_at: number | null;
+  } | null;
   failure_stage?: "send" | "generation";
   id: number;
   platform: string;
@@ -736,6 +746,7 @@ export interface MessagesCenterResponse {
   pages?: number;
   unread?: MessagesCenterUnreadSummary | number | null;
   dm_count: number;
+  dm_fault_count?: number;
   private_href?: string;
   account_id?: string | null;
   [key: string]: unknown;

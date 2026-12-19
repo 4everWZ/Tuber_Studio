@@ -336,6 +336,10 @@ class DirectMessages(
             manual_approved=row["status"] == "approved",
         )
 
+    def _close_delivery_fault(self, draft):
+        if faults := getattr(getattr(getattr(self.runtime, "browsing", None), "sends", None), "faults", None):
+            faults.resolve(draft["account_id"], draft["character_id"], draft["id"])
+
     def _settle_delivered_reply(self, draft, receipt):
         if draft["source_kind"] == "message":
             check = json.loads(draft.get("answer_check") or "{}")
@@ -432,6 +436,7 @@ class DirectMessages(
                 self.store.db.execute("UPDATE dm_attempts SET status='published',receipt=? WHERE id=(SELECT MAX(id) FROM dm_attempts WHERE draft_id=?)",
                     (encoded, identity))
                 self._settle_delivered_reply(draft, receipt)
+            self._close_delivery_fault(draft)
             if self.memes:
                 self.memes.release(f"dm-draft:{identity}")
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
@@ -902,6 +907,7 @@ class DirectMessages(
                     )
                 self._uncertain(identity, attempt)
                 raise UnknownPublication("B 站已受理私信，本地回执待补录", token) from None
+            self._close_delivery_fault(row)
             check = json.loads(row.get("answer_check") or "{}")
             if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
                 Interaction(self.store).confirm(turn_id)

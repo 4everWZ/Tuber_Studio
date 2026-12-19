@@ -621,16 +621,18 @@ def _context_for_tier(browsing: Any) -> tuple[str, dict[str, Any] | None, set[st
     return account_id, char if isinstance(char, dict) else None, trusted, relationships
 
 
-def _count_dm_sessions(store: Any, account_id: str) -> int:
+def _count_dm_sessions(store: Any, account_id: str, character_id: str = "") -> int:
     # Strictly count only: NEVER read DM message or draft text bodies into Messages Center.
     total = 0
     drafts_exists = store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dm_drafts'")
     if drafts_exists:
         cols = {col[1] for col in store.db.execute("PRAGMA table_info(dm_drafts)")}
         if "account_id" in cols:
+            scoped = bool(character_id and "character_id" in cols)
             row = store.one(
-                "SELECT COUNT(*) AS cnt FROM dm_drafts WHERE account_id=? AND status='pending_review'",
-                (account_id,),
+                "SELECT COUNT(*) AS cnt FROM dm_drafts WHERE account_id=? AND status='pending_review'"
+                + (" AND character_id=?" if scoped else ""),
+                (account_id, character_id) if scoped else (account_id,),
             )
         else:
             row = store.one("SELECT COUNT(*) AS cnt FROM dm_drafts WHERE status='pending_review'")
@@ -640,9 +642,11 @@ def _count_dm_sessions(store: Any, account_id: str) -> int:
     if inbox_exists:
         cols = {col[1] for col in store.db.execute("PRAGMA table_info(dm_inbox)")}
         if "account_id" in cols:
+            scoped = bool(character_id and "character_id" in cols)
             row = store.one(
-                "SELECT COUNT(DISTINCT platform_user_id) AS cnt FROM dm_inbox WHERE account_id=?",
-                (account_id,),
+                "SELECT COUNT(DISTINCT platform_user_id) AS cnt FROM dm_inbox WHERE account_id=?"
+                + (" AND character_id=?" if scoped else ""),
+                (account_id, character_id) if scoped else (account_id,),
             )
         else:
             row = store.one("SELECT COUNT(DISTINCT platform_user_id) AS cnt FROM dm_inbox")
@@ -785,7 +789,8 @@ def messages_center_view(
         if isinstance(snap.get("unread"), dict):
             unread_summary = dict(snap["unread"])
 
-    dm_count = _count_dm_sessions(store, account_id) if account_id else 0
+    dm_count = _count_dm_sessions(store, account_id, (char or {}).get("id", "")) if account_id else 0
+    faults = getattr(getattr(browsing, "sends", None), "faults", None)
     return {
         "account_id": account_id,
         "items": paginated,
@@ -795,6 +800,7 @@ def messages_center_view(
         "has_more": (start + page_size) < total,
         "unread": unread_summary,
         "dm_count": dm_count,
+        "dm_fault_count": faults.open_count(account_id, char["id"]) if faults and char and account_id else 0,
         "private_href": "#messages",
         "kind": normalized_kind,
         "tier": tier,

@@ -225,6 +225,11 @@ def review_counts(svc, account, character):
             "SELECT 1 FROM operation_send_queue AS q WHERE q.channel=? AND q.source_id=CAST(d.id AS TEXT))",
             (account, character, "browsing" if channel == "comments" else channel),
         )["n"]
+    result["comments"] += svc.store.one(
+        "SELECT COUNT(*) AS n FROM drafts d WHERE account_id=? AND character_id=? AND status='pending_review' "
+        "AND NOT EXISTS(SELECT 1 FROM operation_send_queue q WHERE q.channel='comments' AND q.source_id=CAST(d.id AS TEXT))",
+        (account, character),
+    )["n"]
     return result
 
 
@@ -244,7 +249,7 @@ def review_capacity(svc, channel, row=None):
         if channel == "comments"
         else svc.messages.policy()["max_per_day"]
         if channel == "messages"
-        else svc.dynamics.policy()["max_per_day"]
+        else svc.dynamics.policy()["max_posts_per_day"]
     )
     return not limit or svc.review_counts(account, character)[channel] < limit
 
@@ -313,11 +318,14 @@ async def send_automatic(svc, item):
         return False
     if item["approval"]:
         return await svc._send_approved(item)
-    if item["epoch"] != control["epoch"] and channel != "dynamics":
-        return True
     draft = svc._send_draft(item)
+    if channel == "messages" and draft and draft["status"] == "pending_review" and (
+        item["epoch"] != control["epoch"] or not svc.messages.policy()["auto_send"]
+    ):
+        svc.sends.faults.interrupt(item, None, blocked_reason="自动发送授权已改变，保留原稿供核对")
+        return False
     if item["epoch"] != control["epoch"] and not (
-        channel == "dynamics" and draft and draft["status"] == "publish_uncertain"
+        channel in {"dynamics", "messages"} and draft and draft["status"] == "publish_uncertain"
     ):
         return True
     if channel == "browsing":
@@ -353,7 +361,9 @@ async def send_automatic(svc, item):
                 raise ReconciliationPending()
         elif draft and draft["status"] == "pending_review" and svc.messages.policy()["auto_send"]:
             svc.messages.authorizations[int(identity)] = control["epoch"]
-            await svc.messages.send(int(identity), automatic=True, authorization_epoch=control["epoch"])
+            result = await svc.messages.send(int(identity), automatic=True, authorization_epoch=control["epoch"])
+            if result and result.get("status") == "publish_uncertain":
+                raise ReconciliationPending()
     elif channel == "dynamics":
         post = draft
         if post and post["status"] == "publish_uncertain":

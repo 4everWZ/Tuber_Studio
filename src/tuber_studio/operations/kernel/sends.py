@@ -22,6 +22,7 @@ from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import record_comment_capability_restriction
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired, PlatformReadError
 from .control import COMMENT_WRITE_FILTER, REACTION_CHANNELS
+from .delivery_faults import DeliveryFaults
 from .quotas import DailyReplyLimitReached, publication_time
 
 current_send = ContextVar("current_operation_send", default=None)
@@ -48,6 +49,8 @@ class OperationSends:
         self.store, self.control, self.scope, self.dispatch = store, control, scope, dispatch
         self.waiting_for_image = waiting_for_image
         self.settled = settled
+        self.faults = DeliveryFaults(store)
+        self.defer_dynamic = None
         self.changed = asyncio.Event()
         self.worker = None
         self.active = None
@@ -570,6 +573,8 @@ class OperationSends:
             self.stats["max_wait_seconds"] = max(self.stats["max_wait_seconds"], wait)
 
     def withdraw(self, channel, identity):
+        if channel == "messages":
+            self.faults.withdraw(identity)
         self.store.execute("DELETE FROM operation_send_queue WHERE channel=? AND source_id=?",
                            (channel, str(identity)))
         self.changed.set()
@@ -603,6 +608,11 @@ class OperationSends:
         )
 
     def _defer(self, item, error, next_at, blocked=None):
+        if (self.defer_dynamic and item["channel"] == "dynamics" and not item["approval"]
+                and isinstance(error, SendLimitReached) and not isinstance(error, ReconciliationPending)
+                and self.defer_dynamic(int(item["source_id"]), error)):
+            self._remove(item)
+            return
         key = (item["channel"], item["source_id"])
         with self.store.db:
             updated = self.store.db.execute(
@@ -697,6 +707,7 @@ class OperationSends:
                             item_scope = self._item_comment_scope(item) if self._is_comment_head(item) else ("", "")
                             try:
                                 if await self.dispatch(item):
+                                    self.faults.finish(item)
                                     self._record_send_pacing(
                                         scope[0], item, sent_at=time.time(), item_bvid=item_bvid, item_scope=item_scope
                                     )
@@ -706,10 +717,16 @@ class OperationSends:
                             except ReconciliationPending as error:
                                 self._defer(item, error, error.next_at, "reconciliation")
                             except (SendLimitReached, DailyReplyLimitReached, httpx.TransportError, TimeoutError) as error:
+                                if isinstance(error, (httpx.TransportError, TimeoutError)) and self.faults.interrupt(item, error):
+                                    continue
                                 self._defer(item, error, max(now + 1, getattr(error, "next_at", now + 60)), "wait")
                             except BilibiliAccountExpired as error:
+                                if self.faults.interrupt(item, error):
+                                    continue
                                 self._defer(item, error, now + 60, "login")
                             except PlatformReadError as error:
+                                if self.faults.interrupt(item, error):
+                                    continue
                                 if is_unavailable_read_error(error):
                                     if item["channel"] == "browsing":
                                         mark_intent_source_unavailable(
@@ -721,6 +738,10 @@ class OperationSends:
                                         item, error, max(now + 1, getattr(error, "next_at", now + 60)), "wait"
                                     )
                             except PlatformRejected as error:
+                                if error.wait_for != "rate_limit" and self.faults.interrupt(
+                                    item, error, blocked_reason="平台明确拒绝，须检查原任务"
+                                ):
+                                    continue
                                 if error.wait_for == "rate_limit":
                                     cooldown = (
                                         900
@@ -748,13 +769,17 @@ class OperationSends:
                                     self._defer(item, error, now, "review")
                                 else:
                                     self._remove(item)
-                            except UnknownPublication:
+                            except UnknownPublication as error:
+                                if self.faults.interrupt(item, error):
+                                    continue
                                 if item["approval"] or item["channel"] in {"browsing", "dynamics"}:
                                     waiting = ReconciliationPending()
                                     self._defer(item, waiting, waiting.next_at, "reconciliation")
                                 else:
                                     self._remove(item)
                             except Exception as error:
+                                if self.faults.interrupt(item, error):
+                                    continue
                                 self.control.last_send_error = public_error(error)
                                 if not self.control.draining:
                                     if item["approval"]:

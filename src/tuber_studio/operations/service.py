@@ -95,6 +95,7 @@ class OperationsService:
             waiting_for_image=self._send_waiting_for_image,
             settled=self._send_settled,
         )
+        self.sends.defer_dynamic = lambda identity, error: self.dynamics.defer_autonomous(identity, error)
         self.discovery_runner = DiscoveryRunner(self)
         self.inbox_runner = InboxRunner(self)
         self.schedules = OperationSchedules(self)

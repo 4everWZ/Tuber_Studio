@@ -21,6 +21,19 @@ class DirectMessagesSyncMixin:
         return self.adapter
 
     async def sync(self, *, automatic=False):
+        scope = self.display_account_id(), self.runtime.character["id"]
+        faults = getattr(getattr(getattr(self.runtime, "browsing", None), "sends", None), "faults", None)
+        try:
+            result = await self._sync_once(automatic=automatic)
+        except Exception:
+            if faults and automatic and self.policy()["enabled"] and self.policy()["auto_poll"]:
+                faults.intake(*scope, failed=True)
+            raise
+        if faults and scope == (self.display_account_id(), self.runtime.character["id"]):
+            faults.intake(*scope, failed=bool(result["errors"]))
+        return result
+
+    async def _sync_once(self, *, automatic=False):
         self._enabled()
         if automatic and not self.policy()["auto_poll"]:
             raise ValueError("自动读取私信已停止")

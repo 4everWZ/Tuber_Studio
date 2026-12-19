@@ -39,7 +39,12 @@ export function messageDraftState(row: MessageDraft | null | undefined): {
 } {
   const status = row?.status || "";
   const history = HISTORY_STATUSES.has(status) || sendFailed(row);
-  const label = sendFailed(row) ? "发送失败" : contactStatus(row) || DRAFT_STATUS_LABELS[status] || status;
+  const delivery = row?.delivery_fault;
+  const issue = delivery && status === "pending_review"
+    ? { waiting: "发送前中断，等待恢复", blocked: "发送受阻", rejected: "平台拒绝", uncertain: "待核对回执",
+        resolved: "", closed: "" }[delivery.state]
+    : "";
+  const label = issue || (sendFailed(row) ? "发送失败" : contactStatus(row) || DRAFT_STATUS_LABELS[status] || status);
   return {
     history,
     progress: status === "queued" || status === "generating",
@@ -196,6 +201,15 @@ export function MessageDraftEditor({
       </p>
 
       <TriggerProvenanceDetails draft={selectedDraft} />
+
+      {selectedDraft?.delivery_fault && (
+        <p className="hint" role="status" data-delivery-fault={selectedDraft.delivery_fault.state}>
+          故障信 #{selectedDraft.delivery_fault.id} · {selectedDraft.delivery_fault.reason}
+          {selectedDraft.delivery_fault.occurrences > 1 && " · 累计 " + selectedDraft.delivery_fault.occurrences + " 次"}
+          {selectedDraft.delivery_fault.wake_at != null &&
+            " · 下次处理 " + new Date(selectedDraft.delivery_fault.wake_at * 1000).toLocaleString()}
+        </p>
+      )}
 
       <p data-draft-status="">
         {isSelectedDirty && !editable

@@ -209,15 +209,17 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
 
     inbox_info = raw.inbox_status() if hasattr(raw, "inbox_status") else {"enabled": False, "state": "off", "pending_events": 0, "dm_enabled": False}
     messages_svc = getattr(raw, "messages", None)
-    dm_error = getattr(messages_svc, "error", None)
+    dm_error = None  # Private delivery incidents are pushed by the originating task.
     dm_pending = 0
     dm_pending_ids: list[str] = []
     dm_latest_created_at = 0.0
     if db_store is not None and _table_exists(db_store, "dm_drafts"):
         dm_rows = db_store.all(
-            "SELECT id, created_at FROM dm_drafts "
-            "WHERE status IN ('pending_review','queued','publish_uncertain') "
-            "ORDER BY created_at DESC, id DESC"
+            "SELECT id, created_at FROM dm_drafts WHERE account_id=? AND character_id=? "
+            "AND status IN ('pending_review','queued','publish_uncertain') "
+            "AND NOT EXISTS(SELECT 1 FROM operation_send_queue q "
+            "WHERE q.channel='messages' AND q.source_id=CAST(dm_drafts.id AS TEXT)) "
+            "ORDER BY created_at DESC, id DESC", (account_id, character_id),
         )
         dm_pending = len(dm_rows)
         dm_pending_ids = [str(row["id"]) for row in dm_rows]

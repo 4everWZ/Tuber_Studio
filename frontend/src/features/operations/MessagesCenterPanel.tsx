@@ -497,6 +497,7 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
               title="私信正文仅在私信工作台查看"
             >
               <span>私信 {dmCount} 条</span>
+              {!!feedData?.dm_fault_count && <span>发送异常 {feedData.dm_fault_count} 项</span>}
               <span>前往私信 →</span>
             </a>
             <button
