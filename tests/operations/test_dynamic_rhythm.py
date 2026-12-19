@@ -149,3 +149,15 @@ async def test_restore_old_wait_does_not_send_or_reauthorize_approved_drafts(bro
             {"status": "deferred"}, {"status": "approved"},
         ]
         assert dynamics.store.all("SELECT source_id FROM operation_send_queue") == [{"source_id": "2"}]
+
+
+def test_saved_topics_leave_room_for_new_discoveries_and_shelved_sources_stay_out(service, monkeypatch):
+    saved = [{"id": f"memory:{i}", "type": "public_memory", "text": f"旧兴趣{i}"} for i in range(8)]
+    fresh = {"id": "new", "type": "public_memory", "text": "新发现"}
+    paused = {"id": "paused", "type": "public_memory", "text": "已搁置"}
+    rows = [{"source_id": item["id"], "state": "saved"} for item in saved]
+    rows.append({"source_id": "paused", "state": "shelved"})
+    monkeypatch.setattr(service, "_interest_rows", lambda: rows)
+    monkeypatch.setattr(service, "_sources", lambda **_: [*saved, fresh, paused])
+    result = service._candidate_pool([], False)
+    assert len(result) == 8 and fresh in result and paused not in result

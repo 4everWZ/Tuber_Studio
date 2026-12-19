@@ -261,8 +261,8 @@ def _format_dynamic_sources(
             title = title or (video_header if separator else "")
             owner_label = f"UP主 {owner}" if owner else "UP 主资料未保存"
             title_label = f"《{title}》 " if title else ""
-            progress = "已读完可用材料" if src.get("read_state") == "complete" else "已读部分材料"
-            lines.append(f"- [观看素材 {resource}{age_suffix} · {progress}] {title_label}{owner_label}，视频片段："
+            progress = {"complete": " · 已读完可用材料", "partial": " · 已读部分材料"}.get(src.get("read_state"), "")
+            lines.append(f"- [观看素材 {resource}{age_suffix}{progress}] {title_label}{owner_label}，视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
         elif stype == "closeout_event":
             _, author = _source_author(src)

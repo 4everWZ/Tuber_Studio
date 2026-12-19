@@ -34,7 +34,8 @@ class InspirationMixin:
         return self.interests.list(self._character()["id"], self._source_account())
 
     def _candidate_pool(self, deferred_ids, manual):
-        active = [r["source_id"] for r in self._interest_rows() if r["state"] in {"following", "saved"}]
+        interests = self._interest_rows()
+        active = [r["source_id"] for r in interests if r["state"] in {"following", "saved"}]
         priority = list(dict.fromkeys([*deferred_ids, *active[:8]]))
         sources = self._sources()
         if priority:
@@ -43,9 +44,14 @@ class InspirationMixin:
             consumed = recent_consumed_source_ids(
                 self.store, account_id=self._source_account(), character_id=self._character()["id"],
             )
-            sources = filter_auto_dynamic_sources(sources, consumed_ids=consumed)
+            paused = {r["source_id"] for r in interests if r["state"] in {"shelved", "dropped"}}
+            sources = filter_auto_dynamic_sources([s for s in sources if s["id"] not in paused], consumed_ids=consumed)
         matches = recall.match_public_sources(sources, recall.RecallQuery(), terms=[])
-        return balanced([item[2] for item in matches.values()], priority)
+        candidates = [item[2] for item in matches.values()]
+        # Keep space for current discoveries even with a full shelf of older interests.
+        ordered = balanced(candidates, priority)
+        current = balanced([s for s in candidates if s["id"] not in priority], limit=4)
+        return list({s["id"]: s for s in [*ordered[:4], *current, *ordered[4:]]}.values())[:8]
 
     def interest_list(self):
         char, account = self._character()["id"], self._source_account()
