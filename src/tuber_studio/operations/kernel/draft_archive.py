@@ -6,7 +6,16 @@ from itertools import islice
 
 from ...core.history_storage import pack, unpack
 from ...core.plugins import PluginMeta
-from .draft_governance import BODY, TABLES, _fingerprint, _row, has_table, inventory_existing, safe_retired, setup
+from .draft_governance import (
+    BODY,
+    TABLES,
+    _fingerprint,
+    _row,
+    has_table,
+    inventory_existing,
+    safe_retired,
+    setup,
+)
 
 
 class DraftArchive:

@@ -7,14 +7,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tests.support.builders import public_memory
+from tests.support.builders import service as service
 from tests.support.operations_helpers import browsing as browsing
-from tests.support.builders import public_memory, service as service
 from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import Store
-from tuber_studio.operations.kernel.control import OperationsControl
 from tuber_studio.core.video_creation import Creator
 from tuber_studio.operations.channels.dynamics.inspiration import balanced
 from tuber_studio.operations.channels.dynamics.rhythm import rhythm
+from tuber_studio.operations.kernel.control import OperationsControl
 from tuber_studio.persona.interests import InterestAction
 
 

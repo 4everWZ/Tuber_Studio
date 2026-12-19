@@ -10,9 +10,14 @@ import pytest
 
 from tuber_studio.app import create_app
 from tuber_studio.core.history_storage import HistoryConfirmation, HistoryRequest
-from tuber_studio.operations.kernel.draft_archive import DraftArchive
-from tuber_studio.operations.kernel.draft_governance import dispositions, protect_draft, register_draft, retire_draft
 from tuber_studio.operations.kernel.control import OperationsControl, canonical_intent
+from tuber_studio.operations.kernel.draft_archive import DraftArchive
+from tuber_studio.operations.kernel.draft_governance import (
+    dispositions,
+    protect_draft,
+    register_draft,
+    retire_draft,
+)
 from tuber_studio.operations.kernel.public_expression import public_history, reserve_expression
 from tuber_studio.persona.interaction import Interaction
 

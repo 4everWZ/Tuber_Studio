@@ -8,8 +8,8 @@ from datetime import datetime
 
 from ....infra.inference.providers import public_error
 from ....infra.platforms.bilibili.client import PlatformReadError
-from ...kernel.feedback import continuation_view
 from ...kernel.draft_governance import has_table
+from ...kernel.feedback import continuation_view
 from ...kernel.materials import unavailable_material_count
 from ...kernel.sends import approved_version
 from ..attachments import (

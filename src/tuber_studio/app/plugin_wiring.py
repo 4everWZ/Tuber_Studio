@@ -51,9 +51,9 @@ from ..live.replay.highlights import RepeatedTopic
 from ..live.replay.service import ReplayService
 from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
+from ..operations.kernel.draft_archive import DraftArchive
 from ..operations.kernel.event_archive import EventArchive
 from ..operations.kernel.visit_archive import VisitArchive
-from ..operations.kernel.draft_archive import DraftArchive
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.characters.editing import character_editor
 from ..persona.characters.resource import CharacterResource
