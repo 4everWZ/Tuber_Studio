@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import hashlib
 import json
 from typing import Annotated, Literal
@@ -37,31 +35,17 @@ from ...infra.inference.providers import public_error
 from ...infra.media.creative_space import budget
 from ...live.facade import live_facade
 from ...operations import facade as _ops_facade
-from ...persona.assets.harvester import (
-    MemeAvailability,
-    MemeHarvesterConfigPatch,
-    MemeInboxApprove,
-    MemeInboxBatch,
-    MemePromoteGeneratedRequest,
-    MemeRetagBatchRequest,
-    MemeSourceCreate,
-    MemeSourcePatch,
-    MemeSyncRequest,
-    MemeUpload,
-)
-from ...persona.assets.harvester.vlm_screener import parse_import_pack_payload, retag_existing_gallery
 from ...persona.assets.illustration_policy import (
     IllustrationPolicy,
     illustration_policy,
     save_illustration_policy,
 )
-from ...persona.assets.memes import INTERACTION_LABEL_FIELDS, MemeLabelEdit, MemeLabels
-from ...persona.assets.memes import MAX_BYTES as MAX_MEME_BYTES
 from ...persona.characters import references as _refs
 from ...persona.characters.editing import CharacterInputError, character_editor
 from ...persona.characters.pets import PetSelection
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged, contains_memory_credential
 from ...persona.memory.relationships import UserProfile
+from .memes import register_meme_routes
 from .persona_embodiment import register_persona_embodiment_routes
 from .persona_routine import register_persona_routine_routes
 from .system import ERROR_RESPONSES
@@ -614,173 +598,7 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
             "warning": artifact.warning,
         }
 
-    @app.get(prefix + "/memes", **rk)
-    async def list_memes(
-        character: str | None = None, usage_scope: Literal["all_channels", "interaction_only"] | None = None,
-    ):
-        await memes.seed_existing()
-        identity = character or runtime.character["id"]
-        items = memes.list(identity, include_disabled=True, usage_scope=usage_scope)
-        return {"items": items, "character_id": identity, "max_file_bytes": MAX_MEME_BYTES}
-
-    @app.post(prefix + "/memes", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def upload_meme(body: MemeUpload):
-        try:
-            content = base64.b64decode(body.content_base64, validate=True)
-        except (ValueError, binascii.Error):
-            raise ValueError("图片base64无效") from None
-        return await memes.register(
-            body.character or runtime.character["id"], content,
-            title=body.title, emotions=body.emotions,
-            source=body.source.model_dump(), license=body.license.model_dump(),
-            tags=body.tags, description=body.description, caption_text=body.caption_text,
-            usage_triggers=body.usage_triggers, meme_style=body.meme_style,
-            interaction_labels=body.model_dump(include=INTERACTION_LABEL_FIELDS),
-            manual_fields={field for field in body.model_fields_set & (set(MemeLabels.model_fields) | {"title", "emotions"})
-                           if getattr(body, field)},
-            import_id=body.import_id, usage_scope=body.usage_scope,
-        )
-
-    @app.get(prefix + "/memes/inbox", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def list_meme_inbox(status: Literal["pending", "all"] = "pending"):
-        return runtime.meme_harvester.list_inbox(status=status)
-
-    @app.get(prefix + "/memes/inbox/{item_id}/preview", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def preview_meme_inbox_item(item_id: str):
-        try:
-            result = runtime.meme_harvester.preview_inbox_item(item_id)
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-        return Response(result["content"], media_type=result["mime_type"])
-
-    @app.post(prefix + "/memes/inbox/batch", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def batch_meme_inbox(body: MemeInboxBatch):
-        return await runtime.meme_harvester.batch_inbox_action(
-            body.action, body.item_ids, usage_scope=body.usage_scope,
-            character_id=body.character or runtime.character["id"],
-            edits={key: edit.model_dump(exclude={"character"}, exclude_unset=True) for key, edit in body.edits.items()},
-        )
-
-    @app.post(prefix + "/memes/inbox/{item_id}/approve", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def approve_meme_inbox_item(item_id: str, body: MemeInboxApprove | None = Body(default=None)):
-        data = body or MemeInboxApprove()
-        try:
-            return await runtime.meme_harvester.approve_inbox_item(
-                item_id, title=data.title, emotions=data.emotions, tags=data.tags,
-                description=data.description, caption_text=data.caption_text,
-                usage_triggers=data.usage_triggers, meme_style=data.meme_style,
-                interaction_labels=data.interaction_labels.model_dump(exclude_unset=True) if data.interaction_labels else None,
-                usage_scope=data.usage_scope, character_id=data.character or runtime.character["id"],
-            )
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-
-    @app.post(prefix + "/memes/inbox/{item_id}/reject", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def reject_meme_inbox_item(item_id: str):
-        try:
-            return runtime.meme_harvester.reject_inbox_item(item_id)
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-
-    @app.get(prefix + "/memes/sources", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def list_meme_sources():
-        return runtime.meme_harvester.list_sources()
-
-    @app.post(prefix + "/memes/sources", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def create_meme_source(body: MemeSourceCreate):
-        return runtime.meme_harvester.add_source(body.model_dump())
-
-    @app.post(prefix + "/memes/sources/sync", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def sync_meme_sources(body: MemeSyncRequest | None = Body(default=None)):
-        if body and body.source_id:
-            try:
-                return await runtime.meme_harvester.sync_source(body.source_id)
-            except LookupError as error:
-                raise HTTPException(404, str(error)) from None
-        return await runtime.meme_harvester.sync_all()
-
-    @app.patch(prefix + "/memes/sources/{source_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def update_meme_source(source_id: str, body: MemeSourcePatch):
-        try:
-            return runtime.meme_harvester.update_source(source_id, body.model_dump(exclude_unset=True))
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-
-    @app.delete(prefix + "/memes/sources/{source_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def delete_meme_source(source_id: str):
-        try:
-            return runtime.meme_harvester.delete_source(source_id)
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-
-    @app.get(prefix + "/memes/harvester/config", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def get_meme_harvester_config():
-        return runtime.meme_harvester.full_config()
-
-    @app.put(prefix + "/memes/harvester/config", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def update_meme_harvester_config(body: MemeHarvesterConfigPatch):
-        return await runtime.meme_harvester.update_config(body.model_dump(exclude_unset=True))
-
-    @app.post(prefix + "/memes/retag-batch", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def retag_memes_batch(body: MemeRetagBatchRequest):
-        return await retag_existing_gallery(
-            runtime.meme_harvester,
-            store=store,
-            character_id=body.character or runtime.character["id"],
-            mode=body.mode,
-            only_missing=body.only_missing,
-            limit=body.limit,
-            asset_ids=body.asset_ids,
-        )
-
-    @app.post(prefix + "/memes/import-pack", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def import_meme_pack(request: Request):
-        parsed = parse_import_pack_payload(
-            request.headers.get("content-type", ""),
-            await request.body(),
-            runtime_dir=settings.runtime,
-            root_dir=settings.root,
-            default_character_id=runtime.character["id"],
-        )
-        return await runtime.meme_harvester.import_local_pack(**parsed)
-
-    @app.post(prefix + "/memes/promote-generated", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def promote_generated_meme(body: MemePromoteGeneratedRequest):
-        raw_content: bytes | None = None
-        if body.content_base64:
-            try:
-                raw_content = base64.b64decode(body.content_base64, validate=True)
-            except (ValueError, binascii.Error):
-                raise ValueError("图片base64无效") from None
-        try:
-            return await runtime.meme_harvester.promote_generated_artifact_to_gallery(
-                artifact_id=body.artifact_id, content=raw_content, title=body.title, emotions=body.emotions,
-                tags=body.tags, description=body.description, caption_text=body.caption_text,
-                usage_triggers=body.usage_triggers, meme_style=body.meme_style, usage_scope=body.usage_scope,
-                character_id=body.character or runtime.character["id"], auto_tag=body.auto_tag, enabled=body.enabled,
-            )
-        except LookupError as error:
-            raise HTTPException(404, str(error)) from None
-
-    @app.get(prefix + "/memes/{asset_id}/preview", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def preview_meme(asset_id: str, character: str | None = None):
-        result = memes.read(asset_id, character or runtime.character["id"], allow_disabled=True)
-        return Response(result["content"], media_type=result["mime_type"])
-
-    @app.put(prefix + "/memes/{asset_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def meme_availability(asset_id: str, body: MemeAvailability):
-        return memes.update_availability(asset_id, enabled=body.enabled, usage_scope=body.usage_scope)
-
-    @app.put(prefix + "/memes/{asset_id}/labels", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def meme_labels(asset_id: str, body: MemeLabelEdit):
-        return memes.update_labels(
-            asset_id, body.model_dump(include=set(MemeLabels.model_fields), exclude_unset=True),
-            title=body.title, emotions=body.emotions, release_manual_fields=body.release_manual_fields,
-        )
-
-    @app.delete(prefix + "/memes/{asset_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
-    async def delete_meme(asset_id: str):
-        return memes.delete(asset_id)
+    register_meme_routes(app, settings, runtime, store, memes, require_admin, admin_guard=admin_guard)
 
     ref_route = _refs.PREFIX + "/{character_id}"
 
