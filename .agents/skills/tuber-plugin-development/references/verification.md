@@ -49,6 +49,11 @@ pnpm --dir frontend run build
 
 仓库已有的 JavaScript 连接器/Node 功能按目录用 `node --test` 执行相应测试。真实浏览器优先复用 `tests/browser/`、`tests/e2e/` 本地隔离 harness 和机器已有的浏览器。涉及图库时可运行 `tests/e2e/test_meme_gallery_browser.py`，它要求 `TUBER_TEST_CHROMIUM=1` 和实际 `CHROMIUM_EXECUTABLE`（本机可通过工具查询，请勿把用户机器绝对路径提交）。人工/自动 UI 入口应检验列表与详情的反馈、进行中状态、错误展示、选中项回显、刷新和页面切换；有跨入口写入时直接查询相应 API 或持久记录检查一致性。
 
+## 事件与公开素材
+
+- 任务失败由持有原任务的领域发出事件。覆盖事务中断、收信后重启、重复投递、已占位提醒和撤回授权。确认普通健康轮次不会触发查错推理。参考[事件守卫](../../../../tests/architecture/test_social_boundaries.py)和[信件回放](../../../../tests/agent/test_fault_mail.py)。
+- 同一来源跨入口复用时按用途重验。覆盖禁用、换角、撤回、旧版本缓存、复制工程和异常降级。私有字段不得先进入公开投影再靠画面隐藏。参考[家园导出回放](../../../../tests/browser/home_export.py)和[素材与节奏](../../../../tests/operations/test_dynamic_rhythm.py)。
+
 ## 证据与交付
 
 说明测试数量、执行方式和实际结论，区分离线 fake、真实浏览器、真实平台回执、模型语义和设备实测。对未验证的实际账号权限、接收端播放、上游素材许可或工作站模型能力明确记录当前状态及依据；这些独立能力不能由本地 smoke test 推断。维护所属领域规范和指南，未完成事项更新 `docs/plans/current.md`，实测证据按仓库约定保存到 `evaluations/results/`，只涉及本次任务的临时探针放 `tmp/`，结束清理本次临时文件。

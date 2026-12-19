@@ -122,3 +122,7 @@
 3. **强制 T2 守卫。** 自动发布、自动发送、凭据、账号登录、绑定或清库的字段须声明 `risk_tier="T2"` 并在架构测试中登记。风险随参数变化的收尾模式须逐值声明，测试核对全部枚举值。
 4. **生命周期接入：** 若字段允许 `session` 或 `schedule` 作用域，需接入对应域的 `overrides` 叠加读取、`stop`/窗口结束清理及排班校验逻辑。
 5. **反射测试验证：** 运行 `uv run --locked pytest tests/architecture/test_control_plane_coverage.py tests/architecture/test_layer_boundaries.py`，确认 4 域全字段覆盖率为 100%（含 `LivePluginSessionConfig` 与 `GiftCatalogConfig` 等注册模型）且无越层导入。
+
+## 八、家园、发布节奏和淘汰稿
+
+家园持久布置沿用 [T1 资源预览和版本校验](interactive-home.md)，普通建议与赠礼不授予固定位置或公开许可。动态节奏预览使用现有策略字段，选择允许近时连发仅预填最小间隔，保存前不生效。自动发布权限独立。自动到期清理淘汰自主稿默认关闭，启用与期限变更走 T2，保留保护范围、预览和确认，见[历史存储](history-storage.md)。

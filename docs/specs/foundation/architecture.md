@@ -123,3 +123,9 @@ flowchart TD
 - **编排器零直连：** `heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session` 等核心编排器仅依赖协议、Registry 或 Hub，禁止按平台/渠道/角色/基座模型/LoRA/模板/源 ID 硬编码分支或导入具体插件实现子模块。
 - **装配集中在顶层：** 具体插件实现仅在 `app/plugin_wiring.py` 或各域 `register_builtin_*` 装配入口注册进 `PluginHub`。
 - **单插件故障隔离与外部服务无关性：** 插件调用须经 `run_isolated` 隔离执行并维护 `degraded` 健康状态，单插件异常不得影响主链路；`omni-avatar-api` 服务侧保持 100% 角色无关、渠道无关与基座模型无关。
+
+## 七、运营事件与角色生活
+
+- Operations 持有来信覆盖、发送进度、草稿处置、公开表达和发布额度。原任务按队列时间恢复。Agent 通过提交后事件收取[故障信](agent-runtime.md#私有故障信)。启动恢复只补未完成的投递与阅读判断。
+- Persona 持有角色的兴趣引用、私人回顾、生活事件和[家园](interactive-home.md)。应用层装配排班结束通知、当期公开事实读取、角色决策和房间资源插件。Chat、工作台、调度器和公开画面消费各自获准的投影，任何一个入口的会话生命周期都不能销毁领域状态。
+- 公开素材与图像按用途复核，剧情、礼物附文和私人回顾没有自动公开权。房间采用独立的 Three.js 视图，无需加载 Pets。回归入口见[隔离验收](../../../evaluations/results/20261220-autonomous-life.md)。
