@@ -23,6 +23,7 @@ async def prepare_invalid_body(messages):
     await asyncio.wait_for(messages.queue.join(), 3)
     saved = messages.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
     assert saved["status"] == "failed" and not saved["text"] and saved["receipt"] is None
+    assert messages._draft_view(saved)["failure_stage"] == "generation"
     assert saved["generation_continuation_id"]
     ledger = messages.runtime.continuations.get(saved["generation_continuation_id"])
     assert ledger["state"] == "invalid" and ledger["current_output"] is None

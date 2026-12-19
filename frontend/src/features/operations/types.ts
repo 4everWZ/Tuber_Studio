@@ -463,6 +463,7 @@ export interface MessageUser {
 }
 
 export interface MessageDraft {
+  failure_stage?: "send" | "generation";
   id: number;
   platform: string;
   platform_user_id: string;

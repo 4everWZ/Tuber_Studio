@@ -68,11 +68,14 @@ def record_dm_send_error(store, memes, operations, identity, attempt, previous, 
     is_terminal = isinstance(error, PlatformRejected) and rejection_kind == "terminal"
     next_status = "failed" if is_terminal else previous
     err_text = public_error(error)
-    store.execute(
-        "UPDATE dm_drafts SET status=?,error=?,updated_at=? WHERE id=?",
-        (next_status, err_text, time.time(), identity),
-    )
-    store.execute("UPDATE dm_attempts SET status='failed',error=? WHERE id=?", (err_text, attempt))
+    # Keep the draft and the attempt together across a restart. A terminal
+    # rejection must never look like an interrupted generation.
+    with store.db:
+        store.db.execute(
+            "UPDATE dm_drafts SET status=?,error=?,updated_at=? WHERE id=?",
+            (next_status, err_text, time.time(), identity),
+        )
+        store.db.execute("UPDATE dm_attempts SET status='failed',error=? WHERE id=?", (err_text, attempt))
     if is_terminal and memes:
         memes.release(f"dm-draft:{identity}")
     if isinstance(error, PlatformRejected) and rejection_kind == "text_violation":

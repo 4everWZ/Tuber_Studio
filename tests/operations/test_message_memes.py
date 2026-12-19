@@ -271,6 +271,36 @@ async def test_upload_failure_is_retriable_without_spending_the_final_intent(mem
     assert len(uploads(state)) == 2 and len(writes(state)) == 1
 
 
+async def test_rejected_first_image_is_not_a_generation_failure_or_a_text_fallback(meme_messages, monkeypatch):
+    from tuber_studio.core.errors import PlatformRejected
+
+    messages, catalog, asset, state = meme_messages
+    monkeypatch.setattr(messages, "display_account_id", lambda: "900")
+    identity = await prepared(meme_messages, image=False, account_id="900")
+    ref = {"asset_id": asset["asset_id"], "sha256": asset["sha256"]}
+    messages.review(identity, "edit", image_ref=ref)
+    approved = messages.review(identity, "approve")
+    state["on_message"] = lambda _: httpx.Response(200, json={"code": 2, "message": "非法参数"})
+    with pytest.raises(PlatformRejected):
+        await messages.send(identity)
+
+    for view in (messages.list(), messages.conversation("bilibili", "123")):
+        [draft] = view["drafts"]
+        assert draft["status"] == "failed" and draft["failure_stage"] == "send"
+        assert draft["text"] == approved["text"] and draft["error"]
+        assert len(draft["image_uploads"]) == 1 and not draft["delivery_steps"] and not draft["receipt"]
+    with pytest.raises(ValueError, match="平台已拒绝"):
+        messages.retry(identity)
+    with pytest.raises(ValueError, match="平台已拒绝"):
+        await messages.resume_continuation(f"generation:{identity}", "stale")
+    with pytest.raises(ValueError):
+        await messages.send(identity)
+    assert len(uploads(state)) == len(writes(state)) == 1
+    assert parse_qs(writes(state)[0].content.decode())["msg[msg_type]"] == ["2"]
+    assert not catalog.recent_usage(channel="bilibili_dm", account_id="900")
+    assert messages.store.one("SELECT status FROM dm_drafts WHERE id=?", (identity,))["status"] == "failed"
+
+
 async def test_disabled_after_upload_is_still_rejected_before_the_final_post(meme_messages):
     messages, catalog, asset, state = meme_messages
     identity = await prepared(meme_messages)

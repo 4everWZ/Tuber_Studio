@@ -324,9 +324,24 @@ class DirectMessagesRepositoryMixin:
                 return str(exc)
         return None
 
+    def _failure_stage(self, row):
+        if row["status"] != "failed":
+            return None
+        # record_dm_send_error stores the same diagnostic on the attempt and
+        # the draft. Earlier uploads can have failed before a later generation.
+        attempt = self.store.one(
+            "SELECT status,error FROM dm_attempts WHERE draft_id=? ORDER BY id DESC LIMIT 1",
+            (row["id"],),
+        )
+        if attempt and attempt["status"] == "failed" and attempt["error"] == row["error"]:
+            return "send"
+        return "generation"
+
     def _draft_view(self, row):
+        if stage := self._failure_stage(row):
+            row = row | {"failure_stage": stage}
         if expired := self._expired_sharing(row):
-            row = row | {"status": "failed", "text": "", "error": expired}
+            row = row | {"status": "failed", "failure_stage": "generation", "text": "", "error": expired}
         ref = row_ref(row)
         attachment = image_decision(self.runtime, "messages", row, ref)
         row = row | {"illustration": attachment,
@@ -346,7 +361,7 @@ class DirectMessagesRepositoryMixin:
             except (ValueError, AttributeError):
                 row["reply_source_ids"] = []
         result = continuation_view(self.runtime, "messages", row)
-        if result["continuation"] is None:
+        if result["continuation"] is None and row.get("failure_stage") != "send":
             result["continuation"] = generation_view(
                 self.runtime, row.get("generation_continuation_id"), "messages", row["id"], private=True
             )
@@ -416,7 +431,7 @@ class DirectMessagesRepositoryMixin:
         if was_started and not self.closed:
             self.worker = asyncio.create_task(self._work())
 
-    def retry(self, identity):
+    def retry(self, identity, *, continuation_id=None):
         self._enabled()
         row = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
         check = json.loads(row.get("outreach_check") or "{}") if row else {}
@@ -424,6 +439,8 @@ class DirectMessagesRepositoryMixin:
         expired = self._expired_sharing(row)
         if not row or row["status"] not in {"failed", "cancelled"} and not agreement and not expired:
             raise ValueError("只可重试未发送的生成失败任务；不重发结果不确定的私信")
+        if self._failure_stage(row) == "send":
+            raise ValueError("平台已拒绝这次私信，原稿与发送记录已保留，不能重试生成")
         if self.store.one(
             "SELECT 1 FROM character_archives WHERE character_id=? AND version=?",
             (row["character_id"], row["character_version"]),
@@ -431,6 +448,19 @@ class DirectMessagesRepositoryMixin:
             raise ValueError("角色版本已归档，保留原稿与来源，请使用当前角色重新准备回复")
         if self.queue.full():
             raise ValueError("私信生成队列已满")
+        if continuation_id is not None:
+            if row.get("generation_continuation_id") != continuation_id:
+                raise ValueError("生成恢复任务与私信不匹配")
+            continuation = self.runtime.continuations.get(continuation_id)
+            self._check_sharing(row, continuation["binding"])
+            if (
+                continuation["binding"]["character"]
+                != {key: self.runtime.character[key] for key in ("id", "version")}
+                or continuation["binding"]["source"].get("text")
+                != self._source(row["source_kind"], row["source_id"], self.runtime.character)["content"]
+            ):
+                raise ValueError("原始私信或角色已变化，请重新准备")
+            self.runtime.continuations.resume(continuation["id"], binding=continuation["binding"])
         if expired and (browsing := getattr(self.runtime, "browsing", None)):
             browsing.sends.withdraw("messages", identity)
         if row.get("video_evidence"):

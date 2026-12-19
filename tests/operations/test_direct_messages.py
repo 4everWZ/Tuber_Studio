@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -614,6 +615,30 @@ async def test_dm_failure_classification_separates_send_limit_terminal_and_trans
     assert getattr(exc_info.value, "write_token", None) is None
     assert messages.store.one("SELECT status FROM dm_drafts WHERE id=?", (draft_id,))["status"] == "failed"
     assert messages.store.one("SELECT status FROM dm_attempts WHERE draft_id=? ORDER BY id DESC LIMIT 1", (draft_id,))["status"] == "failed"
+    with pytest.raises(ValueError, match="平台已拒绝"):
+        messages.retry(draft_id)
+
+
+async def test_failure_to_record_rejection_preserves_reconciliation_after_restart(messages):
+    from tuber_studio.core.errors import PlatformRejected
+
+    identity = messages.enqueue("message", incoming(messages))
+    await finished(messages, identity)
+    messages.review(identity, "approve")
+    messages.adapter.send = AsyncMock(side_effect=PlatformRejected(2, "非法参数"))
+    messages.store.execute(
+        "CREATE TEMP TRIGGER interrupt_rejection BEFORE UPDATE OF status ON dm_attempts "
+        "WHEN NEW.status='failed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+        await messages._send_once(identity)
+    messages._init_storage(messages.store)
+    row = messages.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+    assert row["status"] == "publish_uncertain"
+    assert messages.store.one("SELECT status FROM dm_attempts WHERE draft_id=?", (identity,))["status"] == "uncertain"
+    with pytest.raises(ValueError):
+        messages.retry(identity)
+    messages.adapter.send.assert_awaited_once()
 
 
 def test_get_messages_endpoint_compacts_heavy_internal_traces_without_mutating_source(settings, monkeypatch):

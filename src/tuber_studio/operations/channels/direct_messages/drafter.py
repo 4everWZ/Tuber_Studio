@@ -913,22 +913,9 @@ class DirectMessagesDrafterMixin:
     async def resume_continuation(self, identity, continuation_id):
         if str(identity).startswith("generation:"):
             identity = str(identity).split(":", 1)[1]
-            row = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
-            if not row or row.get("generation_continuation_id") != continuation_id:
-                raise ValueError("生成恢复任务与私信不匹配")
-            continuation = self.runtime.continuations.get(continuation_id)
-            self._check_sharing(row, continuation["binding"])
-            if (
-                continuation["binding"]["character"]
-                != {key: self.runtime.character[key] for key in ("id", "version")}
-                or continuation["binding"]["source"].get("text")
-                != self._source(row["source_kind"], row["source_id"], self.runtime.character)["content"]
-            ):
-                raise ValueError("原始私信或角色已变化，请重新准备")
-            self.runtime.continuations.resume(continuation["id"], binding=continuation["binding"])
             return {
                 "status": "queued",
-                **self.retry(identity),
+                **self.retry(identity, continuation_id=continuation_id),
                 "continuation": generation_view(self.runtime, continuation_id, "messages", identity),
             }
         return await FeedbackPublication(self.runtime, self.store, self.operations).resume(

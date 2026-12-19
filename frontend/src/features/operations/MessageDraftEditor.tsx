@@ -26,6 +26,10 @@ const DRAFT_STATUS_LABELS: Record<string, string> = {
 
 const HISTORY_STATUSES = new Set(["published", "rejected", "copied", "closed", "not_initiated"]);
 const ACCEPT_ALL_MEMES = () => true;
+function sendFailed(row?: MessageDraft | null) {
+  return row?.status === "failed" && row.failure_stage === "send";
+}
+
 export function messageDraftState(row: MessageDraft | null | undefined): {
   history: boolean;
   progress: boolean;
@@ -34,8 +38,8 @@ export function messageDraftState(row: MessageDraft | null | undefined): {
   label: string;
 } {
   const status = row?.status || "";
-  const history = HISTORY_STATUSES.has(status);
-  const label = contactStatus(row) || DRAFT_STATUS_LABELS[status] || status;
+  const history = HISTORY_STATUSES.has(status) || sendFailed(row);
+  const label = sendFailed(row) ? "发送失败" : contactStatus(row) || DRAFT_STATUS_LABELS[status] || status;
   return {
     history,
     progress: status === "queued" || status === "generating",
@@ -168,7 +172,7 @@ export function MessageDraftEditor({
     awaitingChoice || (isSelectedDirty && Boolean(selectedDraft?.image_ref?.job_id));
   const canContinueOrRetry =
     draftState.continueAgreement ||
-    Boolean(selectedDraft && ["failed", "cancelled"].includes(selectedDraft.status));
+    Boolean(selectedDraft && !draftState.history && ["failed", "cancelled"].includes(selectedDraft.status));
   const hideRetryForGeneration =
     !draftState.continueAgreement && selectedDraft?.continuation?.phase === "generation";
 
@@ -201,6 +205,12 @@ export function MessageDraftEditor({
             : ""}
       </p>
 
+      {sendFailed(selectedDraft) && (
+        <p className="hint" data-send-failed="">
+          已保留原稿和发送记录，不会自动重发。
+          {Boolean(selectedDraft?.image_uploads?.length) && "图片上传成功不代表私信已送达。"}
+        </p>
+      )}
       {blocked && <p className="hint">当前账号或渠道不支持这种图片发送方式，请检查账号或重新选图。</p>}
       {editable && (
         <div className="actions" style={{ marginBottom: 10 }}>

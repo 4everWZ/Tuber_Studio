@@ -85,6 +85,18 @@ describe("messageLabels & messagePolicyStatus & TriggerProvenanceDetails", () =>
     expect(container.textContent).toBe("");
   });
 
+  it("keeps rejected sends in history, distinct from generation failures and unknown delivery", () => {
+    expect(messageDraftState(makeDraft(1, { status: "failed", failure_stage: "send" }))).toMatchObject({
+      label: "发送失败", history: true, continueAgreement: false,
+    });
+    expect(messageDraftState(makeDraft(2, { status: "failed", failure_stage: "generation" }))).toMatchObject({
+      label: "生成失败", history: false,
+    });
+    expect(messageDraftState(makeDraft(3, { status: "publish_uncertain" }))).toMatchObject({
+      label: "发送结果待核对", history: false,
+    });
+  });
+
   it("labels waiting agreement continuation state distinctly", () => {
     expect(
       messageDraftState(
