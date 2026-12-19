@@ -103,6 +103,7 @@ async def generate_with_recovery(
     deadline=None,
     context_data=None,
     reuse_completed=False,
+    resume_deferred_id=None,
     allow_web_fetch=False,
     allow_web_url=None,
     web_search_source=None,
@@ -119,7 +120,9 @@ async def generate_with_recovery(
     row = coordinator.find(channel, identity)
     if row and content_hash(row["binding"]) != content_hash(binding):
         raise ValueError("生成检查点的来源绑定已变化")
-    if row and (
+    if row and row["state"] == "deferred" and row["id"] == resume_deferred_id:
+        guard()
+    elif row and (
         row["state"] in {"invalid", "deferred", "awaiting_review"}
         or reuse_completed and row["state"] == "completed"
     ):

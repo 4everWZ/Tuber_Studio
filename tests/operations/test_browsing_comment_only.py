@@ -222,6 +222,65 @@ async def test_comment_only_agent_can_wait_without_inventing_video_content_or_ma
     assert not browsing.store.all("SELECT * FROM browsing_watch_starts")
 
 
+@pytest.mark.parametrize("kind", ["comment_visit", "reply"])
+async def test_due_comment_wait_reconsiders_same_source(browsing, monkeypatch, kind):
+    await enable_comment_choices(browsing, monkeypatch, automatic=kind == "reply")
+    attach_comment_source(browsing, monkeypatch)
+    forbid_video_content(browsing, monkeypatch)
+    original = browsing.runtime.operation_llm.generate_json
+    calls = []
+
+    async def decide(messages, schema, *, max_tokens):
+        if schema["title"] != "ResponseDecision":
+            return await original(messages, schema, max_tokens=max_tokens)
+        calls.append(schema["title"])
+        if len(calls) == 3 and kind == "reply":
+            return await original(messages, schema, max_tokens=max_tokens)
+        action, reason = ("wait", "cooldown") if len(calls) < 3 else ("skip", "no_interest")
+        return {"action": action, "reason": reason, "explanation": "保留原判断", "text": ""}
+
+    def event():
+        return browsing.store.one("SELECT status,error FROM browsing_events WHERE kind=?", (kind,))
+
+    def progress():
+        return json.loads(browsing.store.one("SELECT decision FROM browsing_comment_progress")["decision"])
+
+    monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", decide)
+    if kind == "comment_visit":
+        await finish_comment_round(browsing)
+    else:
+        browsing.store.execute(
+            "INSERT INTO browsing_events VALUES('notice','100','reply','502',1,'received',?,NULL,1)",
+            (json.dumps({"resource_type": "video", "oid": "42", "root": "501", "comment_id": "502"}),),
+        )
+        await finished(browsing, automatic=True, interaction_only=True)
+    generation = progress()["generation"]["id"]
+    assert browsing.runtime.continuations.get(generation)["state"] == "deferred"
+    for expected in (2, 3):
+        browsing.repo.recover()
+        before = event()
+        assert before["status"] == "received" and json.loads(before["error"])["next_at"]
+        await finished(browsing, automatic=True, interaction_only=True)
+        assert len(calls) == expected - 1 and event() == before
+        browsing.store.execute(
+            "UPDATE browsing_events SET error=json_set(error,'$.next_at',?) WHERE kind=?",
+            (browsing.runtime.continuations.get(generation)["updated_at"], kind),
+        )
+        await finished(browsing, automatic=True, interaction_only=True)
+        assert len(calls) == expected
+    assert event()["status"] == ("skipped" if kind == "comment_visit" else "drafted")
+    assert progress()["action"] == ("skip" if kind == "comment_visit" else "reply_public")
+    assert progress()["generation"]["id"] == generation
+    saved = browsing.runtime.continuations.get(generation)
+    assert saved["state"] == "completed"
+    assert len({s["episode"] for s in saved["revisions"] if s["phase"] == "generation_model"}) == 3
+    await wait_for_sends(browsing)
+    await finished(browsing, automatic=True, interaction_only=True)
+    await wait_for_sends(browsing)
+    assert len(calls) == 3
+    assert len(browsing.intents()) == len(browsing.adapter.sent) == (1 if kind == "reply" else 0)
+
+
 async def test_invalid_comment_keeps_model_selection_reason_and_separate_validation_diagnostic(browsing, monkeypatch):
     await enable_comment_choices(browsing, monkeypatch)
     attach_comment_source(browsing, monkeypatch)

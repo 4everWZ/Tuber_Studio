@@ -96,7 +96,7 @@ class CommentProgress:
     def identity(row, bvid, source):
         return (row["account_id"], row["character_id"], bvid, str(source["comment_id"]))
 
-    def get(self, row, bvid, source, *, legacy_source=None):
+    def get(self, row, bvid, source, *, legacy_source=None, scheduled_event=None):
         value = self.store.one(
             "SELECT decision,source_hash FROM browsing_comment_progress "
             "WHERE account_id=? AND character_id=? AND bvid=? AND comment_id=?",
@@ -123,7 +123,17 @@ class CommentProgress:
             decision._generation_identity = generation.get("identity")
             decision._memory_audit = generation.get("memory_audit")
             decision._comment_materials = generation.get("comment_materials", [])
-            return decision if decision.action != "wait" else None
+            if decision.action == "wait":
+                # Only the event scheduler may reopen this exact generation. A new
+                # browse round or another visit to the same source is not a timer.
+                try:
+                    error = json.loads((scheduled_event or {}).get("error") or "{}")
+                except json.JSONDecodeError:
+                    return None
+                wake = error.get("next_at") if isinstance(error, dict) else None
+                if not isinstance(wake, (int, float)) or wake > time.time():
+                    return None
+            return decision
         return None
 
     def save(self, row, bvid, source, decision):
@@ -561,6 +571,7 @@ class ResponseEngine:
                 "source": response_input.format() if response_input is not None else data,
             },
             reuse_completed=True,
+            resume_deferred_id=row.get("_due_comment_generation") if response_input and response_input.comment_reply else None,
             diagnose=lambda item: (response_input.diagnose(item) if response_input is not None else None)
             or (diagnose(item) if diagnose else None),
             allow_web_fetch=response_input is not None

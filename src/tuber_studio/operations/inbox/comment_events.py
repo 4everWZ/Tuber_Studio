@@ -615,7 +615,11 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         account_id=row["account_id"],
     )
     if reply is None:
-        previous = browsing.decisions.comment_progress.get(row, resource, source, legacy_source=legacy_source)
+        previous = browsing.decisions.comment_progress.get(
+            row, resource, source, legacy_source=legacy_source, scheduled_event=event_row
+        )
+        if previous and previous.action == "wait":
+            row = row | {"_due_comment_generation": previous._generation_id}
         if previous and (
             previous.action == "reply_public"
             and allow_public
