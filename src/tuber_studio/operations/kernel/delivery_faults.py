@@ -24,6 +24,7 @@ def install_faults(store):
             ON delivery_faults(account_id,character_id,channel,source_id) WHERE closed_at IS NULL;
         CREATE INDEX IF NOT EXISTS delivery_fault_history
             ON delivery_faults(account_id,character_id,channel,source_id,id DESC);
+        CREATE INDEX IF NOT EXISTS scoped_fault_letters ON delivery_faults(account_id,character_id,id DESC);
         CREATE INDEX IF NOT EXISTS pending_fault_letters
             ON delivery_faults(id) WHERE acknowledged_revision < revision;
     """)
@@ -52,6 +53,12 @@ class DeliveryFaults:
     def pending(self):
         return self.store.all("SELECT id FROM delivery_faults WHERE acknowledged_revision < revision ORDER BY id")
 
+    def recent(self, account, character, *, before, limit):
+        return self.store.all(
+            "SELECT * FROM delivery_faults WHERE account_id=? AND character_id=? AND id<? ORDER BY id DESC LIMIT ?",
+            (account, character, before or 2**63 - 1, limit),
+        )
+
     def letter(self, identity):
         return self.store.one("SELECT * FROM delivery_faults WHERE id=?", (identity,))
 
@@ -74,7 +81,9 @@ class DeliveryFaults:
         if item["channel"] != "messages":
             return False
         draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (item["source_id"],))
-        if not draft or draft["status"] in {"queued", "generating", "rejected", "invalidated", "skipped"}:
+        if not draft or draft["status"] in {
+            "queued", "generating", "rejected", "invalidated", "skipped", "cancelled", "closed",
+        }:
             return False
         if draft["status"] == "published":
             self.finish(item)

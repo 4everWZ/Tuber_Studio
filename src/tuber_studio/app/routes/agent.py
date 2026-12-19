@@ -22,6 +22,7 @@ from ...agent.chat.dispatcher.control_handlers import cancel_control_batch as _c
 from ...agent.chat.lookup.reply_operations import ReplySelection
 from ...agent.chat.models import ChatTurn, ControlConfirmation
 from ...agent.chat.voice_handoff import VoiceHandoff
+from ...agent.fault_mail import FaultLetter
 from ...agent.goals import (
     AlwaysOnGoalRunner,
     GoalCreate,
@@ -97,7 +98,12 @@ def register_agent_routes(
     operator_chat = OperatorChat(runtime, store, browsing, dynamics)
     register_task_routes(app, runtime.tasks, require_admin)
 
-    @app.get(prefix + "/fault-letters/{identity}", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    @app.get(prefix + "/fault-letters", dependencies=deps, response_model=list[FaultLetter], tags=["agent"])
+    async def fault_letters(before: int | None = Query(None, ge=1, le=2**63 - 1), limit: int = Query(20, ge=1, le=50)):
+        return runtime.fault_mail.recent(before=before, limit=limit)
+
+    @app.get(prefix + "/fault-letters/{identity}", dependencies=deps, response_model=FaultLetter,
+             responses=ERROR_RESPONSES, tags=["agent"])
     async def fault_letter(identity: int):
         letter = runtime.fault_mail.view(identity)
         if letter is None:

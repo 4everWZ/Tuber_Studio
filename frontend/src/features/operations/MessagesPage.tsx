@@ -8,6 +8,7 @@ import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice, errorMessage, webCharacterName } from "@/shared/lib/errors";
 import type { ParsedRoute } from "@/shell/navigation";
 import { contactLabel } from "./messageLabels";
+import { FaultLetters } from "./FaultLetters";
 import { MessageDraftEditor, messageDraftState } from "./MessageDraftEditor";
 import { DraftDispositionNotice } from "./DraftDispositionNotice";
 export { messageDraftState, TriggerProvenanceDetails, parseTriggerSource } from "./MessageDraftEditor";
@@ -528,6 +529,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           从来信选择回复对象。收到私聊邀请或完成约定后，可向原发言人联系一次。
         </p>
 
+        {value && <FaultLetters key={JSON.stringify([value.account_id, value.character_id])} />}
+
         {(policy?.automation_override || policy?.emergency) && (
           <p data-override="" className="feature-note">
             <span data-override-text="">
@@ -637,7 +640,8 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                 const isTarget = String(msg.id) === inboxId;
                 const ts = new Date(msg.sent_at * 1000).toLocaleString("zh-CN");
                 const known = conversation?.drafts.find(
-                  (d) => d.source_kind === "message" && d.source_id === msg.id
+                  (d) => d.source_kind === "message" &&
+                    (msg.draft_id != null ? d.id === msg.draft_id : d.source_id === msg.id || d.reply_source_ids?.includes(msg.id))
                 );
                 return (
                   <article
@@ -653,13 +657,23 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                     tabIndex={isTarget ? -1 : undefined}
                     aria-current={isTarget ? "true" : undefined}
                   >
-                    <small>{isTarget ? `来源来信 · ${ts}` : ts}</small>
+                    <small>{isTarget ? `来源来信 · ${ts}` : ts} · {
+                      msg.settlement === "operator" ? "号主已接手"
+                      : msg.settlement ? "已确认答复"
+                      : known?.status === "closed" ? "主动收尾"
+                      : known ? messageDraftState(known).label
+                      : msg.draft_id ? "已关联历史稿件" : "尚未关联回复"
+                    }</small>
                     <p>{msg.content}</p>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || (!known && !!msg.settlement && !msg.draft_id)}
                       onClick={() =>
                         void runAction(async () => {
+                          if (!known && msg.draft_id) {
+                            window.location.hash = "#messages/drafts/" + msg.draft_id;
+                            return;
+                          }
                           const res = known
                             ? { draft_id: known.id }
                             : await apiPost<
@@ -677,7 +691,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                         })
                       }
                     >
-                      {known ? "查看已有回复" : "生成私信回复"}
+                      {known || msg.draft_id ? "查看已有回复" : msg.settlement ? "已处理" : "生成私信回复"}
                     </button>
                   </article>
                 );

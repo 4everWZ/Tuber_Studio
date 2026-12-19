@@ -47,12 +47,15 @@ async def test_mail_crash_recovery_no_repeat_and_isolated_scope(store, monkeypat
     await asyncio.gather(*mailbox.tasks.values())
     assert len(calls) == len(delivered) == 1
     assert mailbox.view(identity)["mail"]["decision"] == "recorded"
+    assert mailbox.recent() == [mailbox.view(identity)] and not mailbox.recent(before=identity)
+    assert fault_mail.FaultLetter.model_validate(mailbox.recent()[0]).mail.read_at
+    assert not ({"account_id", "character_id"} & mailbox.recent()[0].keys())
     assert set(calls[0]["letter"]) == {"reason", "stage", "state", "occurrences", "wake_at", "duration_seconds"}
     source.intake(*scope[:2], failed=False)
     await asyncio.gather(*mailbox.tasks.values())
     assert mailbox.view(identity)["state"] == "resolved"
     scope[1] = "other"
-    assert mailbox.view(identity) is None
+    assert mailbox.view(identity) is None and not mailbox.recent()
     scope[1], scope[0] = "oc", "other"
     assert mailbox.view(identity) is None
     await mailbox.close()
@@ -93,3 +96,33 @@ async def test_one_private_channel_revalidated_at_delivery(store, monkeypatch, c
     mail.receive(identity)
     assert not mail.tasks
     await mail.close()
+
+
+async def test_startup_resumes_accepted_letter_but_never_claimed_send(store, monkeypatch):
+    runtime, scope = make_runtime(store)
+    source = DeliveryFaults(store)
+    mail = fault_mail.FaultMailbox(runtime, source)
+    for _ in range(3):
+        source.intake(*scope[:2], failed=True)
+    identity = source.pending()[0]["id"]
+    monkeypatch.setattr(mail, "_schedule", lambda _: None)
+    mail.receive(identity)
+    assert not source.pending()
+    assert mail.view(identity)["mail"]["read_at"] is None
+    called = []
+
+    async def decide(*args, **kwargs):
+        called.append(args[2])
+        return fault_mail.Notice(target="", brief="")
+
+    monkeypatch.setattr(fault_mail, "generate_owner_command", decide)
+    resumed = fault_mail.FaultMailbox(runtime, source)
+    resumed.start()
+    await asyncio.gather(*resumed.tasks.values())
+    assert len(called) == 1
+    await resumed.close()
+    store.execute("UPDATE agent_fault_mail SET decision='sending',target='chat' WHERE id=?", (identity,))
+    resumed.start()
+    assert not resumed.tasks
+    assert resumed.view(identity)["mail"]["decision"] == "uncertain"
+    await resumed.close()

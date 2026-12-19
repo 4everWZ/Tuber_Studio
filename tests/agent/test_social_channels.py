@@ -507,3 +507,23 @@ async def test_pending_answer_is_settled_only_by_verified_delivery(ready, monkey
         assert restart.message(last.id)["state"] == "verified"
         assert not Interaction(restart.store).context(**scope)["pending"]
     assert len(wire.calls) == 1
+
+
+async def test_fault_letter_only_reaches_verified_owner_with_current_proactive_grant(ready):
+    state, service, wire, adapter = ready
+    char = state.runtime.character
+    set_access(service, mode="auto")
+    thread, _ = receive(service, direct())
+    assert not service.notice_targets(char)
+    code = service.challenge(thread).code
+    service.ingest(service.connected("wire"), [direct("verify", code)])
+    state.runtime.operations.configure({"enabled": True}, account_id=service.scope()[0], character=char)
+    grant = service.notice_targets(char)["wire"]
+    for _ in range(2):
+        result = await service.notify_owner("wire", grant, "收件需要检查。", "fault-letter-123")
+        assert result == "verified"
+    assert len(wire.calls) == 1 and wire.calls[0].peer == "visitor" and not adapter.sent
+    set_access(service, mode="auto", capabilities=["direct"])
+    with pytest.raises(ValueError, match="授权已变化"):
+        await service.notify_owner("wire", grant, "不要发送。", "fault-letter-124")
+    assert len(wire.calls) == 1

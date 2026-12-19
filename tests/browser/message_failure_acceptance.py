@@ -5,13 +5,15 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio
+from tuber_studio.infra.platforms.bilibili.client import PlatformReadError
 
 
 def seed_failures(state, adapter, monkeypatch):
     bind_studio(state, adapter, monkeypatch)
     now = time.time()
     char = state.runtime.character
-    for i, (body, error) in enumerate([("", "读取超时"), ("保留的图文原稿", "平台拒绝本次发送")]):
+    for i, (body, error) in enumerate([("", "读取超时"), ("保留的图文原稿", "平台拒绝本次发送"),
+                                        ("待核实读取权限", None)]):
         uid = str(400 + i)
         source, _ = state.messages.ingest({
             "account_id": adapter.account, "platform_user_id": uid, "message_id": str(100 + i),
@@ -23,7 +25,17 @@ def seed_failures(state, adapter, monkeypatch):
             "VALUES('bilibili',?,'message',?,?,?,'failed',?,?,'{}',?,?,?)",
             (uid, source, char["id"], char["version"], body, error, adapter.account, now, now),
         ).lastrowid
-        if body:
+        if not error:
+            state.store.execute("UPDATE dm_drafts SET status='pending_review' WHERE id=?", (draft,))
+            state.store.execute(
+                "INSERT INTO operation_send_queue(channel,source_id,account_id,character_id,character_version,"
+                "epoch,direct,ready_at,wake_at) VALUES('messages',?,?,?,?,0,1,?,?)",
+                (str(draft), adapter.account, char["id"], char["version"], now, now),
+            )
+            item = state.store.one("SELECT * FROM operation_send_items WHERE channel='messages' AND source_id=?",
+                                   (str(draft),))
+            state.browsing.sends.faults.interrupt(item, PlatformReadError.restricted(403))
+        elif body:
             state.store.execute(
                 "INSERT INTO dm_attempts(draft_id,platform_user_id,started_at,status,error) VALUES(?,?,?,'failed',?)",
                 (draft, uid, now, error),
@@ -45,9 +57,20 @@ def verify_failure_routes(origin, token):
             page.locator("#workspace-sidebar").wait_for()
             page.evaluate("location.hash='#messages'")
             drafts = page.locator("[data-drafts] button")
-            expect(drafts).to_have_count(1)
-            expect(drafts).to_contain_text("生成失败")
-            drafts.click()
+            expect(drafts).to_have_count(2)
+            page.get_by_text("私信故障信", exact=True).click()
+            letters = page.get_by_role("region", name="故障信记录")
+            expect(letters).to_contain_text("HTTP 403")
+            expect(letters).not_to_contain_text("隔离测试来信")
+            expect(letters.get_by_role("link", name="打开原稿")).to_have_attribute("href", "#messages/drafts/3")
+            drafts.filter(has_text="402").click()
+            fault = page.locator('[data-delivery-fault="blocked"]')
+            expect(fault).to_contain_text("HTTP 403")
+            expect(page.locator("[data-text]")).to_have_value("待核实读取权限")
+            page.reload()
+            drafts.filter(has_text="402").click()
+            expect(fault).to_contain_text("账号和读取权限")
+            drafts.filter(has_text="生成失败").click()
             expect(page.locator("[data-retry]")).to_be_visible()
             page.locator('input[name="message-draft-view"][value="history"]').check()
             expect(drafts).to_have_count(1)

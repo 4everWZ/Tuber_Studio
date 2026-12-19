@@ -19,6 +19,32 @@ class Notice(StrictModel):
     brief: str = Field(max_length=240)
 
 
+class MailReceipt(StrictModel):
+    received_at: float
+    read_at: float | None
+    decision: str
+    target: str | None
+    notified_at: float | None
+
+
+class FaultLetter(StrictModel):
+    id: int
+    channel: str
+    source_id: str
+    stage: str
+    state: str
+    http_status: int | None
+    reason: str
+    occurrences: int
+    revision: int
+    acknowledged_revision: int
+    created_at: float
+    updated_at: float
+    wake_at: float | None
+    closed_at: float | None
+    mail: MailReceipt | None
+
+
 class FaultMailbox:
     def __init__(self, runtime, source):
         self.runtime = runtime
@@ -29,6 +55,8 @@ class FaultMailbox:
                 id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, received_at REAL NOT NULL,
                 read_at REAL, decision TEXT NOT NULL DEFAULT 'received',
                 target TEXT, notified_at REAL);
+            CREATE INDEX IF NOT EXISTS unread_fault_mail ON agent_fault_mail(id)
+                WHERE read_at IS NULL AND target IS NULL;
         """)
         self.tasks = {}
         self.retries = {}
@@ -36,8 +64,13 @@ class FaultMailbox:
 
     def start(self):
         self.source.notify = self.receive
+        # Recover the gap between accepting a letter and running its decision.
+        # A claimed send may already be external. Never enqueue it a second time.
+        self.store.execute("UPDATE agent_fault_mail SET decision='uncertain' WHERE decision='sending'")
         for row in self.source.pending():
             self.receive(row["id"])
+        for row in self.store.all("SELECT id FROM agent_fault_mail WHERE read_at IS NULL AND target IS NULL"):
+            self._schedule(row["id"])
 
     async def close(self):
         self.source.notify = None
@@ -59,7 +92,9 @@ class FaultMailbox:
                 return
             self.store.execute(
                 "INSERT INTO agent_fault_mail(id,revision,received_at) VALUES(?,?,?) "
-                "ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,received_at=excluded.received_at "
+                "ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,received_at=excluded.received_at,"
+                "read_at=CASE WHEN target IS NULL THEN NULL ELSE read_at END,"
+                "decision=CASE WHEN target IS NULL THEN 'received' ELSE decision END "
                 "WHERE excluded.revision>revision", (identity, letter["revision"], time.time()),
             )
             self.source.acknowledge(identity, letter["revision"])
@@ -67,6 +102,9 @@ class FaultMailbox:
             _LOG.exception("Failed to accept private fault letter %s", identity)
             self.retries[identity] = asyncio.get_running_loop().call_later(60, self.receive, identity)
             return
+        self._schedule(identity)
+
+    def _schedule(self, identity):
         if identity not in self.tasks:
             self.tasks[identity] = asyncio.create_task(self._dispatch(identity))
 
@@ -74,10 +112,24 @@ class FaultMailbox:
         letter = self.source.letter(identity)
         if not letter or (letter["account_id"], letter["character_id"]) != tuple(self.runtime.tasks.identity()[:2]):
             return None
-        receipt = self.store.one(
-            "SELECT received_at,read_at,decision,target,notified_at FROM agent_fault_mail WHERE id=?", (identity,)
+        return self._with_receipts([letter])[0]
+
+    def recent(self, *, before=None, limit=20):
+        account, character = self.runtime.tasks.identity()[:2]
+        if not account or not character:
+            return []
+        return self._with_receipts(self.source.recent(account, character, before=before, limit=limit))
+
+    def _with_receipts(self, letters):
+        if not letters:
+            return []
+        rows = self.store.all(
+            "SELECT id,received_at,read_at,decision,target,notified_at FROM agent_fault_mail WHERE id IN ("
+            + ",".join("?" for _ in letters) + ")", tuple(item["id"] for item in letters),
         )
-        return {k: v for k, v in letter.items() if k not in ("account_id", "character_id")} | {"mail": receipt}
+        receipts = {row.pop("id"): row for row in rows}
+        fields = FaultLetter.model_fields.keys() - {"mail"}
+        return [{k: letter[k] for k in fields} | {"mail": receipts.get(letter["id"])} for letter in letters]
 
     def _targets(self, scope):
         runtime = self.runtime
@@ -103,6 +155,12 @@ class FaultMailbox:
                     revision = letter["revision"]
                     try:
                         await self._consider(letter)
+                    except asyncio.CancelledError:
+                        self.store.execute(
+                            "UPDATE agent_fault_mail SET read_at=NULL,decision='received' WHERE id=? AND revision=? "
+                            "AND target IS NULL", (identity, revision),
+                        )
+                        raise
                     except Exception as error:
                         # A transport exception after claiming must not cause another-channel fallback.
                         _LOG.warning("Fault notice %s unavailable (%s)", identity, type(error).__name__)
@@ -120,7 +178,7 @@ class FaultMailbox:
         revision = letter["revision"]
         if not self.store.execute(
             "UPDATE agent_fault_mail SET read_at=?,decision='silent' "
-            "WHERE id=? AND revision=? AND target IS NULL", (time.time(), ident, revision),
+            "WHERE id=? AND revision=? AND target IS NULL AND read_at IS NULL", (time.time(), ident, revision),
         ).rowcount:
             return
         if letter["closed_at"] or (letter["state"] == "waiting" and letter["occurrences"] < 3):
