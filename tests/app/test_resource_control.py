@@ -162,7 +162,7 @@ async def test_plugin_outage_and_scope_change_while_model_runs(authority):
     svc, target, revision = authority
     bad = SimpleNamespace(meta=PluginMeta(id="broken", domain="resource", name="故障测试"))
     svc.registry.register(bad)
-    assert [cap.id for cap in svc.catalog()] == [target[0]]
+    assert {cap.id for cap in svc.catalog()} == {target[0], "home_layout"}
     assert any(h.plugin_id == "broken" and h.status == "degraded" for h in svc.registry.list_health())
 
     async def delayed(_, content, *args, **kwargs):

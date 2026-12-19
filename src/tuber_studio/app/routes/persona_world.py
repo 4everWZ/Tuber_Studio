@@ -1,9 +1,66 @@
 """Owner-only world projection and explicit per-recipient private memory grants."""
 
-from fastapi import HTTPException, Response
+from functools import partial
 
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+
+from ...agent.owner_model import generate_owner_command
+from ...persona.home.ledger import HomeConflict, item_for
+from ...persona.home.models import HomeAction, HomeItem, HomeReceipt, HomeScene, HomeView, Purpose
 from ...persona.memory.sharing import SharingOptions, SharingRequest
 from ...persona.world import WorldOverview
+from ..errors import error_response
+from .system import ERROR_RESPONSES
+
+
+def register_home_routes(app, runtime, auth):
+    @app.exception_handler(HomeConflict)
+    async def conflict(_, error):
+        return error_response(409, code="HOME_CONFLICT", message=str(error))
+
+    def private(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+
+    router = APIRouter(prefix="/api/v1/persona/home", tags=["persona"], responses=ERROR_RESPONSES,
+                       dependencies=[Depends(private)])
+    owner = [Depends(auth.require_admin)]
+
+    @router.get("", dependencies=owner)
+    async def home_room() -> HomeView:
+        return runtime.home.view()
+
+    @router.get("/items/{item_id}", dependencies=owner)
+    async def home_item(item_id: str) -> HomeItem:
+        try:
+            return item_for(runtime.home.view(), item_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @router.post("/actions", dependencies=owner)
+    async def home_action(body: HomeAction, request: Request) -> HomeReceipt:
+        authorized = auth.admin_guard(request)
+
+        def verify():
+            if not authorized():
+                raise HTTPException(403, "号主授权已撤回")
+
+        if body.kind == "consider":
+            return await runtime.home.consider(
+                runtime.character, partial(generate_owner_command, runtime), action=body, verify=verify,
+            )
+        return runtime.home.execute(body, verify=verify)
+
+    @router.get("/scenes/{purpose}", dependencies=[Depends(auth.require_view)])
+    async def home_scene(purpose: Purpose, request: Request) -> HomeScene:
+        if purpose != "live":
+            await auth.require_admin(request)
+        return runtime.home.public_scene(runtime.character["id"], purpose)
+
+    @router.post("/scenes/verify", dependencies=owner)
+    async def verify_home_scene(body: HomeScene) -> HomeScene:
+        return runtime.home.verify_scene(body)
+
+    app.include_router(router)
 
 
 def register_world_routes(app, prefix, deps, runtime, error_responses):

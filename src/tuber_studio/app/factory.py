@@ -50,6 +50,7 @@ from .routes import (
 )
 from .routes.agenda import register_agenda_routes
 from .routes.interactions import register_interaction_routes
+from .routes.persona_world import register_home_routes
 from .routes.replays import register_replay_routes
 from .routes.resources import register_resource_routes
 from .routes.social import register_social_routes
@@ -115,6 +116,7 @@ def register_all_routes(
     register_observation_routes(app, runtime, store, browsing, dynamics, auth.require_admin)
     register_control_routes(app, runtime, auth.require_admin)
     register_resource_routes(app, runtime, auth)
+    register_home_routes(app, runtime, auth)
     register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts=login_attempts)
     register_plugin_routes(app, runtime, auth)
     register_persona_routes(

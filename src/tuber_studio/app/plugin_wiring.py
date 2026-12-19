@@ -56,6 +56,7 @@ from ..operations.kernel.visit_archive import VisitArchive
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.characters.editing import character_editor
 from ..persona.characters.resource import CharacterResource
+from ..persona.home import register_builtin_home
 from ..persona.memory.observations import ObservationLedger
 from .live_topics import public_roast_topics
 
@@ -241,6 +242,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     hub.get_registry("skill").register(OwnerSettingCommand(runtime))
     if getattr(store, "db", None) is not None:
         hub.get_registry("resource").register(CharacterResource(runtime))
+        register_builtin_home(runtime, hub)
         hub.get_registry("skill").register(ResourceCommand(runtime))
 
     assets_root = getattr(getattr(runtime, "settings", None), "root", None)
