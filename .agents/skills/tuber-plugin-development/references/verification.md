@@ -25,7 +25,7 @@ uv run --locked pytest tests/core/test_plugins.py tests/core/test_domain_plugin_
 | --- | --- |
 | 新渠道、权限、社交媒体与关系 | `tests/app/test_social_identity.py`、`tests/agent/test_social_channels.py`、`tests/infra/test_social_transports.py`，再按评论/私信/动态选 `tests/operations/` 下对应测试。自动决策、手工 API 和 UI 共用发件箱和授权。回放换号、禁用、没有点赞/发图权限、单图、图文、拒绝、接受而未确认、超时重启、核对后不再重发。 |
 | 观察、后台活动或委派技能 | `tests/agent/test_observation_plugins.py`、`tests/core/test_domain_plugin_contracts.py` 与实际 Agent/Activity 测试。核验事实来源、身份隔离、ledger 去重、重启断点、授权撤回。模型输出偏差与结构性错误分别记录。 |
-| 图库、来源与生图 | `tests/persona/test_meme_harvester_plugins.py`、`tests/persona/test_meme_catalog_extensions.py`、`tests/persona/test_gallery_search_fts.py`、`tests/app/test_meme_api.py`、`tests/persona/test_visual_director.py`。验证真实字节解码、来源及授权、重复导入、拒绝审查、人工字段保护、相似组冷却、失效资产校验与生成结果取消。 |
+| 图库、来源与生图 | `tests/persona/test_meme_harvester_plugins.py`、`tests/persona/test_meme_catalog_extensions.py`、`tests/persona/test_gallery_search_fts.py`、`tests/app/test_meme_api.py`、`tests/app/test_meme_curation.py`、`tests/browser/gallery_curation_acceptance.py`、`tests/persona/test_visual_director.py`。验证真实字节解码、来源及授权、重复导入、拒绝审查、人工字段保护、相似组冷却、失效资产校验与生成结果取消。 |
 | 视频模板、媒体、音轨、主题或反馈 | `tests/agent/test_video_plugins.py` 和关联的 `tests/agent/test_remotion_*.py`；实际 composition 与可用原片段进行离线渲染，验证音视频时码、来源及字幕，设备性能用单独测量。 |
 | 直播插件 | `tests/live/test_live_plugin_system.py`、`tests/agent/test_chat_live_plugin_integration.py`；真实 UI/API 驱动配置，核验互斥、启停、事件、行为中止、重入和回执。 |
 
