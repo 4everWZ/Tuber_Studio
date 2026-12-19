@@ -134,7 +134,22 @@ def _sample_material(count: int = 1, *, long_text: bool = False):
      "12GB只是入场券，207G硬盘加48G内存也不够，第二次加载会额外占用16G缓存。", "二次加载要额外16G", True),
     ("打散是为了散热均匀放凉不结块，第二条炒饭才能粒粒分明，打散我认，白醋油就免了",
      "打散放凉不结块，白醋油就免了。我家的饭勺已经递交了梳子岗位的转岗申请。", "饭勺想转岗当梳子", True),
-], ids=["new", "empty", "agreement", "opinion", "reorder", "question", "measurement", "joke"])
+    ("旋律很洗脑，画风也可爱，就是弹幕的谐音梗有点太密了",
+     "洗脑这点我认，旋律一响脑子就自动循环了。画风也挺戳人的，就是弹幕谐音梗确实太密集，追着看都累。",
+     "认同旋律洗脑和画风戳人，同时附和弹幕谐音梗密度过高", False),
+    ("那首歌居然有MV，跳舞的还是原唱，可爱是可爱，就是日文谐音，我就当没听见。",
+     "MV还有跳舞版啊，跳得还挺认真。日文谐音真有点扎耳朵，我也选择性耳聋，装没听见。",
+     "顺着日文谐音装没听见的梗接话", False),
+    ("谐音梗整成MV，弹幕还考据国籍，笑死",
+     "谐音梗都配上MV了，弹幕居然开始认真考据国籍，笑点和严谨度同时在线。",
+     "顺着谐音梗MV与弹幕考据国籍的反差轻度接梗", False),
+    ("日区作者用水獭形象还挺罕见的",
+     "国内满地都是水獭，跑去日区居然还是稀有款了。", "吐槽国内常见、日区反而稀有", True),
+    ("谐音梗整成MV，弹幕还考据国籍，笑死",
+     "谐音梗都配上MV了，弹幕还考据国籍。我倒回去看了两遍，发现角落的护照是猫爪盖的章。",
+     "角落的护照盖着猫爪印", True),
+], ids=["new", "empty", "agreement", "opinion", "reorder", "question", "measurement", "joke",
+        "padded-recap", "aside-recap", "rephrased-recap", "contrast", "new-visual-joke"])
 async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, native, source, text, contribution, novel):
     from tuber_studio.operations.channels.comments.timeline import comment_thread_context
 

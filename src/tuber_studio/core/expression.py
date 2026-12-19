@@ -43,7 +43,7 @@ def same_point(current, previous, *, measurements=None):
     )
 
 
-def reuses_fragments(current, previous, *, measurements=None):
+def reuses_fragments(current, previous, *, measurements=None, contribution=""):
     """Catch several short phrases reshuffled around reactions, even in a different order."""
     a, b = words(current), words(previous)
     if min(len(a), len(b)) < 12:
@@ -56,12 +56,12 @@ def reuses_fragments(current, previous, *, measurements=None):
         return False
     known = set(b)
     fresh = 0
+    longest = 0
     phrases = set()
     start = None
     for i, char in enumerate(a):
         fresh = 0 if char in known else fresh + 1
-        if fresh >= 6:
-            return False
+        longest = max(longest, fresh)
         if a[i:i + 2] in common:
             if start is None:
                 start = i
@@ -69,8 +69,21 @@ def reuses_fragments(current, previous, *, measurements=None):
             phrases.add(a[start:i + 1])
             start = None
     # A single quotation or a shared technical term is insufficient. Count each span once.
-    coverage = sum(map(len, phrases)) / len(a)
-    return len(phrases) >= 4 and coverage >= 0.3
+    if len(phrases) < 4:
+        return False
+    if longest < 6 and sum(map(len, phrases)) / len(a) >= 0.3:
+        return True
+    # A long aside may pad a recap. Only reconsider it when the proposed
+    # contribution itself repeats several of the same source fragments.
+    if not contribution:
+        return False
+    point = _shingles(words(contribution))
+    if len(point & common) < 4:
+        return False
+    # Look for a concrete new phrase in both the summary and the actual answer.
+    # Ignore incidental bigrams formed at the boundary of two recycled terms.
+    shared_new = {pair for pair in point & _shingles(a) if known.isdisjoint(pair)}
+    return len(shared_new) < 2
 
 
 def _opening(text):

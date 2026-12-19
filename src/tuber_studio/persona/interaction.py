@@ -196,7 +196,10 @@ class Interaction:
                 choice, reason = "silence", "与当前话题无关" if signal.relevant is False else "本次没有表达意愿"
             elif (
                 speech and uninvited and not (prior or pending)
-                and reuses_fragments(reply, text, measurements=measurements)
+                and reuses_fragments(
+                    reply, text, measurements=measurements,
+                    contribution=signal.contribution if not familiar else "",
+                )
             ):
                 choice, reason = "silence", "复述了原评论的多个片段，未见独立补充"
             elif (

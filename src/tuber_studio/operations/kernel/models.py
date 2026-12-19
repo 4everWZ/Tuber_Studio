@@ -426,7 +426,7 @@ class CommentReplySubmission(StrictModel):
 
 
 COMMENT_INTERACTION_INSTRUCTION = (
-    "interaction 用 question 标明对方是否提问，novelty 和 contribution 标明有无新意及具体补充，"
+    "interaction 用 question 标明对方是否提问，novelty 表示有无新意，contribution 摘出正文相对原评新增的观点或笑点，"
     "emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
 )
 COMMENT_REPLY_OBJECTIVE = (
