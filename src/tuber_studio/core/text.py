@@ -124,13 +124,21 @@ _SAMPLING_JARGON_TERMS: tuple[str, ...] = (
     "帧摘要",
 )
 _BARE_SECONDS_RE = re.compile(r"(?<![分0-9.])(?:[6-9]\d|[1-9]\d{2,})\s*秒")
+_DURATION = r"\d+(?:\.\d+)?\s*秒"
+_ELAPSED_TIME = re.compile(
+    rf"(?<![\d.]){_DURATION}\s*(?:对比?|比|vs\.?)\s*{_DURATION}"
+    rf"|(?:耗时|用时|用了|等了|花了)\s*{_DURATION}",
+    re.IGNORECASE,
+)
 
 
 def detect_sampling_jargon(text: str) -> list[str]:
     """Detect machine-pipeline sampling terms or raw large-second timestamps."""
     body = str(text or "")
     hits = [term for term in _SAMPLING_JARGON_TERMS if term in body]
-    for match in _BARE_SECONDS_RE.finditer(body):
+    # Durations and comparisons do not point into the video. Mask only the
+    # matched spans so a separate timestamp still reaches the same checks.
+    for match in _BARE_SECONDS_RE.finditer(_ELAPSED_TIME.sub(" ", body)):
         token = match.group(0).strip()
         if token not in hits:
             hits.append(token)

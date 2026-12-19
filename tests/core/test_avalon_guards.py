@@ -31,6 +31,22 @@ def test_sampling_jargon_flagged_in_diagnostics_and_comment_validation():
     assert validate_comment_body(clean) == clean
 
 
+@pytest.mark.parametrize("caption", [
+    "同一道题，3.6秒对81秒，差距真不小。",
+    "同一个场景，120 秒 VS 90 秒。",
+    "这锅汤足足等了 180 秒。",
+])
+def test_elapsed_time_is_not_a_video_coordinate(caption):
+    assert validate_comment_body(caption) == caption
+    assert not operation_output_diagnostics(caption)["sampling_jargon"]
+
+
+def test_elapsed_time_does_not_hide_a_separate_timestamp_or_sampling_terms():
+    body = "90秒比120秒快，150秒那一帧能看出抽帧痕迹。"
+    assert detect_sampling_jargon(body) == ["抽帧", "150秒"]
+    assert detect_sampling_jargon("90秒到120秒的镜头转得太快。") == ["90秒", "120秒"]
+
+
 def test_assess_avalon_risk():
     short_clean = assess_avalon_risk("这段切镜挺丝滑的，看乐了", kind="reply_public", same_bv_recent_count=0)
     assert short_clean["flagged"] is False
