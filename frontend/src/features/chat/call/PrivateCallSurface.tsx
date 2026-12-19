@@ -14,6 +14,11 @@ export function PrivateCallSurface({
       availability={callSession.availability}
       temporary={callSession.temporary}
       onTemporaryChange={callSession.setTemporary}
+      spoken={callSession.spoken}
+      receiptError={callSession.receiptError}
+      canContinue={callSession.canContinue}
+      continuing={Boolean(callSession.continueTurn)}
+      onContinue={callSession.selectContinuation}
       topic={callSession.topic}
       onTopicChange={callSession.setTopic}
       optionsOpen={callSession.optionsOpen}

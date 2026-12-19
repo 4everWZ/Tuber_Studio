@@ -1,8 +1,6 @@
 """Shared data models, constants and route contracts for operator chat."""
 
 import asyncio
-import hmac
-import json
 import re
 import unicodedata
 from collections.abc import Callable
@@ -11,30 +9,20 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import HTTPException
 from pydantic import Field, PrivateAttr, StringConstraints, model_validator
 
-from ...core.models import StrictModel, content_hash
+from ...core.models import StrictModel
 from ...operations.facade import OperationScheduleOptions
 from ...persona.characters.front_persona import without_address
 from ..memory_organizer import recall as recall_memory
 from ..owner_model import chat_model_provider as chat_model_provider
 from ..owner_model import text_generation_slot as text_generation_slot
+from ..voice.origin import CallOrigin as CallOrigin
+from ..voice.origin import verify_call as verify_call
+from ..voice.work import VoicePlan as VoiceRoute
 from .lookup.operator_task_patch import TaskPatch
 from .lookup.personal_agent import CAPABILITIES, Arrangement, ConversationObject
 from .lookup.workshop_lookup import LOOKUP_TOOL, WorkshopLookup
-
-
-class CallOrigin(StrictModel):
-    ticket_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    scope_signature: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
-def verify_call(origin, key, scope):
-    encoded = json.dumps(["studio.mic.v1", origin.ticket_hash, content_hash(scope)], ensure_ascii=False, separators=(",", ":")).encode()
-    bound = hmac.digest(key.encode(), encoded, "sha256").hex()
-    if not hmac.compare_digest(bound, origin.scope_signature):
-        raise HTTPException(409, "通话授权已变化，请重新开始通话")
 
 
 _BV = re.compile(r"(?:https://www\.bilibili\.com/video/)?(BV[0-9A-Za-z]{10})/?")
@@ -481,11 +469,3 @@ class TurnRoute(StrictModel):
             if self.action in _OWNER_UI_ONLY or self.action not in _ROUTE_CHANGE_ACTIONS:
                 raise ValueError(f"route=direct_action 不允许动作 {self.action}")
         return self
-
-
-class VoiceRoute(StrictModel):
-    """Unified background route decision for a signed voice call utterance."""
-
-    action: Literal["conversation", "delegate", "revise", "cancel"]
-    quote: str = ""
-    task_id: str | None = None

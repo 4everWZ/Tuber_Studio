@@ -14,7 +14,7 @@ import { callTranscription, type CallTranscriptionController } from "./callTrans
 import { FinalUtterances, type RealtimeConversationEvent } from "./FinalUtterances";
 import { callUse, guardCall } from "./guardCall";
 import { PortraitPlayback, type PortraitUiState } from "./PortraitPlayback";
-import { PrivatePlayback, type CallPlaybackController, type RealtimeAudioEvent } from "./PrivatePlayback";
+import { endsPlayback, playbackBoundary, PrivatePlayback, type CallPlaybackController, type RealtimeAudioEvent } from "./PrivatePlayback";
 import type { TranscriptRecord, TranscriptReviewConfig } from "./TranscriptReviewPanel";
 import { useCallWork } from "./useCallWork";
 
@@ -28,6 +28,7 @@ interface ActiveCallState {
   invalidated: boolean;
   speaking: boolean;
   lastVoice: number;
+  audioGeneration: number;
   pendingAudio: number;
   audioQueue: Promise<void>;
   sending: boolean;
@@ -114,6 +115,9 @@ export function usePrivateCallSession({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [temporary, setTemporary] = useState(false);
+  const [spoken, setSpoken] = useState<string[]>([]);
+  const [receiptError, setReceiptError] = useState(false);
+  const [continueTurn, setContinueTurn] = useState<string>();
   const [topic, setTopic] = useState("");
   const [optionsOpen, setOptionsOpen] = useState(false);
 
@@ -180,6 +184,8 @@ export function usePrivateCallSession({
       setShowMute(false);
       setMuted(false);
       setTranscriptRecords([]);
+      setSpoken([]);
+      setReceiptError(false);
       setReviewConfig(null);
       setPortraitActive(false);
       setPortraitUi(INITIAL_PORTRAIT_UI);
@@ -307,6 +313,7 @@ export function usePrivateCallSession({
         speaking: false,
         lastVoice: 0,
         pendingAudio: 0,
+        audioGeneration: 0,
         audioQueue: Promise.resolve(),
         sending: false,
         workRequest: null,
@@ -342,7 +349,7 @@ export function usePrivateCallSession({
           !ephemeral && !subject
             ? previous
               ? previous.turn
-              : latestTurnRef.current
+              : continueTurn === latestTurnRef.current ? continueTurn : undefined
             : undefined;
 
         const reference = await fetchVoiceReference(call.abort.signal);
@@ -448,7 +455,26 @@ export function usePrivateCallSession({
           );
         } else {
           setPortraitActive(false);
-          playback = new PrivatePlayback(audioCtx, (event) => call.send(event));
+          const guard = call.guard;
+          const origin = call.callContext;
+          let receiptQueue = Promise.resolve();
+          playback = new PrivatePlayback(audioCtx, (event) => call.send(event),
+            !ephemeral && guard && origin && config.call_use?.playback_id ? (speech) => {
+              receiptQueue = receiptQueue.then(async () => {
+                if (currentRef.current !== call || call.invalidated) return;
+                const result = await apiPost<"/api/v1/agent/private-call/playback", {
+                  sentences: string[]; duplicate: boolean;
+                }>("/api/v1/agent/private-call/playback", {
+                  body: { ...speech, guard, call: origin }, signal: call.abort.signal,
+                });
+                if (currentRef.current === call && !result.duplicate) {
+                  setSpoken((prev) => [...prev, ...result.sentences]);
+                }
+              }).catch(() => {
+                if (currentRef.current === call) setReceiptError(true);
+              });
+            } : undefined);
+
         }
 
         call.playback = playback;
@@ -665,21 +691,26 @@ export function usePrivateCallSession({
                 event.type === "response.output_audio.delta";
               if (isAudio) callWork.interrupt();
 
-              if (use && isAudio) {
-                call.pendingAudio += 1;
+              if (endsPlayback(event)) call.audioGeneration += 1;
+              // A final transcript or audio marker must never overtake buffered PCM
+              // awaiting memory validation. Barge-in invalidates pending work immediately.
+              if (use && !endsPlayback(event) && (isAudio || playbackBoundary(event))) {
+                const generation = call.audioGeneration;
+                if (isAudio) call.pendingAudio += 1;
                 if (call.pendingAudio > 8) {
                   finish(call, "memory_backlog", "记忆核对积压，通话已结束");
                   return;
                 }
                 call.audioQueue = call.audioQueue
                   .then(async () => {
-                    if (currentRef.current === call && (await validateMemory())) {
+                    if (currentRef.current === call && generation === call.audioGeneration &&
+                        (!isAudio || await validateMemory()) && generation === call.audioGeneration) {
                       call.playback?.event(event);
                     }
                   })
                   .catch(() => finish(call, "playback_error", "语音播放失败，通话已结束"))
                   .finally(() => {
-                    call.pendingAudio -= 1;
+                    if (isAudio) call.pendingAudio -= 1;
                   });
               } else {
                 call.playback?.event(event);
@@ -706,12 +737,13 @@ export function usePrivateCallSession({
         );
       }
     },
-    [addTranscript, callWork, finish, temporary, topic]
+    [addTranscript, callWork, continueTurn, finish, temporary, topic]
   );
 
   const openDialog = useCallback(() => {
     if (!minimized) {
       setOptionsOpen(false);
+      setContinueTurn(undefined);
       setTopic("");
       setStatusText("尚未开始通话");
     }
@@ -746,6 +778,7 @@ export function usePrivateCallSession({
     const playback = currentRef.current?.playback;
     if (!playback) return;
     const nextMuted = !playback.muted;
+    if (nextMuted && currentRef.current) currentRef.current.audioGeneration += 1;
     playback.setMuted(nextMuted);
     if (nextMuted) callWork.stopReading();
     setMuted(nextMuted);
@@ -816,9 +849,20 @@ export function usePrivateCallSession({
     dialogOpen,
     minimized,
     temporary,
-    setTemporary,
+    setTemporary: (value: boolean) => {
+      if (value) setContinueTurn(undefined);
+      setTemporary(value);
+    },
     topic,
-    setTopic,
+    setTopic: (value: string) => {
+      if (value.trim()) setContinueTurn(undefined);
+      setTopic(value);
+    },
+    spoken,
+    receiptError,
+    continueTurn: continueTurn === latestTurnRequestId ? continueTurn : undefined,
+    canContinue: Boolean(latestTurnRequestId),
+    selectContinuation: (checked: boolean) => setContinueTurn(checked ? latestTurnRef.current : undefined),
     optionsOpen,
     setOptionsOpen,
     inCall,

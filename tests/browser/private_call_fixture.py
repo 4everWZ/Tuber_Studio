@@ -38,6 +38,13 @@ async def main():
             sequence += 1
             await socket.send_json({"type": "response.output_audio.delta", "response_id": f"voice-{sequence}",
                                     "item_id": "test-item", "format": "pcm16", "sample_rate_hz": rate, "delta": sound})
+            if not whep:
+                ids = {"response_id": f"voice-{sequence}", "item_id": "test-item", "content_index": 0}
+                await socket.send_json({"type": "response.output_audio.done", **ids})
+                await socket.send_json({"type": "response.output_audio_transcript.done", **ids,
+                                        "transcript": "第一句已播放。第二句也结束了。"})
+                await socket.send_json({"type": "response.done", "response_id": ids["response_id"],
+                                        "response": {"id": ids["response_id"], "status": "completed"}})
         return web.json_response({"sequence": sequence})
 
     async def realtime(request):

@@ -4,6 +4,8 @@ import json
 
 from ....live.facade import live_facade
 from ...memory_organizer import recall as recall_memory
+from ...owner_model import routing_client as routing_client
+from ...voice.work import VOICE_ROUTING as _VOICE_ROUTING_PROMPT
 from ...tasks.delegation import function
 from ..lookup import workshop_lookup
 from ..lookup.operator_task_patch import TaskPatch
@@ -16,7 +18,6 @@ from ..models import (
     _ROUTE_READ_ACTIONS,
     _TASK_CONTROLS,
     OperationScheduleSpec,
-    chat_model_provider,
 )
 
 _PRIMARY_READ_ACTIONS = (
@@ -93,36 +94,6 @@ def _as_str_list(value) -> list[str]:
     if isinstance(value, (list, tuple)):
         return [str(item).strip() for item in value if str(item).strip()]
     return []
-
-_VOICE_ROUTING_PROMPT = (
-    "判断当前这句来话是否明确交给后台处理一项工作。只作分流。"
-    "原话里的「我」是说话人，「你」是助手。由对方明确交给你去做时才交办。"
-    "对方说自己要去做、把结果发给听者、或者复述他人的吩咐，属于 conversation。"
-    "普通接话、事实问答、讨论、转述、否定和假设归 conversation。"
-    "要求接下来查找并交付资料、制作成果或稍后执行具体工作，可以交办。"
-    "新交办选 delegate，目标和交付动作都须明确。改口选 revise，停止选 cancel，这两类都须指向本次通话里的唯一任务。"
-    "quote 原样摘录能确定受托方和工作目标的连续原话。任务列表仅用于识别改口和取消。"
-)
-
-
-def routing_client(runtime):
-    """Return the background Responses client when dual-brain routing is available."""
-    provider = chat_model_provider(runtime)
-    if not getattr(provider, "uses_model_card", False):
-        return None
-    tasks = getattr(runtime, "tasks", None)
-    get_client = getattr(tasks, "responses_client", None)
-    if not callable(get_client):
-        return None
-    client = get_client()
-    if client is None:
-        return None
-    if getattr(client, "_requires_omni_key", False):
-        settings = getattr(runtime, "settings", None)
-        if not settings or not settings.provider_key("omni"):
-            return None
-    return client
-
 
 def direct_tool_actions() -> tuple[str, ...]:
     """Return the allowed tool/intent actions exposed to routing models."""

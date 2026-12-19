@@ -2,9 +2,7 @@
 
 import asyncio
 import hashlib
-import json
 import re
-import time
 from pathlib import Path
 from uuid import UUID
 
@@ -15,15 +13,12 @@ from pydantic import BaseModel, Field
 from ...core.identity import operating_account_facts, owner_address_label, private_participant_instructions
 from ...core.models import content_hash
 from ...core.store import dump
-from ...infra.inference import realtime_voice as _realtime_voice
+from ...infra.inference.realtime_voice import browser_socket_origin, mint_ticket, private_service
 from ...persona.characters.performance import performance
 from ...persona.control_specs import always_on_activity_enabled, effective_scene_mode
-from ...persona.memory.daily import contains_memory_credential
-from ...persona.memory.sources import original_turn
 from ...persona.runtime import PersonaPromptCompiler, normalize_scene_mode
-from ..memory_organizer import is_chat_turn
 from ..memory_organizer.owner_memory import citation, correctable_preference, private_rows, read_stamp
-from ..tasks.history import build_shared_task_summary, history_preference
+from ..tasks.history import history_preference
 from .origin import ticket_context
 
 
@@ -31,67 +26,6 @@ class CallOptions(BaseModel):
     temporary: bool = False
     topic: str = Field(default="", max_length=500)
     topic_turn: UUID | None = None
-
-
-def shared_call_facts(runtime, operator_chat, turn_id):
-    if operator_chat is None:
-        return []
-    character = runtime.character
-    account = str(runtime.tasks.scope()[0] or "")
-    context = getattr(operator_chat, "context", operator_chat)
-    return build_shared_task_summary(runtime, context, character, account, turn_id)
-
-
-def inherited_topic(runtime, turn_id):
-    memory = runtime.daily_memory
-    scope = runtime.memory_organizer.scope()
-    account, character, version = scope
-    owner = memory.private_owner
-    if not owner or not history_preference(runtime)["history_enabled"] or not memory.preference(scope)["enabled"]:
-        return ""
-    # The chat reader supplies the visible turn ID. Verify its kind and age before reading its words.
-    now = time.time()
-    row = runtime.store.one(
-        "SELECT result FROM operator_chat_turns WHERE request_id=? AND character_id=? AND created_at BETWEEN ? AND ? "
-        "AND json_extract(result,'$.owner_source')=? AND ((character_version=? AND json_extract(result,'$.account_id')=?) "
-        "OR json_extract(result,'$.private_owner')=?)",
-        (str(turn_id), character, now - 30 * 60, now, owner, version, account, owner),
-    )
-    if not row:
-        return ""
-    saved = json.loads(row["result"])
-    if not saved.get("private") or saved.get("temporary") or saved.get("task_reference") or not is_chat_turn(saved):
-        return ""
-    key = f"turn:{turn_id}"
-    source = original_turn(runtime.store.db, character, key)
-    if not source:
-        return ""
-    if not memory.history_turn_available((source["account"], character, source["character_version"]), key, owner):
-        # A corrected turn can still identify the current preference without
-        # supplying the superseded utterance as the call's topic.
-        return key if memory.lookup_source(scope, "operator", key) else ""
-    words = source["message"].strip()
-    return words if not contains_memory_credential(words) else ""
-
-
-def browser_socket_origin(service_origin):
-    return _realtime_voice.browser_socket_origin(service_origin)
-
-
-def private_service(settings):
-    origin = settings.data["omni"]["base_url"].removesuffix("/v1")
-    token = settings.provider_key("omni")
-    if not token:
-        return None
-    try:
-        browser_socket_origin(origin)
-    except ValueError:
-        return None
-    return origin, token
-
-
-async def mint_ticket(origin, token):
-    return await _realtime_voice.mint_ticket(origin, token, path="/v1/realtime")
 
 
 def call_avatar(settings, character):
@@ -171,7 +105,7 @@ def call_world(runtime, character, account_id, *, temporary=False):
     return world, story, saved, stamp
 
 
-async def create_call_ticket(request_origin: str, root_path: str, runtime, operator_chat, options: CallOptions):
+async def create_call_ticket(request_origin: str, root_path: str, runtime, handoff, options: CallOptions):
     """Mint a realtime Omni ticket and assemble scoped voice call instructions."""
     service = private_service(runtime.settings)
     if service is None:
@@ -191,10 +125,10 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, opera
     if runtime.tasks.scope() != grant or private_service(runtime.settings) != service:
         raise HTTPException(409, "角色、授权或 Omni 连接已变化，请重新开始通话")
     topic = "" if options.temporary else options.topic.strip()
-    inherited = not options.temporary and not topic and options.topic_turn is not None
+    inherited = handoff is not None and not options.temporary and not topic and options.topic_turn is not None
     if inherited:
-        topic = inherited_topic(runtime, options.topic_turn)
-    shared = shared_call_facts(runtime, operator_chat, options.topic_turn) if inherited else []
+        topic = handoff.inherited_topic(options.topic_turn)
+    shared = handoff.task_facts(options.topic_turn) if inherited else []
     rows = private_rows(runtime, topic) if topic else []
     topic_source = None
     if inherited and (rows or shared):

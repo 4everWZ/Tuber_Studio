@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PrivatePlayback } from "./PrivatePlayback.ts";
 
-function playbackFixture() {
+function playbackFixture(confirmed) {
   let presented = 0;
   const context = {
     state: "running",
@@ -21,7 +21,7 @@ function playbackFixture() {
     createBufferSource: () => ({ connect() {}, disconnect() {}, start() {}, stop() {} }),
   };
   const receipts = [];
-  const player = new PrivatePlayback(context, (event) => receipts.push(event));
+  const player = new PrivatePlayback(context, (event) => receipts.push(event), confirmed);
   return { context, player, receipts, present: (time) => { presented = time; } };
 }
 
@@ -99,4 +99,84 @@ test("the played window spans adjacent PCM rates after ACK retires the preceding
   player.clear();
   assert.equal(player.speechRms(), 0);
   assert.deepEqual(receipts.map((receipt) => receipt.played_ms), [125, 250]);
+});
+
+function finishSpeech(player, response, status = "completed", transcript = "先听一句。再听一句。") {
+  const ids = { response_id: response, item_id: "item_" + response };
+  player.event({ type: "response.output_audio_transcript.done", ...ids, transcript });
+  player.event({ type: "response.output_audio.done", ...ids });
+  player.event({ type: "response.done", ...ids, response: { id: response, status } });
+}
+
+test("only a completed response with matching presented PCM is counted, once", () => {
+  const spoken = [];
+  const { player, present, context } = playbackFixture((entry) => spoken.push(entry));
+  enqueue(player, "first", 2, new Int16Array(1600));
+  finishSpeech(player, "unrelated");
+  finishSpeech(player, "first");
+  finishSpeech(player, "first");
+  present(1.19);
+  player.acknowledge();
+  assert.equal(spoken.length, 0);
+  context.state = "suspended";
+  present(1.2);
+  player.acknowledge();
+  assert.equal(spoken.length, 0);
+  context.state = "running";
+  player.acknowledge();
+  finishSpeech(player, "first");
+  player.acknowledge();
+  assert.deepEqual(spoken, [{
+    response_id: "first", item_id: "item_first", epoch: 2, content_index: 0,
+    transcript: "先听一句。再听一句。", segment: 0, end_ms: 200, played_ms: 200,
+  }]);
+});
+
+test("muted, cancelled, failed, superseded and unconfirmed responses never count", () => {
+  const spoken = [];
+  const { player, present } = playbackFixture((entry) => spoken.push(entry));
+  for (const [index, status] of ["failed", "cancelled", "muted", "unfinished", "interrupted"].entries()) {
+    const pcm = new Int16Array(1600);
+    enqueue(player, status, index, pcm);
+    if (status === "muted") {
+      player.setMuted(true);
+      player.setMuted(false);
+    } else if (status === "interrupted") {
+      player.event({ type: "barge_in", response_id: status });
+      finishSpeech(player, status);
+    } else if (status !== "unfinished") {
+      finishSpeech(player, status, status);
+    }
+  }
+  finishSpeech(player, "unfinished");
+  present(3);
+  player.acknowledge();
+  assert.equal(spoken.length, 0);
+});
+
+test("paired Omni clause boundaries preserve just the completed sentence during barge-in", () => {
+  const spoken = [];
+  const { player, present } = playbackFixture((entry) => spoken.push(entry));
+  const ids = { response_id: "r", item_id: "i", content_index: 0 };
+  for (const delta of ["已经说完。", "", "还没说完。"]) {
+    player.event({ ...ids, type: "response.output_audio.delta", sample_rate_hz: 8000,
+      metadata: { model_speak: true, epoch: 1 }, delta: globalThis.btoa("\0".repeat(1600)) });
+    player.event({ ...ids, type: "response.output_audio_transcript.delta", delta });
+  }
+  present(1.25);
+  player.event({ type: "barge_in", ...ids });
+  assert.deepEqual(spoken.map((x) => [x.transcript, x.end_ms]), [["已经说完。", 200]]);
+});
+
+test("a mismatched final transcript cannot extend paired speech with unheard words", () => {
+  const spoken = [];
+  const { player, present } = playbackFixture((entry) => spoken.push(entry));
+  const ids = { response_id: "r", item_id: "item_r", content_index: 0 };
+  player.event({ ...ids, type: "response.output_audio.delta", sample_rate_hz: 8000,
+    metadata: { model_speak: true, epoch: 1 }, delta: globalThis.btoa("\0".repeat(1600)) });
+  player.event({ ...ids, type: "response.output_audio_transcript.delta", delta: "有音频。" });
+  finishSpeech(player, "r", "completed", "有音频。缺音频。");
+  present(2);
+  player.acknowledge();
+  assert.deepEqual(spoken, []);
 });

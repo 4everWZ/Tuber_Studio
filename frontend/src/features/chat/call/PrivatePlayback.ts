@@ -12,7 +12,9 @@ export interface RealtimeAudioEvent {
   type?: string;
   response_id?: string;
   response?: { id?: string; status?: string };
-  metadata?: { epoch?: number };
+  metadata?: { epoch?: number; model_speak?: boolean };
+  content_index?: number;
+  transcript?: string;
   epoch?: number;
   item_id?: string;
   sample_rate_hz?: number;
@@ -57,19 +59,65 @@ function playedEnergy(span: PlayedPcm, from: number, to: number): number {
   return energy * secondsPerSample;
 }
 
+export interface PresentedSpeech {
+  epoch: number;
+  response_id: string;
+  item_id: string;
+  content_index: number;
+  segment: number;
+  end_ms: number;
+  played_ms: number;
+  transcript: string;
+}
+
+interface SpeechPart {
+  response: string;
+  item: string;
+  index: number;
+  epoch: number;
+  ms: number;
+  end: number;
+  paired: boolean;
+  pending?: { ms: number; end: number };
+  text: string;
+  cut: number;
+  audioDone: boolean;
+  transcript?: string;
+  complete: boolean;
+  invalid: boolean;
+  segments: { ms: number; end: number; text: string }[];
+  confirmed: number;
+}
+
+export function endsPlayback(event: RealtimeAudioEvent): boolean {
+  return event.type === "output_audio_buffer.cleared" || event.type === "barge_in" ||
+    (event.type === "turn.signal" && event.event === "barge_in") ||
+    (event.type === "response.done" && event.response?.status !== "completed");
+}
+
+export function playbackBoundary(event: RealtimeAudioEvent): boolean {
+  return event.type === "response.done" ||
+    /^response\.(output_)?audio(_transcript)?\.done$/.test(event.type || "") ||
+    /^response\.(output_)?audio_transcript\.delta$/.test(event.type || "");
+}
+
 export class PrivatePlayback implements CallPlaybackController {
   private readonly context: AudioContext;
   private readonly send: (event: Record<string, unknown>) => void;
   readonly queue: PlaybackSpan[] = [];
   private readonly recentlyPlayed: PlayedPcm[] = [];
   private readonly cancelled = new Set<string | null>();
+  private readonly parts = new Map<string, SpeechPart>();
+  private readonly confirmed?: (speech: PresentedSpeech) => void;
   private epoch = -1;
   private tail = 0;
   private response: string | null = null;
   private offset = 0;
   muted = false;
 
-  constructor(context: AudioContext, send: (event: Record<string, unknown>) => void) {
+  constructor(context: AudioContext, send: (event: Record<string, unknown>) => void,
+              confirmed?: (speech: PresentedSpeech) => void) {
+    this.confirmed = confirmed;
     this.context = context;
     this.send = send;
   }
@@ -78,6 +126,20 @@ export class PrivatePlayback implements CallPlaybackController {
     if (this.context.state !== "running") return;
     const presented = this.context.getOutputTimestamp?.().contextTime;
     if (typeof presented !== "number" || !Number.isFinite(presented)) return;
+    for (const [key, part] of this.parts) {
+      while (!part.invalid && part.confirmed < part.segments.length) {
+        const segment = part.segments[part.confirmed];
+        if (presented < segment.end) break;
+        const end = Math.ceil(segment.ms);
+        this.confirmed?.({
+          response_id: part.response, item_id: part.item, content_index: part.index, epoch: part.epoch,
+          segment: part.confirmed++, transcript: segment.text, end_ms: end, played_ms: end,
+        });
+      }
+      if (part.complete && (part.invalid || part.confirmed === part.segments.length)) {
+        this.parts.delete(key);
+      }
+    }
     const windowStart = presented - SPEECH_WINDOW_SECONDS;
     while (this.recentlyPlayed.length && this.recentlyPlayed[0].end <= windowStart) {
       this.recentlyPlayed.shift();
@@ -142,9 +204,66 @@ export class PrivatePlayback implements CallPlaybackController {
       span.node.stop();
       span.node.disconnect();
     }
+    this.parts.clear();
     this.queue.length = 0;
     this.recentlyPlayed.length = 0;
     this.tail = 0;
+  }
+
+  private partKey(response: string, event: RealtimeAudioEvent): string {
+    return JSON.stringify([response, event.item_id, event.content_index ?? 0]);
+  }
+
+  private trackPcm(response: string, event: RealtimeAudioEvent, duration: number): void {
+    if (!this.confirmed || !event.item_id) return;
+    const key = this.partKey(response, event);
+    const part: SpeechPart = this.parts.get(key) ?? {
+      response, item: event.item_id, index: event.content_index ?? 0, epoch: Math.max(0, this.epoch),
+      ms: 0, end: 0, audioDone: false, complete: false, invalid: false, segments: [],
+      paired: event.metadata?.model_speak === true, text: "", cut: 0, confirmed: 0,
+    };
+    if (part.audioDone || part.complete) part.invalid = true;
+    if (part.pending || !event.metadata?.model_speak) part.paired = false;
+    part.pending = { ms: part.ms, end: part.end };
+    part.ms += duration * 1000;
+    part.end = this.tail;
+    this.parts.set(key, part);
+  }
+
+  private boundary(response: string, event: RealtimeAudioEvent): void {
+    if (event.type === "response.done") {
+      // Failed/cancelled responses also emit audio.done and transcript.done.
+      for (const part of this.parts.values()) {
+        if (part.response !== response || part.complete) continue;
+        part.complete = true;
+        if (!part.audioDone || typeof part.transcript !== "string" || !part.transcript.startsWith(part.text)) continue;
+        if (part.paired && (part.pending || part.transcript !== part.text)) continue;
+        const text = part.transcript.slice(part.cut).trim();
+        if (text) part.segments.push({ ms: part.ms, end: part.end, text });
+      }
+      return;
+    }
+    const part = this.parts.get(this.partKey(response, event));
+    if (!part || part.complete) return;
+    if (event.type?.endsWith("transcript.delta")) {
+      // Omni pairs model_speak PCM with one transcript delta per buffer. A new
+      // clause starts on the first buffer bearing text; never estimate from text length.
+      if (!part.pending || typeof event.delta !== "string") {
+        if (part.paired) part.invalid = true;
+        return;
+      }
+      if (part.paired && event.delta?.trim() && /[。！？!?.][”’」』）]*\s*$/u.test(part.text)) {
+        part.segments.push({ ...part.pending, text: part.text.slice(part.cut) });
+        part.cut = part.text.length;
+      }
+      if (part.paired) part.text += event.delta;
+      part.pending = undefined;
+    } else if (event.type?.endsWith("transcript.done")) {
+      if (part.transcript !== undefined && part.transcript !== event.transcript) part.invalid = true;
+      part.transcript = event.transcript;
+    } else {
+      part.audioDone = true;
+    }
   }
 
   event(event: RealtimeAudioEvent): void {
@@ -157,16 +276,13 @@ export class PrivatePlayback implements CallPlaybackController {
         this.epoch = epoch;
       }
     }
-    if (
-      event.type === "output_audio_buffer.cleared" ||
-      event.type === "barge_in" ||
-      (event.type === "turn.signal" && event.event === "barge_in") ||
-      (event.type === "response.done" &&
-        typeof event.response?.status === "string" &&
-        ["failed", "cancelled"].includes(event.response.status))
-    ) {
+    if (endsPlayback(event)) {
       this.cancelled.add(response || this.response);
       this.clear();
+      return;
+    }
+    if (response && !this.cancelled.has(response) && playbackBoundary(event)) {
+      if (this.confirmed) this.boundary(response, event);
       return;
     }
     if (
@@ -222,5 +338,6 @@ export class PrivatePlayback implements CallPlaybackController {
     });
     this.offset += buffer.duration * 1000;
     node.start(start);
+    this.trackPcm(response, event, buffer.duration);
   }
 }

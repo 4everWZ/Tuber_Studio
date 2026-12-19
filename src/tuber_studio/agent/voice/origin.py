@@ -3,14 +3,26 @@
 from fastapi import HTTPException
 from pydantic import Field
 
+from ...core.models import StrictModel
 from ...infra.inference.realtime_voice import (
     VoiceOriginError,
     build_ticket_context,
     sign_voice_fields,
+    verify_call_signature,
     verify_voice_origin,
 )
-from ..chat.models import CallOrigin as CallOrigin
-from ..chat.models import verify_call as verify_call
+
+
+class CallOrigin(StrictModel):
+    ticket_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    scope_signature: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def verify_call(origin, key, scope):
+    try:
+        verify_call_signature(origin.ticket_hash, origin.scope_signature, key, scope)
+    except VoiceOriginError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 class VoiceOrigin(CallOrigin):
@@ -49,6 +61,11 @@ def verify_origin(origin, key, scope, *, for_routing=False):
 
 
 def install(db):
+    # Store no conversation words, transcript hashes, raw tickets or caller-provided IDs.
+    db.execute("""CREATE TABLE IF NOT EXISTS private_voice_playback(
+        scope_hash TEXT NOT NULL, ticket_hash TEXT NOT NULL, item_key TEXT NOT NULL,
+        segment INTEGER NOT NULL, end_ms INTEGER NOT NULL, sentence_count INTEGER NOT NULL,
+        confirmed_at REAL NOT NULL, PRIMARY KEY(ticket_hash,item_key,segment))""")
     db.execute("""CREATE TABLE IF NOT EXISTS confirmed_voice_origins(
         item_id INTEGER NOT NULL, source_key TEXT NOT NULL, machine_text TEXT NOT NULL,
         capture_id TEXT NOT NULL, samples INTEGER NOT NULL, receipt TEXT NOT NULL, ticket_hash TEXT NOT NULL,

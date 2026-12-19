@@ -16,6 +16,11 @@ export interface PrivateCallDialogProps {
   availability: PrivateCallAvailability | null;
   temporary: boolean;
   onTemporaryChange: (checked: boolean) => void;
+  spoken?: string[];
+  receiptError?: boolean;
+  canContinue?: boolean;
+  continuing?: boolean;
+  onContinue?: (value: boolean) => void;
   topic: string;
   onTopicChange: (topic: string) => void;
   optionsOpen: boolean;
@@ -59,6 +64,11 @@ export function PrivateCallDialog({
   availability,
   temporary,
   onTemporaryChange,
+  spoken = [],
+  receiptError,
+  canContinue,
+  continuing,
+  onContinue,
   topic,
   onTopicChange,
   optionsOpen,
@@ -224,6 +234,17 @@ export function PrivateCallDialog({
         onToggle={(event) => onOptionsToggle((event.currentTarget as HTMLDetailsElement).open)}
       >
         <summary>指定通话话题</summary>
+        {canContinue && (
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={Boolean(continuing && !topic.trim())}
+              disabled={inCall || Boolean(topic.trim())}
+              onChange={(event) => onContinue?.(event.target.checked)}
+            />
+            <span>接着聊刚才的私聊话题</span>
+          </label>
+        )}
         <label>
           话题（可选）
           <input
@@ -247,6 +268,14 @@ export function PrivateCallDialog({
       <p id="private-call-state" role="status">
         {statusText}
       </p>
+
+      {inCall && !callEphemeral && spoken.length > 0 && (
+        <details id="private-call-spoken">
+          <summary>本次已播完 {spoken.length} 句</summary>
+          <ol>{spoken.map((line, index) => <li key={index}>{line}</li>)}</ol>
+        </details>
+      )}
+      {receiptError && <p role="status">部分播放回执未能核对，已播记录可能不完整。</p>}
 
       <form
         id="private-call-work"

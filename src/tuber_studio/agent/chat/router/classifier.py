@@ -9,8 +9,7 @@ import httpx
 from fastapi import HTTPException
 
 from ....core.identity import without_model_identity
-from ....core.store import dump
-from ...tasks.delegation import function
+from ...voice.work import classify as route_voice_utterance  # noqa: F401
 from ..context import ChatContext
 from ..models import (
     _DIRECT_RELATION,
@@ -21,13 +20,12 @@ from ..models import (
     _WORKBENCH_TOOL_CONTEXT,
     ChatIntent,
     TurnRoute,
-    VoiceRoute,
     chat_model_provider,
     memory_query,
 )
 from .intent_mapper import _route_from_tool_call, route_to_chat_intent
 from .prompt_builder import _build_router_messages, logger
-from .schemas import _VOICE_ROUTING_PROMPT, route_tools, routing_client
+from .schemas import route_tools, routing_client
 
 
 async def route_chat_turn(context: ChatContext, char, account, request_id, data, task_context, *,
@@ -153,56 +151,3 @@ async def route_chat_turn(context: ChatContext, char, account, request_id, data,
     if intent.action in _OWNER_UI_ONLY:
         raise HTTPException(422, "这项控制需要在设置界面操作")
     return intent
-
-
-async def route_voice_utterance(chat, words: str, tasks: list[dict]) -> VoiceRoute:
-    """Classify a signed voice utterance via unified background router."""
-    packet = {"utterance": words, "call_tasks": tasks}
-    runtime = chat.runtime
-    client = routing_client(runtime)
-    if client is None:
-        return await chat._model(_VOICE_ROUTING_PROMPT, packet, VoiceRoute, max_tokens=192)
-    quote = {"type": "string", "minLength": 2, "maxLength": 2000}
-
-    def voice_tool(name, description, properties):
-        schema = {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        }
-        return function(name, description, schema)
-
-    menu = [
-        voice_tool("conversation", "继续当前语音对话。", {}),
-        voice_tool("delegate", "对方明确交办新工作并说明目标。", {"quote": quote}),
-    ]
-    if tasks:
-        target = {"quote": quote, "task_id": {"type": "string", "enum": [item["id"] for item in tasks]}}
-        menu.extend([
-            voice_tool("revise", "对方明确修改指定交办的要求。", target),
-            voice_tool("cancel", "对方明确停止指定交办。", target),
-        ])
-    slot = getattr(runtime, "chat_routing_generation", None)
-    slot_ctx = slot() if callable(slot) else chat._generation_slot()
-    async with slot_ctx:
-        with without_model_identity():
-            reply = await client(
-                input=[
-                    {"role": "system", "content": _VOICE_ROUTING_PROMPT},
-                    {"role": "user", "content": dump(packet)},
-                ],
-                tools=menu,
-                tool_choice="required",
-                parallel_tool_calls=False,
-                max_output_tokens=256,
-                store=False,
-                thinking=False,
-                temperature=0.0,
-            )
-    if len(reply.calls) != 1:
-        raise ValueError("expected one voice route")
-    call, = reply.calls
-    if call.name not in {item["name"] for item in menu}:
-        raise ValueError("unknown voice route")
-    return VoiceRoute.model_validate(call.arguments | {"action": call.name})

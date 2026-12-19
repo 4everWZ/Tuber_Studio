@@ -26,9 +26,21 @@ async page => {
       return destination.stream;
     };
   });
+  // Give the reader a visible synthetic candidate without creating a model turn.
+  const candidate = "48a3dca4-782a-4d26-9f65-f282456799df";
+  const history = /\/api\/v1\/agent\/chat\?limit=(1|20)$/;
+  await page.route(history, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({response, json:{...data, turns:[{
+      request_id: candidate, message:"之前的话题", reply_text:"已收到。", private:true,
+    }]}});
+  });
   await page.reload();
   const mutations = [];
   const watches = [];
+  const tickets = [];
+  const playback = [];
   page.on("request", request => {
     if (request.method() === "GET" || !request.url().startsWith(base)) return;
     const route = request.url().slice(base.length);
@@ -38,6 +50,11 @@ async page => {
       else if (stamp !== watches.at(-1)) mutations.push("inconsistent call guard");
       return;
     }
+    if (route === "/api/v1/agent/private-call/playback") {
+      playback.push(request.postDataJSON());
+      return;
+    }
+    if (route === "/api/v1/agent/private-call/ticket") tickets.push(request.postDataJSON());
     mutations.push(route);
   });
   const before = await (await page.request.get("http://127.0.0.1:18767/observations")).json();
@@ -57,6 +74,7 @@ async page => {
   if (await page.evaluate(() => window.testTracks.length) || mutations.length || watches.length) throw Error("premature call");
   await page.getByRole("button", {name:"开始通话"}).click();
   await page.getByText(/麦克风已开启/).waitFor();
+  if (tickets[0].topic_turn) throw Error("implicitly resumed a chat");
   if (prompts.length !== 1 || prompts[0].includes(note.text)) throw Error("unrelated writing rule entered the call");
   const navigate = async hash => {
     await page.locator(`#workspace-sidebar a[data-page][href="${hash}"]`).click();
@@ -106,6 +124,7 @@ async page => {
   await page.waitForTimeout(600);
   if ((await (await page.request.get("http://127.0.0.1:18767/observations")).json()).played !== before.played)
     throw Error("queued PCM was acknowledged before playback");
+  if (playback.length) throw Error("suspended speech entered private history");
   await page.evaluate(() => window.callContexts[0].resume());
   const heard = async id => {
     for (let i = 0; i < 60; i++) {
@@ -116,6 +135,10 @@ async page => {
     throw Error("no audible samples acknowledged for " + id);
   };
   await heard("voice-1");
+  const spoken = page.locator("#private-call-spoken");
+  await spoken.locator("summary").filter({hasText:"本次已播完 2 句"}).click();
+  await spoken.getByText("第二句也结束了。").waitFor();
+  if (await spoken.locator("li").count() !== 2) throw Error("private speech not counted per sentence");
   const changeDisplay = async data => {
     const reply = await page.request.put(base + "/api/v1/system/settings/performance", {data});
     if (!reply.ok()) throw Error("display update failed");
@@ -143,6 +166,8 @@ async page => {
   await page.waitForFunction(() => window.testTracks.length === 1 && window.testTracks[0].readyState === "ended" &&
     window.callContexts.length === 1 && window.callContexts[0].state === "closed");
   const after = await (await page.request.get("http://127.0.0.1:18767/observations")).json();
+  if (playback.length !== 1 || playback[0].response_id !== "voice-1" || playback[0].played_ms < 3000 ||
+      await spoken.count()) throw Error("wrong private playback or transcript retained after hangup");
   if (after.input <= before.input || !after.played || after.closed !== before.closed + 1) throw Error(JSON.stringify(after));
   if ((after.played_by_response["voice-2"] || 0) >= 3000 || (after.played_by_response["voice-3"] || 0) >= 3000 ||
       after.played_by_response["voice-4"]) throw Error("interrupted or muted audio was counted as played");
@@ -152,8 +177,17 @@ async page => {
   if (retained.id !== task.id || retained.status === "cancelled") throw Error("hangup lost the task");
   await page.evaluate(() => { window.holdPermission = true; });
   await page.getByRole("button", {name:"私有语音通话"}).click();
+  await page.locator("#private-call-options summary").click();
+  const continuation = page.getByLabel("接着聊刚才的私聊话题");
+  await continuation.check();
+  await page.locator("#private-call-topic").fill("单独指定");
+  if (await continuation.isChecked() || await continuation.isEnabled()) throw Error("manual topic mixed with history");
+  await page.locator("#private-call-topic").fill("");
+  await continuation.check();
   await page.getByRole("button", {name:"开始通话"}).click();
   await page.waitForFunction(() => typeof window.releasePermission === "function");
+  if (tickets[1].topic_turn !== candidate) throw Error("missing explicit continuation");
+  await page.unroute(history);
   await pet.waitFor();
   await page.getByRole("button", {name:"挂断"}).click();
   await page.evaluate(() => window.releasePermission());

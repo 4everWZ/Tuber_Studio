@@ -41,3 +41,22 @@ async def generate_owner_command(
         return model.model_validate(value)
     except (ValueError, TimeoutError, httpx.HTTPError) as error:
         raise HTTPException(503, "模型暂时无法理解这条消息，可重试或使用快捷操作。") from error
+
+
+def routing_client(runtime):
+    """Return the background Responses client when dual-brain routing is available."""
+    provider = chat_model_provider(runtime)
+    if not getattr(provider, "uses_model_card", False):
+        return None
+    tasks = getattr(runtime, "tasks", None)
+    get_client = getattr(tasks, "responses_client", None)
+    if not callable(get_client):
+        return None
+    client = get_client()
+    if client is None:
+        return None
+    if getattr(client, "_requires_omni_key", False):
+        settings = getattr(runtime, "settings", None)
+        if not settings or not settings.provider_key("omni"):
+            return None
+    return client
