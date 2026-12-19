@@ -30,9 +30,35 @@ def same_point(current, previous):
     )
 
 
+def _opening(text):
+    """One bounded clause, excluding salutations and short generic fragments."""
+    lead = words(re.split(r"[，,。！？；：\n!?;:]", text[:100], maxsplit=1)[0])
+    return lead if 7 <= len(lead) <= 32 and len(set(lead)) >= 6 else ""
+
+
+def _same_opening(a, b):
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long = sorted((a, b), key=len)
+    if len(long) - len(short) < 2 or len(short) / len(long) < 0.62:
+        return False
+    if not (a[:2] == b[:2] and a[-2:] == b[-2:]):
+        return False
+    # A few inserted modifiers can disguise the same line. Avoid treating a new
+    # measurement or a one-character correction as an interchangeable modifier.
+    if re.findall(r"\d+", short) != re.findall(r"\d+", long):
+        return False
+    remaining = iter(long)
+    return all(char in remaining for char in short)
+
+
 def repeated_expression(body, signals, history):
     """Use confirmed propositions and structure independently from the actor's thread."""
     pattern = signals.expression_pattern
+    fallback = not (signals.contribution or signals.novelty or signals.question or signals.pending or signals.resolved)
+    opening = _opening(body) if fallback else ""
     for previous in history:
         if not isinstance(previous, dict):
             continue
@@ -40,9 +66,11 @@ def repeated_expression(body, signals, history):
         if same_point(body, prior):
             return "同一内容下已有相同表达"
         old_point = previous.get("contribution")
+        # References establish provenance. Switching the cited floor alone adds no new point.
         if old_point and same_point(signals.contribution, old_point):
-            if not signals.evidence or same_point(signals.evidence, previous.get("evidence")):
-                return "其他讨论中已表达过这个观点"
+            return "其他讨论中已表达过这个观点"
+        if opening and _same_opening(opening, _opening(prior)):
+            return "复用了已发回应的开场且没有新补充"
         if pattern and same_point(pattern, previous.get("expression_pattern")):
             if not signals.contribution or signals.novelty is not True:
                 return "近期已用过相同的表达结构"

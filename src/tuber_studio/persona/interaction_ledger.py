@@ -12,12 +12,16 @@ def _key(*parts):
     return content_hash([str(part or "") for part in parts])
 
 
-def public_proposal(store, decision, body):
+def public_proposal(store, decision, body, *, account, character):
     """Read within a caller's transaction, never initializing schema or committing it."""
-    if decision and getattr(store, "_interaction_ready", False):
+    # Delivery recovery can run before the first new decision on a reopened Store.
+    if decision and (getattr(store, "_interaction_ready", False) or store.one(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interaction_proposals'"
+    )):
         row = store.one(
-            "SELECT summary FROM interaction_proposals WHERE id=? AND body_key=?",
-            (decision, content_hash(body.strip())),
+            "SELECT p.summary FROM interaction_proposals p JOIN interaction_decisions d ON d.id=p.id "
+            "WHERE p.id=? AND p.body_key=? AND d.owner=?",
+            (decision, content_hash(body.strip()), _key(account, character)),
         )
         if row:
             return InteractionSignals.model_validate_json(row["summary"])
