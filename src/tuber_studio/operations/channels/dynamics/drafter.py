@@ -44,8 +44,11 @@ class CloseoutSubmission:
     check: Callable
 
 
-def _closeout_presentation(source_id):
-    return {"image_choice": "text_only", "link_source_ids": [source_id]}
+def _closeout_presentation(source):
+    presentation = {"image_choice": "text_only", "link_source_ids": [source["id"]]}
+    if "points" in source:
+        presentation["points"] = source["points"]
+    return presentation
 
 
 class DynamicsDrafterMixin:
@@ -140,7 +143,6 @@ class DynamicsDrafterMixin:
                     resume_binding=binding,
                     editorial_intent="排班到点只给你一次分享机会。这里的经历里，有哪件事到现在还让你惦记？"
                                      "有就从那个细节聊起，旧事有后续就说说哪里变了。没有就用 skip_reply。",
-                    source_binding=False,
                 )
             guard()
             data = guard_auto_dynamic(
@@ -150,7 +152,10 @@ class DynamicsDrafterMixin:
                 return None
             source_ids = set(data["source_ids"])
             events = [source for source in sources if source["id"] in source_ids]
-            if not events:
+            review = data.get("source_review") or data.get("mention_review")
+            if not review and audit and audit["state"] == "awaiting_review":
+                review = audit["feedback"].get("message") or "正文诊断尚待审核"
+            if not events and not review:
                 return None
             link_ids = set(data["link_source_ids"])
             snapshot = {
@@ -160,15 +165,16 @@ class DynamicsDrafterMixin:
                 "closeout_id": run["id"],
                 "events": events,
                 "references": [item for item in events if item["id"] in link_ids],
+                "points": data["points"],
             }
             data["source_ids"] = [source_id]
-            data["presentation"] = _closeout_presentation(source_id)
+            data["presentation"] = _closeout_presentation(snapshot)
             decision = self._save_decision(
-                character, False, data, [snapshot], schedule=False, account_id=run["account_id"], decide_image=False,
+                character, False, data, [snapshot], review, schedule=False, account_id=run["account_id"], decide_image=False,
                 continuation_id=audit["id"] if audit else None,
             )
-            if audit and audit["state"] == "awaiting_review":
-                self._status(decision["post_id"], "pending_review", "正文诊断尚待审核")
+            if review:
+                self._status(decision["post_id"], "pending_review", review)
             return self._post(decision["post_id"])
 
     async def publish_schedule_closeout(self, draft, scheduled_guard):
@@ -179,7 +185,7 @@ class DynamicsDrafterMixin:
             draft["status"] != "pending_review" or draft.get("attempted_at")
             or draft["updated_at"] != draft["created_at"]
             or not source.get("closeout_id") or draft["content"] != source.get("text")
-            or draft["presentation"] != _closeout_presentation(source["id"])
+            or draft.get("error") or draft["presentation"] != _closeout_presentation(source)
             or draft.get("image_ref") or draft.get("meme_id") or draft.get("comment_card")
             or operation_output_diagnostics(draft["content"])["needs_review"]
         ):

@@ -15,7 +15,7 @@ from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.app import create_app
 from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import dump
-from tuber_studio.infra.inference.responses_provider import ResponseTurn
+from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.operations.channels.dynamics import publisher
 from tuber_studio.operations.kernel import closeout_editorial
 
@@ -285,7 +285,13 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     async def draft_closeout(input, **_):
         dynamic_inputs.append(input)
         draft = "刷到《盐水实验》时，我一下想起了《本周较早的沉浮实验》。液面上那点轻轻晃动的光让我看得舍不得走。"
-        return ResponseTurn("closeout-post", (), draft, {})
+        sources = [
+            {"source_id": f"watch:{video_id}", "source_excerpt": "盐水实验", "caption_excerpt": "盐水实验"},
+            {"source_id": f"watch:{earlier_id}", "source_excerpt": "本周较早的沉浮实验", "caption_excerpt": "本周较早的沉浮实验"},
+        ]
+        return ResponseTurn("closeout-post", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": draft, "sources": sources,
+        }),), "", {})
 
     async def dynamic_text(_, text, *, before_send):
         before_send()

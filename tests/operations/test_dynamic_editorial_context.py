@@ -16,10 +16,24 @@ from tuber_studio.operations.channels.dynamics.dedup import (
     guard_auto_dynamic,
     recent_consumed_source_ids,
 )
+from tuber_studio.operations.channels.dynamics.turns import _verify_draft_sources
 
 
 def _skip():
     return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "还没想好"}),), "", {})
+
+
+@pytest.mark.parametrize("change,error", [
+    ({"source_id": "unread"}, "ID 不在本次获准取材中"),
+    ({"source_excerpt": "原素材没有这句话"}, "素材原文片段未能核对"),
+    ({"caption_excerpt": "正文没有这句话"}, "正文对应片段未能核对"),
+])
+def test_source_diagnostics_distinguish_material_and_caption(change, error):
+    source = {"id": "read", "text": "鸡蛋浮起来了"}
+    caption = "加盐后鸡蛋漂到水面。"
+    claim = {"source_id": source["id"], "source_excerpt": source["text"], "caption_excerpt": "漂到水面"} | change
+    with pytest.raises(ValueError, match=error):
+        _verify_draft_sources({"content": caption, "sources": [claim]}, caption, {source["id"]: source})
 
 
 async def test_daily_thought_can_stand_alone_skip_or_revisit_without_repeating(service):
@@ -93,7 +107,10 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
 
     async def respond(inputs, **_):
         prompts.append(json.dumps(inputs, ensure_ascii=False))
-        return ResponseTurn("first", (), first, {}) if len(prompts) == 1 else _skip()
+        return ResponseTurn("first", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": first,
+            "sources": [{"source_id": f"watch:{video}", "source_excerpt": "盐水实验", "caption_excerpt": "盐水实验"}],
+        }),), "", {}) if len(prompts) == 1 else _skip()
 
     monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
     start = time.time() - 10800
@@ -116,6 +133,60 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
     assert browsing.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 1
 
 
+@pytest.mark.parametrize("case", ["unbound", "selected", "none"])
+async def test_closeout_cites_selected_events_before_automatic_delivery(browsing, monkeypatch, case):
+    browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
+    await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
+    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": True})
+    start = time.time() - 1800
+    earlier, current = "BV1HVsm6KEWp", "BV1d8pU6xEZX"
+    caption = "《盐水实验》提醒我先把盐溶完。"
+    if case == "unbound":
+        caption += "另外，《星空观测》也挺好看。"
+    sent = []
+
+    async def respond(inputs, **options):
+        packet = json.dumps(inputs, ensure_ascii=False)
+        assert f"watch:{current}" in packet and f"watch:{earlier}" in packet
+        assert options["tool_choice"] == "required"
+        if case == "unbound":
+            return ResponseTurn("raw", (), caption, {})
+        sources = [{"source_id": f"watch:{current}", "source_excerpt": "盐水实验",
+                    "caption_excerpt": "盐水实验"}] if case == "selected" else []
+        return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": caption, "sources": sources,
+        }),), "", {})
+
+    async def publish(post_id, **kwargs):
+        sent.append(post_id)
+        return browsing.dynamics._post(post_id)
+
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
+    monkeypatch.setattr(browsing.dynamics, "publish", publish)
+    schedule = await browsing.schedules.create({
+        "kind": "duration", "duration_minutes": 30, "scope_discovery": False,
+        "closeout": {"dynamic_mode": "automatic", "video_mode": "off"},
+    }, now=start)
+    _watch(browsing, earlier, "星空观测", start - 3600)
+    _watch(browsing, current, "盐水实验", start)
+    await browsing.schedules.tick(now=start + 1800)
+    if worker := browsing.schedules.closeouts._worker:
+        await worker
+    run = browsing.schedules.closeouts.list(schedule["id"])[0]
+    if case == "none":
+        assert run["dynamic_status"] == "skipped" and not run["dynamic_id"] and not sent
+        return
+    post = browsing.dynamics._post(run["dynamic_id"])
+    assert post["content"] == caption
+    if case == "unbound":
+        assert run["dynamic_status"] == "review" and "回执" in post["error"]
+        assert not post["attempted_at"] and not sent
+    else:
+        assert sent == [post["id"]] and not post["error"]
+        assert [event["id"] for event in post["sources"][0]["events"]] == [f"watch:{current}"]
+        assert post["presentation"]["points"] == [{"source_ids": [f"watch:{current}"], "text": "盐水实验"}]
+
+
 @pytest.mark.parametrize("action", ["mention", "image", "edit", "approve", "reject", "reopen", "cancel"])
 async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_operator(browsing, monkeypatch, action):
     browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
@@ -127,7 +198,10 @@ async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_ope
     calls = []
 
     async def respond(inputs, **_):
-        return ResponseTurn("first", (), caption, {})
+        return ResponseTurn("first", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": caption,
+            "sources": [{"source_id": "watch:BV1d8pU6xEZX", "source_excerpt": "盐水实验", "caption_excerpt": "盐水实验"}],
+        }),), "", {})
 
     def quota(*args, **kwargs):
         raise SendLimitReached("稍后重试", start + 3600)

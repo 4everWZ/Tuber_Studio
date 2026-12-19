@@ -313,7 +313,7 @@ def _is_public_interaction(source: dict[str, Any]) -> bool:
 
 
 def _requires_binding(source):
-    return source.get("type") == "calendar_opportunity" or _is_public_interaction(source)
+    return source.get("type") in {"calendar_opportunity", "closeout_event"} or _is_public_interaction(source)
 
 
 def _source_evidence_text(source: dict[str, Any]) -> list[str]:
@@ -330,17 +330,20 @@ def _source_evidence_text(source: dict[str, Any]) -> list[str]:
 
 def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict]) -> list[DynamicSourceEvidence]:
     # Malformed invitations should not erase an independently verified citation.
-    submitted = CitedDraft.model_validate({k: v for k, v in arguments.items() if k != "invitations"})
+    try:
+        submitted = CitedDraft.model_validate({k: v for k, v in arguments.items() if k != "invitations"})
+    except ValidationError as error:
+        raise ValueError("动态素材回执格式无效") from error
     for claim in submitted.sources:
         source = candidates.get(claim.source_id)
-        if (
-            source is None
-            or not _nontrivial_chars(claim.source_excerpt)
-            or not _nontrivial_chars(claim.caption_excerpt)
-            or claim.caption_excerpt not in text
-            or not any(claim.source_excerpt in original for original in _source_evidence_text(source))
+        if source is None:
+            raise ValueError("动态素材 ID 不在本次获准取材中")
+        if not _nontrivial_chars(claim.source_excerpt) or not any(
+            claim.source_excerpt in original for original in _source_evidence_text(source)
         ):
-            raise ValueError("动态原稿的来源片段未能核对")
+            raise ValueError("动态素材原文片段未能核对")
+        if not _nontrivial_chars(claim.caption_excerpt) or claim.caption_excerpt not in text:
+            raise ValueError("动态正文对应片段未能核对")
     return submitted.sources
 
 
@@ -425,7 +428,6 @@ async def evaluate_native_dynamic(
     resume_binding: dict | None = None,
     history_allowed: bool = True,
     editorial_intent: str = "",
-    source_binding: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Run native multi-turn dynamic post drafting supporting grounded & standalone posts."""
     runtime = service.runtime
@@ -485,24 +487,23 @@ async def evaluate_native_dynamic(
     source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name}
     source_text = (
         "\n".join(f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format) for item in public_sources)
-        if source_binding and public_sources else _format_dynamic_sources(public_sources, **source_format)
+        if public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
     parts.append("可用公开经历与互动参考：\n" + source_text)
-    invitees = invitation_options(service, public_sources, evaluation_account, char) if source_binding else []
+    invitees = invitation_options(service, public_sources, evaluation_account, char)
     if invitees and not resume_binding:
         parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))
     parts.append(_EDITORIAL_FOCUS)
-    if source_binding and not topic:
+    if not topic and not editorial_intent:
         parts.append(_EVERYDAY_TOPICS)
     parts.append(
         "提到别人的话时说明是谁在什么地方说的，链接由工坊关联。"
         "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
     )
-    if source_binding:
-        parts.append(
-            "采用公开互动或日历作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
-            "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
-        )
+    parts.append(
+        "采用公开互动、日历或收尾事件作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
+        "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
+    )
     branch = tree.add_node(
         ContextNode(
             node_id=f"branch:dynamic_post:{uuid4().hex[:12]}",
@@ -629,10 +630,10 @@ async def evaluate_native_dynamic(
             checkpoint=coordinator.native_checkpoint(row["id"]),
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
             guard=checked_tool_guard,
-            terminal_tool=draft_tool if source_binding else None,
+            terminal_tool=draft_tool,
             require_tool=lambda: any(
                 _requires_binding(source) for source in (*public_sources, *recalled_materials.values())
-            ) if source_binding else None,
+            ),
         )
         return {
             "action": res.action,
@@ -671,8 +672,8 @@ async def evaluate_native_dynamic(
             if not review:
                 try:
                     evidence = _verify_draft_sources(arguments, text, candidates)
-                except ValueError:
-                    review = "动态素材的原文或正文片段未能核对，保留原文待审"
+                except ValueError as error:
+                    review = f"{error}，保留原文待审"
             source_ids = list(dict.fromkeys(item.source_id for item in evidence))
             if topic:
                 source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
@@ -680,7 +681,7 @@ async def evaluate_native_dynamic(
             illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
         else:
             source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
-            if source_binding and any(_requires_binding(source) for source in candidates.values()):
+            if any(_requires_binding(source) for source in candidates.values()):
                 review = "动态原稿没有结构化素材回执，保留原文待审"
         invitations = (arguments or {}).get("invitations", [])
         mentions, mention_review = [], ""
