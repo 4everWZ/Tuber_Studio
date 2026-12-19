@@ -353,7 +353,8 @@ class Runtime:
         credential = signature(account.credentials)
         pending = getattr(self, "_identity_refresh", None)
         if pending is None or pending[0] != credential or pending[1].done():
-            pending = (credential, asyncio.create_task(account.refresh()))
+            refresh = getattr(account, "refresh_for_send", account.refresh)
+            pending = (credential, asyncio.create_task(refresh()))
             self._identity_refresh = pending
         observed = await asyncio.shield(pending[1])
         if (

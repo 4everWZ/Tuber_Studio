@@ -701,6 +701,8 @@ class OperationSends:
                                         scope[0], item, sent_at=time.time(), item_bvid=item_bvid, item_scope=item_scope
                                     )
                                     self._remove(item)
+                                    # Per-item errors stay on the original draft or review record.
+                                    self.control.last_send_error = None
                             except ReconciliationPending as error:
                                 self._defer(item, error, error.next_at, "reconciliation")
                             except (SendLimitReached, DailyReplyLimitReached, httpx.TransportError, TimeoutError) as error:

@@ -17,7 +17,7 @@ from ....core.config import atomic_json
 from ....core.models import BilibiliOwner
 from ....core.validation import linked
 from ...inference.validation import validate_image
-from .client import BilibiliAccountExpired
+from .client import BilibiliAccountExpired, PlatformReadError
 from .login import BilibiliPassport, credential_value, validate_credentials
 
 AVATAR_HOSTS = {"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
@@ -545,7 +545,12 @@ class BilibiliAccount:
                 await self._renew()
             return await self._refresh_profile()
 
-    async def _refresh_profile(self):
+    async def refresh_for_send(self):
+        """Keep a transient read distinguishable from invalid credentials before a write."""
+        async with self.lock:
+            return await self._refresh_profile(for_send=True)
+
+    async def _refresh_profile(self, *, for_send=False):
         credential = dict(self.credentials)
         if not credential.get("sessdata"):
             return self.status()
@@ -553,6 +558,7 @@ class BilibiliAccount:
         if not hasattr(adapter, "account_profile"):
             return self.status() | {"error": "当前平台适配器尚未提供账号资料读取"}
         previous = self.status()
+        transient = False
         result = {
             "profile": None,
             "checked_at": None,
@@ -625,6 +631,9 @@ class BilibiliAccount:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            transient = isinstance(error, (TimeoutError, httpx.TransportError)) or (
+                isinstance(error, PlatformReadError) and error.kind == "network"
+            )
             state = "expired" if isinstance(error, BilibiliAccountExpired) else getattr(error, "kind", "")
             if state not in {"expired", "restricted"}:
                 state = "error"
@@ -662,6 +671,8 @@ class BilibiliAccount:
             self.verified_account_id = ""
             self.verified_credential = None
             self.store.set(PROFILE_CACHE_KEY, None)
+        if for_send and transient:
+            raise PlatformReadError("network", "发出前账号资料读取暂时失败，等待重新核验")
         return self.status()
 
     async def avatar_image(self):
