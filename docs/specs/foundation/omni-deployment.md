@@ -2,14 +2,18 @@
 
 Core 使用一个外部 Omni 网关和按该地址授权的普通应用凭据。模型别名由服务方提供，业务能力按实际调用核验。Core 持有角色、记忆、任务、平台许可和工具回执。服务方负责推理、排队及媒体交付。[独立服务接口](https://github.com/4everWZ/omni-avatar-api/blob/main/docs/api.md)
 
-## 首版协议与 Provider 边界
+## 协议与 Provider 边界
+
+模型更换时先用当前凭据读取各自模型卡，再验证一次实际生成。别名能列出时引擎仍可能正在启动。上下文窗口按实报容量计算，思考强度沿用服务端默认值。模型卡声明的可选强度与单次输出额度分别生效。
+
+文本与图文请求优先使用本次调用明确给出的思考设置，再取所属入口的默认值。计量、缓存和生成使用相同的模板开关。显式关闭时不附带正的思考预算。兼容接口继续支持 `chat/prompt_tokens` 和 `responses/prompt_tokens`。工具结果凭原始调用 ID 续交，切换服务后不假设旧内存会话仍存在。
 
 | 能力 | Tuber Studio 用法 |
 | --- | --- |
 | 健康与模型发现 | 通过 `GET /healthz` 和 `GET /v1/models` 核对健康与模型，使用配置的别名及模型卡实报的 `max_model_len`。实际模型、版本、窗口和可用模态在设置与诊断可查。 |
 | 前台文字与表达 | 号主 Chats、受理承接语与 `DeliveryPacket` 角色化转述使用与后台共用的文本模型 `chat_profile(omni)`（`llm-default` 别名，经 `/llm/v1/chat/completions` 流式运行，`enable_thinking=False` 并保留参数覆写能力），挂在 `OperationTurns` 最高优 `"chat"` 车道（`chat_text_generation()`）且与 Omni 解耦。 |
 | 后台任务 | 同网关的 `POST /llm/v1/responses` 承接两类工作：(1) `turn_router` 在 `OperationTurns` 最高优 `"chat"` 车道上以 `parallel_tool_calls=False`、`temperature=0.0`、`store=False` 统一执行 Chats 7 路分流与多轮指代消歧（`route_chat_turn` 原生多轮 `recent_dialogue`，有界思考 `max_output_tokens=640`、`thinking_budget_tokens=160`）以及 `omni.asr.v1` 语音指令分流（`route_voice_utterance` `thinking=False`、`max_output_tokens=256`），并在前台生成前释放车道；(2) 后台长文、带时码的图片输入与多步工具调用，工坊先持久化 `task_id` 再回发前台受理，按 `call_id` 续交实际工具结果。 |
-| 实时语音与播报 | Omni（`omni-default`，8,192 窗口）仅负责私有电话与实时音频/播报交互（Realtime 双工听、说、打断）及通过共享 `runtime.tasks`（`delegate`）转交后台，不与文字 Chats 共享原始通话转录历史。 |
+| 实时语音与播报 | Omni（`omni-default`，以当前模型卡及会话协商为准）仅负责私有电话与实时音频/播报交互（Realtime 双工听、说、打断）及通过共享 `runtime.tasks`（`delegate`）转交后台，不与文字 Chats 共享原始通话转录历史。 |
 | 离线音频转写 | 无官方 CC 字幕的视频通过 `POST /v1/audio/transcriptions` 调用独立 CPU `faster-whisper` ASR Worker（`verbose_json` 带时间戳段落），转成带时码语音转写块供后台按字幕点选故事板／关键帧；网关未启用 ASR 时自动退回原有视觉扫描，不阻塞取材。 |
 | 参考朗读 | `POST /v1/audio/speech` 接收指定台词、模型别名与授权参考音频。工坊核对原文和可播放的音频，记录实际播完。[声音与缓存](models-and-audio.md) |
 | 运营配图 | 经 L1 `OmniGatewayImageBackend`（`infra/media/image_backends/omni_gateway.py`，实现 `ImageBackendPlugin`）调用 `GET /v1/images/capabilities` 与 `POST /v1/images/jobs`，探测 `base_model`、`supported_sizes`（`[256..2048]` 多尺寸）与已挂载 LoRA `adapters`（404 旧网关自动降级为 `FLUX.2-klein` `1024x1024` 无适配器模式）；提交 `width` / `height` / `adapters` 与内联角色参考，完成后持久保存校验过的 PNG，服务侧保持 100% 角色无关、渠道无关与基座模型无关。[配图任务契约](../operations/generated-images.md) |

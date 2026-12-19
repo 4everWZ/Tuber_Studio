@@ -135,15 +135,19 @@ class APIProvider:
             self.profile_error = public_error(error)
             raise
 
+    def _thinking(self, override, *, default=None):
+        value = self.config.get("enable_thinking") if override is None else override
+        if value is not None and type(value) is not bool:
+            raise ValueError("思考设置须为布尔值或None")
+        return default if value is None else value
+
     def chat_payload(self, messages, *, enable_thinking=None):
         payload = {
             "model": self.config["model"],
             "messages": single_system_messages(provider_identity_messages(self, messages)),
         }
-        thinking = self.config.get("enable_thinking") if enable_thinking is None else enable_thinking
+        thinking = self._thinking(enable_thinking)
         if self.uses_model_card and thinking is not None:
-            if type(thinking) is not bool:
-                raise ValueError("思考设置须为布尔值或None")
             payload["chat_template_kwargs"] = {"enable_thinking": thinking}
         return payload
 
@@ -157,14 +161,14 @@ class APIProvider:
 
     async def _complete(self, messages, *, budget, summary=False, structured=False, probe=False, schema=None,
                         on_content=None, temperature=None, enable_thinking=None):
-        payload = self.chat_payload(messages, enable_thinking=enable_thinking) | {"max_tokens": budget, "stream": False}
-        if self.background and self.config.get("enable_thinking"):
+        thinking = self._thinking(enable_thinking)
+        payload = self.chat_payload(messages, enable_thinking=thinking) | {"max_tokens": budget, "stream": False}
+        if self.background and thinking:
             payload["thinking_token_budget"] = self._thinking_budget(budget)
         # Structured thinking can lose the final answer when the gateway
         # suppresses its separate reasoning field. Consumers read only content.
         if self.uses_model_card and not self.background:
-            thinking = payload.get("chat_template_kwargs", {}).get("enable_thinking") is True
-            payload["include_reasoning"] = structured and thinking
+            payload["include_reasoning"] = structured and thinking is True
         if not probe:
             payload["temperature"] = temperature if temperature is not None else self.config.get(
                 "summary_temperature" if summary else "temperature", 0.2 if summary else 0.7
@@ -241,9 +245,11 @@ class APIProvider:
             settle_generation(reservation, usage)
         return message.get("content"), count
 
-    async def count_tokens(self, messages):
+    async def count_tokens(self, messages, *, enable_thinking=None):
+        thinking = self._thinking(enable_thinking)
         await self.ensure_capacity()
-        normalized = single_system_messages(provider_identity_messages(self, messages))
+        payload = self.chat_payload(messages, enable_thinking=thinking)
+        normalized = payload["messages"]
         has_images = _has_image_parts(normalized)
         has_prompt_token_endpoint = bool(self.config.get("prompt_token_endpoint"))
         if self.background and not (has_images and self.uses_model_card and has_prompt_token_endpoint) and any(
@@ -251,23 +257,25 @@ class APIProvider:
         ):
             raise ValueError("后台 Chat 仅计量文本，图像须使用后台 Responses")
         digest = hashlib.sha256(
-            json.dumps(normalized, ensure_ascii=False, sort_keys=True).encode()
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
         async with self.count_lock:
             if digest in self.counts:
                 self.counts.move_to_end(digest)
                 return self.counts[digest]
             if has_images and self.uses_model_card and has_prompt_token_endpoint:
-                count = await count_image_prompt_tokens(self.client, self.config["model"], normalized)
+                count = await count_image_prompt_tokens(
+                    self.client, self.config["model"], normalized, enable_thinking=thinking
+                )
             elif has_prompt_token_endpoint and all(isinstance(message.get("content"), str) for message in normalized):
                 result = await response_json(
-                    self.client, "POST", "chat/prompt_tokens", payload=self.chat_payload(normalized), timeout=10,
+                    self.client, "POST", "chat/prompt_tokens", payload=payload, timeout=10,
                 )
                 count = result.get("count")
                 if type(count) is not int or count < 1:
                     raise ValueError("推理端未返回有效的文本 token 计数")
             else:
-                _, count = await self._complete(normalized, budget=1, probe=True)
+                _, count = await self._complete(normalized, budget=1, probe=True, enable_thinking=thinking)
             self.counts[digest] = count
             if len(self.counts) > 64:
                 self.counts.popitem(last=False)
@@ -298,7 +306,8 @@ class APIProvider:
 
     async def generate(self, messages, character, event_id, source_text=None, *, enable_thinking: bool | None = None):
         budget = self.config.get("max_tokens", 1024)
-        count = await self.count_tokens(messages)
+        enable_thinking = self._thinking(enable_thinking)
+        count = await self.count_tokens(messages, enable_thinking=enable_thinking)
         if count + budget > self.capacity_window:
             raise ContextWindowExceeded("输入超出API窗口预算；禁止静默丢弃历史")
         reservation = self._reserve_counted(count, budget)
@@ -321,19 +330,16 @@ class APIProvider:
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("文本输出预算须为正整数")
         normalized = single_system_messages(provider_identity_messages(self, messages))
-        if _has_image_parts(normalized) and self.uses_model_card:
-            count = await self.count_tokens(messages)
-            if use_remaining_window:
-                max_tokens = min(max_tokens, self.capacity_window - count)
-            if max_tokens < 1 or count + max_tokens > self.capacity_window:
-                raise ContextWindowExceeded("文本输入超出API窗口预算；禁止静默丢弃数据")
-            if on_stage:
-                on_stage("generating")
-            thinking = self.config.get("enable_thinking") if enable_thinking is None else enable_thinking
-            if thinking is None:
-                thinking = False
-            elif type(thinking) is not bool:
-                raise ValueError("思考设置须为布尔值或None")
+        image_prompt = self.uses_model_card and _has_image_parts(normalized)
+        thinking = self._thinking(enable_thinking, default=False if image_prompt else None)
+        count = await self.count_tokens(messages, enable_thinking=thinking)
+        if use_remaining_window:
+            max_tokens = min(max_tokens, self.capacity_window - count)
+        if max_tokens < 1 or count + max_tokens > self.capacity_window:
+            raise ContextWindowExceeded("文本输入超出API窗口预算；禁止静默丢弃数据")
+        if on_stage:
+            on_stage("generating")
+        if image_prompt:
             resolved_temp = temperature if temperature is not None else self.config.get("temperature")
             timeout = self.config.get("prefill_timeout_seconds", 600)
             content, usage = await generate_image_text(
@@ -359,17 +365,10 @@ class APIProvider:
             if type(actual_prompt) is int and actual_prompt > 0:
                 self.last_tokens = actual_prompt
             return content
-        count = await self.count_tokens(messages)
-        if use_remaining_window:
-            max_tokens = min(max_tokens, self.capacity_window - count)
-        if max_tokens < 1 or count + max_tokens > self.capacity_window:
-            raise ContextWindowExceeded("文本输入超出API窗口预算；禁止静默丢弃数据")
-        if on_stage:
-            on_stage("generating")
         reservation = self._reserve_counted(count, max_tokens)
         content, actual = await self._complete(
             messages, budget=max_tokens, on_content=on_content, temperature=temperature,
-            enable_thinking=enable_thinking,
+            enable_thinking=thinking,
         )
         if actual + max_tokens > self.capacity_window:
             raise ContextWindowExceeded("API文本实际计量超窗；未采用结果")
@@ -412,9 +411,10 @@ class APIProvider:
         messages = self.prepare_json_messages(messages, schema, max_tokens=max_tokens)
         parts = [part for message in messages if isinstance(message["content"], list) for part in message["content"]]
         if self.background and any(part.get("type") != "text" for part in parts):
+            thinking = self._thinking(enable_thinking, default=True)
             value, self.last_usage = await generate_image_json(
                 self.client, self.config["model"], messages, schema, max_tokens,
-                thinking_tokens=self._thinking_budget(max_tokens),
+                enable_thinking=thinking, thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
             )
             self.last_finish_reason = "stop"
             self.last_content = json.dumps(value, ensure_ascii=False)
@@ -426,7 +426,8 @@ class APIProvider:
                 if isinstance(message["content"], list) else message
                 for message in messages
             ]
-        count = await self.count_tokens(messages)
+        enable_thinking = self._thinking(enable_thinking)
+        count = await self.count_tokens(messages, enable_thinking=enable_thinking)
         requested_output = max_tokens
         if use_remaining_window:
             max_tokens = min(max_tokens, self.capacity_window - count)

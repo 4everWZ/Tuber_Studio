@@ -183,6 +183,7 @@ async def test_api_provider_routes_multimodal_count_and_text_to_responses(settin
     assert prompt_token_payload is not None
     assert prompt_token_payload["model"] == "llm-default"
     assert prompt_token_payload["store"] is False
+    assert prompt_token_payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert prompt_token_payload["input"][1]["content"] == [
         {"type": "input_text", "text": "看看这张图里有什么？"},
         {"type": "input_image", "image_url": TINY_PNG_URI, "detail": "auto"},
@@ -194,6 +195,55 @@ async def test_api_provider_routes_multimodal_count_and_text_to_responses(settin
     assert resp_payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert "thinking_token_budget" not in resp_payload
     assert resp_payload["temperature"] == 0.3
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_multimodal_override_matches_preflight_and_metered_json(settings, runtime, enabled):
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((request.url.path.rsplit("/", 1)[-1], body))
+        if request.url.path.endswith("/prompt_tokens"):
+            return httpx.Response(200, json={"count": 100 if body["chat_template_kwargs"]["enable_thinking"] else 80})
+        return httpx.Response(200, json={
+            "id": "resp_image", "status": "completed",
+            "output": [{"type": "message", "status": "completed", "role": "assistant",
+                        "content": [{"type": "output_text", "text": '{"ok":true}'}]}],
+            "usage": {"input_tokens": 100 if enabled else 80, "output_tokens": 4},
+        })
+
+    provider = APIProvider(settings.data["omni"] | {
+        "enable_thinking": not enabled, "context_source": "model_card",
+        "prompt_token_endpoint": True, "thinking_token_limit": 13,
+    }, background=True)
+    provider.adopt_context_window(40960)
+    await provider.close()
+    messages = _multimodal_messages()
+    row, _ = runtime.browsing_repository.create_round(
+        "image-meter", runtime.character, BrowsingPolicy().model_dump(), 0, True
+    )
+    async with httpx.AsyncClient(base_url="https://api.test/v1/", transport=httpx.MockTransport(handler)) as client:
+        provider.client = client
+        assert await provider.count_tokens(messages) == (80 if enabled else 100)
+        await provider.generate_text(messages, max_tokens=128, enable_thinking=enabled)
+        assert await provider.count_tokens(messages, enable_thinking=enabled) == (100 if enabled else 80)
+        with GenerationMeter(runtime.browsing_repository, row["id"]):
+            result = await provider.generate_json(
+                messages, {"type": "object"}, max_tokens=128, enable_thinking=enabled
+            )
+    assert result == {"ok": True}
+    assert [path for path, _ in calls] == [
+        "prompt_tokens", "prompt_tokens", "responses", "prompt_tokens", "responses"
+    ]
+    assert calls[1][1]["input"] == calls[2][1]["input"]
+    assert calls[3][1] == calls[4][1]
+    for _, body in calls[1:]:
+        assert body["chat_template_kwargs"] == {"enable_thinking": enabled}
+        if enabled and "max_output_tokens" in body:
+            assert body["thinking_token_budget"] == 13
+        else:
+            assert "thinking_token_budget" not in body
 
 
 async def test_api_provider_keeps_text_only_messages_on_chat_completions(settings, monkeypatch):

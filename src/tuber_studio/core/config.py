@@ -32,7 +32,7 @@ def responses_profile(omni):
 
 
 def chat_profile(omni):
-    """Foreground text chat shares the fast 9B model on /llm/v1 with thinking disabled."""
+    """Foreground chat shares the configured text engine with thinking off by default."""
     profile = responses_profile(omni)
     return omni | {
         "base_url": profile["base_url"],

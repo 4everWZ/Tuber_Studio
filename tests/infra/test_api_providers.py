@@ -134,6 +134,48 @@ async def test_external_provider_uses_bearer_and_real_usage_without_broker_heade
         await provider.close()
 
 
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("endpoint", [False, True])
+async def test_chat_override_matches_meter_cache_probe_and_both_structured_paths(
+    settings, transport, store, background, endpoint
+):
+    captured, state = transport
+    state.update(model_card={"max_model_len": 40960})
+    provider = APIProvider(
+        settings.data["omni"] | {
+            "model": "remote-model", "context_source": "model_card", "prompt_token_endpoint": endpoint,
+            "enable_thinking": True, "thinking_token_limit": 17,
+        },
+        background=background,
+    )
+    messages = [{"role": "user", "content": "看看这条消息"}]
+    try:
+        assert await provider.count_tokens(messages) == 120
+        state["count"] = 96
+        await provider.generate_text(messages, max_tokens=128, enable_thinking=False)
+        assert await provider.count_tokens(messages, enable_thinking=False) == 96
+        assert await provider.count_tokens(messages) == 120
+        provider.config["enable_thinking"] = False
+        await provider.generate(messages, store.character(), "event", enable_thinking=True)
+        provider.config["enable_thinking"] = True
+        await provider.generate_json(messages, {"type": "object"}, max_tokens=128, enable_thinking=False)
+    finally:
+        await provider.close()
+    posts = [json.loads(request.content) for request in captured if request.method == "POST"]
+    assert [post["chat_template_kwargs"]["enable_thinking"] for post in posts] == [
+        True, False, False, True, False, False
+    ]
+    assert posts[0]["messages"] == posts[1]["messages"] == posts[2]["messages"] == posts[3]["messages"]
+    assert posts[4]["messages"] == posts[5]["messages"]
+    for post in posts:
+        if not post["chat_template_kwargs"]["enable_thinking"] or not background:
+            assert "thinking_token_budget" not in post
+    if background:
+        assert posts[3]["thinking_token_budget"] == 17
+    else:
+        assert posts[3]["include_reasoning"] and not posts[5]["include_reasoning"]
+
+
 @pytest.mark.parametrize("thinking", [True, False])
 async def test_live_structured_reply_reads_only_visible_content(settings, store, transport, thinking):
     captured, state = transport

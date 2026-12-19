@@ -152,10 +152,16 @@ def _convert_multimodal_messages(messages):
     return items
 
 
-async def count_image_prompt_tokens(client, model, messages):
+def _image_payload(model, messages, enable_thinking):
+    payload = {"model": model, "input": _convert_multimodal_messages(messages), "store": False}
+    if enable_thinking is not None:
+        payload["chat_template_kwargs"] = {"enable_thinking": bool(enable_thinking)}
+    return payload
+
+
+async def count_image_prompt_tokens(client, model, messages, *, enable_thinking=None):
     """Count prompt tokens for image-bearing messages via POST responses/prompt_tokens."""
-    items = _convert_multimodal_messages(messages)
-    payload = {"model": model, "input": items, "store": False}
+    payload = _image_payload(model, messages, enable_thinking)
     measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=10)
     count = measured.get("count")
     if type(count) is not int or count < 1:
@@ -221,14 +227,8 @@ async def generate_image_text(
     timeout=None,
 ):
     """Generate visible natural text for multimodal messages via POST responses (SSE when on_content is set)."""
-    items = _convert_multimodal_messages(messages)
-    payload = {
-        "model": model,
-        "input": items,
-        "store": False,
-        "max_output_tokens": max_tokens,
-        "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},
-    }
+    payload = _image_payload(model, messages, enable_thinking)
+    payload["max_output_tokens"] = max_tokens
     if enable_thinking:
         payload["thinking_token_budget"] = (
             thinking_tokens
@@ -281,15 +281,14 @@ async def generate_image_text(
     return text, tokens
 
 
-async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens):
+async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens, enable_thinking=True):
     """Read already bounded inline images through the background renderer."""
-    items = _convert_multimodal_messages(messages)
-    payload = {
-        "model": model, "input": items, "store": False, "max_output_tokens": max_tokens,
-        "chat_template_kwargs": {"enable_thinking": True},
-        "thinking_token_budget": thinking_tokens,
+    payload = _image_payload(model, messages, enable_thinking) | {
+        "max_output_tokens": max_tokens,
         "text": {"format": {"type": "json_schema", "name": "frame_observation", "schema": schema, "strict": True}},
     }
+    if enable_thinking:
+        payload["thinking_token_budget"] = thinking_tokens
     await prepare_model_request()
     reservation = None
     if current_meter.get() is not None:
