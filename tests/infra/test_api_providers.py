@@ -9,7 +9,13 @@ from tuber_studio.agent.chat import OperatorChat
 from tuber_studio.core.errors import ContextWindowExceeded, IncompleteCompaction
 from tuber_studio.core.meter import GenerationMeter
 from tuber_studio.core.turns import operation_ticket
-from tuber_studio.infra.inference.api_providers import APIProvider, create_llm
+from tuber_studio.infra.inference.api_providers import (
+    APIProvider,
+    create_chat_llm,
+    create_llm,
+    create_operation_llm,
+)
+from tuber_studio.infra.inference.reasoning import effort_scope
 from tuber_studio.operations.kernel.models import BrowsingPolicy
 from tuber_studio.operations.kernel.turns import OperationTurns
 
@@ -132,6 +138,33 @@ async def test_external_provider_uses_bearer_and_real_usage_without_broker_heade
             assert b"internal-must-not-leak" not in request.content
     finally:
         await provider.close()
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_chat_effort_template_and_count_cache_follow_each_task(settings, transport, background):
+    captured, state = transport
+    state.update(model_card={"max_model_len": 40960, "reasoning_efforts": ["medium", "high"]}, text="ok")
+    settings.data["omni"].update(responses_model="remote-model", context_source="model_card", prompt_token_endpoint=True)
+    provider = create_operation_llm(settings) if background else create_chat_llm(settings)
+    messages = [{"role": "user", "content": "same input"}]
+    try:
+        await provider.generate_text_stream(messages, max_tokens=128)
+        assert await provider.reasoning_levels() == ("medium", "high")
+        with effort_scope("medium"):
+            state["count"] = 99
+            await provider.generate_text(messages, max_tokens=128)
+            assert await provider.count_tokens(messages) == 99
+        assert await provider.count_tokens(messages) == 120
+        with effort_scope("xhigh"):
+            await provider.generate_text(messages, max_tokens=128)
+        await provider.generate_text(messages, max_tokens=128, enable_thinking=False)
+    finally:
+        await provider.close()
+    bodies = [json.loads(request.content) for request in captured if request.method == "POST"]
+    assert [body.get("reasoning_effort") for body in bodies] == ["high", "high", "medium", "medium", *([None] * 4)]
+    assert all(body["chat_template_kwargs"]["enable_thinking"] for body in bodies[:-2])
+    assert all(not body["chat_template_kwargs"]["enable_thinking"] for body in bodies[-2:])
+    assert all("thinking_token_budget" not in body for body in bodies[-2:])
 
 
 @pytest.mark.parametrize("background", [False, True])

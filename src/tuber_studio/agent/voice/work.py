@@ -93,7 +93,7 @@ async def classify(binding, words: str, tasks: list[dict]) -> VoicePlan:
                 parallel_tool_calls=False,
                 max_output_tokens=256,
                 store=False,
-                thinking=False,
+                thinking=True,
                 temperature=0.0,
             )
     if len(reply.calls) != 1:

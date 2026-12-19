@@ -39,7 +39,7 @@ async def test_isolated_chat_and_responses_wire(tmp_path, monkeypatch, behavior)
             content = body["messages"][-1]["content"]
             if "structured_outputs" not in body and "response_format" not in body:
                 assert body["model"] == "llm-default"
-                assert body["chat_template_kwargs"]["enable_thinking"] is False
+                assert body["chat_template_kwargs"]["enable_thinking"] is True
                 chat_stages.append("front_ack")
                 result = {"choices": [{"finish_reason": "stop", "message": {"content": "好的，已经交给后台处理，结果会回到这里。"}}],
                           "usage": {"prompt_tokens": 128}}

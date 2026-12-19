@@ -185,8 +185,14 @@ async def test_background_vision_limits_thinking_and_distinguishes_request_timeo
     def handle(request):
         name = request.url.path.rsplit("/", 1)[-1]
         if name == "models":
-            return httpx.Response(200, json={"data": [{"id": CONFIG["model"], "max_model_len": 262144}]})
+            return httpx.Response(200, json={"data": [
+                {"id": CONFIG["model"], "max_model_len": 262144, "reasoning_efforts": ["low", "high"]}
+            ]})
         body = json.loads(request.content)
+        if "input" in body:
+            assert body["reasoning"] == {"effort": "high"}
+        else:
+            assert body["reasoning_effort"] == "high"
         if name == "prompt_tokens":
             return httpx.Response(200, json={"count": 100})
         routes.append(name)

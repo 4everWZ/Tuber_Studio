@@ -30,6 +30,8 @@ from .providers import (
     single_system_messages,
     validate_reply,
 )
+from .reasoning import card_efforts
+from .reasoning_wire import reasoning_options
 from .responses_provider import (
     count_image_prompt_tokens,
     generate_image_json,
@@ -76,6 +78,7 @@ class APIProvider:
         self.last_tokens = self.server_tokens = None
         self.profile_error = None
         self.uses_model_card = config.get("context_source") == "model_card"
+        self.reasoning_efforts = ()
         self.window_observed_at = None
         if self.uses_model_card:
             self.capacity_source = "model_card"
@@ -84,6 +87,15 @@ class APIProvider:
 
     async def close(self):
         await self.client.aclose()
+
+    def adopt_model_card(self, card):
+        self.adopt_context_window(card.get("max_model_len"))
+        self.reasoning_efforts = card_efforts(card)
+
+    async def reasoning_levels(self) -> tuple[str, ...]:
+        if self.uses_model_card:
+            await self.ensure_capacity()
+        return self.reasoning_efforts
 
     def adopt_context_window(self, window):
         if not self.uses_model_card or type(window) is not int or not 4096 <= window <= 2_147_483_647:
@@ -108,9 +120,10 @@ class APIProvider:
             if refresh or self.window_observed_at is None or time.monotonic() - self.window_observed_at >= 30:
                 try:
                     card = await inference_model_card(self.client, self.config["model"])
-                    self.adopt_context_window(card.get("max_model_len"))
+                    self.adopt_model_card(card)
                 except Exception as error:
                     self.server_tokens = self.window_observed_at = None
+                    self.reasoning_efforts = ()
                     self.capacity_verified = False
                     self.profile_error = public_error(error)
                     self.counts.clear()
@@ -147,8 +160,8 @@ class APIProvider:
             "messages": single_system_messages(provider_identity_messages(self, messages)),
         }
         thinking = self._thinking(enable_thinking)
-        if self.uses_model_card and thinking is not None:
-            payload["chat_template_kwargs"] = {"enable_thinking": thinking}
+        if self.uses_model_card:
+            payload.update(reasoning_options(thinking, self.reasoning_efforts))
         return payload
 
     def _reserve_counted(self, count, output):
@@ -265,7 +278,8 @@ class APIProvider:
                 return self.counts[digest]
             if has_images and self.uses_model_card and has_prompt_token_endpoint:
                 count = await count_image_prompt_tokens(
-                    self.client, self.config["model"], normalized, enable_thinking=thinking
+                    self.client, self.config["model"], normalized, enable_thinking=thinking,
+                    reasoning_efforts=self.reasoning_efforts,
                 )
             elif has_prompt_token_endpoint and all(isinstance(message.get("content"), str) for message in normalized):
                 result = await response_json(
@@ -331,7 +345,7 @@ class APIProvider:
             raise ValueError("文本输出预算须为正整数")
         normalized = single_system_messages(provider_identity_messages(self, messages))
         image_prompt = self.uses_model_card and _has_image_parts(normalized)
-        thinking = self._thinking(enable_thinking, default=False if image_prompt else None)
+        thinking = self._thinking(enable_thinking, default=True if image_prompt else None)
         count = await self.count_tokens(messages, enable_thinking=thinking)
         if use_remaining_window:
             max_tokens = min(max_tokens, self.capacity_window - count)
@@ -348,6 +362,7 @@ class APIProvider:
                 normalized,
                 max_tokens,
                 enable_thinking=thinking,
+                reasoning_efforts=self.reasoning_efforts,
                 thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
                 temperature=resolved_temp,
                 on_content=on_content,
@@ -378,7 +393,7 @@ class APIProvider:
         return content
 
     async def generate_text_stream(self, messages, *, max_tokens, on_content=None, on_stage=None,
-                                   temperature=None, enable_thinking: bool | None = False):
+                                   temperature=None, enable_thinking: bool | None = None):
         """Stream visible natural text honoring the provider window budget."""
         return await self.generate_text(
             messages, max_tokens=max_tokens, on_content=on_content, on_stage=on_stage,
@@ -415,6 +430,7 @@ class APIProvider:
             value, self.last_usage = await generate_image_json(
                 self.client, self.config["model"], messages, schema, max_tokens,
                 enable_thinking=thinking, thinking_tokens=self._thinking_budget(max_tokens) if thinking else None,
+                reasoning_efforts=await self.reasoning_levels() if thinking else (),
             )
             self.last_finish_reason = "stop"
             self.last_content = json.dumps(value, ensure_ascii=False)

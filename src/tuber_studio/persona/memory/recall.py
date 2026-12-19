@@ -311,7 +311,7 @@ class RecallSession:
                 tools=tools,
                 max_output_tokens=1024,
                 store=False,
-                thinking=False,
+                thinking=True,
                 tool_choice="required",
                 instructions=(
                     "用工具完成当前查找。按话题找时传 topic 即可。日期、视频、评论楼和来源 ID"

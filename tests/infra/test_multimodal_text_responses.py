@@ -217,7 +217,7 @@ async def test_multimodal_override_matches_preflight_and_metered_json(settings, 
         "enable_thinking": not enabled, "context_source": "model_card",
         "prompt_token_endpoint": True, "thinking_token_limit": 13,
     }, background=True)
-    provider.adopt_context_window(40960)
+    provider.adopt_model_card({"max_model_len": 40960, "reasoning_efforts": ["low", "high"]})
     await provider.close()
     messages = _multimodal_messages()
     row, _ = runtime.browsing_repository.create_round(
@@ -240,6 +240,7 @@ async def test_multimodal_override_matches_preflight_and_metered_json(settings, 
     assert calls[3][1] == calls[4][1]
     for _, body in calls[1:]:
         assert body["chat_template_kwargs"] == {"enable_thinking": enabled}
+        assert body.get("reasoning") == ({"effort": "high"} if enabled else None)
         if enabled and "max_output_tokens" in body:
             assert body["thinking_token_budget"] == 13
         else:

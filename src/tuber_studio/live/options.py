@@ -237,19 +237,13 @@ class LiveLookup:
         config = getattr(provider, "config", None) or {}
         maximum = config.get("max_tokens", 160)
         generate = getattr(provider, "generate_live_json", None) or provider.generate_json
-        gen_kwargs: dict[str, Any] = {"max_tokens": maximum}
-        try:
-            if "enable_thinking" in inspect.signature(generate).parameters:
-                gen_kwargs["enable_thinking"] = False
-        except (TypeError, ValueError):
-            pass
         request = await generate(
             [*messages, {
                 "role": "system",
                 "content": "直接回复当前弹幕，或先选一项取材。" + "".join(instructions),
             }],
             {"type": "object", "oneOf": choices},
-            **gen_kwargs,
+            max_tokens=maximum,
         )
         if isinstance(request, dict) and (
             "status" in request
@@ -278,7 +272,7 @@ class LiveLookup:
                     + "避免直接输出如 23:30 冒号时刻、百分比符号或英文插件 ID。）",
                 }],
                 second_schema,
-                **gen_kwargs,
+                max_tokens=maximum,
             )
         if allow_skip and isinstance(request, dict) and request.get("skip") is True:
             return LiveSkipDecision.model_validate(request)

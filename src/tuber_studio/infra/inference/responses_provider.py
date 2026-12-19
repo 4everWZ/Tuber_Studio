@@ -1,8 +1,13 @@
 """Background language-model turns. The caller owns tools, history and side effects."""
 
+import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass
+from weakref import WeakKeyDictionary
+
+import httpx
 
 from ...core.meter import current_meter, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
@@ -22,6 +27,8 @@ from .http_api import (
     response_json,
 )
 from .providers import parse_json_object
+from .reasoning import card_efforts
+from .reasoning_wire import reasoning_options
 
 
 @dataclass(frozen=True)
@@ -152,16 +159,14 @@ def _convert_multimodal_messages(messages):
     return items
 
 
-def _image_payload(model, messages, enable_thinking):
+def _image_payload(model, messages, enable_thinking, reasoning_efforts):
     payload = {"model": model, "input": _convert_multimodal_messages(messages), "store": False}
-    if enable_thinking is not None:
-        payload["chat_template_kwargs"] = {"enable_thinking": bool(enable_thinking)}
-    return payload
+    return payload | reasoning_options(enable_thinking, reasoning_efforts, responses=True)
 
 
-async def count_image_prompt_tokens(client, model, messages, *, enable_thinking=None):
+async def count_image_prompt_tokens(client, model, messages, *, enable_thinking=None, reasoning_efforts=()):
     """Count prompt tokens for image-bearing messages via POST responses/prompt_tokens."""
-    payload = _image_payload(model, messages, enable_thinking)
+    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts)
     measured = await response_json(client, "POST", "responses/prompt_tokens", payload=payload, timeout=10)
     count = measured.get("count")
     if type(count) is not int or count < 1:
@@ -220,14 +225,15 @@ async def generate_image_text(
     messages,
     max_tokens,
     *,
-    enable_thinking=False,
+    enable_thinking=True,
     thinking_tokens=None,
+    reasoning_efforts=(),
     temperature=None,
     on_content=None,
     timeout=None,
 ):
     """Generate visible natural text for multimodal messages via POST responses (SSE when on_content is set)."""
-    payload = _image_payload(model, messages, enable_thinking)
+    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts)
     payload["max_output_tokens"] = max_tokens
     if enable_thinking:
         payload["thinking_token_budget"] = (
@@ -281,9 +287,10 @@ async def generate_image_text(
     return text, tokens
 
 
-async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens, enable_thinking=True):
+async def generate_image_json(client, model, messages, schema, max_tokens, *, thinking_tokens,
+                              enable_thinking=True, reasoning_efforts=()):
     """Read already bounded inline images through the background renderer."""
-    payload = _image_payload(model, messages, enable_thinking) | {
+    payload = _image_payload(model, messages, enable_thinking, reasoning_efforts) | {
         "max_output_tokens": max_tokens,
         "text": {"format": {"type": "json_schema", "name": "frame_observation", "schema": schema, "strict": True}},
     }
@@ -313,16 +320,54 @@ async def generate_image_json(client, model, messages, schema, max_tokens, *, th
     return parse_json_object(_turn(data, set(), max_tokens).text), tokens
 
 
+class _ModelCard:
+    """Short-lived capability snapshot shared by a settings object's per-turn clients."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.expires = 0
+        self.window = None
+        self.efforts = ()
+
+    async def refresh(self, client, model):
+        async with self.lock:
+            if time.monotonic() < self.expires:
+                return
+            try:
+                card = await inference_model_card(client, model)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in {404, 405, 501}:
+                    raise
+                card = {}
+            self.window = card.get("max_model_len")
+            self.efforts = card_efforts(card)
+            self.expires = time.monotonic() + 30
+
+
+_settings_cards = WeakKeyDictionary()
+
+
 class ResponsesClient:
-    def __init__(self, config, api_key=None):
+    def __init__(self, config, api_key=None, *, model_card=False):
         self.config = ResponsesConfig.model_validate(config)
         self.client = api_client(self.config.model_dump(), api_key)
-        self._context_window = None
+        self._discover_card = model_card
+        self._card = _ModelCard()
         self._last_token_count = None
 
     @classmethod
     def from_settings(cls, settings):
-        return cls(settings.responses_config, settings.provider_key("omni"))
+        discover = settings.data["omni"].get("context_source") == "model_card"
+        key = settings.provider_key("omni")
+        instance = cls(settings.responses_config, key, model_card=discover)
+        if discover:
+            binding = (instance.config.base_url, instance.config.model, hash(key))
+            previous = _settings_cards.get(settings)
+            if previous and previous[0] == binding:
+                instance._card = previous[1]
+            else:
+                _settings_cards[settings] = binding, instance._card
+        return instance
 
     async def __aenter__(self):
         return self
@@ -337,16 +382,19 @@ class ResponsesClient:
         """Return the validated wire response to a caller managing its own history."""
         return (await self.create(**options)).raw
 
-    async def context_window(self):
-        if self._context_window is None:
-            card = await inference_model_card(self.client, self.config.model)
-            size = card.get("max_model_len")
-            if type(size) is not int or size < 4096:
-                raise ValueError("后台 Responses 服务未实报可用上下文窗口")
-            self._context_window = size
-        return self._context_window
+    async def reasoning_levels(self) -> tuple[str, ...]:
+        await self._card.refresh(self.client, self.config.model)
+        self._discover_card = True
+        return self._card.efforts
 
-    def _request_payload(
+    async def context_window(self):
+        await self.reasoning_levels()
+        size = self._card.window
+        if type(size) is not int or size < 4096:
+            raise ValueError("后台 Responses 服务未实报可用上下文窗口")
+        return size
+
+    async def _request_payload(
         self, input, *, tools=(), previous_response_id=None, instructions=None, max_output_tokens=None,
         tool_choice=None, parallel_tool_calls: bool | None = None, store=True, thinking=True,
         thinking_budget_tokens=None, temperature: float | None = None,
@@ -362,9 +410,11 @@ class ResponsesClient:
             if not tool["name"].strip() or tool["name"] in names:
                 raise ValueError("Responses 工具名不能为空或重复")
             names.add(tool["name"])
+        if thinking and self._discover_card:
+            await self.reasoning_levels()
         payload = {"model": self.config.model, "input": input, "tools": definitions,
-                   "max_output_tokens": budget, "store": store,
-                   "chat_template_kwargs": {"enable_thinking": thinking}}
+                   "max_output_tokens": budget, "store": store}
+        payload.update(reasoning_options(thinking, self._card.efforts, responses=True))
         if thinking:
             default_thinking = thinking_budget(budget)
             payload["thinking_token_budget"] = (
@@ -385,7 +435,7 @@ class ResponsesClient:
         return payload, names
 
     async def count_input_tokens(self, input, **options):
-        payload, _ = self._request_payload(input, **options)
+        payload, _ = await self._request_payload(input, **options)
         return await self._measure(payload)
 
     async def _measure(self, payload):
@@ -399,7 +449,7 @@ class ResponsesClient:
         return count
 
     async def create(self, input, *, defer_queue_busy=True, **options):
-        payload, names = self._request_payload(input, **options)
+        payload, names = await self._request_payload(input, **options)
         budget = payload["max_output_tokens"]
         await prepare_model_request()
         reservation = None

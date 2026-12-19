@@ -486,7 +486,7 @@ async def test_voice_utterance_uses_unified_background_router(settings, monkeypa
     assert plan == private_call_work.VoicePlan(action="delegate", quote="帮我查一下今天的日志", task_id=None)
     assert entered_chat_lane
     req, = captured
-    assert req["thinking"] is False
+    assert req["thinking"] is True
     assert req["parallel_tool_calls"] is False
     assert req["max_output_tokens"] == 256
     assert req["temperature"] == 0.0

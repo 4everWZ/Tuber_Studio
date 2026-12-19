@@ -16,6 +16,7 @@ from tuber_studio.infra.inference.http_api import (
     response_json,
 )
 from tuber_studio.infra.inference.providers import read_chat_stream
+from tuber_studio.infra.inference.reasoning import effort_scope
 from tuber_studio.infra.inference.responses_provider import ResponsesClient, thinking_budget
 
 TOOL = {"type": "function", "name": "lookup", "description": "Read the status of a ticket.",
@@ -30,6 +31,55 @@ def call_item(call_id, ticket):
 
 def completed(output):
     return {"id": "resp_first", "status": "completed", "output": output}
+
+
+async def test_settings_responses_discovers_effort_once_across_counts_tools_and_clients(settings, monkeypatch):
+    requests = []
+    settings.data["omni"].update(base_url="https://api.test/v1", context_source="model_card", responses_model="worker")
+
+    def serve(request):
+        path = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content) if request.content else {}
+        requests.append((path, body))
+        if path == "models":
+            return httpx.Response(200, json={"data": [
+                {"id": "other", "reasoning_efforts": []},
+                {"id": "worker", "max_model_len": 65536, "reasoning_efforts": ["medium", "high"]},
+            ]})
+        if path == "prompt_tokens":
+            return httpx.Response(200, json={"count": 10 if body["reasoning"]["effort"] == "medium" else 12})
+        return httpx.Response(200, json=completed(
+            [call_item("first", "A")] if body["tools"] else
+            [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]
+        ))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**(kw | {"transport": httpx.MockTransport(serve)})))
+    async with ResponsesClient.from_settings(settings) as client:
+        turn = await client.create("first", tools=[TOOL])
+        assert (await client.submit_results(turn, {"first": "ok"})).text == "ok"
+        assert await client.context_window() == 65536
+        assert await client.reasoning_levels() == ("medium", "high")
+    async with ResponsesClient.from_settings(settings) as client:
+        with effort_scope("medium"):
+            assert await client.count_input_tokens("same") == 10
+            await client.create("same")
+        assert await client.count_input_tokens("same") == 12
+        await client.create("same", thinking=False)
+    assert [path for path, _ in requests] == [
+        "models", "responses", "responses", "prompt_tokens", "responses", "prompt_tokens", "responses"
+    ]
+    assert [body["reasoning"]["effort"] for _, body in requests[1:-1]] == ["high", "high", "medium", "medium", "high"]
+    assert requests[3][1] == requests[4][1]
+    disabled = requests[-1][1]
+    assert disabled["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning" not in disabled and "thinking_token_budget" not in disabled
+    settings.data["omni"]["responses_model"] = "other"
+    async with ResponsesClient.from_settings(settings) as client:
+        await client.create("legacy")
+    assert requests[-2][0] == "models"
+    assert requests[-1][1]["chat_template_kwargs"] == {"enable_thinking": True}
+    assert "reasoning" not in requests[-1][1]
 
 
 async def test_real_http_roundtrip_uses_scoped_key_budget_and_all_call_ids(settings):

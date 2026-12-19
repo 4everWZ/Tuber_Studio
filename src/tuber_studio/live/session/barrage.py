@@ -1,7 +1,6 @@
 """Barrage ingestion, interactive filters, polls and text reply generation."""
 
 import asyncio
-import inspect
 import json
 import time
 from datetime import UTC, datetime
@@ -456,13 +455,7 @@ class LiveSessionBarrageMixin:
                 allow_plugin_intent=allow_plugin_intent and self.state == "live",
             )
         generate_live = getattr(provider, "generate_live", generate)
-        gen_kwargs = {}
-        try:
-            if "enable_thinking" in inspect.signature(generate_live).parameters:
-                gen_kwargs["enable_thinking"] = False
-        except (TypeError, ValueError):
-            pass
-        raw = await generate_live(messages, character, event["event_id"], event["text"], **gen_kwargs)
+        raw = await generate_live(messages, character, event["event_id"], event["text"])
         if isinstance(raw, dict):
             if allow_skip and raw.get("skip") is True:
                 return LiveSkipDecision.model_validate(raw)

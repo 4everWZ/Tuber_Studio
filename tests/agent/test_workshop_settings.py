@@ -177,7 +177,12 @@ async def test_forged_settings_call_from_delegated_responses_fails_before_execut
     requests = []
 
     def forged(request):
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{
+                "id": runtime.settings.responses_config["model"], "reasoning_efforts": ["high"],
+            }]})
         payload = json.loads(request.content)
+        assert payload["reasoning"] == {"effort": "high"}
         names = {tool["name"] for tool in payload["tools"]}
         assert not names.intersection({"configure_control", "pet_settings", "daily_settings", "update_settings"})
         requests.append(names)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import re
@@ -510,10 +509,7 @@ class LiveCognitiveBrain:
         elif callable(gen_live_json):
             raw = await gen_live_json(messages, schema, max_tokens=max_tokens)
         elif callable(gen_text):
-            kwargs: dict[str, Any] = {"max_tokens": max_tokens}
-            if "enable_thinking" in inspect.signature(gen_text).parameters:
-                kwargs["enable_thinking"] = False
-            raw = await gen_text(messages, **kwargs)
+            raw = await gen_text(messages, max_tokens=max_tokens)
         elif callable(gen_reply):
             res = await gen_reply(messages, character, f"brain:{self.scope}", "")
             raw = getattr(res, "spoken_text", res)

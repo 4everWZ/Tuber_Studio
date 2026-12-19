@@ -32,12 +32,12 @@ def responses_profile(omni):
 
 
 def chat_profile(omni):
-    """Foreground chat shares the configured text engine with thinking off by default."""
+    """Foreground chat uses the shared text engine and its own reasoning preference."""
     profile = responses_profile(omni)
     return omni | {
         "base_url": profile["base_url"],
         "model": profile["model"],
-        "enable_thinking": False,
+        "enable_thinking": True,
     }
 
 

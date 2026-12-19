@@ -233,8 +233,8 @@ class ApiVideoEvidenceProvider:
         cards = registry.get("data")
         if not isinstance(cards, list):
             raise VideoVisionAdmissionRequired("网关未报告视觉模型窗口")
-        window = next((card.get("max_model_len") for card in cards
-                       if isinstance(card, dict) and card.get("id") == self.config.model), None)
+        card = next((item for item in cards if isinstance(item, dict) and item.get("id") == self.config.model), {})
+        window = card.get("max_model_len")
         if type(window) is not int or window < 4096 or self.config.max_output_tokens >= window:
             raise VideoVisionAdmissionRequired("视觉模型未提供可核验的窗口或输出预算未留下输入空间")
         provenance = {"alias": self.config.model, "max_model_len": window}
@@ -249,6 +249,7 @@ class ApiVideoEvidenceProvider:
             provenance.update({key: health[key] for key in (
                 "model", "checkpoint", "checkpoint_source", "checkpoint_root_verified", "engine_version", "engine_version_source",
             ) if key in health})
+        self.api.adopt_model_card(card)
         return {"context_tokens": window, "provenance": provenance, "endpoint": str(client.base_url)}
 
     def _record_observation(self, properties, frame_count):

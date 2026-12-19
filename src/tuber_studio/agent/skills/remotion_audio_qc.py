@@ -676,6 +676,7 @@ async def run_vlm_visual_review(
                         schema,
                         max_out,
                         thinking_tokens=thinking_budget(max_out),
+                        reasoning_efforts=await target_provider.reasoning_levels(),
                     )
                     if hasattr(target_provider, "last_usage") and isinstance(usage, dict):
                         target_provider.last_usage = usage

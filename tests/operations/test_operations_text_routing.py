@@ -59,9 +59,14 @@ async def test_video_frames_use_background_responses_and_accurate_parent_budget(
 
     def engine(request):
         paths.append(request.url.path)
+        if request.url.path == "/llm/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": "llm-default", "max_model_len": 262144, "reasoning_efforts": ["low", "high"]}
+            ]})
         body = json.loads(request.content)
         assert body["model"] == "llm-default" and body["store"] is False
         assert body["chat_template_kwargs"] == {"enable_thinking": True}
+        assert body["reasoning"] == {"effort": "high"}
         assert body["thinking_token_budget"] == 32
         assert body["text"]["format"]["type"] == "json_schema"
         assert body["input"][-1]["content"] == [
@@ -93,7 +98,7 @@ async def test_video_frames_use_background_responses_and_accurate_parent_budget(
                         max_tokens=128,
                     )
         assert result == {"caption": "红色"}
-        assert paths == ["/llm/v1/responses/prompt_tokens", "/llm/v1/responses"]
+        assert paths == ["/llm/v1/models", "/llm/v1/responses/prompt_tokens", "/llm/v1/responses"]
         assert reserved == [{"model_calls": 1, "input_tokens": 100, "output_tokens": 128}]
     finally:
         await client.close()

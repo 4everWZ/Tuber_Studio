@@ -189,7 +189,7 @@ async def test_duplex_arbiter_p0_preemption_single_shot_interrupted_spoken_and_g
             enable_thinking: bool | None = None,
         ) -> dict[str, Any]:
             captured_frames.append(messages)
-            captured_thinking.append(enable_thinking)
+            captured_thinking.append(self.config.get("enable_thinking") if enable_thinking is None else enable_thinking)
             user_msg = next(m for m in messages if m["content"].startswith("当前观众消息："))
             ev = json.loads(user_msg["content"].split("：", 1)[1])
             if ev.get("platform") == "voice_bridge":
@@ -247,7 +247,7 @@ async def test_duplex_arbiter_p0_preemption_single_shot_interrupted_spoken_and_g
         lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res1["job_id"]), None)
     )
     assert play1["generation"] >= 1
-    assert captured_thinking[0] is False
+    assert captured_thinking[0] is True
 
     ack1 = {"job_id": play1["job_id"], "playback_token": play1["playback_token"]}
     assert await runtime.live.acknowledge(owner, ack1 | {"type": "started"})
