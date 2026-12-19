@@ -25,6 +25,7 @@ from ...kernel.inputs import (
 )
 from ...kernel.models import ContentDecision, ResponseDecision, VideoEngagementDecision
 from ...kernel.quotas import DailyReplyLimitReached, day_window
+from ...kernel.repository import WorkerLeaseLost
 from ..comments.reader import admit_comment_page, evaluate_comment_visit
 from ..comments.timeline import merge_continuous_comments
 
@@ -684,6 +685,8 @@ class VideoDecisionMixin:
                 },
                 result["material_key"],
             )
+        except WorkerLeaseLost:
+            raise
         except Exception as error:
             if isinstance(error, GenerationInvalid):
                 self.browsing.repo.mark_watch_result(row, material["metadata"]["bvid"], fully_read=False)

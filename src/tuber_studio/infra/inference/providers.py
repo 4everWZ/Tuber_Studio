@@ -277,6 +277,15 @@ class VoiceService:
 
 def public_error(error):
     """Never echo request URLs, headers, tokens or a platform's arbitrary response body."""
+    if isinstance(error, ExceptionGroup):
+        pending, causes = [error], set()
+        while pending:
+            child = pending.pop()
+            if isinstance(child, ExceptionGroup):
+                pending.extend(child.exceptions)
+            else:
+                causes.add(type(child).__name__)
+        return f"ExceptionGroup（{', '.join(sorted(causes))[:200]}），详见服务运行环境"
     if isinstance(error, httpx.HTTPStatusError):
         return f"上游HTTP {error.response.status_code}；请检查服务、权限或平台限制"
     if isinstance(error, httpx.TimeoutException):

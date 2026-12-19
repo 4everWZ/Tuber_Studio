@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from tuber_studio.infra.inference.http_api import InferenceTransport, inference_transport
-from tuber_studio.infra.inference.providers import read_chat_stream, validate_reply
+from tuber_studio.infra.inference.providers import public_error, read_chat_stream, validate_reply
 
 
 @pytest.mark.parametrize(
@@ -81,3 +81,10 @@ def test_oc_wording_and_style_length_are_flexible_but_event_binding_is_checked(s
         validate_reply(
             json.dumps({"spoken_text": "给你留了一碗热饭。", "reply_to": ["other"]}), role, "viewer:1"
         )
+
+
+def test_error_group_only_exposes_distinct_cause_types():
+    failure = ExceptionGroup("private", [ValueError("private"), ExceptionGroup("private", [
+        TimeoutError("private"), ValueError("private"),
+    ])])
+    assert public_error(failure) == "ExceptionGroup（TimeoutError, ValueError），详见服务运行环境"

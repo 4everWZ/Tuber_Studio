@@ -11,6 +11,7 @@ from ...infra.inference.providers import public_error
 from ..kernel.context import agent_depth, read_round
 from ..kernel.decision_engine import ResponseEngine
 from ..kernel.evidence import EvidenceUnavailable
+from ..kernel.repository import WorkerLeaseLost
 from .full_video import correct_coverage_captions
 
 
@@ -57,6 +58,8 @@ async def prepare_task(browsing, identity, row, semaphore, metrics):
             owner = str(uuid4())
             try:
                 return await browsing._prepare_attempt(identity, row, semaphore, metrics, owner)
+            except WorkerLeaseLost:
+                raise
             except Exception as error:
                 task = browsing.store.one("SELECT * FROM browsing_tasks WHERE id=?", (identity,))
                 if (
@@ -83,8 +86,16 @@ async def prepare_task(browsing, identity, row, semaphore, metrics):
                     error=public_error(error),
                 )
                 return None
+    except WorkerLeaseLost as lease:
+        reject_late_result(browsing, lease, metrics)
+        return None
     finally:
         agent_depth.reset(token)
+
+
+def reject_late_result(browsing, lease, metrics):
+    browsing.repo.pause_expired(lease)
+    metrics["late_results_rejected"] = metrics.get("late_results_rejected", 0) + 1
 
 
 async def prepare_attempt(browsing, identity, row, semaphore, metrics, owner):
@@ -224,6 +235,8 @@ async def prepare_attempt(browsing, identity, row, semaphore, metrics, owner):
                 "heartbeat": heartbeat,
                 "task_kind": item.get("task_kind", "comment_visit" if progress else "new_video"),
             }
+        except WorkerLeaseLost:
+            raise
         except ValueError as error:
             kind = getattr(error, "kind", "")
             deferred = isinstance(error, BrowsingBudgetDeferred)
@@ -253,7 +266,10 @@ async def prepare_attempt(browsing, identity, row, semaphore, metrics, owner):
 async def heartbeat(browsing, identity, owner, generation):
     while True:
         await asyncio.sleep(5)
-        browsing.repo.heartbeat(identity, owner, generation)
+        try:
+            browsing.repo.heartbeat(identity, owner, generation)
+        except WorkerLeaseLost:
+            return
 
 
 async def queue_full_video(browsing, request_id, character, selection):

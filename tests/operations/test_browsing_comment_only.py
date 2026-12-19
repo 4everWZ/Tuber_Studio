@@ -8,9 +8,9 @@ from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.core.turns import operation_lane
 
 
-async def enable_comment_choices(browsing, monkeypatch, *, automatic=False):
+async def enable_comment_choices(browsing, monkeypatch, *, automatic=False, videos=(BV,)):
     await browsing.configure({
-        "sources": ["specified"], "watch_videos": [BV], "discovery_enabled": True,
+        "sources": ["specified"], "watch_videos": list(videos), "discovery_enabled": True,
         "top_level_enabled": True, "top_level_auto_publish": True,
         "reply_enabled": True, "reply_auto_publish": automatic,
         "recent_sample_limit": 0, "max_replies_per_video": 0, "recipient_cooldown_seconds": 0,
@@ -307,3 +307,45 @@ async def test_invalid_comment_keeps_model_selection_reason_and_separate_validat
     assert not browsing.intents() and not browsing.adapter.sent
     assert not browsing.store.all("SELECT * FROM browsing_video_progress")
     assert not browsing.store.all("SELECT * FROM browsing_watch_starts")
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+async def test_expired_comment_page_cannot_cancel_sibling_or_advance_cursor(browsing, monkeypatch, taken_over):
+    other = "BV1xx411c7mD"
+    await enable_comment_choices(browsing, monkeypatch, videos=(BV, other))
+    original = browsing.adapter.video_metadata
+    store = browsing.store
+
+    async def metadata(video):
+        return await original(video) | {"bvid": video, "aid": "242" if video == BV else "243"}
+
+    async def page(row, bvid):
+        if bvid == BV:
+            task = store.one("SELECT id FROM browsing_tasks WHERE round_id=? AND bvid=?", (row["id"], BV))
+            store.execute("UPDATE browsing_tasks SET lease_until=0 WHERE id=?", (task["id"],))
+            if taken_over:
+                browsing.repo.claim(task["id"], "replacement")
+        return {"items": [comment()] if bvid == BV else [],
+                "_scroll_progress": {"key": "cursor-" + bvid, "page": 1, "next_page": 2}}
+
+    monkeypatch.setattr(browsing.adapter, "video_metadata", metadata)
+    monkeypatch.setattr(browsing, "video_comment_context", page)
+    row = await finished(browsing, automatic=True, video_only=True)
+    assert row["status"] == "paused" and not row["error"]
+    assert row["metrics"]["failures"] == 0 and row["metrics"]["late_results_rejected"] == 1
+    assert store.get("cursor-" + BV, 1) == 1 and store.get("cursor-" + other, 1) == 2
+    assert not browsing.intents()
+    tasks = {t["bvid"]: t for t in store.all("SELECT * FROM browsing_tasks WHERE round_id=?", (row["id"],))}
+    assert tasks[other]["status"] == "comments_checked"
+    if taken_over:
+        assert tasks[BV]["owner"] == "replacement" and tasks[BV]["status"] == "claimed"
+    else:
+        assert tasks[BV]["status"] == "paused"
+
+        async def next_page(row, bvid):
+            assert bvid == BV
+            return {"items": [], "_scroll_progress": {"key": "cursor-" + bvid, "page": 1, "next_page": 2}}
+
+        monkeypatch.setattr(browsing, "video_comment_context", next_page)
+        resumed = await finish_comment_round(browsing)
+        assert resumed["id"] == row["id"] and store.get("cursor-" + BV, 1) == 2

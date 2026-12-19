@@ -23,6 +23,11 @@ ACTIVE_ROUND_STATUSES = ("queued", "running")
 STALE_READING_TIMEOUT_SECONDS = 1800.0
 
 
+class WorkerLeaseLost(ValueError):
+    def __init__(self, task_id, owner, generation):
+        super().__init__("旧Worker或已取消租约，禁止提交")
+        self.task_id, self.owner, self.generation = task_id, owner, generation
+
 
 def eligible_event_heads():
     """Rank each floor before checking its head's wake time, including Inbox priority."""
@@ -788,8 +793,22 @@ class BrowsingRepository:
             or parent["deadline"] is not None
             and parent["deadline"] <= time.time()
         ):
-            raise ValueError("旧Worker或已取消租约，禁止提交")
+            raise WorkerLeaseLost(task_id, owner, generation)
         return row
+
+    def pause_expired(self, lease: WorkerLeaseLost):
+        """Checkpoint only our expired attempt. A successor owns its own result."""
+        now = time.time()
+        with self.store._lock, self.store.db:
+            changed = self.store.db.execute(
+                "UPDATE browsing_tasks SET status='paused',updated_at=? "
+                "WHERE id=? AND owner=? AND generation=? AND lease_until<=? "
+                "AND status IN ('claimed','preparing','evidence_ready') AND EXISTS ("
+                "SELECT 1 FROM browsing_rounds WHERE id=browsing_tasks.round_id AND status IN ('queued','running'))",
+                (now, lease.task_id, lease.owner, lease.generation, now),
+            ).rowcount
+            if changed and self.batches is not None:
+                self.batches.outcome(lease.task_id, "paused")
 
     def heartbeat(self, task_id, owner, generation):
         with self.store.db:

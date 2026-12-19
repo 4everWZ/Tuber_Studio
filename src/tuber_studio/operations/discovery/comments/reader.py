@@ -7,6 +7,7 @@ from ....core.errors import ContextWindowExceeded, SendLimitReached
 from ....core.meter import BrowsingBudgetDeferred
 from ....infra.inference.providers import public_error
 from ...kernel.quotas import DailyReplyLimitReached, day_window
+from ...kernel.repository import WorkerLeaseLost
 from .cursor import _fetch_comment_context as video_comment_context
 from .cursor import (
     admit_comment_page,
@@ -31,6 +32,7 @@ async def evaluate_comment_visit(browsing, result, row, metrics):
     try:
         browsing._check_round(row)
         context = await browsing.video_comment_context(row, metadata["bvid"])
+        browsing.repo.check_owner(identity, result["owner"], result["generation"])
         items = context.get("items", [])
         if not row["preview"] and (harvester := getattr(browsing.runtime, "meme_harvester", None)):
             try:
@@ -93,6 +95,8 @@ async def evaluate_comment_visit(browsing, result, row, metrics):
             },
             key,
         )
+    except WorkerLeaseLost:
+        raise
     except Exception as error:
         terminal_kind = getattr(error, "kind", "")
         if terminal_kind in {"not_found", "closed"}:

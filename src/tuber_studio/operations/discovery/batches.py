@@ -15,7 +15,9 @@ from ...core.turns import operation_checkpoint, operation_lane
 from ...infra.inference.providers import public_error
 from ..kernel.context import read_round
 from ..kernel.quotas import DailyReplyLimitReached
+from ..kernel.repository import WorkerLeaseLost
 from . import full_video
+from .progress import reject_late_result
 from .repository import BrowsingBatchStore
 
 
@@ -103,7 +105,7 @@ async def execute(browsing, row, notifications_only):
                     if poll_interactions:
                         await browsing._process_events(row, metrics)
                     if result:
-                        await browsing.decisions._evaluate_task(result, row, metrics)
+                        await evaluate_prepared(browsing, result, row, metrics)
                 if poll_interactions:
                     await browsing._process_events(row, metrics)
             status = "partial" if metrics["failures"] else "completed"
@@ -233,6 +235,15 @@ async def process_comment_visits(browsing, row, metrics):
             break
 
 
+async def evaluate_prepared(browsing, result, row, metrics):
+    try:
+        await browsing.decisions._evaluate_task(result, row, metrics)
+    except WorkerLeaseLost as lease:
+        reject_late_result(browsing, lease, metrics)
+        return False
+    return True
+
+
 async def run_discovery_video(browsing, row, candidate, metrics):
     """Execute one queue attempt; a later round may resume interrupted work."""
     bvid = candidate["bvid"]
@@ -279,10 +290,12 @@ async def run_discovery_video(browsing, row, candidate, metrics):
         )
     else:
         prepared = await browsing._prepare_task(identity, row, nullcontext(), metrics)
-        if prepared:
-            await browsing.decisions._evaluate_task(prepared, row, metrics)
+        if prepared and not await evaluate_prepared(browsing, prepared, row, metrics):
+            return
     browsing._check_round(row)
     task = browsing.store.one("SELECT status,error,payload FROM browsing_tasks WHERE id=?", (identity,))
+    if task["status"] in {"paused", "claimed", "preparing", "evidence_ready", "cancelled"}:
+        return
     payload = json.loads(task["payload"])
     reason = payload.get("reason")
     if comment_batch_ids:
