@@ -49,6 +49,8 @@ def _closeout_presentation(source):
     presentation = {"image_choice": "text_only", "link_source_ids": [source["id"]]}
     if "points" in source:
         presentation["points"] = source["points"]
+    if "invitation_selection" in source:
+        presentation.update(source["invitation_selection"])
     return presentation
 
 
@@ -111,11 +113,15 @@ class DynamicsDrafterMixin:
         source_id = f"operations-closeout:{run['id']}"
         async with self.evaluation_lock:
             existing = self.store.one(
-                "SELECT id FROM dynamic_posts WHERE account_id=? AND character_id=? AND source_ids=?",
+                "SELECT id FROM dynamic_posts WHERE account_id=? AND character_id=? AND source_ids=? "
+                "AND status<>'reconsidered' ORDER BY id DESC LIMIT 1",
                 (run["account_id"], character["id"], _json([source_id])),
             )
             if existing:
                 return self._post(existing["id"])
+            if run.get("dynamic_retry_at"):
+                # Keep the authorized period and refresh its evidence on wakeup.
+                brief = public_period_brief(self.store, run)
             sources = closeout_dynamic_sources(brief)
             if not sources:
                 return None
@@ -125,7 +131,8 @@ class DynamicsDrafterMixin:
             if not sources:
                 return None
             coordinator = getattr(self.runtime, "continuations", None)
-            previous = coordinator.find("generation.dynamics", source_id) if coordinator else None
+            evaluation_id = source_id + (f":retry:{run['dynamic_retry_at']}" if run.get("dynamic_retry_at") else "")
+            previous = coordinator.find("generation.dynamics", evaluation_id) if coordinator else None
             binding = previous["binding"] if previous else None
             if binding and binding["source_sha256"] != content_hash(sources):
                 raise ValueError("收尾动态原取材已变化")
@@ -140,7 +147,7 @@ class DynamicsDrafterMixin:
                     recent_posts=self._recent_public_posts(character, account_id=account),
                     related_posts=self._related_posts(character, account, sources),
                     public_sources=sources, unified_public=[], current_time=datetime.now().astimezone().isoformat(),
-                    evaluation_id=source_id, history_allowed=False, guard=guard,
+                    evaluation_id=evaluation_id, history_allowed=False, guard=guard,
                     resume_binding=binding,
                     editorial_intent="排班到点只给你一次分享机会。这里的经历里，有哪件事到现在还让你惦记？"
                                      "有就从那个细节聊起，旧事有后续就说说哪里变了。没有就用 skip_reply。",
@@ -153,6 +160,8 @@ class DynamicsDrafterMixin:
                 self.store, data, account_id=account, character_id=character["id"], sources=sources,
             )
             if data["action"] != "post":
+                self._save_decision(character, False, data | {"evaluation_account_id": account}, sources,
+                                    schedule=False, account_id=account, decide_image=False)
                 return None
             source_ids = set(data["source_ids"])
             events = [source for source in sources if source["id"] in source_ids]
@@ -171,6 +180,10 @@ class DynamicsDrafterMixin:
                 "references": [item for item in events if item["id"] in link_ids],
                 "points": data["points"],
             }
+            if data.get("invitations"):
+                selection = await draft_mention_selection(self, data, events)
+                snapshot["invitation_selection"] = selection
+                review = review or selection.get("mention_review")
             data["source_ids"] = [source_id]
             data["presentation"] = _closeout_presentation(snapshot)
             decision = self._save_decision(
@@ -182,8 +195,8 @@ class DynamicsDrafterMixin:
             return self._post(decision["post_id"])
 
     async def publish_schedule_closeout(self, draft, scheduled_guard):
-        # A quota delay changes only the schedule. Any subsequent draft revision,
-        # including reopening a rejection with identical text, belongs to the reviewer.
+        # Only the fresh scheduled result may be sent. Reopening a rejection,
+        # even with identical text, belongs to the reviewer.
         source = draft["sources"][0] if len(draft["sources"]) == 1 else {}
         if (
             draft["status"] != "pending_review" or draft.get("attempted_at")
@@ -488,7 +501,7 @@ class DynamicsDrafterMixin:
         policy = self.policy()
         if automatic and (
             not (policy["enabled"] and policy["auto_publish"])
-            or row["manual"]
+            or row["manual"] or row.get("owner_reviewed")
             or self._automatic_post_id != post_id
         ):
             raise ValueError("未授权自动发布此动态")
@@ -511,6 +524,13 @@ class DynamicsDrafterMixin:
         previous = json.loads(row.get("generation_identity") or "null")
         if previous and previous.get("identity_version") == identity["identity_version"]:
             return
+        if not automatic:
+            self.store.execute(
+                "UPDATE dynamic_posts SET status='pending_review', generation_identity=?,error=?,updated_at=? "
+                "WHERE id=? AND status='approved' AND updated_at=?",
+                (_json(identity), "账号身份已变化，请重新审核原稿", time.time(), post_id, row["updated_at"]),
+            )
+            raise ValueError("账号身份已变化，请重新审核原稿")
         original = {key: row.get(key) for key in ("status", "content", "sources", "meme_id", "account_id", "presentation")}
 
         def guard():

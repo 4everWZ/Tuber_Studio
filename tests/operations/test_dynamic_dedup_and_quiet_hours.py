@@ -185,7 +185,7 @@ def test_quiet_hours_helper_and_evaluator_deferral(settings, store, monkeypatch)
     assert "夜间静默" in decision["reason"]
 
 
-def test_closeout_reserves_one_daily_slot_and_bypasses_min_interval(settings, store):
+def test_closeout_neither_reserves_a_slot_nor_bypasses_min_interval(settings, store):
     service = _make_dynamics(settings, store)
     char = store.character()
     asyncio.run(
@@ -215,13 +215,10 @@ def test_closeout_reserves_one_daily_slot_and_bypasses_min_interval(settings, st
             (char["id"], char["version"], f"post-{idx}", now - 1800 + idx * 60, now - 1800, now - 1800),
         )
 
-    # Daytime auto evaluation is blocked at 3/4 because 1 slot is reserved for closeout.
-    with pytest.raises(Exception) as exc:
-        service._quota(reserve_closeout=True, is_closeout=False)
-    assert "24小时动态发布上限" in str(exc.value)
-
-    # Closeout dynamic itself uses the 4th slot AND ignores min_post_interval_seconds.
-    service._quota(reserve_closeout=False, is_closeout=True)
+    with pytest.raises(ValueError, match="间隔"):
+        service._quota(autonomous=True)
+    asyncio.run(service.set_policy({"min_post_interval_seconds": 0}))
+    service._quota(autonomous=True)
 
 
 def test_recent_dynamic_provenance_without_caption_in_native_prompt(settings, store, monkeypatch):

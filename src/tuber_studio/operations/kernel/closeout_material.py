@@ -44,7 +44,7 @@ def _find_watches(store, scope):
         " AND (t.status IN ('selected','viewed_without_comment') OR (t.status='comments_checked'"
         " AND json_type(t.payload,'$.decisions')='array') OR (t.status IN ('completed','partial')"
         " AND json_extract(t.payload,'$.full_coverage.viewing') IN ('watched','subtitles_only','visual_only'))))"
-        " SELECT o.bvid, MAX(o.seen_at) AS seen_at, COALESCE(json_extract(p.watch_evidence,'$.material.metadata'),"
+        " SELECT o.bvid, p.read_state, MAX(o.seen_at) AS seen_at, COALESCE(json_extract(p.watch_evidence,'$.material.metadata'),"
         " json_extract(p.material,'$.metadata')) AS metadata"
         " FROM observations o JOIN browsing_video_progress p ON p.account_id=:account"
         " AND p.character_id=:character AND p.bvid=o.bvid AND p.read_state IN ('complete','viewed')"
@@ -73,6 +73,7 @@ def _watch_item(row):
     description = _text(metadata.get("description"))
     return {"source_id": f"watch:{bvid}", "kind": "watched_video", "status": "watched",
             "title": title, "creator": _text(metadata.get("owner"), 48), "url": url, "bvid": bvid,
+            "creator_uid": metadata.get("owner_uid"), "read_state": row["read_state"],
             "excerpt": description, "excerpt_kind": "video_description" if description else "", "occurred_at": row["seen_at"]}
 
 
@@ -172,6 +173,7 @@ def _action_item(store, scope, row, target, receipt, kind, state, occurred_at):
             "title": title, "url": url, "bvid": resource if VIDEO_ID.fullmatch(resource) else None,
             "creator": _text(metadata.get("owner"), 48), "excerpt": own_excerpt,
             "target_excerpt": target_excerpt, "target_author": target_author,
+            "target_uid": target.get("recipient") if target_author and target_excerpt else None,
             "target_url": target_url, "occurred_at": occurred_at}
 
 
@@ -232,6 +234,12 @@ def closeout_dynamic_sources(brief):
             "event_kind": item["kind"],
             "reference": {"resource": item.get("bvid"), "author_name": item.get("target_author") or item.get("creator")},
         }
+        if item.get("kind") == "watched_video":
+            material["read_state"] = "complete" if item.get("read_state") == "complete" else "partial"
+        if uid := item.get("target_uid") or item.get("creator_uid"):
+            material["reference"]["author_uid"] = str(uid)
+        if item.get("excerpt_url"):
+            material["excerpt_url"] = item["excerpt_url"]
         if material["text"]:
             sources.append(material)
     return sources

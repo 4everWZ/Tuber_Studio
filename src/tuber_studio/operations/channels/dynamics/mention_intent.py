@@ -17,13 +17,19 @@ class DynamicInvitation(StrictModel):
     # by bind_invitations. Keep nested regexes out of the generation schema.
     uid: str = Field(min_length=1, description="该素材中受邀者的公开 UID")
     label: str = Field(min_length=2, max_length=101, description="正文中的 @昵称")
-    reason: str = Field(min_length=1, max_length=300, description="为什么想请这位当事人参与这次话题")
+    reason: str = Field(min_length=1, max_length=300, description="这件事为什么值得现在打扰当事人，请对方参与？")
 
 
 def _participants(source, account_id):
     """Only the recipient of a confirmed reply qualifies on the strength of that reply."""
     kind = source.get("type")
-    if kind == "published_reply":
+    if kind == "operations_closeout":
+        for event in source.get("events", []):
+            yield from _participants(event, account_id)
+    elif kind == "closeout_event":
+        ref = source.get("reference") or {}
+        yield {"uid": ref.get("author_uid"), "name": ref.get("author_name")}, source.get("event_kind") == "public_reply"
+    elif kind == "published_reply":
         direct = (
             str(source.get("reply_account_uid") or "") == account_id
             and bool(COMMENT_ID.fullmatch(str(source.get("receipt_id") or "")))
@@ -50,6 +56,10 @@ def invitation_options(service, sources, account_id, character):
     resolved = {}
     options = {}
     for source in sources:
+        if source.get("type") == "operations_closeout":
+            for option in invitation_options(service, source["events"], account_id, character):
+                options[option["source_id"], option["uid"]] = option
+            continue
         for person, direct in _participants(source, account_id):
             uid = str(person.get("uid") or "").strip()
             name = str(person.get("name") or "").strip()

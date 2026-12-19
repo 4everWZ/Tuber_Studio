@@ -207,7 +207,7 @@ async def test_recent_activity_does_not_reintroduce_consumed_video_material(brow
         monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
         monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
         monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", decide)
-    await dynamics.set_policy({"enabled": True})
+    await dynamics.set_policy({"enabled": True, "min_post_interval_seconds": 0})
     decision = await dynamics.evaluate(manual=manual, topic=title if manual else "")
     assert decision["action"] == "wait" and not decision["post_id"]
     assert len(packet) == 1 and (title in packet[0]) == manual
@@ -249,7 +249,7 @@ async def _closeout(browsing, start, video=None, title=None, *, mode="review"):
 async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_material(browsing, monkeypatch):
     browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
     await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
-    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": False})
+    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": False, "min_post_interval_seconds": 0})
     prompts = []
     first = "《盐水实验》里那颗蛋终于浮起来了，我也跟着松了口气。"
 
@@ -368,6 +368,8 @@ async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_ope
         }),), "", {})
 
     def quota(*args, **kwargs):
+        if not calls:
+            return
         raise SendLimitReached("稍后重试", start + 3600)
 
     publish = dynamics.publish

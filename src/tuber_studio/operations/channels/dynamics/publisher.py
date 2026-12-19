@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from ....core.errors import PlatformRejected, UnknownPublication
+from ....core.errors import PlatformRejected, SendLimitReached, UnknownPublication
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics
 from ....infra.platforms.bilibili.client import PublishUncertain
@@ -24,6 +24,10 @@ from ....infra.platforms.bilibili.dynamics import (
 )
 from ....infra.platforms.bilibili.images import bfs_image_path, upload_image
 from ....persona.memory.daily import DailyMemoryService
+from ....persona.interests import Interests
+from ...kernel.public_expression import reserve_expression
+from ...kernel.draft_governance import protect_draft
+from .inspiration import InspirationMixin
 from ...kernel.control import OperationsControl, canonical_intent
 from ...kernel.feedback import FeedbackPublication, PublicationContext, publication_binding
 from ...kernel.memory import OperationsMemory
@@ -36,7 +40,6 @@ from ..attachments import (
 from ..mentions import bind_mentions, rebase_mentions
 from .attachments import DynamicsAttachmentsMixin
 from .comment_card import render_comment_card
-from .dedup import has_enabled_closeout_schedule
 from .drafter import DynamicsDrafterMixin
 from .evaluator import DynamicsEvaluatorMixin
 from .mention_intent import retained_selection, validate_dynamic_mentions
@@ -57,6 +60,7 @@ def _same_dynamic_state(actual: dict, expected: dict) -> bool:
 
 
 class Dynamics(
+    InspirationMixin,
     DynamicsRepositoryMixin,
     DynamicsAttachmentsMixin,
     DynamicsEvaluatorMixin,
@@ -83,8 +87,13 @@ class Dynamics(
         self.memory_summary = OperationsMemory(store)
         self.daily_memory = getattr(runtime, "daily_memory", None) or DailyMemoryService(store)
         self._init_storage(store)
+        self.interests = Interests(store)
 
     def review(self, post_id, action, text=None, **options):
+        return self._review(post_id, action, text, options, operator=True)
+
+    def _review(self, post_id, action, text, options, *, operator):
+
         row = self._post(post_id)
         if action not in {"approve", "reject", "edit", "copy", "reselect_image"} or row["status"] not in {
             "pending_review",
@@ -110,9 +119,15 @@ class Dynamics(
                 raise ValueError("配图服务未连接，正文已保留")
             renewed = self.runtime.operation_images.reselect(image_scope("dynamics", row), ref["job_id"])
             presentation = (row.get("presentation") or {}) | {"image_choice": "shared"}
-            self.store.execute("UPDATE dynamic_posts SET status='pending_review',meme_id=NULL,image_ref=?,"
-                               "comment_card_snapshot=?,presentation=?,error=NULL,updated_at=? WHERE id=?",
-                               (_json({"job_id": renewed["job_id"]}), _json(candidate), _json(presentation), time.time(), post_id))
+            with self.store.db as db:
+                if db.execute(
+                    "UPDATE dynamic_posts SET status='pending_review',owner_reviewed=1,meme_id=NULL,image_ref=?,"
+                    "comment_card_snapshot=?,presentation=?,error=NULL,updated_at=? WHERE id=? AND updated_at=?",
+                    (_json({"job_id": renewed["job_id"]}), _json(candidate), _json(presentation), time.time(),
+                     post_id, row["updated_at"]),
+                ).rowcount != 1:
+                    raise ValueError("草稿已变化，请刷新后重新选图")
+                protect_draft(db, "dynamics", post_id)
             if self.memes:
                 self.memes.release(f"dynamic-draft:{post_id}")
             if browsing := getattr(self.runtime, "browsing", None):
@@ -177,11 +192,17 @@ class Dynamics(
                 bound_ref = self._queue_image(row | {"content": content},
                                               row.get("source_comment_card") or row["comment_card"])
         try:
-            self.store.execute(
-                "UPDATE dynamic_posts SET status=?,content=?,content_hash=?,meme_id=?,image_ref=?,presentation=?,error=NULL,updated_at=? WHERE id=?",
-                (status, content, _content_hash(content), meme_id, _json(bound_ref) if bound_ref else None,
-                 _json(presentation) if presentation is not None else None, time.time(), post_id),
-            )
+            with self.store.db as db:
+                if db.execute(
+                    "UPDATE dynamic_posts SET status=?,content=?,content_hash=?,meme_id=?,image_ref=?,presentation=?,"
+                    "error=NULL,updated_at=?,owner_reviewed=MAX(owner_reviewed,?) WHERE id=? AND updated_at=? AND status=?",
+                    (status, content, _content_hash(content), meme_id, _json(bound_ref) if bound_ref else None,
+                     _json(presentation) if presentation is not None else None, time.time(), int(operator), post_id, row["updated_at"],
+                     row["status"]),
+                ).rowcount != 1:
+                    raise ValueError("草稿已变化，请刷新重审")
+                if operator:
+                    protect_draft(db, "dynamics", post_id)
         except BaseException:
             if self.memes and meme_id != row.get("meme_id"):
                 self.memes.release(owner, keep_asset_id=row.get("meme_id"))
@@ -419,7 +440,7 @@ class Dynamics(
             automatic=automatic,
             epoch=epoch,
             reconcile=(lambda token, prepared: self._reconcile(post_id)) if submission is None else None,
-            revise_on_rejection=submission is None,
+            revise_on_rejection=automatic and submission is None,
         )
 
     async def _publish_once(
@@ -491,15 +512,8 @@ class Dynamics(
                 if self.memes and row.get("meme_id"):
                     self.memes.release(f"dynamic-draft:{post_id}")
                 return self._post(post_id)
-            is_closeout = bool(
-                submission is not None and str(getattr(submission, "step_id", "")).startswith("schedule-closeout:")
-            )
-            reserve_closeout = bool(automatic and not is_closeout and has_enabled_closeout_schedule(self.store))
-            self._quota(
-                post_id if revision_ticket else None,
-                reserve_closeout=reserve_closeout,
-                is_closeout=is_closeout,
-            )
+            autonomous = automatic or str(getattr(submission, "step_id", "")).startswith("schedule-closeout:")
+            self._quota(autonomous=autonomous)
             prepared_images = []
 
             def record_uploaded(index, picture):
@@ -526,6 +540,14 @@ class Dynamics(
                 return payload | {"prepared_images": prepared_images} if prepared_images else payload
 
             def save_attempt(attempt_token):
+                reserve_expression(
+                    self.store, attempt_token, account=account_id, character=character["id"],
+                    resource="dynamic", text=row["content"], automatic=autonomous,
+                )
+                # OperationsControl holds BEGIN IMMEDIATE across this check and ledger insertion.
+                self._quota(autonomous=autonomous)
+                if self._duplicate_delivery(post_id, str(account_id), delivery, row["content_hash"]):
+                    raise ValueError("相同动态已有提交记录")
                 self.store.db.execute(
                     "UPDATE dynamic_posts SET attempted_at=?,updated_at=?,send_payload=?,delivery_key=? WHERE id=?",
                     (time.time(), time.time(), _json({
@@ -578,13 +600,11 @@ class Dynamics(
                     except ValueError:
                         raise PublishCancelled("当前配图已禁用、解绑或变化，取消发送") from None
                 try:
-                    self._quota(
-                        post_id if revision_ticket else None,
-                        reserve_closeout=reserve_closeout,
-                        is_closeout=is_closeout,
-                    )
+                    self._quota(autonomous=autonomous)
                     if self._duplicate_delivery(post_id, str(account_id), delivery, row["content_hash"]):
                         raise ValueError("相同动态已有提交记录")
+                except SendLimitReached:
+                    raise
                 except ValueError:
                     raise PublishCancelled("发布频率、正文或来源已不满足发送条件") from None
                 try:
@@ -612,6 +632,8 @@ class Dynamics(
                         revision_ticket=revision_ticket,
                         admission_hook=save_attempt,
                     )
+                except SendLimitReached:
+                    raise
                 except ValueError:
                     raise PublishCancelled("账号全渠道额度、角色或紧急停止阻止了本次提交") from None
 
@@ -631,9 +653,11 @@ class Dynamics(
                 or fresh.get("meme_id") != row.get("meme_id")
             ):
                 raise ValueError("账号核验期间草稿已变化，保留当前审核状态；请重新确认后发布")
-            self.store.execute(
-                "UPDATE dynamic_posts SET status='publishing',updated_at=? WHERE id=?", (time.time(), post_id)
-            )
+            if self.store.execute(
+                "UPDATE dynamic_posts SET status='publishing',updated_at=? WHERE id=? AND status=? AND updated_at=?",
+                (time.time(), post_id, row["status"], row["updated_at"]),
+            ).rowcount != 1:
+                raise ValueError("草稿已变化或已进入提交")
             receipt = None
             try:
                 if image:
@@ -660,6 +684,10 @@ class Dynamics(
                         return self._post(post_id)
                     raise UnknownPublication("动态已受理，提及待核对", token)
             except UnknownPublication:
+                raise
+            except SendLimitReached:
+                if token is None:
+                    self._status(post_id, row["status"])
                 raise
             except PublishPreparationCancelled:
                 self._status(post_id, row["status"], "配图准备已取消，尚未提交动态")
@@ -730,7 +758,7 @@ class Dynamics(
             return self._post(post_id)
 
     def _check_automatic_draft(self, row, policy):
-        if not (policy["enabled"] and policy["auto_publish"]) or row["manual"] or self._automatic_post_id != row["id"]:
+        if not (policy["enabled"] and policy["auto_publish"]) or row["manual"] or row.get("owner_reviewed") or self._automatic_post_id != row["id"]:
             raise ValueError("未授权自动发布此动态")
         if row["status"] != "pending_review":
             raise ValueError("动态不能重复发布")

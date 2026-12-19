@@ -668,6 +668,15 @@ async def test_other_channels_revise_real_business_rejection_under_same_intent(
         service.review(identity, "approve")
         send = service.publish
     try:
+        if channel == "dynamics":
+            with pytest.raises(PlatformRejected):
+                await send(identity)
+            assert len(writes) == len(uploads) == 1
+            assert writes[0]["dyn_req"]["scene"] == 2
+            assert "#reply" in writes[0]["dyn_req"]["content"]["contents"][0]["raw_text"]
+            assert service._post(identity)["content"] == "原来的动态正文"
+            assert service._post(identity)["status"] == "publish_failed"
+            return
         result = await send(identity)
         assert result["status"] == "pending_review" and len(writes) == 1 and len(requests) == 4
         service.review(identity, "approve")
@@ -676,13 +685,8 @@ async def test_other_channels_revise_real_business_rejection_under_same_intent(
         child = store.one("SELECT * FROM operation_write_retries")
         assert root["status"] == "rejected" and child["status"] == "published"
         assert root["intent"] == child["intent"] and root["token"] == child["previous_token"]
-        if channel == "messages":
-            assert all(write["msg[receiver_id]"] == ["200"] for write in writes)
-            assert len(store.all("SELECT * FROM dm_attempts")) == 2
-        else:
-            assert len(uploads) == 2
-            assert all(write["dyn_req"]["scene"] == 2 for write in writes)
-            assert all("#reply" in write["dyn_req"]["content"]["contents"][0]["raw_text"] for write in writes)
+        assert all(write["msg[receiver_id]"] == ["200"] for write in writes)
+        assert len(store.all("SELECT * FROM dm_attempts")) == 2
     finally:
         await service.close()
         await service.account.close()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import Field, ValidationError
@@ -55,6 +55,7 @@ from .materials import (
     recalled_source_ids,
     source_links,
 )
+from .rhythm import editorial_context
 from .mention_intent import DynamicInvitation, bind_invitations, invitation_options
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
@@ -69,6 +70,9 @@ class DynamicSourceEvidence(StrictModel):
 
 
 class CitedDraft(StrictModel):
+    disposition: Literal["post", "collect", "merge", "shelve"] = Field(
+        default="post", description="post 分享，collect 私下积累，merge 联系旧灵感，shelve 搁置。后三项 content 仅写想法。"
+    )
     content: str = Field(min_length=1, description="准备分享的完整动态正文")
     sources: list[DynamicSourceEvidence] = Field(max_length=12, description="真正用到的素材和对应片段，未使用素材时填空列表")
 
@@ -89,6 +93,7 @@ _CITATION_ONLY_TOOL = tool_function(DYNAMIC_DRAFT_TOOL["name"], DYNAMIC_DRAFT_TO
 
 
 _EDITORIAL_FOCUS = (
+    "发得越密、题材越集中，越要有独立发现、真实表达欲或时效理由。重复趣闻可积累，随时可以放下。"
     "先想想此刻真想跟关注你的人说什么。抓住一个让你在意的细节，聊你的反应、疑问或发现，篇幅由你决定。"
     "小动作、夸张和联想可以自然写。好几件事让你想到一起时，聊聊那个联系，省去逐项汇报。"
     "聊过的事也可以再说，讲清这回的新变化、新理解，或者当初那件事后来怎样了。"
@@ -119,7 +124,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
                 "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
                 "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
                 "想请当事人来聊时，在 invitations 填这次的受邀人和缘由。引用、署名可直接写在正文里。"
-                "分享时选post，content写动态正文。暂缓时选wait，content留空。"
+                "分享选post，content写正文。暂缓wait、积累collect、合并merge、搁置shelve时content留空，想保留的来源填source_ids。"
                 "reason说明决定，next_evaluation_seconds是下次评估间隔。"
             ),
         },
@@ -256,7 +261,8 @@ def _format_dynamic_sources(
             title = title or (video_header if separator else "")
             owner_label = f"UP主 {owner}" if owner else "UP 主资料未保存"
             title_label = f"《{title}》 " if title else ""
-            lines.append(f"- [观看素材 {resource}{age_suffix}] {title_label}{owner_label}，视频片段："
+            progress = "已读完可用材料" if src.get("read_state") == "complete" else "已读部分材料"
+            lines.append(f"- [观看素材 {resource}{age_suffix} · {progress}] {title_label}{owner_label}，视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
         elif stype == "closeout_event":
             _, author = _source_author(src)
@@ -265,6 +271,8 @@ def _format_dynamic_sources(
             label = _CLOSEOUT_EVENT_LABELS.get(kind, "公开素材")
             # A reply snapshot may name the other participant, not the speaker.
             note = f" · 作者 {author}" if author and kind == "watched_video" else ""
+            if src.get("read_state") == "partial":
+                note += " · 已读部分材料"
             lines.append(f"- [{label}{note}{age_suffix}] {text}")
         elif stype == "calendar_opportunity":
             lines.append(f"- [本地日历 · 可选话题] {src['text']}")
@@ -522,6 +530,8 @@ async def evaluate_native_dynamic(
     tree = create_context_tree(base)
     del unified_public  # Dynamic generation uses the canonical, source-bound public material pool.
     parts = []
+    if not manual:
+        parts.append("角色近期确认送达 " + json.dumps(editorial_context(service), ensure_ascii=False))
     if recent_posts:
         recent_lines: list[str] = []
         for post in recent_posts[:5]:
@@ -743,6 +753,14 @@ async def evaluate_native_dynamic(
             source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
             if any(_requires_binding(source) for source in candidates.values()):
                 review = "动态原稿没有结构化素材回执，保留原文待审"
+        if arguments and arguments.get("disposition", "post") != "post":
+            if review or not source_ids:
+                raise ValueError(review or "请关联灵感的来源")
+            return {
+                "action": arguments["disposition"], "reason": text[:500], "content": "", "source_ids": source_ids,
+                "points": [], "link_source_ids": [], "mentions": [], "illustration": "none",
+                "next_evaluation_seconds": default_interval, "read_sources": payload.get("read_sources", []),
+            }
         invitations = (arguments or {}).get("invitations", [])
         mentions, mention_review = [], ""
         try:

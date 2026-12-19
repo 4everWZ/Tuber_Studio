@@ -977,6 +977,7 @@ async def test_dynamics_evaluate_conversational_topic_falls_back_to_recent_publi
         )
 
     monkeypatch.setattr(recall_memory, "search_public", fake_search_public)
+    monkeypatch.setattr(dynamics, "_sources", lambda **_: [recent_source])
     monkeypatch.setattr(recall_memory, "originals", lambda items: [])
     monkeypatch.setattr(dynamic_evaluator, "evaluate_native_dynamic", fake_eval_native)
 

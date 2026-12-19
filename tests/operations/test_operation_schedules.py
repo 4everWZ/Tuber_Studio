@@ -390,11 +390,8 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     await _tick_with_closeout(browsing, _at(21, 0))
     run = browsing.schedules.closeouts.list(schedule["id"])[0]
     assert run["dynamic_status"] == "pending", run["last_error"]
-    assert len(dynamic_inputs) == 1 and not editorial_inputs
-    assert "pending_review" not in dump(dynamic_inputs) and "尚未发出的原稿" not in dump(dynamic_inputs)
-    assert "watched_videos" not in dump(dynamic_inputs)
-    dynamic_id = run["dynamic_id"]
-    assert dynamic_id and browsing.schedules.closeouts._row(run["id"])["dynamic_retry_at"] == limit_until
+    assert not dynamic_inputs and not editorial_inputs
+    assert run["dynamic_id"] is None and run["dynamic_retry_at"] == limit_until
     assert run["video_status"] == "scheduled"
     assert not sent and not clips
     await _tick_with_closeout(browsing, _at(22, 0))
@@ -431,7 +428,9 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
     await _tick_with_closeout(browsing, limit_until)
     run = browsing.schedules.closeouts.list(schedule["id"])[0]
     assert run["dynamic_status"] == "published", run["last_error"]
-    assert run["dynamic_id"] == dynamic_id and len(editorial_inputs) == len(dynamic_inputs) == 1
+    assert run["dynamic_id"] and len(editorial_inputs) == len(dynamic_inputs) == 1
+    assert "pending_review" not in dump(dynamic_inputs) and "尚未发出的原稿" not in dump(dynamic_inputs)
+    assert "watched_videos" not in dump(dynamic_inputs)
     assert sent
     assert "待审" not in sent[0]
     assert "收到回执" not in sent[0] and "公开页读回" not in sent[0] and "运营收尾" not in sent[0]

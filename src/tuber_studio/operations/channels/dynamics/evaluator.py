@@ -8,7 +8,6 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from uuid import uuid4
 
-from ....core.config import operation_profile
 from ....core.errors import SendLimitReached
 from ....core.identity import identity_messages, runtime_identity
 from ....core.meter import budgeted_json
@@ -21,18 +20,15 @@ from ....persona.context.delivery import memory_source_allowed
 from ....persona.control_specs import fictional_life_enabled
 from ....persona.memory import recall as recall_memory
 from ....persona.memory.fictional_life import FictionalLifeService
+from ...kernel.draft_governance import register_draft, retire_draft
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
 from ..mentions import mention_requests
 from .dedup import (
     build_recent_post_entries,
-    check_quiet_gate,
-    filter_auto_dynamic_sources,
     find_related_posts,
     guard_auto_dynamic,
-    has_enabled_closeout_schedule,
-    recent_consumed_source_ids,
 )
 from .materials import (
     MaterialFilter,
@@ -51,6 +47,7 @@ from .repository import (
     _has_legacy_chat_lineage,
     _json,
 )
+from .rhythm import editorial_context
 from .turns import (
     DYNAMIC_DRAFT_TOOL,
     check_story_generation,
@@ -68,35 +65,6 @@ class DynamicsEvaluatorMixin:
 
     def _character(self):
         return self.store.character()
-
-    def _summary_model(self):
-        fields = ("base_url", "model", "enable_thinking", "structured_output", "context_source", "prompt_token_endpoint")
-        active = getattr(self.runtime.operation_llm, "config", {})
-        active = active if isinstance(active, dict) else {}
-        profile = operation_profile(self.settings.data["omni"])
-        identity = {
-            "settings": {k: profile.get(k) for k in fields},
-            "provider": {k: active.get(k) for k in fields},
-            "implementation": type(self.runtime.operation_llm).__module__ + "." + type(self.runtime.operation_llm).__qualname__,
-        }
-        return hashlib.sha256(_json(identity).encode()).hexdigest()
-
-    def _summary_sources(self):
-        sources, size = [], 0
-        for source in self._sources():
-            length = len(_json(source))
-            if len(sources) < 8 and size + length <= 6000:
-                sources.append(source)
-                size += length
-        return sorted(sources, key=lambda source: source["id"])
-
-    def summary_status(self):
-        return self.memory_summary.status(
-            self._character(),
-            [source for source in self._summary_sources() if source["type"] == "public_memory"],
-            self.policy()["memory_summary_max_tokens"],
-            self._summary_model(),
-        )
 
     def _memory_rows(self, *, query=None, bound_ids=(), authorized_only=False):
         if not self.store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='grounded_memory'"):
@@ -342,7 +310,10 @@ class DynamicsEvaluatorMixin:
             self.store, char["id"], account_id, bound_ids,
             verify_dynamic=lambda identity: self._dynamic_receipt_eligible(identity, char, account_id),
         ))
-        result.extend(public_observation_sources(self.store, character_id=char["id"], account_id=account_id, bound_ids=bound_ids, query=query))
+        result.extend(public_observation_sources(
+            self.store, character_id=char["id"], account_id=account_id, bound_ids=bound_ids, query=query,
+            plugins=getattr(self.runtime, "plugins", None),
+        ))
         return [source for _, source in sorted(material, key=lambda item: -item[0])] + result
 
     def _dynamic_receipt_eligible(self, post_id, character, account):
@@ -397,7 +368,7 @@ class DynamicsEvaluatorMixin:
             "additionalProperties": False,
             "required": ["action", "reason", "content", "source_ids", "points", "next_evaluation_seconds"],
             "properties": {
-                "action": {"type": "string", "enum": ["post", "wait"]},
+                "action": {"type": "string", "enum": ["post", "wait", "collect", "merge", "shelve"]},
                 "reason": {"type": "string", "minLength": 1, "maxLength": 500},
                 "content": {"type": "string"},
                 "source_ids": {
@@ -430,7 +401,7 @@ class DynamicsEvaluatorMixin:
         optional = {"link_source_ids", "illustration", "mentions", "invitations", "points"}
         if not required <= data.keys() or data.keys() - required - optional:
             raise ValueError("模型决定字段无效")
-        if data["action"] not in {"post", "wait"}:
+        if data["action"] not in {"post", "wait", "collect", "merge", "shelve"}:
             raise ValueError("模型决定动作无效")
         if not isinstance(data["reason"], str) or not 1 <= len(data["reason"]) <= 500:
             raise ValueError("模型决定理由无效")
@@ -547,7 +518,21 @@ class DynamicsEvaluatorMixin:
                     (_json(generation_identity or runtime_identity(self.runtime, char)),
                      _json(presentation) if presentation is not None else None, post_id),
                 )
-        if data["action"] == "post" and shared_choice:
+                retired = register_draft(self.store.db, "dynamics", post_id, autonomous=not manual)
+            if not manual and not error:
+                self._keep_ideas(char, owner, selected, decision_id, data["action"])
+            for item in data.get("reconsidering", []):
+                if self.store.db.execute(
+                    "UPDATE dynamic_posts SET status='reconsidered',reconsidered_by=?,updated_at=? "
+                    "WHERE id=? AND status='deferred' AND owner_reviewed=0",
+                    (decision_id, now, item["id"]),
+                ).rowcount != 1:
+                    raise ValueError("延期灵感已由其他评估处理")
+                if (data["action"] == "post" and not retired and not error
+                        and set(json.loads(item["source_ids"] or "[]")) & selected_ids):
+                    retire_draft(self.store.db, "dynamics", item["id"], reason="superseded",
+                                 replacement=("dynamics", post_id))
+        if data["action"] == "post" and shared_choice and not retired:
             self._post(post_id)
         if schedule:
             self._schedule(data["next_evaluation_seconds"], error)
@@ -602,36 +587,27 @@ class DynamicsEvaluatorMixin:
                     raise ValueError("直播队列繁忙，原动态检查点已保留")
                 base["reason"] = "直播队列繁忙，延后动态评估"
                 return self._save_decision(char, manual, base, [])
-            if not manual and not _resume:
+            if not manual:
                 browsing = getattr(self.runtime, "browsing", None)
-                tz_name = str(
-                    (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
-                    or "Asia/Shanghai"
-                )
-                if quiet_gate := check_quiet_gate(policy, tz_name):
-                    base.update(**quiet_gate)
-                    return self._save_decision(char, manual, base, [])
                 blocked = None
-                reserve_closeout = has_enabled_closeout_schedule(self.store)
                 try:
-                    self._quota(reserve_closeout=reserve_closeout)
+                    self._quota(autonomous=True)
                 except SendLimitReached as error:
                     blocked = error
-                eff_daily = (
-                    max(1, policy["max_posts_per_day"] - 1)
-                    if reserve_closeout and policy["max_posts_per_day"] >= 2
-                    else policy["max_posts_per_day"]
-                )
                 if policy["auto_publish"] and browsing:
                     shared = reservations.enter_context(browsing.sends.preparation_slot(
                         self.operations.policy()["account_id"], "dynamics",
-                        {"max_per_day": eff_daily},
+                        {"max_per_day": policy["max_posts_per_day"]},
                         retry_seconds=policy["evaluate_interval_seconds"],
-                        min_interval=policy["min_post_interval_seconds"],
                     ))
                     if shared and (not blocked or shared.next_at > blocked.next_at):
                         blocked = shared
                 if blocked:
+                    self.store.execute(
+                        "UPDATE dynamic_posts SET reconsider_at=?,error=? WHERE status='deferred' AND account_id=? "
+                        "AND character_id=? AND character_version=? AND reconsider_at<?",
+                        (blocked.next_at, str(blocked), evaluation_account, char["id"], char["version"], blocked.next_at),
+                    )
                     if _resume:
                         raise blocked
                     base.update(reason=str(blocked), next_evaluation_seconds=max(1, blocked.next_at - time.time()))
@@ -647,15 +623,13 @@ class DynamicsEvaluatorMixin:
             )
             messages = identity_messages(messages, generation_identity)
             selected, selection_failed = None, False
+            deferred = self._deferred(char, evaluation_account) if not manual and not _resume else []
             try:
                 if _resume:
                     sources = saved_context["sources"]
                 else:
-                    sources = recall_memory.search_public(self, recall_memory.RecallQuery())["items"]
-                    if not manual:
-                        acct = evaluation_account or self.operations.policy().get("account_id") or ""
-                        consumed_ids = recent_consumed_source_ids(self.store, account_id=acct, character_id=char["id"])
-                        sources = filter_auto_dynamic_sources(sources, consumed_ids=consumed_ids)
+                    ids = [sid for item in deferred for sid in json.loads(item["source_ids"] or "[]")]
+                    sources = self._candidate_pool(ids, manual)
                 async with self.runtime.offline_generation("background"):
                     check_story_generation(self.store, sources)
                     if not manual and self._live_busy():
@@ -766,6 +740,7 @@ class DynamicsEvaluatorMixin:
                                                                        public_sources, tz_name):
                             payload["activity_state"] = activity_summary
                         payload["public_sources"] = public_sources
+                        payload["role_rhythm"] = editorial_context(self)
                         if options := invitation_options(self, public_sources, evaluation_account, char):
                             payload["invitation_options"] = options
                         account = getattr(self.account, "display_account_id", lambda: "")()
@@ -857,6 +832,7 @@ class DynamicsEvaluatorMixin:
                     data["next_evaluation_seconds"], policy["evaluate_interval_seconds"]
                 )
                 data["evaluation_account_id"] = evaluation_account
+                data["reconsidering"] = deferred
                 if self._character()["id"] != char["id"] or self._character()["version"] != char["version"]:
                     raise ValueError("人物版本已变化")
                 output_review = "；".join(filter(None, (
@@ -884,9 +860,9 @@ class DynamicsEvaluatorMixin:
                         "UPDATE dynamic_posts SET error=? WHERE id=?",
                         (output_review, decision["post_id"]),
                     )
-                if selected and decision["post_id"]:
+                if selected and decision["post_id"] and decision["status"] == "pending_review":
                     try:
-                        self.review(decision["post_id"], "edit", meme_id=selected["asset_id"])
+                        self._review(decision["post_id"], "edit", None, {"meme_id": selected["asset_id"]}, operator=False)
                     except ValueError:
                         selection_failed = True
                 if selection_failed and decision["post_id"]:
@@ -919,6 +895,7 @@ class DynamicsEvaluatorMixin:
             if (
                 not manual
                 and decision["post_id"]
+                and decision["status"] == "pending_review"
                 and authorization["auto_publish"]
                 and self.operations.policy()["epoch"] == authorization["epoch"]
                 and self.policy()["enabled"]
@@ -934,6 +911,8 @@ class DynamicsEvaluatorMixin:
                         browsing.sends.enqueue("dynamics", decision["post_id"])
                     else:
                         await self.publish(decision["post_id"], automatic=True)
+                except SendLimitReached as error:
+                    self.defer_autonomous(decision["post_id"], error)
                 except ValueError:
                     pass  # Durable post status/schedule is the actionable outcome.
                 finally:

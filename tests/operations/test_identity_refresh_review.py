@@ -75,22 +75,19 @@ async def test_dynamic_identity_replacement_requires_new_review_for_diagnostic_t
         "action": "post", "reason": "按当前身份分享", "content": text,
         "source_ids": service._post(post_id)["source_ids"], "next_evaluation_seconds": 1800,
     }, ensure_ascii=False)
-    if diagnostic:
-        with pytest.raises(ValueError):
-            await service.publish(post_id)
-        held = service._post(post_id)
-        assert held["status"] == "pending_review" and held["content"] == text
-        decision = service.store.one("SELECT generation_continuation_id FROM dynamic_decisions WHERE id=?", (held["decision_id"],))
-        audit = service.runtime.continuations.get(decision["generation_continuation_id"])
-        assert audit["state"] == "awaiting_review" and audit["current_output"]["content"] == text
-        assert not service.sent
-        service.review(post_id, "approve")
+    original = service._post(post_id)["content"]
+    with pytest.raises(ValueError, match="重新审核"):
+        await service.publish(post_id)
+    held = service._post(post_id)
+    assert held["status"] == "pending_review" and held["content"] == original
+    assert not service.sent
+    service.review(post_id, "approve")
     assert (await service.publish(post_id))["status"] == "published"
-    assert len(service.sent) == 1 and service.sent[0][1] == text
+    assert len(service.sent) == 1 and service.sent[0][1] == original
     version = json.loads(service._post(post_id)["generation_identity"])["identity_version"]
     assert version == service.runtime.identity_snapshot(character)["identity_version"] != old_version
     generation_calls = [
         packet for packet in service.runtime.operation_llm.calls
         if not (packet[1]["content"].lstrip().startswith("{") and json.loads(packet[1]["content"]).get("task") == "operations_memory_summary")
     ]
-    assert len(generation_calls) == 2  # Initial draft and one identity replacement.
+    assert len(generation_calls) == 1  # A reviewed draft cannot be regenerated in place.

@@ -1,0 +1,115 @@
+"""Public topic selection. Pinning an interest grants no access to the source."""
+
+from collections import defaultdict
+
+from ....core.models import content_hash
+from ....persona.interests import InterestAction
+from ....persona.memory import recall
+from .dedup import filter_auto_dynamic_sources, recent_consumed_source_ids
+from .materials import dynamic_model_material, published_reply_resource
+
+
+def balanced(sources, priority=(), limit=8):
+    """One representative per resource, then per thread, before filling extra slots."""
+    ranked = []
+    resources, threads = defaultdict(int), defaultdict(int)
+    for index, source in enumerate(sorted(sources, key=lambda s: (
+        s["id"] not in priority, -float(s.get("observed_at") or 0), s["id"],
+    ))):
+        ref = source.get("reference") or {}
+        resource = published_reply_resource(source) or (source.get("video") or {}).get("bvid") or source["id"]
+        thread = (resource, ref.get("thread_id") or source["type"])
+        ranked.append((threads[thread], resources[resource], index, source))
+        resources[resource] += 1
+        threads[thread] += 1
+    return [row[-1] for row in sorted(ranked)[:limit]]
+
+
+def _label(source):
+    return ((source.get("video") or {}).get("title") or source.get("title") or source["text"])[:80]
+
+
+class InspirationMixin:
+    def _interest_rows(self):
+        return self.interests.list(self._character()["id"], self._source_account())
+
+    def _candidate_pool(self, deferred_ids, manual):
+        active = [r["source_id"] for r in self._interest_rows() if r["state"] in {"following", "saved"}]
+        priority = list(dict.fromkeys([*deferred_ids, *active[:8]]))
+        sources = self._sources()
+        if priority:
+            sources.extend(s for s in self._sources(bound_ids=priority) if s["id"] in priority)
+        if not manual:
+            consumed = recent_consumed_source_ids(
+                self.store, account_id=self._source_account(), character_id=self._character()["id"],
+            )
+            sources = filter_auto_dynamic_sources(sources, consumed_ids=consumed)
+        matches = recall.match_public_sources(sources, recall.RecallQuery(), terms=[])
+        return balanced([item[2] for item in matches.values()], priority)
+
+    def interest_list(self):
+        char, account = self._character()["id"], self._source_account()
+        rows = self._interest_rows()
+        active = {r["source_id"]: r for r in rows}
+        candidates = balanced(self._sources())
+        ids = list(active)
+        if ids:
+            candidates.extend(s for s in self._sources(bound_ids=ids) if s["id"] in active)
+        items = []
+        for source in {item["id"]: item for item in candidates}.values():
+            sid = source["id"]
+            current = active.get(sid, {})
+            items.append({
+                "id": self.interests.key(char, account, sid), "source_id": sid,
+                "topic": _label(source), "state": current.get("state", "candidate"),
+                "version": current.get("version", 0), "updated_at": current.get("updated_at"),
+                "source": dynamic_model_material(source),
+            })
+        return sorted(items, key=lambda item: -(item["updated_at"] or 0))
+
+    def interest_action(self, identity, change):
+        # Material readers may initialize their ledgers. Resolve first, then atomically
+        # compare the active scope and version before recording this private pointer.
+        current = next((row for row in self.interest_list() if identity == row["id"]), None)
+        if not current:
+            raise ValueError("素材已撤回或当前角色无权使用")
+        with self.store.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            char, account = self._character()["id"], self._source_account()
+            if self.interests.key(char, account, current["source_id"]) != identity:
+                raise ValueError("账号或角色已变化，请刷新")
+            self.interests.apply(char, account, current["source_id"], change)
+        return self.interest_list()
+
+    def public_interest_materials(self, scope):
+        char = self._character()
+        if (self._source_account(), char["id"], char["version"]) != tuple(scope.key()):
+            return []
+        if not any(r["state"] in {"following", "saved"} for r in self._interest_rows()):
+            return []
+        # Only independently public footage/comments. Memory channels keep their own video grants.
+        return [dict(id="interest:" + item["id"], topic=item["topic"], evidence=item["source"]["text"][:1000],
+                     created_at=item["updated_at"], version=content_hash([item["version"], item["source"]]))
+                for item in self.interest_list()
+                if item["state"] in {"following", "saved"}
+                and item["source"]["type"] in {"public_comment", "watched_video", "published_reply"}]
+
+    def _keep_ideas(self, char, owner, selected, decision_id, action):
+        if action not in {"collect", "merge", "shelve"}:
+            return
+        rows = {r["source_id"]: r for r in self.interests.list(char["id"], owner)}
+        for source in selected:
+            sid = source["id"]
+            if source.get("type") == "closeout_event":
+                if not sid.startswith("watch:"):
+                    continue
+                sid = "video:" + sid.removeprefix("watch:")
+            row = rows.get(sid)
+            if not row and action == "shelve":
+                continue
+            self.interests.apply(
+                char["id"], owner, sid, InterestAction(
+                    action="shelve" if action == "shelve" else "save", expected_version=row["version"] if row else 0,
+                    operation_id=f"dynamic:{decision_id}",
+                ), autonomous=True,
+            )

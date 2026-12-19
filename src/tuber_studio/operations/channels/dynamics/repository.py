@@ -4,18 +4,19 @@ import hashlib
 import json
 import re
 import time
-import unicodedata
 
 from pydantic import Field
 
-from ....core.errors import SendLimitReached
+from ....core.config import operation_profile
 from ....core.models import StrictModel, content_hash
 from ....persona.memory import recall as recall_memory
 from ...kernel.feedback import FeedbackPublication, continuation_view, generation_view
 from ..attachments import decision, image_choice, row_ref, uploads
 from ..attachments.usage import record_dynamic_image
 from .comment_card import comment_card
-from .materials import ensure_reflections, recorded_source_links
+from .materials import dynamic_model_material, ensure_reflections, recorded_source_links
+from .normalization import _content_hash as _content_hash
+from .rhythm import assert_quota, rhythm
 
 MAX_SAFE_INTEGER = (1 << 53) - 1  # Exact integer range shared with browser JSON.
 
@@ -55,13 +56,6 @@ def _has_legacy_chat_lineage(row):
                 or any(private(item) for item in source.get("memory_dependencies", [])))
 
     return any(private(source) for field in ("source_ids", "sources", "context_sources") for source in items(field))
-
-def _content_hash(text):
-    # Whitespace, width/case and punctuation changes cannot evade duplicate checks.
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return hashlib.sha256(
-        "".join(c for c in text if not c.isspace() and not unicodedata.category(c).startswith("P")).encode()
-    ).hexdigest()
 
 def _delivery_key(payload):
     text = payload["text"]
@@ -117,7 +111,9 @@ class DynamicsRepositoryMixin:
         if "send_payload" not in {row[1] for row in store.db.execute("PRAGMA table_info(dynamic_posts)")}:
             store.execute("ALTER TABLE dynamic_posts ADD COLUMN send_payload TEXT")
         columns = {row[1] for row in store.db.execute("PRAGMA table_info(dynamic_posts)")}
-        for name, definition in (("presentation", "TEXT"), ("delivery_key", "TEXT"), ("duplicate_of", "INTEGER")):
+        for name, definition in (("presentation", "TEXT"), ("delivery_key", "TEXT"), ("duplicate_of", "INTEGER"),
+                                 ("reconsider_at", "REAL"), ("reconsidered_by", "INTEGER"),
+                                 ("owner_reviewed", "INTEGER NOT NULL DEFAULT 0")):
             if name not in columns:
                 store.execute(f"ALTER TABLE dynamic_posts ADD COLUMN {name} {definition}")
         store.execute("CREATE INDEX IF NOT EXISTS dynamic_posts_delivery ON dynamic_posts(account_id,delivery_key)")
@@ -129,6 +125,11 @@ class DynamicsRepositoryMixin:
         for name, definition in (("include_comment_card", "INTEGER"), ("pictures", "TEXT")):
             if name not in edit_cols:
                 store.execute(f"ALTER TABLE dynamic_edits ADD COLUMN {name} {definition}")
+        store.execute("CREATE INDEX IF NOT EXISTS dynamic_due ON dynamic_posts"
+                      "(account_id,character_id,character_version,reconsider_at) WHERE status='deferred'")
+        store.execute("CREATE INDEX IF NOT EXISTS dynamic_role_attempt ON dynamic_posts(character_id,attempted_at)")
+        store.execute("CREATE INDEX IF NOT EXISTS dynamic_role_delivery ON dynamic_posts(character_id,published_at)")
+        self._restore_waiting(store)
         ensure_reflections(store)
         if "generation_continuation_id" not in {
             row[1] for row in store.db.execute("PRAGMA table_info(dynamic_decisions)")
@@ -170,6 +171,26 @@ class DynamicsRepositoryMixin:
                 self._status(row["id"], "invalidated", "旧稿使用了未经披露授权的私聊素材，请从公开来源重新起草")
 
 
+    @staticmethod
+    def _restore_waiting(store):
+        """Older queues retried a delayed automatic body. Keep only its reconsideration time."""
+        if not store.one("SELECT 1 FROM sqlite_master WHERE name='operation_send_details'"):
+            return
+        with store.db as db:
+            db.execute("""
+                UPDATE dynamic_posts AS p SET status='deferred',reconsider_at=q.wake_at,
+                    error=COALESCE(q.error,'原自主动态等待重新评估')
+                FROM operation_send_queue q JOIN operation_send_details d USING(channel,source_id)
+                WHERE q.channel='dynamics' AND q.source_id=CAST(p.id AS TEXT)
+                AND p.character_id=q.character_id AND p.character_version=q.character_version AND p.account_id=q.account_id
+                AND d.approval IS NULL AND d.blocked='wait' AND p.status='pending_review'
+                AND p.manual=0 AND p.owner_reviewed=0 AND p.created_at=p.updated_at
+                AND p.attempted_at IS NULL AND p.receipt IS NULL AND p.send_payload IS NULL
+                AND p.duplicate_of IS NULL AND p.error IS NULL
+            """)
+            db.execute("DELETE FROM operation_send_queue WHERE channel='dynamics' AND source_id IN "
+                       "(SELECT CAST(id AS TEXT) FROM dynamic_posts WHERE status='deferred')")
+
     def base_policy(self):
         return DEFAULT_POLICY | self.store.get("dynamic_policy", {})
 
@@ -194,6 +215,15 @@ class DynamicsRepositoryMixin:
                 },
             ),
         }
+        if policy.get("enabled") and not self._live_busy():
+            # A wakeup only enters evaluation. It never dispatches the previous body.
+            due = self.store.one(
+                "SELECT MIN(reconsider_at) AS due FROM dynamic_posts WHERE status='deferred' AND account_id=? "
+                "AND character_id=? AND character_version=?", (self._source_account(), self._character()["id"],
+                                                               self._character()["version"]),
+            )["due"]
+            if due is not None:
+                policy["next_evaluation_at"] = min(due, policy["next_evaluation_at"] or due)
         if policy.get("last_error") in _RETIRED_CAPTION_DIAGNOSTICS:
             policy["last_error"] = None
         return policy
@@ -250,7 +280,7 @@ class DynamicsRepositoryMixin:
     def list_decisions(self, limit=50):
         self._limit(limit)
         rows = self.store.all(
-            "SELECT d.*,p.meme_id,COALESCE(p.status,d.status) AS current_status FROM dynamic_decisions d "
+            "SELECT d.*,p.meme_id,p.reconsider_at,p.reconsidered_by,p.error AS post_error,COALESCE(p.status,d.status) AS current_status FROM dynamic_decisions d "
             "LEFT JOIN dynamic_posts p ON p.id=d.post_id ORDER BY d.id DESC LIMIT ?",
             (limit,),
         )
@@ -258,7 +288,7 @@ class DynamicsRepositoryMixin:
 
     def _decision(self, decision_id):
         row = self.store.one(
-            "SELECT d.*,p.meme_id,COALESCE(p.status,d.status) AS current_status FROM dynamic_decisions d "
+            "SELECT d.*,p.meme_id,p.reconsider_at,p.reconsidered_by,p.error AS post_error,COALESCE(p.status,d.status) AS current_status FROM dynamic_decisions d "
             "LEFT JOIN dynamic_posts p ON p.id=d.post_id WHERE d.id=?",
             (decision_id,),
         )
@@ -289,7 +319,7 @@ class DynamicsRepositoryMixin:
         ]
         quotes = recall_memory.originals(visible)
         return {"decision_id": row["id"], "created_at": row["created_at"],
-                "sources": [recall_memory.model_material(source, comment_texts=quotes) for source in visible]}
+                "sources": [dynamic_model_material(source, comment_texts=quotes) for source in visible]}
 
     def _post(self, post_id):
         return self._post_view(self.store.one("SELECT * FROM dynamic_posts WHERE id=?", (post_id,)))
@@ -400,31 +430,32 @@ class DynamicsRepositoryMixin:
         if self.memes and status in {"invalidated", "rejected"}:
             self.memes.release(f"dynamic-draft:{post_id}")
 
-    def _quota(self, exclude_post=None, *, reserve_closeout=False, is_closeout=False):
-        now, policy = time.time(), self.policy()
-        row = self.store.one(
-            "SELECT MAX(attempted_at) AS last,"
-            "SUM(CASE WHEN attempted_at>? THEN 1 ELSE 0 END) AS daily "
-            "FROM dynamic_posts WHERE attempted_at IS NOT NULL"
-            + (" AND id<>?" if exclude_post is not None else ""),
-            (now - 86400, *((exclude_post,) if exclude_post is not None else ())),
+    def defer_autonomous(self, post_id, error):
+        if not self.store.execute(
+            "UPDATE dynamic_posts SET status='deferred',reconsider_at=?,error=?,updated_at=? WHERE id=? "
+            "AND status='pending_review' AND attempted_at IS NULL AND receipt IS NULL AND manual=0 "
+            "AND owner_reviewed=0 AND send_payload IS NULL AND duplicate_of IS NULL",
+            (error.next_at, str(error), time.time(), post_id),
+        ).rowcount:
+            return False
+        self.changed.set()
+        return True
+
+    def _deferred(self, char, account):
+        return self.store.all(
+            "SELECT id,source_ids FROM dynamic_posts WHERE status='deferred' AND account_id=? AND character_id=? "
+            "AND character_version=? AND reconsider_at<=? ORDER BY reconsider_at LIMIT 16",
+            (account, char["id"], char["version"], time.time()),
         )
-        blocks = []
-        if not is_closeout and row["last"] and (due := row["last"] + policy["min_post_interval_seconds"]) > now:
-            blocks.append(SendLimitReached("尚未达到动态最小发布间隔", due))
-        maximum = policy["max_posts_per_day"]
-        if reserve_closeout and not is_closeout and maximum >= 2:
-            maximum -= 1
-        if maximum and (row["daily"] or 0) >= maximum:
-            oldest = self.store.one(
-                "SELECT attempted_at FROM dynamic_posts WHERE attempted_at>?"
-                + (" AND id<>?" if exclude_post is not None else "")
-                + " ORDER BY attempted_at DESC LIMIT 1 OFFSET ?",
-                (now - 86400, *((exclude_post,) if exclude_post is not None else ()), maximum - 1),
-            )
-            blocks.append(SendLimitReached("已达到24小时动态发布上限", oldest["attempted_at"] + 86400))
-        if blocks:
-            raise max(blocks, key=lambda error: error.next_at)
+
+    def _quota(self, *, autonomous=False):
+        assert_quota(self, self.policy(), autonomous=autonomous)
+
+    def rhythm_preview(self):
+        policy = self.policy()
+        actor = self._character()["id"]
+        state = rhythm(self.store, actor, policy, account=self._source_account())
+        return policy | {"rhythm": state | {"character_id": actor, "account_limits": self.operations.account_limits()}}
 
     def _duplicate_delivery(self, post_id, account, delivery, text_hash):
         for other in self.store.all(
@@ -459,3 +490,32 @@ class DynamicsRepositoryMixin:
                 "outgoing": self._outgoing_text(post, caption, link_source_ids=row["link_source_ids"]),
             }
         return row
+
+    def _summary_model(self):
+        fields = ("base_url", "model", "enable_thinking", "structured_output", "context_source", "prompt_token_endpoint")
+        active = getattr(self.runtime.operation_llm, "config", {})
+        active = active if isinstance(active, dict) else {}
+        profile = operation_profile(self.settings.data["omni"])
+        identity = {
+            "settings": {k: profile.get(k) for k in fields},
+            "provider": {k: active.get(k) for k in fields},
+            "implementation": type(self.runtime.operation_llm).__module__ + "." + type(self.runtime.operation_llm).__qualname__,
+        }
+        return hashlib.sha256(_json(identity).encode()).hexdigest()
+
+    def _summary_sources(self):
+        sources, size = [], 0
+        for source in self._sources():
+            length = len(_json(source))
+            if len(sources) < 8 and size + length <= 6000:
+                sources.append(source)
+                size += length
+        return sorted(sources, key=lambda source: source["id"])
+
+    def summary_status(self):
+        return self.memory_summary.status(
+            self._character(),
+            [source for source in self._summary_sources() if source["type"] == "public_memory"],
+            self.policy()["memory_summary_max_tokens"],
+            self._summary_model(),
+        )

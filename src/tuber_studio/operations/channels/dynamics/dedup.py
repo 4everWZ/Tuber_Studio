@@ -1,4 +1,4 @@
-"""Dynamic post deduplication, active-hour gating, and closeout quota helpers."""
+"""Dynamic post deduplication, active-hour gating, and editorial guardrails."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 from ....core.time import safe_zone
 from ....infra.platforms.bilibili.urls import COMMENT_ID
 from .materials import published_reply_resource
-from .repository import _content_hash
+from .normalization import _content_hash
 
 DYNAMIC_SOURCE_COOLDOWN_SECONDS = 7 * 86400
 DYNAMIC_ACTIVE_START = (9, 0)
@@ -47,27 +47,6 @@ def next_dynamic_active_timestamp(now_ts: float, tz_name: str = "Asia/Shanghai")
     return (start_dt + timedelta(days=1)).timestamp()
 
 
-def has_enabled_closeout_schedule(store: Any) -> bool:
-    """Return True when any enabled schedule requests a closeout dynamic."""
-    if store is None:
-        return False
-    try:
-        rows = store.all("SELECT closeout FROM operation_schedules WHERE enabled=1")
-    except Exception:
-        return False
-    for row in rows:
-        raw = row.get("closeout") if isinstance(row, dict) else row["closeout"]
-        if not raw:
-            continue
-        try:
-            cfg = json.loads(raw) if isinstance(raw, str) else raw
-        except (TypeError, ValueError):
-            continue
-        if isinstance(cfg, dict) and str(cfg.get("dynamic_mode") or "off") in {"automatic", "review"}:
-            return True
-    return False
-
-
 def _source_events(sources):
     """Expose the selected events for matching, regardless of which links were displayed."""
     for source in sources:
@@ -95,6 +74,17 @@ def _source_keys(source: str | dict[str, Any]) -> set[str]:
         if resource and COMMENT_ID.fullmatch(receipt):
             keys.update((f"public_reply:{resource}:{receipt}", f"public_comment:{resource}:{receipt}"))
     return keys
+
+
+def _consumed(source, keys):
+    if not _source_keys(source) & keys:
+        return False
+    if isinstance(source, dict) and source.get("material_version"):
+        prefix = f"material:{source['id']}:"
+        versions = [key for key in keys if key.startswith(prefix)]
+        if versions:
+            return prefix + source["material_version"] in versions
+    return True
 
 
 def recent_consumed_source_ids(
@@ -134,6 +124,8 @@ def recent_consumed_source_ids(
             for item in _source_events(parsed):
                 if isinstance(item, (str, dict)):
                     consumed.update(_source_keys(item))
+                    if isinstance(item, dict) and item.get("material_version"):
+                        consumed.add(f"material:{item['id']}:{item['material_version']}")
     return consumed
 
 
@@ -151,9 +143,10 @@ def filter_auto_dynamic_sources(
         if sid and sid in bound:
             kept.append(source)
             continue
-        if source.get("type") == "public_observation" and source.get("observation_kind") == "system_evolution":
+        if (source.get("type") == "public_observation" and source.get("observation_kind") == "system_evolution"
+                and source.get("public_upgrade") is not True):
             continue
-        if _source_keys(source) & consumed_ids:
+        if _consumed(source, consumed_ids):
             continue
         kept.append(source)
     return kept
@@ -221,7 +214,7 @@ def apply_auto_source_dedup_guard(
         return data
     source_ids = [str(item) for item in (data.get("source_ids") or ()) if str(item)]
     by_id = {source["id"]: source for source in sources}
-    if repeated_caption or (source_ids and all(_source_keys(by_id.get(sid, sid)) & consumed_ids for sid in source_ids)):
+    if repeated_caption or (source_ids and all(_consumed(by_id.get(sid, sid), consumed_ids) for sid in source_ids)):
         return {
             **data,
             "action": "wait",

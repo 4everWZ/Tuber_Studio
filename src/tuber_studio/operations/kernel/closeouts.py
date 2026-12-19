@@ -112,7 +112,7 @@ class OperationCloseouts:
 
     def _serialize(self, row):
         keys = ("id", "period_start_at", "period_end_at", "video_start_at", "video_end_at",
-                "dynamic_status", "dynamic_id", "video_status", "video_job_id")
+                "dynamic_status", "dynamic_retry_at", "dynamic_id", "video_status", "video_job_id")
         result = {key: row[key] for key in keys}
         if row["dynamic_status"] == "review" and row["dynamic_id"]:
             draft = self.store.one("SELECT status FROM dynamic_posts WHERE id=?", (row["dynamic_id"],))
@@ -271,6 +271,29 @@ class OperationCloseouts:
             if not closeout_dynamic_sources(brief):
                 self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
                 return
+            if row.get("dynamic_id") and row.get("dynamic_retry_at"):
+                old = dynamics._post(row["dynamic_id"])
+                if old["status"] != "pending_review" or old["updated_at"] != old["created_at"] or old.get("attempted_at"):
+                    state = {"published": "published", "rejected": "rejected", "publishing": "uncertain",
+                             "publish_uncertain": "uncertain"}.get(old["status"], "review")
+                    self._save(row["id"], dynamic_status=state, dynamic_retry_at=0, dynamic_error=old.get("error"))
+                    return
+            dynamics._quota(autonomous=True)
+            if config.dynamic_mode == "automatic":
+                policy = dynamics.policy()
+                if block := self.service.sends.preparation_block(
+                    row["account_id"], "dynamics", {"max_per_day": policy["max_posts_per_day"]},
+                    retry_seconds=policy["evaluate_interval_seconds"],
+                ):
+                    raise block
+            if row.get("dynamic_retry_at") and row.get("dynamic_id"):
+                if not self.store.execute(
+                    "UPDATE dynamic_posts SET status='reconsidered',updated_at=? WHERE id=? AND status='pending_review' "
+                    "AND updated_at=created_at AND attempted_at IS NULL AND owner_reviewed=0", (clock(), row["dynamic_id"]),
+                ).rowcount:
+                    self._save(row["id"], dynamic_status="review", dynamic_retry_at=0)
+                    return
+                self._save(row["id"], dynamic_id=None)
             draft = await dynamics.prepare_schedule_closeout(row, brief, character, guard=lambda: self._guard(row))
             if draft is None:
                 self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
@@ -285,7 +308,7 @@ class OperationCloseouts:
             current = self._row(row["id"])
             if current and not current["cancelled"]:
                 post = dynamics._post(current["dynamic_id"]) if current["dynamic_id"] else {}
-                if post.get("status") in {"pending_review", "approved"} and not post.get("attempted_at"):
+                if not post or post.get("status") in {"pending_review", "approved"} and not post.get("attempted_at"):
                     self._save(row["id"], dynamic_retry_at=max(error.next_at, clock()), dynamic_error=public_error(error))
                 else:
                     self._save(row["id"], dynamic_status="uncertain", dynamic_error=public_error(error))

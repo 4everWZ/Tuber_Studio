@@ -30,12 +30,12 @@ def public_reads(store, account, character, bound_ids, query=None):
     videos = json.dumps(sorted(bound_videos))
     video_filter, video_args = query.sql("bvid||' '||COALESCE(watch_evidence,material)", "updated_at", "bvid")
     for row in store.all(
-        "SELECT bvid,material,watch_evidence,updated_at FROM browsing_video_progress "
+        "SELECT bvid,material,watch_evidence,updated_at,read_state FROM browsing_video_progress "
         "WHERE account_id=? AND character_id=? AND read_state IN ('complete','viewed') "
         "AND bvid NOT IN (SELECT value FROM json_each(?))" + video_filter + " ORDER BY updated_at DESC LIMIT 8",
         (account, character, videos, *video_args),
     ) + store.all(
-        "SELECT bvid,material,watch_evidence,updated_at FROM browsing_video_progress "
+        "SELECT bvid,material,watch_evidence,updated_at,read_state FROM browsing_video_progress "
         "WHERE account_id=? AND character_id=? AND read_state IN ('complete','viewed') "
         "AND bvid IN (SELECT value FROM json_each(?))",
         (account, character, videos),
@@ -66,6 +66,7 @@ def public_reads(store, account, character, bound_ids, query=None):
             continue
         yield row["updated_at"], {
             "id": f"video:{bvid}", "type": "watched_video", "fictional": False,
+            "read_state": "complete" if row["read_state"] == "complete" else "partial",
             "text": metadata.get("title", "") + " · 已读片段\n" + "\n".join(excerpts),
             "video": {"bvid": bvid, "title": metadata.get("title"), "owner": metadata.get("owner"),
                       "owner_uid": metadata.get("owner_uid")},
@@ -92,7 +93,7 @@ def public_reads(store, account, character, bound_ids, query=None):
         if not row["text"] or not (href := comment_href(row["resource"], row["comment_id"])):
             continue
         yield row["observed_at"], {
-            "id": f"comment:{row['resource']}:{row['root_id']}:{row['comment_id']}", "type": "public_comment",
+            "id": f"comment:{row['resource']}:{row['root_id']}:{row['comment_id']}", "type": "public_comment", "read_state": "comment_only",
             "fictional": False, "text": row["text"], "source_url": href, "observed_at": row["observed_at"],
             "participants": [{"uid": row["author_uid"], "name": row["author_name"]}],
             "reference": {"resource": row["resource"], "thread_id": row["root_id"], "comment_id": row["comment_id"],
@@ -103,7 +104,7 @@ def public_reads(store, account, character, bound_ids, query=None):
 def dynamic_model_material(source, *, comment_texts=()):
     return model_material(source, comment_texts=comment_texts) | {
         key: source[key]
-        for key in ("video", "title", "original_author", "original_material_kind", "reply_account_uid", "observation_kind")
+        for key in ("video", "title", "read_state", "original_author", "original_material_kind", "reply_account_uid", "observation_kind")
         if key in source
     }
 

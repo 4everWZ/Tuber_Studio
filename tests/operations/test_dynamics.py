@@ -345,7 +345,7 @@ def test_dynamic_decision_can_merge_episodes(service):
     assert result["points"][0]["source_ids"] == identifiers
 
 
-async def test_dynamic_refreshes_identity_regenerates_and_keeps_existing_approval(service):
+async def test_dynamic_identity_change_invalidates_approval_without_rewriting(service):
     from tuber_studio.core.identity import identity_snapshot
 
     public_memory(service)
@@ -382,15 +382,15 @@ async def test_dynamic_refreshes_identity_regenerates_and_keeps_existing_approva
         },
         ensure_ascii=False,
     )
-    result = await service.publish(post_id)
-    assert result["status"] == "published"
-    assert len(service.sent) == 1
-    assert service.sent[0][1] == "我是新名字，海底厨房今天照常开饭。"
-    identity = json.loads(service._post(post_id)["generation_identity"])
-    assert identity["account_display_name"] == "新名字"
-    assert identity["identity_version"] != previous["identity_version"]
-    assert "新名字" in service.runtime.operation_llm.calls[-1][0]["content"]
-    assert json.loads(service.runtime.operation_llm.calls[-1][1]["content"])["recent_public_posts"] == []
+    original = service._post(post_id)["content"]
+    with pytest.raises(ValueError, match="重新审核"):
+        await service.publish(post_id)
+    assert service._post(post_id)["status"] == "pending_review"
+    assert service._post(post_id)["content"] == original and not service.sent
+    assert json.loads(service._post(post_id)["generation_identity"])["identity_version"] != previous["identity_version"]
+    service.review(post_id, "approve")
+    assert (await service.publish(post_id))["status"] == "published"
+    assert service.sent[0][1] == original
 
 
 async def test_dynamic_identity_verification_failure_keeps_approved_draft_unsent(service):
@@ -946,9 +946,9 @@ async def test_normalized_duplicate_reuses_original_delivery(service):
 async def test_operator_controls_dynamic_quota_and_interval_independently(service):
     await service.set_policy({"max_posts_per_day": 24, "min_post_interval_seconds": 0})
     for _ in range(23):
-        service.store.execute("INSERT INTO dynamic_posts(attempted_at) VALUES(?)", (time.time(),))
+        service.store.execute("INSERT INTO dynamic_posts(character_id,attempted_at) VALUES(?,?)", (service._character()["id"], time.time()))
     service._quota()
-    service.store.execute("INSERT INTO dynamic_posts(attempted_at) VALUES(?)", (time.time(),))
+    service.store.execute("INSERT INTO dynamic_posts(character_id,attempted_at) VALUES(?,?)", (service._character()["id"], time.time()))
     with pytest.raises(ValueError, match="24小时"):
         service._quota()
     await service.set_policy({"max_posts_per_day": 0})
@@ -1174,7 +1174,7 @@ async def test_decision_grammar_references_only_authorized_sources(service):
     assert schema["type"] == "object" and schema["additionalProperties"] is False
     assert set(schema["required"]) == {"action", "reason", "content", "source_ids", "points", "next_evaluation_seconds"}
     props = schema["properties"]
-    assert props["action"]["enum"] == ["post", "wait"]
+    assert props["action"]["enum"] == ["post", "wait", "collect", "merge", "shelve"]
     assert props["source_ids"]["items"]["enum"] == [f"memory:{chosen}"]
     assert f"memory:{omitted}" not in props["source_ids"]["items"]["enum"]
     assert props["next_evaluation_seconds"] == {"type": "integer", "minimum": 1, "maximum": MAX_SAFE_INTEGER}
