@@ -43,6 +43,21 @@ def begin(coordinator, *, kind="validation_error", **kwargs):
     )
 
 
+def test_reopening_indexes_full_history_including_non_resumable_steps(coordinator):
+    row = begin(coordinator)
+    db = coordinator.store.db
+    # Older stores only indexed steps with a resume value.
+    db.execute("DROP INDEX operation_steps_history")
+    reopened = ContinuationCoordinator(coordinator.store, coordinator.operations)
+    assert reopened.get(row["id"])["revisions"] == row["revisions"] != []
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN SELECT id,output,context FROM operation_continuation_steps "
+        "WHERE continuation_id=? ORDER BY id", (row["id"],),
+    ).fetchall()
+    assert any("SEARCH operation_continuation_steps" in step[3] for step in plan)
+    assert not any("TEMP B-TREE" in step[3] for step in plan)
+
+
 def pick(action, read=""):
     return {"action": action, "reason": "continue this task", "read": read}
 

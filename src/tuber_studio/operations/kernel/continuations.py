@@ -152,6 +152,8 @@ class ContinuationCoordinator:
                 recovery INTEGER NOT NULL,phase TEXT NOT NULL,status TEXT NOT NULL,
                 action TEXT,output TEXT,feedback TEXT,context TEXT,created_at REAL NOT NULL,
                 resume_value TEXT);
+            CREATE INDEX IF NOT EXISTS operation_steps_history
+                ON operation_continuation_steps(continuation_id, id);
             CREATE TABLE IF NOT EXISTS operation_continuation_budgets(
                 id TEXT PRIMARY KEY,limits TEXT NOT NULL,budget TEXT NOT NULL);
         """)
