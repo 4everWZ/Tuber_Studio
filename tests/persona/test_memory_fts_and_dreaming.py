@@ -647,3 +647,14 @@ async def test_memory_dreaming_service_security_precedence_and_cursor_idempotenc
     assert len(st["recent_runs"]) == 2
     assert st["last_run"]["status"] == "completed"
     assert len(st["cursors"]) >= 1
+
+
+def test_legacy_memory_dreaming_setting_has_one_reader(store):
+    from tuber_studio.persona.control_overrides import memory_dreaming_enabled
+
+    worker = MemoryDreamingService(store, unified=UnifiedMemoryStore(store))
+    store.set("persona.memory_dreaming_enabled", False)
+    for value, expected in [(None, False), ("true", False), (True, True), (False, False)]:
+        if value is not None:
+            store.set("persona_memory_dreaming_enabled", value)
+        assert worker.is_enabled() is memory_dreaming_enabled(store) is expected

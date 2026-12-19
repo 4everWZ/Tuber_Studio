@@ -17,14 +17,19 @@ from ..core.store import dump
 from .characters.embodiment import EmbodimentService, EmbodimentStatePatch
 from .characters.performance import Performance, performance
 from .memory.daily.models import contains_memory_credential
-from .runtime.bootstrap import DEFAULT_OBSERVER_ENABLED, OBSERVER_ENABLED_STORE_KEY, read_observer_enabled
+from .runtime.bootstrap import (
+    DEFAULT_MEMORY_DREAMING_ENABLED,
+    DEFAULT_OBSERVER_ENABLED,
+    OBSERVER_ENABLED_STORE_KEY,
+    PERSONA_MEMORY_DREAMING_ENABLED_KEY,
+    read_memory_dreaming_enabled,
+    read_observer_enabled,
+)
 from .runtime.models import normalize_scene_mode
 
 PERSONA_SCENE_MODE_KEY = "persona_scene_mode"
 PERSONA_ALWAYS_ON_ACTIVITY_ENABLED_KEY = "persona_always_on_activity_enabled"
 DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED = True
-PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
-DEFAULT_MEMORY_DREAMING_ENABLED = True
 PERSONA_FICTIONAL_LIFE_ENABLED_KEY = "persona_fictional_life_enabled"
 PERSONA_OBSERVER_ENABLED_KEY = OBSERVER_ENABLED_STORE_KEY
 
@@ -310,12 +315,7 @@ def always_on_activity_enabled(store: Any) -> bool:
     return bool(raw) if isinstance(raw, bool) else DEFAULT_ALWAYS_ON_ACTIVITY_ENABLED
 
 
-def memory_dreaming_enabled(store: Any) -> bool:
-    """Return persistent memory_dreaming_enabled flag from store, defaulting to True."""
-    if store is None or not callable(getattr(store, "get", None)):
-        return DEFAULT_MEMORY_DREAMING_ENABLED
-    raw = store.get(PERSONA_MEMORY_DREAMING_ENABLED_KEY, DEFAULT_MEMORY_DREAMING_ENABLED)
-    return bool(raw) if isinstance(raw, bool) else DEFAULT_MEMORY_DREAMING_ENABLED
+memory_dreaming_enabled = read_memory_dreaming_enabled
 
 
 def fictional_life_enabled(store: Any) -> bool:

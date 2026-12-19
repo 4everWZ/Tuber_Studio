@@ -16,12 +16,19 @@ from ...core.agent_types import MemoryScope, parse_memory_scope
 from ...core.identity import without_model_identity
 from ...core.models import StrictModel
 from ...core.store import dump
+from ..runtime.bootstrap import (
+    DEFAULT_MEMORY_DREAMING_ENABLED as DEFAULT_MEMORY_DREAMING_ENABLED,
+)
+from ..runtime.bootstrap import (
+    PERSONA_MEMORY_DREAMING_ENABLED_KEY as PERSONA_MEMORY_DREAMING_ENABLED_KEY,
+)
+from ..runtime.bootstrap import (
+    read_memory_dreaming_enabled,
+)
 from .daily.models import contains_memory_credential
 from .fts_index import EpisodicFtsIndex, iter_verified_episodic_records
 from .unified import DEFAULT_MEMORY_LIMIT, UnifiedMemoryStore
 
-PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
-DEFAULT_MEMORY_DREAMING_ENABLED = True
 PROTECTED_OWNER_SOURCES = frozenset({"manual", "owner_correction"})
 
 _OWNER_DREAM_KINDS: tuple[str, ...] = (
@@ -186,14 +193,7 @@ class MemoryDreamingService:
             )
 
     def is_enabled(self) -> bool:
-        """Read `persona.memory_dreaming_enabled` toggle cleanly without circular control_specs import."""
-        if self.store is None or not callable(getattr(self.store, "get", None)):
-            return DEFAULT_MEMORY_DREAMING_ENABLED
-        for key in (PERSONA_MEMORY_DREAMING_ENABLED_KEY, "persona.memory_dreaming_enabled"):
-            raw = self.store.get(key, None)
-            if type(raw) is bool:
-                return raw
-        return DEFAULT_MEMORY_DREAMING_ENABLED
+        return read_memory_dreaming_enabled(self.store)
 
     def get_cursors(self, *, scope: str | MemoryScope | None = None, character_id: str | None = None) -> dict[str, tuple[float, str]]:
         clauses: list[str] = []

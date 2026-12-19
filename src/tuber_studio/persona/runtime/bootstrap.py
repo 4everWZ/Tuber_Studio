@@ -13,6 +13,20 @@ from .models import FSMRules, ObserverResult, ObserverSettings
 from .observer import NeutralObserverService
 from .rules_loader import load_fsm_rules
 
+PERSONA_MEMORY_DREAMING_ENABLED_KEY = "persona_memory_dreaming_enabled"
+DEFAULT_MEMORY_DREAMING_ENABLED = True
+
+
+def read_memory_dreaming_enabled(store: Any) -> bool:
+    """The current boolean takes precedence; old installations used a dotted name."""
+    if callable(getattr(store, "get", None)):
+        for key in (PERSONA_MEMORY_DREAMING_ENABLED_KEY, "persona.memory_dreaming_enabled"):
+            raw = store.get(key, None)
+            if type(raw) is bool:
+                return raw
+    return DEFAULT_MEMORY_DREAMING_ENABLED
+
+
 OBSERVER_ENABLED_STORE_KEY = "persona_observer_enabled"
 DEFAULT_OBSERVER_ENABLED = True
 
