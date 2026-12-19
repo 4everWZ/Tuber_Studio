@@ -63,8 +63,8 @@ function roomRenderer(canvas: HTMLCanvasElement, fallback: () => void) {
       camera.updateProjectionMatrix();
     }
     if (view.lens === "wide") {
-      aim.set(0,1.44,-.22);
-      eye.set(0,3.12,Math.max(6.21, 9.62/camera.aspect));
+      aim.set(0,1.53,-.22);
+      eye.set(0,3.18,Math.max(7.03, 10.92/camera.aspect));
     } else if (view.lens === "desk") {
       aim.set(-1.34,1.05,-1.42);
       eye.set(-.41,1.42,1.04);
@@ -130,6 +130,7 @@ function roomRenderer(canvas: HTMLCanvasElement, fallback: () => void) {
       cancelAnimationFrame(frame);
       room.dispose();
       renderer.dispose();
+      queueMicrotask(() => { if (!canvas.isConnected) renderer.forceContextLoss(); });
     },
   };
 }

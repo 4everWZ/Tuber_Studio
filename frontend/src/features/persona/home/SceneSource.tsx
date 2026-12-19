@@ -5,11 +5,16 @@ import { initialCamera, type Camera, type Scene } from "./types";
 export const RoomCanvas = lazy(() => import("./RoomCanvas"));
 
 // Public rendering has its own lifetime. Never fetch a private snapshot here, even as fallback.
-export function SceneSource({ purpose, camera = initialCamera, overlay = false }: {
-  purpose: Scene["purpose"]; camera?: Camera; overlay?: boolean;
+export function SceneSource({ purpose, camera = initialCamera, overlay = false, version, onScene }: {
+  purpose: Scene["purpose"]; camera?: Camera; overlay?: boolean; version?: string;
+  onScene?: (scene: Scene | undefined) => void;
 }) {
   const [scene, set] = useState<Scene>();
   const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    onScene?.(scene);
+    return () => onScene?.(undefined);
+  }, [scene,onScene]);
   useEffect(() => {
     let closed = false;
     let timer = 0;
@@ -35,8 +40,9 @@ export function SceneSource({ purpose, camera = initialCamera, overlay = false }
           pathParams: {purpose}, cache: "no-store", signal,
         });
         if (!closed && !signal.aborted) {
-          set(previous => !next.available ? undefined : previous?.version === next.version ? previous : next);
-          setUnavailable(!next.available);
+          const valid = next.available && (version === undefined || next.version === version);
+          set(previous => !valid ? undefined : previous?.version === next.version ? previous : next);
+          setUnavailable(!valid);
         }
       } catch {
         if (!closed && !signal.aborted) { set(undefined); setUnavailable(true); }
@@ -58,11 +64,11 @@ export function SceneSource({ purpose, camera = initialCamera, overlay = false }
       clearTimeout(timer);
       document.removeEventListener("visibilitychange",visibility);
     };
-  }, [purpose, overlay]);
+  }, [purpose, overlay, version]);
   return <>
     {scene && scene.purpose === purpose ? <Suspense fallback={null}>
       <RoomCanvas scene={scene} camera={camera} selected={scene.items[0]?.id || ""} />
-      {!overlay && <small style={{position:"absolute",left:10,bottom:10,color:"#fff",background:"#241c28cc",padding:"3px 8px"}}>
+      {!overlay && <small style={{position:"absolute",left:10,bottom:10,color:"#fff",background:"#241c28cc",padding:"5px 8px"}}>
         已授权 {scene.items.length} 件 · 画面 {scene.version.slice(0,8)}
       </small>}
     </Suspense> : !overlay && <p role="status">{unavailable ? "取景不可用，已切到安全背景" : "正在核验取景权限…"}</p>}
@@ -75,6 +81,7 @@ export default function HomeSource() {
   const purpose = requested === "dynamic" || requested === "video" ? requested : "live";
   const lens = query.get("shot");
   return <div style={{position:"fixed", inset:0, background:"#29293e"}}>
-    <SceneSource purpose={purpose} camera={{...initialCamera, lens:lens === "desk" || lens === "detail" ? lens : "wide"}} overlay />
+    <SceneSource purpose={purpose} camera={{...initialCamera, lens:lens === "desk" || lens === "detail" ? lens : "wide"}}
+      overlay version={purpose === "live" ? undefined : query.get("version") || ""} />
   </div>;
 }

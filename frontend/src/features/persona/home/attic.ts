@@ -7,6 +7,52 @@ const walnut = 0x81492e, honey = 0xc68651, oak = 0xe5ad70, pale = 0xffedc7;
 const blue = 0x3c7481, sage = 0x8bb5a6, clay = 0xcc6949, brass = 0xe0a557;
 const pi = Math.PI;
 
+// A repeatable grain shared by the timber, and a much finer weave for the soft furnishings.
+function finish(fabric: boolean) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 512;
+  const c = canvas.getContext("2d")!;
+  c.fillStyle = "#fbf9f6";
+  c.fillRect(0,0,512,512);
+  if (fabric) {
+    c.fillStyle = "#8e736029";
+    for (let i=0;i<512;i+=4) {
+      c.fillRect(i,0,1,512);
+      c.fillRect(0,i,512,1);
+    }
+  } else {
+    for (let j=-16;j<530;j+=2) {
+      const start = j*97 % 74;
+      c.strokeStyle = j%14 ? "#7c452314" : "#67311922";
+      c.lineWidth = j%10 ? 1 : 2;
+      c.beginPath();
+      for(let i=start;i<=526;i+=8) {
+        const phase = j*.062+Math.sin(i*.021+j*.11);
+        const knot = Math.exp(-(((i-322)**2)/1400+((j-130)**2)/950));
+        c.lineTo(i,j+5*Math.sin(i*.017+phase)+2*Math.cos(i*.042+j*.07)+22*knot*Math.sign(j-130));
+      }
+      c.stroke();
+    }
+  }
+  const map = new T.CanvasTexture(canvas);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 4;
+  return map;
+}
+
+function shadowMaterial() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const c = canvas.getContext("2d")!;
+  const gradient = c.createRadialGradient(64,64,0,64,64,64);
+  gradient.addColorStop(0,"#251529b0");
+  gradient.addColorStop(.52,"#25152950");
+  gradient.addColorStop(1,"#25152900");
+  c.fillStyle=gradient;
+  c.fillRect(0,0,128,128);
+  return new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false});
+}
+
 function scenery({period, weather}: Setting) {
   const canvas = document.createElement("canvas");
   canvas.width = 1024;
@@ -22,7 +68,7 @@ function scenery({period, weather}: Setting) {
     c.beginPath(); c.arc(x, y, r, 0, 2 * pi); c.fill();
   }
   c.fillStyle = "#fff6c8";
-  dot(684, 180, 65);
+  dot(614, 146, 60);
   if (night) {
     for (let i = 0; i < 90; i++) dot((i * 217) % 1024, i * i % 403, 1 + i % 3);
   } else {
@@ -55,6 +101,10 @@ function scenery({period, weather}: Setting) {
 export class Attic {
   scene = new T.Scene();
   private materials = new Map<number, T.MeshStandardMaterial>();
+  private timber = finish(false);
+  private textile = finish(true);
+  private shade = shadowMaterial();
+  private plane = new T.PlaneGeometry();
   private cube = new T.BoxGeometry();
   private sphere = new T.SphereGeometry(1, 20, 14);
   private cylinders = new Map<number, T.CylinderGeometry>();
@@ -88,7 +138,14 @@ export class Attic {
   private mesh(parent: T.Object3D, geo: T.BufferGeometry, mat: number | T.Material,
     x: number, y: number, z: number, w = 1, h = 1, d = 1) {
     if (typeof mat === "number") {
-      if (!this.materials.has(mat)) this.materials.set(mat, new T.MeshStandardMaterial({color: mat, roughness: .78}));
+      if (!this.materials.has(mat)) {
+        const metal = mat === brass;
+        const map = [oak, walnut, honey, 0xc68150, 0xd4905d, 0xd09665, 0xcb875d].includes(mat)
+          ? this.timber : [blue,sage,clay,pale,0xdd8054,0xfff3dc].includes(mat) ? this.textile : null;
+        this.materials.set(mat, new T.MeshStandardMaterial({
+          color: mat, map, roughness:metal ? .33 : .79, metalness:metal ? .24 : 0,
+        }));
+      }
       mat = this.materials.get(mat)!;
     }
     const obj = new T.Mesh(geo, mat);
@@ -97,6 +154,12 @@ export class Attic {
     obj.castShadow = obj.receiveShadow = !(mat instanceof T.MeshBasicMaterial);
     parent.add(obj);
     return obj;
+  }
+
+  private shadow(p: T.Object3D, x:number, y:number, z:number, w:number, d:number) {
+    const mesh = this.mesh(p,this.plane,this.shade,x,y,z,w,d);
+    mesh.rotation.x = -pi/2;
+    mesh.raycast = () => {};
   }
 
   private box(p: T.Object3D, mat: number | T.Material, x: number, y: number, z: number,
@@ -141,6 +204,9 @@ export class Attic {
     }
     this.box(p,walnut,0,3.84,-.93,.18,.24,3.32);
     this.box(p,walnut,0,.11,-2.29,6.16,.22,.11);
+    this.shadow(p,-1.91,.004,-1.02,2.8,2.15);
+    this.shadow(p,2.18,.004,-.68,2.7,3.32);
+    this.shadow(p,-2.45,.004,.51,1.43,1.31);
     this.box(p,walnut,0,1.74,-2.32,2.66,1.64,.16,.04);
     this.box(p,this.sky,0,1.75,-2.23,2.46,1.44,.02);
     for (const x of [-.41,.41]) this.box(p,oak,x,1.75,-2.19,.053,1.48,.08);
@@ -159,6 +225,11 @@ export class Attic {
       this.box(p,walnut,i*.31,y+.061,-1.96,.32,.015,.015).rotation.z=.058*i;
       this.mesh(this.party,this.sphere,i%2 ? clay : sage,i*.31,y-.108,-1.96,.072,.072,.072);
     }
+    for (const side of [-1,1]) {
+      const glow = new T.PointLight(0xffb35a, .45, 1.65);
+      glow.position.set(side*1.86,2.91,-1.94);
+      p.add(glow);
+    }
   }
 
   private bed() {
@@ -169,6 +240,9 @@ export class Attic {
     for (const x of [2.05,2.65]) this.box(p,0xfff3dc,x,.77,-1.68,.56,.23,.54,.11).rotation.x=.26;
     this.box(p,blue,2.35,.705,-.44,1.41,.23,1.66,.106);
     this.box(p,sage,2.35,.81,-1.09,1.41,.16,.38,.078);
+    for (let j=0;j<3;j++) for (let i=0;i<5;i++) {
+      this.box(p,sage,1.86+.245*i,.823,-.75+j*.29,.044,.007,.044).rotation.y=pi/4;
+    }
     for (let i=0;i<3;i++) this.box(p,pale,2.35,.821,.06+i*.08,1.27,.01,.025);
     this.box(p,honey,1.22,.34,-1.75,.66,.66,.64,.036);
     for (const y of [.21,.5]) {
@@ -187,8 +261,16 @@ export class Attic {
     for (const x of [-2.65,-1.04]) for(const z of [-1.65,-1.1]) this.box(p,walnut,x,.34,z,.105,.68,.1,.018);
     this.box(p,0x3e4143,-2.05,1.22,-1.52,.78,.53,.065,.025);
     this.box(p,this.neon,-2.05,1.22,-1.483,.704,.436,.01);
+    for (let i=0;i<5;i++) {
+      const w = .15+Math.sin(i*2)*.08;
+      this.box(p,blue,-2.32+w/2,1.35-i*.049,-1.475,w,.013,.009);
+    }
+    this.mesh(p,this.sphere,this.warm,-1.87,1.24,-1.47,.086,.086,.012);
     this.box(p,0x575252,-2.05,.91,-1.52,.085,.26,.08);
     this.box(p,0xe2d3bf,-2.05,.808,-1.17,.58,.048,.18,.02);
+    for (let i=0;i<9;i++) this.box(p,pale,-2.28+.058*i,.834,-1.17,.052,.009,.14);
+    this.shadow(p,-2.06,.782,-1.34,1,.52);
+    this.shadow(p,-1.95,.006,-.51,.91,.93);
     for (const x of [-2.19,-1.71]) for(const z of [-.81,-.37]) this.box(p,walnut,x,.25,z,.061,.5,.055);
     this.box(p,clay,-1.95,.5,-.6,.63,.14,.58,.057);
     for (const x of [-2.18,-1.72]) this.box(p,honey,x,.78,-.34,.068,.62,.068);
@@ -207,13 +289,18 @@ export class Attic {
     for (const [radius, color, y] of [[1.24,clay,.012],[1.16,pale,.021],[1.1,clay,.03],[.93,0xdd8054,.04]]) {
       this.cyl(p,color,.1,y,.74,radius,.014).scale.z *= .77;
     }
+    for (let i=0; i<32; i++) {
+      const a = i*pi/16;
+      this.box(p,pale,.1+1.01*Math.cos(a),.041,.74+.78*Math.sin(a),.04,.008,.04).rotation.y=a;
+    }
+    this.shadow(p,.14,.05,.78,1.69,1.48);
     for (let i=0; i<3; i++) {
       const a = i*2*pi/3;
       this.cyl(p,walnut,.14+.34*Math.cos(a),.21,.78+.34*Math.sin(a),.053,.35);
     }
     this.cyl(p,oak,.14,.39,.78,.56,.08);
     this.cyl(p,walnut,.14,.352,.78,.525,.023);
-    const lamp = new T.PointLight(0xffc57c,3.25,6);
+    const lamp = new T.PointLight(0xffc57c,4.55,6);
     lamp.position.set(-1.62,2.26,.01);
     this.scene.add(lamp);
     this.cyl(p,walnut,-1.62,2.82,0,.015,.55);
@@ -229,15 +316,26 @@ export class Attic {
   private build(item: Scene["items"][number]) {
     const p = new T.Group();
     p.userData.item = item.id;
+    this.shadow(p,0,.003,0,.49,.36);
     if (item.asset === "lamp") {
       this.cyl(p,walnut,0,.026,0,.128,.052);
       this.cyl(p,brass,0,.188,0,.022,.31);
       this.cyl(p,brass,0,.306,0,.065,.046);
+      this.cyl(p,brass,0,.06,0,.089,.021,.64);
+      this.cyl(p,brass,.073,.246,0,.003,.14);
+      this.mesh(p,this.sphere,brass,.073,.174,0,.012,.016,.012);
       this.cyl(p,item.lit ? this.warm : 0xd09d78,0,.402,0,.17,.192,.64);
+      for(let i=0;i<24;i++) {
+        const a=i*pi/12;
+        const trim=this.cyl(p,0xd09548,.1395*Math.cos(a),.402,.1395*Math.sin(a),.002,.198);
+        trim.rotation.order="YZX";
+        trim.rotation.y=-a;
+        trim.rotation.z=.31;
+      }
       this.cyl(p,brass,0,.502,0,.113,.016);
       this.cyl(p,brass,0,.307,0,.171,.014);
       if (item.lit) {
-        const bulb = new T.PointLight(0xffb65a,1.8,2.3);
+        const bulb = new T.PointLight(0xffbd70,1.28,2.3);
         bulb.position.set(0,.28,.02);
         p.add(bulb);
       }
@@ -273,7 +371,7 @@ export class Attic {
       this.sky.needsUpdate = true;
       this.party.visible = Boolean(setting.holiday);
       const night = setting.period === "night";
-      this.ambient.intensity = night ? 1.16 : 2.08;
+      this.ambient.intensity = night ? 1.25 : 2.08;
       this.ambient.color.set(night ? 0x9ebaff : 0xfff2e1);
       this.sun.intensity = night ? .67 : 1.78;
       this.sun.color.set(night ? 0x9bb9f7 : setting.period === "day" ? 0xfff6dc : 0xffb863);
@@ -296,8 +394,13 @@ export class Attic {
   }
 
   dispose() {
-    this.scene.traverse(obj => { if (obj instanceof T.Mesh) obj.geometry.dispose(); });
-    for (const g of [...this.rounded.values(),...this.cylinders.values(),this.cube,this.sphere]) g.dispose();
+    const geometries = new Set<T.BufferGeometry>([...this.rounded.values(), ...this.cylinders.values(), this.plane]);
+    this.scene.traverse(obj => { if (obj instanceof T.Mesh) geometries.add(obj.geometry); });
+    for (const geometry of geometries) geometry.dispose();
+    this.timber.dispose();
+    this.textile.dispose();
+    this.shade.map?.dispose();
+    this.shade.dispose();
     for (const material of [...this.materials.values(),this.warm,this.neon,this.sky]) material.dispose();
     this.sky.map?.dispose();
     this.sun.shadow.dispose();
