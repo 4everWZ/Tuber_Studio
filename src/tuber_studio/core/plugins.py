@@ -35,6 +35,7 @@ PluginDomain = Literal[
     "replay_media",
     "highlight_selector",
     "history_storage",
+    "backup_store",
     "resource",
     "live",
 ]

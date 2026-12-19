@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 from ..agent.control.owner_command import OwnerSettingCommand
@@ -29,11 +31,13 @@ from ..agent.skills.video_plugins import register_all_video_plugins
 from ..agent.social.service import SocialService
 from ..agent.tasks.task_archive import TaskArchive
 from ..core.activity import ActivityPlugin
+from ..core.backup_rotation import BackupStore
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.history_storage import HistoryStoragePlugin
 from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..core.replay import HighlightSelector, ReplayMediaPlugin
 from ..core.video_creation import VideoExperimentPlugin, VideoFeedbackPlugin, VideoTopicPlugin
+from ..infra.backup_store import LocalBackupStore
 from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
@@ -135,6 +139,13 @@ def wire_media_services(runtime):
     runtime.live.roast_radio.bind_public_topics(roast_topics)
 
 
+def backup_registry(root, store=None) -> PluginRegistry[BackupStore]:
+    registry = PluginRegistry("backup_store", store=store, track_grants=True)
+    if root:
+        registry.register(LocalBackupStore(Path(root)))
+    return registry
+
+
 def history_registry(store=None) -> PluginRegistry[HistoryStoragePlugin]:
     registry = PluginRegistry("history_storage", store=store, track_grants=True)
     for plugin in (TaskArchive(), EventArchive(), VisitArchive()):
@@ -147,6 +158,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     store = getattr(runtime, "store", None)
     hub = PluginHub()
     hub.register_registry("history_storage", history_registry(store))
+    hub.register_registry("backup_store", backup_registry(os.environ.get("TUBER_BACKUP_ROOT"), store))
     activities: PluginRegistry[ActivityPlugin] = PluginRegistry("activity", store=store)
     for activity in (DiscoveryActivityPlugin, InteractionActivityPlugin, LiveActivityPlugin):
         activities.register(activity(runtime))
