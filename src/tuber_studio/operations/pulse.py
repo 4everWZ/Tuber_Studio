@@ -86,7 +86,6 @@ def latest_completed_video(
     if not rows:
         return None
     progress = rows[0]
-    bvid = progress["bvid"]
     material = progress["material"]
     candidate = _extract_video_candidate(dict(progress, material=material), source_kind="watched_video")
     if not candidate or not candidate["summary"]:
