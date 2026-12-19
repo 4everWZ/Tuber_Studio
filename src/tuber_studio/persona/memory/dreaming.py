@@ -325,7 +325,7 @@ class MemoryDreamingService:
             tuple(cursor_params),
         )
         run_rows = self.store.all(
-            f"SELECT * FROM memory_dreaming_runs {run_where} ORDER BY created_at DESC LIMIT ?",
+            f"SELECT * FROM memory_dreaming_runs {run_where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (*run_params, max(1, min(int(limit), 50))),
         )
         recent_runs = [

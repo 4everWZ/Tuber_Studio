@@ -641,7 +641,8 @@ async def test_memory_dreaming_service_security_precedence_and_cursor_idempotenc
     )
     assert cap_res["actions_applied"] == 0 and cap_res["actions_rejected"] == 1
 
-    # 7. Audit status() reflects runs & cursors
+    # 7. Two consecutive outcomes may share the same wall-clock tick.
+    store.execute("UPDATE memory_dreaming_runs SET created_at=? WHERE scope='owner'", (now,))
     st = dreaming.status(scope="owner", character_id="whale")
     assert st["enabled"] is True
     assert len(st["recent_runs"]) == 2
