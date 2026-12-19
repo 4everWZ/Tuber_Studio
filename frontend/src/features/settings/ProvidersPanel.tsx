@@ -3,6 +3,7 @@ import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { errorMessage, safeMessage } from "@/shared/lib/errors";
+import { ReasoningControls } from "@/shared/ui/ReasoningControls";
 import styles from "./SettingsPage.module.css";
 import {
   buildOmniSettingsPayload,
@@ -246,6 +247,8 @@ export function ProvidersPanel() {
         {checkResult}
       </p>
 
+      <ReasoningControls />
+
       <form id="providers-form" onSubmit={(event) => void handleSave(event)}>
         <fieldset
           id="provider-fields"
@@ -255,7 +258,7 @@ export function ProvidersPanel() {
         >
           <section className={`provider-section ${styles.providerSection}`} aria-labelledby="foreground-settings-heading">
             <h3 id="foreground-settings-heading">前台 Omni</h3>
-            <p className="hint">用于对话、私有通话和直播即时回应。</p>
+            <p className="hint">用于对话、私有通话和直播即时回应。前台 Chat 的推理强度使用上方独立设置。</p>
             <label>
               前台模型别名
               <input
@@ -295,7 +298,7 @@ export function ProvidersPanel() {
                 checked={form.enableThinking}
                 onChange={(event) => updateField("enableThinking", event.target.checked)}
               />
-              {" 启用前台思考"}
+              {" 启用实时回应思考（直播等）"}
             </label>
           </section>
 

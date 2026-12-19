@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { MarkdownText } from "@/shared/ui/MarkdownText";
+import { ReasoningControls } from "@/shared/ui/ReasoningControls";
 import { inferenceDisplay } from "@/shell/InferenceStatusBadge";
 import { AssistantAnswer, MemoryUpdatedPill, ToolActivityDisclosure } from "./AssistantAnswer";
 import { useCompanion } from "./CompanionContext";
@@ -61,6 +62,7 @@ function ChatContent() {
   } | null>(null);
 
   const [controlsPending, setControlsPending] = useState(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
   const [openMenu, setOpenMenu] = useState<"shortcuts" | "more" | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerSection, setDrawerSection] = useState<ActivitySection>("activity");
@@ -249,7 +251,7 @@ function ChatContent() {
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (chat.pending) return;
+    if (chat.pending || reasoningSaving) return;
     let payload: ChatSubmissionPayload;
     try {
       payload = buildSubmission();
@@ -824,6 +826,8 @@ function ChatContent() {
             </div>
           </div>
 
+          <ReasoningControls compact onSavingChange={setReasoningSaving} />
+
           <button
             id="operator-chat-clear-action"
             className="operator-chat-selected-action"
@@ -874,7 +878,7 @@ function ChatContent() {
                   : "发送"
             }
             data-generating={inFlight ? "true" : "false"}
-            disabled={inFlight ? chat.stopping : chat.pending || !hasComposerInput}
+            disabled={inFlight ? chat.stopping : chat.pending || reasoningSaving || !hasComposerInput}
             onClick={inFlight ? () => void chat.stopGeneration() : undefined}
           >
             <span className="operator-chat-arrow" aria-hidden="true" />

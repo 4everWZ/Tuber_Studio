@@ -16,6 +16,7 @@ from tuber_studio.infra.inference import (
 from tuber_studio.infra.inference import (
     omni_speech as omni_speech,
 )
+from tuber_studio.infra.inference import reasoning as reasoning_provider
 
 
 async def test_shared_omni_settings_and_role_preview(settings, monkeypatch):
@@ -54,6 +55,12 @@ async def test_shared_omni_settings_and_role_preview(settings, monkeypatch):
 
     monkeypatch.setattr(api_providers, "inference_model_card", model_card)
     monkeypatch.setattr(provider_diagnostics, "inference_model_card", model_card)
+
+    async def reasoning_card(client, model):
+        return {"id": model, "max_model_len": 262144,
+                "reasoning_efforts": ["low", "medium", "high", "xhigh"], "default_reasoning_effort": "medium"}
+
+    monkeypatch.setattr(reasoning_provider, "inference_model_card", reasoning_card)
     app = create_app(settings)
     store = app.state.store
     store.save_character(store.character() | {"voice_profile": "external_api"})
@@ -69,7 +76,8 @@ async def test_shared_omni_settings_and_role_preview(settings, monkeypatch):
                 await asyncio.sleep(0.02)
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(channel="msedge", chromium_sandbox=True)
-                page = await browser.new_page()
+                context = await browser.new_context()
+                page = await context.new_page()
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 await page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/settings")
@@ -81,6 +89,46 @@ async def test_shared_omni_settings_and_role_preview(settings, monkeypatch):
                 assert (await account.value).request.method == (await permissions.value).request.method == "GET"
                 assert (await account.value).ok and (await permissions.value).ok
                 await page.locator('[data-page="settings"]').click()
+                chat_effort = page.get_by_role("combobox", name="前台 Chat", exact=True)
+                subagent_effort = page.get_by_role("combobox", name="子代理 Subagents", exact=True)
+                await expect(chat_effort).to_have_value("high")
+                await expect(subagent_effort).to_have_value("high")
+                async with page.expect_response(lambda response: response.url.endswith("/api/v1/control/reasoning")
+                                                and response.request.method == "PATCH") as saved_effort:
+                    await chat_effort.select_option("medium")
+                assert (await saved_effort.value).ok
+                assert (await saved_effort.value).request.post_data_json == {"chat_effort": "medium"}
+                await page.locator('[data-page="chat"]').click()
+                summary = page.locator('summary[aria-label="推理强度"]')
+                await summary.click()
+                await expect(chat_effort).to_have_value("medium")
+                await expect(subagent_effort).to_have_value("high")
+                assert await chat_effort.locator("option").evaluate_all("options => options.map(option => option.value)") == [
+                    "low", "medium", "high", "xhigh",
+                ]
+                settings_tab = await page.context.new_page()
+                await settings_tab.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/#settings")
+                await expect(settings_tab.get_by_role("combobox", name="前台 Chat", exact=True)).to_have_value("medium")
+                async with page.expect_response(lambda response: response.url.endswith("/api/v1/control/reasoning")
+                                                and response.request.method == "PATCH") as saved_effort:
+                    await subagent_effort.select_option("xhigh")
+                assert (await saved_effort.value).ok
+                await expect(settings_tab.get_by_role("combobox", name="子代理 Subagents", exact=True)).to_have_value("xhigh")
+                async with settings_tab.expect_response(lambda response: response.url.endswith("/api/v1/control/reasoning")
+                                                        and response.request.method == "PATCH") as saved_effort:
+                    await settings_tab.get_by_role("combobox", name="前台 Chat", exact=True).select_option("low")
+                assert (await saved_effort.value).ok
+                await expect(chat_effort).to_have_value("low")
+                await expect(subagent_effort).to_have_value("xhigh")
+                await settings_tab.close()
+                await page.set_viewport_size({"width": 390, "height": 844})
+                await expect(chat_effort).to_be_visible()
+                assert await chat_effort.evaluate("select => { const r = select.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }")
+                assert await page.locator("#operator-chat-input").evaluate("input => input.getBoundingClientRect().width > 100")
+                await page.set_viewport_size({"width": 1280, "height": 720})
+                await page.locator('[data-page="settings"]').click()
+                await expect(chat_effort).to_have_value("low")
+                await expect(subagent_effort).to_have_value("xhigh")
                 await expect(page.get_by_label("网关 API 地址")).to_be_hidden()
                 await page.get_by_text("共用连接与凭据", exact=True).click()
                 await expect(page.get_by_label("网关 API 地址")).to_have_value(settings.data["omni"]["base_url"])
@@ -88,7 +136,7 @@ async def test_shared_omni_settings_and_role_preview(settings, monkeypatch):
                 await expect(page.locator("#llm-kind,#tts-kind,#background-base,#tts-form,#llm-model-select")).to_have_count(0)
                 foreground = page.get_by_role("region", name="前台 Omni")
                 background = page.get_by_role("region", name="后台 Agent")
-                await expect(foreground.get_by_label("启用前台思考")).to_be_visible()
+                await expect(foreground.get_by_label("启用实时回应思考（直播等）")).to_be_visible()
                 await expect(foreground.locator('input[type="number"]')).to_have_count(0)
                 await expect(background.locator("#llm-operations-tokens")).to_have_accessible_description(
                     "每次生成运营决定或草稿的上限，含思考。刷视频的选片决策在运营设置里调整。"

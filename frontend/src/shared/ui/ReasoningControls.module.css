@@ -1,0 +1,68 @@
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: end;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.compact {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.compact > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 2.35rem;
+  padding-inline: 0.35rem;
+  border-radius: 0.65rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  list-style: none;
+  cursor: pointer;
+}
+
+.compact > summary::-webkit-details-marker {
+  display: none;
+}
+
+.compact > summary:hover,
+.compact[open] > summary {
+  background: var(--surface);
+}
+
+.popup {
+  position: absolute;
+  z-index: 2;
+  inset: auto auto calc(100% + 0.6rem) 0;
+  width: min(16rem, calc(100vw - 5rem));
+  padding: 0.75rem;
+  border: 1px solid var(--win-border-light);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--aqua-shadow-md);
+}
+
+.popup .fields {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.popup p {
+  margin: 0.5rem 0 0;
+}
+
+@media (max-width: 720px) {
+  .compact > summary {
+    min-height: 40px;
+  }
+}

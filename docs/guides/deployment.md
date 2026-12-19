@@ -79,7 +79,9 @@ Windows 业务主机也可使用项目环境直接启动。启用在线点歌时
 
 ## 连接验证
 
-在「设置 → 连接」点击「检查已保存的连接」，通过统一的单个 Omni/vLLM 网关入口维护地址、模型别名与凭据（无 Ollama 连接），分别查看前台对话模型与后台文本模型的模型卡读取结果。文本对话前台（`chat_llm` → `/llm/v1/chat/completions`，`enable_thinking=False`）与后台路由／任务／运营（`/llm/v1/responses` 与 `/llm/v1/chat/completions`）共用网关上的 `responses_model`（`llm-default`），全双工私有语音通话专走 Omni `/v1/realtime`。用普通应用凭据读取网关模型卡与窗口，再验证正常与流式对话、后台工具回执和真实视频帧。改变网关或窗口后重新计数。思考选项保留在设置中；画面读取失败时在任务详情查看原因，有字幕可继续取材。凭据保存在业务端，换地址时重新绑定。[API 接入验收](../specs/foundation/omni-deployment.md#接入验收与切换)
+在 Chat 输入区或「设置 → 连接」可分别调前台对话和子代理的思考强度。两项默认都是 `high`，按已保存网关实报的档位选择。也可在 Chat 中交代「把子代理的推理强度调成 medium」。改动跨页面保存，下一轮对话或下一步委派生效。服务暂不可达时保留上次选择。直播等实时回应有独立思考开关。[调用范围与兼容行为](../specs/foundation/omni-deployment.md#推理强度和预算)
+
+在「设置 → 连接」点击「检查已保存的连接」，通过统一的单个 Omni/vLLM 网关入口维护地址、模型别名与凭据（无 Ollama 连接），分别查看前台对话模型与后台文本模型的模型卡读取结果。文本对话前台（`chat_llm` → `/llm/v1/chat/completions`，默认开启思考）与后台路由／任务／运营（`/llm/v1/responses` 与 `/llm/v1/chat/completions`）共用网关上的 `responses_model`（`llm-default`），全双工私有语音通话专走 Omni `/v1/realtime`。用普通应用凭据读取网关模型卡与窗口，再验证正常与流式对话、后台工具回执和真实视频帧。改变网关或窗口后重新计数。画面读取失败时在任务详情查看原因，有字幕可继续取材。凭据保存在业务端，换地址时重新绑定。[API 接入验收](../specs/foundation/omni-deployment.md#接入验收与切换)
 
 参考朗读从工作台输入新句并试听。直播另用获播放权的独立播放器验证播完回执。启用节目媒体时，从实际浏览器或 OBS 验证解码和可达性。[节目接入](../../deploy/omni/README.md#gif-avatar-与-obs-媒体)
 
