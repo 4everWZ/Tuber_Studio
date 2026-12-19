@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from ..core.expression import repeated_expression, same_point
+from ..core.expression import repeated_expression, reported_measurements, reuses_fragments, same_point
 from ..core.interaction import Outcome
 from ..core.models import InteractionSignals
 from .interaction_ledger import DecisionLedger, _key, public_proposal
@@ -163,10 +163,12 @@ class Interaction:
             uninvited = participation in ("discussion", "unknown")
             speech = proposed in ("reply", "reply_meme")
             duplicate_point = repeated_expression(reply, signal, history) if resource and speech else ""
+            measurements = reported_measurements(reply, signal) if resource and speech else None
+            echo = resource and speech and same_point(reply, text, measurements=measurements)
             addition = bool(
                 signal.contribution.strip()
-                and not same_point(signal.contribution, text)
-                and not same_point(reply, text)
+                and not same_point(signal.contribution, text, measurements=measurements)
+                and not echo
             )
             independent = addition and signal.novelty is True
             question = signal.question if signal.question is not None else bool(_QUESTION.search(text))
@@ -192,6 +194,11 @@ class Interaction:
                 choice, reason = "silence", "对方在与别人交谈"
             elif speech and participation and (signal.relevant is False or desire == 0):
                 choice, reason = "silence", "与当前话题无关" if signal.relevant is False else "本次没有表达意愿"
+            elif (
+                speech and uninvited and not (prior or pending)
+                and reuses_fragments(reply, text, measurements=measurements)
+            ):
+                choice, reason = "silence", "复述了原评论的多个片段，未见独立补充"
             elif (
                 speech
                 and uninvited
@@ -225,7 +232,7 @@ class Interaction:
                 choice, reason = "silence", "相互附和没有推进话题"
             elif (
                 speech and resource and addressed and not (question or outstanding or signal.emotion_changed)
-                and (same_point(reply, text) or (previous and not independent))
+                and (echo or (previous and not independent))
             ):
                 # A new topic label alone cannot reopen a closed exchange. Initial direct
                 # contact and real questions can still be answered without annotations.

@@ -192,6 +192,37 @@ async def test_auto_reply_requires_credentials_and_explicit_enable(comments, sto
     assert "test-session" not in str(comments.policy())
 
 
+async def test_cross_floor_rephrasing_rechecked_after_two_drafts_are_ready(comments, store, monkeypatch):
+    comments.account.credentials = {"sessdata": "test", "csrf": "test"}
+    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    comments.operations.configure(
+        {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
+    )
+    comments.import_items("BV1d8pU6xEZX", [
+        {"comment_id": "201", "platform_user_id": "301", "content": "刚煮好的饭你怎么弄？"},
+        {"comment_id": "202", "platform_user_id": "302", "content": "做炒饭你会提前准备什么？"},
+    ])
+    suggestions = iter([
+        ("打散放凉不结块是真香，白醋油就别祸害白饭了，本鱼觉得光白米饭就够香。", "不放调料"),
+        ("打散这步我认，散热均匀确实不容易结块。白醋油就免了吧，米饭还是得先保住热白饭的正经味儿。", "先让米粒散热"),
+    ])
+
+    async def suggest(*args, **kwargs):
+        body, point = next(suggestions)
+        return Reply(spoken_text=body, interaction={"novelty": True, "contribution": point}), {}
+
+    monkeypatch.setattr(comments.runtime, "generate_reply", suggest)
+    comments.enqueue([r["id"] for r in store.all("SELECT id FROM comments ORDER BY id")])
+    await asyncio.wait_for(comments.queue.join(), 3)
+    first, second = store.all("SELECT id FROM drafts WHERE status='pending_review' ORDER BY id")
+    assert not comments.account.adapter.sent
+    assert (await comments.publish(first["id"], automatic=True))["status"] == "published"
+    with pytest.raises(ValueError, match="已有相同表达|复述"):
+        await comments.publish(second["id"], automatic=True)
+    assert len(comments.account.adapter.sent) == 1
+    assert len(store.all("SELECT * FROM operation_write_attempts")) == 1
+
+
 @pytest.mark.parametrize("failure", [PublishUncertain("uncertain"), RuntimeError("unexpected")])
 async def test_uncertain_send_cannot_be_retried(comments, store, failure):
     row = await draft(comments, store)

@@ -119,17 +119,32 @@ def _sample_material(count: int = 1, *, long_text: bool = False):
 
 
 @pytest.mark.parametrize("native", [True, False])
-@pytest.mark.parametrize("novel", [True, False])
-async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, native, novel):
+@pytest.mark.parametrize("source,text,contribution,novel", [
+    ("盐水里的鸡蛋能浮起来！", "用同一颗蛋先测清水再测盐水，就能排除蛋的差别。", "用同一颗蛋排除个体差异", True),
+    ("盐水里的鸡蛋能浮起来！", "这段好有意思！", "", False),
+    ("打散这招我试过，放凉了真不结块，不过白醋和食用油就别加了，光白米饭就够香",
+     "打散放凉不结块是真香，白醋油就别祸害白饭了，本鱼觉得光白米饭就够香。", "赞同做法并说出自己的口味", False),
+    ("打散是为了散热均匀放凉不结块，第二条炒饭才能粒粒分明，打散我认，白醋油就免了",
+     "打散这步我认，散热均匀确实不容易结块。白醋油就免了吧，米饭还是得先保住热白饭的正经味儿。", "保住米饭原来的味道", False),
+    ("标题写12GB就能跑，往下看最小量化207G、还得48G内存，这显存更像入场券吧。",
+     "我也笑死，12GB只是入场券，207G硬盘加48G内存才是真门槛。", "实际运行门槛比标题高", False),
+    ("1214是不是过拟合？一个简单任务1017只要10分钟搞定，它干了快半小时了",
+     "我看这都替它急了，10分钟的活磨了快半小时，1214这是过拟合，还是把自己绕晕了？", "换个角度猜是不是自己绕晕了", False),
+    ("标题写12GB就能跑，往下看最小量化207G、还得48G内存，这显存更像入场券吧。",
+     "12GB只是入场券，207G硬盘加48G内存也不够，第二次加载会额外占用16G缓存。", "二次加载要额外16G", True),
+    ("打散是为了散热均匀放凉不结块，第二条炒饭才能粒粒分明，打散我认，白醋油就免了",
+     "打散放凉不结块，白醋油就免了。我家的饭勺已经递交了梳子岗位的转岗申请。", "饭勺想转岗当梳子", True),
+], ids=["new", "empty", "agreement", "opinion", "reorder", "question", "measurement", "joke"])
+async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, native, source, text, contribution, novel):
     from tuber_studio.operations.channels.comments.timeline import comment_thread_context
 
     row = await _prepared_row(browsing)
-    item = {"comment_id": "601", "platform_user_id": "300", "content": "盐水里的鸡蛋能浮起来！"}
+    item = {"comment_id": "601", "platform_user_id": "300", "content": source}
     target = {"bvid": BV, "oid": "42", "root": "601", "parent": "601"}
     context = comment_thread_context(item, [item], target)
-    text = "用同一颗蛋先测清水再测盐水，就能排除蛋的差别。" if novel else "这段好有意思！"
-    signals = {"contribution": "用同一颗蛋排除个体差异", "novelty": True, "relevant": True,
-               "expression_pattern": "对照实验建议", "evidence": "盐水里的鸡蛋"} if novel else {}
+    # An optimistic annotation cannot turn a reshuffle of the source into an independent point.
+    signals = {"contribution": contribution, "novelty": True, "relevant": True,
+               "emotion_changed": True, "evidence": "public:601"} if contribution else {}
     payloads = []
 
     def native_reply(request):

@@ -14,7 +14,18 @@ def _shingles(value):
     return {value[i : i + 2] for i in range(len(value) - 1)}
 
 
-def same_point(current, previous):
+def _numbers(text):
+    return set(re.findall(r"\d+(?:\.\d+)?", unicodedata.normalize("NFKC", text)))
+
+
+def reported_measurements(body, signals):
+    """A cited correction needs a new reading in both the body and the proposed point."""
+    if signals.novelty and signals.evidence.strip() and signals.contribution.strip():
+        return _numbers(body) & _numbers(signals.contribution)
+    return set()
+
+
+def same_point(current, previous, *, measurements=None):
     a, b = words(current), words(previous)
     if not a or not b:
         return False
@@ -22,12 +33,44 @@ def same_point(current, previous):
         return True
     if min(len(a), len(b)) < 5:
         return False
+    if measurements and measurements - _numbers(previous):
+        return False
     x, y = _shingles(a), _shingles(b)
     overlap = len(x & y)
     return overlap >= 4 and (
         2 * overlap / (len(x) + len(y)) >= 0.67
         or (overlap / min(len(x), len(y)) >= 0.88 and min(len(a), len(b)) >= 0.7 * max(len(a), len(b)))
     )
+
+
+def reuses_fragments(current, previous, *, measurements=None):
+    """Catch several short phrases reshuffled around reactions, even in a different order."""
+    a, b = words(current), words(previous)
+    if min(len(a), len(b)) < 12:
+        return False
+    common = _shingles(a) & _shingles(b)
+    if len(common) < 7:
+        return False
+    # Keep new measurements and substantial original stretches, including a new punchline.
+    if measurements and measurements - _numbers(previous):
+        return False
+    known = set(b)
+    fresh = 0
+    phrases = set()
+    start = None
+    for i, char in enumerate(a):
+        fresh = 0 if char in known else fresh + 1
+        if fresh >= 6:
+            return False
+        if a[i:i + 2] in common:
+            if start is None:
+                start = i
+        elif start is not None:
+            phrases.add(a[start:i + 1])
+            start = None
+    # A single quotation or a shared technical term is insufficient. Count each span once.
+    coverage = sum(map(len, phrases)) / len(a)
+    return len(phrases) >= 4 and coverage >= 0.3
 
 
 def _opening(text):
@@ -54,20 +97,23 @@ def _same_opening(a, b):
     return all(char in remaining for char in short)
 
 
-def repeated_expression(body, signals, history):
+def repeated_expression(body, signals, history, *, unresolved=False):
     """Use confirmed propositions and structure independently from the actor's thread."""
     pattern = signals.expression_pattern
+    measurements = None if unresolved else reported_measurements(body, signals)
     fallback = not (signals.contribution or signals.novelty or signals.question or signals.pending or signals.resolved)
     opening = _opening(body) if fallback else ""
     for previous in history:
         if not isinstance(previous, dict):
             continue
         prior = previous.get("body", "")
-        if same_point(body, prior):
+        if same_point(body, prior, measurements=measurements):
             return "同一内容下已有相同表达"
+        if reuses_fragments(body, prior, measurements=measurements):
+            return "复述了已发回应的多个片段"
         old_point = previous.get("contribution")
         # References establish provenance. Switching the cited floor alone adds no new point.
-        if old_point and same_point(signals.contribution, old_point):
+        if old_point and same_point(signals.contribution, old_point, measurements=measurements):
             return "其他讨论中已表达过这个观点"
         if opening and _same_opening(opening, _opening(prior)):
             return "复用了已发回应的开场且没有新补充"

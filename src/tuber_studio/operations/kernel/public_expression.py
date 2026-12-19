@@ -82,7 +82,7 @@ def reserve_expression(store, ticket, *, account, character, resource, text, dec
     store.db.execute("CREATE INDEX IF NOT EXISTS expression_scope ON public_expression_claims(scope)")
     signals = Interaction.proposal(store, decision, text, account=account, character=character)
     pending = _claims(store, _tables(store), account, character, resource, sending=True)
-    if repeated_expression(text, signals, pending):
+    if repeated_expression(text, signals, pending, unresolved=True):
         raise ValueError("同一观点正在提交或待核对原回执")
     if automatic:
         reason = repeated_expression(text, signals, public_history(store, account, character, resource))

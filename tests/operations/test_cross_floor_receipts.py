@@ -69,6 +69,35 @@ def test_old_untagged_refrain_versus_a_new_fact():
     assert not repeated_expression("这一段反转很有意思。", InteractionSignals(), history)
 
 
+def test_reported_change_in_measurement_needs_matching_text_and_evidence(store):
+    char = store.character()
+    scope = dict(account="acct", character=char["id"], resource="sample")
+    old = "测量时把探头调到十倍，输出电压稳定在12伏。"
+    new = "测量时把探头调到十倍，输出电压稳定在24伏。"
+    signal = InteractionSignals(novelty=True, contribution="十倍探头测得电压是24伏", evidence="P2 01:30")
+    history = [{"body": old, "contribution": "十倍探头测得电压是12伏"}]
+    assert repeated_expression(old, signal, history)
+    assert repeated_expression(new, signal.model_copy(update={"evidence": ""}), history)
+    assert repeated_expression(new, signal.model_copy(update={"contribution": "重测读数"}), history)
+    service = Interaction(store)
+    turn = service.decide(**scope, channel="comment", thread="root", actor="a", event="new",
+                          text=old, reply=new, signals=signal, participation="discussion", history=history, defer=True)
+    assert turn.action == "reply"
+    write = OperationsControl(store)
+
+    def send(n, text, decision=""):
+        return write.reserve("acct", char, n, "comments", admission_hook=lambda token:
+                             reserve_expression(store, token, **scope, text=text, decision=decision))
+
+    token = send("old", old)
+    with pytest.raises(ValueError, match="待核对"):
+        send("new", new, turn.id)
+    write.finish(token, "published", receipt={"rpid": "21"})
+    write.finish(send("new", new, turn.id), "published", receipt={"rpid": "22"})
+    with pytest.raises(ValueError, match="相同表达"):
+        send("repeat", new, turn.id)
+
+
 def test_cross_scope_proposal_and_changed_text_cannot_supply_public_evidence(store):
     actor = store.character()
     body = "后半段改成了红灯。"
