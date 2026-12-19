@@ -47,7 +47,7 @@ function decodeImage(image) {
 }
 
 // Attach only after the proprietor has authenticated the dedicated Weixin account.
-export async function attachWechaty(bot, {
+export function createBridgeSession(bot, {
   accountId, token, port = 17851, database, capabilities = [], verifyReceipt, FileBox, verifyImageReceipt,
   verifyVoiceReceipt,
 }) {
@@ -256,12 +256,6 @@ export async function attachWechaty(bot, {
     const result = await send(session, body.message, req.url === "/v1/readback", () => res.destroyed);
     return active(session) ? done(200, {...response, ...result}) : done(401);
   }
-  const server = createServer((req,res) => {
-    handle(req,res).catch(() => {
-      if (!res.headersSent) res.writeHead(500, {"Content-Type":"application/json"});
-      res.end("{}");
-    });
-  });
   const listeners = [
     ["message", receive], ["room-join", membership("joined")], ["room-leave", membership("left")],
     ["logout", invalidate], ["login", invalidate],
@@ -269,23 +263,41 @@ export async function attachWechaty(bot, {
     try { listener(...args); }
     catch { failed = true; }
   }]);
+  for (const [event, listener] of listeners) bot.on(event, listener);
+  return {
+    handle(req, res) {
+      handle(req,res).catch(() => {
+        if (!res.headersSent) res.writeHead(500, {"Content-Type":"application/json"});
+        res.end("{}");
+      });
+    },
+    close({reset = false} = {}) {
+      for (const [event, listener] of listeners) bot.off(event, listener);
+      if (reset) invalidate();
+      failed = true;
+      journal.close();
+    },
+  };
+}
+
+export async function attachWechaty(bot, options) {
+  const bridge = createBridgeSession(bot, options);
+  const server = createServer(bridge.handle);
   try {
     await new Promise((resolve,reject) => {
       server.once("error", reject);
-      server.listen(port, "127.0.0.1", resolve);
+      server.listen(options.port ?? 17851, "127.0.0.1", resolve);
     });
-    for (const [event, listener] of listeners) bot.on(event, listener);
   } catch (error) {
     server.close();
-    journal.close();
+    bridge.close();
     throw error;
   }
   return {
     port:server.address().port,
     async close() {
-      for (const [event, listener] of listeners) bot.off(event, listener);
       await new Promise(resolve => server.close(resolve));
-      journal.close();
+      bridge.close();
     },
   };
 }

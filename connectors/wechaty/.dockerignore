@@ -1,0 +1,7 @@
+*
+!package.json
+!package-lock.json
+!bridge.mjs
+!journal.mjs
+!host.mjs
+!pairing.mjs

@@ -1,0 +1,13 @@
+{
+  "name": "tuber-wechaty-host",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test *.test.mjs", "start": "node host.mjs" },
+  "dependencies": {
+    "file-box": "1.5.5",
+    "wechaty": "1.20.2",
+    "wechaty-puppet": "1.20.2",
+    "wechaty-puppet-wechat4u": "1.14.14"
+  }
+}
