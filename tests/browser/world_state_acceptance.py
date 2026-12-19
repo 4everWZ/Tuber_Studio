@@ -1,12 +1,15 @@
 """Real Studio UI against an isolated verified channel. No external traffic."""
 
 import os
+import time
 
 from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_browser_studio
 from tests.support.fake_comment_assignment import Channel, bind_studio
 from tests.support.fake_image_trials import install_trials, render_trial, trial_png
+from tuber_studio.agent import day_review
+from tuber_studio.persona.memory.day_review import Reflection
 from tuber_studio.persona.runtime.models import RelationshipState
 
 
@@ -28,6 +31,7 @@ def roundtrip(origin, token):
             panel = page.get_by_role("region", name="世界状态", exact=True)
             expand = panel.get_by_role("button", name="世界状态", exact=True)
             expand.click()
+            expect(panel.get_by_label("私人回顾", exact=True)).to_contain_text("记下那盏小夜灯")
             people = panel.get_by_label("查看人物关系")
             expect(people).to_contain_text("号主")
             people.select_option(label="小蓝 · bilibili 51")
@@ -73,6 +77,25 @@ def test_world_state_browser(settings, monkeypatch):
 
     async def prepare(runtime):
         cid = runtime.character["id"]
+        # Exercise the actual closing transaction with both public outputs off.
+        calls = []
+
+        async def reflect(*args, **kw):
+            calls.append(args[2])
+            return Reflection(thought="记下那盏小夜灯", feeling="好奇", next_idea="下次换个位置试试")
+
+        monkeypatch.setattr(day_review, "generate_owner_command", reflect)
+        now = time.time()
+        runtime.store.execute(
+            "INSERT INTO operation_schedules(id,kind,status,start_at,end_at,account_id,character_id,"
+            "character_version,created_at,updated_at,stop_on_end) "
+            "VALUES('review-test','once_window','active',?,?,?,?,?,?,?,0)",
+            (now - 3600, now, adapter.account, cid, runtime.character["version"], now - 3600, now),
+        )
+        await runtime.browsing.schedules.tick(now=now)
+        await runtime.day_review.worker
+        await runtime.browsing.schedules.tick(now=now + 1)
+        assert len(calls) == 1 and calls[0]["activity"]["pending_replies"] == 0
         trials = install_trials(runtime, monkeypatch)
         await render_trial(runtime, "first")
         trials.update(revision="private-v2", png=trial_png("green"))

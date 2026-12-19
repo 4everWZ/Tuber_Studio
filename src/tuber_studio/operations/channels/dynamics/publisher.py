@@ -23,14 +23,13 @@ from ....infra.platforms.bilibili.dynamics import (
     validate_text,
 )
 from ....infra.platforms.bilibili.images import bfs_image_path, upload_image
-from ....persona.memory.daily import DailyMemoryService
 from ....persona.interests import Interests
-from ...kernel.public_expression import reserve_expression
-from ...kernel.draft_governance import protect_draft
-from .inspiration import InspirationMixin
+from ....persona.memory.daily import DailyMemoryService
 from ...kernel.control import OperationsControl, canonical_intent
+from ...kernel.draft_governance import protect_draft
 from ...kernel.feedback import FeedbackPublication, PublicationContext, publication_binding
 from ...kernel.memory import OperationsMemory
+from ...kernel.public_expression import reserve_expression
 from ..attachments import (
     image_payload,
     image_scope,
@@ -42,6 +41,7 @@ from .attachments import DynamicsAttachmentsMixin
 from .comment_card import render_comment_card
 from .drafter import DynamicsDrafterMixin
 from .evaluator import DynamicsEvaluatorMixin
+from .inspiration import InspirationMixin
 from .mention_intent import retained_selection, validate_dynamic_mentions
 from .repository import DynamicsRepositoryMixin, _content_hash, _delivery_key, _json
 
@@ -87,7 +87,7 @@ class Dynamics(
         self.memory_summary = OperationsMemory(store)
         self.daily_memory = getattr(runtime, "daily_memory", None) or DailyMemoryService(store)
         self._init_storage(store)
-        self.interests = Interests(store)
+        self.interests = getattr(getattr(runtime, "world_state", None), "interests", None) or Interests(store)
 
     def review(self, post_id, action, text=None, **options):
         return self._review(post_id, action, text, options, operator=True)

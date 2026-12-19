@@ -25,5 +25,29 @@
     "plain_fact": "刷 B 站视频时可以把字幕和实际画面帧对起来看，不用只靠标题猜内容了。",
     "self_relevance": 0.76,
     "tags": ["video_watching", "multimodal"]
+  },
+  {
+    "id": "milestone_home_room",
+    "date": "2026-12-20",
+    "scope": "public",
+    "title": "有了能自己布置的房间",
+    "plain_fact": "现在我能把收到的小摆件放上书桌、挪到床边或先收起来。换个角度看，东西也会留在原位。",
+    "self_relevance": 0.88,
+    "tags": [
+      "home",
+      "life"
+    ]
+  },
+  {
+    "id": "milestone_personal_interests",
+    "date": "2026-12-20",
+    "scope": "public",
+    "title": "可以把零散的发现留给以后的自己",
+    "plain_fact": "现在遇到有意思的话题，我可以先留作灵感，等几次不同的见闻凑到一起，再考虑写动态或者做视频。",
+    "self_relevance": 0.8,
+    "tags": [
+      "interests",
+      "creation"
+    ]
   }
 ]

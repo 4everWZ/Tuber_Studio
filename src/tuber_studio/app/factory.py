@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..agent.api import create_workbench_task_runtime as create_task_runtime
 from ..agent.chat.lookup.reply_operations import attach_reply_operations
+from ..agent.day_review import DayReviewWorker
 from ..agent.fault_mail import FaultMailbox
 from ..agent.memory_organizer.writer import connect_private_writer
 from ..agent.skills import register_remotion_tools
@@ -212,6 +213,9 @@ def create_app(
     browsing.inbox_runner.activity_feed.on_pulse_event = runtime.heartbeat.emit_activity_pulse
     runtime.browsing = browsing
     runtime.fault_mail = FaultMailbox(runtime, browsing.sends.faults)
+    runtime.day_review = DayReviewWorker(runtime, browsing.schedules.private_review_material)
+    browsing.schedules.register_review = runtime.day_review.reviews.register
+    browsing.schedules.review_ready = runtime.day_review.wake
     runtime.visual_provider = visual
     runtime.tasks = create_task_runtime(runtime, store, browsing)
     runtime.backup_rotation = BackupRotation(runtime.store, runtime.plugins.get_registry("backup_store"))

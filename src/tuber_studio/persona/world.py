@@ -9,7 +9,9 @@ from typing import Any
 from ..core.models import StrictModel, content_hash
 from ..core.observations import OwnerExperience
 from .control_specs import always_on_activity_enabled, fictional_life_enabled
+from .interests import InterestProgress, Interests
 from .memory.daily import MemoryChanged
+from .memory.day_review import DayReviews, ReviewView
 from .memory.relationships import OwnerRelationshipView
 from .runtime.models import RelationshipAxes, RelationshipEvidence
 
@@ -46,6 +48,8 @@ class WorldOverview(StrictModel):
     story_enabled: bool
     stories: list[StoryEvent]
     next_intent: str
+    private_reviews: list[ReviewView]
+    interests: InterestProgress
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,8 @@ class WorldState:
         self.store = store
         self.relationships = relationships
         self.memory = daily_memory
+        self.reviews = DayReviews(store, daily_memory)
+        self.interests = Interests(store)
         self.saved_memory = saved_memory
         self.activity = activity
         self.fictional_life = fictional_life
@@ -183,6 +189,7 @@ class WorldState:
             timezone=self.timezone(), as_of=now, people=list(self._people(character, account, now)),
             experiences=self._experiences(char, account, now), activity=self._activity(char, account, now),
             story_enabled=fictional_life_enabled(self.store),
+            private_reviews=self.reviews.view(account, character), interests=self.interests.progress(char, account),
             stories=[StoryEvent(**event, public=event["id"] in visible) for event in (story or {}).get("events", [])],
             next_intent=(story or {}).get("next_intent", ""),
         )

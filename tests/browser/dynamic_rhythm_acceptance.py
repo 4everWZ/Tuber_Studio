@@ -45,6 +45,12 @@ def roundtrip(origin, token):
             panel.get_by_text("已搁置 · 蓝色变成暖光").click()
             panel.get_by_role("button", name="重拾").click()
             expect(panel).to_contain_text("持续跟进 · 蓝色变成暖光")
+            page.goto(origin + "/#personalization")
+            world = page.get_by_role("region", name="世界状态", exact=True)
+            world.get_by_role("button", name="世界状态", exact=True).click()
+            expect(world.get_by_label("兴趣进度")).to_contain_text("持续跟进 1 项")
+            world.get_by_role("link", name="管理兴趣与灵感").click()
+            expect(panel).to_contain_text("持续跟进 · 蓝色变成暖光")
         finally:
             browser.close()
 

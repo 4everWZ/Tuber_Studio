@@ -48,6 +48,7 @@ from ...kernel.l2_bridge import (
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import retained_mentions
+from .dedup import filter_auto_dynamic_sources
 from .materials import (
     _inline_urls,
     default_link_source_ids,
@@ -55,8 +56,8 @@ from .materials import (
     recalled_source_ids,
     source_links,
 )
-from .rhythm import editorial_context
 from .mention_intent import DynamicInvitation, bind_invitations, invitation_options
+from .rhythm import editorial_context
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
@@ -642,6 +643,10 @@ async def evaluate_native_dynamic(
             if any(item not in current for item in ids):
                 raise ValueError("回查过的公开来源已失效")
             sources = [current[item] for item in ids]
+        if not manual:
+            # Recall can reconnect an older story, but it cannot promote a
+            # generic system event to an authenticated capability change.
+            sources = filter_auto_dynamic_sources(sources, consumed_ids=set())
         check_story_generation(service.store, sources)
         quotes = originals(sources)
         items = [dynamic_model_material(source, comment_texts=quotes) for source in sources]

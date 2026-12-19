@@ -35,6 +35,8 @@ class OperationSchedules:
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._stopping_from_schedule = False
+        self.register_review = None
+        self.review_ready = None
         self.store.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS operation_schedules(
@@ -615,6 +617,26 @@ class OperationSchedules:
                     )
         self._wake.set()
 
+    def private_review_material(self, row):
+        from .closeout_material import public_period_brief
+
+        summary = public_period_brief(self.store, {
+            "character_id": row["character_id"], "character_version": row["version"],
+            "account_id": row["account_id"], "period_timezone": row["zone"],
+            "period_start_at": row["started_at"], "period_end_at": row["ended_at"],
+        })
+        moments = [
+            {k: item[k] for k in ("kind", "title", "read_state", "status") if item.get(k)}
+            for item in summary["editorial_items"]
+            if row["started_at"] <= float(item.get("occurred_at") or 0) <= row["ended_at"]
+        ][:6]
+        pending = self.store.one(
+            "SELECT COUNT(*) n FROM dm_drafts WHERE account_id=? AND character_id=? "
+            "AND source_kind='message' AND status IN ('pending_review','queued','publishing','publish_uncertain')",
+            (row["account_id"], row["character_id"]),
+        )
+        return {"moments": moments, "counts": summary["current_run"], "pending_replies": pending["n"]}
+
     async def tick(self, *, now: float | None = None) -> dict:
         """Advance expired and due schedules against wall-clock `now`."""
         now = time.time() if now is None else float(now)
@@ -665,7 +687,13 @@ class OperationSchedules:
                         ):
                             due_rows.append((row, active_key, act_s, act_e))
 
+                if self.register_review:
+                    for period in ended_rows:
+                        self.register_review(period)
+
             if expired_ids:
+                if self.review_ready:
+                    self.review_ready()
                 self._clear_overrides_for_ended(ended_rows)
                 if any(bool(r.get("stop_on_end", 1)) for r in ended_rows):
                     await self._stop_service_if_no_active()

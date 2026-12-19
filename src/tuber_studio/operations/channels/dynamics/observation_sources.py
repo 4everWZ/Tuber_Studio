@@ -9,7 +9,7 @@ from typing import Any
 from ....core.observations import is_desktop_observation
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import comment_href
-from ....persona.memory.observations import ObservationLedger
+from ....persona.memory.observations import ObservationLedger, SaliencyGate, observation_policy
 from ....persona.memory.recall import resolve_timezone
 from .materials import MaterialFilter
 
@@ -129,6 +129,7 @@ def public_observation_sources(
     account_id: str,
     bound_ids: tuple[str, ...] | list[str] = (),
     query: MaterialFilter | None = None,
+    plugins=None,
 ) -> list[dict[str, Any]]:
     """Return strictly public, non-fictional observation items formatted as dynamic sources."""
     if not ObservationLedger.has_table(store):
@@ -173,12 +174,26 @@ def public_observation_sources(
             rows_by_id[decoded["id"]] = decoded
 
     active_query = query or MaterialFilter()
+    policy = observation_policy(store)
+    registry = plugins.get_registry("observation") if plugins else None
     results: list[dict[str, Any]] = []
     for row in rows_by_id.values():
         if (is_desktop_observation(row) or row.get("scope") != "public"
                 or row.get("fictional") or row.get("archived")):
             continue
         formatted = _format_observation_source(row)
+        if row["kind"] == "system_evolution":
+            if not policy.enabled or not policy.system_evolution_enabled:
+                continue
+            if row["evidence"].get("public_upgrade") is True:
+                # An audience grant and a declared capability are both required.
+                meta = registry.get_meta(row["source_plugin_id"]) if registry else None
+                if (not character_id or not account_id or row["character_id"] != character_id
+                        or row["account_id"] != account_id or not meta or "system_evolution" not in meta.capabilities
+                        or not registry.is_enabled(meta.id) or not row["evidence"].get("change_key")
+                        or not SaliencyGate.is_proactive_eligible(row, policy=policy)):
+                    continue
+                formatted["public_upgrade"] = True
         if row["id"] in bound_raw_ids or _matches_filter(row, formatted, active_query):
             results.append(formatted)
     results.sort(key=lambda item: float(item.get("observed_at") or 0.0), reverse=True)

@@ -255,6 +255,23 @@ function Snapshot() {
       <People world={world} />
       <MemorySharing initial={sharing} />
       <Experiences initial={world} refresh={setWorld} />
+      {world.interests && <p aria-label="兴趣进度">
+        持续跟进 {world.interests.following} 项 · 已收藏 {world.interests.saved} 项 · 已搁置 {world.interests.shelved} 项
+        {" "}<a href="#dynamics">管理兴趣与灵感</a>
+      </p>}
+      {!!world.private_reviews?.length && (
+        <div className={styles.stack} aria-label="私人回顾">
+          <h3>私人回顾</h3>
+          {world.private_reviews.map(review => (
+            <article key={review.day}>
+              <strong>{review.day}{review.reflection?.feeling ? " · " + review.reflection.feeling : ""}</strong>
+              <p>{review.reflection?.thought ?? (review.status === "pending" ? "正在整理" : "本次回顾未能完成")}</p>
+              {review.reflection?.next_idea && <p>还想做的事 · {review.reflection.next_idea}</p>}
+              {review.pending_replies > 0 && <small>回顾时有 {review.pending_replies} 项私信回复仍在处理</small>}
+            </article>
+          ))}
+        </div>
+      )}
       {world.story_enabled && <div className={styles.stack}>
         <h3>角色故事 · 虚构</h3>
         {world.stories.map((s) => <p key={s.id}>{s.text} <small className="hint">
@@ -283,7 +300,7 @@ export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
   }, []);
   return (
     <>
-    <HomePanel key={scopeKey} />
+    <HomePanel scopeKey={scopeKey} />
     <section id="world-state" data-workspace-anchor="" className={styles.panel} aria-label="世界状态">
       <div className={styles.header}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>

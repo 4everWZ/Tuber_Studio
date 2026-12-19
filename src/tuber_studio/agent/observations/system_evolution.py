@@ -516,7 +516,12 @@ class SystemEvolutionPlugin:
                     fictional=False,
                     title=diff["title"],
                     plain_fact=diff["plain_fact"],
-                    evidence={"change_key": diff["change_key"], **diff.get("evidence", {"capability": True})},
+                    evidence={
+                        "change_key": diff["change_key"],
+                        **diff.get("evidence", {"capability": True}),
+                        **({"public_upgrade": True} if diff["scope"] == "public"
+                           and surface_policy == "proactive_eligible" else {}),
+                    },
                     self_relevance=float(diff["self_relevance"]),
                     novelty=float(diff["novelty"]),
                     surface_policy=surface_policy,

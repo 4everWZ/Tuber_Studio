@@ -14,6 +14,12 @@ class InterestAction(StrictModel):
     operation_id: str = Field(min_length=1, max_length=100)
 
 
+class InterestProgress(StrictModel):
+    saved: int
+    following: int
+    shelved: int
+
+
 class Interests:
     def __init__(self, store):
         self.store = store
@@ -38,6 +44,13 @@ class Interests:
             if row["state"] == "following" and row["updated_at"] <= time.time() - 90 * 86400:
                 row["state"] = "faded"
         return rows
+
+    def progress(self, character, account):
+        # Only counts of the character's choices. Source details still require
+        # the appropriate audience-specific lookup when opening a topic.
+        states = [row["state"] for row in self.list(character, account)]
+        return InterestProgress(saved=states.count("saved"), following=states.count("following"),
+                                shelved=states.count("shelved"))
 
     def apply(self, character, account, source, change: InterestAction, *, autonomous=False):
         identity = self.key(character, account, source)
