@@ -935,19 +935,16 @@ async def process_events(browsing, row, metrics, *, own_only=False, batch_only=F
         SELECT id,kind,created_at,
                ROW_NUMBER() OVER (PARTITION BY (kind='comment_visit') ORDER BY created_at,id) AS lane_rank
         FROM heads h
-        WHERE position=1 AND COALESCE(CASE WHEN json_valid(error) THEN json_extract(error,'$.next_at') END,0)<=:now
+        WHERE ready
           AND (NOT :own OR kind='own_comment')
           AND (NOT :inbox_only OR kind<>'comment_visit')
           AND (NOT :revisit_only OR kind='comment_visit')
           AND (:revisits OR kind<>'comment_visit')
           AND (NOT :batch_only OR EXISTS(
               SELECT 1 FROM browsing_batch_comment_events item
-              JOIN browsing_events event ON event.id=item.event_id
-              WHERE item.batch_id=:batch AND (
-                item.event_id=h.id OR json_extract(event.payload,'$.resource_type')=h.resource_type
-                AND CAST(json_extract(event.payload,'$.oid') AS TEXT)=h.resource
-                AND CAST(json_extract(event.payload,'$.root') AS TEXT)=h.root
-              )
+              JOIN pending event ON event.id=item.event_id
+              WHERE item.batch_id=:batch AND event.resource_type IS h.resource_type
+                AND event.resource=h.resource AND event.root=h.root
           ) OR kind<>'comment_visit')
         )
         SELECT id,kind,created_at FROM eligible WHERE lane_rank<=:limit

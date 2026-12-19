@@ -47,6 +47,7 @@ function makeStatus(overrides: Partial<AutomationStatus> = {}): AutomationStatus
       ready_heads: 1,
       waiting_comments: 1,
       oldest_seconds: 95,
+      oldest_ready_seconds: 8,
       sends: { queued: 1, deferred: 0, reactions: 0, rejected: 0 },
       review: { comments: 1, messages: 0, dynamics: 0 },
       uncertain: {},
@@ -112,6 +113,7 @@ describe("OperationsQuickBar & operationsStore", () => {
     expect(container.querySelector("#op-backlog-heading")?.textContent).toContain(
       "待回访 2 楼 · 可执行 1 楼 · 最老等待 1 分 35 秒"
     );
+    expect(container.querySelector("#op-backlog-detail")?.textContent).toContain("可执行中最久等待 8 秒");
     expect(container.querySelector("#op-backlog-detail")?.textContent).toContain(
       "已授权待发 1（等待 0）"
     );

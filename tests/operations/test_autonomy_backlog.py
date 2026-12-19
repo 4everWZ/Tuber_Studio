@@ -213,3 +213,57 @@ async def test_backlog_ignores_stale_7d_visits_and_unblocks_when_zero_ready_belo
     recovered = browsing.backlog_status()
     assert recovered["total_heads"] == 6 and recovered["ready_heads"] == 0
     assert not recovered["discovery_paused"]
+
+
+async def test_backlog_counts_only_claimable_revisits_behind_delayed_and_inbox_heads(browsing, monkeypatch):
+    await enable_comment_choices(browsing, monkeypatch)
+    row = await finished(browsing, automatic=True, interaction_only=True)
+    row["config"]["batch_id"] = "batch"
+    now = time.time()
+
+    def add(identity, root, comment_id, age, *, kind="comment_visit", delayed=False):
+        payload = {"resource_type": "video", "oid": "42", "root": root,
+                   "comment_id": comment_id, "character_id": row["character_id"]}
+        browsing.store.execute(
+            "INSERT INTO browsing_events VALUES(?,?,?,?,?,'received',?,?,?)",
+            (identity, row["account_id"], kind, identity, now - age, json.dumps(payload),
+             json.dumps({"next_at": now + 120}) if delayed else None, now - age),
+        )
+
+    # A top-level comment and its nested reply share a floor even when root is zero.
+    add("first", 0, 601, 900, delayed=True)
+    add("later", "601", "602", 800)
+    add("waiting", "603", "603", 700)
+    add("direct", "603", "604", 30, kind="reply")
+    browsing.store.execute("INSERT INTO browsing_batch_comment_events VALUES('batch','first')")
+    claimed = []
+
+    async def settle(event, *_):
+        claimed.append(event["id"])
+        browsing.store.execute("UPDATE browsing_events SET status='skipped' WHERE id=?", (event["id"],))
+
+    monkeypatch.setattr(browsing, "_event", settle)
+    status = browsing.backlog_status()
+    assert status["total_heads"] == status["waiting_comments"] == 2
+    assert status["ready_heads"] == status["oldest_ready_seconds"] == 0
+    assert status["oldest_seconds"] >= 900 and not status["discovery_paused"]
+    assert await browsing._process_events(row, {}, revisit_only=True) == 0
+    assert browsing.repo.batches.pending_comment_events(row) == 0
+
+    add("new", "605", "605", 10)
+    fresh = browsing.backlog_status()
+    assert fresh["ready_heads"] == 1 and 10 <= fresh["oldest_ready_seconds"] < 120
+    assert not fresh["discovery_paused"]
+    assert await browsing._process_events(row, {}, revisit_only=True) == 1
+    assert await browsing._process_events(row, {}, inbox_only=True) == 1
+    assert claimed == ["new", "direct"]
+    unblocked = browsing.backlog_status()
+    assert unblocked["ready_heads"] == 1 and unblocked["oldest_ready_seconds"] >= 700
+    assert unblocked["discovery_paused"]
+
+    browsing.store.execute("UPDATE browsing_events SET error=NULL WHERE id='first'")
+    assert browsing.backlog_status()["ready_heads"] == 2
+    assert browsing.repo.batches.pending_comment_events(row) == 1
+    assert await browsing._process_events(row, {}, batch_only=True) == 1
+    assert claimed[-1] == "first"
+    assert not browsing.adapter.sent

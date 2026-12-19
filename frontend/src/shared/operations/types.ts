@@ -127,6 +127,7 @@ export interface AutomationBacklog {
   total_heads: number;
   ready_heads: number;
   oldest_seconds?: number;
+  oldest_ready_seconds?: number;
   high_heads?: number;
   low_heads?: number;
   discovery_paused?: boolean;

@@ -27,11 +27,11 @@ function formatBacklogSummary(backlog: AutomationBacklog, sendError?: string | n
   heading: string;
   detail: string;
 } {
-  const seconds = backlog.oldest_seconds ?? 0;
-  const age = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  const age = (seconds: number) =>
+    seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
   const heading = [
     `待回访 ${backlog.total_heads} 楼 · 可执行 ${backlog.ready_heads} 楼`,
-    `最老等待 ${age}`,
+    `最老等待 ${age(backlog.oldest_seconds ?? 0)}`,
     backlog.discovery_paused ? "新视频与旧页暂缓" : "",
   ]
     .filter(Boolean)
@@ -46,6 +46,9 @@ function formatBacklogSummary(backlog: AutomationBacklog, sendError?: string | n
   const uncertainTotal = Object.values(backlog.uncertain || {}).reduce((sum, count) => sum + count, 0);
 
   const detail = [
+    backlog.ready_heads > 0 && backlog.oldest_ready_seconds != null
+      ? `可执行中最久等待 ${age(backlog.oldest_ready_seconds)}`
+      : "",
     `等额度或其他条件 ${backlog.waiting_comments} 楼`,
     `已授权待发 ${backlog.sends.queued}（等待 ${backlog.sends.deferred}）`,
     `点赞与点踩待执行 ${backlog.sends.reactions}`,

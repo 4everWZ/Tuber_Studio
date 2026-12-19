@@ -12,6 +12,7 @@ from .channels.attachments.attachments import (
     image_decision_pending,
 )
 from .kernel.control import COMMENT_WRITE_FILTER
+from .kernel.repository import eligible_event_heads
 from .kernel.sends import ReconciliationPending
 from .kernel.telemetry import flow_window
 
@@ -65,19 +66,14 @@ def backlog_status(svc, *, persist=True):
         "now": now,
     }
     heads = svc.store.one(
-        """WITH floors AS (
+        eligible_event_heads() + """
+           , floors AS (
              SELECT MIN(created_at) AS waiting_since,
-                    MIN(COALESCE(CASE WHEN json_valid(error) THEN json_extract(error,'$.next_at') END,0)) AS due
-             FROM browsing_events WHERE account_id=:account AND kind='comment_visit'
-               AND json_extract(payload,'$.character_id')=:character
-               AND json_extract(payload,'$.review_session_id') IS :review
-               AND status IN ('received','source_verified','context_ready','reply_deferred')
-               AND created_at >= :now - 604800
-             GROUP BY json_extract(payload,'$.resource_type'),
-               COALESCE(CAST(json_extract(payload,'$.oid') AS TEXT),json_extract(payload,'$.bvid'),source_key,id),
-               COALESCE(NULLIF(NULLIF(CAST(json_extract(payload,'$.root') AS TEXT),'0'),''),source_key,id)
-           ) SELECT COUNT(*) AS total,COUNT(CASE WHEN due<=:now THEN 1 END) AS count,
-                    MIN(waiting_since) AS oldest,MIN(CASE WHEN due<=:now THEN waiting_since END) AS oldest_ready
+                    MIN(CASE WHEN ready THEN created_at END) AS ready_since
+             FROM heads WHERE kind='comment_visit' AND created_at >= :now - 604800
+             GROUP BY resource_type,resource,root
+           ) SELECT COUNT(*) AS total,COUNT(ready_since) AS count,
+                    MIN(waiting_since) AS oldest,MIN(ready_since) AS oldest_ready
              FROM floors""",
         scope,
     )
@@ -153,6 +149,7 @@ def backlog_status(svc, *, persist=True):
         "total_heads": heads["total"],
         "ready_heads": heads["count"],
         "oldest_seconds": int(age),
+        "oldest_ready_seconds": int(ready_age),
         "high_heads": high,
         "low_heads": low,
         "heads_per_minute": rate,

@@ -25,7 +25,7 @@ STALE_READING_TIMEOUT_SECONDS = 1800.0
 
 
 def eligible_event_heads():
-    """Return CTE selecting the oldest actionable head per thread/floor."""
+    """Rank each floor before checking its head's wake time, including Inbox priority."""
     return """
         WITH pending AS (
             SELECT id,kind,created_at,timestamp,error,
@@ -33,16 +33,20 @@ def eligible_event_heads():
                    COALESCE(CAST(json_extract(payload,'$.oid') AS TEXT),
                             json_extract(payload,'$.bvid'),source_key,id) AS resource,
                    COALESCE(NULLIF(NULLIF(CAST(json_extract(payload,'$.root') AS TEXT),'0'),''),
-                            json_extract(payload,'$.comment_id'),source_key,id) AS root
+                            CAST(json_extract(payload,'$.comment_id') AS TEXT),source_key,id) AS root
             FROM browsing_events
             WHERE account_id=:account AND status IN ('received','source_verified','context_ready','reply_deferred')
               AND (kind<>'mention' OR :mentions)
               AND (kind<>'comment_visit' OR (json_extract(payload,'$.character_id')=:character
                    AND json_extract(payload,'$.review_session_id') IS :review))
-        ), heads AS (
+        ), ranked AS (
             SELECT *, ROW_NUMBER() OVER (PARTITION BY resource_type,resource,root
                                          ORDER BY (kind='comment_visit'),timestamp,created_at,id) AS position
             FROM pending
+        ), heads AS (
+            SELECT *, position=1 AND COALESCE(
+                CASE WHEN json_valid(error) THEN json_extract(error,'$.next_at') END,0
+            )<=:now AS ready FROM ranked
         )
     """
 

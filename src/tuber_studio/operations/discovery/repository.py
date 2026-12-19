@@ -294,16 +294,12 @@ class BrowsingBatchStore:
         return self.store.one(
             eligible_event_heads() + """
             SELECT COUNT(*) AS n FROM heads
-            WHERE position=1
-              AND COALESCE(CASE WHEN json_valid(error) THEN json_extract(error,'$.next_at') END,0)<=:now
+            WHERE ready
               AND EXISTS(
                   SELECT 1 FROM browsing_batch_comment_events item
-                  JOIN browsing_events event ON event.id=item.event_id
-                  WHERE item.batch_id=:batch AND event.status IN
-                        ('received','source_verified','context_ready','reply_deferred')
-                    AND json_extract(event.payload,'$.resource_type')=heads.resource_type
-                    AND CAST(json_extract(event.payload,'$.oid') AS TEXT)=heads.resource
-                    AND CAST(json_extract(event.payload,'$.root') AS TEXT)=heads.root
+                  JOIN pending event ON event.id=item.event_id
+                  WHERE item.batch_id=:batch AND event.resource_type IS heads.resource_type
+                    AND event.resource=heads.resource AND event.root=heads.root
               )
             """, event_scope(row) | {"batch": row["config"]["batch_id"], "now": time.time()},
         )["n"]
