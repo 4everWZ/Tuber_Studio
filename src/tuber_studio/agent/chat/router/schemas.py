@@ -5,8 +5,8 @@ import json
 from ....live.facade import live_facade
 from ...memory_organizer import recall as recall_memory
 from ...owner_model import routing_client as routing_client
-from ...voice.work import VOICE_ROUTING as _VOICE_ROUTING_PROMPT
 from ...tasks.delegation import function
+from ...voice.work import VOICE_ROUTING
 from ..lookup import workshop_lookup
 from ..lookup.operator_task_patch import TaskPatch
 from ..models import (
@@ -19,6 +19,8 @@ from ..models import (
     _TASK_CONTROLS,
     OperationScheduleSpec,
 )
+
+_VOICE_ROUTING_PROMPT = VOICE_ROUTING
 
 _PRIMARY_READ_ACTIONS = (
     workshop_lookup.LOOKUP_TOOL,

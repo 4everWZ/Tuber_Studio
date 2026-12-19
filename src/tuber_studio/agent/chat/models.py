@@ -19,11 +19,12 @@ from ..owner_model import chat_model_provider as chat_model_provider
 from ..owner_model import text_generation_slot as text_generation_slot
 from ..voice.origin import CallOrigin as CallOrigin
 from ..voice.origin import verify_call as verify_call
-from ..voice.work import VoicePlan as VoiceRoute
+from ..voice.work import VoicePlan
 from .lookup.operator_task_patch import TaskPatch
 from .lookup.personal_agent import CAPABILITIES, Arrangement, ConversationObject
 from .lookup.workshop_lookup import LOOKUP_TOOL, WorkshopLookup
 
+VoiceRoute = VoicePlan
 
 _BV = re.compile(r"(?:https://www\.bilibili\.com/video/)?(BV[0-9A-Za-z]{10})/?")
 _MENTIONED_BV = re.compile(r"(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])")
