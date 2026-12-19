@@ -263,20 +263,22 @@ async def test_comment_visit_does_not_hold_the_only_new_video_window(browsing, m
     monkeypatch.setattr(browsing, "_run_discovery_video", execute)
     row = {"id": "independent-windows", "config": {"workers": 1}, "preview": False}
     window = asyncio.Semaphore(1)
-    reply = asyncio.create_task(
-        browsing._process_discovery_video(row, {"bvid": BV, "task_kind": "comment_visit"}, {}, window)
-    )
-    await asyncio.wait_for(entered_reply.wait(), 1)
-    video = asyncio.create_task(
-        browsing._process_discovery_video(row, {"bvid": "BV1xx411c7mD", "task_kind": "new_video"}, {}, window)
-    )
-    try:
-        await asyncio.wait_for(entered_video.wait(), 1)
-        assert not reply.done()
-        assert lanes == [("comment_visit", "background"), ("new_video", "background")]
-    finally:
-        release_reply.set()
-        await asyncio.gather(reply, video)
+    async with asyncio.TaskGroup() as tasks:
+        reply = tasks.create_task(
+            browsing._process_discovery_video(row, {"bvid": BV, "task_kind": "comment_visit"}, {}, window)
+        )
+        try:
+            await asyncio.wait_for(entered_reply.wait(), 1)
+            tasks.create_task(
+                browsing._process_discovery_video(
+                    row, {"bvid": "BV1xx411c7mD", "task_kind": "new_video"}, {}, window
+                )
+            )
+            await asyncio.wait_for(entered_video.wait(), 1)
+            assert not reply.done()
+            assert lanes == [("comment_visit", "background"), ("new_video", "background")]
+        finally:
+            release_reply.set()
 
 
 def test_resolved_main_decision_and_partial_read_state_survive_material_updates(browsing):
