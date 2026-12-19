@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from ...core.models import content_hash
 from ...core.validation import linked
 from .remotion_review import file_digest
 
@@ -69,6 +70,11 @@ def inspect_render_inputs(project_dir: Path, manifest: dict, props: dict) -> dic
         issues = _timeline_issues(manifest, props)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         issues = ["工程时间轴或字幕时码无效"]
+    if manifest.get("props_digest") and content_hash(props) != manifest["props_digest"]:
+        issues.append("渲染参数与工程生成时的版本不符，请重新生成工程")
+    visuals = manifest.get("visual_bindings")
+    if visuals is None and (props.get("memeAssets") or props.get("avatarAssets")):
+        issues.append("旧工程缺少图库授权记录，请重新生成工程")
     root = project_dir / "public"
     stamps = {"narration.wav": manifest.get("narration_stamp")}
     for scene in manifest.get("scenes", []):
@@ -76,7 +82,7 @@ def inspect_render_inputs(project_dir: Path, manifest: dict, props: dict) -> dic
             stamps[original["video_file"]] = original.get("stamp")
     for cue in manifest.get("cues", []):
         stamps[cue.get("audio_file")] = cue.get("audio_stamp")
-    missing, versions = [], {}
+    missing, versions, frames = [], {}, {}
     for name in sorted(set(filter(None, _media_references(props)))):
         target = root / name
         try:
@@ -88,11 +94,17 @@ def inspect_render_inputs(project_dir: Path, manifest: dict, props: dict) -> dic
             if stamps.get(name) and stamps[name] != [stat.st_size, stat.st_mtime_ns]:
                 issues.append(f"素材 {Path(name).name} 与工程生成时的版本不符")
                 continue
-            # Extracted animation frames share the original GIF's version.
-            if "frames" not in Path(name).parts:
+            if "frames" in Path(name).parts:
+                frames[name] = file_digest(target)
+            else:
                 versions[name] = file_digest(target)
+                if binding := (visuals or {}).get("files", {}).get(name):
+                    if binding["sha256"] != versions[name]:
+                        issues.append(f"素材 {Path(name).name} 与授权的图库版本不符")
         except OSError:
             missing.append(Path(name).name)
+    if visuals and visuals.get("frames_digest") != content_hash(frames):
+        issues.append("表情或角色动画帧与授权素材版本不符，请重新生成工程")
     if missing:
         issues.append("工程素材丢失或不可用：" + "、".join(missing[:6]))
     return {"issues": issues, "missing_assets": missing, "asset_versions": versions}

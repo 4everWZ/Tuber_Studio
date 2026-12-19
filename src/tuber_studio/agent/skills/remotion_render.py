@@ -109,8 +109,7 @@ class VideoRenderMixin:
         self.require_project_available(job)
         if job.get("status") == "script_planned":
             raise ValueError("脚本已变更，请先更新配音与工程")
-        self.verify_topic_source(job)
-        self.verify_original_media(job["plan"])
+        self.verify_project_sources(job)
         project_dir = Path(job["project_dir"])
         if not project_dir.resolve().is_relative_to(self.renders_root.resolve()) or linked(project_dir):
             raise ValueError("视频工程目录不在受控范围内")
@@ -425,11 +424,9 @@ class VideoRenderMixin:
             "contact_sheet_generated": sheet_path is not None,
             "scene_frames": len(scene_frames),
         }
-        self.verify_topic_source(job)
-        self.verify_original_media(job["plan"])
-        file_sha256 = ""
+        file_sha256 = await asyncio.to_thread(file_digest, output_path) if output_path.is_file() else ""
+        self.verify_project_sources(job)
         if output_path.is_file():
-            file_sha256 = await asyncio.to_thread(file_digest, output_path)
             output_path.replace(finished_path)
             output_path = finished_path
         if not qc_report["passed"]:

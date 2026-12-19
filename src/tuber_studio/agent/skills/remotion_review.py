@@ -58,7 +58,7 @@ class VideoReviewMixin:
             "CREATE INDEX IF NOT EXISTS idx_remotion_cut_reviews_job ON remotion_cut_reviews(job_id,id DESC)"
         )
 
-    def review_state(self, job):
+    def review_state(self, job, *, check_sources=True):
         version = cut_version(job)
         history = self.store.all(
             "SELECT version,content_hash,decision,note,narrative,visuals,audio,reviewed_at "
@@ -75,10 +75,19 @@ class VideoReviewMixin:
             status = latest["decision"] if ready and latest["version"] == version else "stale"
         can_review = (ready and job["status"] in REVIEWABLE_STATUSES and not job.get("receipt")
                       and job["id"] not in self.active_job_ids and job["id"] not in self.active_publication_ids)
+        source_error = None
+        if (can_review and (evolution := getattr(self.runtime, "video_evolution", None))
+                and hasattr(evolution, "matches") and not evolution.matches(job)):
+            can_review = False
+        if check_sources and ready and job["status"] in REVIEWABLE_STATUSES and not job.get("receipt"):
+            try:
+                self.verify_project_sources(job)
+            except ValueError as exc:
+                source_error = str(exc)
         return {
             "status": status, "version": version, "content_hash": job.get("content_hash"),
             "history": history, "latest": latest, "can_review": can_review,
-            "deliverable": status == "approved",
+            "source_error": source_error, "deliverable": status == "approved" and not source_error,
         }
 
     def cut_files(self, job):
@@ -111,7 +120,10 @@ class VideoReviewMixin:
         if not state["can_review"]:
             raise ValueError("当前成片不能审核，请先完成真实渲染和质检或核对投稿状态")
         if args.decision == "approved":
+            if state["source_error"]:
+                raise ValueError(state["source_error"])
             self.verify_cut_files(job, *self.cut_files(job))
+            self.verify_project_sources(job)
         now = time.time()
         with self.store.db as db:
             updated = db.execute(

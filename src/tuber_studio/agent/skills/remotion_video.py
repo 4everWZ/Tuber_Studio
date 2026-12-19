@@ -22,7 +22,7 @@ from ...infra.media.creative_space import budget
 from ...infra.web_client.fetch import fetch_excerpt
 from ...operations import facade as _ops
 from ...persona.memory.daily.models import contains_memory_credential
-from ...persona.memory.projection import automatic_public_memory
+from ...persona.memory.projection import automatic_public_memory, validate_memory_projection
 from ...persona.self_model import build_self_model_system_message
 from . import remotion_assets as _ra
 from . import remotion_audio_qc as _raqc
@@ -57,6 +57,7 @@ from .remotion_recap import (
     stage_and_bind_watched_keyframes,
 )
 from .remotion_render import RenderExecution, RenderRemotionVideoArgs, VideoRenderMixin
+from .remotion_sources import VideoSourceMixin, check_observations, memory_audit, memory_ids
 from .video_plugins import get_video_plugin_hub
 
 __all__ = [
@@ -191,6 +192,8 @@ def assert_public_video_sources(
         if src.source_id.casefold().startswith(_FORBIDDEN_SOURCE_PREFIXES):
             raise ValueError("公开视频制作禁止引用私有对话或私信来源")
 
+    if store is not None:
+        check_observations(store, validated.sources, character_id=character_id)
     texts = [validated.title, validated.summary, *validated.tags, *(str(t) for t in extra_texts if t)]
     for src in validated.sources:
         texts.extend((src.source_id, src.title, src.excerpt))
@@ -200,7 +203,7 @@ def assert_public_video_sources(
     return validated
 
 
-class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMixin, OriginalMediaMixin):
+class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMixin, VideoProjectMixin, OriginalMediaMixin):
     """Orchestrates the 6-stage Remotion Code-as-Video production & Bilibili publishing pipeline."""
 
     _render_semaphore: asyncio.Semaphore | None = None
@@ -245,6 +248,11 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
 
             self._install_review_storage()
             self.store.db.execute(
+                "CREATE TABLE IF NOT EXISTS remotion_source_audits("
+                "job_id TEXT PRIMARY KEY REFERENCES remotion_video_jobs(id) ON DELETE CASCADE,"
+                "audit TEXT NOT NULL)"
+            )
+            self.store.db.execute(
                 "CREATE TABLE IF NOT EXISTS remotion_fork_audio("
                 "job_id TEXT PRIMARY KEY REFERENCES remotion_video_jobs(id) ON DELETE CASCADE,"
                 "bindings TEXT NOT NULL)"
@@ -255,10 +263,6 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
             raw, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None),
             character_id=self._current_character().get("id") or "", hub=self._video_hub(),
         )
-
-    def verify_topic_source(self, job):
-        if job and (evolution := getattr(self.runtime, "video_evolution", None)):
-            evolution.assert_sources(job)
 
     def verify_original_media(self, plan, *, automatic=False):
         if isinstance(plan, VideoScriptPlan):
@@ -349,13 +353,13 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
         rows = self.store.all(f"SELECT id FROM remotion_video_jobs {where} ORDER BY updated_at DESC LIMIT ?", (*params, max(1, min(int(limit), 100))))
         return [job for row in rows if (job := self.get_job(row["id"])) is not None]
 
-    def _public_candidates_and_memories(self, *, topic: str, candidate_bvids: list[str], character_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def _public_candidates_and_memories(self, *, topic: str, candidate_bvids: list[str], character_id: str, projection=None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         candidates = _ops.select_video_candidates(self._browsing_service(), store=self.store, limit=12, query=None)
         if candidate_bvids:
             by_bv = {item["bvid"]: item for item in candidates}
             candidates = [by_bv.get(bv) or {"bvid": bv, "title": f"视频 {bv}", "url": f"https://www.bilibili.com/video/{bv}", "summary": topic, "source_kind": "watched_video", "scope": "public"} for bv in candidate_bvids]
         scope = (self._account_id(), character_id, self._current_character().get("version"))
-        return candidates, list(automatic_public_memory(self.runtime, scope, "video", limit=10).items)
+        return candidates, list((projection or automatic_public_memory(self.runtime, scope, "video", limit=10)).items)
 
     @staticmethod
     def _validate_and_normalize_scene_memes(plan: VideoScriptPlan, catalog: list[dict[str, Any]]) -> VideoScriptPlan:
@@ -446,13 +450,22 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
                 raise ValueError(f"置顶表情 {raw_id} 不存在、未启用或仅限互动使用")
             if canonical not in pinned_meme_ids:
                 pinned_meme_ids.append(canonical)
+        memory_scope = (account_id, char_id, char.get("version"))
+        audit, projection = {}, None
         if creative_brief and watched is None:
+            if memory_id := creative_brief.get("memory_id"):
+                selected = automatic_public_memory(self.runtime, memory_scope, "video", limit=10)
+                audit = memory_audit(selected, {memory_id})
+                if not any(m["id"] == memory_id and m["content"][:1000] == creative_brief["evidence"]
+                           for m in selected.items):
+                    raise ValueError("选题记忆已变化，请重新选题")
             if args.candidate_bvids or args.reference_urls or args.include_workspace_docs:
                 raise ValueError("指定创作材料时不能另行检索来源")
             candidates, public_memories = [], []
         elif watched is None:
+            projection = automatic_public_memory(self.runtime, memory_scope, "video", limit=6)
             candidates, public_memories = self._public_candidates_and_memories(
-                topic=args.topic, candidate_bvids=args.candidate_bvids, character_id=char_id,
+                topic=args.topic, candidate_bvids=args.candidate_bvids, character_id=char_id, projection=projection,
             )
         else:
             # Scheduled plans use the scoped watch record, never a matching BV from another account.
@@ -474,6 +487,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
         job_id = f"rem_{uuid4().hex[:16]}"
         project_dir_str, uploaded_image_files, uploaded_video_files, created_project_dir = self._stage_plan_uploads(job_id, args.uploaded_images)
         try:
+            self._check_identity(account_id, char_id, int(char.get("version") or 1))
+            validate_memory_projection(self.runtime, projection.audit if projection else audit)
             sys_msg = build_self_model_system_message(char, channel="dynamic", scene="公开视频脚本与分镜策划", task_intent=_ra.build_aqua_video_planner_intent(args.video_mode, pinned_meme_ids=pinned_meme_ids, uploaded_image_files=[*uploaded_image_files, *uploaded_video_files]))
             plan_kw = {
                 "args": args, "char": char, "research_bundle": research_bundle, "candidates": candidates, "public_memories": public_memories,
@@ -516,12 +531,21 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
                 project_dir_str = str(bound_dir)
                 created_project_dir = created_project_dir or bound_dir
             validated = assert_public_video_sources(plan, store=self.store, unified_memory=unified, character_id=char_id, extra_texts=[args.brief_text, *(str(p.get("excerpt") or "") for p in ref_pages)], hub=hub)
+            self._check_identity(account_id, char_id, int(char.get("version") or 1))
+            if projection:
+                identities = memory_ids(validated.sources)
+                if planner_source != "fallback":
+                    identities.update(m["id"] for m in public_memories)
+                audit = memory_audit(projection, identities)
+            validate_memory_projection(self.runtime, audit)
             now, plan_hash = time.time(), content_hash(validated.model_dump(mode="json"))
             with self.store.db:
                 self.store.db.execute(
                     "INSERT INTO remotion_video_jobs(id,account_id,character_id,character_version,status,publish_mode,title,content_hash,plan_json,project_dir,planner_source,planner_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (job_id, account_id, char_id, int(char.get("version") or 1), "script_planned", self.policy().publish_mode, validated.title, plan_hash, validated.model_dump_json(), project_dir_str, planner_source, planner_error, now, now),
                 )
+                if audit:
+                    self.store.db.execute("INSERT INTO remotion_source_audits VALUES (?,?)", (job_id, json.dumps(audit)))
         except BaseException:
             if created_project_dir is not None and created_project_dir.exists() and not linked(created_project_dir):
                 shutil.rmtree(created_project_dir, ignore_errors=True)
@@ -652,6 +676,8 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
                 sheet_path, scene_frames = await _raqc.extract_scene_contact_sheet(out_file, scenes, fps=int(manifest.get("fps") or job["plan"].get("fps") or 30), project_dir=project_dir, run_exec=self._run_exec)
         if not scene_frames:
             scene_frames = [{"scene_index": i, "template": s.get("template"), "heading": s.get("heading")} for i, s in enumerate(scenes, start=1) if isinstance(s, dict)]
+        if sheet_path and sheet_path.is_file():
+            self.verify_project_sources(job)
         return await _raqc.run_vlm_visual_review(self.runtime, sheet_path, scene_frames, job["plan"])
 
     def resolve_job_upload(self, job_id: str, filename: str) -> tuple[Path, str]:
@@ -757,6 +783,7 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
         catalog = _ra.load_whale_meme_catalog(self._assets_root(), meme_catalog=self._meme_catalog(), character_id=effective_char_id)
         plan = self._validate_and_normalize_scene_memes(plan, catalog)
         job_id = job["id"] if job is not None else f"rem_{uuid4().hex[:16]}"
+        self._check_memory(job_id, plan)
         self.renders_root.mkdir(parents=True, exist_ok=True)
         if linked(self.renders_root):
             raise ValueError("渲染目录不能使用符号链接")
@@ -771,13 +798,6 @@ class RemotionVideoSkill(VideoPublicationMixin, VideoRenderMixin, VideoProjectMi
         peak = (16 + len(plan.scenes) * 8) * 1024**2 + estimated_audio + duration_ms * 1024
         with budget(self.runtime, peak, purpose="video:project"):
             return await self._prepare_project(args, char, char_id, effective_char_id, job, job_id, project_dir, plan, hub, catalog, originals)
-
-    def _verified_publication_plan(self, job, character):
-        self.verify_original_media(job["plan"])
-        return assert_public_video_sources(
-            job["plan"], store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None),
-            character_id=character["id"], hub=self._video_hub(),
-        )
 
     async def stage_video_for_review(self, args: StageVideoToolArgs):
         return await self.stage_or_publish_bilibili_video(

@@ -40,8 +40,7 @@ class Experiments:
         if not job or not (job.get("qc_report") or {}).get("passed"):
             return False
         try:
-            self.assert_sources(job)
-            self.skill.verify_original_media(job["plan"])
+            self.skill.verify_project_sources(job)
             path, _ = self.skill.resolve_job_media(job["id"], "video")
             return path.is_file() and (not verify or file_digest(path) == job["content_hash"])
         except (ValueError, OSError):

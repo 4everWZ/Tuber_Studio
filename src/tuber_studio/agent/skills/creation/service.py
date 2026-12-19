@@ -197,7 +197,7 @@ class VideoEvolution(Experiments, Feedback):
             job = self.skill.get_job(existing["job_id"])
             if not job or automatic:
                 raise ValueError("该选题已处理，请选择新材料")
-            self.assert_sources(job)
+            self.skill.verify_topic_source(job)
             return {"job_id": job["id"], "ok": True, "status": job["status"]}
         if key in self.inflight:
             raise ValueError("该选题正在策划")
@@ -224,7 +224,7 @@ class VideoEvolution(Experiments, Feedback):
                     result = await self.skill.plan_video_script(args, watched=topic.watched)
                 else:
                     args["brief_text"] = topic.evidence
-                    result = await self.skill.plan_video_script(args, creative_brief=topic.model_dump())
+                    result = await self.skill.plan_video_script(args, creative_brief=topic.model_dump() | {"memory_id": topic.memory_id})
             return self.bind(scope, topic, result, choice)
         finally:
             self.inflight.discard(key)
@@ -246,7 +246,7 @@ class VideoEvolution(Experiments, Feedback):
             self.store.db.execute(
                 "INSERT INTO video_lineage VALUES(?,?,?,?,?)", (result["job_id"], topic.id, *scope.key())
             )
-        self.assert_sources(self.owned(result["job_id"]))
+        self.skill.verify_topic_source(self.owned(result["job_id"]))
         return result
 
     def direction(self, job):

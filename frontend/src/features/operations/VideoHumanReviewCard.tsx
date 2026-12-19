@@ -36,8 +36,9 @@ export function VideoHumanReviewCard({ review, disabled, onReview }: {
     <section className="panel" aria-label="人工成片复核">
       <div className="panel-heading">
         <strong>人工成片复核</strong>
-        <StatusPill tone={review.deliverable ? "good" : "amber"} label={REVIEW_LABELS[review.status]} />
+        <StatusPill tone={review.deliverable ? "good" : "amber"} label={review.source_error ? "来源待复核" : REVIEW_LABELS[review.status]} />
       </div>
+      {review.source_error && <p role="alert" className="hint">{review.source_error}</p>}
       {review.latest && (
         <p className="hint">
           最近复核 {formatRelativeTime(review.latest.reviewed_at)} ·{" "}
@@ -58,7 +59,7 @@ export function VideoHumanReviewCard({ review, disabled, onReview }: {
               maxLength={2000} onChange={(e) => setNote(e.target.value)} />
           </label>
           <div className="actions">
-            <button type="button" className="primary" disabled={disabled || !review.content_hash || !narrative || !visuals || !audio}
+            <button type="button" className="primary" disabled={disabled || !!review.source_error || !review.content_hash || !narrative || !visuals || !audio}
               onClick={() => submit("approved")}>通过当前版本</button>
             <button type="button" disabled={disabled || !review.content_hash || !note.trim()} onClick={() => submit("returned")}>退回修改</button>
           </div>

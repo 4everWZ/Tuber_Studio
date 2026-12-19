@@ -207,6 +207,7 @@ class OriginalMediaMixin:
             or (source["account_id"] and source["account_id"] != self._account_id())
         ):
             raise ValueError("只能复制当前账号和角色的视频工程")
+        self.verify_topic_source(source)
         return self._save_new_draft(edited_plan, "fork", source)
 
     def _save_new_draft(self, raw, kind, source=None, *, automatic=False):
@@ -268,6 +269,11 @@ class OriginalMediaMixin:
                         now,
                     ),
                 )
+                if source:
+                    db.execute(
+                        "INSERT INTO remotion_source_audits SELECT ?,audit FROM remotion_source_audits WHERE job_id=?",
+                        (job_id, source["id"]),
+                    )
                 if tracks:
                     db.execute("INSERT INTO remotion_fork_audio VALUES(?,?)", (job_id, dump(bindings)))
         except BaseException:

@@ -88,6 +88,12 @@
 
 同一工程按镜头 ID 记录受影响范围，复用未变的配音与裁切素材，最终视频仍整体编码。渲染输入检查素材、字幕与镜头时码，输出核对实际解码帧数、音轨静音和削波风险。叙事与字幕遮挡需看成片。反馈用于发现新问题和复盘，累计播放或互动数不说明某次改剪的因果效果，也不能推算逐秒流失。
 
+### 2.6 成片来源复核
+
+- 制片按任务绑定账号、角色和角色版本。公开记忆由 Persona 按引用偏好投影，策划输入的记忆标识、内容版本与偏好版本单独保存，复制实验工程时沿用。改写脚本或移除引用字段不能消除原授权约束。引用观察记录须仍可公开、未归档且属于当前创作身份。
+- 工程清单绑定实际装入的图库表情、角色动画、原声高光及裁切区间。自动选图和指定素材共用图库授权，内置清单不能复活已删除、停用、撤回或仅限互动的素材。渲染前校验工程参数、素材和动画帧，渲染完成时再次检查来源。无法确认图库来源的旧工程需重新生成。
+- 复核与投稿共用来源校验。历史决定保留在 `review.history`，`review.source_error` 说明当前阻断原因。来源失效时不能通过复核或提交，当前创作身份仍可退回修改。关闭自动投稿仍可策划、渲染和复核。
+
 ## 3. 凭据复用与发布控制开关
 
 ### 3.1 凭据隔离（不落仓库、不进提示词）
@@ -98,7 +104,7 @@
 
 - 策略 `video_production.publish_mode` 默认为 `preview_review`。工具只排审。工作台人工投稿必须带已通过复核的版本与成片摘要。审核、确认投稿和平台受理分开记录。
 - 自主制片在任务创建时记录发布模式。允许自主投稿时，可在质检通过后按当前授权直接提交。定时收尾另核对服务端窗口。手动高光转制与实验副本默认留审。统一由 `publication_gate` 给出阻断原因，提交前再次检查 T2 授权、急停与验收模式、额度和冷却、账号、角色、素材、文件版本及已有回执。退回或失效的复核会阻止提交。
-- Web 上传分片完成后，写入账本和 `publishing` 状态在同一事务内预约一次 `add/v3` 提交。`canonical_intent("bilibili", "video_publish", content_hash, character_id)` 按账号和成片去重。明确拒绝可经人工确认重投。提交结果不确定时置为 `publish_uncertain`，回查原提交，保留禁止重复投稿的状态。
+- Web 上传分片完成后，写入账本和 `publishing` 状态在同一事务内预约一次 `add/v3` 提交。`canonical_intent("bilibili", "video_publish", content_hash, character_id)` 按账号和成片去重。明确拒绝仅可由原任务在当前绑定身份和原回执匹配时人工确认重投。提交结果不确定时置为 `publish_uncertain`，回查原提交，保留禁止重复投稿的状态。
 - 正确的 BV 或 AV 回执将本地任务置为 `published`，`platform_state=submitted` 表示创作中心已受理。`POST /api/v1/operations/videos/{job_id}/publish/recheck` 只读核对原编号与作者，确认匿名可见后才记录 `public_visible` 和公开地址。
 
 ## 4. 模块布局与验收入口
@@ -115,6 +121,7 @@
   - `src/tuber_studio/agent/skills/creation/`（选题依据、实验记录、反馈与偏好）
   - `src/tuber_studio/agent/skills/remotion_original.py`、`remotion_project.py`（高光引用、配音复用与工程生成）
   - `src/tuber_studio/agent/skills/remotion_review.py`、`remotion_inputs.py`（版本复核与素材校验）
+  - `src/tuber_studio/agent/skills/remotion_sources.py`（工程来源与授权复核）
   - `src/tuber_studio/agent/skills/remotion_publication.py`（投稿授权、幂等事务与回执核对）
 - **L4 HTTP 路由：** `src/tuber_studio/app/routes/video_production.py`、`video_evolution.py`（`/api/v1/operations/videos/*`）、`src/tuber_studio/app/routes/observations.py`（`/api/v1/agent/digest/{day_key}/promote-video`）
 - **回归测试：** `tests/agent/test_video_plugins.py`、`tests/agent/test_remotion_cinematic_pipeline.py`、`tests/agent/test_heartbeat_and_remotion.py`、`tests/agent/test_video_rich_inputs.py`、`tests/agent/test_remotion_dynamic_memes.py`、`tests/app/test_video_production_routes.py`、`tests/architecture/test_layer_boundaries.py`、`tests/architecture/test_plugin_boundaries.py`

@@ -1,6 +1,5 @@
 """End-to-end at the Studio HTTP boundary. All external reads are synthetic."""
 
-import hashlib
 import time
 
 import httpx
@@ -8,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.support.operations_helpers import ControlledPlatform
+from tests.support.video_production import ready, script
 from tuber_studio.app import create_app
 from tuber_studio.core.activity import ActivityContext
 from tuber_studio.core.plugins import PluginMeta
@@ -16,32 +16,6 @@ from tuber_studio.infra.platforms.bilibili import video_feedback
 from tuber_studio.infra.platforms.bilibili.video_upload import verify_bilibili_video_publication
 
 ROOT = "/api/v1/operations/videos"
-
-
-def script(_messages, _schema, packet):
-    return {
-        "title": packet["topic"][:80],
-        "summary": "观察同一张纸上两次对折的差异",
-        "tags": ["观察"],
-        "sources": [{"source_id": "topic", "kind": "operator_topic"}],
-        "include_avatar": False,
-        "line_pause_seconds": packet["line_pause_seconds"],
-        "scene_pause_seconds": packet["scene_pause_seconds"],
-        "scenes": [
-            {
-                "scene_id": "a",
-                "template": "TitleCard",
-                "heading": "折叠",
-                "lines": [{"text": "一张纸。"}, {"text": "对折。"}],
-            },
-            {
-                "scene_id": "b",
-                "template": "QuoteSpotlight",
-                "heading": "展开",
-                "lines": [{"text": "看折痕。"}],
-            },
-        ],
-    }
 
 
 @pytest.fixture
@@ -66,22 +40,6 @@ def select(client, topic):
     response = client.post(ROOT + "/select-topic", json={"id": topic["id"]})
     assert response.is_success, response.text
     return response.json()["job"]
-
-
-def ready(rt, job_id, payload=b"encoded"):
-    skill = rt.remotion_skill
-    path = skill.renders_root / job_id / "output.mp4"
-    path.parent.mkdir(exist_ok=True, parents=True)
-    path.write_bytes(payload)
-    skill._update_job(
-        job_id,
-        project_dir=str(path.parent),
-        output_path=str(path),
-        status="ready_for_review",
-        content_hash=hashlib.sha256(payload).hexdigest(),
-        qc_json=dump({"passed": True, "render_version": "unit"}),
-    )
-    return skill.get_job(job_id)
 
 
 def test_same_topic_one_job_scoped_retraction_and_gate(studio, monkeypatch):
@@ -400,3 +358,40 @@ async def test_passing_on_a_slate_does_not_consume_first_source(runtime, monkeyp
     fresh = ctx.model_copy(update={"now": time.time()})
     assert original in plugin._next(fresh)[0].topics
     assert not skill.list_jobs()
+
+
+def test_planner_memory_audit_survives_rewrite_fork_restart_and_preference_change(studio):
+    from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill
+
+    client, rt = studio
+    skill = rt.remotion_skill
+    scope = rt.video_evolution.scope().key()
+    item = rt.unified_memory.add_memory("今天观察了一张纸的切面", scope="public", character_id=scope[1])
+    packets = []
+
+    def observe(messages, schema, packet):
+        packets.append(packet)
+        return script(messages, schema, packet)
+
+    skill.planner_fn = observe
+    result = client.post(ROOT + "/plan", json={"topic": "纸张切面"})
+    assert result.is_success, result.text
+    assert packets[0]["public_memories"][0]["id"] == item["id"]
+    key = result.json()["job"]["id"]
+    assert "public_saved" not in result.text
+    # The model paraphrased the source without including its ID in the returned script.
+    assert item["id"] not in str(skill.get_job(key)["plan"])
+    job = skill.update_job_plan(key, {"summary": "更新后的梗概"})["job"]
+    fork = skill.fork_plan(job, job["plan"])
+    for identity in (key, fork["job_id"]):
+        ready(rt, identity)
+        assert not skill.review_state(skill.get_job(identity))["source_error"]
+    rt.daily_memory.set_preference(scope, False)
+    rt.daily_memory.set_preference(scope, True)
+    restarted = RemotionVideoSkill(rt, rt.store)
+    for identity in (key, fork["job_id"]):
+        assert "记忆设置" in restarted.publication_gate(restarted.get_job(identity))["reason"]
+        view = client.get(ROOT + "/" + identity).json()["job"]
+        assert not rt.video_evolution.factors(skill.get_job(identity))
+        assert "记忆设置" in view["review"]["source_error"]
+        assert not view["publication_gate"]["can_auto_publish"]

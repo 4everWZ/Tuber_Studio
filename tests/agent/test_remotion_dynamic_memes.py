@@ -116,6 +116,12 @@ def test_merged_catalog_deduplicates_bundled_and_excludes_interaction_only(setti
         assert Path(dyn_entry["file_path"]).is_file()
         assert dyn_entry["description"] == "可用于公开视频的动态表情。"
 
+        catalog.enable(megaphone_asset_id, False)
+        catalog.delete(megaphone_asset_id)
+        fresh = load_whale_meme_catalog(settings.root, meme_catalog=catalog, character_id="whale")
+        assert "archive-megaphone" not in {item["id"] for item in fresh}
+        assert "archive-megaphone" in {item["id"] for item in static_only}
+
     asyncio.run(scenario())
 
 

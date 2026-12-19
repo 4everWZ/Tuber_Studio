@@ -44,6 +44,9 @@ CORE_ORCHESTRATORS: tuple[str, ...] = (
     "persona/assets/visual_director.py",
     "persona/assets/harvester/kernel.py",
     "agent/skills/remotion_planner.py",
+    "agent/skills/remotion_sources.py",
+    "agent/skills/remotion_project.py",
+    "agent/skills/remotion_publication.py",
     "agent/skills/remotion_video.py",
     "agent/skills/remotion_audio_qc.py",
     "agent/skills/creation/service.py",
@@ -522,6 +525,15 @@ def test_grandfathered_oversized_allowlist_excludes_l0_l3_l4():
     forbidden_prefixes = ("core/", "operations/", "live/", "agent/", "app/")
     bad = [rel for rel in GRANDFATHERED_OVERSIZED_MODULES if rel.startswith(forbidden_prefixes)]
     assert not bad, f"GRANDFATHERED_OVERSIZED_MODULES must only contain legacy L1/L2 files: {bad}"
+
+
+def test_remotion_does_not_reinterpret_gallery_or_memory_tables():
+    for path in (SRC_ROOT / "agent" / "skills").glob("remotion*.py"):
+        source = path.read_text(encoding="utf-8")
+        assert not re.search(
+            r"\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:meme_assets|meme_grants|memories|observation_items)\b",
+            source, re.IGNORECASE,
+        ), path.name
 
 
 def test_remotion_manifest_and_ts_registry_parity_when_present():

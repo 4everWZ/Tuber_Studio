@@ -12,6 +12,7 @@ from . import remotion_assets as _ra
 from . import remotion_audio_qc as _raqc
 from . import remotion_pcm as pcm_tools
 from .remotion_assets import DEFAULT_OUTRO_HOLD_SECONDS
+from .remotion_sources import check_visual_bindings, visual_bindings
 
 
 def _stamp(path):
@@ -108,6 +109,7 @@ class VideoProjectMixin:
     async def _prepare_project(
         self, args, char, char_id, effective_char_id, job, job_id, project_dir, plan, hub, catalog, originals
     ):
+        account_id = self._account_id()
         plan, _ = self._attach_watched_keyframes(job_id, project_dir, plan)
         self.active_job_ids.add(job_id)
         try:
@@ -119,6 +121,8 @@ class VideoProjectMixin:
                 store=self.store,
                 character=char,
             )
+            self._validate_plan(plan)
+            self._check_memory(job_id, plan)
             public_dir, audio_dir = project_dir / "public", project_dir / "public/audio"
             if linked(public_dir) or linked(audio_dir):
                 raise ValueError("工程媒体目录不可重定向")
@@ -394,8 +398,11 @@ class VideoProjectMixin:
             }
             props_path, manifest_path = project_dir / "props.json", project_dir / "manifest.json"
             _ra._write_json(props_path, props_payload)
+            visuals = visual_bindings(public_dir, catalog, props_payload, managed=self._meme_catalog() is not None)
             manifest = {
                 "job_id": job_id,
+                "props_digest": content_hash(props_payload),
+                "visual_bindings": visuals,
                 "fps": plan.fps,
                 "width": plan.width,
                 "height": plan.height,
@@ -432,7 +439,10 @@ class VideoProjectMixin:
             _ra._write_json(manifest_path, manifest)
             _ra.stage_remotion_scaffold(self.studio_dir, project_dir)
             project_hash = content_hash({"plan": plan.model_dump(mode="json"), "props": props_payload, "voice_key": voice_key})
+            self._check_identity(account_id, char_id, int(char.get("version") or 1))
             self.verify_topic_source(job)
+            self._check_memory(job_id, plan)
+            check_visual_bindings(self._meme_catalog(), char_id, visuals)
             if source_bindings and self._bind_originals(plan) != source_bindings:
                 raise ValueError("原声素材已变化，请重新生成")
             with self._job_media_transaction(job_id, originals) as db:

@@ -487,6 +487,17 @@ def test_observation_public_source_isolation_and_runtime_plugin_wiring(settings,
             valid_plan, store=runtime.store, unified_memory=runtime.unified_memory, character_id=char_id
         )
         assert validated.sources[0].kind == "observation"
+        # Renaming a reference does not turn a private observation into a public one.
+        with pytest.raises(ValueError, match="观察来源"):
+            assert_public_video_sources(
+                valid_plan | {"sources": [{"source_id": f"obs:{owner_obs_id}", "kind": "operator_topic"}]},
+                store=runtime.store, character_id=char_id,
+            )
+        from tuber_studio.persona.memory.observations import ObservationLedger
+
+        ObservationLedger(runtime.store).archive(pub_obs_id)
+        with pytest.raises(ValueError, match="观察来源"):
+            assert_public_video_sources(valid_plan, store=runtime.store, character_id=char_id)
 
         with pytest.raises(ValidationError):
             assert_public_video_sources(

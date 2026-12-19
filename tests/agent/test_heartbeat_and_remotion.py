@@ -851,16 +851,29 @@ def test_remotion_retry_rejected_video_publish_uses_revision_ticket(settings, tm
         writes = runtime.store.all("SELECT status, character_version FROM account_writes WHERE channel='video_publish'")
         assert len(writes) == 1 and writes[0]["status"] == "rejected"
 
-        # Simulate character card version bump before manual retry, plus a 2nd failure before 3rd succeeds.
-        bumped = runtime.store.save_character(runtime.character)
-        assert bumped["version"] == writes[0]["character_version"] + 1
+        # A different job cannot reuse the prior rejection ticket for identical bytes.
+        replacement = await generate_remotion_project(skill, {"plan": p["plan"], "tts_mode": "dry_run"})
+        current_mp4 = Path(replacement["project_dir"]) / "output.mp4"
+        current_mp4.write_bytes(out_mp4.read_bytes())
+        skill._update_job(replacement["job_id"], status="ready_for_review", output_path=str(current_mp4),
+                          qc_json=json.dumps({"passed": True, "issues": []}), content_hash=valid_sha)
+        with pytest.raises(ValueError, match="其他任务"):
+            await skill.stage_or_publish_bilibili_video({"job_id": replacement["job_id"], "approved": True})
+        with monkeypatch.context() as scoped:
+            edited = runtime.character | {"version": writes[0]["character_version"] + 1}
+            scoped.setattr(skill, "_current_character", lambda: edited)
+            with pytest.raises(ValueError, match="角色"):
+                await skill.stage_or_publish_bilibili_video({"job_id": g["job_id"], "approved": True})
+        assert not runtime.store.all("SELECT * FROM operation_write_retries WHERE channel='video_publish'")
 
-        failed2 = await stage_or_publish_bilibili_video(skill, {"job_id": g["job_id"], "approved": True})
+        # Only the original job and current identity may retry an explicitly rejected submission.
+        retry = {"job_id": g["job_id"], "approved": True}
+        failed2 = await skill.stage_or_publish_bilibili_video(retry)
         assert failed2["ok"] is False and failed2["status"] == "publish_failed"
 
         # Third attempt succeeds via second OperationRevisions ticket -> operation_write_retries & published.
         mode[0] = "ok"
-        retried = await stage_or_publish_bilibili_video(skill, {"job_id": g["job_id"], "approved": True})
+        retried = await skill.stage_or_publish_bilibili_video(retry)
         assert retried["ok"] is True
         assert retried["status"] == "published"
         assert retried["receipt"]["bvid"] == "BV1retriedOk"
@@ -868,7 +881,7 @@ def test_remotion_retry_rejected_video_publish_uses_revision_ticket(settings, tm
         assert [r["status"] for r in retries] == ["rejected", "published"]
 
         # Subsequent call is idempotent already_published.
-        again = await stage_or_publish_bilibili_video(skill, {"job_id": g["job_id"], "approved": True})
+        again = await skill.stage_or_publish_bilibili_video(retry)
         assert again["action"] == "already_published"
 
     asyncio.run(scenario())

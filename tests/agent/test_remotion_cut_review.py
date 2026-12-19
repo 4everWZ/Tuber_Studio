@@ -231,7 +231,91 @@ async def test_submission_rechecks_revocation_and_uncertain_resolution(rendered,
     })["job_id"]
     await skill.generate_remotion_project({"job_id": duplicate, "tts_mode": "dry_run"})
     await skill.render_remotion_video({"job_id": duplicate})
+    def withdrawn(_):
+        raise ValueError("原材料已撤回")
+
+    monkeypatch.setattr(skill, "verify_project_sources", withdrawn)
     assert skill.publication_gate(skill.get_job(duplicate))["readback_only"]
     assert (await skill.refresh_video_publication(duplicate))["publication_id"] == "123"
     assert skill.get_job(duplicate)["write_token"] == lost["write_token"]
     assert calls == ["upload", "upload", "submit"]
+
+
+async def test_gallery_authorization_and_rendered_frames_are_bound_to_the_cut(rendered, monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+
+    skill, key = rendered
+    catalog = skill.runtime.pets.catalog
+    data = BytesIO()
+    Image.new("RGB", (24, 24), "plum").save(data, format="GIF")
+    asset = await catalog.register(
+        skill.runtime.character["id"], data.getvalue(), title="公开测试表情", emotions=["cheerful"],
+        source={"kind": "user_upload", "author": "operator"}, license={"name": "CC0 1.0"},
+    )
+    scenes = skill.get_job(key)["plan"]["scenes"]
+    scenes[0]["visual_props"]["meme_asset_id"] = asset["asset_id"]
+    skill.update_job_plan(key, {"scenes": scenes})
+    await skill.generate_remotion_project({"job_id": key, "tts_mode": "dry_run"})
+    job = skill.get_job(key)
+    folder = Path(job["project_dir"])
+    props = json.loads((folder / "props.json").read_text(encoding="utf-8"))
+    item = props["memeAssets"][asset["asset_id"]]
+    frame = folder / "public" / item["frames"][0]
+    saved = frame.read_bytes()
+    frame.write_bytes(bytes(len(saved)))
+    assert "版本" in (await skill.render_remotion_video({"job_id": key}))["error"]
+    frame.write_bytes(saved)
+    assert (await skill.render_remotion_video({"job_id": key}))["ok"]
+    body = _review_body(skill, key)
+    assert skill.review_cut(key, body)["deliverable"]
+
+    async def revoke(**kwargs):
+        catalog.set_usage_scope(asset["asset_id"], "interaction_only")
+        async with kwargs["submission_guard"]():
+            pytest.fail("withdrawn asset reached submit")
+
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", revoke)
+    result = await skill.stage_or_publish_bilibili_video(
+        {"job_id": key, "approved": True, "expected_version": body["version"],
+         "expected_content_hash": body["expected_content_hash"]}, require_review=True,
+    )
+    assert result["action"] == "prepare_failed"
+    job = skill.get_job(key)
+    review = skill.review_state(job)
+    assert review["status"] == "approved" and not review["deliverable"]
+    assert "表情" in review["source_error"]
+    assert not skill.runtime.video_evolution.factors(job)
+    (folder / "contact_sheet.png").write_bytes(saved)
+    with pytest.raises(ValueError, match="表情"):
+        await skill.review_job_visuals(key)
+    for scheduled in (True, False):
+        gate = skill.publication_gate(job, scheduled=scheduled)
+        assert gate["auto_reason"] == gate["reason"] == review["source_error"]
+    with pytest.raises(ValueError, match="表情"):
+        skill.review_cut(key, body)
+    assert not skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+
+
+async def test_new_character_version_requires_a_new_review_even_with_identical_bytes(rendered):
+    skill, key = rendered
+    body = _review_body(skill, key)
+    skill.review_cut(key, body)
+    updated = skill.store.save_character(skill.runtime.character)
+    old = skill.get_job(key)
+    assert not skill.review_state(old)["can_review"]
+    assert "角色" in skill.publication_gate(old)["reason"]
+    with pytest.raises(ValueError, match="角色"):
+        await skill.stage_or_publish_bilibili_video({"job_id": key, "approved": True})
+    result = await skill.generate_remotion_project({"plan": old["plan"], "tts_mode": "dry_run"})
+    new_key = result["job_id"]
+    await skill.render_remotion_video({"job_id": new_key})
+    current = skill.get_job(new_key)
+    assert current["character_version"] == updated["version"]
+    assert current["content_hash"] == old["content_hash"]
+    assert not skill.publication_gate(current)["can_publish"]
+    with pytest.raises(ValueError, match="版本"):
+        skill.review_cut(new_key, body)
+    skill.review_cut(new_key, _review_body(skill, new_key))
+    assert skill.publication_gate(skill.get_job(new_key))["can_publish"]

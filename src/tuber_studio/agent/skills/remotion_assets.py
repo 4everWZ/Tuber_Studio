@@ -231,33 +231,12 @@ DEFAULT_MEME_BY_CUE: dict[str, str] = {"idle": "archive-flat-whale", "cheerful":
 DEFAULT_LINE_PAUSE_SECONDS, DEFAULT_SCENE_PAUSE_SECONDS, DEFAULT_OUTRO_HOLD_SECONDS = 0.45, 0.75, 0.60
 
 
-def _blocked_bundled_memes(meme_catalog) -> tuple[set[str], set[str]]:
-    store = getattr(meme_catalog, "store", None)
-    if store is None or not hasattr(store, "all"):
-        return set(), set()
+def _resolve_catalog_item_path(meme_catalog, asset_id: str, char_key: str) -> Path | None:
     try:
-        cols = {col["name"] for col in store.all("PRAGMA table_info(meme_assets)")}
-        cond = "(enabled=0 OR usage_scope='interaction_only')" if "usage_scope" in cols else "enabled=0"
-        rows = store.all(f"SELECT blob_name, sha256 FROM meme_assets WHERE storage_kind='existing_user_assets' AND deleted=0 AND {cond}")
-        return ({str(r["blob_name"]) for r in rows if r.get("blob_name")}, {str(r["sha256"]) for r in rows if r.get("sha256")})
-    except Exception:
-        return set(), set()
-
-
-def _resolve_catalog_item_path(meme_catalog, item: dict[str, Any], asset_id: str, char_key: str) -> Path | None:
-    raw_path = item.get("file_path") or item.get("path")
-    for fn in (
-        lambda: meme_catalog.resolve(asset_id, char_key, allow_disabled=False).get("path") if hasattr(meme_catalog, "resolve") else None,
-        lambda: meme_catalog._path(meme_catalog._row(asset_id)) if hasattr(meme_catalog, "_row") and hasattr(meme_catalog, "_path") else None,
-    ):
-        if raw_path is not None:
-            break
-        try:
-            raw_path = fn()
-        except (ValueError, OSError):
-            return None
-    resolved = Path(raw_path) if raw_path is not None else None
-    return resolved if resolved and resolved.is_file() else None
+        resolved = meme_catalog.resolve(asset_id, char_key)
+    except (ValueError, OSError):
+        return None
+    return Path(resolved["path"]) if resolved["usage_scope"] == "all_channels" else None
 
 
 def load_whale_meme_catalog(assets_root: Path, *, meme_catalog=None, character_id: str = "whale") -> list[dict[str, Any]]:
@@ -286,7 +265,7 @@ def load_whale_meme_catalog(assets_root: Path, *, meme_catalog=None, character_i
             })
     if meme_catalog is None:
         return catalog
-    blocked_blobs, blocked_shas = _blocked_bundled_memes(meme_catalog)
+    blocked_blobs, blocked_shas = meme_catalog.blocked_bundled_memes()
     if blocked_blobs or blocked_shas:
         catalog = [e for e in catalog if e["path"] not in blocked_blobs and e.get("sha256") not in blocked_shas]
     by_rel_path, by_sha256 = {e["path"]: e for e in catalog}, {e["sha256"]: e for e in catalog if e.get("sha256")}
@@ -295,11 +274,14 @@ def load_whale_meme_catalog(assets_root: Path, *, meme_catalog=None, character_i
         if not isinstance(item, dict) or item.get("missing") or not item.get("enabled", True) or item.get("usage_scope") == "interaction_only":
             continue
         asset_id = str(item.get("asset_id") or "").strip()
-        if not asset_id or (resolved_path := _resolve_catalog_item_path(meme_catalog, item, asset_id, char_key)) is None:
+        if not asset_id or (resolved_path := _resolve_catalog_item_path(meme_catalog, asset_id, char_key)) is None:
             continue
         blob_name, item_sha = str(item.get("blob_name") or resolved_path.name), str(item.get("sha256") or "")
         bundled = (by_rel_path.get(blob_name) or (by_sha256.get(item_sha) if item_sha else None)) if item.get("storage_kind") == "existing_user_assets" else None
         if bundled is not None:
+            if bundled["sha256"] != item_sha:
+                continue
+            bundled["asset_id"] = asset_id
             if asset_id not in bundled["alias_ids"]:
                 bundled["alias_ids"].append(asset_id)
             if item.get("title"):
@@ -313,7 +295,7 @@ def load_whale_meme_catalog(assets_root: Path, *, meme_catalog=None, character_i
                 bundled["sha256"] = item_sha
         else:
             catalog.append({
-                "id": asset_id, "title": str(item.get("title") or asset_id),
+                "id": asset_id, "asset_id": asset_id, "title": str(item.get("title") or asset_id),
                 "tags": [str(t) for t in (item.get("tags") or [])[:8]], "emotions": [str(e) for e in (item.get("emotions") or [])[:4]],
                 "path": blob_name, "source_path": resolved_path, "file_path": resolved_path,
                 "sha256": item_sha, "alias_ids": [asset_id], "description": str(item.get("description") or "")[:120],
@@ -381,8 +363,10 @@ def stage_whale_visual_assets(
     memes_src_dir, avatar_assets = char_dir / "memes", {}
     if include_avatar and char_dir.is_dir():
         avatar_pub = public_dir / "avatar"
+        blocked, digests = meme_catalog.blocked_bundled_memes() if meme_catalog else (set(), set())
         for state, src_gif in [(s, char_dir / f"{s}.gif") for s in AVATAR_STATES] + [(s, memes_src_dir / fn) for s, fn in AVATAR_MEME_STATES.items()]:
-            if src_gif.is_file():
+            if (src_gif.is_file() and src_gif.name not in blocked and src_gif.stem not in blocked
+                    and (not digests or hashlib.sha256(src_gif.read_bytes()).hexdigest() not in digests)):
                 rel_file, frames, avg_ms = _stage_gif_or_file_entry(src_gif, avatar_pub, state, "avatar")
                 avatar_assets[state] = {"file": rel_file, "frames": frames, "frameDurationMs": avg_ms}
     catalog = load_whale_meme_catalog(assets_root, meme_catalog=meme_catalog, character_id=character_id)
@@ -398,7 +382,7 @@ def stage_whale_visual_assets(
     meme_assets: dict[str, Any] = {}
     if wanted_ids:
         memes_pub = public_dir / "memes"
-        for meme_id in wanted_ids[:14]:
+        for meme_id in wanted_ids[:max(14, len(set(requested_meme_ids)))]:
             entry = by_id[meme_id]
             src_file = Path(entry.get("file_path") or entry.get("source_path") or (memes_src_dir / entry["path"]))
             if src_file.is_file():

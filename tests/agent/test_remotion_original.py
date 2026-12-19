@@ -180,6 +180,14 @@ async def test_cut_clock_real_picture_and_sound_then_reuse_unchanged_parts(runti
     assert final["cues"][0]["start_frame"] >= 30
     assert final["scenes"][2]["duration_frames"] == 36
     assert runtime.creative_space.status().reserved_bytes == 0
+    job = skill.get_job(job_id)
+    skill.verify_project_sources(job)
+    # A valid clip with the same key and duration but a different source timeline is not the reviewed cut.
+    original = job["manifest"]["scenes"][0]["original"]
+    runtime.store.execute("UPDATE replay_clips SET start_ms=start_ms+1,end_ms=end_ms+1 WHERE id=?",
+                          (original["clip_id"],))
+    with pytest.raises(ValueError, match="原声高光"):
+        skill.enqueue_render({"job_id": job_id})
     assert skill.get_job(job_id)["status"] == "project_ready"
     runtime.creative_space.path(first["original"]["asset_id"]).unlink()
     with pytest.raises(ValueError, match="失效"):

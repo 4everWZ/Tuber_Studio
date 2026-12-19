@@ -209,6 +209,7 @@ export interface VideoHumanReview {
   history: VideoHumanReviewEntry[];
   can_review: boolean;
   deliverable: boolean;
+  source_error?: string | null;
 }
 
 export interface VideoPublicationGate {

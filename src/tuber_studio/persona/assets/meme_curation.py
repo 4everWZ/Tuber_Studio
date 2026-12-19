@@ -72,6 +72,18 @@ class GalleryCuration:
             item["curation"] = _preference(preferences.get(key), stats.get(key))
         return assets
 
+    def blocked_bundled_memes(self) -> tuple[set[str], set[str]]:
+        """The on-disk pack cannot reinstate withdrawn, private or interaction-only entries."""
+        rows = self.store.all(
+            """SELECT a.blob_name,a.sha256,a.enabled,a.deleted,a.usage_scope,
+                      g.restriction,g.audience,g.max_scope
+               FROM meme_assets a LEFT JOIN meme_grants g USING(asset_id)
+               WHERE a.storage_kind='existing_user_assets'"""
+        )
+        blocked = [row for row in rows if row["deleted"] or row["usage_scope"] != "all_channels"
+                   or not allowed(row)]
+        return {row["blob_name"] for row in blocked}, {row["sha256"] for row in blocked}
+
     def public_picker(self, character, *, usage_scope=None):
         role = self._character(character)
         return self._project(self.list(role, usage_scope=usage_scope), role)

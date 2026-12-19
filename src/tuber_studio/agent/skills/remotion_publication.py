@@ -86,7 +86,7 @@ class VideoPublicationMixin(VideoReviewMixin):
         known = verified or uid
         if (known and job.get("account_id") and known != job["account_id"]) or (scheduled and not job["account_id"]):
             return "当前登录账号与视频任务绑定账号不一致"
-        if job["character_id"] != character["id"] or automatic and job["character_version"] != character["version"]:
+        if job["character_id"] != character["id"] or job["character_version"] != character["version"]:
             return "当前角色与视频任务绑定版本不一致"
         try:
             operations.assert_video_write_allowed(
@@ -107,13 +107,16 @@ class VideoPublicationMixin(VideoReviewMixin):
 
     def publication_gate(self, job, *, scheduled=False, require_review=True, submitting=False):
         """Evaluate both grants without writing, network access, or treating a review as a send."""
-        review = self.review_state(job)
+        review = self.review_state(job, check_sources=False)
         qc = job.get("qc_report") or {}
         character = self._current_character()
         published = self.publication_id(job)
         readback = bool(job["status"] in {"publishing", "publish_uncertain", "published"} or job.get("receipt"))
         reason = None
         attempt = None
+        if not readback and job.get("account_id") and job["status"] in REVIEWABLE_STATUSES and qc.get("passed"):
+            _, attempt = self._related_attempt(job)
+            readback = bool(attempt and attempt["resolved_status"] in {"published", "sending", "uncertain"})
         if readback:
             reason = "同一成片已有平台回执，只可回查" if published else "投稿结果待核对，只可回查"
         elif job["id"] in self.active_job_ids or not submitting and job["id"] in self.active_publication_ids:
@@ -126,16 +129,12 @@ class VideoPublicationMixin(VideoReviewMixin):
             reason = "成片已退回，请重新审核" if review["status"] == "returned" else "审核版本已失效，请重新审核"
         else:
             try:
-                self._verified_publication_plan(job, character)
-                self.verify_topic_source(job)
+                self.verify_project_sources(job)
                 self.cut_files(job)
             except ValueError as error:
                 reason = str(error)
-        if not reason and job.get("account_id"):
-            _, attempt = self._related_attempt(job)
-            if attempt and attempt["resolved_status"] in {"published", "sending", "uncertain"}:
-                readback = True
-                reason = "同一成片已有投稿记录，请回查原回执"
+        if not reason and attempt and attempt["resolved_status"] == "rejected" and job.get("write_token") != attempt["token"]:
+            reason = "相同成片的拒稿记录属于其他任务，请回原任务核对或重新制作"
         manual = reason or ("请先复看并通过叙事、画面和声音审核" if require_review and not review["deliverable"] else None)
         manual = manual or self._account_reason(job, character, automatic=False, scheduled=False)
         auto = reason or self._auto_publish_gate_check(scheduled=scheduled)
@@ -245,7 +244,7 @@ class VideoPublicationMixin(VideoReviewMixin):
         if job["id"] in self.active_job_ids or job["id"] in self.active_publication_ids:
             raise ValueError("该视频任务正在渲染或投稿")
         character = self._current_character()
-        plan = self._verified_publication_plan(job, character)
+        plan = self.verify_project_sources(job)
         qc = job.get("qc_report") or {}
         if not qc.get("passed") or job["status"] not in REVIEWABLE_STATUSES:
             raise ValueError("成片尚未通过 FFmpeg/FFprobe 质检，不能投稿")
@@ -291,7 +290,7 @@ class VideoPublicationMixin(VideoReviewMixin):
                 raise ValueError("B 站凭据内的 UID 与实际登录账号不一致")
             if (job["account_id"] and job["account_id"] != account_id) or (scheduled_guard and not job["account_id"]):
                 raise ValueError("当前登录账号与视频任务绑定账号不一致")
-            if str(job["character_id"]) != character["id"] or automatic and job["character_version"] != character["version"]:
+            if str(job["character_id"]) != character["id"] or job["character_version"] != character["version"]:
                 raise ValueError("当前角色与视频任务绑定版本不一致")
 
         if scheduled_guard is not None:
@@ -315,13 +314,17 @@ class VideoPublicationMixin(VideoReviewMixin):
                 self._update_job(job["id"], status=target_status, account_id=account_id, intent=intent, write_token=token,
                                  platform_state="unconfirmed", error="同一成片已有在途或待核对投稿")
                 return self._publication_result(self.get_job(job["id"]), "blocked_uncertain")
-            if status == "rejected" and not automatic:
+            if status == "rejected" and not automatic and token == job.get("write_token"):
                 retry_token = token
             else:
                 return self._publication_result(job, "previous_attempt_failed", ok=False, error=existing.get("error"))
 
         if readback_only:
             raise ValueError("原投稿记录已变化，请重新核对")
+        # Credentials, file verification and a queued uploader may yield to withdrawals.
+        self.verify_project_sources(job)
+        if automatic:
+            self.verify_original_media(job["plan"], automatic=True)
         token = None
 
         @asynccontextmanager
