@@ -5,6 +5,7 @@ import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { errorMessage } from "@/shared/lib/errors";
 import { MEMORIES_CHANGED_EVENT } from "./types";
 import styles from "./WorldStatePanel.module.css";
+import { HomePanel } from "./home/HomePanel";
 
 type Schema = components["schemas"];
 type World = Schema["WorldOverview"];
@@ -281,6 +282,8 @@ export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
     };
   }, []);
   return (
+    <>
+    <HomePanel key={scopeKey} />
     <section id="world-state" data-workspace-anchor="" className={styles.panel} aria-label="世界状态">
       <div className={styles.header}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -291,5 +294,6 @@ export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
       </div>
       {open && <Snapshot key={scopeKey + "/" + version} />}
     </section>
+    </>
   );
 }
