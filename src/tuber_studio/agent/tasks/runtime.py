@@ -26,6 +26,7 @@ from .archived_video import ArchiveUnavailable
 from .delivery import LABELS, DelegationError, deliver_from_receipts, waiting_delivery
 from .identity import TaskIdentity
 from .public_sources import restriction_messages
+from .task_archive import restore_current, task_fields
 from .video_scope import selection_plan, video_binding
 
 MAX_STEPS = 8
@@ -192,10 +193,9 @@ class TaskRuntime:
             raise TimeoutError("当前仍在等待读取")
         return result
 
-    @staticmethod
-    def _decode(row):
-        return row | {"scope": json.loads(row["scope"]), "steps": json.loads(row["steps"]),
-                      "plan": json.loads(row["plan"]) if row["plan"] is not None else None}
+    def _decode(self, row):
+        steps, plan = task_fields(self.store.db, row)
+        return row | {"scope": json.loads(row["scope"]), "steps": steps, "plan": plan}
 
     def _deliver(self, task):
         required = {name for name in _TOOL_NAME.findall(task["goal"])
@@ -261,14 +261,32 @@ class TaskRuntime:
         row = self.store.one(f"SELECT * FROM agent_tasks WHERE id=? AND scope IN {scopes}", (identity, *params))
         return self._decode(row) if row else None
 
-    def activity(self):
+    def header(self, identity):
         scopes, params = self.visible_scopes()
-        rows = self.store.all(
-            f"SELECT * FROM agent_tasks WHERE scope IN {scopes} "
-            "ORDER BY updated DESC,rowid DESC LIMIT 50", params
+        return self.store.one(
+            f"SELECT id,goal,revision,status FROM agent_tasks WHERE id=? AND scope IN {scopes}", (identity, *params)
         )
-        return [{key: task[key] for key in ("id", "goal", "revision", "status", "due", "updated")}
-                for task in (self.view(self._decode(row)) for row in rows)]
+
+    def activity(self, *, limit=50, identity=None):
+        # Only legacy deliveries and submissions with a stale grant can change
+        # their displayed status in view(). Keep the full checks for those rows.
+        scopes, params = self.visible_scopes()
+        restriction = ""
+        if identity is not None:
+            restriction = "AND id=? "
+            params = (*params, identity)
+        rows = self.store.all(
+            "SELECT id,goal,revision,status,due,updated,scope,"
+            "CASE WHEN status='completed' THEN json_extract(plan,'$.backend') IS NOT 'responses' END AS verify "
+            f"FROM agent_tasks WHERE scope IN {scopes} {restriction}"
+            "ORDER BY updated DESC,rowid DESC LIMIT ?", (*params, min(50, max(0, limit)))
+        )
+        for row in rows:
+            scope, verify = row.pop("scope"), row.pop("verify")
+            if verify or (row["status"] in {"queued", "running"} and not self.can_control({"scope": json.loads(scope)})):
+                if task := self.current(row["id"]):
+                    row["status"] = self.view(task)["status"]
+        return rows
 
     def create(self, identity, goal, *, due=None, source_key=None, creative_goal_id=None, attachments=(),
                video_selection=None, allow_code=False, browser_sources=None, delegation=None, on_create=None,
@@ -634,6 +652,10 @@ class TaskRuntime:
             changes["plan"] = dump(changes["plan"])
         query = "UPDATE agent_tasks SET " + ",".join(f"{key}=?" for key in changes)
         with self.store.db as database:
+            if task["status"] in {"completed", "cancelled"}:
+                if not database.in_transaction:
+                    database.execute("BEGIN IMMEDIATE")
+                restore_current(database, task)
             applied = database.execute(
                 query + " WHERE id=? AND revision=? AND updated=?",
                 (*changes.values(), task["id"], task["revision"], task["updated"]),

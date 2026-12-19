@@ -17,6 +17,7 @@ from ...core.store import dump
 from ...infra.web_client.fetch import fetch_excerpt, source_url
 from ..tasks.delivery import deliver_from_receipts
 from ..tasks.runtime import ToolRequest
+from ..tasks.task_archive import task_fields
 
 StatusSource = Literal["live_status", "game_status", "operation_status", "today_activity"]
 FOLLOWUP_SOURCE = dump("goal_followup")
@@ -46,13 +47,14 @@ def observations(steps):
 def previous_observation(db, goal_id):
     """Use the original periodic receipt even if the owner later steered its task."""
     for prior in db.execute("""
-        SELECT id,source_key,due,steps,status,revision FROM agent_tasks
+        SELECT id,source_key,due,steps,plan,status,revision,scope,updated FROM agent_tasks
         WHERE creative_goal_id=? AND (source_key=? OR source_key IS NULL)
         ORDER BY rowid DESC
     """, (goal_id, FOLLOWUP_SOURCE)):
         if prior["source_key"] is None and prior["id"] != str(uuid5(UUID(goal_id), f"followup:{int(prior['due'])}")):
             continue
-        steps = [step for step in json.loads(prior["steps"]) if step["revision"] == 1]
+        original, _ = task_fields(db, prior)
+        steps = [step for step in original if step["revision"] == 1]
         success = prior["status"] == "completed" if prior["revision"] == 1 else deliver_from_receipts(steps, 1)[0]
         return success, observations(steps)
     return None

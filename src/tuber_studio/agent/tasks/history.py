@@ -136,7 +136,7 @@ class TaskHistory:
         where = f"t.scope IN {scopes}"
         ids = list(dict.fromkeys(value.lower() for value in _ID.findall(query)))[:32]
         if not goal_id:
-            if len(ids) == 1 and self.tasks.current(ids[0]) and self.tasks.workspace.goal(ids[0]):
+            if len(ids) == 1 and self.tasks.header(ids[0]) and self.tasks.workspace.goal(ids[0]):
                 goal_id = ids.pop()
             else:
                 projects = self.store.all(
@@ -145,7 +145,7 @@ class TaskHistory:
                 if len(projects) == 1:
                     goal_id = projects[0]["id"]
         if goal_id:
-            if not self.tasks.current(goal_id) or not self.tasks.workspace.goal(goal_id):
+            if not self.tasks.header(goal_id) or not self.tasks.workspace.goal(goal_id):
                 return []
             where += " AND t.creative_goal_id=?"
             params = (*params, goal_id)
@@ -241,7 +241,7 @@ class TaskHistory:
         return list(cards.values())
 
     def read(self, task_id, coordinate=None):
-        task = self.tasks.current(task_id)
+        task = self.tasks.header(task_id)
         if not task or not history_preference(self.runtime)["history_enabled"]:
             return None
         if coordinate:
@@ -258,6 +258,9 @@ class TaskHistory:
         if edition:
             facts["delivery"] = {k: edition[k] for k in ("task_revision", "edition", "author", "body")}
         else:
+            task = self.tasks.current(task_id)
+            if not task:
+                return None
             try:
                 self.tasks._validate_reads(task["steps"], task["plan"])
             except ValueError:
@@ -296,19 +299,19 @@ def build_shared_task_summary(runtime, chat_context, character, account, turn_id
     if chat_context is not None:
         for subject in chat_context.conversation_objects(character, account, turn_id).values():
             if subject.kind in {"task", "artifact"} and not contains_memory_credential(subject.label):
-                if task := runtime.tasks.current(subject.identity):
+                if task := next(iter(runtime.tasks.activity(identity=subject.identity, limit=1)), None):
                     seen.add(task["id"])
                     entry = {
                         "kind": "交办",
                         "goal": subject.label,
                         "revision": task["revision"],
-                        "status": runtime.tasks.view(task)["status"],
+                        "status": task["status"],
                     }
                     if include_ids:
                         entry["id"] = task["id"]
                     shared.append(entry)
     if include_ids and getattr(runtime, "tasks", None) is not None and len(shared) < limit:
-        for task in runtime.tasks.activity()[:limit]:
+        for task in runtime.tasks.activity(limit=limit):
             if task["id"] in seen or contains_memory_credential(task.get("goal", "")):
                 continue
             shared.append({

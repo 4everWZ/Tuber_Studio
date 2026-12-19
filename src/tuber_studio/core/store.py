@@ -5,7 +5,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -84,16 +84,66 @@ def _without_unchanged_overrides(submitted, effective, base):
     return result
 
 
-class Store:
+class StoreConnection:
+    """Shared connection operations. Opening a maintenance handle must not run business migrations."""
+
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
+        self.db.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+
+    @contextmanager
+    def read_snapshot(self):
+        """Keep hot and archived observations on the same WAL snapshot."""
+        with self._lock:
+            if self.db.in_transaction:
+                yield
+            else:
+                self.db.execute("BEGIN")
+                try:
+                    yield
+                finally:
+                    self.db.rollback()
+
+    def close(self):
+        with self._lock:
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error as exc:
+                logger.warning("Failed to checkpoint SQLite WAL on close: %s", exc)
+            finally:
+                self.db.close()
+
+    def one(self, sql, args=()):
+        with self._lock:
+            row = self.db.execute(sql, args).fetchone()
+            return dict(row) if row else None
+
+    def all(self, sql, args=()):
+        with self._lock:
+            return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+
+    def execute(self, sql, args=()):
+        with self._lock, self.db:
+            cursor = self.db.execute(sql, args)
+        return cursor
+
+    def get(self, key, default=None):
+        row = self.one("SELECT value FROM kv WHERE key=?", (key,))
+        return json.loads(row["value"]) if row else default
+
+    def set(self, key, value):
+        self.execute("INSERT OR REPLACE INTO kv VALUES(?,?)", (key, dump(value)))
+
+
+class Store(StoreConnection):
     def __init__(self, path: Path, seeds: list[dict], *, migrations=()):
         self.display_names = {seed["id"]: seed["display_name"] for seed in seeds if seed.get("display_name")}
         self.preset_personas = {
             seed["id"]: (seed["name"], (seed.get("core") or {}).get("identity"), seed["aliases"])
             for seed in seeds if seed.get("aliases")
         }
-        self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
+        super().__init__(sqlite3.connect(path, check_same_thread=False))
         self._expired_cards = set()
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
@@ -204,36 +254,6 @@ class Store:
             migration(self, seeds)
         if seeds and self.get("active_character") is None:
             self.set("active_character", seeds[0]["id"])
-
-    def close(self):
-        with self._lock:
-            try:
-                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error as exc:
-                logger.warning("Failed to checkpoint SQLite WAL on close: %s", exc)
-            finally:
-                self.db.close()
-
-    def one(self, sql, args=()):
-        with self._lock:
-            row = self.db.execute(sql, args).fetchone()
-            return dict(row) if row else None
-
-    def all(self, sql, args=()):
-        with self._lock:
-            return [dict(row) for row in self.db.execute(sql, args).fetchall()]
-
-    def execute(self, sql, args=()):
-        with self._lock, self.db:
-            cursor = self.db.execute(sql, args)
-        return cursor
-
-    def get(self, key, default=None):
-        row = self.one("SELECT value FROM kv WHERE key=?", (key,))
-        return json.loads(row["value"]) if row else default
-
-    def set(self, key, value):
-        self.execute("INSERT OR REPLACE INTO kv VALUES(?,?)", (key, dump(value)))
 
     def character(self, character_id=None, version=None):
         character_id = character_id or self.get("active_character")
