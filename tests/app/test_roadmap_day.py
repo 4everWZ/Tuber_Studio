@@ -121,6 +121,21 @@ async def high_point(runtime, tmp_path, day):
     return clip
 
 
+async def assert_limited_weixin(client):
+    root = "/api/v1/operations/social"
+    state = (await client.get(root)).raise_for_status().json()
+    key = "weixin_ilink"
+    profile, = [row["profile"] for row in state["channels"] if row["profile"]["id"] == key]
+    assert "direct" in profile["capabilities"] and "group" not in profile["capabilities"]
+    requested = {"channels": {key: {"capabilities": ["group"], "mode": "auto"}}}
+    denied = await client.put(root + "/policy", json={"revision": state["revision"], "policy": requested})
+    assert denied.status_code == 409
+    opened = await client.post(root + f"/channels/{key}/open", json={"scope": "group", "peer": "test-room"})
+    assert opened.status_code == 409
+    reread = (await client.get(root)).raise_for_status().json()
+    assert reread["policy"] == state["policy"] and reread["conversations"] == state["conversations"]
+
+
 @pytest.mark.parametrize("live", [
     pytest.param(True, marks=pytest.mark.skipif(
         not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="local replay codecs required"
@@ -168,6 +183,7 @@ async def test_studio_day_and_next_morning(settings, tmp_path, monkeypatch, live
             receipt = (await state.operator_chat.send(command))["tool_receipt"]
             assert receipt["visibility"] == "public_visible"
         else:
+            await assert_limited_weixin(client)
             channel.transport = "http_api"
             with pytest.raises(ValueError):
                 await state.browsing.publication.publish(receipt["intent_id"], automatic=True)
@@ -250,6 +266,8 @@ async def test_studio_day_and_next_morning(settings, tmp_path, monkeypatch, live
         runtime = state.runtime
         assert runtime.character["id"] == character
         assert runtime.agenda.policy() == policy
+        if not live:
+            await assert_limited_weixin(client)
         assert state.browsing.repo.content_progress(scope, VIDEO)["fully_read"]
         assert runtime.live.state == "stopped"
         assert (await state.operator_chat.send(command))["tool_receipt"] == receipt
