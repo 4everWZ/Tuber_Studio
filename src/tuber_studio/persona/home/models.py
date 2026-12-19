@@ -163,3 +163,22 @@ class HomeReceipt(StrictModel):
     revision: int
     item_id: str
     summary: str
+
+
+class HomeTarget(StrictModel):
+    id: str
+    title: str
+    revision: str
+
+
+class HomeExport(StrictModel):
+    purpose: Literal["dynamic", "video"]
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    lens: Literal["wide", "desk", "detail"]
+    target: HomeTarget | None = None
+
+
+class HomeExportResult(StrictModel):
+    version: str
+    filename: str
+    png_base64: str | None = None

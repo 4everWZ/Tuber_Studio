@@ -60,6 +60,9 @@ class HomeLedger:
             CREATE TABLE IF NOT EXISTS home_snapshots(
                 character_id TEXT NOT NULL, revision INTEGER NOT NULL, room TEXT NOT NULL,
                 PRIMARY KEY(character_id,revision));
+            CREATE TABLE IF NOT EXISTS home_frame_cache(
+                character_id TEXT NOT NULL, scope TEXT PRIMARY KEY, artifact_id TEXT NOT NULL,
+                version TEXT NOT NULL, png BLOB NOT NULL);
         """)
 
     def load(self, cid, now):
@@ -102,6 +105,7 @@ class HomeLedger:
 
     def record(self, action: HomeAction, origin, now, room, old, item, summary):
         revision = room.revision + 1
+        self.store.db.execute("DELETE FROM home_frame_cache WHERE character_id=?", (room.character_id,))
         receipt = HomeReceipt(operation_id=action.operation_id, revision=revision, item_id=item.id, summary=summary)
         self.store.db.execute("INSERT INTO home_changes VALUES(?,?,?,?,?,?,?,?,?,?)", (
             room.character_id, revision, action.operation_id, content_hash([origin, action.model_dump()]),

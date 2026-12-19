@@ -1,12 +1,25 @@
 """Owner-only world projection and explicit per-recipient private memory grants."""
 
+from base64 import b64encode
 from functools import partial
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ...agent.owner_model import generate_owner_command
+from ...infra.media.creative_space import budget
 from ...persona.home.ledger import HomeConflict, item_for
-from ...persona.home.models import HomeAction, HomeItem, HomeReceipt, HomeScene, HomeView, Purpose
+from ...persona.home.models import (
+    HomeAction,
+    HomeExport,
+    HomeExportResult,
+    HomeItem,
+    HomeReceipt,
+    HomeScene,
+    HomeTarget,
+    HomeView,
+    Purpose,
+)
 from ...persona.memory.sharing import SharingOptions, SharingRequest
 from ...persona.world import WorldOverview
 from ..errors import error_response
@@ -59,6 +72,34 @@ def register_home_routes(app, runtime, auth):
     @router.post("/scenes/verify", dependencies=owner)
     async def verify_home_scene(body: HomeScene) -> HomeScene:
         return runtime.home.verify_scene(body)
+
+    @router.get("/exports/{purpose}/targets", dependencies=owner)
+    async def home_export_targets(purpose: Literal["dynamic", "video"]) -> list[HomeTarget]:
+        service = app.state.dynamics if purpose == "dynamic" else runtime.remotion_skill
+        return service.scene_targets()
+
+    @router.post("/exports", dependencies=owner)
+    async def export_home_scene(body: HomeExport, request: Request) -> HomeExportResult:
+        authorized = auth.admin_guard(request)
+        scope = runtime.home.token()
+        service = app.state.dynamics if body.purpose == "dynamic" else runtime.remotion_skill
+
+        def verify():
+            if not authorized():
+                raise HTTPException(403, "号主授权已撤回")
+            if scope != runtime.home.token() or body.target and body.target not in service.scene_targets():
+                raise HomeConflict("身份或目标已变化，请重新选择")
+
+        png = await runtime.home.export(body, verify=verify)
+        name = f"attic_{body.version[:24]}_{body.lens}.png"
+        if not body.target:
+            return HomeExportResult(version=body.version, filename=name, png_base64=b64encode(png).decode())
+        if body.purpose == "dynamic":
+            with budget(runtime, len(png), purpose="dynamic:scene"):
+                service.add_scene(body.target, body.version, png)
+        else:
+            service.add_scene(body.target, body.version, png, name)
+        return HomeExportResult(version=body.version, filename=name)
 
     app.include_router(router)
 

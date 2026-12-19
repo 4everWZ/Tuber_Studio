@@ -1,8 +1,12 @@
 """Comment card rendering, source link extraction, and dynamic image queuing."""
-
+import json
+import time
 
 from ....core.models import content_hash
 from ....persona.assets.visual_director import canonical_visual_channel_id
+from ....persona.home.ledger import HomeConflict
+from ....persona.home.models import HomeTarget
+from ...kernel.draft_governance import protect_draft
 from ..attachments import checked_image, image_scope, queue_image
 from ..attachments.usage import dynamic_scope
 from .comment_card import comment_card, render_comment_card
@@ -10,6 +14,60 @@ from .materials import public_source_links, source_links
 
 
 class DynamicsAttachmentsMixin:
+    def _scene_supported(self, account, size):
+        channel = canonical_visual_channel_id("dynamic")
+        profile = self.runtime.plugins.get_registry("channel").read_visual_profile(
+            channel, account_id=account, position="dynamic",
+        )
+        return bool(profile and profile.channel_id == channel
+                    and profile.allows_image("image/png", with_text=True, size=size))
+
+    def _scene_current(self, row):
+        presentation = row.get("presentation") or {}
+        if isinstance(presentation, str):
+            presentation = json.loads(presentation) or {}
+        if version := presentation.get("scene_version"):
+            try:
+                self.runtime.home.require_version(row["character_id"], "dynamic", version)
+                if size := presentation.get("scene_bytes"):
+                    return self._scene_supported(row["account_id"], size)
+            except (ValueError, AttributeError):
+                return False
+        return True
+
+    def _can_add_scene(self, row):
+        return (row["status"] == "pending_review" and not row.get("attempted_at")
+                and not row.get("illustration") and not row.get("meme_id") and not row.get("comment_card")
+                and row["account_id"] == self._source_account() and self._valid_sources(row))
+
+    def scene_targets(self):
+        return [
+            HomeTarget(id=str(row["id"]), title=row["content"][:64], revision=row["review_key"])
+            for row in self.list_posts(status="pending_review") if self._can_add_scene(row)
+        ]
+
+    def add_scene(self, target, version, png):
+        row = self._post(int(target.id))
+        if not self._can_add_scene(row) or row["review_key"] != target.revision:
+            raise HomeConflict("动态草稿或原始来源已变更，请重新选择")
+        if not self._scene_supported(row["account_id"], len(png)):
+            raise ValueError("当前账号不允许这张动态配图")
+        presentation = (row.get("presentation") or {}) | {
+            "image_choice": "manual", "scene_version": version, "scene_bytes": len(png),
+        }
+        with self.store._lock, self.store.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            ref = self.runtime.home.cache_dynamic(image_scope("dynamics", row), version, png)
+            if db.execute(
+                "UPDATE dynamic_posts SET image_ref=?,presentation=?,updated_at=?,owner_reviewed=1 "
+                "WHERE id=? AND updated_at=? AND status='pending_review' AND attempted_at IS NULL",
+                (json.dumps(ref), json.dumps(presentation), time.time(), row["id"], row["updated_at"]),
+            ).rowcount != 1:
+                raise HomeConflict("草稿已有变化，请重新取景")
+            protect_draft(db, "dynamics", row["id"])
+        if browsing := getattr(self.runtime, "browsing", None):
+            browsing.sends.withdraw("dynamics", row["id"])
+
     def _dynamic_asset(self, row, asset_id):
         asset = self.memes.require_usage(asset_id, **dynamic_scope(row))
         if asset["usage_scope"] != "all_channels":

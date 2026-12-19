@@ -246,6 +246,10 @@ def degrade_intent_to_text_only(store, row, *, reason=""):
 
 
 def checked_image(catalog, ref, character, *, runtime=None, scope=None):
+    if isinstance(ref, dict) and set(ref) == {"artifact_id", "sha256", "scene_version"}:
+        if not scope or scope["channel"] != "dynamic" or scope["character_id"] != character:
+            raise ValueError("画面不属于该动态")
+        return runtime.home.read_dynamic(scope, ref)
     if isinstance(ref, dict) and set(ref) == {"artifact_id", "sha256"} and runtime and scope:
         try:
             asset = runtime.operation_images.read(scope, ref["artifact_id"])

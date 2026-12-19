@@ -271,6 +271,10 @@ class OriginalMediaMixin:
                 )
                 if source:
                     db.execute(
+                        "INSERT INTO remotion_scene_sources SELECT ?,filename,version,digest "
+                        "FROM remotion_scene_sources WHERE job_id=?", (job_id, source["id"]),
+                    )
+                    db.execute(
                         "INSERT INTO remotion_source_audits SELECT ?,audit FROM remotion_source_audits WHERE job_id=?",
                         (job_id, source["id"]),
                     )

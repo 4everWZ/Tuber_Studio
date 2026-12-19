@@ -56,6 +56,8 @@ def _closeout_presentation(source):
 
 class DynamicsDrafterMixin:
     def _valid_sources(self, row):
+        if not self._scene_current(row):
+            return False
         if _has_legacy_chat_lineage(row):
             return False
         char = self._character()
@@ -465,6 +467,7 @@ class DynamicsDrafterMixin:
             "illustration": "comment_card" if has_comment_card else "none",
             "presentation": {
                 "link_source_ids": link_ids,
+                **({"scene_version": prior["scene_version"]} if prior.get("scene_version") else {}),
                 **retained_selection(content, prior),
                 "mention_origin": prior.get("mention_origin"),
                 "pending_mentions": [],

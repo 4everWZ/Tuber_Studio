@@ -1,6 +1,7 @@
 """Character-owned home state, shared by the workbench, life decisions and resources."""
 
 import asyncio
+import hashlib
 import logging
 import time
 from uuid import uuid4
@@ -33,6 +34,7 @@ class HomeService:
         self.remember = remember
         self.notify = notify
         self.deciding = asyncio.Lock()
+        self.rendering = asyncio.Lock()
 
     def _active(self, character_id):
         if character_id != self.active()["id"]:
@@ -180,3 +182,39 @@ class HomeService:
         if not current.available or current != scene:
             raise HomeConflict("取景已失效，请重新生成画面和配文")
         return current
+
+    def require_version(self, character_id, purpose, version):
+        current = self.public_scene(character_id, purpose)
+        if not current.available or current.version != version:
+            raise HomeConflict("家园取景已失效，请重新取景并核对文案")
+        return current
+
+    async def export(self, request, *, verify):
+        async with self.rendering:
+            verify()
+            scene = self.require_version(self.active()["id"], request.purpose, request.version)
+            plugin = self.registry.get(self.source_id)
+            result = await self.registry.arun_isolated(self.source_id, plugin.capture, scene, request.lens)
+            verify()
+            if not result.ok or not isinstance(result.result, bytes) or not result.result.startswith(b"\x89PNG"):
+                raise ValueError("家园取景失败，请检查浏览器和家园插件状态")
+            self.verify_scene(scene)
+            return result.result
+
+    def cache_dynamic(self, scope, version, png):
+        """Called inside the draft's write transaction. The service never accepts a client screenshot."""
+        self.require_version(scope["character_id"], "dynamic", version)
+        identity = uuid4().hex
+        self.store.db.execute("INSERT OR REPLACE INTO home_frame_cache VALUES (?,?,?,?,?)",
+                              (scope["character_id"], content_hash(scope), identity, version, png))
+        return {"artifact_id": identity, "scene_version": version, "sha256": hashlib.sha256(png).hexdigest()}
+
+    def read_dynamic(self, scope, ref):
+        self.require_version(scope["character_id"], "dynamic", ref["scene_version"])
+        frame = self.store.one(
+            "SELECT png FROM home_frame_cache WHERE scope=? AND artifact_id=? AND version=?",
+            (content_hash(scope), ref["artifact_id"], ref["scene_version"]),
+        )
+        if not frame or hashlib.sha256(frame["png"]).hexdigest() != ref["sha256"]:
+            raise HomeConflict("家园图片已失效，请重新取景")
+        return {"content": frame["png"], "mime_type": "image/png", "asset": ref | {"title": "家园取景"}}

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from pathlib import Path
 
 from ...core.models import content_hash
+from ...persona.home.ledger import HomeConflict
+from ...persona.home.models import HomeTarget
 from ...persona.memory.observations import ObservationLedger
 from ...persona.memory.projection import validate_memory_projection
+from . import remotion_assets as assets
 from .remotion_review import file_digest
 
 
@@ -80,6 +85,55 @@ def check_visual_bindings(catalog, character_id, bindings):
 
 
 class VideoSourceMixin:
+    def scene_targets(self):
+        selections = []
+        current = self._current_character()
+        for job in self.list_jobs(status="script_planned", limit=50):
+            if (job["account_id"] != self._account_id() or job["character_id"] != current["id"]
+                    or job["character_version"] != current["version"] or job["publish_mode"] != "preview_review"
+                    or job["receipt"] or job["project_hash"] or job["planner_source"] == "operations_recap"):
+                continue
+            selections.append(HomeTarget(
+                id=job["id"], title=job["title"][:64], revision=content_hash([job["updated_at"], job["content_hash"]]),
+            ))
+        return selections
+
+    def add_scene(self, target, version, png, filename):
+        if target not in self.scene_targets():
+            raise HomeConflict("视频任务已变化，请重新选择")
+        job = self._require_editable_job(target.id, "添加公开取景")
+        self.verify_topic_source(job)
+        self.runtime.home.require_version(job["character_id"], "video", version)
+        if any(entry["filename"] == filename for entry in self.list_job_uploads(job)):
+            raise HomeConflict("该版本画面已在素材区，请直接选用")
+        # Bind first: an interrupted write must never leave an unguarded upload.
+        digest = hashlib.sha256(png).hexdigest()
+        self.store.execute(
+            "INSERT INTO remotion_scene_sources VALUES(?,?,?,?)", (job["id"], filename, version, digest),
+        )
+        try:
+            self.upload_job_image(
+                job["id"], filename=filename, image_base64=base64.b64encode(png).decode(), mime_type="image/png",
+            )
+        except Exception:
+            if not any(entry["filename"] == filename for entry in self.list_job_uploads(job["id"])):
+                self.store.execute("DELETE FROM remotion_scene_sources WHERE job_id=? AND filename=?",
+                                   (job["id"], filename))
+            raise
+        self.verify_scene_sources(self.get_job(target.id))
+
+    def verify_scene_sources(self, job):
+        bindings = self.store.all("SELECT * FROM remotion_scene_sources WHERE job_id=?", (job["id"],))
+        if not bindings:
+            return
+        self._check_identity(job["account_id"], job["character_id"], job["character_version"])
+        project = assets.resolve_controlled_job_dir(self.renders_root, job)
+        for binding in bindings:
+            self.runtime.home.require_version(job["character_id"], "video", binding["version"])
+            path, _ = assets.resolve_job_upload_file(project, binding["filename"])
+            if file_digest(path) != binding["digest"]:
+                raise HomeConflict("家园素材与获准画面不一致，请重新取景")
+
     def _check_identity(self, account_id, character_id, version):
         char = self._current_character()
         if char.get("id") != character_id or int(char.get("version") or 1) != version:
@@ -100,6 +154,7 @@ class VideoSourceMixin:
         if not job:
             return
         self._check_identity(job["account_id"], job["character_id"], job["character_version"])
+        self.verify_scene_sources(job)
         if evolution := getattr(self.runtime, "video_evolution", None):
             evolution.assert_sources(job)
         plan = self._validate_plan(job["plan"])

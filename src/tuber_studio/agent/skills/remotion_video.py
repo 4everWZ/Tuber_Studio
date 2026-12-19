@@ -248,6 +248,11 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
 
             self._install_review_storage()
             self.store.db.execute(
+                "CREATE TABLE IF NOT EXISTS remotion_scene_sources("
+                "job_id TEXT NOT NULL REFERENCES remotion_video_jobs(id) ON DELETE CASCADE,"
+                "filename TEXT NOT NULL,version TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(job_id,filename))"
+            )
+            self.store.db.execute(
                 "CREATE TABLE IF NOT EXISTS remotion_source_audits("
                 "job_id TEXT PRIMARY KEY REFERENCES remotion_video_jobs(id) ON DELETE CASCADE,"
                 "audit TEXT NOT NULL)"
@@ -683,6 +688,7 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
     def resolve_job_upload(self, job_id: str, filename: str) -> tuple[Path, str]:
         if (job := self.get_job(job_id)) is None:
             raise ValueError("找不到指定视频任务")
+        self.verify_scene_sources(job)
         project_dir = _ra.resolve_controlled_job_dir(self.renders_root, job)
         target, media_type = _ra.resolve_job_upload_file(project_dir, filename)
         self._touch_video_cache(project_dir)
@@ -726,6 +732,7 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
         job = self.get_job(job_id)
         if job is None or not (raw_dir := str(job.get("project_dir") or "").strip()):
             raise ValueError("找不到指定视频任务或尚未生成工程文件")
+        self.verify_scene_sources(job)
         project_dir = Path(raw_dir)
         if not project_dir.resolve().is_relative_to(self.renders_root.resolve()) or linked(project_dir):
             raise ValueError("视频工程目录不在受控范围内")

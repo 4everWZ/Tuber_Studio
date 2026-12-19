@@ -1,5 +1,6 @@
 """The resource protocol exposes placement, never gifts, donor data or permission changes."""
 
+import asyncio
 import time
 
 from ...core.plugins import PluginMeta
@@ -10,6 +11,7 @@ from ...core.resource_plugins import (
     ResourceRevision,
     ResourceSnapshot,
 )
+from ...infra.media.scene_capture import render_scene
 from .control_specs import HOME_EDIT
 from .ledger import HomeConflict, describe, item_for
 from .models import ASSETS, SOCKETS, HomeAction, HomeItem
@@ -38,6 +40,9 @@ class HomeResource:
 
     def asset(self, asset_id):
         return ASSETS[asset_id]
+
+    async def capture(self, scene, lens):
+        return await asyncio.to_thread(render_scene, scene.model_dump(), lens)
 
     def fields(self):
         with self.home.store.read_snapshot():
