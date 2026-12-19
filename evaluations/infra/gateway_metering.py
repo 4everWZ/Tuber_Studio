@@ -6,14 +6,19 @@ import base64
 import io
 import json
 from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
 from tuber_studio.core.meter import GenerationMeter
+from tuber_studio.core.store import Store
 from tuber_studio.infra.inference.api_providers import create_chat_llm, create_llm, create_operation_llm
 from tuber_studio.infra.inference.http_api import response_json
 from tuber_studio.infra.inference.reasoning import effort_scope
 from tuber_studio.infra.inference.responses_provider import ResponsesClient
+from tuber_studio.operations.kernel.models import BrowsingPolicy
+from tuber_studio.operations.kernel.repository import BrowsingRepository
 
 SCHEMA = {
     "type": "object", "properties": {"answer": {"type": "integer"}},
@@ -26,25 +31,29 @@ TOOL = {
 }
 
 
+class UnexpectedToolAnswer(ValueError):
+    """The tool completed but the model did not repeat its synthetic result."""
+
+
 class Ledger:
-    """Capture the actual net charge after conservative reservations are released."""
+    """Check each generation against a real, disposable preview round."""
 
-    def __init__(self):
-        self.charges = []
+    def __init__(self, path):
+        self.store = Store(path, [])
+        self.repo = BrowsingRepository(self.store)
+        row, _ = self.repo.create_round(
+            "synthetic", {"id": "isolated", "version": 1}, BrowsingPolicy().model_dump(mode="json"), 0, True,
+        )
+        self.identity = row["id"]
+        self.previous = self.budget()
 
-    def reserve_budget(self, _, **amounts):
-        self.charges.append(amounts)
-
-    def settle_input(self, _, reserved, actual):
-        assert self.charges[-1]["input_tokens"] == reserved
-        self.charges[-1]["input_tokens"] = actual
-
-    def settle_output(self, _, reserved, actual):
-        assert self.charges[-1]["output_tokens"] == reserved
-        self.charges[-1]["output_tokens"] = actual
+    def budget(self):
+        return self.repo.round(self.identity)["budget"]
 
     def check(self, expected, usage):
-        charged = self.charges[-1]
+        budget = self.budget()
+        charged = {key: value - self.previous[key] for key, value in budget.items()}
+        self.previous = budget
         actual = usage.get("prompt_tokens", usage.get("input_tokens"))
         output = usage.get("completion_tokens", usage.get("output_tokens"))
         print(json.dumps({"count": expected, "actual": actual, "charged": charged["input_tokens"],
@@ -65,9 +74,12 @@ def picture():
 
 
 async def evaluate(settings):
-    ledger = Ledger()
     results = {}
     async with AsyncExitStack() as stack:
+        path = Path(stack.enter_context(TemporaryDirectory())) / "meter.sqlite3"
+        ledger = Ledger(path)
+        database = await stack.enter_async_context(AsyncExitStack())
+        database.callback(ledger.store.close)
         foreground = create_chat_llm(settings)
         actor = create_operation_llm(settings)
         live = create_llm(settings)
@@ -78,12 +90,13 @@ async def evaluate(settings):
         print(json.dumps({"window": await tools.context_window(), "efforts": levels}), flush=True)
 
         async def run(name, call, *, expected_calls=1):
-            count = len(ledger.charges)
+            ledger.previous = ledger.budget()
+            count = ledger.previous["model_calls"]
             print(name, flush=True)
             try:
-                with GenerationMeter(ledger, "isolated"):
+                with GenerationMeter(ledger.repo, ledger.identity):
                     await call()
-                assert len(ledger.charges) - count == expected_calls
+                assert ledger.budget()["model_calls"] - count == expected_calls
             except Exception as error:
                 # No URL, prompt, raw response, request identifier or credentials.
                 status = getattr(getattr(error, "response", None), "status_code", None)
@@ -145,7 +158,8 @@ async def evaluate(settings):
             measured = await measure(items, dict(follow, previous_response_id=turn.id))
             answer = await tools.submit_results(turn, {key: "37"}, **follow)
             ledger.check(measured, answer.raw["usage"])
-            assert "37" in answer.text
+            if "37" not in answer.text:
+                raise UnexpectedToolAnswer
 
         image = picture()
         await run("chat-stream", lambda: text(foreground, TEXT, "42", stream=True))
@@ -158,6 +172,15 @@ async def evaluate(settings):
         await run("chat-image-text", lambda: text(foreground, image, "1", stream=True))
         with effort_scope("medium" if "medium" in levels else "high"):
             await run("tool-continuation", function, expected_calls=2)
+        final = ledger.budget()
+        await database.aclose()
+        reopened = Store(path, [])
+        try:
+            persisted = BrowsingRepository(reopened).round(ledger.identity)["budget"]
+            assert persisted == final
+            print(json.dumps({"persisted": persisted}), flush=True)
+        finally:
+            reopened.close()
     print(json.dumps(results), flush=True)
     return all(result == "ok" for result in results.values())
 
