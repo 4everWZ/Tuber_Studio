@@ -3,6 +3,7 @@ import { apiGet, apiPost } from "@/shared/api/client";
 import { useAppSession, type ContextStatusSnapshot } from "@/shared/hooks/useAppSession";
 import { label, list, occupancyText, tokenCount } from "@/shared/lib/display";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
+import { BackupRotationPanel } from "./BackupRotationPanel";
 import { CachePanel } from "./CachePanel";
 import { HistoryStoragePanel } from "./HistoryStoragePanel";
 import styles from "./OverviewPage.module.css";
@@ -180,6 +181,7 @@ export function OverviewPage() {
       </div>
 
       <CachePanel className={styles.groupSpacer} />
+      <BackupRotationPanel />
       <HistoryStoragePanel />
 
       <article className={`win-group-box ${styles.groupSpacer}`}>

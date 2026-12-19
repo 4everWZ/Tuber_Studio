@@ -409,6 +409,18 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
           items: [], last_run: null, error: null, busy: false,
         });
       }
+      if (url === "/api/v1/system/backup-rotation") {
+        return jsonResponse({
+          available: true, name: "部署备份", policy: { enabled: false, latest: 2, daily: 7, weekly: 4, monthly: 3 },
+          policy_fields: [
+            { key: "latest", label: "最近备份份数", minimum: 2, maximum: 20 },
+            { key: "daily", label: "每日回退点（天）", minimum: 0, maximum: 31 },
+            { key: "weekly", label: "每周回退点（周）", minimum: 0, maximum: 12 },
+            { key: "monthly", label: "每月回退点（月）", minimum: 0, maximum: 12 },
+          ],
+          items: [], total_bytes: 0, busy: false, last_run: null, report: "", error: null, revision: "backup",
+        });
+      }
       return jsonResponse({});
     });
     vi.stubGlobal("fetch", fetchSpy);
@@ -426,6 +438,8 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
     expect(container.querySelector("#overview-player")?.textContent).toBe("已连接");
     expect(container.querySelector("#history-storage-panel")).toHaveTextContent("最近 7 天");
     expect(container.querySelector("#retention-panel")).not.toContainElement(container.querySelector("#history-storage-panel"));
+    expect(container.querySelector("#backup-rotation-panel")).toHaveTextContent("自动轮转已关闭");
+    expect(container.querySelector("#history-storage-panel")).not.toContainElement(container.querySelector("#backup-rotation-panel"));
 
     // Live compact
     fireEvent.click(container.querySelector("#compact-live")!);

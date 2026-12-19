@@ -75,3 +75,43 @@
   border-radius: 8px;
   background: var(--danger-bg);
 }
+
+.backupPolicyForm {
+  margin-block: 12px 20px;
+}
+
+.backupPolicyForm fieldset {
+  padding: 12px;
+  border: 1px solid var(--win-border-light);
+  border-radius: 8px;
+}
+
+.backupPolicyFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  gap: 10px 16px;
+  margin-block: 12px;
+}
+
+.backupPolicyFields input {
+  max-width: 100%;
+}
+
+.backupPreview {
+  min-width: 0;
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--win-border-light);
+  border-radius: 8px;
+  background: var(--win-panel-header);
+  overflow-wrap: anywhere;
+}
+
+.backupPreview:has(:global(.danger)) {
+  background: var(--danger-bg);
+}
+
+.backupRemovalList {
+  padding-inline-start: 24px;
+  overflow-wrap: anywhere;
+}
