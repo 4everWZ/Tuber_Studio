@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import re
 import secrets
 
@@ -259,5 +260,5 @@ class WeixinILinkChannel(SocialAdapter):
 
 
 def register_builtin_weixin_channels(registry):
-    registry.register(WeixinChannel())
+    registry.register(WeixinChannel(socket=os.getenv("TUBER_WECHATY_SOCKET")))
     registry.register(WeixinILinkChannel())

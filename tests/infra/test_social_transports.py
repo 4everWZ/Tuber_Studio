@@ -542,3 +542,27 @@ async def test_bridge_refused_lookup_does_not_unlock_an_unknown_submission():
     session = {"account_id": "aqua", "port": "17851", "token": "x" * 43}
     packet = Outbound(id="attempt", scope="direct", peer="friend", text="", image=_image("image/gif", b""))
     assert (await channel.readback(session, packet, "")).state == "uncertain"
+
+
+@pytest.mark.parametrize("failure", ["ticket", "unsolicited", "invalid_qr", "expired"])
+async def test_managed_wechaty_fences_invalid_or_expired_pairing(monkeypatch, failure):
+    from tuber_studio.infra.platforms.social_http import SocialHTTP, TransportError
+
+    channel = WeixinChannel(socket="/test/control.sock")
+    assert channel.social_profile().fields == []
+    assert {f.key for f in WeixinChannel().social_profile().fields} == {"port", "account_id", "token"}
+
+    def host(request):
+        assert request.url.path == "/pair"
+        data = {"ticket": "other" if failure == "ticket" else "test"}
+        if failure == "unsolicited":
+            data.update(account_id="fixture", token="x" * 43)
+        if failure == "invalid_qr":
+            data.update(qr="https://example.com/l/unsafe")
+        return httpx.Response(410 if failure == "expired" else 200, json=data)
+
+    monkeypatch.setattr(channel.managed, "client", lambda: SocialHTTP(httpx.MockTransport(host)))
+    with pytest.raises(ValueError):
+        await channel.login({"port": "8080"}, {})
+    with pytest.raises(TransportError if failure == "invalid_qr" else SessionExpired):
+        await channel.login({}, {"managed": True, "ticket": "test"})

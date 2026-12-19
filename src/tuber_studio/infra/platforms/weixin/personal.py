@@ -21,6 +21,7 @@ from tuber_studio.core.social import (
 )
 
 from ..social_http import SocialHTTP, TransportError, required
+from .managed import ManagedWechaty
 
 
 def _endpoint(port: str) -> str:
@@ -41,16 +42,20 @@ class WeixinChannel(SocialAdapter):
     meta = PluginMeta(id="weixin", name="微信独立账号", domain="channel", capabilities=["social"])
     image_mimes = ("image/png", "image/jpeg", "image/gif")
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, socket: str | None = None):
         self.http = SocialHTTP(transport)
+        self.managed = ManagedWechaty(socket) if socket else None
 
     def social_profile(self) -> SocialProfile:
         return SocialProfile(
             id=self.meta.id,
             platform=self.meta.id,
             name=self.meta.name,
-            description="连接本机已登录的 Wechaty 专用微信号。仅限已确认好友和已加入的群，需独立验证各项权限。",
-            fields=[
+            description=(
+                "点击连接后用专用普通微信号扫码。确认身份后再授予渠道权限。宿主重启后需重新连接。"
+                if self.managed else "连接本机已登录的 Wechaty 专用微信号。仅限已确认好友和已加入的群，需独立验证各项权限。"
+            ),
+            fields=[] if self.managed else [
                 LoginField(key="account_id", label="专用账号 ID", secret=True),
                 LoginField(key="port", label="本机端口", placeholder="17851"),
                 LoginField(key="token", label="本机桥接密钥", secret=True),
@@ -79,9 +84,15 @@ class WeixinChannel(SocialAdapter):
 
     async def _request(self, session: dict, action: str, before_send=None, **data):
         account = required(session, "account_id")
-        status, result = await self.http.request(
+        if session.get("managed"):
+            if not self.managed:
+                raise SessionExpired
+            client, base = self.managed.client(), "http://localhost/v1"
+        else:
+            client, base = self.http, _endpoint(session["port"])
+        status, result = await client.request(
             "POST",
-            f"{_endpoint(session['port'])}/{action}",
+            f"{base}/{action}",
             headers={"Authorization": "Bearer " + required(session, "token")},
             data={"account_id": account, "session": session.get("session", ""), **data},
             before_send=before_send,
@@ -95,7 +106,14 @@ class WeixinChannel(SocialAdapter):
         return result
 
     async def login(self, fields: dict[str, str], session: dict) -> Login:
-        local = {key: required(fields, key) for key in ("account_id", "port", "token")}
+        if self.managed:
+            if fields:
+                raise ValueError("托管连接不接受外部桥接参数")
+            local = await self.managed.pair(session)
+            if isinstance(local, Login):
+                return local
+        else:
+            local = {key: required(fields, key) for key in ("account_id", "port", "token")}
         if not re.fullmatch("[a-zA-Z0-9_-]{43,128}", local["token"]):
             raise ValueError("微信桥接密钥格式错误")
         data = await self._request(local, "connect")
@@ -168,7 +186,12 @@ class WeixinChannel(SocialAdapter):
         return result
 
     async def logout(self, session: dict) -> None:
-        await self._request(session, "logout")
+        if session.get("managed"):
+            if not self.managed:
+                raise SessionExpired
+            await self.managed.control("cancel", session)
+        else:
+            await self._request(session, "logout")
 
 
 def _delivery(data: dict) -> Delivery:
