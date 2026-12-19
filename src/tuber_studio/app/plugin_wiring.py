@@ -53,6 +53,7 @@ from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
 from ..operations.kernel.event_archive import EventArchive
 from ..operations.kernel.visit_archive import VisitArchive
+from ..operations.kernel.draft_archive import DraftArchive
 from ..persona.assets.harvester.sources import register_builtin_meme_source_plugins
 from ..persona.characters.editing import character_editor
 from ..persona.characters.resource import CharacterResource
@@ -149,7 +150,7 @@ def backup_registry(root, store=None) -> PluginRegistry[BackupStore]:
 
 def history_registry(store=None) -> PluginRegistry[HistoryStoragePlugin]:
     registry = PluginRegistry("history_storage", store=store, track_grants=True)
-    for plugin in (TaskArchive(), EventArchive(), VisitArchive()):
+    for plugin in (TaskArchive(), EventArchive(), VisitArchive(), DraftArchive()):
         registry.register(plugin)
     return registry
 

@@ -12,6 +12,7 @@ import { streamBatchPublish } from "@/shared/api/sse";
 import { errorMessage, safeMessage, webCharacterName } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
 import { commentFinished } from "./commentState";
+import { DraftDispositionNotice } from "./DraftDispositionNotice";
 import { fetchQueueDetail as fetchDetail, isOlderDetail, keyOf, postQueueRowEndpoint as postRowEndpoint } from "./commentQueueActions";
 import { createReplyHandoff } from "./replyHandoff";
 import { VideoContextTreeCard, buildVideoContextTree } from "./VideoContextTreeCard";
@@ -78,6 +79,7 @@ const QUEUE_STATUS_LABELS: Record<string, string> = {
   failed: "失败",
   partial: "部分完成",
   cancelled: "已取消",
+  archived: "已归并",
   send_queued: "已授权待发",
   send_waiting: "等额度或恢复",
   send_blocked: "发布被拒／待处理",
@@ -1671,6 +1673,8 @@ export function CommentQueueSection({
               return (
                 <>
                   <h2>{QUEUE_STATUS_LABELS[sendQueue?.status || detailStatus] || "记录详情"}</h2>
+                  {detailStatus === "archived" && (detailChannel === "comments" || detailChannel === "browsing") &&
+                    <DraftDispositionNotice channel={detailChannel} id={detailRow.id} updatedAt={detailRow.updated_at} />}
                   {target.avalon_risk?.flagged && (
                     <p className="hint" data-testid="avalon-risk-badge">
                       风控预检（{target.avalon_risk.level === "high" ? "高风险" : "中风险"}）：

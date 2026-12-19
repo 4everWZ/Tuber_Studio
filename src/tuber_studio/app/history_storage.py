@@ -1,6 +1,7 @@
 """Application lifecycle and single-use owner plans for transactional history plugins."""
 
 import asyncio
+import json
 import secrets
 import sqlite3
 import time
@@ -28,6 +29,8 @@ class _Plan:
     count: int
     marker: tuple | None
     generation: int
+    retention_days: int
+    retention_revision: int
 
 
 def _connect(path, *, readonly=False):
@@ -58,6 +61,26 @@ def _write(path, plugin, action, cutoff, limit, marker):
         if type(n) is not int or not 0 <= n <= limit:
             raise ValueError("维护结果无效")
         return n
+
+
+def _automatic_prune(path, plugin, cutoff, limit, generation, days, revision):
+    with closing(_connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        def setting(key):
+            row = db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else {}
+        registry = setting("plugin_registry_state:history_storage")
+        identity = plugin.meta.id
+        retention = setting("history_auto_prune").get(identity, {})
+        if not retention.get("enabled") or retention.get("days") != days or retention.get("revision", 0) != revision:
+            return 0
+        if registry.get("generations", {}).get(identity, 0) != generation or not registry.get(
+            "enabled_overrides", {}).get(identity, plugin.meta.default_enabled):
+            return 0
+        count = plugin.process(db, "prune", cutoff, limit)
+        if type(count) is not int or not 0 <= count <= limit:
+            raise ValueError("维护结果无效")
+        return count
 
 
 def _sizes(store, path):
@@ -115,17 +138,25 @@ class HistoryStorage:
             raise ValueError("存储插件不可用")
         return plugin
 
+    def _retention(self, domain):
+        return self.store.get("history_auto_prune", {}).get(domain, {"enabled": False, "days": HOT_DAYS})
+
     async def status(self):
         items = []
-        cutoff = time.time() - _HOT_SECONDS
         for meta in self.registry.list_meta():
+            retention = self._retention(meta.id)
+            cutoff = time.time() - retention["days"] * 86400
             try:
                 counts, _ = await self._call(self._require(meta.id), _measure, cutoff, False)
                 error = None
             except ValueError as exc:
                 counts = ArchiveCounts(eligible=0, archived=0, original_bytes=0, stored_bytes=0, prunable=0)
                 error = str(exc)
-            items.append(HistoryItem(id=meta.id, name=meta.name, error=error, **counts.model_dump()))
+            supported = bool(getattr(self.registry.get(meta.id), "supports_automatic_prune", False))
+            items.append(HistoryItem(id=meta.id, name=meta.name, error=error, **counts.model_dump(),
+                                     supports_automatic_prune=supported,
+                                     automatic_prune=supported and retention["enabled"],
+                                     retention_days=retention["days"] if supported else None))
         return HistoryStatus(
             **_sizes(self.store, self.path), items=items, last_run=self.last_run, busy=self.busy,
             hot_days=HOT_DAYS, automatic=bool(self.registry.enabled_plugins()), error=self.error,
@@ -134,25 +165,36 @@ class HistoryStorage:
     async def preview(self, request, session):
         plugin = self._require(request.domain)
         now = time.time()
-        cutoff = now - _HOT_SECONDS
+        retention = self._retention(request.domain)
+        cutoff = now - retention["days"] * 86400
         action = request.action
-        counts, marker = await self._call(plugin, _measure, cutoff, action == "prune")
-        count = getattr(counts, _COUNTS[action])
+        if action in {"enable_prune", "disable_prune"}:
+            if not getattr(plugin, "supports_automatic_prune", False):
+                raise ValueError("该存储域不支持自动到期清理")
+            count, marker = 1, None
+            days = request.retention_days or retention["days"]
+            description = (f"启用后，后台按已确认淘汰时间自动分批永久清理满 {days} 天的压缩正文。" if action == "enable_prune"
+                           else "停止此存储域后续自动清理，保留尚未清理的历史。")
+        else:
+            counts, marker = await self._call(plugin, _measure, cutoff, action == "prune")
+            count = getattr(counts, _COUNTS[action])
         if action == "prune":
             if not marker or not count:
                 raise ValueError("该域没有可安全清理的重复明细")
             description = plugin.prune_description
+            if getattr(plugin, "supports_automatic_prune", False):
+                description += f" 当前保留期限 {retention['days']} 天。"
         elif action == "restore":
             description = "恢复到热表，该域暂停自动归档七天。"
-        else:
-            description = "筛选早于七天的冷数据并无损压缩，不合适的记录会跳过。"
+        elif action == "archive":
+            description = getattr(plugin, "archive_description", "筛选早于七天的冷数据并无损压缩，不合适的记录会跳过。")
         self.plans = {k: v for k, v in self.plans.items() if v.expires > now}
         if len(self.plans) >= 64:
             self.plans.pop(next(iter(self.plans)))
         token = secrets.token_urlsafe(24)
         self.plans[token] = plan = _Plan(
             request.domain, action, session, now + _PLAN_TTL, cutoff, count, marker,
-            self.registry.generation(request.domain),
+            self.registry.generation(request.domain), request.retention_days or retention["days"], retention.get("revision", 0),
         )
         return HistoryPreview(token=token, count=count, description=description, expires_at=plan.expires)
 
@@ -163,15 +205,26 @@ class HistoryStorage:
         plugin = self._require(plan.domain)
         if self.registry.generation(plan.domain) != plan.generation:
             raise ValueError("插件授权已改变，请重新预览")
+        if self._retention(plan.domain).get("revision", 0) != plan.retention_revision:
+            raise ValueError("清理策略已改变，请重新预览")
         if self.busy:
             raise ValueError("正在维护历史数据，请稍后再试")
         self.busy = True
         processed = 0
         try:
+            if plan.action in {"enable_prune", "disable_prune"}:
+                policy = self.store.get("history_auto_prune", {})
+                policy[plan.domain] = {"enabled": plan.action == "enable_prune", "days": plan.retention_days,
+                                       "revision": plan.retention_revision + 1}
+                self.store.set("history_auto_prune", policy)
+                self._finished(None)
+                return HistoryResult(processed=1)
             if plan.action == "restore":
                 self._restore_until[plan.domain] = time.time() + _HOT_SECONDS
                 self.store.set("history_restore_until", self._restore_until)
             if plan.action == "prune":
+                if self._retention(plan.domain)["days"] != plan.retention_days:
+                    raise ValueError("保留期限已改变，请重新预览")
                 processed = await self._call(plugin, _write, plan.action, plan.cutoff, plan.count, plan.marker)
             else:
                 remaining = plan.count
@@ -220,6 +273,11 @@ class HistoryStorage:
                 try:
                     await self._call(plugin, _write, "archive", now - _HOT_SECONDS,
                                      getattr(plugin, "batch_size", _LIMIT), None)
+                    retention = self._retention(key)
+                    if getattr(plugin, "supports_automatic_prune", False) and retention["enabled"]:
+                        await self._call(plugin, _automatic_prune, now - retention["days"] * 86400,
+                                         getattr(plugin, "batch_size", _LIMIT), self.registry.generation(key), retention["days"],
+                                         retention.get("revision", 0))
                 except ValueError:
                     failed.append(plugin.meta.name)
             self._finished(("、".join(failed) + " 自动归档失败") if failed else None)

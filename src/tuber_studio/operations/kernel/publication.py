@@ -18,6 +18,7 @@ from .comment_topics import verify_topic_copy
 from .context import read_round
 from .control import canonical_intent
 from .delegation import SingleUseGrant, install_delegations
+from .draft_governance import protect_draft
 from .feedback import FeedbackPublication, PublicationContext
 from .intent_creation import _COMMENT_KINDS, IntentCreationMixin
 from .public_expression import reserve_expression
@@ -224,17 +225,15 @@ class IntentPublisher(IntentCreationMixin):
             if action in {"edit", "save"}
             else ("approved" if action == "approve" else "rejected")
         )
-        self.browsing.store.execute(
-            "UPDATE browsing_intents SET status=?,text=?,target=?,auto_authorized=0,error=?,updated_at=? WHERE id=?",
-            (
-                new_status,
-                text,
-                dump(target),
-                issue if row["kind"] in _COMMENT_KINDS else row["error"],
-                max(time.time(), math.nextafter(row["updated_at"], math.inf)),
-                identity,
-            ),
-        )
+        with self.browsing.store.db:
+            if self.browsing.store.db.execute(
+                "UPDATE browsing_intents SET status=?,text=?,target=?,auto_authorized=0,error=?,updated_at=? WHERE id=? AND status=? AND updated_at IS ?",
+                (new_status, text, dump(target), issue if row["kind"] in _COMMENT_KINDS else row["error"],
+                 max(time.time(), math.nextafter(row["updated_at"], math.inf)), identity, row["status"], row["updated_at"]),
+            ).rowcount != 1:
+                raise ValueError("草稿版本已变化，请刷新")
+            if row["kind"] in _COMMENT_KINDS:
+                protect_draft(self.browsing.store.db, "browsing", identity)
         self.browsing.sends.withdraw("browsing", identity)
         return self.browsing.repo.decode(
             self.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))

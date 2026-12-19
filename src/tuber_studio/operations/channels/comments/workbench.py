@@ -9,6 +9,7 @@ from datetime import datetime
 from ....infra.inference.providers import public_error
 from ....infra.platforms.bilibili.client import PlatformReadError
 from ...kernel.feedback import continuation_view
+from ...kernel.draft_governance import has_table
 from ...kernel.materials import unavailable_material_count
 from ...kernel.sends import approved_version
 from ..attachments import (
@@ -120,6 +121,8 @@ def list_queue(store, view, limit, offset, *, video_id=None, comment_ids=None, t
     )
     rejections = "(SELECT channel,entity_id,json_extract(feedback,'$.message') AS error FROM operation_continuations "
     rejections += "WHERE state IN ('checkpoint','waiting','needs_material') AND json_extract(feedback,'$.kind')='platform_rejection')"
+    retired = ("OR EXISTS(SELECT 1 FROM operation_draft_dispositions d WHERE d.channel='browsing' "
+               "AND d.draft_id=i.id AND d.retired_at IS NOT NULL)") if has_table(store.db, "operation_draft_dispositions") else ""
     rows = store.all(
         """
         WITH originals AS (
@@ -140,7 +143,8 @@ def list_queue(store, view, limit, offset, *, video_id=None, comment_ids=None, t
                    i.updated_at,NULL,NULL,'bilibili',
                    json_extract(i.target,'$.parent'),json_extract(i.target,'$.image_ref'),i.account_id,i.character_id,i.character_version,i.error AS row_error
               FROM browsing_intents i WHERE i.kind IN (?,?,?)
-              AND i.status NOT IN ('automatic_pending','automatic_skipped','archived')
+              AND i.status NOT IN ('automatic_pending','automatic_skipped')
+              AND (i.status<>'archived' """ + retired + """)
             UNION ALL
             SELECT 'jobs', id, status, 'manual', NULL, '评论生成任务', updated_at,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM comment_tasks
         ), queue AS (

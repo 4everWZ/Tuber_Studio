@@ -3,7 +3,7 @@ import sqlite3
 import zlib
 from typing import Literal, Protocol
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from .models import StrictModel
 from .plugins import PluginMeta
@@ -42,7 +42,14 @@ class HistoryStoragePlugin(Protocol):
 
 class HistoryRequest(StrictModel):
     domain: str = Field(pattern=r"^[a-z0-9_]{1,48}$")
-    action: Literal["archive", "restore", "prune"]
+    action: Literal["archive", "restore", "prune", "enable_prune", "disable_prune"]
+    retention_days: int | None = Field(default=None, ge=1, le=365, strict=True)
+
+    @model_validator(mode="after")
+    def retention_scope(self):
+        if self.retention_days is not None and self.action != "enable_prune":
+            raise ValueError("仅启用或调整自动清理时可指定保留期限")
+        return self
 
 
 class HistoryConfirmation(StrictModel):
@@ -73,6 +80,9 @@ class HistoryItem(ArchiveCounts):
     id: str
     name: str
     error: str | None
+    supports_automatic_prune: bool = False
+    automatic_prune: bool = False
+    retention_days: int | None = None
 
 
 class HistoryStatus(StrictModel):

@@ -54,7 +54,7 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic):
     params = dict(
         channel="bilibili_dynamic" if str(resource).startswith("dynamic:") else VIDEO_COMMENT_CHANNEL,
         account=account, resource=str(resource or ""),
-        history=public_history(store, account, row["character_id"], resource),
+        history=public_history(store, account, row["character_id"], resource, across_resources=role == "discussion"),
         character=row["character_id"], actor=actor, thread=f"{resource}/{root}",
         event=str(event or ""), text=source.get("text") or "",
         relationship=thread.get("confirmed_relationship"),

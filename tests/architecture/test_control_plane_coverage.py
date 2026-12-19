@@ -161,7 +161,7 @@ _PROTECTED_TARGETS = {
         "system.gateway_endpoint": None,
         "system.bilibili_login": None,
         "system.owner_binding": None,
-        "system.database_cleanup": None,
+        "system.database_cleanup": "HistoryRequest",
         "system.backup_rotation": "BackupRequest",
         "system.memory_master_switch": None,
         "system.history_master_switch": None,

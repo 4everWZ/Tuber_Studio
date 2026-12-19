@@ -180,7 +180,8 @@ class DecisionLedger:
                     result.id,
                     content_hash(public_body.strip()),
                     signal.model_dump_json(
-                        include={"contribution", "evidence", "expression_pattern", "novelty"}
+                        include={"contribution", "evidence", "expression_pattern", "novelty", "question",
+                                 "pending", "resolved", "emotion_changed"}
                     ),
                 ),
             )

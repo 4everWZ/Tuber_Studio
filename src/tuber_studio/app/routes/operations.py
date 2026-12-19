@@ -14,6 +14,9 @@ from ...core.models import StrictModel
 from ...operations import facade as ops_facade
 from ...operations.activity import acknowledge_issues, activity, clear_issues, history
 from ...operations.channels.mentions import bind_mentions
+from ...operations.kernel.draft_governance import (
+    DraftChannel, DraftDisposition, DraftDispositionPage, dispositions, draft_disposition, scoped_draft,
+)
 from ...operations.facade import (
     OperationScheduleCreate,
     OperationScheduleUpdate,
@@ -601,6 +604,29 @@ def register_operations_routes(
     deps = [Depends(require_admin)]
     prefix = "/api/v1/operations"
     channels = {"comments": comments, "messages": messages, "dynamics": dynamics, "browsing": browsing}
+
+    @app.get(prefix + "/draft-dispositions", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    async def draft_dispositions(before: int | None = Query(default=None, ge=1),
+                                 limit: int = Query(default=50, ge=1, le=200)) -> DraftDispositionPage:
+        return dispositions(store, account.display_account_id() or "", runtime.character["id"], before=before, limit=limit)
+
+    @app.get(prefix + "/draft-dispositions/{channel}/{identity}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    async def draft_disposition_detail(channel: DraftChannel, identity: str) -> DraftDisposition | None:
+        return draft_disposition(store, account.display_account_id() or "", runtime.character["id"], channel, identity)
+
+    @app.get(prefix + "/dynamics/posts/{post_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    async def dynamic_draft_detail(post_id: int):
+        row = scoped_draft(store, account.display_account_id(), runtime.character["id"], "dynamics", post_id)
+        if not row:
+            raise HTTPException(404)
+        return dynamics._post_view(row)
+
+    @app.get(prefix + "/messages/drafts/{identity}", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
+    async def message_draft_detail(identity: int):
+        row = scoped_draft(store, account.display_account_id(), runtime.character["id"], "messages", identity)
+        if not row:
+            raise HTTPException(404)
+        return messages._draft_view(row)
 
     @app.get(
         prefix + "/illustrations/{channel}/{identity}/{artifact_id}",

@@ -4,6 +4,7 @@ import json
 import time
 
 from ....core.text import validate_operation_text
+from ...kernel.draft_governance import protect_draft
 from ..attachments import (
     TEXT_ONLY_IMAGE,
     checked_image,
@@ -84,12 +85,15 @@ class DirectMessagesReviewMixin:
         if meme_id and action != "reject":
             self.memes.pin(meme_id, row["character_id"], owner, audience=message_scope(row))
         try:
-            self.store.execute(
-                "UPDATE dm_drafts SET text=?,status=?,message_kind=?,meme_id=?,image_ref=?,error=NULL,updated_at=? WHERE id=?",
-                (text.strip(), status, kind, meme_id,
-                 json.dumps(raw if action == "approve" and raw and "job_id" in raw else ref) if ref else None,
-                 time.time(), identity),
-            )
+            with self.store.db:
+                if self.store.db.execute(
+                    "UPDATE dm_drafts SET text=?,status=?,message_kind=?,meme_id=?,image_ref=?,error=NULL,updated_at=? WHERE id=? AND status=? AND updated_at IS ?",
+                    (text.strip(), status, kind, meme_id,
+                     json.dumps(raw if action == "approve" and raw and "job_id" in raw else ref) if ref else None,
+                     time.time(), identity, row["status"], row["updated_at"]),
+                ).rowcount != 1:
+                    raise ValueError("草稿版本已变化，请刷新")
+                protect_draft(self.store.db, "messages", identity)
         except BaseException:
             if self.memes and meme_id != row.get("meme_id"):
                 self.memes.release(owner, keep_asset_id=row.get("meme_id"))

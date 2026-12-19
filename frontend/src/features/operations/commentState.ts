@@ -1,6 +1,6 @@
 import type { CommentRecord } from "./types";
 
-const COMPLETED_STATUSES = new Set(["published", "rejected", "copied", "private_handoff", "closed"]);
+const COMPLETED_STATUSES = new Set(["published", "rejected", "copied", "private_handoff", "closed", "archived"]);
 
 export function commentFinished(
   comment: { status?: string | null; draft?: { status?: string | null } | null } | null | undefined

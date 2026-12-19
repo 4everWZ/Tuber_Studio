@@ -22,6 +22,7 @@ from ....infra.platforms.bilibili.account import record_comment_capability_restr
 from ....infra.platforms.bilibili.client import BilibiliAdapter, PublishUncertain
 from ....persona.interaction import Interaction
 from ...kernel.control import OperationsControl, canonical_intent
+from ...kernel.draft_governance import protect_draft
 from ...kernel.feedback import FeedbackPublication, PublicationContext, generation_view, publication_binding
 from ...kernel.models import BrowsingPolicy
 from ...kernel.public_expression import reserve_expression
@@ -116,7 +117,7 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         row = self._draft_source(draft_id)
         if not row:
             raise ValueError("草稿不存在")
-        if row["status"] == "closed":
+        if row["status"] in {"closed", "archived"}:
             raise ValueError("本次互动已自然收尾")
         if row["status"] in {"published", "publishing", "publish_uncertain", "private_handoff", "operator_replied"}:
             raise ValueError("这条回复已提交，可查看平台回执")
@@ -154,10 +155,13 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
             require_comment_attachment("comments", row, ref)
         status = {"approve": "approved", "reject": "rejected", "edit": "pending_review"}[action]
         updated_at = max(time.time(), math.nextafter(row["updated_at"], math.inf))
-        self.store.execute(
-            "UPDATE drafts SET text=?,status=?,image_ref=?,answer_check=?,error=NULL,updated_at=? WHERE id=?",
-            (text, status, dump(ref) if ref else None, dump(audit), updated_at, draft_id),
-        )
+        with self.store.db:
+            if self.store.db.execute(
+                "UPDATE drafts SET text=?,status=?,image_ref=?,answer_check=?,error=NULL,updated_at=? WHERE id=? AND status=? AND updated_at IS ?",
+                (text, status, dump(ref) if ref else None, dump(audit), updated_at, draft_id, row["status"], row["updated_at"]),
+            ).rowcount != 1:
+                raise ValueError("草稿版本已变化，请刷新")
+            protect_draft(self.store.db, "comments", draft_id)
         if browsing := getattr(self.runtime, "browsing", None):
             browsing.sends.withdraw("comments", draft_id)
         if action == "reject":

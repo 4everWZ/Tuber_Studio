@@ -120,6 +120,18 @@ def repeated_expression(body, signals, history, *, unresolved=False):
         if not isinstance(previous, dict):
             continue
         prior = previous.get("body", "")
+        if previous.get("cross_resource"):
+            # A separate conversation can need the same answer, and there can be
+            # a real follow-up to a familiar topic. Compare the actual point here.
+            if signals.question or signals.pending or signals.resolved or signals.emotion_changed:
+                continue
+            if body.strip() == prior.strip():
+                return "其他公开场合已有相同表达"
+            if signals.contribution and previous.get("contribution") and same_point(
+                signals.contribution, previous["contribution"], measurements=measurements
+            ):
+                return "其他公开场合已表达过这个观点"
+            continue
         if same_point(body, prior, measurements=measurements):
             return "同一内容下已有相同表达"
         if reuses_fragments(body, prior, measurements=measurements):

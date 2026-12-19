@@ -290,7 +290,7 @@ class Interaction:
                     due,
                     settles,
                     reply if resource and answers else "",
-                    signal,
+                    signal.model_copy(update={"question": question, "pending": bool(outstanding or signal.pending)}),
                 )
                 if not defer and settles:
                     self.confirm(identity)

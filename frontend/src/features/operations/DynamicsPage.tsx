@@ -10,6 +10,7 @@ import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import { DynamicHistory } from "./DynamicHistory";
+import { DraftDispositionNotice } from "./DraftDispositionNotice";
 import { DynamicPostEvidence, type DynamicReviewInput } from "./DynamicPostEvidence";
 import { DynamicPublishedActions } from "./DynamicPublishedActions";
 import { formatDateTime } from "./DynamicSources";
@@ -35,9 +36,13 @@ const POST_STATUS_LABELS: Record<string, string> = {
   publish_failed: "发布失败",
   rejected: "已拒绝",
   invalidated: "已失效",
+  duplicate: "已合并",
+  deferred: "已暂缓",
+  reconsidered: "已重新评估",
+  retired: "已淘汰",
 };
 
-const TERMINAL_POST_STATUSES = new Set(["published", "rejected", "invalidated"]);
+const TERMINAL_POST_STATUSES = new Set(["published", "rejected", "invalidated", "deferred", "reconsidered", "duplicate", "retired"]);
 const BG_REFRESH_THROTTLE_MS = 8_000;
 const ACCEPT_ALL_CHANNELS_MEMES = (asset: MemeAsset) =>
   (asset.usage_scope || "all_channels") === "all_channels";
@@ -55,6 +60,7 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
   const control = useOperationsControl();
   const routeEditRequestId =
     route.routeKind === "edits" && route.routeId ? route.routeId : "";
+  const routePostId = route.routeKind === "posts" && route.routeId ? Number(route.routeId) : null;
 
   const [policy, setPolicy] = useState<DynamicPolicy | null>(null);
   const [policyLoadError, setPolicyLoadError] = useState<string | null>(null);
@@ -265,6 +271,21 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
 
   // Initial load & character/account scoped refresh
   const activeScopeKey = `${sysStatus?.character?.id || ""}:${control.status?.account_id || ""}`;
+  useEffect(() => {
+    if (!routePostId) return;
+    let active = true;
+    setSelectedPostId(null);
+    setDetachedPost(null);
+    void apiGet<"/api/v1/operations/dynamics/posts/{post_id}", DynamicPost>(
+      "/api/v1/operations/dynamics/posts/{post_id}", { pathParams: { post_id: routePostId } }
+    ).then((post) => {
+      if (!active) return;
+      setDetachedPost(post);
+      setPostView(TERMINAL_POST_STATUSES.has(post.status) ? "history" : "pending");
+      setSelectedPostId(post.id);
+    }).catch((error) => { if (active) setActionError(errorMessage(error)); });
+    return () => { active = false; };
+  }, [routePostId, activeScopeKey]);
   useEffect(() => {
     void refreshDynamics({ force: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -739,6 +760,8 @@ export function DynamicsPage({ route }: { route: ParsedRoute }) {
                     {activePost.error}
                   </p>
                 )}
+                {["duplicate", "retired", "reconsidered"].includes(activePost.status) &&
+                  <DraftDispositionNotice channel="dynamics" id={activePost.id} />}
 
                 <label>
                   动态正文

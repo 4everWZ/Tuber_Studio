@@ -10,6 +10,7 @@ from ....infra.platforms.bilibili.account import cached_account_actor
 from ....persona.memory.relationship_world import interaction_view
 from ...kernel.comment_evidence import comment_video_context, require_comment_evidence, viewing_issue
 from ...kernel.control import canonical_intent
+from ...kernel.draft_governance import register_draft
 from ...kernel.inputs import bind_response_actors, public_interaction_context
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
 from .interaction import public_turn
@@ -301,6 +302,8 @@ class CommentsDrafterMixin:
                             "UPDATE drafts SET account_id=?,generation_task_id=? WHERE id=?",
                             (account_id, self.active_task_id, draft_id),
                         )
+                        if register_draft(self.store.db, "comments", draft_id, autonomous=automatic):
+                            return
                         if candidate:
                             context.install_candidate(scope, character, candidate)
                     if not candidate:

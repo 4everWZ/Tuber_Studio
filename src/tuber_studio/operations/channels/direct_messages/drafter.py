@@ -20,6 +20,7 @@ from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.control import canonical_intent
+from ...kernel.draft_governance import register_draft, refresh_draft
 from ...kernel.feedback import (
     FeedbackPublication,
     generation_view,
@@ -85,6 +86,7 @@ class DirectMessagesDrafterMixin:
         if encoded is not None and len(encoded.encode()) > 1_000_000:
             raise ValueError("移交的视频来源材料过大")
         now = time.time()
+        autonomous = automatic or continuous or managed_handoff
         automatic = automatic and self.policy()["auto_send"]
         trigger = trigger_source or (
             {"kind": "message", "ids": [identity], "message_id": source["message_id"]}
@@ -102,6 +104,14 @@ class DirectMessagesDrafterMixin:
         if automatic and self.operations.policy()["enabled"]:
             trigger["automatic_epoch"] = self.operations.policy()["epoch"]
         with nullcontext() if transaction_owned else self.store.db:
+            if not transaction_owned:
+                self.store.db.execute("BEGIN IMMEDIATE")
+            existing = self.store.db.execute(
+                "SELECT id FROM dm_drafts WHERE account_id=? AND source_kind=? AND source_id=? AND character_id=?",
+                (account_id, kind, identity, character["id"]),
+            ).fetchone()
+            if existing:
+                return existing["id"]
             draft_id = self.store.db.execute(
                 "INSERT INTO dm_drafts(platform,platform_user_id,display_name,source_kind,source_id,character_id,character_version,status,reason,created_at,updated_at,account_id,video_evidence,contact_type,purpose,trigger_source,proposed_text,proposal_identity) VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -124,6 +134,7 @@ class DirectMessagesDrafterMixin:
                     json.dumps(proposal_identity, ensure_ascii=False) if proposal_identity else None,
                 ),
             ).lastrowid
+            register_draft(self.store.db, "messages", draft_id, autonomous=autonomous)
             self.authorizations[draft_id] = (
                 self.operations.policy()["epoch"] if automatic and self.operations.policy()["enabled"] else None
             )
@@ -662,21 +673,23 @@ class DirectMessagesDrafterMixin:
                                    "recipient_uid": draft["platform_user_id"],
                                    "reply_incoming_ids": reply_ids,
                                    "interaction": selection_cues(event.get("interaction"))}, reply.spoken_text)
-            self.store.execute(
-                "UPDATE dm_drafts SET status=?,resume_pending=0,next_attempt_at=0,text=?,answer_check=?,model=?,"
-                "image_ref=?,message_kind=?,meme_id=?,error=NULL,updated_at=? WHERE id=?",
-                (
-                    "pending_review",
-                    "" if selected and automatic else reply.spoken_text,
-                    json.dumps(check, ensure_ascii=False),
-                    self.settings.data["omni"]["responses_model"],
-                    json.dumps(ref) if ref else None,
-                    draft["message_kind"] if preserve_attachments else "text",
-                    draft["meme_id"] if preserve_attachments else None,
-                    time.time(),
-                    identity,
-                ),
-            )
+            with self.store.db:
+                self.store.db.execute(
+                    "UPDATE dm_drafts SET status=?,resume_pending=0,next_attempt_at=0,text=?,answer_check=?,model=?,"
+                    "image_ref=?,message_kind=?,meme_id=?,error=NULL,updated_at=? WHERE id=?",
+                    (
+                        "pending_review",
+                        "" if selected and automatic else reply.spoken_text,
+                        json.dumps(check, ensure_ascii=False),
+                        self.settings.data["omni"]["responses_model"],
+                        json.dumps(ref) if ref else None,
+                        draft["message_kind"] if preserve_attachments else "text",
+                        draft["meme_id"] if preserve_attachments else None,
+                        time.time(),
+                        identity,
+                    ),
+                )
+                refresh_draft(self.store.db, "messages", identity)
             if selected:
                 owner = f"dm-draft:{identity}"
                 self.memes.pin(selected["asset_id"], character, owner, audience=message_scope(draft))

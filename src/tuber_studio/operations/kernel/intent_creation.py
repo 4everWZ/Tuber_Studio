@@ -9,6 +9,7 @@ from ...core.store import dump
 from ...core.text import comment_body_issue
 from .comment_topics import plan_topic
 from .control import canonical_intent
+from .draft_governance import register_draft
 from .generation import generation_requires_review
 from .repository import infer_round_pipeline
 
@@ -135,8 +136,10 @@ class IntentCreationMixin:
         if covered_ids:
             target["covered_comment_ids"] = covered_ids
         with nullcontext() if transaction_owned else store.db:
+            if not transaction_owned and kind in _COMMENT_KINDS:
+                store.db.execute("BEGIN IMMEDIATE")
             if coverage or topic_plan:
-                if not transaction_owned:
+                if not transaction_owned and kind not in _COMMENT_KINDS:
                     store.db.execute("BEGIN IMMEDIATE")
                 if topic_plan and not topic_plan.unchanged(self.browsing, row):
                     return None
@@ -173,6 +176,9 @@ class IntentCreationMixin:
                 ),
             )
             if inserted.rowcount:
+                if kind in _COMMENT_KINDS and register_draft(store.db, "browsing", identity,
+                        autonomous=not (delegated or row["preview"])):
+                    return None
                 if topic_plan:
                     topic_plan.link(store.db, identity)
                 store.db.executemany(

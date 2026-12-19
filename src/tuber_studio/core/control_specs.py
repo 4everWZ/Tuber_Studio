@@ -8,11 +8,12 @@ DATABASE_CLEANUP_SPEC = ControlFieldSpec(
     domain="system",
     target="system.database_cleanup",
     title="运行库清理与重置",
-    description="仅号主在工作台预览并授权历史归档、恢复或清理。",
+    description="仅号主在工作台预览并授权历史归档、恢复、清理或草稿自动清理期限。",
     value_schema=HistoryRequest.model_json_schema(),
     risk_tier="T2",
     allowed_scopes=["persistent"],
     kind="action",
+    model_binding="HistoryRequest",
     settings_href="#settings",
     read_only=False,
 )
