@@ -80,19 +80,14 @@ def latest_completed_video(
     """Select one watched public source. Never fall back to discovery or another account."""
     if not account_id or not character_id or repository is None:
         return None
-    progress = repository.store.one(
-        "SELECT bvid,read_state,updated_at FROM browsing_video_progress "
-        "WHERE account_id=? AND character_id=? AND read_state='complete' AND updated_at<=? "
-        "ORDER BY updated_at DESC,bvid LIMIT 1",
-        (account_id, character_id, as_of),
-    )
-    if not progress:
+    history = getattr(repository.store, "watch_history", None)
+    rows = history.progress(account_id=account_id, character_id=character_id,
+                            complete=True, as_of=as_of, limit=1) if history else []
+    if not rows:
         return None
-    scope = {"account_id": account_id, "character_id": character_id}
+    progress = rows[0]
     bvid = progress["bvid"]
-    material = repository.watch_material(scope, bvid)
-    if not material or (material.get("metadata") or {}).get("bvid", bvid) != bvid:
-        return None
+    material = progress["material"]
     candidate = _extract_video_candidate(dict(progress, material=material), source_kind="watched_video")
     if not candidate or not candidate["summary"]:
         return None

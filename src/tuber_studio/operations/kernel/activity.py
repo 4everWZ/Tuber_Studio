@@ -302,12 +302,9 @@ def _video_data(browsing, *, day=None, visible_since=None, round_id=None):
                 if result["_result_status"] not in _SUCCESS and not result["reply_count"]:
                     result.update(error=item["error"], status="failed")
 
+    states = store.watch_history.states(*scope, entries)
     for bvid, result in entries.items():
-        progress = store.one(
-            "SELECT read_state,main_decision,json_extract(material,'$.metadata.title') AS title "
-            "FROM browsing_video_progress WHERE account_id=? AND character_id=? AND bvid=?",
-            (*scope, bvid),
-        )
+        progress = states.get(bvid)
         if progress:
             result["read_state"] = progress["read_state"]
             result["fully_read"] = progress["read_state"] == "complete"

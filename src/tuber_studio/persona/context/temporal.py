@@ -117,14 +117,8 @@ def build_activity_recency_hint(
     )
     comment_candidates = [ts for ts in (intent_comment_ts, draft_comment_ts) if ts is not None]
     comment_ts = max(comment_candidates) if comment_candidates else None
-    watch_ts = _max_table_ts(
-        store,
-        table="browsing_video_progress",
-        ts_expr="updated_at",
-        where="read_state IN ('complete', 'viewed')",
-        account_id=account_id,
-        character_id=character_id,
-    )
+    history = getattr(store, "watch_history", None)
+    watch_ts = history.last_read_at(account_id, character_id) if history else None
 
     parts: list[str] = []
     for label, ts in (

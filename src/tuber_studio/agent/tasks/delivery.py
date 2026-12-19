@@ -828,7 +828,9 @@ def watch_answer(stats):
         return "当前读不到运营账号的观看记录。"
     text = f"{stats['day']} 有 {stats['completed']} 条视频读到了内容"
     if stats["completed"]:
-        text += f"，其中 {stats['fully_read']} 条完整读完"
+        text += f"，其中 {stats['fully_read']} 条读完当次可用材料"
+    if stats.get("current_fully_read", stats["fully_read"]) != stats["fully_read"]:
+        text += f"。当天开始的这些视频里，目前累计读完材料的有 {stats['current_fully_read']} 条"
     if stats["in_progress"]:
         text += f"。还有 {stats['in_progress']} 条正在读取或等待继续"
     if stats["without_result"]:

@@ -405,47 +405,32 @@ def iter_verified_episodic_records(
                     }
                 )
 
-    # 4. watched_video (`browsing_video_progress`).
-    if "watched_video" in kinds and _table_exists(db, "browsing_video_progress"):
-        cols = _table_columns(db, "browsing_video_progress")
-        read_col = "read_state" if "read_state" in cols else "'' AS read_state"
-        sql = (
-            f"SELECT account_id, character_id, bvid, material, {read_col}, updated_at "
-            "FROM browsing_video_progress WHERE 1=1"
-        )
-        params = []
-        if char:
-            sql += " AND character_id=?"
-            params.append(char)
-        if acct:
-            sql += " AND account_id=?"
-            params.append(acct)
-        sql += " ORDER BY updated_at ASC, bvid ASC"
-        for row in store.all(sql, tuple(params)):
-            read_state = str(row.get("read_state") or "").strip().casefold()
-            if read_state in {"pending", "failed", "unread", "cancelled", "error"}:
-                continue
+    history = getattr(store, "watch_history", None)
+    if "watched_video" in kinds and history:
+        for row in history.progress(account_id=acct or None, character_id=char or None, ascending=True):
+            read_state = row["read_state"]
             bvid = str(row.get("bvid") or "").strip()
             row_acct = str(row.get("account_id") or "")
             row_char = str(row.get("character_id") or "")
             skey = f"{row_acct}:{row_char}:{bvid}"
             if ("watched_video", skey) in tombstones:
                 continue
-            material = _parse_json_dict(row.get("material"))
+            material = row["material"]
             meta = material.get("metadata") if isinstance(material.get("metadata"), dict) else {}
             title = str(meta.get("title") or "").strip()
             if not bvid and not title:
                 continue
             author = str(
                 meta.get("author")
-                or (meta.get("owner") or {}).get("name")
+                or (meta["owner"].get("name") if isinstance(meta.get("owner"), dict) else meta.get("owner"))
                 or ""
             ).strip()
             excerpt = _extract_video_excerpt(material)
             ts = float(row.get("updated_at") or 0.0)
             if not _after_cursor(ts, skey, after_cursors, "watched_video"):
                 continue
-            content = f"看过视频 {bvid}" + (f"《{title}》" if title else "")
+            verb = "看过视频" if read_state == "complete" else "只看过部分内容的视频"
+            content = f"{verb} {bvid}" + (f"《{title}》" if title else "")
             if author:
                 content += f"（UP主：{author}）"
             if excerpt:
@@ -460,7 +445,7 @@ def iter_verified_episodic_records(
                     "account_id": row_acct,
                     "resource": bvid,
                     "root_id": "",
-                    "author_uid": str((meta.get("owner") or {}).get("mid") or ""),
+                    "author_uid": str(meta["owner"].get("mid") or "") if isinstance(meta.get("owner"), dict) else "",
                     "author_name": author,
                     "title": title,
                     "content": content,

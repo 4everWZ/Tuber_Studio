@@ -25,6 +25,7 @@ from ..infra.platforms.bilibili.account import BilibiliAccount
 from ..operations.channels.comments import Comments
 from ..operations.channels.direct_messages import DirectMessages
 from ..operations.channels.dynamics import Dynamics
+from ..operations.kernel.watch_history import bind_watch_history
 from ..operations.service import BrowsingService
 from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
@@ -154,7 +155,7 @@ def create_app(
         store = Store(
             settings.runtime / "studio.sqlite3",
             seeds,
-            migrations=(migrate_illustration_policy, upgrade_bundled_characters),
+            migrations=(migrate_illustration_policy, upgrade_bundled_characters, bind_watch_history),
         )
     except BaseException:
         writer.__exit__(None, None, None)

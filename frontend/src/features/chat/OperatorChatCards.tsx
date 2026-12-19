@@ -9,6 +9,7 @@ import { ResourceProposalCard, type ResourceProposal } from "@/shared/resources/
 import { AssistantAnswer, MemoryUpdatedPill } from "./AssistantAnswer";
 import { ControlBatchCard } from "./ControlBatchCard";
 import { DynamicPublicationApproval } from "./DynamicPublicationApproval";
+import { WatchHistoryCard } from "./WatchHistoryCard";
 import { OperationControlCard } from "./OperationControlCard";
 import {
   calmChatMessage,
@@ -1126,58 +1127,7 @@ export function OperatorChatCards({
   }
 
   if (type === "video_activity") {
-    const available = Boolean(data.available);
-    const records = (data.records || []) as Array<{
-      bvid: string;
-      round_id?: string;
-      status: string;
-      coverage?: string;
-    }>;
-    const coverageMap: Record<string, string> = {
-      all_available_cc: "字幕完整",
-      sampled_visual: "抽样画面",
-      sampled_audio: "抽样音频",
-      title_only: "只看标题",
-      comments_only: "只看评论",
-    };
-    return (
-      <>
-        <h2>今日观看</h2>
-        <p className="hint">
-          {String(data.day || "")} · {String(data.timezone || "")}
-        </p>
-        {!available ? (
-          <p>当前账号的观看记录不可用。</p>
-        ) : (
-          <>
-            <p>
-              已开始 {String(data.started ?? 0)} 次 · 已完成 {String(data.completed ?? 0)} 次 · 完整阅读{" "}
-              {String(data.fully_read ?? 0)} 次
-            </p>
-            {records.length > 0 && (
-              <details>
-                <summary>查看观看记录</summary>
-                <ul>
-                  {records.map((rec, idx) => {
-                    const href = rec.round_id
-                      ? `#automation/round/${encodeURIComponent(rec.round_id)}`
-                      : videoHref(rec.bvid);
-                    return (
-                      <li key={`${rec.bvid}-${idx}`}>
-                        {href ? <ExternalLink text={rec.bvid} href={href} /> : <strong>{rec.bvid}</strong>} ·{" "}
-                        {statusLabel(rec.status)}
-                        {rec.coverage ? ` · ${coverageMap[rec.coverage] || "已记录材料范围"}` : ""}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </details>
-            )}
-            <a href="#automation/video">查看运营活动</a>
-          </>
-        )}
-      </>
-    );
+    return <WatchHistoryCard data={data} statusLabel={statusLabel} />;
   }
 
   if (type === "memory_change") {

@@ -73,39 +73,15 @@ class AlwaysOnActivityService:
         now_ts: float,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if not _has_table(self.store, "browsing_video_progress"):
+        history = getattr(self.store, "watch_history", None)
+        if not history:
             return []
-        cols = _table_columns(self.store, "browsing_video_progress")
-        clauses: list[str] = []
-        params: list[Any] = []
-        if "read_state" in cols:
-            clauses.append("read_state = 'complete'")
-        if character_id and "character_id" in cols:
-            clauses.append("character_id = ?")
-            params.append(character_id)
-        if "account_id" in cols:
-            clauses.append("account_id = ?")
-            params.append(account_id)
-        order_col = "updated_at" if "updated_at" in cols else "rowid"
-        where = _as_of(clauses, params, order_col, now_ts)
-        rows = self.store.all(
-            f"SELECT * FROM browsing_video_progress {where}ORDER BY {order_col} DESC LIMIT ?",
-            (*params, max(1, int(limit))),
-        )
+        rows = history.progress(account_id=account_id, character_id=character_id,
+                                complete=True, as_of=now_ts, limit=limit)
         items: list[dict[str, Any]] = []
         for row in rows:
             bvid = str(_row_val(row, "bvid", "") or "").strip()
-            raw_mat = _row_val(row, "material", "")
-            meta: dict[str, Any] = {}
-            if isinstance(raw_mat, str) and raw_mat.strip():
-                try:
-                    parsed = json.loads(raw_mat)
-                    if isinstance(parsed, dict) and isinstance(parsed.get("metadata"), dict):
-                        meta = parsed["metadata"]
-                except (TypeError, ValueError):
-                    meta = {}
-            elif isinstance(raw_mat, dict) and isinstance(raw_mat.get("metadata"), dict):
-                meta = raw_mat["metadata"]
+            meta = row["material"].get("metadata") or {}
             title = _snippet(meta.get("title") or bvid or "视频", limit=60)
             owner = _snippet(meta.get("owner") or "", limit=32)
             updated_at = float(_row_val(row, "updated_at", 0.0) or 0.0)

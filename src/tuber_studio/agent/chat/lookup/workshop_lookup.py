@@ -48,79 +48,15 @@ class WorkshopLookup(StrictModel):
 
 
 
-def watch_rows(store, account, character, window):
-    return store.all(
-        "WITH recorded AS ("
-        " SELECT w.bvid,w.started_at,t.round_id,t.status,t.material_key,t.payload"
-        " FROM browsing_watch_starts w LEFT JOIN (browsing_tasks t JOIN browsing_rounds r ON r.id=t.round_id)"
-        " ON t.id=w.task_id AND r.account_id=w.account_id AND r.character_id=w.character_id"
-        " WHERE w.account_id=? AND w.character_id=? AND w.started_at>=? AND w.started_at<?"
-        " UNION ALL"
-        " SELECT t.bvid,t.updated_at,t.round_id,t.status,t.material_key,t.payload"
-        " FROM browsing_tasks t JOIN browsing_rounds r ON r.id=t.round_id"
-        " WHERE r.account_id=? AND r.character_id=? AND t.updated_at>=? AND t.updated_at<?"
-        " AND COALESCE(json_extract(t.payload,'$.task_kind'),'')<>'comment_visit'"
-        " AND COALESCE(r.preview,0)=0 AND t.status IN ('selected','viewed_without_comment')"
-        " AND t.material_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM browsing_watch_starts"
-        " WHERE account_id=r.account_id AND character_id=r.character_id AND task_id=t.id)"
-        ") SELECT bvid,started_at,round_id,status,material_key,"
-        "json_extract(payload,'$.coverage') AS coverage,"
-        "json_extract(payload,'$.full_coverage.viewing') AS priority_viewing,"
-        "COALESCE(json_array_length(payload,'$.missing_parts'),0) AS missing_parts"
-        " FROM recorded ORDER BY started_at DESC",
-        (account, character, window["start_at"], window["next_at"]) * 2,
-    )
-
-
-def _read(row):
-    return (row["status"] in {"selected", "viewed_without_comment"} and bool(row["material_key"])) or (
-        row["status"] == "completed" and row["priority_viewing"] in {"watched", "subtitles_only", "visual_only"}
-    )
-
-
-def _complete(row):
-    return row["priority_viewing"] == "watched" or (
-        row["coverage"] == "all_available_cc" and not row["missing_parts"]
-    )
-
-
 def viewing(store, account, character, window, rows=None):
-    if not account:
+    if not account or not character:
         return window | {"available": False}
-    if rows is None:
-        rows = watch_rows(store, account, character, window)
-    started = {row["bvid"] for row in rows}
-    read = {row["bvid"] for row in rows if _read(row)}
-    full = {row["bvid"] for row in rows if _read(row) and _complete(row)}
-    pending = {row["bvid"] for row in rows if row["status"] in {
-        "pending", "queued", "running", "reading", "waiting", "paused", "deferred",
-    }} - read
-    return window | {
-        "available": True, "started": len(started), "completed": len(read),
-        "fully_read": len(full), "partial": len(read - full), "in_progress": len(pending),
-        "without_result": len(started - pending - read),
-        "records": [{key: row[key] for key in ("bvid", "started_at", "round_id", "status", "coverage")}
-                    for row in rows[:20]],
-    }
+    history = store.watch_history
+    return history.summary(window, rows if rows is not None else history.day(account, character, window))
 
 
 def _terms(args):
     return dump(list(dict.fromkeys(term.casefold() for term in args.terms)))
-
-
-def _video_rows(store, account, character, args, day_ids):
-    # Rank and limit after scope and time selection. Source material stays in
-    # the browsing repository; a lookup never starts or counts another watch.
-    return store.all(
-        "WITH scoped AS MATERIALIZED (SELECT bvid,read_state,updated_at,"
-        "COALESCE(json_extract(watch_evidence,'$.material'),material) AS body "
-        "FROM browsing_video_progress WHERE account_id=? AND character_id=? "
-        "AND read_state IN ('complete','viewed') AND (? IS NULL OR bvid=?) "
-        "AND (? IS NULL OR bvid IN (SELECT value FROM json_each(?)))) "
-        "SELECT *, (SELECT COUNT(*) FROM json_each(?) WHERE instr(lower(bvid||' '||body), value)>0) AS hits "
-        "FROM scoped WHERE json_array_length(?)=0 OR hits>0 ORDER BY hits DESC,updated_at DESC,bvid LIMIT 6",
-        (account, character, args.identity, args.identity, day_ids, day_ids, _terms(args), _terms(args)),
-    )
 
 
 def _segments(body, args, bvid):
@@ -152,8 +88,8 @@ def _segments(body, args, bvid):
 
 def _videos(store, account, character, args, day_ids):
     items = []
-    for row in _video_rows(store, account, character, args, day_ids):
-        body = json.loads(row["body"] or "{}")
+    for row in store.watch_history.search(account, character, identity=args.identity, day_ids=day_ids, terms=args.terms):
+        body = row["material"]
         bvid = row["bvid"]
         if not _BV.fullmatch(bvid) or body.get("metadata", {}).get("bvid") != bvid:
             continue
@@ -226,8 +162,8 @@ def lookup(browsing, scope, args):
         return {"state": "unavailable", "items": [], "reason": "观看与运营记录需要已核验的运营账号。"}
     store = browsing.store
     window = period(browsing, args.day) if args.day or args.collection == "watch_count" else {}
-    watches = watch_rows(store, account, character, window) if window and args.collection in {"watch_count", "video"} else None
-    day_ids = dump(sorted({row["bvid"] for row in watches if _read(row)})) if watches is not None else None
+    watches = store.watch_history.day(account, character, window) if window and args.collection in {"watch_count", "video"} else None
+    day_ids = dump(sorted({row["bvid"] for row in watches if row["read"]})) if watches is not None else None
     if args.collection == "watch_count":
         values = viewing(store, account, character, window, watches)
         return {"state": "ok", "metrics": values, "items": []}

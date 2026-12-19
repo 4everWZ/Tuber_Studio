@@ -17,9 +17,11 @@ from ...core.store import dump
 from ...core.validation import linked
 from ...infra.platforms.bilibili.account import PROFILE_CACHE_KEY, signature
 from .quotas import BrowsingQuotas, day_window, publication_time
+from .watch_history import bind_watch_history, evidence_material
 
 ACTIVE_ROUND_STATUSES = ("queued", "running")
 STALE_READING_TIMEOUT_SECONDS = 1800.0
+
 
 
 def eligible_event_heads():
@@ -124,6 +126,8 @@ class BrowsingRepository:
 
     def __init__(self, store, *, batches=None):
         self.store = store
+        if not hasattr(store, "watch_history"):
+            bind_watch_history(store)
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS browsing_batches(
                 id TEXT PRIMARY KEY,round_id TEXT UNIQUE NOT NULL,state TEXT NOT NULL,
@@ -645,12 +649,7 @@ class BrowsingRepository:
     def watch_material(self, row, bvid):
         saved = self.watch_evidence(row, bvid)
         progress = self.content_progress(row, bvid)
-        if saved:
-            material = saved["material"]
-            previous = progress["material"]["metadata"] if progress else material["metadata"]
-            if all(previous.get(key) == material["metadata"].get(key) for key in ("aid", "parts", "published_at")):
-                return material
-        return progress["material"] if progress else None
+        return evidence_material(progress["material"] if progress else None, saved, bvid)
 
     def save_main_decision(self, row, bvid, decision):
         self.store.execute(

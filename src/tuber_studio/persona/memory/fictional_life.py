@@ -93,10 +93,9 @@ class FictionalLifeService:
                                      "AND (character_id=? OR character_id='')", (identity[14:], character_id))
                 return bool(row and row["content"] == source.get("text"))
             if identity.startswith("watched_video:"):
-                row = self.store.one("SELECT 1 FROM browsing_video_progress WHERE bvid=? AND account_id=? "
-                                     "AND character_id=? AND read_state='complete'",
-                                     (identity[14:], account_id, character_id))
-                return bool(row)
+                history = getattr(self.store, "watch_history", None)
+                return bool(history and history.progress(account_id=account_id, character_id=character_id,
+                                                         bvid=identity[14:], complete=True, limit=1))
             if identity.startswith("dynamic:"):
                 row = self.store.one("SELECT 1 FROM dynamic_posts WHERE id=? AND account_id=? AND character_id=? "
                                      "AND status='published' AND json_extract(receipt,'$.dynamic_id') IS NOT NULL",
