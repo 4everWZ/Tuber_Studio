@@ -11,12 +11,18 @@ from tests.support.operations_helpers import service as service
 from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import dump
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
+from tuber_studio.infra.platforms.bilibili.urls import comment_href
+from tuber_studio.operations.channels.comments.timeline import observe_thread
 from tuber_studio.operations.channels.dynamics.dedup import (
     filter_auto_dynamic_sources,
     guard_auto_dynamic,
     recent_consumed_source_ids,
 )
-from tuber_studio.operations.channels.dynamics.turns import _format_dynamic_sources, _verify_draft_sources
+from tuber_studio.operations.channels.dynamics.turns import (
+    _format_dynamic_sources,
+    _verify_draft_sources,
+    unbound_source_review,
+)
 
 
 def test_closeout_projects_action_without_attributing_a_public_reply_to_its_recipient():
@@ -48,6 +54,84 @@ def test_source_diagnostics_distinguish_material_and_caption(change, error):
         _verify_draft_sources({"content": caption, "sources": [claim]}, caption, {source["id"]: source})
 
 
+def test_repeated_quote_in_same_comment_projection_needs_only_one_binding():
+    video = "BV00TEST1234"
+    quote = "水里的光斑一直晃到山洞深处"
+    sources = [
+        {"id": "original", "type": "public_comment", "text": quote, "source_url": comment_href(video, "42")},
+        {"id": "actual_reply", "type": "published_reply", "text": "这一段的打光很特别",
+         "source_url": comment_href(video), "original_comment": {"id": "42"}},
+        {"id": "separate_reply", "type": "published_reply", "text": "我倒回去了两遍",
+         "source_url": comment_href(video), "original_comment": {"id": "52"}},
+    ]
+    caption = f"「{quote}」，我忍不住多看了一会儿。"
+    assert unbound_source_review(caption, sources, ["actual_reply"]) is None
+    assert "未绑定" in unbound_source_review(caption, sources, ["separate_reply"])
+
+
+@pytest.mark.parametrize("case", ["quote", "link", "bound", "association", "common", "holiday", "other_link", "manual",
+                                  "legacy_quote", "legacy_bound"])
+async def test_dynamic_review_for_explicit_citation_without_binding(browsing, monkeypatch, case):
+    dynamics = browsing.dynamics
+    account = "100"
+    dynamics.account.display_account_id = lambda: account
+    dynamics.account.credentials = {"sessdata": "test", "csrf": "test"}
+    char = dynamics._character()
+    dynamics.operations.configure({"enabled": True}, account_id=account, character=char)
+    resource, other = "BV00TEST1234", "BV00TEST1235"
+    quote = "海底探照灯一开，仿佛龙宫街上挂满了灯笼"
+    for video, cid, text in ((resource, "42", quote), (resource, "43", quote), (other, "52", "好耶"),
+                             (other, "53", "祝大家圣诞节快乐")):
+        observe_thread(dynamics.store, {"account_id": account, "character_id": char["id"], "round_id": "read"}, video,
+                       [{"comment_id": cid, "user_id": "20", "username": "观众", "text": text}], via="test")
+    source_id = f"comment:{resource}:42:42"
+    caption = f"有人留言「{quote}」，我已经想好排场了。"
+    claims = []
+    if case == "link":
+        caption = "好想看看这段龙宫表演 " + comment_href(resource, "42")
+    elif case in {"bound", "association", "other_link", "legacy_bound"}:
+        claims = [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": quote}]
+        if case == "association":
+            caption += "我倒回去看了两遍，感觉尾巴都要伸进水里当探照灯了。"
+        if case == "other_link":
+            caption += "，顺便贴个别的故事 " + comment_href(other, "52")
+    elif case == "common":
+        caption = "「好耶」，我的窗帘被风吹得像刚拆开的旗子。"
+    elif case == "holiday":
+        caption = "「祝大家圣诞节快乐」，今天想把围巾系成蝴蝶结。"
+    sends = []
+
+    async def respond(inputs, **options):
+        prompt = json.dumps(inputs, ensure_ascii=False)
+        assert source_id in prompt and quote in prompt and options["tool_choice"] == "required"
+        return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": caption, "sources": claims,
+        }),), "", {})
+
+    monkeypatch.setattr(browsing.sends, "enqueue", lambda *args: sends.append(args))
+    if case.startswith("legacy_"):
+        async def decide(messages, schema, *, max_tokens):
+            assert quote in messages[1]["content"]
+            return {"action": "post", "reason": "想聊聊这件趣事", "content": caption,
+                    "source_ids": [source_id] if claims else [], "next_evaluation_seconds": 1800}
+
+        monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", decide)
+    else:
+        dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
+    await dynamics.set_policy({"enabled": True})
+    decision = await dynamics.evaluate(manual=case == "manual")
+    assert decision["post_id"], decision
+    post = dynamics._post(decision["post_id"])
+    assert post["content"] == caption
+    if case in {"quote", "link", "manual", "other_link", "legacy_quote"}:
+        assert not sends and post["status"] == "pending_review" and "未绑定" in post["error"]
+    else:
+        assert sends == [("dynamics", post["id"])] and not post["error"]
+        assert post["source_ids"] == ([source_id] if claims else [])
+
+
 async def test_daily_thought_can_stand_alone_skip_or_revisit_without_repeating(service):
     service.account.display_account_id = lambda: "injected-test-account"
     await service.set_policy({"enabled": True, "auto_publish": False, "min_post_interval_seconds": 0})
@@ -77,6 +161,58 @@ async def test_daily_thought_can_stand_alone_skip_or_revisit_without_repeating(s
         (first, [], "pending_review"), (follow_up, [], "pending_review"),
     ]
     assert not service.sent
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("manual", [False, True])
+async def test_recent_activity_does_not_reintroduce_consumed_video_material(browsing, monkeypatch, native, manual):
+    dynamics = browsing.dynamics
+    account = "100"
+    dynamics.account.display_account_id = lambda: account
+    dynamics.account.credentials = {"sessdata": "test", "csrf": "test"}
+    char = dynamics._character()
+    dynamics.operations.configure({"enabled": True}, account_id=account, character=char)
+    video, title = "BV00TEST1234", "深蓝洼地的灯笼鱼录像"
+    source_id = f"video:{video}"
+    now = time.time() - 60
+    material = {"metadata": {"bvid": video, "title": title, "parts": [{"cid": "1", "page": 1}]},
+                "parts": [{"cid": "1", "segments": [{"start": 2, "text": "水里的光斑一直晃到山洞深处"}]}]}
+    dynamics.store.execute(
+        "INSERT INTO browsing_video_progress(account_id,character_id,bvid,material,decisions,read_state,updated_at) "
+        "VALUES(?,?,?,?,'[]','complete',?)", (account, char["id"], video, dump(material), now),
+    )
+    source, = [item for item in dynamics._sources() if item["id"] == source_id]
+    dynamics.store.execute(
+        "INSERT INTO dynamic_posts(character_id,character_version,model,content,status,receipt,created_at,"
+        "published_at,updated_at,source_ids,sources,account_id) VALUES(?,?,'m','旧文','published',?,?,?,?,?,?,?)",
+        (char["id"], char["version"], dump({"dynamic_id": "12345"}), now, now, now, dump([source_id]), dump([source]), account),
+    )
+    dynamics.store.execute(
+        "INSERT INTO sessions(id,character_id,character_version,started_at,summary) VALUES(?,?,?,?,?)",
+        ("public-live", char["id"], char["version"], now - 3600, "直播已完成"),
+    )
+    packet = []
+
+    async def respond(inputs, **kwargs):
+        packet.append(json.dumps(inputs, ensure_ascii=False))
+        return _skip()
+
+    async def decide(messages, schema, **kwargs):
+        packet.append(json.dumps(messages, ensure_ascii=False))
+        return {"action": "wait", "reason": "没想好", "content": "", "source_ids": [], "next_evaluation_seconds": 1800}
+
+    if native:
+        dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
+    else:
+        monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", decide)
+    await dynamics.set_policy({"enabled": True})
+    decision = await dynamics.evaluate(manual=manual, topic=title if manual else "")
+    assert decision["action"] == "wait" and not decision["post_id"]
+    assert len(packet) == 1 and (title in packet[0]) == manual
+    if not native:
+        assert "最近直播" in packet[0]
 
 
 def _watch(browsing, video, title, start):
@@ -145,7 +281,7 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
     assert browsing.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 1
 
 
-@pytest.mark.parametrize("case", ["unbound", "selected", "none", "gesture", "association"])
+@pytest.mark.parametrize("case", ["unbound", "selected", "none", "gesture", "association", "omitted_link"])
 async def test_closeout_cites_selected_events_before_automatic_delivery(browsing, monkeypatch, case):
     browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
     await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
@@ -159,6 +295,8 @@ async def test_closeout_cites_selected_events_before_automatic_delivery(browsing
         caption += "前几天看《星空观测》也是这心情。最难的是别急着伸手，得等它自己清楚起来。"
     if case == "gesture":
         caption += "我倒回去看了两遍，差点把尾巴伸进杯子里。"
+    if case == "omitted_link":
+        caption += "\n" + comment_href(current)
     sent = []
 
     async def respond(inputs, **options):
@@ -197,8 +335,9 @@ async def test_closeout_cites_selected_events_before_automatic_delivery(browsing
         return
     post = browsing.dynamics._post(run["dynamic_id"])
     assert post["content"] == caption
-    if case == "unbound":
-        assert run["dynamic_status"] == "review" and "回执" in post["error"]
+    if case in {"unbound", "omitted_link"}:
+        diagnostic = "回执" if case == "unbound" else "未绑定"
+        assert run["dynamic_status"] == "review" and diagnostic in post["error"]
         assert not post["attempted_at"] and not sent
     else:
         assert sent == [post["id"]] and not post["error"]

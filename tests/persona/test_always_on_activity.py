@@ -296,6 +296,17 @@ def test_always_on_activity_service_owner_vs_public_isolation(store):
     assert "未发布的私密动态草稿" not in pub_snap["summary"]
     assert not _MINUTE_CLOCK_RE.search(pub_snap["summary"])
 
+    withhold_watch = svc.snapshot("star_host", scope="public", account_id="acc1", now=fixed_ts,
+                                  allowed_watch_ids=set())
+    assert not withhold_watch["recent_watches"]
+    assert "海边灯塔实录" not in withhold_watch["summary"]
+    assert [withhold_watch[key] for key in ("recent_dynamics", "recent_live_sessions", "game_milestones", "period")] == [
+        pub_snap[key] for key in ("recent_dynamics", "recent_live_sessions", "game_milestones", "period")
+    ]
+    assert "星露谷" in withhold_watch["summary"] and "最近直播" in withhold_watch["summary"]
+    assert "海边灯塔实录" in svc.prompt_summary("star_host", scope="public", account_id="acc1", now=fixed_ts,
+                                                allowed_watch_ids={"BV1complete01"})
+
     owner_snap = svc.snapshot("star_host", scope="owner", account_id="acc1", tz_name="Asia/Taipei", now=fixed_ts)
     assert owner_snap["scope"] == "owner"
     no_account = svc.snapshot("star_host", scope="owner", account_id="", now=fixed_ts)

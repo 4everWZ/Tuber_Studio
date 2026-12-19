@@ -349,6 +349,7 @@ class AlwaysOnActivityService:
         tz_name: str = "Asia/Taipei",
         now: float | None = None,
         limit: int = 3,
+        allowed_watch_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         """Build a factual activity snapshot strictly isolated by ``scope`` (``owner`` vs ``public``)."""
         resolved_scope = parse_memory_scope(scope).value
@@ -362,6 +363,8 @@ class AlwaysOnActivityService:
             if self.store is not None
             else []
         )
+        if allowed_watch_ids is not None:
+            watches = [watch for watch in watches if watch["bvid"] in allowed_watch_ids]
         dynamics = (
             self._recent_dynamics(character_id, account_id=account_id, tz_name=resolved_tz, now_ts=now_ts, limit=limit)
             if self.store is not None
@@ -442,6 +445,7 @@ class AlwaysOnActivityService:
         tz_name: str = "Asia/Taipei",
         now: float | None = None,
         limit: int = 3,
+        allowed_watch_ids: set[str] | None = None,
     ) -> str:
         """Return concise factual prompt summary (coarse period only, NO minute clock) or ``""``."""
         return self.snapshot(
@@ -451,6 +455,7 @@ class AlwaysOnActivityService:
             tz_name=tz_name,
             now=now,
             limit=limit,
+            allowed_watch_ids=allowed_watch_ids,
         )["summary"]
 
 

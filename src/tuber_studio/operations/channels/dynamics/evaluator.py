@@ -18,9 +18,8 @@ from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID, comment_href
 from ....persona.assets.meme_selection import select_meme, usage_scope
 from ....persona.context.delivery import memory_source_allowed
-from ....persona.control_specs import always_on_activity_enabled, fictional_life_enabled
+from ....persona.control_specs import fictional_life_enabled
 from ....persona.memory import recall as recall_memory
-from ....persona.memory.activity_state import AlwaysOnActivityService
 from ....persona.memory.fictional_life import FictionalLifeService
 from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
@@ -55,9 +54,11 @@ from .repository import (
 from .turns import (
     DYNAMIC_DRAFT_TOOL,
     check_story_generation,
+    dynamic_activity_summary,
     dynamic_decision_messages,
     evaluate_native_dynamic,
     should_use_native_dynamic_turns,
+    unbound_source_review,
 )
 
 
@@ -761,15 +762,9 @@ class DynamicsEvaluatorMixin:
                             (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
                             or "Asia/Taipei"
                         )
-                        if always_on_activity_enabled(self.store):
-                            activity_svc = getattr(self.runtime, "activity_state", None) or AlwaysOnActivityService(self.store)
-                            if activity_summary := activity_svc.prompt_summary(
-                                char["id"],
-                                scope="public",
-                                account_id=str(evaluation_account or ""),
-                                tz_name=tz_name,
-                            ):
-                                payload["activity_state"] = activity_summary
+                        if activity_summary := dynamic_activity_summary(self, char["id"], evaluation_account,
+                                                                       public_sources, tz_name):
+                            payload["activity_state"] = activity_summary
                         payload["public_sources"] = public_sources
                         if options := invitation_options(self, public_sources, evaluation_account, char):
                             payload["invitation_options"] = options
@@ -799,6 +794,10 @@ class DynamicsEvaluatorMixin:
                             return await invoke_model(packet, schema)
 
                         def diagnose(value):
+                            if value["action"] == "post" and (
+                                review := unbound_source_review(value["content"], public_sources, value["source_ids"])
+                            ):
+                                return review
                             return (
                                 "正文包含大量重复内容，保留原文待审"
                                 if value["action"] == "post"
@@ -822,6 +821,9 @@ class DynamicsEvaluatorMixin:
                             reuse_completed=True,
                             allow_web_fetch=True,
                         )
+                    if data["action"] == "post" and not data.get("source_review"):
+                        if review := unbound_source_review(data["content"], public_sources, data["source_ids"]):
+                            data["source_review"] = review
                     if not manual:
                         data = guard_auto_dynamic(
                             self.store, data, account_id=evaluation_account, character_id=char["id"], sources=sources,

@@ -18,7 +18,7 @@ from ....core.text import (
     operation_output_diagnostics,
     validate_operation_text,
 )
-from ....infra.platforms.bilibili.urls import COMMENT_ID
+from ....infra.platforms.bilibili.urls import COMMENT_ID, video_link_id
 from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.temporal import (
     build_volatile_tail,
@@ -48,7 +48,13 @@ from ...kernel.l2_bridge import (
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import retained_mentions
-from .materials import default_link_source_ids, dynamic_model_material, recalled_source_ids, source_links
+from .materials import (
+    _inline_urls,
+    default_link_source_ids,
+    dynamic_model_material,
+    recalled_source_ids,
+    source_links,
+)
 from .mention_intent import DynamicInvitation, bind_invitations, invitation_options
 
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
@@ -144,6 +150,17 @@ def _source_bvid(src: dict[str, Any]) -> str:
         if match := _BV_RE.search(str(candidate or "")):
             return match.group(1)
     return ""
+
+
+def dynamic_activity_summary(service, character_id, account_id, public_sources, tz_name):
+    """Keep the shared activity context, except watch titles outside the current material pool."""
+    if not always_on_activity_enabled(service.store):
+        return ""
+    activity = getattr(service.runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
+    available = {_source_bvid(source) for source in public_sources
+                 if source.get("type") in {"watched_video", "video_watch"} or source.get("event_kind") == "watched_video"}
+    return activity.prompt_summary(character_id, scope="public", account_id=str(account_id or ""), tz_name=tz_name,
+                                   allowed_watch_ids=available)
 
 
 def _source_author(src: dict[str, Any]) -> tuple[str, str]:
@@ -260,13 +277,21 @@ def _format_dynamic_sources(
     return "\n".join(lines)
 
 
-_QUOTED_SNIPPET_RE = re.compile(r'「([^「」]+)」|“([^“”]+)”|"([^"\n]+)"')
+_QUOTED_SNIPPET_RE = re.compile(r'「([^「」]+)」|『([^『』]+)』|“([^“”]+)”|"([^"\n]+)"')
 _GENERIC_AUTHOR_NAMES = frozenset({"路人", "作者", "用户", "观众", "网友", "匿名", "UP", "UP主", "资料缺失", "作者资料未保存", "未知"})
 _AUTHOR_REF_CUES = ("评论", "刚才", "视频", "那条", "说", "留言", "回复", "吐槽", "提到")
 
 
 def _nontrivial_chars(text: str) -> str:
     return "".join(ch for ch in text if ch.isalnum())
+
+
+def _distinctive_quotes(content):
+    for match in _QUOTED_SNIPPET_RE.finditer(content):
+        quoted = next((group for group in match.groups() if group is not None), "").strip()
+        nontrivial = _nontrivial_chars(quoted)
+        if len(nontrivial) >= 8 and len(set(nontrivial)) >= 4:
+            yield quoted
 
 
 def _has_distinctive_author_ref(content: str, author: str) -> bool:
@@ -286,11 +311,8 @@ def _has_fragment_match(content: str, snippet: str) -> bool:
     text = str(snippet or "").strip()
     if not text:
         return False
-    for match in _QUOTED_SNIPPET_RE.finditer(content):
-        quoted = next((group for group in match.groups() if group is not None), "").strip()
-        nontrivial = _nontrivial_chars(quoted)
-        if len(nontrivial) >= 8 and len(set(nontrivial)) >= 4 and quoted in text:
-            return True
+    if any(quoted in text for quoted in _distinctive_quotes(content)):
+        return True
     full_nontrivial = _nontrivial_chars(text)
     if len(full_nontrivial) < 10 or len(set(full_nontrivial)) < 5:
         return False
@@ -338,6 +360,37 @@ def _source_evidence_text(source: dict[str, Any]) -> list[str]:
             *(ref.get("quote") for ref in source.get("public_sources", ()) if isinstance(ref, dict)),
         ) if isinstance(piece, str) and piece
     ]
+
+
+def unbound_source_review(content, sources, source_ids):
+    """Check definite citations against the selection, without inferring topics from creative prose."""
+    selected = set(source_ids)
+    sources = tuple(sources)
+    selected_comment_links = {link for source in sources if source["id"] in selected
+                              for link in source_links(source) if link and "#reply" in link}
+    for quoted in _distinctive_quotes(content):
+        if len(_nontrivial_chars(quoted)) < 12:
+            continue
+        matching = [source for source in sources
+                    if any(quoted in original for original in _source_evidence_text(source))]
+        if matching and not any(source["id"] in selected or selected_comment_links.intersection(source_links(source))
+                                for source in matching):
+            return "动态正文明确引用了素材原文，但未绑定该素材，保留原文待审"
+
+    selected_videos = {_source_bvid(source) for source in sources if source["id"] in selected}
+    inline_urls = set(_inline_urls(content))
+    links = {}
+    for source in sources:
+        for link in source_links(source):
+            if link in inline_urls:
+                links.setdefault(link, set()).add(source["id"])
+    for link, matching in links.items():
+        # A general video link can refer to any selected material on the same video.
+        if (video := video_link_id(link)) and "#reply" not in link and video in selected_videos:
+            continue
+        if selected.isdisjoint(matching):
+            return "动态正文明确引用了素材链接，但未绑定该素材，保留原文待审"
+    return None
 
 
 def _verify_draft_sources(arguments: dict, text: str, candidates: dict[str, dict]) -> list[DynamicSourceEvidence]:
@@ -449,15 +502,9 @@ async def evaluate_native_dynamic(
         (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
         or "Asia/Taipei"
     )
-    activity_summary = ""
-    if not resume_binding and always_on_activity_enabled(service.store):
-        activity_svc = getattr(runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
-        activity_summary = activity_svc.prompt_summary(
-            char["id"],
-            scope="public",
-            account_id=str(evaluation_account or ""),
-            tz_name=tz_name,
-        )
+    activity_summary = "" if resume_binding else dynamic_activity_summary(
+        service, char["id"], evaluation_account, public_sources, tz_name,
+    )
     now = datetime.fromisoformat(current_time)
     local_clock = format_volatile_clock(tz_name=tz_name, now=now)
     base = ContextNode(
@@ -689,6 +736,7 @@ async def evaluate_native_dynamic(
             source_ids = list(dict.fromkeys(item.source_id for item in evidence))
             if topic:
                 source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
+            review = review or unbound_source_review(text, candidates.values(), source_ids) or ""
             link_ids = default_link_source_ids(candidates.values(), source_ids)
             illustration = "comment_card" if any(_is_public_interaction(candidates[key]) for key in source_ids) else "none"
         else:

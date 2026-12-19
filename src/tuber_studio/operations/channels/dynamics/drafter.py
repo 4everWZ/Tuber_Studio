@@ -33,6 +33,7 @@ from .turns import (
     evaluate_native_dynamic,
     revise_native_dynamic_caption,
     should_use_native_dynamic_turns,
+    unbound_source_review,
 )
 
 
@@ -145,6 +146,9 @@ class DynamicsDrafterMixin:
                                      "有就从那个细节聊起，旧事有后续就说说哪里变了。没有就用 skip_reply。",
                 )
             guard()
+            if data["action"] == "post" and not data.get("source_review"):
+                if review := unbound_source_review(data["content"], sources, data["source_ids"]):
+                    data["source_review"] = review
             data = guard_auto_dynamic(
                 self.store, data, account_id=account, character_id=character["id"], sources=sources,
             )
@@ -287,8 +291,13 @@ class DynamicsDrafterMixin:
             data["presentation"] = await self._presentation(data, sources)
             if str(scope()[0] or "") != account or self._character() != current:
                 raise ValueError("核对提及期间账号或角色已变化")
-            saved = self._save_decision(character, True, data, sources, generation_identity=identity,
+            review = data.get("source_review") or unbound_source_review(
+                data["content"], sources, data["source_ids"],
+            )
+            saved = self._save_decision(character, True, data, sources, review, generation_identity=identity,
                                         schedule=False, account_id=account)
+            if review:
+                self._status(saved["post_id"], "pending_review", review)
             return self._post(saved["post_id"])
 
     async def propose_dynamic_edit(self, character, request_id, identifier, instruction):
@@ -559,9 +568,11 @@ class DynamicsDrafterMixin:
                 validate=lambda value: self._parse(value, row["sources"]),
                 max_tokens=maximum,
                 guard=guard,
-                diagnose=lambda value: "正文包含大量重复内容，保留原文待审"
-                if value["action"] == "post" and operation_output_diagnostics(value["content"])["needs_review"]
-                else None,
+                diagnose=lambda value: (
+                    unbound_source_review(value["content"], row["sources"], value["source_ids"])
+                    or ("正文包含大量重复内容，保留原文待审"
+                        if operation_output_diagnostics(value["content"])["needs_review"] else None)
+                ) if value["action"] == "post" else None,
                 context_data={"public_sources": row["sources"], "reason": "当前账号身份资料已更新"},
             )
             guard()
@@ -625,7 +636,8 @@ class DynamicsDrafterMixin:
                 self.store.execute("UPDATE dynamic_decisions SET generation_continuation_id=? WHERE id=?",
                                    (audit["id"], row["decision_id"]))
                 if audit["state"] == "awaiting_review":
-                    self._status(post_id, "pending_review", "正文诊断尚待审核")
+                    review = unbound_source_review(data["content"], row["sources"], data["source_ids"])
+                    self._status(post_id, "pending_review", review or "正文诊断尚待审核")
 
     def _apply_revision(self, post_id, prepared, text):
         prepared.guard()
