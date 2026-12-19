@@ -52,6 +52,7 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
             runtime.tasks.start()
             runtime.meme_harvester.start()
             runtime.social.start()
+            runtime.fault_mail.start()
             runtime.history_storage.start()
             runtime.backup_rotation.start()
             yield
@@ -62,6 +63,7 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
                         await runtime.backup_rotation.close()
                         await runtime.history_storage.close()
                         await runtime.resources.close()
+                        await runtime.fault_mail.close()
                         await runtime.social.close()
                         await _close_services(runtime, comments, account, dynamics, messages, browsing)
                 except TimeoutError:

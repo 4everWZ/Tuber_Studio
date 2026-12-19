@@ -89,9 +89,42 @@ class Outbox:
         self.check_audit(t, a, audit)
         return draft
 
-    async def send(self, key, body, *, automatic=False):
+    def notice_targets(self, character):
+        owners = self.owner_endpoints(character)
+        return {
+            a["channel"]: (a["binding"], a["epoch"])
+            for a in self.active_accounts()
+            if a["owner"] and a["binding"] and caps(a).mode == "auto"
+            and owners.get((a["platform"], a["owner"])) == a["binding"]
+            and "proactive_direct" in caps(a).capabilities
+        }
+
+    async def notify_owner(self, channel, grant, text, request_id):
+        from .models import Send
+
+        a = self.connected(channel)
+        if self.notice_targets(self.runtime.character).get(channel) != grant:
+            raise ValueError("私人通知授权已变化")
+        with self.store._lock, self.store.db as db:
+            t = self.find_or_create(db, a, "direct", a["owner"])
+        await self.send(t["id"], Send(request_id=request_id, text=text), automatic=True, owner_grant=grant)
+        row = self.store.one(
+            "SELECT state FROM social_messages WHERE thread=? AND direction='out' AND wire_id=?",
+            (t["id"], request_id),
+        )
+        return row["state"] if row else "uncertain"
+
+    async def send(self, key, body, *, automatic=False, owner_grant=None):
         async with self.outgoing[key]:
             t, a = self.conversation(key)
+            def verify_notice():
+                if owner_grant is not None and (
+                    t["scope"] != "direct" or t["peer"] != a["owner"]
+                    or self.notice_targets(self.runtime.character).get(a["channel"]) != owner_grant
+                ):
+                    raise ValueError("私人通知授权已变化")
+
+            verify_notice()
             # Keep the request hash of text-only submissions from previous versions.
             omitted = {key for key in ("meme_id", "voice") if not getattr(body, key)}
             digest = content_hash(body.model_dump(exclude=omitted))
@@ -175,6 +208,7 @@ class Outbox:
 
             def before_send(*, upload=False):
                 nonlocal entered
+                verify_notice()
                 if (
                     entered
                     or closed
