@@ -30,6 +30,10 @@ remotion-studio/out
 !components/song_requests/package-lock.json
 !components/song_requests/helper.cjs
 !components/song_requests/matching.cjs
+!connectors
+!connectors/wechaty
+!connectors/wechaty/bridge.mjs
+!connectors/wechaty/journal.mjs
 !deploy
 !deploy/omni
 !deploy/omni/core_entrypoint.py

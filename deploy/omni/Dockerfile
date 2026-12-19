@@ -73,6 +73,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends nginx-light \
     && rm -rf /var/lib/apt/lists/*
 COPY deploy/omni/workstation.nginx.template deploy/omni/workstation_edge.py ./
+# Importable by the operator's signed-in Wechaty host in the same network namespace.
+COPY connectors/wechaty/bridge.mjs connectors/wechaty/journal.mjs ./connectors/wechaty/
 USER 65532:65532
 
 # The default target remains the workbench used by app-compose.yml.
