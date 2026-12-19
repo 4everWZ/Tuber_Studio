@@ -35,9 +35,12 @@ class DirectMessagesWindowingMixin:
                    FROM dm_inbox i WHERE account_id=? AND character_id=? AND (sent_at>=? OR EXISTS(
                      SELECT 1 FROM dm_recovered_incoming r WHERE r.incoming_id=i.id))
                    AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id)
+                   AND NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id)
+                   AND NOT EXISTS (SELECT 1 FROM dm_drafts own WHERE own.account_id=i.account_id
+                       AND own.character_id=i.character_id AND own.source_kind='message' AND own.source_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_sync_cursors c WHERE c.account_id=i.account_id
                        AND c.character_id=i.character_id AND c.platform_user_id=i.platform_user_id AND c.before_sequence<>0)
-               ) SELECT id,waiting_since FROM newest n WHERE rank=1 AND NOT EXISTS (
+               ) SELECT id,waiting_since,(SELECT max(id) FROM dm_inbox) AS inbox_head FROM newest n WHERE rank=1 AND NOT EXISTS (
                    SELECT 1 FROM dm_drafts d WHERE d.account_id=? AND d.character_id=?
                    AND d.platform=n.platform AND d.platform_user_id=n.platform_user_id
                    AND ((d.source_kind='message' AND d.source_id=n.id) OR
@@ -57,7 +60,7 @@ class DirectMessagesWindowingMixin:
         for candidate in candidates:
             self.enqueue(
                 "message", candidate["id"], automatic=policy["auto_send"], continuous=True,
-                waiting_since=candidate["waiting_since"],
+                waiting_since=candidate["waiting_since"], inbox_head=candidate["inbox_head"],
             )
 
     def _source(self, kind, identity, character):
@@ -165,14 +168,16 @@ class DirectMessagesWindowingMixin:
                 (*scope, draft["id"]),
             )
         }
-        # A closed batch has no outgoing message or delivery receipt. Remember every
-        # source in that batch so it cannot hitch a ride on the next genuine question.
-        claimed.update(
-            item["incoming"] for item in self.store.all(
-                "SELECT j.value AS incoming FROM dm_drafts d, json_each(d.answer_check,'$.reply_incoming_ids') j "
-                "WHERE " + common + " AND d.source_kind='message' AND d.status='closed'", scope,
+        # A merged source is covered even when it was not the primary trigger.
+        # Match only this bounded window, including after the draft body is archived.
+        if incoming:
+            claimed.update(
+                item["incoming_id"] for item in self.store.all(
+                    "SELECT incoming_id FROM dm_draft_coverage WHERE draft_id<>? AND incoming_id IN ("
+                    + ",".join("?" for _ in incoming) + ")",
+                    (draft["id"], *(item["id"] for item in incoming)),
+                )
             )
-        )
         pending = [
             item
             for item in incoming
@@ -293,13 +298,21 @@ class DirectMessagesWindowingMixin:
             raise MessageInputChanged("会话出现新发言，已保留原稿并准备更新回复")
 
     def _newer_incoming(self, draft, source):
+        # Only skip already claimed turns that were known at selection time.
+        # Any later arrival must invalidate the old text even if a sibling entry
+        # point has since drafted its own answer to that new message.
+        trigger = json.loads(draft.get("trigger_source") or "{}")
+        head = trigger.get("inbox_head", 0) if trigger.get("continuous") else 0
         return self.store.one(
             "SELECT i.id,i.message_id FROM dm_inbox i WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? "
             "AND CASE WHEN sequence>0 AND ?>0 THEN sequence>? ELSE (sent_at,i.id)>(?,?) END "
             "AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id) "
+            "AND (i.id>? OR (NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id) "
+            "AND NOT EXISTS (SELECT 1 FROM dm_drafts d WHERE d.account_id=i.account_id "
+            "AND d.character_id=i.character_id AND d.source_kind='message' AND d.source_id=i.id))) "
             "ORDER BY sequence DESC,sent_at DESC,id DESC LIMIT 1",
             (draft["account_id"], draft["character_id"], draft["platform"], draft["platform_user_id"],
-             source["sequence"], source["sequence"], source["sent_at"], source["id"]),
+             source["sequence"], source["sequence"], source["sent_at"], source["id"], head),
         )
 
     def _merge_incoming(self, identity, *, automatic=False):

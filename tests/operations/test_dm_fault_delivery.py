@@ -1,5 +1,6 @@
 """Exercise the actual pre-submit reads and persistent sender without platform traffic."""
 import asyncio
+import json
 import time
 
 import httpx
@@ -52,8 +53,13 @@ async def test_dm_read_failure_is_not_a_silent_review(browsing, monkeypatch, sta
         return db.one("SELECT * FROM operation_send_items WHERE channel='messages' AND source_id=?", (str(identity),))
 
     try:
+        assert pending(), svc._draft_view(draft)
         type(queue).start(queue)
-        await asyncio.wait_for(settled.wait(), 3)
+        signal = asyncio.create_task(settled.wait())
+        done, _ = await asyncio.wait([signal, queue.worker], timeout=3, return_when=asyncio.FIRST_COMPLETED)
+        if queue.worker in done:
+            await queue.worker
+        assert signal in done, pending()
         if status != 200:
             assert not posts
             item = pending()
@@ -82,3 +88,33 @@ async def test_dm_read_failure_is_not_a_silent_review(browsing, monkeypatch, sta
     finally:
         await queue.close()
         await svc.close()
+
+
+async def test_merged_sources_and_older_gap_are_tracked_independently(browsing, monkeypatch):
+    await browsing.set_enabled(True)
+    svc, db = browsing.messages, browsing.store
+    await svc.configure({"enabled": True, "auto_send": False})
+    monkeypatch.setattr(svc, "display_account_id", lambda: "100")
+    monkeypatch.setattr(svc, "_processing_authorized", lambda: True)
+    monkeypatch.setattr(svc, "_inbox_cutoff", lambda _: 0)
+    gap, first, last = [incoming(svc, key=str(i), account_id="100") for i in range(3)]
+    other = incoming(svc, uid="456", key="other", account_id="100")
+    draft = svc.enqueue("message", last, schedule=False)
+    db.execute("UPDATE dm_drafts SET status='closed',answer_check=? WHERE id=?",
+               (json.dumps({"reply_incoming_ids": [first, last, other]}), draft))
+    assert svc.enqueue("message", first, schedule=False) == draft
+    assert not svc.conversation(inbox_id=other)["messages"][0]["draft_id"]
+    messages = svc.conversation(inbox_id=first)["messages"]
+    assert [m["draft_id"] for m in messages] == [None, draft, draft]
+    assert not any(m["settlement"] for m in messages)
+    original = svc.enqueue
+    monkeypatch.setattr(svc, "enqueue", lambda *a, **kw: original(*a, **kw, schedule=False))
+    svc._queue_newest_messages("100")
+    row = db.one("SELECT * FROM dm_drafts WHERE source_id=? AND source_kind='message'", (gap,))
+    source = db.one("SELECT * FROM dm_inbox WHERE id=?", (gap,))
+    assert row and not svc._newer_incoming(row, source)
+    late = incoming(svc, key="later", account_id="100")
+    original("message", late, schedule=False)
+    assert svc._newer_incoming(row, source)["id"] == late
+    assert svc._merge_incoming(row["id"])
+    assert db.one("SELECT status FROM dm_drafts WHERE id=?", (row["id"],))["status"] == "cancelled"

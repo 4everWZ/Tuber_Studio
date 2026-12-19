@@ -545,6 +545,8 @@ export interface MessagesListResponse {
 }
 
 export interface InboxMessage {
+  draft_id?: number | null;
+  settlement?: "operator" | "settled" | null;
   id: number;
   platform?: string;
   platform_user_id?: string;

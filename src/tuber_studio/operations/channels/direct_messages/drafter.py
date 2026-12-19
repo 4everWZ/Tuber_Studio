@@ -20,7 +20,7 @@ from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.control import canonical_intent
-from ...kernel.draft_governance import register_draft, refresh_draft
+from ...kernel.draft_governance import refresh_draft, register_draft
 from ...kernel.feedback import (
     FeedbackPublication,
     generation_view,
@@ -66,6 +66,7 @@ class DirectMessagesDrafterMixin:
         continuous=False,
         managed_handoff=False,
         waiting_since=None,
+        inbox_head=None,
         transaction_owned=False,
     ):
         self._enabled()
@@ -100,6 +101,8 @@ class DirectMessagesDrafterMixin:
                 trigger["handoff_epoch"] = self.operations.policy()["epoch"]
         elif continuous:
             trigger["continuous"] = True
+            if inbox_head is not None:
+                trigger["inbox_head"] = inbox_head
             trigger["waiting_since"] = waiting_since or now
         if automatic and self.operations.policy()["enabled"]:
             trigger["automatic_epoch"] = self.operations.policy()["epoch"]
@@ -112,6 +115,15 @@ class DirectMessagesDrafterMixin:
             ).fetchone()
             if existing:
                 return existing["id"]
+            if kind == "message":
+                covered = self.store.db.execute(
+                    "SELECT draft_id FROM dm_draft_coverage k JOIN dm_drafts d ON d.id=k.draft_id "
+                    "WHERE k.incoming_id=? AND d.account_id=? AND d.character_id=? "
+                    "AND d.platform=? AND d.platform_user_id=? ORDER BY draft_id DESC LIMIT 1",
+                    (identity, account_id, character["id"], source["platform"], source["platform_user_id"]),
+                ).fetchone()
+                if covered:
+                    return covered["draft_id"]
             draft_id = self.store.db.execute(
                 "INSERT INTO dm_drafts(platform,platform_user_id,display_name,source_kind,source_id,character_id,character_version,status,reason,created_at,updated_at,account_id,video_evidence,contact_type,purpose,trigger_source,proposed_text,proposal_identity) VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)",
                 (

@@ -12,6 +12,7 @@ from ...kernel.delivery_faults import install_faults, latest_fault
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
+from .coverage import incoming_states, install_coverage
 from .media import direct_profile
 from .models import IncomingMessage
 from .outreach import contact_state
@@ -117,6 +118,8 @@ class DirectMessagesRepositoryMixin:
             account_id TEXT, character_id TEXT, platform_user_id TEXT, newest INTEGER NOT NULL,
             before_sequence INTEGER NOT NULL, pending_newest INTEGER NOT NULL,
             PRIMARY KEY(account_id,character_id,platform_user_id))""")
+
+        install_coverage(store)
 
     def ingest(self, value, *, sequence=0):
         message = IncomingMessage.model_validate(value).model_dump()
@@ -394,7 +397,7 @@ class DirectMessagesRepositoryMixin:
         return {
             "account_id": account_id,
             "character_id": character["id"],
-            "messages": self._ordered_messages(incoming),
+            "messages": incoming_states(self.store, self._ordered_messages(incoming)),
             "drafts": [
                 self._draft_view(row)
                 for row in self.store.all(
