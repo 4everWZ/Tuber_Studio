@@ -43,9 +43,27 @@
 
 订阅[单聊](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)、群 @ 或[全量群消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)。消息索引用于归并与引用，原始消息 ID 用于被动回复。对同一来源只提交一次，不将过期回复改为主动消息。平台的[消息规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)、[单聊响应](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)与[群聊响应](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)分别约束能否触达和发送结果。断开连接后本机不再受理该账号回调，平台侧凭据仍由开发者管理。
 
+### 工作站回调入口
+
+启用 [社交覆盖文件](../../../deploy/omni/workstation-social.compose.yml) 后，工作站只向宿主机回环地址发布 `http://127.0.0.1:17852/api/v1/operations/social/callbacks/qq`。端口可用部署变量 `TUBER_QQ_CALLBACK_PORT` 调整。将获准使用的公网 HTTPS 站点同一路径代理到这个地址，保留请求体和 QQ 签名头。此地址不加工作台网页前缀。不要公开管理端口。独立入口不接受查询串、其他路径、非 POST 方法或超过 1 MiB 的请求，不向核心转发 Cookie、工作台凭据，也不重试提交。
+
+在「渠道活动 → 社交会话 → 连接与权限 → QQ 机器人」填写 AppID 和 AppSecret。连接成功后，在开放平台登记上述公网 HTTPS 地址、配置允许的事件订阅，最后在工坊按需开启会话权限。离线账号会拒绝回调。仅有本地入口时，平台还不能投递事件。
+
 ## 普通微信号
 
-需要同机、已由号主登录 Aqua 专用普通微信号的 Wechaty 进程。工作站镜像内置模块路径为 `/opt/tuber/connectors/wechaty/bridge.mjs`。宿主与核心需要共享回环网络，例如用单独服务共享核心网络命名空间。镜像不启动未登录的宿主。桥接不提供登录驱动。部署时应在手机和对应适配器分别核对该身份，排除企业微信、客服号和其他账号。只加载经过核实的普通微信适配器。通用 Wechaty 接口无法独立证明账号类型。
+### 工作站托管扫码
+
+1. 在「渠道活动 → 社交会话 → 连接与权限 → 微信独立账号」点「连接账号」。只有这一步会申请二维码。若还在获取，稍后点「检查验证状态」。
+2. 用专用普通微信号扫码并在手机上确认。在工坊点「检查验证状态」，核对微信身份。确认无误后再点一次完成连接，账号不对请取消。配对最长 3 分钟，过期后重新连接。二维码和票据只用于本次配对。
+3. 按「渠道权限」确认已验证的收发范围。扫码不会开通自动外发或授予号主命令权限。宿主退出、重启或换号后需重新连接。断开时工坊先撤销本机授权，再停止对应的宿主会话。手机上的登录设备仍由号主管理。
+
+宿主镜像从 [独立目录](../../../connectors/wechaty/) 的锁文件构建。仅通过专用 Unix 套接字向核心提供控制面和已认证的桥接协议，登录驱动和回执卷与工坊业务库分开。未挂载套接字的部署仍用下方手动方式。宿主不应挂载工坊管理令牌、核心数据卷或 Docker 套接字。
+
+默认使用 [WeChat4U](https://wechaty.js.org/docs/puppet-providers/wechat4u)，能否登录需由微信对具体账号确认。默认提供私聊、群聊非提及接收、主动消息、静图和接收语音的可授权项。没有原生提及 ID 时不能认作被点名。驱动发件未返回可靠消息 ID 时工坊会保留待核对，不能据此再发。不要把文件发送当作原生语音。需要其他能力时可在宿主的私有 Compose 覆盖中将经核验的普通微信 Puppet Service 令牌文件只读挂载到宿主，设置 `PUPPET_SERVICE_TOKEN_FILE` 为容器内路径，并通过 `HOST_CAPABILITIES` 列出实测能力（逗号分隔）。切换前断开旧账号，确认服务商和数据范围，不能仅凭服务名启用语音。托管模式未接入第三方回查服务。
+
+### 自管桥接
+
+需要同机、已由号主登录 Aqua 专用普通微信号的 Wechaty 进程。工作站镜像内置模块路径为 `/opt/tuber/connectors/wechaty/bridge.mjs`。宿主与核心需要共享回环网络，例如用单独服务共享核心网络命名空间。自管模式由号主提供登录驱动。部署时应在手机和对应适配器分别核对该身份，排除企业微信、客服号和其他账号。只加载经过核实的普通微信适配器。通用 Wechaty 接口无法独立证明账号类型。
 
 以下代码放在已登录的宿主项目中，按实际位置导入 [bridge.mjs](../../../connectors/wechaty/bridge.mjs)。离线测试使用 Node 24 及内置 SQLite。每个账号单独指定本机私有数据库文件，密钥使用安全随机生成的 32 字节 base64url 字符串，保留在本机密钥管理中。
 
