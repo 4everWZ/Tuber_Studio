@@ -12,6 +12,7 @@ import { streamBatchPublish } from "@/shared/api/sse";
 import { errorMessage, safeMessage, webCharacterName } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
 import { commentFinished } from "./commentState";
+import { fetchQueueDetail as fetchDetail, isOlderDetail, keyOf, postQueueRowEndpoint as postRowEndpoint } from "./commentQueueActions";
 import { createReplyHandoff } from "./replyHandoff";
 import { VideoContextTreeCard, buildVideoContextTree } from "./VideoContextTreeCard";
 import styles from "./operations.module.css";
@@ -93,10 +94,6 @@ export function queueViewForStatus(status: string | null | undefined): QueueView
   if (status === "send_blocked" || status === "rejected_by_platform") return "blocked";
   if (["pending", "queued", "running", "publishing"].includes(status || "")) return "processing";
   return "history";
-}
-
-function keyOf(row: { channel: string; id: string | number } | null | undefined): string {
-  return row ? `${row.channel}/${row.id}` : "";
 }
 
 function canBatchPublish(row: QueueRow): boolean {
@@ -239,7 +236,7 @@ export function CommentQueueSection({
 
   const [rows, setRows] = useState<QueueRow[]>([]);
   const [total, setTotal] = useState(0);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKeyState] = useState<string | null>(null);
   const [detailRow, setDetailRow] = useState<QueueDetail | null>(null);
   const [detailsByKey, setDetailsByKey] = useState<Record<string, QueueDetail>>({});
   const [contextTasks, setContextTasks] = useState<BrowsingTask[]>([]);
@@ -252,7 +249,12 @@ export function CommentQueueSection({
   const [feedback, setFeedback] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
+  const busyRef = useRef(false);
+  const setBusy = useCallback((value: boolean) => {
+    busyRef.current = value;
+    setBusyState(value);
+  }, []);
   const [refreshingBtn, setRefreshingBtn] = useState(false);
 
   // Edits & cross-page checked drafts
@@ -284,7 +286,7 @@ export function CommentQueueSection({
   const approvalResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
 
   // Meme Picker state
-  const [memePickerOpen, setMemePickerOpen] = useState(false);
+  const [memePickerKey, setMemePickerKey] = useState<string | null>(null);
 
   const delegateRef = useRef(createReplyHandoff());
   const versionRef = useRef(0);
@@ -294,8 +296,12 @@ export function CommentQueueSection({
   const selectionSeqRef = useRef(0);
   const sourceDetailSeqRef = useRef(0);
   const batchScopeRef = useRef<string | null>(null);
-  const selectedKeyRef = useRef<string | null>(selectedKey);
-  selectedKeyRef.current = selectedKey;
+  const selectedKeyRef = useRef<string | null>(null);
+  const setSelectedKey = useCallback((key: string | null) => {
+    selectedKeyRef.current = key;
+    setSelectedKeyState(key);
+  }, []);
+  const detailsRef = useRef<Record<string, QueueDetail>>({});
   const draftEditsRef = useRef(draftEdits);
   draftEditsRef.current = draftEdits;
 
@@ -327,7 +333,7 @@ export function CommentQueueSection({
       setOffset(0);
       setSelectionCleared(false);
     }
-  }, [externalGeneration]);
+  }, [externalGeneration, setSelectedKey]);
 
   // Reset batch scope when generation scope or review view changes
   const scopeKey = useMemo(() => {
@@ -351,19 +357,20 @@ export function CommentQueueSection({
     }
   }, [scopeKey]);
 
-  const fetchDetail = useCallback(async (key: string, signal?: AbortSignal): Promise<QueueDetail> => {
-    const [rawChannel, identity] = key.split("/");
-    const channel = rawChannel as "comments" | "browsing" | "jobs";
-    const detail = await apiGet<
-      "/api/v1/operations/comments/workbench/{channel}/{identity}",
-      QueueDetail
-    >("/api/v1/operations/comments/workbench/{channel}/{identity}", {
-      pathParams: { channel, identity },
-      signal,
-    });
-    if (!signal?.aborted) {
-      setDetailsByKey((prev) => ({ ...prev, [key]: detail }));
-    }
+  const rememberDetail = useCallback((key: string, incoming: QueueDetail): QueueDetail => {
+    const previous = detailsRef.current[key];
+    if (isOlderDetail(incoming, previous)) return previous;
+    // Identical server mentions must retain their references so a concurrent
+    // list/detail refresh cannot reset the user's in-progress mention editor.
+    const detail = {
+      ...incoming,
+      mentions: previous && JSON.stringify(previous.mentions) === JSON.stringify(incoming.mentions)
+        ? previous.mentions : incoming.mentions,
+      pending_mentions: previous && JSON.stringify(previous.pending_mentions) === JSON.stringify(incoming.pending_mentions)
+        ? previous.pending_mentions : incoming.pending_mentions,
+    };
+    detailsRef.current = { ...detailsRef.current, [key]: detail };
+    setDetailsByKey(detailsRef.current);
     return detail;
   }, []);
 
@@ -419,10 +426,11 @@ export function CommentQueueSection({
         : `#comments/${view}`;
       window.history.replaceState(null, "", targetHash);
     }
-  }, [generation, onSelectionCleared, view]);
+  }, [generation, onSelectionCleared, view, setSelectedKey]);
 
   const refreshQueue = useCallback(
-    async (_forceDetail = false) => {
+    async (forceDetail = false, clearedKey?: string) => {
+      if (busyRef.current && !forceDetail) return;
       if (view === "sources") {
         queueAbortRef.current?.abort();
         return;
@@ -432,16 +440,19 @@ export function CommentQueueSection({
       queueAbortRef.current = controller;
       const seq = ++versionRef.current;
       const epoch = viewEpochRef.current;
+      const activeRouteKey = routeKey === clearedKey ? null : routeKey;
+      const wasCleared = selectionCleared || Boolean(clearedKey);
       if (!loaded) setFeedback("正在读取评论记录…");
 
       try {
         let activeView: QueueViewName = view;
         let routedDetail: QueueDetail | null = null;
-        if (routeKey && inferRouteView) {
-          routedDetail = await fetchDetail(routeKey, controller.signal);
+        if (activeRouteKey && inferRouteView) {
+          routedDetail = await fetchDetail(activeRouteKey, controller.signal);
           if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
             return;
           }
+          routedDetail = rememberDetail(activeRouteKey, routedDetail);
           activeView = queueViewForStatus(routedDetail.send_queue?.status || routedDetail.status);
           setView(activeView);
           setInferRouteView(false);
@@ -510,12 +521,13 @@ export function CommentQueueSection({
           prevKey &&
           !currentRow &&
           activeView !== "history" &&
-          (!routeKey || routeKey === prevKey)
+          (!activeRouteKey || activeRouteKey === prevKey)
         ) {
           departedDetail = await fetchDetail(prevKey, controller.signal);
           if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
             return;
           }
+          departedDetail = rememberDetail(prevKey, departedDetail);
           if (commentFinished(departedDetail)) {
             onDraftUpdated?.(departedDetail as unknown as Record<string, unknown>, prevKey);
             keepLocalEdit = draftEditsRef.current.has(prevKey);
@@ -526,13 +538,13 @@ export function CommentQueueSection({
         }
 
         let nextSelected: string | null =
-          routeKey ||
+          activeRouteKey ||
           (keepLocalEdit
             ? prevKey
-            : keyOf(currentRow || (!selectionCleared ? effectiveData.items[0] : null))) ||
+            : keyOf(currentRow || (!wasCleared ? effectiveData.items[0] : null))) ||
           null;
 
-        if (generation && !generation.selectedFirst && !selectionCleared && effectiveData.items.length) {
+        if (generation && !generation.selectedFirst && !wasCleared && effectiveData.items.length) {
           nextSelected = keyOf(effectiveData.items[0]);
           setGeneration((prev) => (prev ? { ...prev, selectedFirst: true } : prev));
         }
@@ -559,7 +571,7 @@ export function CommentQueueSection({
         if (!nextSelected) {
           setDetailRow(null);
           setDetailPlaceholder(
-            selectionCleared
+            wasCleared
               ? "本条已处理，可在「已执行与历史」中查看。请选择下一条记录。"
               : generation
                 ? ["completed", "failed", "cancelled"].includes(effectiveData.task?.status || "")
@@ -575,8 +587,10 @@ export function CommentQueueSection({
           if (seq !== versionRef.current || epoch !== viewEpochRef.current || controller.signal.aborted) {
             return;
           }
-          setDetailRow(detail);
-          setActionMessage(detail.send_queue?.error || detail.error || "");
+          if (selectedKeyRef.current !== nextSelected) return;
+          const latest = rememberDetail(nextSelected, detail);
+          setDetailRow(latest);
+          setActionMessage(latest.send_queue?.error || latest.error || "");
         }
       } catch (err) {
         if (
@@ -598,7 +612,8 @@ export function CommentQueueSection({
       offset,
       generation,
       selectionCleared,
-      fetchDetail,
+      rememberDetail,
+      setSelectedKey,
       refreshTreeContext,
       onViewChanged,
       onDraftUpdated,
@@ -620,7 +635,7 @@ export function CommentQueueSection({
 
   // Handle source comment click preview when view === "sources"
   useEffect(() => {
-    if (view !== "sources") return;
+    if (view !== "sources" || busy) return;
     const seq = ++sourceDetailSeqRef.current;
     if (!sourceCommentPreview) {
       setSelectedKey(null);
@@ -637,10 +652,11 @@ export function CommentQueueSection({
     const key = `comments/${sourceCommentPreview.draft.id}`;
     void fetchDetail(key)
       .then((row) => {
-        if (seq === sourceDetailSeqRef.current) {
+        if (seq === sourceDetailSeqRef.current && !busyRef.current) {
+          const latest = rememberDetail(key, row);
           setSelectedKey(key);
-          setDetailRow(row);
-          setActionMessage(row.send_queue?.error || row.error || "");
+          setDetailRow(latest);
+          setActionMessage(latest.send_queue?.error || latest.error || "");
         }
       })
       .catch((err) => {
@@ -648,9 +664,10 @@ export function CommentQueueSection({
           setFeedback(errorMessage(err));
         }
       });
-  }, [view, sourceCommentPreview, fetchDetail]);
+  }, [view, busy, sourceCommentPreview, rememberDetail, setSelectedKey]);
 
   function handleViewSwitch(nextView: QueueViewName) {
+    if (busyRef.current) return;
     queueAbortRef.current?.abort();
     selectAbortRef.current?.abort();
     versionRef.current += 1;
@@ -677,7 +694,12 @@ export function CommentQueueSection({
   }
 
   async function handleSelectRow(row: QueueRow) {
+    if (busyRef.current) return;
     const id = keyOf(row);
+    if (selectedKeyRef.current === id && keyOf(detailRow) === id && detailRow?.updated_at === row.updated_at) {
+      setRouteKey(id);
+      return;
+    }
     const epoch = viewEpochRef.current;
     selectAbortRef.current?.abort();
     const controller = new AbortController();
@@ -685,11 +707,13 @@ export function CommentQueueSection({
     setSelectionCleared(false);
     setRouteKey(id);
     setSelectedKey(id);
+    setDetailRow(null);
     try {
       const detail = await fetchDetail(id, controller.signal);
-      if (epoch !== viewEpochRef.current || controller.signal.aborted) return;
-      setDetailRow(detail);
-      setActionMessage(detail.send_queue?.error || detail.error || "");
+      if (epoch !== viewEpochRef.current || controller.signal.aborted || selectedKeyRef.current !== id) return;
+      const latest = rememberDetail(id, detail);
+      setDetailRow(latest);
+      setActionMessage(latest.send_queue?.error || latest.error || "");
     } catch (err) {
       if (epoch !== viewEpochRef.current || controller.signal.aborted || isAbortError(err)) {
         return;
@@ -707,75 +731,103 @@ export function CommentQueueSection({
     });
   }
 
-  async function postRowEndpoint(
-    row: QueueDetail,
-    endpoint: string,
-    body?: Record<string, unknown>
-  ): Promise<Record<string, unknown>> {
-    const channel = row.channel || (selectedKey?.split("/")[0] ?? "comments");
-    if (channel === "comments") {
-      if (endpoint === "review") {
-        return apiPost("/api/v1/operations/comments/drafts/{draft_id}/review", {
-          pathParams: { draft_id: Number(row.id) },
-          body: body as never,
-        }) as Promise<Record<string, unknown>>;
+  function clearSavedEdit(key: string) {
+    setDraftEdits((prev) => {
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  }
+
+  async function performRowAction(
+    row: QueueRow,
+    labelText: string,
+    handler: () => Promise<Record<string, unknown> | void>,
+    successText?: string,
+    clearEdits = true,
+    propagateError = false
+  ): Promise<boolean> {
+    if (busyRef.current) return false;
+    const key = keyOf(row);
+    const epoch = viewEpochRef.current;
+    setBusy(true);
+    queueAbortRef.current?.abort();
+    selectAbortRef.current?.abort();
+    versionRef.current += 1;
+    setActionMessage(`${labelText}中…`);
+    setFeedback(`${labelText}中…`);
+
+    let result: Record<string, unknown> | void = undefined;
+    let actionError = "";
+    let readError = "";
+    let clearedKey: string | undefined;
+    try {
+      try {
+        result = await handler();
+        if (clearEdits) clearSavedEdit(key);
+      } catch (err) {
+        actionError = errorMessage(err);
       }
-      if (endpoint === "publish") {
-        return apiPost("/api/v1/operations/comments/drafts/{draft_id}/publish", {
-          pathParams: { draft_id: Number(row.id) },
-        }) as Promise<Record<string, unknown>>;
+
+      // A mutation response may be a raw draft row. Read the canonical workbench
+      // projection before releasing controls that submit its version or image.
+      try {
+        const updated = rememberDetail(key, await fetchDetail(key));
+        setRows((prev) => prev.map((item) => keyOf(item) === key ? { ...item, ...updated } : item));
+        setCheckedDrafts((prev) => {
+          if (!prev.has(key) || actionError) return prev;
+          const next = new Map(prev);
+          if (commentFinished(updated)) next.delete(key);
+          else next.set(key, updated);
+          return next;
+        });
+        onDraftUpdated?.(updated as unknown as Record<string, unknown>, key);
+        if (selectedKeyRef.current === key && epoch === viewEpochRef.current) {
+          if (commentFinished(updated) && !actionError) {
+            clearSavedEdit(key);
+            clearProcessedSelection();
+            clearedKey = key;
+          } else {
+            setDetailRow(updated);
+            setActionMessage(updated.send_queue?.error || updated.error || "");
+          }
+        }
+      } catch (err) {
+        readError = `草稿状态读取失败 · ${errorMessage(err)}`;
+        if (selectedKeyRef.current === key) setDetailRow(null);
       }
-      return apiPost("/api/v1/operations/comments/drafts/{draft_id}/copy", {
-        pathParams: { draft_id: Number(row.id) },
-      }) as Promise<Record<string, unknown>>;
+
+      await refreshQueue(true, clearedKey);
+      const status = String(result?.status || "");
+      const statusDoneMsg =
+        status === "published" ? "已发送" :
+        status === "publish_uncertain" ? "发布结果待核对" :
+        status === "rejected" ? "已退回，草稿已保存。" : "";
+      setFeedback(actionError || readError || successText || statusDoneMsg);
+      if (actionError && propagateError) throw new Error(actionError);
+      return !actionError;
+    } finally {
+      setBusy(false);
     }
-    if (endpoint === "review") {
-      return apiPost("/api/v1/operations/intents/{identity}/review", {
-        pathParams: { identity: row.id },
-        body: body as never,
-      }) as Promise<Record<string, unknown>>;
-    }
-    return apiPost("/api/v1/operations/intents/{identity}/publish", {
-      pathParams: { identity: row.id },
-    }) as Promise<Record<string, unknown>>;
   }
 
   async function handleQuickBranchReview(row: QueueRow, action: "approve" | "reject") {
-    if (busy || row.channel === "jobs") return;
-    const key = keyOf(row);
-    setBusy(true);
-    versionRef.current += 1;
-    setFeedback(action === "approve" ? "正在保存审核通过…" : "正在拒绝草稿…");
-    try {
-      const detail = detailsByKey[key] || (await fetchDetail(key));
-      const body: Record<string, unknown> =
-        action === "approve"
-          ? {
-              action: "approve",
-              text: draftEdits.get(key) ?? detail.text ?? "",
-              updated_at: detail.updated_at ?? row.updated_at,
-              expected_image: detail.illustration ?? row.illustration ?? null,
-            }
-          : { action: "reject" };
-      const result = await postRowEndpoint(detail, "review", body);
-      const updated = result && result.status ? { ...detail, ...result } : detail;
-      onDraftUpdated?.(updated as unknown as Record<string, unknown>, key);
-      setDraftEdits((prev) => {
-        const next = new Map(prev);
-        next.delete(key);
-        return next;
-      });
-      if (commentFinished(updated as { status?: string }) && selectedKeyRef.current === key) {
-        clearProcessedSelection();
-      }
-      setBusy(false);
-      await refreshQueue(true);
-      setFeedback(action === "approve" ? "已保存，草稿审核通过。" : "已退回，草稿已保存。");
-    } catch (err) {
-      setBusy(false);
-      await refreshQueue(true);
-      setFeedback(errorMessage(err));
-    }
+    if (row.channel === "jobs") return;
+    await performRowAction(row, action === "approve" ? "审核通过" : "拒绝", async () => {
+      const key = keyOf(row);
+      const cached = detailsRef.current[key];
+      const detail = cached && cached.updated_at === row.updated_at ? cached : await fetchDetail(key);
+      if (detail.updated_at !== row.updated_at) throw new Error("草稿版本已变化，请刷新");
+      const body: Record<string, unknown> = {
+        action,
+        updated_at: detail.updated_at,
+        ...(action === "approve" ? {
+          text: draftEditsRef.current.get(key) ?? detail.text ?? "",
+          expected_image: detail.illustration ?? row.illustration ?? null,
+        } : {}),
+      };
+      return postRowEndpoint(detail, "review", body);
+    }, action === "approve" ? "已保存，草稿审核通过。" : "已退回，草稿已保存。");
   }
 
   const videoTree = useMemo(
@@ -796,51 +848,11 @@ export function CommentQueueSection({
     labelText: string,
     handler: () => Promise<Record<string, unknown> | void>,
     successText?: string,
-    clearEdits = true
-  ) {
-    if (busy || !detailRow || !selectedKey) return;
-    const key = selectedKey;
-    const rowSnapshot = detailRow;
-    setBusy(true);
-    versionRef.current += 1;
-    setActionMessage(`${labelText}中…`);
-    setFeedback(`${labelText}中…`);
-    try {
-      const result = await handler();
-      const updated = result && result.status ? { ...rowSnapshot, ...result } : rowSnapshot;
-      onDraftUpdated?.(updated as unknown as Record<string, unknown>, key);
-      if (clearEdits) {
-        setDraftEdits((prev) => {
-          const next = new Map(prev);
-          next.delete(key);
-          return next;
-        });
-      }
-      if (commentFinished(updated as { status?: string }) && selectedKeyRef.current === key) {
-        setDraftEdits((prev) => {
-          const next = new Map(prev);
-          next.delete(key);
-          return next;
-        });
-        clearProcessedSelection();
-      }
-      setBusy(false);
-      await refreshQueue(true);
-      const statusStr = String((result as { status?: string } | undefined)?.status || "");
-      const statusDoneMsg =
-        statusStr === "published"
-          ? "已发送"
-          : statusStr === "publish_uncertain"
-            ? "发布结果待核对"
-            : statusStr === "rejected"
-              ? "已退回，草稿已保存。"
-              : "";
-      setFeedback(successText || statusDoneMsg);
-    } catch (err) {
-      setBusy(false);
-      await refreshQueue(true);
-      setFeedback(errorMessage(err));
-    }
+    clearEdits = true,
+    propagateError = false
+  ): Promise<boolean> {
+    if (!detailRow || !selectedKey || selectedKeyRef.current !== keyOf(detailRow)) return false;
+    return performRowAction(detailRow, labelText, handler, successText, clearEdits, propagateError);
   }
 
   async function handleBatchToggleAll() {
@@ -976,8 +988,8 @@ export function CommentQueueSection({
     } catch (err) {
       setBatchProgress(errorMessage(err));
     } finally {
-      setBusy(false);
       await refreshQueue(true);
+      setBusy(false);
     }
   }
 
@@ -1032,8 +1044,8 @@ export function CommentQueueSection({
     } catch (err) {
       setBatchProgress(errorMessage(err));
     } finally {
-      setBusy(false);
       await refreshQueue(true);
+      setBusy(false);
     }
   }
 
@@ -1102,8 +1114,8 @@ export function CommentQueueSection({
     } catch (err) {
       setBatchProgress(errorMessage(err));
     } finally {
-      setBusy(false);
       await refreshQueue(true);
+      setBusy(false);
     }
   }
 
@@ -1193,6 +1205,7 @@ export function CommentQueueSection({
                 name="queue-status"
                 value={val}
                 checked={view === val}
+                disabled={busy}
                 onChange={() => handleViewSwitch(val)}
               />
               <span>{label}</span>
@@ -1215,6 +1228,7 @@ export function CommentQueueSection({
             <button
               id="queue-show-all"
               type="button"
+              disabled={busy}
               onClick={() => {
                 setGeneration(null);
                 onShowAll?.();
@@ -1541,7 +1555,7 @@ export function CommentQueueSection({
                   <button
                     id="queue-prev"
                     type="button"
-                    disabled={offset <= 0}
+                    disabled={busy || offset <= 0}
                     onClick={() => {
                       setSelectedKey(null);
                       setDetailRow(null);
@@ -1554,7 +1568,7 @@ export function CommentQueueSection({
                   <button
                     id="queue-next"
                     type="button"
-                    disabled={offset + rows.length >= total}
+                    disabled={busy || offset + rows.length >= total}
                     onClick={() => {
                       setSelectedKey(null);
                       setDetailRow(null);
@@ -1716,33 +1730,15 @@ export function CommentQueueSection({
                   <MentionLinksAndEditor
                     mentions={detailRow.mentions}
                     pending={detailRow.pending_mentions}
-                    editable={editable}
-                    onSave={async (mentions: MentionSaveItem[]) => {
-                      if (busy) return;
-                      setBusy(true);
-                      try {
-                        await postRowEndpoint(detailRow, "review", {
-                          action: "edit",
-                          text: currentEditorText,
-                          updated_at: detailRow.updated_at,
-                          mentions,
-                        });
-                        if (selectedKey) {
-                          setDraftEdits((prev) => {
-                            const next = new Map(prev);
-                            next.delete(selectedKey);
-                            return next;
-                          });
-                        }
-                        setBusy(false);
-                        await refreshQueue(true);
-                        setFeedback("提及已保存，草稿待审核。");
-                      } catch (err) {
-                        setFeedback(errorMessage(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    editable={editable && !busy}
+                    onSave={(mentions: MentionSaveItem[]) =>
+                      runRowAction("保存提及", () => postRowEndpoint(detailRow, "review", {
+                        action: "edit",
+                        text: currentEditorText,
+                        updated_at: detailRow.updated_at,
+                        mentions,
+                      }), "提及已保存，草稿待审核。").then(() => undefined)
+                    }
                   />
 
                   <div className="actions" style={{ marginBlock: 12 }}>
@@ -1755,7 +1751,7 @@ export function CommentQueueSection({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => setMemePickerOpen(true)}
+                              onClick={() => setMemePickerKey(selectedKey)}
                             >
                               选择配图
                             </button>
@@ -2129,17 +2125,18 @@ export function CommentQueueSection({
 
       {/* Meme Picker for Comment Illustration */}
       <MemePickerModal
-        open={memePickerOpen}
+        open={Boolean(memePickerKey)}
         selectedAssetId={imageRef?.asset_id}
         title="选择评论配图"
         description="选图后与正文一同送审。"
         showSources
         accept={ACCEPT_ALL_MEMES}
-        onClose={() => setMemePickerOpen(false)}
+        onClose={() => setMemePickerKey(null)}
         onSelect={async (_id, asset) => {
-          setMemePickerOpen(false);
-          if (!detailRow || !asset) return;
-          await postRowEndpoint(detailRow, "review", {
+          if (!detailRow || !asset || !memePickerKey || memePickerKey !== selectedKeyRef.current) {
+            throw new Error("草稿已变化，请重新选图。");
+          }
+          const success = await runRowAction("保存配图", () => postRowEndpoint(detailRow, "review", {
             action: "edit",
             text: currentEditorText,
             image_ref: {
@@ -2147,15 +2144,8 @@ export function CommentQueueSection({
               sha256: (asset as { sha256?: string }).sha256,
             },
             updated_at: detailRow.updated_at,
-          });
-          if (selectedKey) {
-            setDraftEdits((prev) => {
-              const next = new Map(prev);
-              next.delete(selectedKey);
-              return next;
-            });
-          }
-          await refreshQueue(true);
+          }), undefined, true, true);
+          if (!success) throw new Error("配图未保存，请核对草稿状态。");
         }}
       />
     </section>

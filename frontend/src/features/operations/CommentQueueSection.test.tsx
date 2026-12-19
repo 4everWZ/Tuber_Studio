@@ -202,6 +202,83 @@ describe("CommentQueueSection", () => {
     expect(screen.getByLabelText("草稿正文")).toHaveValue("改写后的评论回复");
   });
 
+  it("keeps save and publish locked until each versioned readback completes after saving mentions", async () => {
+    const user = userEvent.setup();
+    let currentDetail = makeQueueDetail("10", {
+      text: "给 @珊瑚 的回复",
+      pending_mentions: [{ label: "@珊瑚" }],
+      updated_at: 100,
+    });
+    const writes: { action: string; version?: number }[] = [];
+    let releaseRead: (() => void) | undefined;
+    let holdRead = false;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/operations/comments/workbench?view=review")) {
+        return jsonResponse({
+          items: currentDetail.status === "published" ? [] : [currentDetail],
+          total: currentDetail.status === "published" ? 0 : 1,
+          offset: 0,
+        });
+      }
+      if (url.endsWith("/workbench/comments/10")) {
+        if (holdRead) {
+          holdRead = false;
+          await new Promise<void>((resolve) => { releaseRead = resolve; });
+        }
+        return jsonResponse({ ...currentDetail, id: 10, channel: undefined });
+      }
+      if (url.endsWith("/drafts/10/review")) {
+        const body = JSON.parse(String(init?.body));
+        writes.push({ action: body.action, version: body.updated_at });
+        if (body.updated_at !== currentDetail.updated_at) {
+          return jsonResponse({ detail: "草稿版本已变化，请刷新" }, 400);
+        }
+        currentDetail = {
+          ...currentDetail,
+          status: body.action === "approve" ? "approved" : "pending_review",
+          text: body.text ?? currentDetail.text,
+          updated_at: currentDetail.updated_at! + 1,
+          ...(body.mentions ? {
+            mentions: [{ uid: "75", name: "珊瑚" }],
+            pending_mentions: [],
+          } : {}),
+        };
+        holdRead = true;
+        return jsonResponse({ id: 10, status: currentDetail.status, updated_at: currentDetail.updated_at });
+      }
+      if (url.endsWith("/drafts/10/publish")) {
+        writes.push({ action: "publish" });
+        expect(currentDetail.status).toBe("approved");
+        currentDetail = { ...currentDetail, status: "published", updated_at: currentDetail.updated_at! + 1 };
+        return jsonResponse(currentDetail);
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<CommentQueueSection initialView="review" />);
+    await screen.findByLabelText("草稿正文");
+    await user.click(screen.getByText("编辑 @"));
+    await user.type(screen.getByLabelText("B 站 UID 或昵称"), "75");
+    await user.click(screen.getByRole("button", { name: "保存提及" }));
+    await waitFor(() => expect(releaseRead).toBeDefined());
+    expect(screen.getByRole("button", { name: /^保存$/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^发布$/ })).toBeDisabled();
+    releaseRead!();
+    releaseRead = undefined;
+    await waitFor(() => expect(screen.getByRole("button", { name: /^保存$/ })).toBeEnabled());
+    expect(screen.getByRole("link", { name: "@珊瑚" })).toHaveAttribute("href", "https://space.bilibili.com/75");
+    await user.click(screen.getByRole("button", { name: /^保存$/ }));
+    await waitFor(() => expect(releaseRead).toBeDefined());
+    expect(screen.getByRole("button", { name: /^发布$/ })).toBeDisabled();
+    releaseRead!();
+    await waitFor(() => expect(screen.getByRole("button", { name: /^发布$/ })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /^发布$/ }));
+    await waitFor(() => expect(writes).toEqual([
+      { action: "edit", version: 100 }, { action: "approve", version: 101 }, { action: "publish" },
+    ]));
+  });
+
   it("attaches selected artwork via MemePickerModal", async () => {
     const user = userEvent.setup();
     const requests: Array<{ url: string; method: string; body: unknown }> = [];
@@ -216,7 +293,7 @@ describe("CommentQueueSection", () => {
         requests.push({ url, method, body });
 
         if (url.startsWith("/api/v1/operations/comments/workbench?view=review")) {
-          return jsonResponse({ items: [makeQueueRow("10")], offset: 0, total: 1 });
+          return jsonResponse({ items: [currentDetail], offset: 0, total: 1 });
         }
         if (url === "/api/v1/operations/comments/workbench/comments/10") {
           return jsonResponse(currentDetail);
@@ -228,7 +305,15 @@ describe("CommentQueueSection", () => {
           });
         }
         if (url === "/api/v1/operations/comments/drafts/10/review" && method === "POST") {
-          currentDetail = { ...currentDetail, illustration: body.image_ref };
+          if (body.updated_at !== currentDetail.updated_at) {
+            return jsonResponse({ detail: "草稿版本已变化，请刷新" }, 400);
+          }
+          currentDetail = {
+            ...currentDetail,
+            illustration: body.image_ref ?? currentDetail.illustration,
+            status: body.action === "approve" ? "approved" : "pending_review",
+            updated_at: currentDetail.updated_at! + 1,
+          };
           return jsonResponse(currentDetail);
         }
         return jsonResponse({});
@@ -262,6 +347,16 @@ describe("CommentQueueSection", () => {
             (r.body as { image_ref?: { asset_id?: string } }).image_ref?.asset_id === "meme-smile"
         )
       ).toBe(true);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^通过$/ })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /^通过$/ }));
+    await waitFor(() => {
+      expect(requests.find((request) => request.url.endsWith("/drafts/10/review") &&
+        (request.body as { action?: string }).action === "approve")?.body).toMatchObject({
+        updated_at: 1700000101,
+        expected_image: { asset_id: "meme-smile" },
+      });
+      expect(currentDetail.status).toBe("approved");
     });
   });
 
