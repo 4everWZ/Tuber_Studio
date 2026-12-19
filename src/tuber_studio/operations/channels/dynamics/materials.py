@@ -21,7 +21,53 @@ __all__ = [
     "recorded_source_links",
     "reflections",
     "source_links",
+    "auto_material_review",
 ]
+
+
+# A watched item establishes a read, never a count of complete playbacks.
+# Diagnose only explicit first-person past counts, outside attributed quotations.
+_PLAYBACK_COUNT = re.compile(
+    r"我[^我你他她它谁，。；！：？、\n,.!?:;「」『』“”\x22]{0,12}"
+    r"(?:看|听|播放|重播)(?:了|过)\s*[零一二两三四五六七八九十百千\d]+\s*(?:遍|次)"
+)
+_QUOTED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+
+
+def auto_material_review(draft, sources):
+    """Check the cited material, without restricting standalone thoughts or editing the text."""
+    selected = set(draft.get("source_ids") or ())
+    content = draft["content"]
+    items = [s for s in sources if s.get("id") in selected and not s.get("fictional")]
+    if any(s.get("type") in {"watched_video", "video_watch"} or s.get("event_kind") == "watched_video"
+           for s in items) and _PLAYBACK_COUNT.search(_QUOTED.sub("。", content)):
+        return "已读素材无法核实正文自述的播放次数，保留原稿待审"
+
+    # Different floors on the same work already share a subject. For separate
+    # works, check that at least one sentence carries evidence from each.
+    resources = {
+        item["id"]: published_reply_resource(item) or (item.get("video") or {}).get("bvid") or item["id"]
+        for item in items if item.get("type") in {
+            "watched_video", "video_watch", "published_reply", "public_comment", "closeout_event",
+        }
+    }
+    anchors = {key: set() for key in resources.values()}
+    if len(anchors) < 2:
+        return None
+    sentences = list(re.finditer(r"[^。！？!?\n]+", content))
+    for point in draft.get("points") or ():
+        quote = point.get("text")
+        if not quote or (start := content.find(quote)) < 0:
+            continue
+        for sid in point.get("source_ids") or ():
+            if sid in resources:
+                anchors[resources[sid]].update(
+                    i for i, part in enumerate(sentences)
+                    if part.start() < start + len(quote) and start < part.end()
+                )
+    if not set.intersection(*anchors.values()):
+        return "多份素材分别有出处，但未标出共同观点所在的正文片段，保留原稿待审"
+    return None
 
 
 def public_reads(store, account, character, bound_ids, query=None):

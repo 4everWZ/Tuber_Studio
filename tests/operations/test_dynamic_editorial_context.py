@@ -16,7 +16,52 @@ from tuber_studio.operations.channels.dynamics.dedup import (
     guard_auto_dynamic,
     recent_consumed_source_ids,
 )
-from tuber_studio.operations.channels.dynamics.turns import _verify_draft_sources
+from tuber_studio.operations.channels.dynamics.turns import _format_dynamic_sources, _verify_draft_sources
+
+
+def test_closeout_projects_action_without_attributing_a_public_reply_to_its_recipient():
+    event = {"type": "closeout_event", "text": "鼓点在隧道里接成了轮唱", "reference": {"author_name": "另一位听众"}}
+    reply, liked, watched = (
+        _format_dynamic_sources([event | {"event_kind": kind}])
+        for kind in ("public_reply", "confirmed_like", "watched_video")
+    )
+    assert "已公开回复的讨论" in reply and "另一位听众" not in reply
+    assert "点赞对象" in liked and "另一位听众" not in liked
+    assert "观看素材" in watched and "另一位听众" in watched
+    assert all(event["text"] in context for context in (reply, liked, watched))
+
+
+@pytest.mark.parametrize("caption,review", [
+    ("我倒回去看了两遍，终于对上了。", True),
+    ("我又听了 3 次。", True),
+    ("“我看了两遍”是作者的原话。", False),
+    ("鼓手敲了三次，我想再看两遍。", False),
+    ("我觉得他看了两遍。", False),
+])
+def test_watch_material_does_not_establish_personal_playback_counts(service, caption, review):
+    item = {"id": "one", "type": "watched_video"}
+    data = {"action": "post", "content": caption, "source_ids": ["one"]}
+    def check(material):
+        return guard_auto_dynamic(service.store, data, account_id="acct", character_id="role", sources=[material])
+    assert bool(check(item).get("source_review")) == review
+    assert not check(item | {"type": "fictional_life_event", "fictional": True}).get("source_review")
+    assert not check(item | {"id": "other"}).get("source_review")
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_automatic_roundup_needs_a_shared_point_between_unrelated_resources(service, linked):
+    sources = [
+        {"type": "public_comment", "id": str(n), "reference": {"resource": "second" if n == 2 else "first"}}
+        for n in range(3)
+    ]
+    points = [{"source_ids": [str(n)], "text": text} for n, text in enumerate(("鼓声", "隧道", "礼堂"))]
+    data = {"action": "post", "content": "鼓声真脆。隧道比礼堂的回声慢。" if linked else "鼓声真脆。隧道好长。礼堂开门了。",
+            "source_ids": ["0", "1", "2"], "points": points}
+    def check():
+        return guard_auto_dynamic(service.store, data, account_id="a", character_id="c", sources=sources)
+    assert bool(check().get("source_review")) == (not linked)
+    sources[2]["reference"]["resource"] = "first"
+    assert not check().get("source_review")
 
 
 def _skip():
@@ -133,7 +178,7 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
     assert browsing.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 1
 
 
-@pytest.mark.parametrize("case", ["unbound", "selected", "none"])
+@pytest.mark.parametrize("case", ["unbound", "selected", "none", "count", "roundup"])
 async def test_closeout_cites_selected_events_before_automatic_delivery(browsing, monkeypatch, case):
     browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
     await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
@@ -141,18 +186,23 @@ async def test_closeout_cites_selected_events_before_automatic_delivery(browsing
     start = time.time() - 1800
     earlier, current = "BV1HVsm6KEWp", "BV1d8pU6xEZX"
     caption = "《盐水实验》提醒我先把盐溶完。"
-    if case == "unbound":
+    if case in {"unbound", "roundup"}:
         caption += "另外，《星空观测》也挺好看。"
+    if case == "count":
+        caption += "我盯着看了两遍才反应过来。"
     sent = []
 
     async def respond(inputs, **options):
         packet = json.dumps(inputs, ensure_ascii=False)
         assert f"watch:{current}" in packet and f"watch:{earlier}" in packet
+        assert "观看素材" in packet
         assert options["tool_choice"] == "required"
         if case == "unbound":
             return ResponseTurn("raw", (), caption, {})
         sources = [{"source_id": f"watch:{current}", "source_excerpt": "盐水实验",
-                    "caption_excerpt": "盐水实验"}] if case == "selected" else []
+                    "caption_excerpt": "盐水实验"}] if case in {"selected", "count", "roundup"} else []
+        if case == "roundup":
+            sources.append({"source_id": f"watch:{earlier}", "source_excerpt": "星空观测", "caption_excerpt": "星空观测"})
         return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": caption, "sources": sources,
         }),), "", {})
@@ -178,8 +228,9 @@ async def test_closeout_cites_selected_events_before_automatic_delivery(browsing
         return
     post = browsing.dynamics._post(run["dynamic_id"])
     assert post["content"] == caption
-    if case == "unbound":
-        assert run["dynamic_status"] == "review" and "回执" in post["error"]
+    if case in {"unbound", "count", "roundup"}:
+        assert run["dynamic_status"] == "review"
+        assert {"unbound": "回执", "count": "次数", "roundup": "共同观点"}[case] in post["error"]
         assert not post["attempted_at"] and not sent
     else:
         assert sent == [post["id"]] and not post["error"]
