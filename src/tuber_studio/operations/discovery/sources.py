@@ -356,7 +356,8 @@ class BackgroundDiscovery:
         for row in rows:
             key = (row["bvid"], row["signature"])
             if key not in grouped:
-                recovered = current_status.get(row["bvid"]) in {
+                latest = current_status.get(row["bvid"])
+                recovered = latest in {
                     "selected",
                     "viewed_without_comment",
                     "comments_checked",
@@ -368,7 +369,7 @@ class BackgroundDiscovery:
                     + (f"/{row['task_id']}" if row["task_id"] else ""),
                     "bvid": row["bvid"],
                     "kind": "failure",
-                    "status": "recovered" if recovered else "retry_wait",
+                    "status": "recovered" if recovered else "skipped" if latest == "skipped" else "retry_wait",
                     "error": row["error"],
                     "reason": row["error"],
                     "updated_at": row["updated_at"],

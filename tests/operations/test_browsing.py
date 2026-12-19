@@ -705,7 +705,12 @@ async def test_discovery_defers_failed_attempt_then_continues_other_videos(brows
     assert len(failures) == 1
     assert failures[0]["occurrences"] == failed_reads
     assert failures[0]["error"]
-    assert failures[0]["status"] == ("retry_wait" if failed_reads == 3 else "recovered")
+    expected = "skipped" if failed_reads == 3 else "recovered"
+    assert failures[0]["status"] == expected
+    records = browsing.discovery.records()
+    for key in ("issues", "issue_history"):
+        alert, = [entry for entry in records[key] if entry.get("bvid") == first]
+        assert (alert["status"], alert["severity"], alert["occurrences"]) == (expected, "warning", failed_reads)
 
 
 async def test_discovery_unknown_receipt_only_reads_original_and_keeps_publishing(browsing, monkeypatch):

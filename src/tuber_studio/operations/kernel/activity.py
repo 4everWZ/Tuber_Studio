@@ -944,7 +944,7 @@ def issue_history(browsing, issues):
             issue
             | {
                 "unread_occurrences": count,
-                "severity": "warning" if issue.get("status") in {"retry_wait", "recovered"} else "error",
+                "severity": "warning" if issue.get("status") in {"retry_wait", "recovered", "skipped"} else "error",
             }
         )
     return result
