@@ -122,7 +122,7 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
     vi.useRealTimers();
     clearDirtyRegistry();
     localStorage.removeItem(DISPLAY_TIMEZONE_STORAGE_KEY);
-    setDisplayTimezone("");
+    act(() => { setDisplayTimezone(""); });
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -403,6 +403,12 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
       if (url === "/api/v1/system/retention") {
         return jsonResponse({ days: 30, enabled: true });
       }
+      if (url === "/api/v1/system/history-storage") {
+        return jsonResponse({
+          automatic: true, hot_days: 7, database_bytes: 4096, reusable_bytes: 0, wal_bytes: 0,
+          items: [], last_run: null, error: null, busy: false,
+        });
+      }
       return jsonResponse({});
     });
     vi.stubGlobal("fetch", fetchSpy);
@@ -418,6 +424,8 @@ describe("RetentionPanel, CachePanel & OverviewPage", () => {
     });
     expect(container.querySelector("#overview-queue")?.textContent).toBe("2");
     expect(container.querySelector("#overview-player")?.textContent).toBe("已连接");
+    expect(container.querySelector("#history-storage-panel")).toHaveTextContent("最近 7 天");
+    expect(container.querySelector("#retention-panel")).not.toContainElement(container.querySelector("#history-storage-panel"));
 
     // Live compact
     fireEvent.click(container.querySelector("#compact-live")!);

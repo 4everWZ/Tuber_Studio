@@ -4,6 +4,7 @@ import { useAppSession, type ContextStatusSnapshot } from "@/shared/hooks/useApp
 import { label, list, occupancyText, tokenCount } from "@/shared/lib/display";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import { CachePanel } from "./CachePanel";
+import { HistoryStoragePanel } from "./HistoryStoragePanel";
 import styles from "./OverviewPage.module.css";
 import { RetentionPanel } from "./RetentionPanel";
 import type { VoiceOptionSummary } from "./types";
@@ -179,6 +180,7 @@ export function OverviewPage() {
       </div>
 
       <CachePanel className={styles.groupSpacer} />
+      <HistoryStoragePanel />
 
       <article className={`win-group-box ${styles.groupSpacer}`}>
         <div className="win-group-title">对话上下文管理与压缩诊断</div>

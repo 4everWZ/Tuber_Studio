@@ -44,3 +44,34 @@
   border-radius: 8px;
   background: #ffffff;
 }
+
+.storageRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-block: 12px;
+  border-top: 1px solid var(--win-border-light);
+  overflow-wrap: anywhere;
+}
+
+.storageRow h3,
+.storageRow p {
+  margin: 0;
+}
+
+.storageRow h3 {
+  font-size: 1rem;
+  margin-bottom: 4px;
+}
+
+.storageRow .prunePreview {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--danger-bg);
+}
