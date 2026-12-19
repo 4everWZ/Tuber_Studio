@@ -1,6 +1,10 @@
 """Cross-entry retirement only changes unsubmitted autonomous drafts."""
 
+import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
 
 import pytest
 
@@ -164,3 +168,26 @@ def test_public_dynamic_and_comment_share_atomic_claim_but_new_question_can_cont
     answer = Interaction(store).decide(**scope, channel="comment", resource="BV2", thread="2", actor="99", event="q",
                                       text="请问这是什么意思？", reply=body, signals={"question": True})
     assert claim("new-question", "comments", "BV2", answer.id)
+
+
+def test_two_connections_can_only_keep_one_exact_active_draft(settings):
+    app = create_app(settings)
+    store = app.state.store
+    character = store.character()["id"]
+    gate = Barrier(2)
+
+    def insert(_):
+        with closing(sqlite3.connect(settings.runtime / "studio.sqlite3", timeout=5)) as db, db:
+            db.row_factory = sqlite3.Row
+            gate.wait(timeout=5)
+            db.execute("BEGIN IMMEDIATE")
+            post = _insert_dynamic(db, character, "同一个确切的来源与正文")
+            return register_draft(db, "dynamics", post, autonomous=True)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(insert, range(2)))
+        assert results.count(True) == 1 and results.count(False) == 1
+        assert {row["status"] for row in store.all("SELECT status FROM dynamic_posts")} == {"pending_review", "duplicate"}
+    finally:
+        store.close()

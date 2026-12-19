@@ -117,7 +117,9 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         row = self._draft_source(draft_id)
         if not row:
             raise ValueError("草稿不存在")
-        if row["status"] in {"closed", "archived"}:
+        if row["status"] == "archived":
+            raise ValueError("草稿已归并，请查看处理记录和替代稿")
+        if row["status"] == "closed":
             raise ValueError("本次互动已自然收尾")
         if row["status"] in {"published", "publishing", "publish_uncertain", "private_handoff", "operator_replied"}:
             raise ValueError("这条回复已提交，可查看平台回执")

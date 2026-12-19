@@ -176,6 +176,8 @@ def safe_retired(db, record, row):
         return False
     if row["receipt"] or row["account_id"] != record["account_id"] or row["character_id"] != record["character_id"]:
         return False
+    if _source(db, channel, row) != (record["audience"], record["source_key"]):
+        return False
     replacement = _row(db, record["replacement_channel"], record["replacement_id"]) if record["replacement_channel"] else None
     return bool(replacement and replacement["account_id"] == record["account_id"] and
                 replacement["character_id"] == record["character_id"] and not _protected(db, channel, row))
