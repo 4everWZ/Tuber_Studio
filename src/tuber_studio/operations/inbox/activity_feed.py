@@ -354,14 +354,21 @@ class ActivityFeedCollector:
         runtime = getattr(self.browsing, "runtime", None)
         relationships = getattr(runtime, "relationships", None) if runtime is not None else None
 
+        async def read(method, *args, scope="", **kwargs):
+            if reader := getattr(self.browsing, "_read", None):
+                return await reader(
+                    method, *args, pipeline="inbox", read_scope=scope, scope_account=account_id, **kwargs,
+                )
+            return await method(*args, **kwargs)
+
         unread: dict[str, int] = {}
         prev_unread = self._last_unread.get(account_id)
         if hasattr(adapter, "unread_counts"):
             try:
-                unread = await adapter.unread_counts()
+                unread = await read(adapter.unread_counts)
             except Exception:
-                unread = {}
-        self._last_unread[account_id] = {
+                unread = prev_unread or {}
+        observed = {
             "like": int(unread.get("like") or 0),
             "sys_msg": int(unread.get("sys_msg") or 0),
             "up": int(unread.get("up") or 0),
@@ -381,7 +388,7 @@ class ActivityFeedCollector:
         )
         if should_poll_likes:
             try:
-                like_res = await adapter.notifications("like")
+                like_res = await read(adapter.notifications, "like", scope="like")
                 for ev in like_res.get("items") or []:
                     users = ev.get("users") or []
                     best_uid = ""
@@ -437,7 +444,7 @@ class ActivityFeedCollector:
                         if route == "pulse_only":
                             pulses += 1
             except Exception:
-                pass
+                observed["like"] = (prev_unread or {}).get("like", 0)
 
         sys_unread = int(unread.get("sys_msg") or 0)
         should_poll_system = bool(
@@ -450,7 +457,7 @@ class ActivityFeedCollector:
         )
         if should_poll_system:
             try:
-                sys_res = await adapter.notifications("system")
+                sys_res = await read(adapter.notifications, "system", scope="system")
                 for ev in sys_res.get("items") or []:
                     title = str(ev.get("title") or "系统通知")
                     body = str(ev.get("source_text") or title)
@@ -481,11 +488,14 @@ class ActivityFeedCollector:
                         if route == "pulse_only":
                             pulses += 1
             except Exception:
-                pass
+                observed["sys_msg"] = (prev_unread or {}).get("sys_msg", 0)
+
+        # Only acknowledge an unread increase after the corresponding feed succeeds.
+        self._last_unread[account_id] = observed
 
         if policy.get("follower_feed_enabled", True) and hasattr(adapter, "followers"):
             try:
-                fol_res = await adapter.followers(account_id, page=1, limit=20)
+                fol_res = await read(adapter.followers, account_id, page=1, limit=20)
                 now = time.time()
                 for u in fol_res.get("items") or []:
                     uid = str(u.get("uid") or "")
@@ -526,7 +536,7 @@ class ActivityFeedCollector:
 
         if policy.get("follow_feed_enabled", False) and hasattr(adapter, "follow_feed"):
             try:
-                feed_res = await adapter.follow_feed(type_filter="all", limit=20)
+                feed_res = await read(adapter.follow_feed, type_filter="all", limit=20)
                 for entry in feed_res.get("items") or []:
                     uid = str(entry.get("author_uid") or "")
                     tier = _resolve_actor_tier(

@@ -65,7 +65,7 @@ class OperationsService:
         self._initial_adapter_comment_transport = getattr(self.adapter, "_comment_transport", None)
         self.read_gate = PlatformReadGate(read_interval=read_interval)
         self.evidence = BrowsingEvidence(runtime, self.adapter, self._read, visual)
-        self.notifications = NotificationInbox(store, self._read, self.adapter)
+        self.notifications = NotificationInbox(store, self._read_notification_feed, self.adapter)
         self.active = {}
         self.comment_active = {}
         self.event_active = set()
@@ -272,8 +272,10 @@ class OperationsService:
     def _comment_quota_check(self):
         return self.comment_window_due()
 
-    async def _read(self, method, *args, retries=0, pipeline=None, reconciliation=False, **kwargs):
-        account_id = str(self.account or "")
+    async def _read(self, method, *args, retries=0, pipeline=None, reconciliation=False, scope_account="", **kwargs):
+        account_id = str(self.account or scope_account or "")
+        if scope_account and account_id != str(scope_account):
+            raise ValueError("收件账号已变化，请重新读取")
         return await self.read_gate.read(
             method,
             *args,
@@ -756,6 +758,9 @@ class OperationsService:
 
     def _segments(self, material):
         return [dict(s, cid=part["cid"]) for part in material["parts"] for s in part["segments"]]
+
+    async def _read_notification_feed(self, method, kind, cursor):
+        return await self._read(method, kind, cursor, pipeline="inbox", read_scope=kind)
 
     async def sync_notifications(self, row=None):
         return await self.notifications.sync(

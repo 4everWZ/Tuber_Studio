@@ -12,9 +12,10 @@ import math
 import time
 from uuid import uuid4
 
+from ...core.errors import SendLimitReached
 from ...core.store import dump
 from ...infra.inference.providers import public_error
-from ..kernel.read_gate import PIPELINE_READ
+from ..kernel.read_gate import PIPELINE_READ, is_rate_limit_error
 
 
 class NotificationInbox:
@@ -263,10 +264,12 @@ class NotificationInbox:
                     turn = int(self.store.get(turn_key, 0)) % len(feeds)
                     feeds = feeds[turn:] + feeds[:turn]
                     self.store.set(turn_key, (turn + 1) % len(feeds))
+                restriction = None
+                failed_requests = 0
                 for index, kind in enumerate(feeds):
                     row, state = self._start(account, kind, enabled, started)
                     pages = 0
-                    remaining = maximum - report["read_pages"]
+                    remaining = maximum - report["read_pages"] - failed_requests
                     allowance = max(1, remaining // (len(feeds) - index)) if remaining else 0
                     totals = {
                         key: 0 for key in ("inserted", "duplicates", "released", "historical", "unsupported")
@@ -286,13 +289,23 @@ class NotificationInbox:
                             "error": public_error(error),
                             "diagnostic": "通知读取或持久化失败，游标未越过未保存事件",
                         }
-                        raise
+                        if not is_rate_limit_error(error):
+                            raise
+                        # Keep the failed scan at its last committed page. The
+                        # other feed can still use its own share of this poll.
+                        restriction = restriction or error
+                        failed_requests += int(not isinstance(error, SendLimitReached))
+                        report["read_pages"] += pages
+                        report["buffered"] += report["feeds"][kind]["buffered"]
+                        continue
                     stats = self._stats(account, kind, row, state, pages, totals)
                     report["feeds"][kind] = stats
                     report["complete"] &= stats["complete"]
                     report["read_pages"] += pages
                     report["buffered"] += stats["buffered"]
                     report["released"] += stats["released"]
+                if restriction:
+                    raise restriction
                 return report
         finally:
             PIPELINE_READ.reset(token)
