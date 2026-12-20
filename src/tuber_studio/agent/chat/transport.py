@@ -101,10 +101,13 @@ class ChatTransport:
     def history(self, limit, before):
         ctx = self.ctx
         char = ctx.runtime.character
-        scope = (char["id"], ctx.private_owner, char["version"], ctx.account(), ctx.private_owner)
+        conversation = ctx.conversation(char)
+        scope = (char["id"], ctx.private_owner, char["version"], ctx.account(), ctx.private_owner, conversation)
         boundary, cursor = "", ()
         if before:
             anchor = ctx.current_turn(before, read_only=True)
+            if json.loads(anchor["result"]).get("conversation_id", char["id"]) != conversation:
+                raise HTTPException(409, "游标属于其他会话，请重新加载")
             boundary = " AND (created_at,request_id)<(?,?)"
             cursor = (anchor["created_at"], anchor["request_id"])
         rows = ctx.store.all(
@@ -112,6 +115,7 @@ class ChatTransport:
             "COALESCE(json_extract(result,'$.owner_source')=?,1) AND "
             "((character_version=? AND COALESCE(json_extract(result,'$.account_id'),'')=?) "
             "OR json_extract(result,'$.private_owner')=?) "
+            "AND COALESCE(json_extract(result,'$.conversation_id'),character_id)=? "
             + boundary + " ORDER BY created_at DESC,request_id DESC LIMIT ?",
             (*scope, *cursor, limit + 1),
         )
@@ -380,6 +384,7 @@ class ChatTransport:
                     (row["character_id"], row["character_version"]) != (char["id"], char["version"])
                     or row["message"] != data.message
                     or result.get("owner_source", ctx.private_owner) != ctx.private_owner
+                    or result.get("conversation_id", char["id"]) != pending.conversation
                     or result.get("account_id", account) != account
                     or result.get("call_origin") != call_origin
                     or result.get(
@@ -449,6 +454,8 @@ class ChatTransport:
                     card_policy = history_preference(runtime) if (task_context.get("recent_task_cards") or task_context.get("history_task_cards")) else None
 
             def validate_history():
+                if pending.conversation != ctx.conversation(char):
+                    raise HTTPException(409, "会话已切换，请重新发送")
                 if object_use and object_use != (object_scope(runtime), history_preference(runtime)):
                     raise HTTPException(409, "已引用的对象权限变化，请重新查询")
                 if card_policy and card_policy != history_preference(runtime):

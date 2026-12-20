@@ -23,6 +23,7 @@ from ...operations.facade import (
     history_scope,
 )
 from ...persona.characters.front_persona import character_names
+from ...persona.context.sources import read_turn
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged
 from ..memory_organizer import recall as recall_memory
 from ..memory_organizer.owner_memory import citation
@@ -86,7 +87,11 @@ class ChatContext:
         )
 
     def scope(self, character):
-        return "operator:" + dump([self.account(), character["id"]])
+        identity = [self.account(), character["id"]]
+        conversation = self.conversation(character)
+        if conversation != character["id"]:
+            identity.append(conversation)
+        return "operator:" + dump(identity)
 
     def account(self):
         return str(history_scope(self.browsing)[0] or "")
@@ -100,6 +105,20 @@ class ChatContext:
 
     def conversation(self, char):
         return self.store.get(f"operator_conversation:{self.private_owner}:{char['id']}", char["id"])
+
+    def original(self, request_id, *, offset=0, revision=None):
+        char = self.runtime.character
+        account = self.account()
+        conversation = self.conversation(char)
+
+        def validate():
+            self.check_scope(char, account)
+            if self.conversation(char) != conversation:
+                raise HTTPException(409, "会话已切换，请重新读取")
+
+        messages = self.assistant_history(char, account, full_turns=True, include_source_ids=True)
+        return read_turn([messages[i:i + 2] for i in range(0, len(messages), 2)], "turn:" + str(request_id),
+                         validate=validate, offset=offset, revision=revision)
 
     def turn(self, request_id):
         return self.store.one("SELECT * FROM operator_chat_turns WHERE request_id=?", (request_id,))
@@ -130,8 +149,9 @@ class ChatContext:
         account = self.account()
         rows = self.store.all(
             "SELECT request_id,result FROM operator_chat_turns WHERE character_id=? AND character_version=? "
-            "AND json_extract(result,'$.account_id')=? ORDER BY created_at DESC,request_id DESC LIMIT 20",
-            (char["id"], char["version"], account),
+            "AND json_extract(result,'$.account_id')=? AND COALESCE(json_extract(result,'$.conversation_id'),character_id)=? "
+            "ORDER BY created_at DESC,request_id DESC LIMIT 20",
+            (char["id"], char["version"], account, self.conversation(char)),
         )
         follow_up = True
         for age, row in enumerate(rows):
@@ -173,8 +193,9 @@ class ChatContext:
         row = self.store.one(
             "SELECT json_extract(result,'$.card.type') AS type FROM operator_chat_turns "
             "WHERE character_id=? AND character_version=? AND json_extract(result,'$.account_id')=? "
+            "AND COALESCE(json_extract(result,'$.conversation_id'),character_id)=? "
             "ORDER BY created_at DESC,request_id DESC LIMIT 1",
-            (char["id"], char["version"], account),
+            (char["id"], char["version"], account, self.conversation(char)),
         )
         return row["type"] if row else None
 
@@ -197,20 +218,21 @@ class ChatContext:
         if not history_preference(self.runtime)["history_enabled"]:
             return []
         read_scope = object_scope(self.runtime)
-        bindings = [char["id"], self.private_owner, read_scope, char["version"], account]
+        bindings = [char["id"], self.conversation(char), self.private_owner, read_scope, char["version"], account]
         portable = ""
         if not discussion:
             portable = " OR json_extract(result,'$.private_owner')=?"
             bindings.append(self.private_owner)
         rows = self.store.all(
             "SELECT request_id,message,result,character_version FROM operator_chat_turns WHERE character_id=? AND "
+            "COALESCE(json_extract(result,'$.conversation_id'),character_id)=? AND "
             "COALESCE(json_extract(result,'$.owner_source')=?,1) AND json_type(result,'$.call_origin') IS NULL AND "
             "(json_extract(result,'$.private')=1 OR json_extract(result,'$.assistant_read_scope')=?) AND "
             "((character_version=? AND json_extract(result,'$.account_id')=?)" + portable + ") "
             "ORDER BY created_at DESC,request_id DESC",
             bindings,
         )
-        pairs, reply_prompts = [], {}
+        pairs = []
         for row in rows:
             source = "turn:" + row["request_id"]
             if source in recalled_sources:
@@ -248,21 +270,14 @@ class ChatContext:
                     if stripped.startswith(('{"', "[{")):
                         continue
             message = row["message"]
-            reply_prompts.setdefault(saved["reply_text"], set()).add(message)
             if row["character_version"] != char["version"] or saved.get("account_id") != account:
                 message = "早先的私聊：" + message
             source_metadata = {"_source_id": source} if include_source_ids else {}
             pairs.append((
                 {"role": "user", "content": message, **source_metadata},
                 {"role": "assistant", "content": reply},
-                saved["reply_text"],
             ))
-        return [
-            message
-            for prompt, reply, original in reversed(pairs)
-            if discussion or len(reply_prompts[original]) == 1
-            for message in (prompt, reply)
-        ]
+        return [message for pair in reversed(pairs) for message in pair]
 
     def task_context(self, char, account, data):
         semantic = not data.intent or data.intent.action == "chat"
@@ -309,8 +324,9 @@ class ChatContext:
                     })
         last = self.store.one(
             "SELECT request_id,result FROM operator_chat_turns WHERE character_id=? AND character_version=? "
-            "AND json_extract(result,'$.account_id')=? ORDER BY created_at DESC,request_id DESC LIMIT 1",
-            (char["id"], char["version"], account),
+            "AND json_extract(result,'$.account_id')=? AND COALESCE(json_extract(result,'$.conversation_id'),character_id)=? "
+            "ORDER BY created_at DESC,request_id DESC LIMIT 1",
+            (char["id"], char["version"], account, self.conversation(char)),
         )
         if (last and (prior := json.loads(last["result"])).get("clarification_request")
                 and prior.get("execution_scope") == self.runtime.tasks.scope()):
@@ -389,9 +405,10 @@ class ChatContext:
         rows = self.store.all(
             "SELECT result FROM operator_chat_turns WHERE character_id=? AND character_version=? "
             "AND json_extract(result,'$.account_id')=?"
+            " AND COALESCE(json_extract(result,'$.conversation_id'),character_id)=?"
             + (" AND request_id=?" if turn_id else " AND json_type(result,'$.task_delivery') IS NULL")
             + " ORDER BY created_at DESC,request_id DESC LIMIT 4",
-            (char["id"], char["version"], account, *([str(turn_id)] if turn_id else [])),
+            (char["id"], char["version"], account, self.conversation(char), *([str(turn_id)] if turn_id else [])),
         )
         objects = {}
         active_kinds = set()

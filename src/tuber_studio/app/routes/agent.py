@@ -119,6 +119,10 @@ def register_agent_routes(
     async def chat_sessions(limit: int = Query(20, ge=1, le=100)):
         return operator_chat.sessions(limit)
 
+    @app.get(prefix + "/chat/source/{request_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def chat_source(request_id: UUID, offset: int = Query(0, ge=0), revision: str | None = None):
+        return operator_chat.context.original(request_id, offset=offset, revision=revision)
+
     @app.post(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def chat_send(data: ChatTurn, request: Request):
         data._owner_authorized = auth.admin_guard(request)

@@ -172,8 +172,12 @@ def invalidate_turn(db, scope, key):
     account, character, version = scope
     mode = "operator:" + dump([account, character])
     if has_table(db, "grounded_memory"):
-        db.execute("DELETE FROM grounded_memory WHERE scope IN (?,?) AND character_id=? AND character_version=? AND event_id=?",
-                   (mode, "operator:" + character, character, version, "operator:" + key[5:]))
+        if has_table(db, "context_windows"):
+            db.execute("DELETE FROM context_windows WHERE character_id=? AND character_version=? AND mode IN "
+                       "(SELECT scope FROM grounded_memory WHERE scope GLOB 'operator:*' AND event_id=?)",
+                       (character, version, "operator:" + key[5:]))
+        db.execute("DELETE FROM grounded_memory WHERE scope GLOB 'operator:*' AND character_id=? AND character_version=? "
+                   "AND event_id=?", (character, version, "operator:" + key[5:]))
     if has_table(db, "context_windows"):
         # A compacted window can depend on a turn without retaining its literal text.
         # The window's delete trigger also removes its archived histories.
@@ -186,6 +190,15 @@ def install_chat_cleanup(db):
     if not all(has_table(db, name) for name in ("operator_chat_turns", "grounded_memory", "context_windows")):
         return
     # Match the JSON spelling used by OperatorChat._scope (including its separator).
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_scoped_chat_sources AFTER DELETE ON operator_chat_turns
+        BEGIN
+          DELETE FROM context_windows WHERE character_id=OLD.character_id AND character_version=OLD.character_version
+            AND mode IN (SELECT scope FROM grounded_memory WHERE scope GLOB 'operator:*'
+              AND event_id='operator:' || OLD.request_id);
+          DELETE FROM grounded_memory WHERE scope GLOB 'operator:*'
+            AND character_id=OLD.character_id AND character_version=OLD.character_version
+            AND event_id='operator:' || OLD.request_id;
+        END""")
     account_scope = ("'operator:[' || json_quote(json_extract(OLD.result,'$.account_id')) "
                      "|| ', ' || json_quote(OLD.character_id) || ']'")
     db.execute(f"""CREATE TRIGGER IF NOT EXISTS forget_deleted_chat_context AFTER DELETE ON operator_chat_turns
