@@ -122,7 +122,7 @@ EVENT_SCOPE = """
 """
 
 
-def recent_event_rows(store, account, character, limit=100):
+def _scoped_rows(store, account, character, limit, *, event_id=None):
     """Apply account and role visibility before selecting or unpacking payloads."""
     if not account or not character:
         return []
@@ -131,12 +131,26 @@ def recent_event_rows(store, account, character, limit=100):
         if _table_exists(store.db, _COLD):
             fields = ",a.packed AS _archive_packed,a.original_bytes AS _archive_raw_bytes,a.digest AS _archive_digest"
             join = f" LEFT JOIN {_COLD} a ON e.id=a.event_id"
+        predicate = "AND e.id=?" if event_id is not None else ""
+        args = (event_id,) if event_id is not None else ()
         rows = store.all(
-            f"SELECT e.*{fields} FROM browsing_events e{join} WHERE {EVENT_SCOPE} "
+            f"SELECT e.*{fields} FROM browsing_events e{join} WHERE {EVENT_SCOPE} {predicate} "
             "ORDER BY e.timestamp DESC,e.created_at DESC,e.id DESC LIMIT ?",
-            (account, character, character, limit),
+            (account, character, character, *args, limit),
         )
     return [_materialize(row) for row in rows]
+
+
+def recent_event_rows(store, account, character, limit=100):
+    return _scoped_rows(store, account, character, limit)
+
+
+def event_row(store, account, character, event_id):
+    """Exact source lookup independent of recency. The caller owns the current read grant."""
+    if not event_id:
+        return None
+    rows = _scoped_rows(store, account, character, 1, event_id=event_id)
+    return rows[0] if rows else None
 
 
 class EventArchive:
@@ -156,6 +170,8 @@ class EventArchive:
         db.execute("""CREATE INDEX IF NOT EXISTS browsing_events_archive_candidates
             ON browsing_events(created_at,timestamp,id) WHERE kind='comment_visit' AND status='archived'""")
         db.execute("CREATE INDEX IF NOT EXISTS browsing_events_history_time ON browsing_events(timestamp DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS browsing_events_history_scope "
+                   "ON browsing_events(account_id,timestamp DESC,created_at DESC,id DESC)")
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS browsing_events_cold_update BEFORE UPDATE ON browsing_events
             WHEN OLD.kind='comment_visit' AND OLD.status='archived'
                  AND (NEW.id IS NOT OLD.id OR NEW.account_id IS NOT OLD.account_id OR NEW.kind IS NOT OLD.kind

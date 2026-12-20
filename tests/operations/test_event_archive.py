@@ -11,7 +11,7 @@ from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.core.history_storage import MAX_BLOCK_BYTES
 from tuber_studio.core.models import content_hash
 from tuber_studio.operations.discovery.comments.cursor import enqueue_comment_visit
-from tuber_studio.operations.kernel.event_archive import EventArchive
+from tuber_studio.operations.kernel.event_archive import EventArchive, event_row, recent_event_rows
 
 
 def _payload(identity, *, text="盐水里的鸡蛋从杯底一点点升起来，反复核对每种浓度和加盐顺序。", preview=False):
@@ -175,6 +175,10 @@ def test_historical_inbox_rehydrates_and_revisit_dedup_stays_terminal(browsing):
         raw = _insert(store.db, identity, payload, timestamp=old, created_at=old)
         EventArchive().setup(store.db)
     assert _process(store.db, "archive", cutoff=now - 7 * 86400) == 1
+    assert event_row(store, "100", character["id"], identity)["payload"] == raw
+    for account, role, key in [("200", character["id"], identity), ("100", "other", identity),
+                               ("100", character["id"], ""), ("100", character["id"], "missing")]:
+        assert event_row(store, account, role, key) is None
     before, = [row for row in browsing.inbox()["items"] if row["id"] == identity]
     assert before["payload"] == json.loads(raw)
     assert before["status"] == "archived" and not browsing.adapter.sent
@@ -191,3 +195,21 @@ def test_historical_inbox_rehydrates_and_revisit_dedup_stays_terminal(browsing):
     assert store.one("SELECT payload FROM browsing_events WHERE id=?", (identity,))["payload"] == raw
     after, = [row for row in browsing.inbox()["items"] if row["id"] == identity]
     assert before == after
+
+def test_scoped_recent_order_uses_index_and_exact_lookup_survives_paging(browsing):
+    store = browsing.store
+    with store.db as db:
+        EventArchive().setup(db)
+        for key in ("first", "second", "third"):
+            _insert(db, key, _payload(key))
+    sql = []
+    store.db.set_trace_callback(sql.append)
+    try:
+        assert [row["id"] for row in recent_event_rows(store, "100", "whale", limit=2)] == ["third", "second"]
+    finally:
+        store.db.set_trace_callback(None)
+    statement = next(line for line in sql if "FROM browsing_events e" in line)
+    plan = [row["detail"] for row in store.all("EXPLAIN QUERY PLAN " + statement)]
+    assert any("browsing_events_history_scope" in step for step in plan)
+    assert not any("TEMP B-TREE" in step for step in plan)
+    assert event_row(store, "100", "whale", "first")["id"] == "first"
