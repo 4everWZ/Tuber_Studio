@@ -22,6 +22,9 @@ MAX_MEME_REQUEST = ((MAX_MEME_BYTES + 2) // 3) * 4 + 65536
 MAX_VIDEO_PLAN_REQUEST = 36 * 1024 * 1024
 MAX_VIDEO_UPLOAD_REQUEST = 42 * 1024 * 1024
 VIDEO_JOB_UPLOAD_PATH = re.compile(r"^/api/v1/operations/videos/[^/]+/uploads$")
+# Vite emits a new URL for every changed script or stylesheet. Never cache
+# entry documents, error responses, or user assets under this policy.
+VERSIONED_BUNDLE = re.compile(r"/static/bundle/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css)")
 DEFAULT_JSON_LIMIT = 2_100_000
 AUTH_COOKIE_EXEMPT_ROUTES = frozenset(
     {
@@ -168,5 +171,10 @@ def register_http_middleware(app, auth: AuthContext, sessions, *, call_guards=No
             auth.admin_cookie(response, request, cookie)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store" if path.startswith("/api/") else "no-cache"
+        if path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif response.status_code in {200, 304} and VERSIONED_BUNDLE.fullmatch(path):
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         return response

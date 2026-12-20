@@ -123,3 +123,22 @@ def test_built_web_dist_serves_all_entries_and_bundle_assets(settings, monkeypat
             for ref in refs:
                 assert client.get(f"/{ref}").status_code == 200
                 assert client.get(f"/dafeiyu/{ref}").status_code == 200
+
+
+def test_only_fingerprinted_frontend_bundles_are_immutable(settings, tmp_path, monkeypatch):
+    dist = tmp_path / "web_dist"
+    _write_synthetic_web_dist(dist)
+    for name in ("RoomCanvas-HG_38-sD.js", "OverlayPlayer.module-aB21C3Ky.css"):
+        (dist / "bundle" / name).write_text("/* test */", encoding="utf-8")
+    monkeypatch.setattr(factory_module, "_default_web_dist", lambda: dist)
+    monkeypatch.setenv("TUBER_WEB_PREFIX", "/dafeiyu")
+    with TestClient(create_app(settings), base_url="https://studio.example") as client:
+        for prefix in ("", "/dafeiyu"):
+            for name in ("RoomCanvas-HG_38-sD.js", "OverlayPlayer.module-aB21C3Ky.css"):
+                response = client.get(f"{prefix}/static/bundle/{name}")
+                assert response.status_code == 200
+                assert response.headers["cache-control"] == "private, max-age=31536000, immutable"
+            for path in ("/", "/static/bundle/workbench-test.js", "/static/studio-path.js",
+                         "/static/bundle/missing-HG_38-sD.js"):
+                assert client.get(prefix + path).headers["cache-control"] == "no-cache"
+            assert client.get(prefix + "/api/v1/system/status").headers["cache-control"] == "no-store"
