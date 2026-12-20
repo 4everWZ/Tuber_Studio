@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
 from ...core.errors import PlatformRejected, PublishUncertain
 from ...core.models import content_hash
 from ...core.text import detect_reasoning_leak, validate_comment_body, validate_operation_text
+from ...infra.web_client.fetch import fetch_excerpt
 from ...infra.web_client.search import search_public_web
 from ...persona.memory.unified import propose_public_memory
 from .control import canonical_intent
@@ -368,7 +372,8 @@ class OperationToolSession:
     video_coin_auto_publish: bool | None = None
     daily_coin_limit: int | None = None
     follow_draft_enabled: bool | None = None
-    search_fn: Callable[[str], Awaitable[Any]] | None = None
+    search_fn: Callable[[str], Awaitable[list[str]]] | None = None
+    web_url_allowed: Callable[[httpx.URL], bool] | None = None
     inspect_frames_fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     recall_fn: Callable[[dict[str, Any], dict[str, Any] | None], dict[str, Any]] | None = None
     provenance: list[str] = field(default_factory=list)
@@ -494,24 +499,31 @@ class OperationToolSession:
             return {"ok": False, "reason": "empty_query", "results": []}
         if not self.web_search_allowed:
             return {"ok": False, "reason": "web_search_disabled", "message": "当前设置未启用联网搜索。"}
-        if self.search_fn is not None:
-            raw = await self.search_fn(query)
-        else:
-            if self.settings is None:
-                return {"ok": False, "reason": "web_search_unavailable", "message": "联网搜索配置不可用。"}
-            raw = await search_public_web(self.settings, query)
-        items = list(raw.get("results") if isinstance(raw, dict) else (raw or ()))
+        if self.search_fn is None and self.settings is None:
+            return {"ok": False, "reason": "web_search_unavailable", "message": "联网搜索配置不可用。"}
+        search = self.search_fn or search_public_web
+        try:
+            urls = await search(query)
+        except (TimeoutError, httpx.HTTPError, OSError, ValueError):
+            return {"ok": False, "reason": "web_search_unavailable", "results": [],
+                    "message": "本次搜索未取得可用链接。"}
+
+        async def read_page(url):
+            try:
+                return await fetch_excerpt(url, allow_url=self.web_url_allowed)
+            except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, LookupError):
+                return None
+
+        # A search hit is a lead. Only pages actually read can support a reply.
+        pages = await asyncio.gather(*(read_page(url) for url in dict.fromkeys(urls)))
         normalized = []
-        for entry in items[:8]:
-            if isinstance(entry, dict):
-                url = str(entry.get("url") or entry.get("link") or "")
-                title = str(entry.get("title") or "")
-                snippet = str(entry.get("snippet") or entry.get("summary") or entry.get("content") or "")
-                if url:
-                    self.add_provenance("web:" + url)
-                normalized.append({"title": title, "url": url, "snippet": snippet[:400]})
+        for page in pages:
+            if page and page["excerpt"]:
+                self.add_provenance("web:" + page["url"])
+                normalized.append({"title": page["title"], "url": page["url"], "snippet": page["excerpt"][:400]})
         self.web_results.extend(normalized)
-        return {"ok": True, "query": query, "results": normalized, "count": len(normalized)}
+        return {"ok": bool(normalized), "query": query, "results": normalized, "count": len(normalized),
+                **({"reason": "no_readable_results", "message": "本次未读到可用网页正文。"} if not normalized else {})}
 
     async def _inspect_video_frames(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.material:

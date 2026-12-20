@@ -461,17 +461,6 @@ async def run_native_browsing_response(
             return True
         return bvid not in raw_url.casefold()
 
-    async def web_search_cb(query: str):
-        from ...infra.web_client.search import search_public_web
-
-        res = await search_public_web(engine.browsing.settings, query)
-        if isinstance(res, dict) and "results" in res:
-            res["results"] = [
-                item for item in res["results"]
-                if allow_web_url_str(str(item.get("url") or ""), target)
-            ]
-        return res
-
     async def inspect_frames_cb(request: dict[str, Any]) -> dict[str, Any]:
         if not material or not engine.browsing.evidence.has_visual_provider():
             return {"ok": False, "reason": "visual_unavailable", "message": "视觉服务当前不可用。"}
@@ -542,7 +531,7 @@ async def run_native_browsing_response(
         embodiment_service=getattr(engine.browsing.runtime, "embodiment", None),
         browsing=engine.browsing,
         policy=dict(row.get("config") or {}),
-        search_fn=web_search_cb,
+        web_url_allowed=lambda url: allow_web_url_str(str(url), target),
         inspect_frames_fn=inspect_frames_cb,
     )
 

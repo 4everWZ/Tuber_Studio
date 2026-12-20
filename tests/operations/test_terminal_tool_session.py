@@ -104,11 +104,15 @@ async def test_required_action_uses_named_choice_and_restores_receipt_before_mea
     service = _discussion(browsing)
     searches = []
 
-    async def search(_settings, query):
+    async def search(query):
         searches.append(query)
-        return [{"url": "https://example.org/fan", "title": "纸扇", "snippet": "折纸"}]
+        return ["https://example.org/fan"]
+
+    async def read(url, *, allow_url=None):
+        return {"url": url, "title": "纸扇", "excerpt": "折纸"}
 
     monkeypatch.setattr("tuber_studio.operations.kernel.tools.search_public_web", search)
+    monkeypatch.setattr("tuber_studio.operations.kernel.tools.fetch_excerpt", read)
     caption = "这把小扇子好像有点漏风。"
     submission = _choose("submit_dynamic_draft", content=caption, sources=[{
         "source_id": "comment:BV00TEST1234:42:42", "source_excerpt": "尾巴像小扇子", "caption_excerpt": "小扇子",
@@ -191,11 +195,15 @@ async def test_capacity_resume_reuses_settled_tool_and_retries_only_incomplete_t
 ):
     searches = []
 
-    async def search(_settings, query):
+    async def search(query):
         searches.append(query)
-        return [{"url": "https://example.org/paper", "title": "折纸", "snippet": "折两下。"}]
+        return ["https://example.org/paper"]
+
+    async def read(url, *, allow_url=None):
+        return {"url": url, "title": "折纸", "excerpt": "折两下。"}
 
     monkeypatch.setattr("tuber_studio.operations.kernel.tools.search_public_web", search)
+    monkeypatch.setattr("tuber_studio.operations.kernel.tools.fetch_excerpt", read)
     caption = "我折了五只船，最大的那只偏偏最先沉底。"
     gateway.replies.extend(
         [

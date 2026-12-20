@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import socket
 import time
 
 import httpx
@@ -947,6 +949,90 @@ async def test_native_main_comment_retains_operation_report_as_invalid_diagnosti
         episode = browsing.runtime.continuations.get(failure.value.continuation["id"])
         assert episode["original_output"] == text and episode["state"] == "invalid"
         assert len(calls) == 1 and not browsing.adapter.sent
+    finally:
+        await client.close()
+
+
+async def test_native_web_search_reads_verified_pages_via_real_search_contract(browsing, monkeypatch):
+    model_requests = []
+    web_requests = []
+
+    def model(request):
+        body = json.loads(request.content)
+        model_requests.append(body)
+        if len(model_requests) == 1:
+            return _resp_calls("lookup", [("search", "search_web", {"query": "盐水密度"})])
+        return _resp_msg("reply", "可以对同一颗鸡蛋做清水和盐水的对照实验。")
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, model)
+    try:
+        row = await _prepared_row(browsing)
+        async_client = httpx.AsyncClient
+        url = "https://example.org/salt"
+        denied = f"https://www.bilibili.com/video/{BV}"
+
+        def web(request):
+            host = request.headers["host"]
+            web_requests.append((host, request.url.path))
+            if host == "www.bing.com":
+                assert request.url.params["format"] == "rss"
+                query = request.url.params["q"]
+                if query == "搜索中断":
+                    return httpx.Response(503)
+                if query == "网页不可读":
+                    return httpx.Response(200, text=(
+                        "<rss><channel><item><link>https://bad.example.org/info</link></item></channel></rss>"
+                    ))
+                assert query in {"盐水密度", "纸扇"}
+                redirect = (
+                    "<item><link>https://redirect.example.org/salt</link></item>"
+                    if request.url.params["q"] == "盐水密度" else ""
+                )
+                return httpx.Response(200, text=(
+                    f"<rss><channel><item><link>{url}</link><description>未读摘要</description></item>"
+                    f"{redirect}</channel></rss>"
+                ))
+            if host == "example.org":
+                return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                    "<html><title>对照实验</title><body>真实读取正文：盐水密度实验。</body></html>"
+                ))
+            if host == "redirect.example.org":
+                return httpx.Response(302, headers={"location": denied})
+            if host == "bad.example.org":
+                return httpx.Response(503)
+            pytest.fail("unexpected web request")
+
+        async def resolve(host, port, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port))]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(
+            transport=httpx.MockTransport(web), **kwargs,
+        ))
+        result = await browsing.decisions._response(
+            row, _sample_material(), {"target": {"bvid": BV, "oid": "42"}},
+            {"11:0"}, "top_level", {"lock_wait_seconds": 0}, video_actions=True,
+        )
+        assert result.action == "reply_public"
+        assert "web:" + url in result.evidence_ids
+        assert "真实读取正文" in json.dumps(model_requests[1]["input"], ensure_ascii=False)
+        assert "未读摘要" not in json.dumps(model_requests[1]["input"], ensure_ascii=False)
+        assert ("redirect.example.org", "/salt") in web_requests
+        assert not any(host == "www.bilibili.com" for host, _ in web_requests)
+        assert not browsing.adapter.sent
+
+        # The ordinary non-browsing tool session uses the same real search and page APIs.
+        session = OperationToolSession(channel="dynamic_post", character=browsing.runtime.character,
+                                       account_id="100", settings=browsing.settings)
+        found = await session.execute("search_web", {"query": "纸扇"})
+        assert found["ok"] and found["results"][0]["url"] == url
+        assert "真实读取正文" in found["results"][0]["snippet"]
+        assert session.provenance == ["web:" + url]
+        unavailable = await session.execute("search_web", {"query": "搜索中断"})
+        unreadable = await session.execute("search_web", {"query": "网页不可读"})
+        assert not unavailable["ok"] and unavailable["reason"] == "web_search_unavailable"
+        assert not unreadable["ok"] and unreadable["reason"] == "no_readable_results"
+        assert session.provenance == ["web:" + url]
     finally:
         await client.close()
 

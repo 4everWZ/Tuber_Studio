@@ -83,9 +83,12 @@ async def test_dynamic_resume_reuses_tool_result_and_updates_only_original_decis
     searches = []
     requests = []
 
-    async def search(_settings, query):
+    async def search(query):
         searches.append(query)
-        return [{"title": "潮汐表", "url": "https://example.org/tides", "snippet": "夜潮比平时来得早。"}]
+        return ["https://example.org/tides"]
+
+    async def read(url, *, allow_url=None):
+        return {"title": "潮汐表", "url": url, "excerpt": "夜潮比平时来得早。"}
 
     async def respond(inputs, **_):
         requests.append(inputs)
@@ -96,6 +99,7 @@ async def test_dynamic_resume_reuses_tool_result_and_updates_only_original_decis
         return ResponseTurn("final", (), "夜潮比想象中来得早，鞋底都来不及提前退场。", {})
 
     monkeypatch.setattr("tuber_studio.operations.kernel.tools.search_public_web", search)
+    monkeypatch.setattr("tuber_studio.operations.kernel.tools.fetch_excerpt", read)
     service.runtime.operation_responses = SimpleNamespace(create=respond)
     original = await service.evaluate(manual=True, topic="想说说夜潮")
     assert original["continuation"]["state"] == "checkpoint"
