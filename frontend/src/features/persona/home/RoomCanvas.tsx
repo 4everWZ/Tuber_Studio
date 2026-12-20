@@ -3,7 +3,7 @@ import * as T from "three";
 import { Attic } from "./attic";
 import type { Camera, Room, Scene } from "./types";
 
-type Props = {
+export type RoomCanvasProps = {
   scene: Room | Scene;
   camera: Camera;
   selected: string;
@@ -24,7 +24,7 @@ function roomRenderer(canvas: HTMLCanvasElement, fallback: () => void) {
   const look = new T.Vector3();
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const ray = new T.Raycaster();
-  let current: Props | undefined;
+  let current: RoomCanvasProps | undefined;
   let frame = 0, last = 0, moved = false;
   let drag: {x: number; y: number; yaw: number; pitch: number} | undefined;
 
@@ -44,7 +44,7 @@ function roomRenderer(canvas: HTMLCanvasElement, fallback: () => void) {
     }
   }
 
-  function update(value: Props, resize = false) {
+  function update(value: RoomCanvasProps, resize = false) {
     if (value.scene !== current?.scene) {
       room.sync(value.scene);
       renderer.shadowMap.needsUpdate = true;
@@ -135,7 +135,7 @@ function roomRenderer(canvas: HTMLCanvasElement, fallback: () => void) {
   };
 }
 
-export default function RoomCanvas(props: Props) {
+export default function RoomCanvas(props: RoomCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const room = useRef<ReturnType<typeof roomRenderer> | null>(null);
   const [failed, fail] = useState(false);

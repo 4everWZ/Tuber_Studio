@@ -133,6 +133,9 @@ describe("shell workspace navigation", () => {
       ["#providers", "settings", "settings", { anchor: "providers-panel" }],
       ["#storage", "overview", "settings", { anchor: "cache-panel" }],
       ["#memory", "personalization", "settings", { anchor: "daily-memory-card" }],
+      ["#personalization#home", "personalization", "settings", { anchor: "home" }],
+      ["#personalization/home", "personalization", "settings", { anchor: "home" }],
+      ["#personalization#manage-memories", "personalization", "settings", { anchor: null }],
       ["#unknown-route-xyz", "automation", "operations", {}],
     ];
 

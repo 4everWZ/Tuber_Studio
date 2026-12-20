@@ -7,7 +7,7 @@ vi.mock("@/features/chat", () => ({
   ChatFeature: () => <div data-testid="chat-feature-stub">chat page</div>,
 }));
 
-vi.mock("@/features/live", () => ({
+vi.mock("@/features/live/LiveFeature", () => ({
   LiveFeature: () => <div data-testid="live-feature-stub">live page</div>,
 }));
 
@@ -15,13 +15,9 @@ vi.mock("@/features/settings", () => ({
   SettingsFeature: () => <div data-testid="settings-feature-stub">settings page</div>,
 }));
 
-vi.mock("@/features/persona", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/features/persona")>();
-  return {
-    ...actual,
-    PersonaFeature: () => <div data-testid="personalization-feature-stub">persona page</div>,
-  };
-});
+vi.mock("@/features/persona/PersonalizationPage", () => ({
+  PersonalizationPage: () => <div data-testid="personalization-feature-stub">persona page</div>,
+}));
 
 import { operationsStore } from "@/shared/operations/operationsStore";
 import { AutomationStatusBridge, ManageMemoriesHost, renderWorkbenchRoute } from "./routes";
@@ -60,7 +56,7 @@ describe("routes.tsx ManageMemoriesHost & AutomationStatusBridge", () => {
     );
 
     render(<>{renderWorkbenchRoute(parseHashRoute("#chat"))}</>);
-    expect(screen.getByTestId("chat-feature-stub")).toBeTruthy();
+    expect(await screen.findByTestId("chat-feature-stub")).toBeTruthy();
 
     const evt = new CustomEvent("aqua:open-manage-memories", {
       cancelable: true,
@@ -99,7 +95,7 @@ describe("routes.tsx ManageMemoriesHost & AutomationStatusBridge", () => {
     const parsed = parseHashRoute("#personalization#manage-memories");
     render(<>{renderWorkbenchRoute(parsed)}</>);
 
-    expect(screen.getByTestId("personalization-feature-stub")).toBeTruthy();
+    expect(await screen.findByTestId("personalization-feature-stub")).toBeTruthy();
     await waitFor(() => {
       expect(document.getElementById("manage-memories-dialog")?.hasAttribute("open")).toBe(true);
     });
@@ -137,7 +133,7 @@ describe("routes.tsx ManageMemoriesHost & AutomationStatusBridge", () => {
     expect(refreshSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("maps all five live routes and #live-game-panel anchor to LiveFeature", () => {
+  it("maps all five live routes and #live-game-panel anchor to LiveFeature", async () => {
     for (const hash of [
       "#live",
       "#live-interaction",
@@ -147,7 +143,7 @@ describe("routes.tsx ManageMemoriesHost & AutomationStatusBridge", () => {
       "#live-settings",
     ]) {
       const { unmount } = render(<>{renderWorkbenchRoute(parseHashRoute(hash))}</>);
-      expect(screen.getByTestId("live-feature-stub")).toBeTruthy();
+      expect(await screen.findByTestId("live-feature-stub")).toBeTruthy();
       unmount();
     }
   });

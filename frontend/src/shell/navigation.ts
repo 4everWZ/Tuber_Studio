@@ -166,6 +166,7 @@ const WORKSPACE_ANCHOR_PAGES: Record<string, PageId> = {
   "cache-panel": "overview",
   "daily-memory-card": "personalization",
   "world-state": "personalization",
+  home: "personalization",
   "providers-panel": "settings",
 };
 
@@ -182,13 +183,15 @@ export function isKnownPage(value: string): value is PageId {
 export function parseHashRoute(rawHash: string): ParsedRoute {
   const normalizedHash = rawHash.startsWith("#") ? rawHash : `#${rawHash}`;
   const requested = normalizedHash.slice(1) || "chat";
-  const [root, routeKind, routeId, taskId] = requested.split("/");
+  const [root, routeKind, routeId, taskId] = requested.replace(/^personalization#/, "personalization/").split("/");
 
   const resolvedTarget = Object.prototype.hasOwnProperty.call(LEGACY_ANCHOR_ALIASES, root)
     ? LEGACY_ANCHOR_ALIASES[root]
     : root;
 
-  const anchor = Object.prototype.hasOwnProperty.call(WORKSPACE_ANCHOR_PAGES, resolvedTarget)
+  const anchor = root === "personalization" && routeKind === "home"
+    ? "home"
+    : Object.prototype.hasOwnProperty.call(WORKSPACE_ANCHOR_PAGES, resolvedTarget)
     ? resolvedTarget
     : null;
 

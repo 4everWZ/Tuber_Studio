@@ -1,8 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/shared/api/client";
+import { RoomCanvas } from "./loadRoom";
 import { initialCamera, type Camera, type Scene } from "./types";
-
-export const RoomCanvas = lazy(() => import("./RoomCanvas"));
 
 // Public rendering has its own lifetime. Never fetch a private snapshot here, even as fallback.
 export function SceneSource({ purpose, camera = initialCamera, overlay = false, version, onScene }: {

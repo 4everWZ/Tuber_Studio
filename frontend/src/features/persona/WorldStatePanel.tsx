@@ -283,7 +283,7 @@ function Snapshot() {
   );
 }
 
-export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
+export function WorldStatePanel({ scopeKey, homeScope }: { scopeKey: string; homeScope: string }) {
   const [open, setOpen] = useState(() => window.location.hash === "#world-state");
   const [version, reload] = useState(0);
   useEffect(() => {
@@ -300,7 +300,7 @@ export function WorldStatePanel({ scopeKey }: { scopeKey: string }) {
   }, []);
   return (
     <>
-    <HomePanel scopeKey={scopeKey} />
+    <HomePanel scopeKey={homeScope} />
     <section id="world-state" data-workspace-anchor="" className={styles.panel} aria-label="世界状态">
       <div className={styles.header}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>

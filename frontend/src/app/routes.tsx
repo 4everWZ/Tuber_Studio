@@ -1,16 +1,56 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ChatFeature } from "@/features/chat";
+import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { WorkbenchCompanion } from "@/features/chat/WorkbenchCompanion";
-import { LiveFeature } from "@/features/live";
-import { ReplayStudio } from "@/features/live/replay/ReplayStudio";
-import { OperationsFeature } from "@/features/operations";
+import { prepareRoom } from "@/features/persona/home/loadRoom";
+import type { OpenManageMemoriesDetail } from "@/features/persona/types";
 import { operationsStore } from "@/shared/operations/operationsStore";
 import type { AutomationStatus } from "@/shared/operations/types";
-import { ManageMemoriesModal, PersonaFeature, type OpenManageMemoriesDetail } from "@/features/persona";
-import { SettingsFeature } from "@/features/settings";
 import type { PageId, ParsedRoute } from "@/shell/navigation";
 
-export type FeatureSlotRenderer = (route: ParsedRoute) => ReactNode;
+type Slot = ComponentType<{ route: ParsedRoute }>;
+
+function workspace(load: () => Promise<Slot>) {
+  let request: Promise<{ default: Slot }> | undefined;
+  // Reuse the in-flight CSS + JS import during the initial authentication.
+  const routeModule = () => request ??= load().then(component => ({ default: component }));
+  return {
+    View: lazy(routeModule),
+    prepare: () => { void routeModule().catch(() => { request = undefined; }); },
+  };
+}
+
+const chat = workspace(() => import("@/features/chat").then(m => m.ChatFeature));
+const operations = workspace(() => import("@/features/operations").then(m => m.OperationsFeature));
+const live = workspace(() => import("@/features/live/LiveFeature").then(m => m.LiveFeature));
+const persona = workspace(() => import("@/features/persona").then(m => m.PersonaFeature));
+const personalization = workspace(() => import("@/features/persona/PersonalizationPage").then(m => m.PersonalizationPage));
+const settings = workspace(() => import("@/features/settings").then(m => m.SettingsFeature));
+const replay = workspace(async () => {
+  const { ReplayStudio } = await import("@/features/live/replay/ReplayStudio");
+  return ({ route }) => <ReplayStudio showSpace={route.routeId === "space"} />;
+});
+
+const ManageMemoriesModal = lazy(() => import("@/features/persona/ManageMemoriesModal")
+  .then(m => ({ default: m.ManageMemoriesModal })));
+
+const slots: Record<PageId, ReturnType<typeof workspace>> = {
+  chat, automation: operations, "automation-records": operations, "automation-settings": operations,
+  comments: operations, messages: operations, social: operations, dynamics: operations,
+  videos: operations, issues: operations,
+  live, "live-scene": live, "live-interaction": live, "live-music": live, "live-settings": live,
+  characters: persona, voices: persona, assets: persona, personalization,
+  settings, accounts: settings, overview: settings,
+};
+
+function currentSlot(route: ParsedRoute) {
+  return route.page === "videos" && route.routeKind === "replay" ? replay : slots[route.page];
+}
+
+// Overlap the requested view's code with session bootstrap. No business requests
+// occur until the authenticated workspace mounts.
+export function prepareWorkbenchRoute(route: ParsedRoute) {
+  currentSlot(route).prepare();
+  if (route.anchor === "home") prepareRoom();
+}
 
 export function renderWorkbench(route: ParsedRoute, children: ReactNode, accountSignal: string) {
   return (
@@ -21,33 +61,6 @@ export function renderWorkbench(route: ParsedRoute, children: ReactNode, account
 }
 
 const MANAGE_MEMORIES_HASH_RE = /^#personalization(?:\/|#)(?:manage-memories)$/;
-
-export const WORKBENCH_ROUTE_SLOTS: Record<PageId, FeatureSlotRenderer> = {
-  chat: (route) => <ChatFeature route={route} />,
-  automation: (route) => <OperationsFeature route={route} />,
-  "automation-records": (route) => <OperationsFeature route={route} />,
-  "automation-settings": (route) => <OperationsFeature route={route} />,
-  comments: (route) => <OperationsFeature route={route} />,
-  messages: (route) => <OperationsFeature route={route} />,
-  social: (route) => <OperationsFeature route={route} />,
-  dynamics: (route) => <OperationsFeature route={route} />,
-  videos: (route) => route.routeKind === "replay"
-    ? <ReplayStudio showSpace={route.routeId === "space"} />
-    : <OperationsFeature route={route} />,
-  issues: (route) => <OperationsFeature route={route} />,
-  live: (route) => <LiveFeature route={route} />,
-  "live-scene": (route) => <LiveFeature route={route} />,
-  "live-music": (route) => <LiveFeature route={route} />,
-  "live-settings": (route) => <LiveFeature route={route} />,
-  "live-interaction": (route) => <LiveFeature route={route} />,
-  characters: (route) => <PersonaFeature route={route} />,
-  voices: (route) => <PersonaFeature route={route} />,
-  assets: (route) => <PersonaFeature route={route} />,
-  personalization: (route) => <PersonaFeature route={route} />,
-  settings: (route) => <SettingsFeature route={route} />,
-  accounts: (route) => <SettingsFeature route={route} />,
-  overview: (route) => <SettingsFeature route={route} />,
-};
 
 function normalizeScope(scope: string | undefined): "all" | "owner" | "public" {
   if (scope === "owner" || scope === "public") return scope;
@@ -99,14 +112,17 @@ export function ManageMemoriesHost({ currentHash }: { currentHash: string }) {
     }
   }, []);
 
+  if (!open) return null;
   return (
-    <ManageMemoriesModal
-      open={open}
-      initialScope={normalizeScope(modalDetail.scope)}
-      highlightMemoryId={modalDetail.memoryId ?? null}
-      highlightSnippet={modalDetail.snippet ?? null}
-      onClose={handleClose}
-    />
+    <Suspense fallback={<p role="status">正在打开管理记忆…</p>}>
+      <ManageMemoriesModal
+        open={open}
+        initialScope={normalizeScope(modalDetail.scope)}
+        highlightMemoryId={modalDetail.memoryId ?? null}
+        highlightSnippet={modalDetail.snippet ?? null}
+        onClose={handleClose}
+      />
+    </Suspense>
   );
 }
 
@@ -154,17 +170,10 @@ export function AutomationStatusBridge() {
 }
 
 export function renderWorkbenchRoute(route: ParsedRoute): ReactNode {
-  const effectiveSlot =
-    route.hash.startsWith("#personalization#") || route.hash === "#personalization"
-      ? WORKBENCH_ROUTE_SLOTS.personalization
-      : WORKBENCH_ROUTE_SLOTS[route.page] ?? WORKBENCH_ROUTE_SLOTS.automation;
-  const effectiveRoute = route.hash.startsWith("#personalization#")
-    ? { ...route, page: "personalization" as const, section: "settings" as const }
-    : route;
-
+  const { View } = currentSlot(route);
   return (
     <>
-      {effectiveSlot(effectiveRoute)}
+      <View route={route} />
       <ManageMemoriesHost currentHash={route.hash} />
       <AutomationStatusBridge />
     </>

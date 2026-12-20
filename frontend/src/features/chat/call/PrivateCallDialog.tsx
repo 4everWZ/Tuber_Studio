@@ -1,6 +1,6 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, type RefObject } from "react";
 import { studioPath } from "@/shared/api/client";
-import { AssistantAnswer } from "../AssistantAnswer";
+import type { AssistantAnswerProps } from "../AssistantAnswer";
 import styles from "../ChatPage.module.css";
 import type { ChatTurn, PrivateCallAvailability, PrivateCallWorkTask, VoiceOrigin } from "../types";
 import type { PortraitUiState } from "./PortraitPlayback";
@@ -10,6 +10,21 @@ import {
   type TranscriptReviewConfig,
 } from "./TranscriptReviewPanel";
 import { CALL_WORK_STATUS_LABELS } from "./useCallWork";
+
+// The call controls stay mounted across routes. Only a delivered answer needs
+// the Markdown renderer shared with the chat page.
+function PlainAnswer({ turn }: AssistantAnswerProps) {
+  return <p>{turn.reply_sections?.join("\n") || turn.reply_text}</p>;
+}
+
+const RichAnswer = lazy(() => import("../AssistantAnswer").then(
+  m => ({ default: m.AssistantAnswer }),
+  () => ({ default: PlainAnswer }),
+));
+
+function AssistantAnswer(props: AssistantAnswerProps) {
+  return <Suspense fallback={<PlainAnswer {...props} />}><RichAnswer {...props} /></Suspense>;
+}
 
 export interface PrivateCallDialogProps {
   open: boolean;

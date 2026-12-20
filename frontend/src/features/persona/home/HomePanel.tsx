@@ -2,7 +2,9 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import { createRequestId } from "@/shared/lib/requestId";
-import { RoomCanvas, SceneSource } from "./SceneSource";
+import { parseHashRoute } from "@/shell/navigation";
+import { SceneSource } from "./SceneSource";
+import { prepareRoom, RoomCanvas } from "./loadRoom";
 import { ExportFrame } from "./ExportFrame";
 import { initialCamera, lenses, purposes, type Action, type Grant, type Item, type Room, type Scene } from "./types";
 import styles from "./HomePanel.module.css";
@@ -11,6 +13,23 @@ type Edit = Pick<Action, "kind" | "target"> & Partial<Pick<Action, "slot" | "tur
 type Place = Pick<Item, "slot" | "turn"> & { revision: number };
 const purposeKeys = Object.keys(purposes) as Scene["purpose"][];
 const seasons = { day:"白昼", sunset:"薄暮", night:"夜晚", clear:"晴", rain:"雨", snow:"雪" };
+
+// While the renderer loads the owner can already select and preview real items.
+// Use the private projection only here, never in a public source or its fallback.
+function FloorPlan({ room, selected, pick }: {room: Room; selected: string; pick: (id: string) => void}) {
+  return <div className={styles.plan} role="group" aria-label="阁楼平面图">
+    {room.sockets.map(socket => {
+      const [x,,z] = socket.position;
+      const position = { left: `clamp(16%, ${50 + x * 16}%, 84%)`, top: (60 + z * 22) + "%" };
+      const item = room.items.find(candidate => candidate.slot === socket.id);
+      return item ? <button key={socket.id} style={position} aria-pressed={selected === item.id}
+        data-lit={item.lit} onClick={() => pick(item.id)}>
+        <small>{socket.label}</small>{room.assets.find(asset => asset.id === item.asset)?.label}
+      </button> : <span key={socket.id} style={position}>{socket.label}</span>;
+    })}
+    <p role="status">正在加载三维画面 · 可先选择物品</p>
+  </div>;
+}
 
 function Permissions({ item, send }: {item: Item; send: (edit: Edit) => void}) {
   const [grants, set] = useState(item.grants || []);
@@ -158,7 +177,7 @@ function Workshop() {
       </select>
     </div>
     {render && <div className={styles.stage}>
-      {source === "owner" ? <Suspense fallback={<p>正在搭建阁楼…</p>}>
+      {source === "owner" ? <Suspense fallback={<FloorPlan room={rendered} selected={item.id} pick={pick} />}>
         <RoomCanvas scene={rendered} camera={camera} selected={item.id} pick={pick} move={move} />
       </Suspense> : <SceneSource purpose={source} camera={camera} onScene={setShot} />}
       {layout !== item && <span>布置预览 · 尚未保存</span>}
@@ -244,9 +263,23 @@ function Workshop() {
 }
 
 export function HomePanel({scopeKey}: {scopeKey: string}) {
-  const [open, setOpen] = useState(() => location.hash === "#personalization#home");
-  return <section className={styles.panel} aria-label="互动家园">
-    <button className={styles.heading} aria-expanded={open} onClick={() => setOpen(!open)}>
+  const [open, setOpen] = useState(() => parseHashRoute(location.hash).anchor === "home");
+  useEffect(() => {
+    const deepLink = () => {
+      if (parseHashRoute(location.hash).anchor === "home") {
+        prepareRoom();
+        setOpen(true);
+      }
+    };
+    deepLink();
+    window.addEventListener("hashchange", deepLink);
+    return () => window.removeEventListener("hashchange", deepLink);
+  }, []);
+  return <section id="home" className={styles.panel} aria-label="互动家园">
+    <button className={styles.heading} aria-expanded={open} onClick={() => {
+      if (!open) prepareRoom();
+      setOpen(!open);
+    }}>
       <span aria-hidden="true">{open?"▾":"▸"}</span> 互动家园
     </button>
     {!open && <span>阁楼、礼物与公开取景</span>}

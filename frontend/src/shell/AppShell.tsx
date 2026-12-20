@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiError, apiGet, apiPost, setUnauthorizedHandler } from "@/shared/api/client";
 import {
@@ -69,6 +69,24 @@ function writeStoredSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
+// This effect runs when the destination DOM is committed, including the first
+// visit to a lazy page. Keep the position map in the persistent shell.
+function RouteScroll({ route, positions }: { route: ParsedRoute; positions: Map<PageId, number> }) {
+  useLayoutEffect(() => {
+    if (!route.anchor) {
+      window.scrollTo(0, positions.get(route.page) ?? 0);
+    } else {
+      const target = document.getElementById(route.anchor);
+      for (let el = target; el; el = el.parentElement) {
+        if (el instanceof HTMLDetailsElement) el.open = true;
+      }
+      target?.scrollIntoView?.();
+    }
+    return () => { positions.set(route.page, window.scrollY); };
+  }, [route.page, route.anchor, positions]);
+  return null;
+}
+
 export function AppShell({
   renderRoute,
   renderWorkspace = (_route, children) => children,
@@ -93,8 +111,7 @@ export function AppShell({
   );
 
   const mainShellRef = useRef<HTMLDivElement | null>(null);
-  const scrollPositionsRef = useRef<Map<PageId, number>>(new Map());
-  const prevPageRef = useRef<PageId>(route.page);
+  const [scrollPositions] = useState(() => new Map<PageId, number>());
   const wsClientRef = useRef<AdminWsClient | null>(null);
   const hasStatusRef = useRef(false);
   hasStatusRef.current = status !== null;
@@ -278,32 +295,11 @@ export function AppShell({
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  // Page title, scroll restoration, anchor target scrolling
   useEffect(() => {
     if (typeof document !== "undefined") {
       document.title = `${PAGE_TITLES[route.page]} · Aqua Studio`;
     }
-    if (typeof window === "undefined") return;
-
-    const prevPage = prevPageRef.current;
-    if (prevPage !== route.page) {
-      scrollPositionsRef.current.set(prevPage, window.scrollY);
-      prevPageRef.current = route.page;
-      if (!route.anchor) {
-        window.scrollTo(0, scrollPositionsRef.current.get(route.page) || 0);
-      }
-    }
-
-    if (authenticated && route.anchor && typeof document !== "undefined") {
-      const target = document.getElementById(route.anchor);
-      if (target) {
-        for (let el: HTMLElement | null = target; el; el = el.parentElement) {
-          if (el instanceof HTMLDetailsElement) el.open = true;
-        }
-        target.scrollIntoView?.();
-      }
-    }
-  }, [authenticated, route]);
+  }, [route.page]);
 
   // Mobile drawer inert sync on main shell
   useEffect(() => {
@@ -490,7 +486,10 @@ export function AppShell({
               <main className={`content win-content ${styles.content}`}>
                 <SubNav currentPage={route.page} section={route.section} />
                 <RouteErrorBoundary routeKey={route.hash}>
-                  {renderRoute(route)}
+                  <Suspense fallback={<p role="status">正在打开{PAGE_TITLES[route.page]}…</p>}>
+                    <RouteScroll route={route} positions={scrollPositions} />
+                    {renderRoute(route)}
+                  </Suspense>
                 </RouteErrorBoundary>
               </main>
 

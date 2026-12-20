@@ -762,6 +762,7 @@ export function PersonalizationPage() {
         </button>
 
         <WorldStatePanel
+          homeScope={JSON.stringify([status?.account_id, activeCharacterId, status?.character?.version, scopeVersion])}
           scopeKey={JSON.stringify([status?.account_id, activeCharacterId, status?.character?.version, scopeVersion, preference?.enabled])}
         />
         {/* Real Always-On Activity State Card */}
