@@ -374,6 +374,20 @@ async def test_video_preview_leaves_authorized_inbox_to_its_own_round(browsing, 
     assert not browsing.adapter.sent
 
 
+def _public_thread(target, items):
+    source = next(item for item in items if item["comment_id"] == target["parent"])
+    return {
+        "target": dict(target),
+        "source": {
+            "comment_id": source["comment_id"],
+            "author_uid": source["platform_user_id"],
+            "author_name": source["display_name"],
+            "text": source["content"],
+        },
+        "items": items,
+    }
+
+
 async def test_interaction_round_replies_to_own_upload_while_discovery_reads(browsing, monkeypatch):
     own_video = "BV1xx411c7mD"
     browsing.bilibili_account.credentials = {"sessdata": "test", "csrf": "test"}
@@ -428,18 +442,23 @@ async def test_interaction_round_replies_to_own_upload_while_discovery_reads(bro
                 "account_id": "100",
                 "resource_type": "dynamic",
                 "public_text": "另一条公开动态",
-                "target": {"type": 17, "oid": "44", "root": "701", "parent": "802"},
-                "source": {"comment_id": "802", "author_uid": "301", "text": "来聊下盐水实验吧"},
-                "items": [],
+                **_public_thread({"type": 17, "oid": "44", "root": "701", "parent": "802"}, [
+                    {"comment_id": "701", "thread_id": "701", "platform_user_id": "100",
+                     "display_name": "大肥鱼", "content": "最近看了个实验"},
+                    {"comment_id": "802", "thread_id": "701", "parent_comment_id": "701",
+                     "platform_user_id": "301", "display_name": "邻居", "content": "来聊下盐水实验吧"},
+                ]),
             }
         assert event["kind"] == "own_comment"
         return {
             "account_id": "100",
             "resource_type": "video",
             "public_text": "自己发布的新视频",
-            "target": {"type": 1, "oid": "43", "bvid": own_video, "root": "801", "parent": "801"},
-            "source": {"comment_id": "801", "author_uid": "300", "text": event["source_text"]},
-            "items": [],
+            "resource_author_uid": "100",
+            **_public_thread(
+                {"type": 1, "oid": "43", "bvid": own_video, "root": "801", "parent": "801"},
+                (await fetch(own_video, newest=True))["items"],
+            ),
         }
 
     monkeypatch.setattr(browsing.adapter, "video_metadata", hold_video)
@@ -545,16 +564,20 @@ async def test_background_discovery_publishes_top_level_and_thread_replies(brows
                 {
                     "comment_id": "502",
                     "thread_id": "501",
-                    "content": "有意思的盐水实验",
+                    "parent_comment_id": "501",
+                    "content": "@大肥鱼 有意思的盐水实验",
+                    "mentions": [{"uid": "100", "name": "大肥鱼"}],
                     "display_name": "测试观众",
                     "platform_user_id": "300",
                 }
             ]
         }
 
-    async def read_reply(target):
+    async def read_thread(target):
         assert target["root"] == "501" and target["parent"] == "502"
-        return {"author_uid": "300", "text": "有意思的盐水实验"}
+        root = {"comment_id": "501", "thread_id": "501", "platform_user_id": "200",
+                "display_name": "盐水实验室", "content": "这一期试了往水里加盐。"}
+        return _public_thread(target, [root, *(await fetch(target["bvid"]))["items"]])
 
     async def discover(source, keyword, page, limit):
         assert source == "recommend" and not keyword
@@ -571,7 +594,7 @@ async def test_background_discovery_publishes_top_level_and_thread_replies(brows
     monkeypatch.setattr(browsing.adapter, "discover", discover)
     monkeypatch.setattr(browsing.adapter, "notifications", notifications)
     monkeypatch.setattr(browsing.adapter, "fetch", fetch)
-    monkeypatch.setattr(browsing.adapter, "read_video_reply", read_reply, raising=False)
+    monkeypatch.setattr(browsing.adapter, "read_video_thread", read_thread, raising=False)
     await browsing.open()
     assert (await start_automation(browsing))["policy"]["enabled"]
     worker = browsing.loop
@@ -1510,11 +1533,11 @@ async def test_revisited_video_replies_to_new_comments_without_another_main_repl
             ]
         }
 
-    async def read_reply(target):
-        return {"author_uid": "300", "text": "这个盐水实验要准备什么？"}
+    async def read_thread(target):
+        return _public_thread(target, (await fetch(target["bvid"]))["items"])
 
     browsing.adapter.fetch = fetch
-    browsing.adapter.read_video_reply = read_reply
+    browsing.adapter.read_video_thread = read_thread
     await browsing._current_account()
     await finished(browsing, automatic=True, video_only=True)
     await finished(browsing, automatic=True, interaction_only=True)
