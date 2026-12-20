@@ -38,7 +38,7 @@ def save_generated(service, draft, check, *, automatic, epoch, selected, selecti
     identity = draft["id"]
     state, reason = _route(service, draft, check, automatic, epoch, selection_failed)
     browsing = getattr(service.runtime, "browsing", None)
-    queue = browsing.sends if browsing else None
+    queue = getattr(browsing, "sends", None)
     if state == "queue" and not queue:
         state, reason = "direct", "等待当前会话提交"
     owner = f"dm-draft:{identity}"
