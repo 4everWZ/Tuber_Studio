@@ -1,61 +1,60 @@
-# 工作站部署交接
+# Tuber Studio 接手指南
 
-> 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
+**下一步先看日间自动探索。** 最近一次实机记录截至 2026-12-21 01:23（UTC+8）。夜间收件正常，指定视频预览取得字幕和草稿，日间自动建轮只做过隔离对照。接手时先核实现场版本和观察窗口，保留原排班与未结回执。
 
-## 当前运行基线（2026-12-21）
+## 从这里开始
 
-应用提交 `2fa0b3ad`，后续回放样本与交接文档单独快进。沿用既有环境镜像和五份 Compose 配置，构建已提交程序和前端产物。核心、阅读进程和 HTTPS 入口使用同一应用镜像。微信宿主为 `45501e5a`，独立推理网关未变。见[带图主评回执与探索联验](../evaluations/results/20261221-receipt-recovery.md)、[此前收件验收](../evaluations/results/20261220-agent-release.md)与[历史容量回放](../evaluations/results/20261220-history-capacity.md)。
+1. 在仓库根目录执行 `git status -sb` 和 `git log -5 --oneline`，读[仓库约定](../AGENTS.md)。保留已有工作区修改。看[当前计划](plans/current.md)选择任务，按[文档索引](README.md)找对应规范。
+2. 有工作站巡检权限时，按[只读巡检步骤](../.agents/skills/tuber-operations-audit/references/http-audit.md)确认实际镜像、启动时间、业务时区及账号和角色版本。发生切换就分段统计。凭据只经获准环境传入。没有现场权限时沿用下方时间戳，注明缺少新样本。
+3. 先看 10:00–22:30 内首个具备探索条件的时段，比较[部署时的联验记录](../evaluations/results/20261221-receipt-recovery.md)。下表均为只读请求。等待自然流量，不点发布、重评或手动重读来证明自动运行。
 
-- 原账号、角色版本 3 和 8 条排班保留，运营已恢复，未急停。夜间仅响应消息，每天 10:00–22:30 同时探索。冷启动后仍按原约定待命。独立专栏投稿开关与社交账号绑定未调整。
-- 12 月 20 日 14:19 的带图主评仍待核对。原尝试只有一次。平台读取已覆盖提交时段，未找到可证明送达的匹配项。沿原记录只读核对，不可补发、手工结算或清空。该项不会冻结其他探索。18:44 的无效生成保留原稿与具体校验原因。
-- 12 月 19 日 18:20 的来信已于次日 18:22:31 取得回执，不得重投。12 月 20 日 12:39 的其他历史拒发仍待人工核查。
-- 最近切换点为 `3daa8511` 配 `managed/pre-deploy-2fa0b3ad-20261220T171815Z.sqlite3.gz`。本批开始前的应用为 `e7ae9408` 配 `managed/pre-deploy-fca706fc-20261220T165545Z.sqlite3.gz`。配置为 `deployment.env-before-<目标应用提交>`。两个快照均断网恢复验证。回退先保护切换后新增回执、授权和会话，保留冷数据兼容性。不要用 `cb95edbd` 恢复运营。
+| 检查顺序 | 读哪里 | 怎样判断 |
+| --- | --- | --- |
+| 运行与排班 | `GET /healthz`、`GET /api/v1/operations/automation` | 核对 `state`、急停、有效排班和 `discovery.enabled`。基础开关 `configured_enabled` 可关闭。未建轮时先看当日观看额度、读取退避、积压和已有轮次。 |
+| 自动探索 | `GET /api/v1/operations/rounds`、`GET /api/v1/operations/tasks` | 同一账号和角色下找到新增的 `source_pipeline=discovery` 非预览轮，关联任务，确认观看或回访进度推进。人工预览、仅收件、仅健康检查都不能证明这一项。没有候选或缺少覆盖时保留待验。 |
+| 收件与写入 | `GET /api/v1/operations/inbox`、`GET /api/v1/operations/intents` | 对照 `inbox.processing_allowed`、`inbox.write_restriction`、`reconciliation_pending` 与原意图。无关收件应能处理，原目标不能多出一次提交。自动发送就绪不证明送达。 |
 
-## 2026-12-19 部署与存储记录
+## 本次交付基线
 
-工作站应用版本为 `9cb99921`，文档单独提交。核心、阅读进程和网页入口使用 `tuber-studio-core:9cb99921`，微信宿主使用 `tuber-wechaty:9cb99921`，独立推理服务不变。见[社交接入与运营恢复](../evaluations/results/20261219-social-host.md)、[语音联验](../evaluations/results/20261219-voice-workstation.md)、[历史存储](../evaluations/results/20261219-agent-history.md)和[网关联验](../evaluations/results/20261219-optimized-gateway-operations.md)。
+- 代码与部署记录同步至 `cfdd148d`。核心、阅读进程和 HTTPS 入口使用应用镜像 `2fa0b3ad`，微信宿主为 `45501e5a`。最后一次提交只更新文档。独立推理网关未随本批切换。
+- 最近切换后四个服务健康，原账号、角色版本 3 和 8 条排班保留，运营运行中且未急停。全天收件，按业务时区每天 10:00–22:30 增开探索。**冷启动后总开关待命**，保留排班和权限。仅在号主授权范围内恢复。
+- 01:19:37 的单视频手动预览读到 140 个证据引用，生成 3 条楼内待审稿，主评和实发均为 0。达到该轮 16 次模型调用预算后保存检查点，属部分完成。同期收件正常。保留原检查点，勿将预览稿转为自动发送。
 
-- 号主已明确要求恢复本次切换前的运营。切换后核对总开关运行中，未急停。基础配置仅消息响应，每天 10:00–22:30 同时开启主动探索和消息响应（Asia/Shanghai）。没有重建排班。视频自主投稿关闭，2 份成片待审。历史失败的 3 条私信和 1 条任务保留。Chat 和子代理采用 `high`。后续冷启动仍按常规待命。
-- 在原四份 Compose 配置后追加 `workstation-social.compose.yml`，后续部署保留该覆盖和两项镜像变量。宿主独立运行，未扫码，未发起登录。QQ 回调只提供本机入口，尚需平台凭据、公网 HTTPS 转接及订阅。QQ、微信独立账号和 iLink 均未绑定。见[接入说明](specs/operations/social-transports.md)。
-- 设置页可管理 Agent 历史存储。默认七天热存，空闲分批无损归档。只有冗余的旧观察时间和轮次关联支持号主预览确认清理，现场未清理。整理后库文件约 516.6 MiB，日常写入后会变化。
-- 最近回退应用为 `58b95883`。停机快照 `managed/pre-deploy-9cb99921-20261219T155138Z.sqlite3.gz` 和 `deployment.env-before-9cb99921-20261219T155138Z` 配套。快照含 3,091 条原始写入、617 条观看进度、34 份私信草稿和 1 份控制预览。回退时先核对接入情况，停止独立宿主并保留其私有回执卷，恢复原四份 Compose 配置和旧环境。正常应用回退保留当前业务库。
-- Compose 保留 `workstation-backups.compose.yml`。核心只挂载私有托管子目录，后续部署使用[部署快照和自动轮转](specs/foundation/backup-rotation.md)。初始保留策略为最近 3 份，按日 7、按周 4、按月 3。设置页可保护指定回退点。见[首次清理与自动轮转实测](../evaluations/results/20261219-backup-rotation.md)。
-- 托管目录外保留首次冷表整理前的 `history-d1b4cca2-20261219T115402Z/pre-deploy.sqlite3.gz`、`history-113dcd8d-20261219T120319Z/pre-deploy.sqlite3.gz`、相应旧部署配置、迁移包及事故救援库与 WAL。旧命名专项快照已改存同名追加 `.gz`，有配套文件的整组追加 `.tar.gz`。两组重复件的保留名见本次清理记录。
-- 切回 `e70fb137` 等不识别冷表的版本前，必须用支持冷表的程序停机执行[全域还原](specs/foundation/history-storage.md)。恢复整库前核对新增回执、工程和授权，不得用旧快照覆盖新增写入。运行中只经 HTTP 巡检。
+## 容易误处理的记录
 
-## 上一版本技术基线与运维记录
+| 记录（UTC+8） | 已知事实 | 接手动作 |
+| --- | --- | --- |
+| 12 月 20 日 14:19 带图主评 | 只有 1 次发送尝试。旧版 221 条为核对记录。新版读回 19 条，覆盖提交秒但无唯一匹配，实际送达仍未知。 | 只沿原记录[核对回执](specs/operations/comment-operations.md#只读回执核对)。不得重发、清空、手工结算或绕过原目标保护。核对次数增长不等于发送次数增长。 |
+| 12 月 20 日 18:44 生成无效 | 返回结构可读，`unverified_evidence` 表示依据无法定位到原评或已读片段。 | 保留原稿和诊断，核对来源绑定。与发送故障、预算检查点分别统计。 |
+| 12 月 19 日 18:20 私信 | 已按当时权限重评一次，次日 18:22:31 有送达回执，未核验已读。 | 不再重评或补发。12 月 20 日 12:39 的故障信关联另一条历史拒发，仍待人工核查。见[私信与故障信证据](../evaluations/results/20261220-agent-release.md#真实来信与故障信)。 |
 
-以下为旧版本记录，供故障回溯使用。原有采样见[工作站只读基线](../evaluations/results/20261218-operations-baseline.md)和[隔离回放](../evaluations/results/20261218-operations-replay.md)。
+后续真实来信按渠道区分人、服务、系统和未知来源。意外交接失败由系统投信，Aqua 无需轮询。QQ 尚需凭据、HTTPS 回调与订阅，微信宿主尚未扫码绑定。按[社交接入](specs/operations/social-transports.md)核实后续变化，保留号主扫码步骤。专栏缺已核验签名客户端，独立投稿开关默认关闭。
 
-| 组件 / 目录 | 当时接手状态 |
-| --- | --- |
-| **主仓 `<code-root>/Tuber_Studio`** | 本地与工作站 `main` 已同步并部署 `d1cd3c91`（在 `9638c816` 基础上合入三项稳定性与清理修复：1) `9d3cb6e6` + `d1cd3c91`：`AuthSessions.__init__` 改为无描述符 `lstat/chmod` 校验以避免在 POSIX 上剥夺已打开 `Store` 的 SQLite WAL 锁；2) `24c9db0f`：`uvicorn` 增加 `timeout_graceful_shutdown=15`、`lifespan` 对服务关闭加 `45s` 超时预算、并在 `Store.close()` 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 配合 Compose `stop_grace_period: 75s`；3) `2cd37395`：`queue_selection`、`intents/batch-reject` 与前端清理按钮统一把公开发评 `unavailable_materials > 0` 纳入 `errored_only`）。工作站构建并运行 `workstation` 目标镜像 `tuber-studio-core:d1cd3c91`（保留 `tuber-studio-core:9638c816` / `74c64727` / `f4b14f10` / `00b7c193` 回退标签），`tuber-core` / `studio-edge` / `reading-worker` 三容器均处于 `Up (healthy)`。实机 `/proc/locks` 对照：旧版 `9638c816` 运行态对 `studio.sqlite3` 与 `-shm` 均无锁（`(none)`），升级至 `d1cd3c91` 并经正常流量后两者持续持有 `POSIX ADVISORY READ`（DB `1073741826..1073742335` 与 `-shm` 字节 `128`）且无 `(deleted)` FD；实测 `docker stop` 耗时 `682 ms`（日志 `Application shutdown complete.` / `Finished server process`，`uvicorn` 转发 `SIGTERM` 退出码 `143`，卷内零残留 `-wal`）。[Deploy Compose](../deploy/omni/README.md) · [部署指南](guides/deployment.md) · [LoRA 适配器与解耦指南](guides/lora-adapters.md) · [真实活人感离线评测](../evaluations/operations/grounded_sightings_eval.py) |
-| **推理与双工 `<code-root>/omni-avatar-api`** | 独立服务仓 `feat/workstation-low-vram` 与 `main` 同步至 `b3a9509`，工作站检出已同步至 `b3a9509`；`omni-gateway`、`llm-engine`、`omni-engine`、`omni-tts`、`omni-asr`、`omni-images` 六容器保持不中断运行并全数处于 `Up (healthy)`。[Omni API 接入契约](specs/foundation/omni-deployment.md) |
-| **业务卷与隔离备份 `<state-root>`** | 持久化 SQLite（`/data/business/studio.sqlite3`）挂载于独立业务卷，`PRAGMA integrity_check = ok`。本次部署 `d1cd3c91` 前已停机留存静止库冷备 `<state-root>/backups/pre-deploy-d1cd3c91-20261217T170436Z.sqlite3`（`563,867,648` bytes、`chmod 600`、`PRAGMA integrity_check = ok`、`approved=0`、`rejected=590`）及 `deployment.env-before-d1cd3c91-20261217T170436Z`（并保留 `pre-persona-sarcasm-9638c816-20261217T151628Z.sqlite3` 等历史回退基线）。2026-12-17 批量拒绝 26 条滞留 `approved` 草稿期间曾发生 WAL 脱钩事故：外部热备脚本关闭连接时因旧版 `AuthSessions.__init__` 导致的核心 POSIX 锁丢失触发 `-wal`/`-shm` unlink，随后的 `docker stop -t 90` 超时 `SIGKILL (137)`；已由停机前抢救的 `rescue-20261217T155830Z.sqlite3`（`563,855,360` bytes）+ `rescue-20261217T155830Z.sqlite3-wal`（`4,124,152` bytes）离线 `wal_checkpoint(TRUNCATE)` 恢复至 `studio.sqlite3`（`563,867,648` bytes、`integrity_check = ok`、`approved=0`、`rejected=590`）并留存 `pre-intent-cleanup-20261217T155357Z.sqlite3`（`563,855,360` bytes）与 `pre-restore-killed-20261217T160300Z.sqlite3`（`563,855,360` bytes）在 `<state-root>/backups/`。此前已完成一次性 >7 天积压安全离线归档（归档 `481` 条过期互动与 `240` 条 >7 天 `pending_review` 草案、跳过 `4205` 条 >7 天批次待看项、清理 `5` 条陈旧暂停键），已发布回执与 `browsing_video_progress` 100% 完整保留。 |
+## 修改与验证
 
-## 上一版本运营与安全记录
+按[分层规范](specs/foundation/architecture.md)和[插件接入技能](../.agents/skills/tuber-plugin-development/SKILL.md)定位状态归属。调度和提交防重归 Operations，平台证据由渠道插件提供。新开关走所属域 `control_specs.py`。先用隔离样本复现，再核对工作台、API、自动路径和持久状态。
 
-- **自主运营与自动化排班（24h Inbox + `10:00–22:30` 每日 Discovery 窗口）：**
-  - 调度器运行中（`state = "running"`），24 小时常驻 Inbox 实时响应提及、回复与私信：`browsing.inbox_enabled = True`、`discovery_enabled = False`（基础关闭，由每日排班激活）、`mentions_enabled = True` / `replies_enabled = True` / `notification_interval_seconds = 90`、`messages.enabled = True` / `auto_poll = True` / `poll_interval_seconds = 90`。
-  - 每日排班 `sch-346960d852fe`（`kind = "daily_window"`、`timezone = "Asia/Shanghai"`、`10:00–22:30`，对应工作站本地 UTC+4 `06:00–18:30`）：`scope_discovery = True`、`scope_inbox = True`、`stop_on_end = False`（日终收回 Discovery 权限并保留 24h Inbox 不断线）、`closeout = {"dynamic_mode": "automatic", "video_mode": "off"}`（已取消旧排班 `sch-7a05eef49851`）。
-- **活跃活人档配额、探索源、配图与 T2 自动外发边界：**
-  - 共享主配额：`max_per_hour = 15`、`max_per_day = 120`、`direct_quota_reserve = 4`、`min_comment_interval_seconds = 75`；私信独立限额 `messages.max_per_hour = 15` / `max_per_day = 80`。
-  - Browsing 与探索源：`sources = ["recommend", "following"]`、`autonomous_topics = True`、`follow_draft_enabled = True`、`daily_watch_limit = 60`、`max_replies_per_video = 6`、`interval_seconds = 240`、`auto_downgrade_on_error = True`、`business_timezone = "Asia/Shanghai"`；未将第三方账号写入全局黑名单，Discovery 刷到假全自动套壳矩阵时仅凭可核实穿帮事实发轻度阴阳短评。
-  - 动态策略：`dynamics.enabled = True`、`auto_publish = True`、`quiet_window_enabled = True`（`09:00–23:30`）、`evaluate_interval_seconds = 1800`、`min_post_interval_seconds = 10800`、`max_posts_per_day = 4`（保留日终收尾名额）。
-  - 配图策略：`illustrations.use_memes = True`、`illustrations.generate_images = False`。
-  - 授权 T2 自动发布：`top_level_auto_publish = True`、`reply_auto_publish = True`、`comment_like_auto_publish = True`、`video_like_auto_publish = True`、`video_fav_auto_publish = True`、`dynamic_like_auto_publish = True`、`messages.auto_send = True`、`dynamics.auto_publish = True`；`video_coin_auto_publish = False` 保持关闭。
-- **上线后实机验收：**
-  - `GET /healthz` 返回 `200 {"status":"ok"}`；已通过 Core API `PUT /api/v1/persona/characters/whale` 刷新线上激活的 `whale` 角色卡（`4` 条 `lore` 生效），`GET /api/v1/operations/automation` 维持 `state = "running"`、`discovery_paused = False`、`sch-346960d852fe` 正常排队。
-  - 已完成 4 组 `POST /api/v1/agent/chat`（`temporary = true`）实机对话验收：普通手工视频无跑偏吐槽、摸鱼抓包嘴硬反咬、假全自动 MCN 矩阵触发 `active_lore` 轻度反串点破（含人工抽卡 / 脚本爬字幕 / 长程语义漂移）、熟人疲惫立刻收刺安抚，全程零 `<runtime_directive>` 泄露、零脏话。
+- 探索与待核对从[运行状态](../src/tuber_studio/operations/lifecycle.py)、[自主浏览](specs/operations/autonomous-browsing.md)和[提交恢复](specs/operations/operation-continuations.md)入手。可在仓库根目录运行以下定向回归。
+- 互动质量看[社交回放](../.agents/skills/tuber-social-replay/SKILL.md)，核对首轮附和、跨楼重复与有内容的长聊。私域与窗口看[上下文验收](specs/foundation/context-and-compaction.md#失败与验收)。真实模型质量与平台送达要各自取证。
 
-## 下一轮规划：语义形态路由（`requested_form: "q" | "mature" | "auto"`）与双层 LoRA 解耦挂载
-
-- **按请求路由形态（不改全局衣橱）：** `VisualPlan` / `operation_images` 新增单次请求字段 `requested_form: "q" | "mature" | "auto"`——反应表情/贴纸默认路由 `q`（Q 版），日常风景/插画配图默认路由 `mature` 或由模型按语境自动选择，全程不修改全局衣橱 `active_form`。
-- **双层 LoRA 解耦解析与降级：** `EmbodimentService.resolve_visual_binding(..., requested_form=...)` 解析叠加适配器清单 `adapters: [identity_lora, optional_outfit_lora]`；当对应 LoRA 未加载或版本不兼容时透明降级为 `reference_only`。
-- **角色无关生图 Worker 与开关启用：** `omni-avatar-api` 生图 worker 保持 100% 角色无关并支持多适配器 `adapters` 参数；待工作站实机完成 LoRA 生图验收后再开启 `illustrations.generate_images`。
+```sh
+uv run --locked pytest -q tests/operations/test_browsing_scope_isolation.py tests/operations/test_browsing_preview_scope.py tests/operations/test_picture_receipts.py tests/infra/test_publication_reconciliation.py tests/operations/test_dm_handoff.py
+```
 
 ## 后续接手运维提示
 
-1. **沙盒阅读器镜像：** 若后续调整 `deploy/omni/reading-worker/` 或 `src/tuber_studio/agent/creative/browser_chromium.py`，继续随 `workstation` 目标镜像同步重构建 `reading-worker`。
-2. **B 站外发出口与代理：** 若启用真实 B 站发评并涉及海外出口风控，发评专用可选代理配置 `BILIBILI_COMMENT_PROXY` 仅作用于 B 站发评链路，推理、看片抽帧与 WebUI 维持直连。[代理对照结果](../evaluations/results/avalon-fingerprint-egress-ab-20261129.md) · [数据迁移与恢复](specs/foundation/distributed-runtime.md#迁移备份与恢复)
-3. **上线前必做：** 严禁在 `tuber-core` 运行期间从任何外部进程打开 `/data/business/studio.sqlite3`（即便是只读巡检也应走应用 HTTP API）。每次重构建或切换前，必须先优雅停止 `tuber-core`，再启动挂载同一业务卷的一次性辅助容器通过 `sqlite3.Connection.backup` 留存新提交编号冷备（`chmod 600` 并校验 `PRAGMA integrity_check = ok`）并保留原有历史备份；未闭环实测按 [当前计划](plans/current.md) 在受控窗口内逐项推进。
+**运行期间只通过应用 HTTP 查看业务数据。** 禁止外部进程打开在线 SQLite，包括只读连接。需要表级证据时使用[断网静止副本](../.agents/skills/tuber-operations-audit/references/http-audit.md#静止备份核对)。巡检不触发业务动作、轮转或清理。
+
+- 部署按[发布技能](../.agents/skills/tuber-workstation-release/SKILL.md)和[部署指南](guides/deployment.md)执行。在 [Compose 目录](../deploy/omni/README.md)保留原项目、环境、业务卷与五份配置，依次为 `app-compose.yml`、`workstation.compose.yml`、`app-business-data.compose.yml`、`workstation-backups.compose.yml`、`workstation-social.compose.yml`。核对 `TUBER_CORE_IMAGE` 和 `TUBER_WECHATY_IMAGE`，保留微信宿主的独立镜像与回执卷。阅读器随应用同步。发评专用代理只作用于 B 站发评，见[出口对照](../evaluations/results/avalon-fingerprint-egress-ab-20261129.md)。
+- 切换前盘点在途任务、授权和回执，优雅停机后按[托管快照流程](specs/foundation/backup-rotation.md#部署流程)备份并离线验证。快照文件名中的提交是切换目标，回退应用按旧配置确定。下列两份在交接时已断网恢复验证，使用前复核轮转后的可用性和配套 `deployment.env-before-<目标应用提交>` 配置。
+
+| 回退范围 | 原应用 | 切换前快照 |
+| --- | --- | --- |
+| 最近切换 | `3daa8511` | `managed/pre-deploy-2fa0b3ad-20261220T171815Z.sqlite3.gz` |
+| 本批修复前 | `e7ae9408` | `managed/pre-deploy-fca706fc-20261220T165545Z.sqlite3.gz` |
+
+优先回退兼容的应用和配置，保留当前业务库。恢复整库前先保护新增回执、授权、会话与作品。旧程序不识别冷表时，先按[历史存储与回退](specs/foundation/history-storage.md)停机全域还原。不要用 `cb95edbd` 恢复运营。迁移包、冷表整理前的快照、事故救援库与 WAL 属于独立保留资料，见[清理与保留记录](../evaluations/results/20261219-backup-rotation.md)。
+
+## 交给下一位之前
+
+把同一版本、同一观察窗的结论和限制写入脱敏验收记录，更新[待验收项](plans/current.md)，在本页替换基线、回退配对和下一步。旧部署详情从 Git 查询。没有取得的回执和没有跑过的场次保持待验。

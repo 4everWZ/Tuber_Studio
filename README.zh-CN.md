@@ -20,14 +20,14 @@
 
 ---
 
-**大肥鱼工坊（Tuber Studio）**是号主与 **Aqua**（昵称「大肥鱼」）共同使用的自部署创作搭档。在首页告诉她要调研的内容，你可以一边聊天一边让她去后台看视频、查出处，稍后在任意设备上打开带时码的私有提纲，指定需要微调的地方。工坊独占持有目标、来源、成品版本、记忆、授权与平台回执；独立工作站网关通过标准 API 提供长上下文推理、全双工语音与生图能力。你也完全可以替换自己的角色卡、形象和音色。
+**大肥鱼工坊（Tuber Studio）**是号主与 **Aqua**共同使用的自部署创作搭档。在首页告诉她要调研的内容，你可以一边聊天一边让她去后台看视频、查出处，稍后在任意设备上打开带时码的私有提纲，指定需要微调的地方。工坊独占持有目标、来源、成品版本、记忆、授权与平台回执；独立工作站网关通过标准 API 提供长上下文推理、全双工语音与生图能力。你也完全可以替换自己的角色卡、形象和音色。
 
 > “小鱼，帮我准备下场直播。看看这个视频的 P2，挑两个适合开场的片段，带上时码和出处，先别发。”
 
 ## 主要能力
 
 - **四支柱情境元认知 + 可选视觉自锚点**：通过 [self_model.py](src/tuber_studio/persona/self_model.py) 清晰区分自己、对话者、运营账号与外部作品边界，并支持按开关在对话基座前缀中缓存注入 `224 px` OC 参考立绘（`visual_self_anchor_enabled`），避免幻觉编造自身形态与穿搭。
-- **全仓 Everything-Plugin（9 域 40 插件）与 T0/T1/T2 统一控制面**：L0–L4 严格单向 DAG，核心编排器面向协议与注册表解耦，单插件异常独立降级；渠道、具身观察、FTS5 表情包、LoRA 配图、Remotion 模板、技能与直播游戏统一由声明式控制面管理。
+- **Everything Plugin 与 T0/T1/T2 控制面**通过[协议与注册表](docs/specs/foundation/architecture.md)对接扩展能力，在[统一装配入口](src/tuber_studio/app/plugin_wiring.py)注册。单个插件故障独立降级，Chat、工作台和排班共用配置与授权。
 - **私有创作任务与可追溯偏好**：支持读取指定分 P 视频与公开网页出处，保存带时码短片供异地核对；号主原话沉淀的长期偏好可按作用域查看、修改与随时遗忘。[运营指南](docs/guides/operations.md) · [记忆设计](docs/specs/foundation/memory.md)
 - **双管线社区运营（`discovery` / `inbox`）**：统一协调 B 站视频探索、评论楼对话、私信邀请确认与动态草稿，`VisualDirector` 按渠道选择图库或生图；所有平台写入均受独立审核与发送开关约束并保留完整回执。
 - **Remotion 自动制片与 OBS 直播工作台**：支持 16:9 / 9:16 插件化视频模板、OBS 浏览器源舞台、参考音色朗读、点歌歌词口型、私有全双工语音电话，以及随工坊前端内嵌的 **Aqua 共享桌宠（`0.3.0`）**（支持浏览器自选本机 `aqua-sprite-pack`）。
@@ -72,8 +72,9 @@ uv run python -m tuber_studio --port 8020
 
 | 方向 | 当前状态 |
 | --- | --- |
-| 架构与工作台 | 后端 L0–L4 单向 DAG、React 19 `Aqua Studio`、P0–P2 统一控制面、`Everything-Plugin`（9 域 40 插件）、Remotion 自动制片、桌面感知接口及内嵌 Aqua 桌宠 `0.3.0` 已全部合入 `main`。 |
-| 社区运营 | 探索／收件箱双管线、双轨观察日报、FTS5 表情包检索与三渠道配图草稿流程已就绪；授权单支视频投稿、真实来信与多轮平台送达按[当前计划](docs/plans/current.md)验收。 |
+| 架构与工作台 | React 19 工作台与 L0–L4 后端共用 [T0–T2 控制面](docs/specs/foundation/control-plane.md)。[桌面观察](docs/specs/desktop-perception.md)与[内嵌 Pets](docs/guides/private-avatar-call.md)分别管理权限。 |
+| 社区运营 | 探索与收件可独立推进，[待核对提交](docs/specs/operations/comment-operations.md)保留原目标防重。[QQ 与微信](docs/specs/operations/social-transports.md)仍需账号实测。 |
+| 创作与投稿 | [长图文](docs/specs/operations/articles.md)与[视频](docs/specs/operations/video-production.md)均支持起稿和审核，各自管理投稿授权。平台实测见[待验收项](docs/plans/current.md)。 |
 | 直播与游戏 | 默认使用图片／GIF（OBS 已测可选 Live2D 口型与回退）；星露谷与植物大战僵尸具备离线模拟，真实平台开播、混合负载与实机闭环按当前计划推进。 |
 
 完整规范、测试结论与当前工作站交接状态见[文档索引](docs/README.md)与[工作站交接](docs/handoff.md)。

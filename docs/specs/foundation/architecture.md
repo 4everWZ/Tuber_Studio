@@ -4,7 +4,7 @@
 
 ## 验收现状
 
-后端五层单向 DAG、`/api/v1/*` 契约与 `{code, message, details}` 错误信封、独立 React 19 `frontend/` 构建及 CI/AST 架构守卫均已落地并通过全量验收，参见[分层与双管线验收记录](../../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md)。
+后端五层单向 DAG、`/api/v1/*` 契约与 `{code, message, details}` 错误信封、独立 React 19 `frontend/` 构建及 CI/AST 架构守卫已落地。早期全量验收对应当时版本，最近改动的验证范围见[当前交接](../../handoff.md)。历史记录见[分层与双管线验收记录](../../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md)。
 
 ## 一、后端五层单向 DAG
 
@@ -75,7 +75,7 @@ flowchart TD
 
 ## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
 
-1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。
+1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,account,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。
 2. **统一错误信封：** 非 `2xx` API 响应经 `app/errors.py` 收敛为 `{code, message, details}`（`ErrorEnvelope`）。
 3. **契约同步：** 修改任何 Pydantic 请求/响应模型或 FastAPI 路由后，须同步更新 OpenAPI 导出并运行 `uv run --locked python tools/ci/export_openapi.py --check` 与 `pnpm --dir frontend run check:openapi`，生成产物位于 `frontend/src/shared/api/schema.d.ts`。
 4. **应用兼容入口：** `tuber_studio.app:create_app` 作为稳定入口保留，供 `python -m tuber_studio` 与 `uvicorn` 调用；所有 WebUI 与 API 经 `WebMount` 支持子路径（如 `/dafeiyu`）与 `<base href>` 挂载。
@@ -105,15 +105,17 @@ flowchart TD
 
 ## 六、Everything Plugin 协议注册与面向协议去耦合
 
-全仓可扩展能力统一收敛于 L0 `src/tuber_studio/core/plugins.py`（`PluginMeta`、`PluginRegistry`、`PluginHub`），按以下扩展域装配。
+全仓可扩展能力统一收敛于 L0 `src/tuber_studio/core/plugins.py`（`PluginMeta`、`PluginRegistry`、`PluginHub`），[PluginDomain](../../../src/tuber_studio/core/plugins.py) 定义可注册的域，[运行时装配](../../../src/tuber_studio/app/plugin_wiring.py)决定当前实例启用的实现。下表用于定位扩展点。
 
 | 扩展域 | 核心协议 / 承载抽象 | 典型实现边界 |
 | --- | --- | --- |
+| `history_storage` | `HistoryStoragePlugin`（`core/history_storage.py`） | 各域负责[历史载荷的归档与还原](history-storage.md)，恢复时核对原件与授权。 |
+| `backup_store` | `BackupStore`（`core/backup_rotation.py`） | 仅管理[托管快照](backup-rotation.md)，与业务历史归档分开。 |
 | `resource` | `ResourcePlugin`（`core/resource_plugins.py`） | 领域插件拥有字段、预览、修订、撤销与到期恢复。[控制面](control-plane.md#号主授权的资源设计与编辑) 绑定号主授权和提案，Chat、工作台和 HTTP 共用服务。 |
 | `video_topic` | `VideoTopicPlugin` | 以创作者身份与时点读取获准选题。 |
-| `article_publisher` | `ArticlePublisher` | 按账号核实投稿资格、图片与正文提交、专栏回执和评论资源。 |
+| `article_publisher` | `ArticlePublisher`（`core/articles.py`） | 按账号核实投稿资格、图片与正文提交、专栏回执和评论资源。 |
 | `video_feedback` | `VideoFeedbackPlugin` | 验证原投稿与作者，读取公开指标和同稿观众反馈。 |
-| `video_experiment` | `VideoExperimentPlugin` | 声明可比较的因素，生成单项变化，应用获选参数。以上三项契约见 core/video_creation.py。 |
+| `video_experiment` | `VideoExperimentPlugin` | 声明可比较的因素，生成单项变化，应用获选参数。选题、反馈和实验协议见 `core/video_creation.py`。 |
 | `replay_media` | `ReplayMediaPlugin` | 录播媒体实测、压缩及截取。与高光候选协议一起定义在 core/replay.py。 |
 | `highlight_selector` | `HighlightSelector` | 根据公开时轴提议选段。live/replay 校验实际覆盖区间、维护来源与保存结果。 |
 | `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片和高光切片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
@@ -121,7 +123,7 @@ flowchart TD
 | `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
 | `image_backend` | `ImageBackendPlugin` | `infra/media/image_backends/*`（如 `omni_gateway`） |
-| `video`（`video_template` / `video_media_slot` / `video_audio_pack`） | 视频模板、媒体槽位与音轨包协议 | `agent/skills/video_plugins/showcase/*` 与 `remotion-studio/src/templates/` |
+| `video_template` / `video_media_slot` / `video_audio_pack` | 视频模板、媒体槽位与音轨包协议 | `agent/skills/video_plugins/showcase/*` 与 `remotion-studio/src/templates/` |
 | `skill` | Agent 技能插件协议 | Agent 工具与技能包注册 |
 | `live` | `LivePlugin`（`core/live_plugins.py`） | `live/plugins/*` 直播游戏、互动节目与共存能力 |
 
@@ -129,7 +131,7 @@ flowchart TD
 
 - **编排器零直连：** `heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session` 等核心编排器仅依赖协议、Registry 或 Hub，禁止按平台/渠道/角色/基座模型/LoRA/模板/源 ID 硬编码分支或导入具体插件实现子模块。
 - **装配集中在顶层：** 具体插件实现仅在 `app/plugin_wiring.py` 或各域 `register_builtin_*` 装配入口注册进 `PluginHub`。
-- **单插件故障隔离与外部服务无关性：** 插件调用须经 `run_isolated` 隔离执行并维护 `degraded` 健康状态，单插件异常不得影响主链路；`omni-avatar-api` 服务侧保持 100% 角色无关、渠道无关与基座模型无关。
+- **单插件故障隔离与外部服务无关性：** 插件调用须经 `run_isolated` 或 `arun_isolated` 隔离执行并维护 `degraded` 健康状态，单插件异常不得影响主链路；`omni-avatar-api` 服务侧保持 100% 角色无关、渠道无关与基座模型无关。
 
 ## 七、运营事件与角色生活
 

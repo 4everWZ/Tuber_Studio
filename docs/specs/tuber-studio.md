@@ -2,19 +2,25 @@
 
 ## 范围
 
-Tuber Studio（Web 工作台品牌 **Aqua Studio**）是号主与个人常驻 AI 搭档 **Aqua**（稳定角色卡 `id="whale"`，「大肥鱼」仅作历史别名）的长期创作工坊，以可独立运行的[常驻 Agent](foundation/agent-runtime.md)保存目标、执行、主动心跳、成果与授权。角色身份与平台连接分开，覆盖号主对话与脉冲、刷视频和 B 站社区运营、Remotion 自动制片、直播及游戏。各入口共用角色身份、双层隔离记忆和持久任务，可跨客户端续接。运营统一启停，按渠道取材、审核、提交与核对回执，视频、评论和私信分别保存进度。新安装先由人工审核，自动发送按渠道开启。游戏同时覆盖模拟和[两款实机](live/game-livestream.md)。
+Tuber Studio（Web 工作台品牌 **Aqua Studio**）是号主与个人常驻 AI 搭档 **Aqua**（稳定角色卡 `id="whale"`，「大肥鱼」仅作历史别名）的长期创作工坊，以可独立运行的[常驻 Agent](foundation/agent-runtime.md)保存目标、执行、主动心跳、成果与授权。角色身份与平台连接分开，覆盖号主对话与脉冲、B 站社区运营、QQ 与微信会话、长图文、Remotion 制片、直播及游戏。各入口共用角色身份、双层隔离记忆和持久任务，可跨客户端续接。运营统一启停，按渠道取材、审核、提交与核对回执，视频、评论和私信分别保存进度。新安装先由人工审核，自动发送按渠道开启。游戏同时覆盖模拟和[两款实机](live/game-livestream.md)。
 
 Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API](foundation/omni-deployment.md)。业务主机单独持有业务数据库、平台授权、任务和记忆。角色台词通过同一网关的参考朗读能力生成。默认角色为蓝发小鲸鱼 **Aqua**（`whale`），工作台可新建、编辑和激活其他卡片。
 
-直播工作台提供节目预览、弹幕、点歌、场景及 OBS 输出。默认采用图片／GIF，Live2D 可选。演唱模型保留挂载接口。完整视频剪辑上传和多角色同台另行实施。P0、P1、P2 标记表示各项要求的优先级。
+直播工作台提供节目预览、弹幕、点歌、场景及 OBS 输出。默认采用图片／GIF，Live2D 可选。演唱模型保留挂载接口。录播、高光切片、复剪和视频投稿共用作品与授权记录。多角色同台仍待实施。P0、P1、P2 标记表示各项要求的优先级。
 
 运营动作限于已授权的平台接口和本系统提供的渠道。打赏、刷量与绕过平台限制不在业务范围内。
 
 ## 验收现状
 
-后端五层单向 DAG、React 19 `Aqua Studio` 壳层（`对话与脉冲`、`渠道活动`、`直播台`、`角色与声音`、`设置`）、双管线自主运营、P0–P2 统一控制面与 Remotion 自动制片管线均已合入主线并部署至工作站（`a1b61a9e`），完成控制面覆盖守卫、全量单测与工作站真实浏览器端到端检查（含 `/ws/overlay` 鉴权、配额单一事实源、独立界面显示时区及 `#messages` 轻量响应；保持默认运营关闭与零外部平台写入）。
+后端按 L0–L4 分层。工作台、Agent 与自动任务共用 T0/T1/T2 控制面。社区运营分探索和收件两条管线，单笔未知提交继续保护原目标。新安装与冷启动的默认值、已授权实例的有效排班和平台实际送达分别核验。
 
-以下真实平台与持续运行项仍待授权及专门实测条件推进，详情维护在[当前计划](../plans/current.md)：授权单支 `biliup` 视频投稿（Stage 3）、真实B站/抖音开播与断线恢复、直播首音 p50/p95 与两小时混合负载、普通网关视觉读帧缺项复测及两款游戏实机闭环。[分层与双管线验收](../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md) · [工作站上线记录](../../evaluations/results/20261123-stage4-workstation-cutover.md) · [连续对话实测](../../evaluations/results/operator-chat-continuity-20261120.md)
+| 范围 | 已有证据 | 仍需验证 |
+| --- | --- | --- |
+| 运营 | [旧私信重评与送达](../../evaluations/results/20261220-agent-release.md) · [收件与单视频预览](../../evaluations/results/20261221-receipt-recovery.md) | 日间探索自然建轮、未决带图主评的唯一回执、QQ 与微信账号实测 |
+| 创作 | [长图文起稿与自审](operations/articles.md) · [视频样片和隔离回放](../../evaluations/results/20261218-code-to-video.md) | 分别核验专栏与单支视频的投稿权限、审核状态、公开可见性与反馈 |
+| 直播与运行 | [录播与复剪](../../evaluations/results/20261218-replay-space.md) · [合成负载与冷读](../../evaluations/results/20261220-history-capacity.md) | 真实开播、断线恢复、首音与两小时混合负载、普通网关读帧质量和游戏实机闭环 |
+
+[工作站交接](../handoff.md)记录最近的实机基线与回退配对。具体剩余工作和验收条件见[当前计划](../plans/current.md)。
 
 ## 规范归属
 
@@ -22,6 +28,8 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 | --- | --- |
 | [仓库分层架构与工程契约](foundation/architecture.md) | 后端五层单向 DAG、`/api/v1/*` 与 OpenAPI 同步、前端边界、`tests/`/`evaluations/` 组织及 AST 守卫。 |
 | [跨主机运行与数据归属](foundation/distributed-runtime.md) | 业务与推理职责、唯一业务写入权、迁移与恢复。 |
+| [部署备份](foundation/backup-rotation.md) · [历史存储](foundation/history-storage.md) | 整库快照、保留策略、业务载荷归档与还原。 |
+| [桌面状态观察](desktop-perception.md) · [互动家园](foundation/interactive-home.md) | 逐次获准的窗口观察、家园状态、场景和角色运行包边界。 |
 | [常驻 Agent](foundation/agent-runtime.md) | 跨端入口、通用工具、后台计划、任务与检查点、审批／接管、活动与交付。 |
 | [统一控制面与风险分层](foundation/control-plane.md) | 四域 `ControlFieldSpec` 注册表、`T0`/`T1`/`T2` 分级、Base + Override、两阶段路由与防漂移守卫。 |
 | [角色与运行时数据](foundation/runtime-and-characters.md) | CHAR、OC、共享数据及留存。 |
@@ -31,6 +39,7 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 | [Omni 与 Avatar API 接入](foundation/omni-deployment.md) | 服务发现、实时与通用推理、Avatar 会话和音画、业务接入验收。 |
 | [直播、演出与音乐](live/live-and-media.md) | LIVE／MEDIA、统一事件、调度、播放确认、直播工作台／可拖拽场景、正常点歌与演唱挂载接口、歌词／口型及素材复用。 |
 | [游戏直播](live/game-livestream.md) | 游戏状态、动作、控制权、实机适配及验收。 |
+| [跨渠道社交判断](operations/social-interactions.md) · [QQ 与微信](operations/social-transports.md) | 参与和自然结束、逐人关系、会话授权、渠道能力与回执。 |
 | [评论运营](operations/comment-operations.md) | OPS、读取／映射／预览、分类、批次、审核／自动模式及发布回执。 |
 | [自主浏览与互动](operations/autonomous-browsing.md) | 发现、视频证据、自动化授权、通知与互动。 |
 | [私信运营](operations/private-messages.md) | 邀请识别、来源与收件人绑定、发送和私域隔离。 |
@@ -38,6 +47,7 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 | [运营任务继续](operations/operation-continuations.md) | 平台反馈、修订、检查点和回执核对。 |
 | [共享表情包](operations/memes.md) | 图库、素材来源、选图及私信／动态图传输。 |
 | [运营草稿配图](operations/generated-images.md) | 后台生图、参考图绑定、三渠道隔离与回收策略。 |
+| [共享选题与长图文](operations/articles.md) | 形式选择、资料引用、文章修订、独立投稿授权与反馈。 |
 | [自动制片与视频投稿](operations/video-production.md) | Remotion 多镜制片、`Audio-First` 包络、选题/截屏/上传接口与幂等投稿回执。 |
 
 本文件维护各工作台共用的界面与非功能要求。

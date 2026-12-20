@@ -18,13 +18,13 @@
 
 ## 管理 API
 
-`GET /api/agent/tasks/{goal_id}/goal/events` 返回当前账号、角色、执行 epoch、跟踪状态、配置版本和读取位置。此路由与活动共用管理认证，目标不属于当前可见范围时返回 404。
+`GET /api/v1/agent/tasks/{identity}/goal/events` 返回当前账号、角色、执行 epoch、跟踪状态、配置版本和读取位置。此路由与活动共用管理认证，目标不属于当前可见范围时返回 404。
 
-`PUT` 到同一路由，提交 `source: "bilibili_inbox"`、`sender_uid`、GET 返回的 `epoch` 和 `revision`。账号和角色由服务端绑定。停用使用 `DELETE .../goal/events?revision=<当前版本>`。配置过期返回 409，应重新读取并核对目标后再保存。提醒直接使用已有的 `/api/agent/attention` 与任务详情／已读接口。
+`PUT` 到同一路由，提交 `source: "bilibili_inbox"`、`sender_uid`、GET 返回的 `epoch` 和 `revision`。账号和角色由服务端绑定。停用使用 `DELETE .../goal/events?revision=<当前版本>`。配置过期返回 409，应重新读取并核对目标后再保存。提醒直接使用已有的 `/api/v1/agent/attention` 与任务详情／已读接口。
 
 ## 跟踪指定评论楼
 
-长期目标还可以独立跟踪一个公开评论楼。通过管理 API 读取 `GET /api/agent/tasks/{goal_id}/goal/comment-events`，向同一路由 `PUT` 返回的 `epoch`、`revision`，以及 `resource` 和 `root_id`。视频资源填完整 BV 号，动态填 `dynamic:<动态数字 ID>`，楼层填平台根评论 ID。更换楼层时使用最新版本。停用使用同一路由的 `DELETE ?revision=<当前版本>`。
+长期目标还可以独立跟踪一个公开评论楼。通过管理 API 读取 `GET /api/v1/agent/tasks/{identity}/goal/comment-events`，向同一路由 `PUT` 返回的 `epoch`、`revision`，以及 `resource` 和 `root_id`。视频资源填完整 BV 号，动态填 `dynamic:<动态数字 ID>`，楼层填平台根评论 ID。更换楼层时使用最新版本。停用使用同一路由的 `DELETE ?revision=<当前版本>`。
 
 工坊在业务模块首次核实并保存该楼的新评论时记录事件。同一账号、角色和平台楼层下的重复观察只通知一次。号主自己的评论、既有评论的刷新和其他楼层不触发。授权只消费本地记录；取材或同步仍按原运营设置运行。
 

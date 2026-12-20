@@ -36,4 +36,9 @@ OperationsPolicy.max_recoveries默认8，可配置0..64，0关闭平台明确拒
 
 主评生成检查点绑定当时的话题历史和原片依据。恢复时重新核对已发、待审、在途和未知记录，沿用[回访规则](autonomous-browsing.md#回访时怎样决定另开主评)。旧检查点不能越过后来取得的话题占位。缺少可核实依据时保留历史，不猜测其话题。
 
-认证管理API提供GET／PUT /api/operations/recovery-policy和POST /api/operations/continuations/{channel}/{local_id}/resume。恢复由原服务重新核验目标、来源与角色。未知发送分支只读核对原账号／目标／正文及真实回执；唯一正向命中追加resolution并完成本地记录，not_found、unsupported或核对失败保留未知。已保存正向resolution后本地记录失败，可再次只读核对并幂等完成本地记录，独立保留当前可见性。生成检查点可经原任务队列以只读预览继续。
+管理端通过 `GET /api/v1/operations/recovery-policy` 读取恢复策略，修改时使用同一路径的 `PUT`。`POST /api/v1/operations/continuations/{channel}/{local_id}/resume` 由原服务重新核验目标、来源与角色。
+
+- 生成检查点可经原任务队列按只读预览继续。指定视频预览保留原视频、来源和模式，不能由自主选题替换。达到单轮预算时保留已经完成的结果与进度。
+- 发送结果未知时，只核对原账号、目标、正文、必要附件与真实回执。唯一正向命中才追加 `resolution` 并完成本地记录。`not_found`、`ambiguous`、`unsupported` 或核对失败都保留未知。已保存正向结果后本地记账失败，可再次核对并幂等完成记账，公开可见性独立保留。
+
+[带图主评核对与恢复实测](../../../evaluations/results/20261221-receipt-recovery.md)覆盖未命中、原目标保护、自动收件和指定预览。成功命中、并发核对与迟到结果另见[隔离回放](../../../tests/operations/test_picture_receipts.py)。

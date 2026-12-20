@@ -51,4 +51,4 @@ DSH Pet 上游固定版本 `41adc398ee51c7cd966e01f8d97a906c7a363199` 的 `dsh-p
 
 选中的资源按角色 ID 持久保存。打开对话、重新进入或其他设备刷新时，随角色读取当前选择。清单中的图片失效时显示角色默认形象。Pets 显示开关独立，隐藏时换图会保存选择，打开后可见。手动入口可查看来源、选图或恢复默认形象；前台按清单中的现有风格、表情或名称选资源。
 
-Python 调用方从本轮已绑定身份取 `character_id`。用 `await runtime.pets.options(character_id)` 读取 `items`，把选中项的 `asset_id` 交给 `await runtime.pets.select(character_id, asset_id)`，传 `None` 恢复默认。`runtime.pets.state(character_id)` 回读当前选择，`runtime.pets.set_visible(character_id, enabled)` 接受严格布尔值。手动入口使用认证的 `GET /api/pets/{character_id}` 和同路径的 `PUT {"asset_id": …}`。角色切换后旧请求失效。
+Python 调用方从本轮已绑定身份取 `character_id`。用 `await runtime.pets.options(character_id)` 读取 `items`，把选中项的 `asset_id` 交给 `await runtime.pets.select(character_id, asset_id)`，传 `None` 恢复默认。`runtime.pets.state(character_id)` 回读当前选择，`runtime.pets.set_visible(character_id, enabled)` 接受严格布尔值。手动入口使用认证的 `GET /api/v1/persona/pets/{character_id}` 和同路径的 `PUT {"asset_id": …}`。角色切换后旧请求失效。

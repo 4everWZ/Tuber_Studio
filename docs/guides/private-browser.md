@@ -18,4 +18,4 @@ Studio 后端按原地址匿名 GET。每次解析都核验公网地址，连接
 
 使用仓库锁定的 Python 依赖。Windows 默认启动新实例的 Edge Chromium；其它系统默认使用 Playwright Chromium，可用 `uv run --locked playwright install chromium` 安装。服务环境变量 `TUBER_READING_BROWSER_CHANNEL` 可以选择 `msedge`、`chrome` 或 `chromium`。Linux 运行账户需要可用的 Chromium 沙箱。
 
-管理 API 使用 `POST /api/agent/tasks` 的 `browser_sources` 创建任务。现有任务通过 `GET/PUT /api/agent/tasks/{id}/browser` 查看和授权；`PATCH` 管理控制权；`POST .../browser/actions` 只接受持有控制权的号主操作。操作携带 GET 返回的 `version`，重新授权还要携带当前任务 `revision`。 [隔离验收](../../evaluations/results/private-browser-20261119.md)
+管理 API 使用 `POST /api/v1/agent/tasks` 的 `browser_sources` 创建任务。现有任务通过 `GET/PUT /api/v1/agent/tasks/{identity}/browser` 查看和授权；`PATCH` 管理控制权；`POST .../browser/actions` 只接受持有控制权的号主操作。操作携带 GET 返回的 `version`，重新授权还要携带当前任务 `revision`。 [隔离验收](../../evaluations/results/private-browser-20261119.md)

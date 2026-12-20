@@ -20,14 +20,14 @@ English · [简体中文](README.zh-CN.md)
 
 ---
 
-Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua** (*Da-Fei-Yu*) to research material, keep chatting while she works, then open the private result and tell her which part to change. Studio owns the goals, sources, editions, memories, authorizations, and platform receipts, while a separate workstation gateway provides Omni inference, voice, and image generation over an API. You can also bring your own character card, artwork, and voice.
+Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua** to research material, keep chatting while she works, then open the private result and tell her which part to change. Studio owns the goals, sources, editions, memories, authorizations, and platform receipts, while a separate workstation gateway provides Omni inference, voice, and image generation over an API. You can also bring your own character card, artwork, and voice.
 
 > “Help me prep for my next stream. Watch part two of this video and pick two clips I could open with. Include timestamps and sources, and keep the brief private.”
 
 ## What You Can Do
 
 - **4-Pillar Metacognitive Self-Model & Visual Anchor**: Situational persona model (`persona/self_model.py`) with explicit source attribution, evidence boundaries, independent judgment, and optional `224px` cached OC portrait anchoring (`visual_self_anchor_enabled`) inside the immutable prompt base.
-- **Everything-Plugin Architecture (`9` domains, `40` plugins) + T0/T1/T2 Control Plane**: Core orchestrators depend on protocols and registries only (`core/plugins.py`), with fault isolation (`degraded` fallback) and schema-guarded control specs across channels, observations, meme sources, image backends, Remotion templates, skills, and live games.
+- **Everything Plugin and the T0/T1/T2 control plane** use [typed extension points](docs/specs/foundation/architecture.md), [central registration](src/tuber_studio/app/plugin_wiring.py), and per-plugin fault isolation. Chat, the workbench, and scheduled tasks share the same controls.
 - **Private Research & Working Preferences**: Research video parts and public sources in isolated background runs; review excerpts with timestamps on any device. Owner-sourced preferences stay inspectable, editable, and revocable per scope. [Operator guide](docs/guides/operations.md) · [Memory design](docs/specs/foundation/memory.md)
 - **Dual-Pipeline Community Operations (`discovery` / `inbox`)**: Organize Bilibili comments by thread, triage DMs and feed drafts, pick or generate illustrations via `VisualDirector`, and require explicit per-channel approval before publishing with verifiable platform receipts.
 - **Remotion Video Production & OBS Live Stage**: Pluginized 16:9 / 9:16 video templates with automated script/shot binding, draggable OBS browser stage, song requests with lyrics/lip-sync, private full-duplex voice calls, and optional embedded **Aqua Pets (`0.3.0` shared runtime)** supporting local `aqua-sprite-pack` assets.
@@ -72,8 +72,9 @@ Core runs the workbench and Agent and holds platform credentials, business data,
 
 | Area | Status |
 | --- | --- |
-| Workbench & Control Plane | Layered L0–L4 backend, React 19 `Aqua Studio` frontend, unified T0–T2 Control Plane, Everything-Plugin (`9` domains, `40` plugins), Remotion video production, desktop-perception endpoint, and embedded Aqua Pets (`0.3.0`) are integrated on `main`. |
-| Community operations | Dual-pipeline (`discovery` / `inbox`), dual-track observation digests, FTS5 meme retrieval, and image-enabled drafting channels are implemented; authorized platform delivery, real incoming DMs, and Stage 3 video upload remain tracked in [`docs/plans/current.md`](docs/plans/current.md). |
+| Workbench & Control Plane | The React 19 workbench and L0–L4 backend share [T0–T2 controls](docs/specs/foundation/control-plane.md). See [desktop observations](docs/specs/desktop-perception.md) and [embedded Pets](docs/guides/private-avatar-call.md) for their separate permissions. |
+| Community operations | Discovery and Inbox can progress independently. [Unconfirmed submissions](docs/specs/operations/comment-operations.md) keep their original targets reserved. [QQ and WeChat](docs/specs/operations/social-transports.md) still need account-level verification. |
+| Publishing | [Long-form articles](docs/specs/operations/articles.md) and [video production](docs/specs/operations/video-production.md) support drafting and review. Each format has its own publishing authorization. [Open acceptance items](docs/plans/current.md) track platform verification. |
 | Live production & Games | Images and GIFs are the default (optional Live2D tested in OBS); Stardew Valley and Plants vs. Zombies run in offline simulation, while real platform broadcasts and device loops follow the active plan. |
 
 The [documentation index](docs/README.md) links to specifications, guides, test results, and the current workstation handoff.

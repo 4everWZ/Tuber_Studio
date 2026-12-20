@@ -28,4 +28,4 @@ Q 版默认女仆装与本机包匹配时，宠物可随聊天与实际语音播
 
 拨号时，角色使用当前卡片的名字、简短身份和说话风格，以及工坊号主与角色的关系。要聊某段角色经历，可以在拨号前写下具体问题，也可以沿用刚才的私聊话题。普通通话在建连时只带入与话题匹配的角色背景原文和获准的私有记忆。临时通话只带入简短角色与参与者资料。[Realtime 实际协商记录](../../evaluations/results/private-call-background-20261119.md)
 
-`/api/live/view` 与 `/api/live/studio` 同时返回 `performance` 和 `lip_sync`。本次工作站 Ditto 验收未通过，`lip_sync.provider` 为 `ditto`，`status` 随 Avatar 开关返回 `off` 或 `tbd`，`renderer` 随 Pets 开关返回 `pet` 或 `none`。播放器复用既有 play 消息的音频包络 `activity.envelope`、采样间隔 `activity.step` 和实际音频时钟；工作台可读 `playback.started/paused/mouth`。静音、暂停和结束时收口。演出开关不改变播放回执。[工作站 Ditto 复核](../../evaluations/results/live-ditto-oc-20261119.md)
+`/api/v1/live/view` 与 `/api/v1/live/studio` 同时返回 `performance` 和 `lip_sync`。本次工作站 Ditto 验收未通过，`lip_sync.provider` 为 `ditto`，`status` 随 Avatar 开关返回 `off` 或 `tbd`，`renderer` 随 Pets 开关返回 `pet` 或 `none`。播放器复用既有 play 消息的音频包络 `activity.envelope`、采样间隔 `activity.step` 和实际音频时钟；工作台可读 `playback.started/paused/mouth`。静音、暂停和结束时收口。演出开关不改变播放回执。[工作站 Ditto 复核](../../evaluations/results/live-ditto-oc-20261119.md)
