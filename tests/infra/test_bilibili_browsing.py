@@ -578,6 +578,35 @@ async def test_reply_to_unread_descendant_does_not_fall_back_to_own_root(adapter
     assert caught.value.kind == "permission"
 
 
+@pytest.mark.parametrize("kind", ["reply", "own_comment"])
+async def test_own_dynamic_root_requires_matching_resource_actor_and_target(adapter_factory, kind):
+    dynamic = {
+        "id_str": "900", "type": "DYNAMIC_TYPE_DRAW",
+        "basic": {"comment_id_str": "123", "comment_type": 11},
+        "modules": {"module_author": {"mid": 9}, "module_dynamic": {"desc": {"text": "我的图文"}}},
+    }
+
+    def handle(request):
+        assert request.method == "GET"
+        if request.url.path == "/x/web-interface/nav":
+            return nav()
+        if request.url.path == "/x/v2/reply/reply":
+            return result({"root": comment(100, 7, 0, "你好鱼鱼"), "replies": []})
+        return result({"item": dynamic})
+
+    adapter = await adapter_factory(handle)
+    source = event(kind, "dynamic") | {"dynamic_id": "900", "type": 11, "comment_id": "100", "parent": "100"}
+    thread = await adapter.read_public_thread(source)
+    assert thread["source"]["author_uid"] == "7" and thread["public_text"] == "我的图文"
+    assert thread["dynamic_source"] is None
+    for patch in ({"parent": "101"}, {"sender_uid": "8"}, {"root": "99"}, {"oid": "900"}, {"type": 17}):
+        with pytest.raises(PlatformReadError):
+            await adapter.read_public_thread(source | patch)
+    dynamic["modules"]["module_author"]["mid"] = 8
+    with pytest.raises(PlatformReadError):
+        await adapter.read_public_thread(source)
+
+
 @pytest.mark.parametrize("kind,dynamic_kind", [(17, "DYNAMIC_TYPE_WORD"), (11, "DYNAMIC_TYPE_DRAW")])
 async def test_text_dynamic_uses_real_original_not_video_fallback(adapter_factory, kind, dynamic_kind):
     def handle(request):

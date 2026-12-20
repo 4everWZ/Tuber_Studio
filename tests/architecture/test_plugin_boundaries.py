@@ -81,7 +81,6 @@ ALLOWED_PLUGIN_LEAF_MODULES: frozenset[str] = frozenset(
 # Never add new entries; split any grandfathered module when touched.
 GRANDFATHERED_OVERSIZED_MODULES: frozenset[str] = frozenset(
     {
-        "infra/platforms/bilibili/browsing.py",  # 1,868 lines (legacy L1)
         "infra/platforms/bilibili/client.py",  # 1,161 lines (legacy L1)
         "persona/memory/fts_index.py",  # 1,490 lines (legacy L2)
         "persona/memory/unified.py",  # 1,022 lines (legacy L2)
