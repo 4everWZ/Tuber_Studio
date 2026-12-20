@@ -46,3 +46,13 @@ uv run --locked python .agents/skills/tuber-operations-audit/scripts/audit.py --
 ## 修改后验证
 
 `uv run --locked pytest .agents/skills/tuber-operations-audit/scripts/test_audit.py tests/app/test_operations_audit.py` 覆盖脱敏、重定向拦截、变更范围告警和隔离工坊路由契约。未配置运营账号时保留健康和存储结果，退出码为 1，不能推断零失败。
+
+## 静止备份核对
+
+先从工作台按账号、角色和来信确认目标，记录草稿创建时间。只有已获准检查私信、已有对应时点的可信托管备份，才用 [snapshot_delivery.py](../scripts/snapshot_delivery.py) 交叉核对历史。每次仅将一份已确认的压缩文件只读挂载为 `/backup/export.sqlite3.gz`，使用无网络、无业务卷和凭据的临时容器，预留解压空间。脚本可从标准输入交给应用镜像中的 Python。以下在有脚本副本的隔离环境中运行。
+
+```sh
+python -B snapshot_delivery.py --private-metrics --since 2026-01-01T08:00:00+08:00 --until 2026-01-01T08:01:00+08:00 /backup/export.sqlite3.gz
+```
+
+按草稿创建时刻左闭右开匹配。全库未命中或命中多条均不返回详情。核对原稿状态、有无正文、回执字段、发送尝试、重评、同范围队列及故障记录数。缺少历史表返回 null，不能当成零。快照只能证明该时点存在的记录，故障记录数不代表已投信或已读。不得据此判定当前可重发。需核对真实回执及后续处置时返回工作台。仅接受托管备份，拒绝直接使用运行库文件。
