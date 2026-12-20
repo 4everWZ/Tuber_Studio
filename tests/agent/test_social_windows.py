@@ -1,5 +1,6 @@
 """Isolated social timeline, without publisher access or model traffic."""
 
+import httpx
 import pytest
 
 from tests.support.social_channels import receive
@@ -69,4 +70,49 @@ async def test_unverified_and_private_derived_output_cannot_resurface(ready):
     payload, _ = service.context(thread, account, service.message(current))
     assert len(payload["conversation"]) == 2
     assert payload["conversation"][-1]["unavailable"] and "不能回流" not in str(payload)
+    assert not wire.calls
+
+
+async def test_timeline_seek_topic_and_off_page_draft_source(ready, studio, settings):
+    state, service, wire, _ = ready
+    app, _ = studio
+    source = Inbound(id="question", scope="group", peer="room", sender="one", mentioned=True,
+                     text="语音模型的测试结果如何？", at=86340)
+    key, mid = receive(service, source)
+    t, a = service.conversation(key)
+    _, foreign = receive(service, source.model_copy(update={"peer": "other"}))
+    _, other = receive(service, source.model_copy(update={"id": "side", "text": "去哪里旅行"}))
+    _, reply = receive(service, source.model_copy(update={"id": "reply", "text": "这个呢？", "quote": source.id, "at": 86460}))
+    _, later = receive(service, source.model_copy(update={"id": "day2", "text": "继续看语音测试", "at": 86490}))
+    for event in (source.id, "day2"):
+        Interaction(service.store).decide(
+            channel=t["channel"], account=service.scope()[0], character=state.runtime.character["id"],
+            thread=key, actor=source.sender, event=event, text=source.text, addressed=True,
+            proposed="silence", signals={"topic": "语音测试", "pending": True},
+        )
+    draft = service.retain(t, a, mid, "还在测试", {})
+    path = f"/api/v1/operations/social/conversations/{key}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        headers={"Authorization": "Bearer " + settings.admin_token},
+    ) as client:
+        latest = (await client.get(path, params={"limit": 2})).json()
+        assert [m["id"] for m in latest["messages"]] == [later, draft]
+        assert latest["before"] == later and not latest["after"]
+        assert [m["id"] for m in latest["originals"]] == [mid]
+        older = (await client.get(path, params={"before": latest["before"], "limit": 2})).json()
+        assert [m["id"] for m in older["messages"]] == [other, reply]
+        again = (await client.get(path, params={"after": older["after"], "limit": 2})).json()
+        assert again == latest
+        topic = (await client.get(path, params={"topic": reply})).json()
+        assert [m["id"] for m in topic["messages"]] == [mid, reply, later, draft]
+        assert topic["messages"][0]["has_draft"] and topic["messages"][0]["topic_source"] == mid
+        for params in ({"topic": foreign}, {"before": foreign}, {"after": other, "topic": mid}):
+            assert (await client.get(path, params=params)).status_code == 409
+        service.mark(draft, "uncertain")
+        updated = service.thread(key, topic=mid)
+        assert updated.conversation.timeline_revision != latest["conversation"]["timeline_revision"]
+        assert updated.messages[0].has_submission and not updated.messages[0].has_draft
+        service.mute(key, True)
+        assert (await client.get(path, params={"topic": mid})).status_code == 409
     assert not wire.calls

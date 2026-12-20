@@ -1,6 +1,6 @@
 import { originLabel } from "./messageLabels";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { apiGet, apiPost, isAbortError } from "@/shared/api/client";
+import { ApiError, apiGet, apiPost, isAbortError } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
 import { useAppSession } from "@/shared/hooks/useAppSession";
@@ -8,7 +8,7 @@ import type { ParsedRoute } from "@/shell/navigation";
 import { InteractionHistory } from "./InteractionHistory";
 import { SocialAccountSettings } from "./SocialAccountSettings";
 import { EMPTY_EDIT, SocialConversationInspector, SocialThreadPanel, type SocialEdit } from "./SocialThreadPanel";
-import { accountLabel, accessFor, scopeLabel, type SocialMutation, type SocialOverview, type SocialThread } from "./socialModel";
+import { accountLabel, accessFor, scopeLabel, type SocialMutation, type SocialOverview, type SocialThread, type TimelineQuery } from "./socialModel";
 import styles from "./SocialPage.module.css";
 
 export function SocialPage({ route }: { route: ParsedRoute }) {
@@ -31,6 +31,7 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
   const [openScope, setOpenScope] = useState<"direct" | "group">("direct");
   const overviewSeq = useRef(0);
   const threadSeq = useRef(0);
+  const timeline = useRef<{ query: TimelineQuery; revision?: string }>({ query: {} });
   const acting = useRef(false);
   const selectedRef = useRef("");
   const channelRef = useRef("");
@@ -69,16 +70,27 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
     setOverview(next);
   }, []);
 
-  const refreshThread = useCallback(async () => {
+  const refreshThread = useCallback(async (page?: TimelineQuery) => {
     const id = selectedRef.current;
     if (!id) return;
+    const query = page ?? timeline.current.query;
     const seq = ++threadSeq.current;
     const context = contextRef.current;
     try {
-      const next = await apiGet("/api/v1/operations/social/conversations/{key}", { pathParams: { key: id } });
-      if (seq === threadSeq.current && selectedRef.current === id && contextRef.current === context) setThread(next);
+      const next = await apiGet("/api/v1/operations/social/conversations/{key}", { pathParams: { key: id }, query });
+      if (seq === threadSeq.current && selectedRef.current === id && contextRef.current === context) {
+        timeline.current = { query, revision: next.conversation.timeline_revision };
+        if (page) setError("");
+        setThread(next);
+      }
     } catch (err) {
-      if (seq === threadSeq.current && selectedRef.current === id && !isAbortError(err)) setError(errorMessage(err));
+      if (seq !== threadSeq.current || selectedRef.current !== id || contextRef.current !== context || isAbortError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        // A revoked source or a stale topic cursor cannot keep a previous projection active.
+        timeline.current = { query: {} };
+        setThread(null);
+      }
+      setError(errorMessage(err));
     }
   }, []);
 
@@ -91,13 +103,14 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
       if (seq !== overviewSeq.current || acting.current) return;
       acceptOverview(next);
       if (!background) { setError(""); setNotice(""); }
-      await refreshThread();
+      const revision = next.conversations.find((item) => item.id === selectedRef.current)?.timeline_revision;
+      if (!history && !settings && (!background || !revision || revision !== timeline.current.revision)) await refreshThread();
     } catch (err) {
       if (seq === overviewSeq.current && !isAbortError(err)) setError(errorMessage(err));
     } finally {
       if (seq === overviewSeq.current) setLoading(false);
     }
-  }, [acceptOverview, refreshThread]);
+  }, [acceptOverview, refreshThread, history, settings]);
 
   useEffect(() => {
     void refresh();
@@ -107,8 +120,9 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
 
   useEffect(() => {
     setThread(null);
-    if (selected?.id) void refreshThread();
-  }, [selected?.id, currentContext, refreshThread]);
+    timeline.current = { query: {} };
+    if (selected?.id && !history && !settings) void refreshThread();
+  }, [selected?.id, currentContext, refreshThread, history, settings]);
 
   const mutate: SocialMutation = async (action, success = "操作已记录") => {
     if (acting.current) return false;

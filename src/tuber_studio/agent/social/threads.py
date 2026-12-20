@@ -6,6 +6,7 @@ from uuid import uuid4
 from ...core.models import content_hash
 from .accounts import caps
 from .models import SocialConversation, SocialMessage, SocialThread
+from .timeline import page
 
 
 def require_scope(t, a):
@@ -85,7 +86,7 @@ class Threads:
 
     def conversations(self, scope, thread=""):
         rows = self.store.all(
-            """SELECT t.*,a.owner AS verified_owner,
+            """SELECT t.*,a.owner AS verified_owner,a.epoch,
             CASE WHEN m.voice THEN '［语音］' || m.text WHEN m.text='' AND json_extract(NULLIF(m.audit,''),'$.meme_id')<>''
                 THEN '［表情］' ELSE m.text END AS last_text,m.at,m.state,m.source_kind
             FROM social_threads t JOIN social_accounts a USING(channel,account_id,scope_key)
@@ -95,6 +96,7 @@ class Threads:
         )
         return [
             SocialConversation(
+                timeline_revision=content_hash([self.guard_key(t, t), t["timeline_revision"]]),
                 id=t["id"],
                 channel=t["channel"],
                 scope=t["scope"],
@@ -113,21 +115,29 @@ class Threads:
             if self.registry.is_enabled(t["channel"])
         ]
 
-    def thread(self, key):
+    def thread(self, key, *, before="", after="", topic="", limit=50):
         t, a = self.conversation(key)
         peers = self.peers(t)
-        rows = self.store.all(
-            """SELECT m.*,s.nonce,s.stamp FROM social_messages m
-            LEFT JOIN social_shares s ON s.message=m.id WHERE m.thread=? ORDER BY m.rowid""",
-            (key,),
+        conversation = self.conversations(a["scope_key"], key)[0]
+        rows, refs, older, newer = page(
+            self, t, a, before=before, after=after, topic=topic, limit=limit,
         )
         view = self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {}
         previews = self.media_previews(t, rows)
-        context = next((m["text"] for m in reversed(rows) if m["direction"] == "in" and m["state"] not in {"blocked", "command"}), "")
+        last = self.store.one(
+            """SELECT text FROM social_messages WHERE thread=? AND grant=? AND direction='in'
+               AND state NOT IN ('blocked','command','discarded') AND source_kind IN ('user','group')
+               ORDER BY rowid DESC LIMIT 1""", (key, self.guard_key(t, a)),
+        )
+        context = last["text"] if last else ""
         messages = [public_message(m, self.sharing_state(m, peers), previews) for m in rows]
         drafts = {m.meme_id for m in messages if m.direction == "out" and m.state == "draft" and m.meme_url}
         return SocialThread(
-            conversation=self.conversations(a["scope_key"], key)[0],
+            conversation=conversation,
+            before=older,
+            after=newer,
+            topic=topic,
+            originals=[public_message(m, self.sharing_state(m, peers), previews) for m in refs],
             relationship=view.get("stage", ""),
             messages=messages,
             media=self.media_options(t, a, context, drafts=drafts, relationship=view),

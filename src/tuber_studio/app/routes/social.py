@@ -75,9 +75,11 @@ def register_social_routes(app, runtime, require_admin):
             return runtime.social.overview()
 
     @router.get("/conversations/{key}")
-    async def social_conversation(key: str) -> SocialThread:
+    async def social_conversation(
+        key: str, before: str = "", after: str = "", topic: str = "", limit: int = 50,
+    ) -> SocialThread:
         with _checked():
-            return runtime.social.thread(key)
+            return runtime.social.thread(key, before=before, after=after, topic=topic, limit=limit)
 
     @router.post("/conversations/{key}/challenge")
     async def social_challenge(key: str) -> Challenge:

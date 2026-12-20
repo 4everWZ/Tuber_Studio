@@ -44,9 +44,27 @@ def install(store):
             stamp TEXT NOT NULL, nonce TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS social_messages_state ON social_messages(state,thread);
+        CREATE INDEX IF NOT EXISTS social_timeline ON social_messages(thread);
+        CREATE INDEX IF NOT EXISTS social_replies ON social_messages(thread,reply_to,state);
         CREATE INDEX IF NOT EXISTS social_endpoints ON social_threads(scope_key,person_id);
         UPDATE social_messages SET state='uncertain',reason='进程中断，只能核对原提交' WHERE state='sending';
         UPDATE social_messages SET state='blocked',reason='处理已中断，请人工核对' WHERE state='processing';
+        """)
+        if "timeline_revision" not in {row[1] for row in store.db.execute("PRAGMA table_info(social_threads)")}:
+            store.db.execute("ALTER TABLE social_threads ADD COLUMN timeline_revision INTEGER NOT NULL DEFAULT 0")
+        for action, row in (("insert", "NEW"), ("update", "NEW"), ("delete", "OLD")):
+            store.db.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS social_revision_{action} AFTER {action} ON social_messages
+                BEGIN
+                    UPDATE social_threads SET timeline_revision=timeline_revision+1 WHERE id={row}.thread;
+                END
+            """)
+        store.db.execute("""
+            CREATE TRIGGER IF NOT EXISTS social_revision_shares AFTER INSERT ON social_shares
+            BEGIN
+                UPDATE social_threads SET timeline_revision=timeline_revision+1 WHERE id=(
+                    SELECT thread FROM social_messages WHERE id=NEW.message);
+            END
         """)
         columns = {row[1] for row in store.db.execute("PRAGMA table_info(social_messages)")}
         if "source_kind" not in columns:

@@ -5,6 +5,7 @@ export type SocialOverview = Schemas["SocialOverview"];
 export type SocialAccount = SocialOverview["channels"][number];
 export type SocialConversation = SocialOverview["conversations"][number];
 export type SocialThread = Schemas["SocialThread"];
+export type TimelineQuery = { before?: string; after?: string; topic?: string };
 export type SocialMessage = SocialThread["messages"][number];
 export type SocialAccess = Required<Schemas["SocialAccess"]>;
 

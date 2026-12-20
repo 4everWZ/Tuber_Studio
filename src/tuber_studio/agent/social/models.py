@@ -47,6 +47,7 @@ class SocialAccount(StrictModel):
 
 
 class SocialConversation(StrictModel):
+    timeline_revision: str = ""
     last_source_kind: InboundKind | None = None
     id: str
     channel: str
@@ -76,6 +77,9 @@ class ShareMessage(StrictModel):
 
 
 class SocialMessage(StrictModel):
+    has_submission: bool = False
+    has_draft: bool = False
+    topic_source: str = ""
     source_kind: InboundKind = InboundKind.UNKNOWN
     shareable: bool
     shared: bool
@@ -118,6 +122,10 @@ class SocialMediaOptions(StrictModel):
 
 
 class SocialThread(StrictModel):
+    before: str = ""
+    after: str = ""
+    topic: str = ""
+    originals: list[SocialMessage] = Field(default_factory=list)
     conversation: SocialConversation
     messages: list[SocialMessage]
     relationship: str

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { SocialMemePicker } from "./SocialMemePicker";
 import { apiDelete, apiPost, apiPut, studioPath } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
-import { accessFor, messageLabel, scopeLabel, socialTime, type SocialAccount, type SocialConversation, type SocialMessage, type SocialMutation, type SocialOverview, type SocialThread } from "./socialModel";
+import { accessFor, messageLabel, scopeLabel, socialTime, type SocialAccount, type SocialConversation, type SocialMessage, type SocialMutation, type SocialOverview, type SocialThread, type TimelineQuery } from "./socialModel";
 import styles from "./SocialPage.module.css";
 
 export interface SocialEdit {
@@ -28,17 +28,18 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
   edit: SocialEdit;
   changeEdit: (edit: SocialEdit) => void;
   mutate: SocialMutation;
-  refresh: () => Promise<void>;
+  refresh: (query?: TimelineQuery) => Promise<void>;
 }) {
   const current = thread?.conversation.id === conversation.id ? thread : null;
   const messages = current?.messages || [];
   const access = accessFor(overview, account.profile.id);
   const capable = (name: string) => account.capabilities.includes(name) && access.capabilities.includes(name);
   const writable = account.state === "connected" && account.enabled && capable(conversation.scope) && !conversation.muted && !conversation.left;
-  const source = messages.find((message) => message.id === edit.source);
+  const source = messages.find((message) => message.id === edit.source) ?? current?.originals?.find((message) => message.id === edit.source);
   const draft = messages.find((message) => message.id === edit.draft);
-  const submitted = (sourceId: string) => messages.some((message) => message.direction === "out" && message.reply_to === sourceId && ["sending", "uncertain", "accepted", "verified"].includes(message.state));
-  const replyable = (message: SocialMessage) => Boolean(message.text) && !submitted(message.id) && !["blocked", "handled", "command", "discarded", "processing"].includes(message.state);
+  const submitted = new Set(messages.filter((message) => message.direction === "out" && ["sending", "uncertain", "accepted", "verified"].includes(message.state)).map((message) => message.reply_to));
+  const drafted = new Set(messages.filter((message) => message.direction === "out" && message.state === "draft").map((message) => message.reply_to));
+  const replyable = (message: SocialMessage) => Boolean(message.text) && !message.has_submission && !submitted.has(message.id) && !["blocked", "handled", "command", "discarded", "processing"].includes(message.state);
   const unresolved = messages.some((message) => message.direction === "out" && message.reply_to === edit.source && ["sending", "uncertain"].includes(message.state));
   const sourceReady = source && replyable(source);
   const hasText = Boolean(edit.text.trim());
@@ -116,6 +117,12 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
             {conversation.left && <span className={styles.badge}>已离开</span>}
           </div>
         </div>
+        {current && (current.before || current.after || current.topic) && <nav className={styles.line} aria-label="会话时间线">
+          {current.topic && <span className={styles.badge}>关联话题</span>}
+          {current.before && <button type="button" className="win-link-btn" disabled={busy} onClick={() => void refresh({ before: current.before, topic: current.topic || undefined })}>更早消息</button>}
+          {current.after && <button type="button" className="win-link-btn" disabled={busy} onClick={() => void refresh({ after: current.after, topic: current.topic || undefined })}>更新消息</button>}
+          {(current.topic || current.after) && <button type="button" className="win-link-btn" disabled={busy} onClick={() => void refresh({})}>返回最新会话</button>}
+        </nav>}
       </header>
       <div className={styles.messages} ref={scroller} onScroll={(event) => {
         const node = event.currentTarget;
@@ -144,8 +151,9 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
             <div className={styles.line}>
               <span className={styles.badge}>{message.direction === "in" && message.state === "draft" ? "已生成草稿" : messageLabel(message.state)}</span>
               {message.direction === "in" && <>
+                {message.topic_source && !current?.topic && <button className="win-link-btn" type="button" disabled={busy} onClick={() => void refresh({ topic: message.topic_source })}>查看话题</button>}
                 <button className="win-link-btn" type="button" disabled={busy || !writable || !replyable(message)} onClick={() => chooseReply(message)}>回复</button>
-                <button className="win-link-btn" type="button" disabled={busy || !writable || !replyable(message) || messages.some((item) => item.direction === "out" && item.state === "draft" && item.reply_to === message.id)} onClick={() => void mutate(() => apiPost("/api/v1/operations/social/conversations/{key}/draft", {
+                <button className="win-link-btn" type="button" disabled={busy || !writable || !replyable(message) || message.has_draft || drafted.has(message.id)} onClick={() => void mutate(() => apiPost("/api/v1/operations/social/conversations/{key}/draft", {
                   pathParams: { key: conversation.id }, body: { message_id: message.id },
                 }), "已记录回复判断")}>生成草稿</button>
               </>}
@@ -171,9 +179,9 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
         ))}
       </div>
       <div className={styles.composer}>
-        {(source || draft) && <div className={styles.summary}>
-          <span className={styles.truncate}>{draft ? "正在编辑草稿" : "回复 " + (source?.name || source?.sender)} · {source?.text || draft?.text}</span>
-          <button type="button" className="win-link-btn" disabled={busy} onClick={() => changeEdit(draft ? EMPTY_EDIT : { ...edit, source: "", quote: false, mention: "" })}>取消关联</button>
+        {(edit.source || edit.draft) && <div className={styles.summary}>
+          <span className={styles.truncate}>{(edit.source && !source) || (edit.draft && !draft) ? "关联消息不在当前页，已暂停发送" : (draft ? "正在编辑草稿" : "回复 " + (source?.name || source?.sender)) + " · " + (source?.text || draft?.text)}</span>
+          <button type="button" className="win-link-btn" disabled={busy} onClick={() => changeEdit(edit.draft ? EMPTY_EDIT : { ...edit, source: "", quote: false, mention: "" })}>取消关联</button>
         </div>}
         {unresolved && <p className={styles.warning}>有发送结果待核对。请先核对回执，再继续发送。</p>}
         {!writable && <p className={styles.minor}>当前会话没有生效的发送权限。</p>}

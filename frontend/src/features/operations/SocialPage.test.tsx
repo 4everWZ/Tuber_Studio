@@ -14,11 +14,11 @@ function fixture(): { overview: SocialOverview; threads: Record<string, SocialTh
   const channels = ["alpha", "beta"].map((id) => ({ ...base, profile: {
     id, name: id === "alpha" ? "甲插件" : "乙插件", platform: id, description: "测试说明", fields: [], capabilities: ["direct", "group", "quote"], polling: false, webhook: true, voice_codec: "" as const,
   } }));
-  const conversations = channels.map((channel) => ({ id: channel.profile.id, channel: channel.profile.id, scope: "direct" as const,
+  const conversations = channels.map((channel) => ({ id: channel.profile.id, channel: channel.profile.id, scope: "direct" as const, timeline_revision: "",
     peer: "11", name: channel.profile.name + "对话", last_text: "来信", updated_at: 100, state: "received", muted: false, left: false, owner: false, person_id: "" }));
   const overview: SocialOverview = { channels, conversations, character: "Aqua", revision: "initial", policy: { channels: { alpha: { capabilities: ["direct", "quote"], mode: "manual", owner_commands: false } } } };
-  const threads = Object.fromEntries(conversations.map((conversation) => [conversation.id, { conversation, relationship: "初识", messages: [
-    { id: "in-" + conversation.id, sender: "11", source_kind: "user" as const, direction: "in" as const, name: conversation.name, text: "来信", voice: false, duration_ms: 0, meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "" },
+  const threads = Object.fromEntries(conversations.map((conversation) => [conversation.id, { conversation, relationship: "初识", before: "", after: "", topic: "", messages: [
+    { id: "in-" + conversation.id, sender: "11", source_kind: "user" as const, direction: "in" as const, name: conversation.name, text: "来信", voice: false, duration_ms: 0, meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "", has_submission: false, has_draft: false, topic_source: "" },
   ] }]));
   return { overview, threads };
 }
@@ -47,21 +47,80 @@ describe("social plugin workspace", () => {
     vi.unstubAllGlobals();
   });
 
+  it("paginates and follows topics while preserving the selected reply source", async () => {
+    const user = userEvent.setup();
+    const { overview, threads } = fixture();
+    const original = threads.alpha.messages[0];
+    const early = { ...original, id: "early", text: "旧问题", topic_source: "early", has_draft: true };
+    const latest = { ...threads.alpha, before: original.id };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname === PREFIX) return Response.json(overview);
+      calls.push(url.search);
+      if (url.searchParams.get("before") === original.id) return Response.json({ ...threads.alpha, messages: [early], after: early.id });
+      if (url.searchParams.get("topic") === early.id) return Response.json({ ...threads.alpha, messages: [early, original], topic: early.id });
+      return Response.json(latest);
+    }));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    await user.click(await screen.findByRole("button", { name: "回复" }));
+    await user.type(screen.getByLabelText("回复正文"), "保留此稿");
+    await user.click(screen.getByRole("button", { name: "更早消息" }));
+    expect(await screen.findByText("旧问题")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "生成草稿" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "查看话题" }));
+    expect(await screen.findByText("关联话题")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "返回最新会话" }));
+    expect(await screen.findByRole("button", { name: "更早消息" })).toBeInTheDocument();
+    expect(screen.getByLabelText("回复正文")).toHaveValue("保留此稿");
+    expect(calls.slice(-3)).toEqual(["?before=in-alpha", "?topic=early", ""]);
+  });
+
   it("refreshes a pending transcript without requiring a manual sync", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { overview, threads } = voiceFixture();
     const message = threads.alpha.messages[0];
+    threads.alpha.conversation.timeline_revision = "first";
     Object.assign(message, { state: "processing", text: "", duration_ms: 0 });
-    vi.stubGlobal("fetch", vi.fn(async (input: string) =>
-      Response.json(input.endsWith("/alpha") ? threads.alpha : overview)));
+    const read = vi.fn(async (input: string) => Response.json(input.endsWith("/alpha") ? threads.alpha : overview));
+    vi.stubGlobal("fetch", read);
     render(<SocialPage route={parseHashRoute("#social")} />);
     expect(await screen.findByText("语音条")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "回复" })).toBeDisabled();
+    read.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(read.mock.calls.map(([path]) => path)).toEqual([PREFIX]);
+    threads.alpha.conversation.timeline_revision = "transcribed";
     Object.assign(message, { state: "manual", text: "已完成转写", duration_ms: 2000 });
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(screen.getByText("语音转写 · 2 秒")).toBeInTheDocument();
     expect(screen.getByText("已完成转写")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "回复" })).toBeEnabled();
+  });
+
+  it("drops an expired topic projection and resets its cursor on refresh", async () => {
+    const user = userEvent.setup();
+    const { overview, threads } = fixture();
+    const latest = threads.alpha;
+    latest.messages[0].topic_source = "in-alpha";
+    let expired = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      if (input === PREFIX) return Response.json(overview);
+      if (!input.includes("topic=")) return Response.json(latest);
+      if (expired) return Response.json({ message: "话题来源已失效" }, { status: 409 });
+      return Response.json({ ...latest, topic: "in-alpha", messages: [{ ...latest.messages[0], text: "已读话题原文" }] });
+    }));
+    render(<SocialPage route={parseHashRoute("#social")} />);
+    await user.click(await screen.findByRole("button", { name: "查看话题" }));
+    expect(await screen.findByText("已读话题原文")).toBeInTheDocument();
+    expired = true;
+    await user.click(screen.getByRole("button", { name: "刷新消息" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText("已读话题原文")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByRole("button", { name: "查看话题" })).toBeEnabled();
   });
 
   it("sends only a voice note, preserves its script across an error and isolates other sessions", async () => {
