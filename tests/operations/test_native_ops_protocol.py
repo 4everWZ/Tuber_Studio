@@ -881,7 +881,7 @@ async def test_native_floors_retrieve_only_matching_cached_excerpts(browsing, im
         await client.close()
 
 
-@pytest.mark.parametrize("evidence", ["第2段盐水", "第3段盐水"])
+@pytest.mark.parametrize("evidence", ["第2段盐水", "第3段盐水", "观众在问液体的种类", ""])
 async def test_native_read_tool_uses_same_range_as_the_reply_and_checks_the_claim(browsing, evidence):
     from tuber_studio.operations.channels.comments.timeline import comment_thread_context
     from tuber_studio.operations.kernel.generation import GenerationInvalid
@@ -891,6 +891,9 @@ async def test_native_read_tool_uses_same_range_as_the_reply_and_checks_the_clai
     def handle(request):
         body = json.loads(request.content)
         calls.append(json.dumps(body["input"], ensure_ascii=False))
+        reply_tool = next(tool for tool in body["tools"] if tool["name"] == "submit_comment_reply")
+        assert "没有精确引用就留空" in reply_tool["description"]
+        assert "概述和观点填 contribution" in reply_tool["description"]
         if len(calls) == 1:
             return _resp_calls("read", [("read0", "read_video_segment",
                                          {"part": 1, "start_seconds": 21, "end_seconds": 39})])
@@ -908,7 +911,7 @@ async def test_native_read_tool_uses_same_range_as_the_reply_and_checks_the_clai
             row, _sample_material(4), comment_thread_context(item, [item], target),
             {"11:0", "11:1", "11:2"}, "reply_public", {"lock_wait_seconds": 0},
         )
-        if evidence == "第2段盐水":
+        if evidence in ("第2段盐水", ""):
             reply = await turn
             assert reply.evidence_ids == ["public:602", "11:2"]
             assert browsing.runtime.continuations.get(reply._generation_id)["state"] == "completed"

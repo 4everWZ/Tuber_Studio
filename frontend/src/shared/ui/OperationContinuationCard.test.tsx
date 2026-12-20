@@ -8,6 +8,25 @@ describe("OperationContinuationCard", () => {
     vi.unstubAllGlobals();
   });
 
+  it("renders a safe invalid-generation diagnosis while keeping unresolved output private", () => {
+    const value: ContinuationRecord = {
+      id: "invalid",
+      phase: "generation",
+      state: "invalid",
+      output_visibility: "unresolved",
+      generation_diagnostic: {
+        code: "unverified_evidence",
+        message: "互动依据无法在原评论或已读片段中核实",
+      },
+      feedback: { kind: "private_generation", message: "生成原文在私信工作区查看" },
+      revisions: [],
+    };
+    render(<OperationContinuationCard value={value} channel="browsing" localId="one" />);
+    expect(screen.getByText(value.generation_diagnostic!.message)).toBeVisible();
+    expect(screen.getByRole("link", { name: "到私信工作台查看生成进度" })).toBeVisible();
+    expect(screen.queryByText("生成原文在私信工作区查看")).not.toBeInTheDocument();
+  });
+
   it("displays zero token and call caps as unlimited without changing recovery count", () => {
     const value: ContinuationRecord = {
       id: "one",

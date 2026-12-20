@@ -428,6 +428,8 @@ class CommentReplySubmission(StrictModel):
 COMMENT_INTERACTION_INSTRUCTION = (
     "interaction 用 question 标明对方是否提问，novelty 表示有无新意，contribution 摘出正文相对原评新增的观点或笑点，"
     "emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
+    "evidence 可选填原评或实际读到的片段中的连续原句、已提供的来源 ID；"
+    "没有精确引用就留空，概述和观点填 contribution。"
 )
 COMMENT_REPLY_OBJECTIVE = (
     "按楼层指向决定是否参与。回答问题、有独立补充或熟人之间有新变化时用 submit_comment_reply。"
@@ -438,7 +440,7 @@ COMMENT_REPLY_OBJECTIVE = (
 def comment_reply_tool():
     return tool_function(
         "submit_comment_reply",
-        "提交一条回复。" + COMMENT_INTERACTION_INSTRUCTION + "evidence 可填已读片段 ID 或原文。",
+        "提交一条回复。" + COMMENT_INTERACTION_INSTRUCTION,
         CommentReplySubmission,
     )
 

@@ -8,6 +8,60 @@ from tuber_studio.infra.platforms.bilibili.browsing import PlatformReadError
 from tuber_studio.operations.kernel.quotas import DailyReplyLimitReached
 
 
+@pytest.mark.parametrize(
+    "message,code",
+    [
+        ("本次互动的依据无法在原评或已读片段中核实，保留原稿与诊断", "unverified_evidence"),
+        ("1 validation error for ResponseDecision\ntext\n  invalid [input_value='private-candidate']", "invalid_structure"),
+    ],
+)
+async def test_invalid_notification_exposes_only_a_safe_generation_diagnostic(browsing, monkeypatch, message, code):
+    from tuber_studio.operations.inbox.activity_feed import messages_center_view
+    from tuber_studio.operations.kernel.generation import GenerationInvalid
+
+    character = browsing.runtime.character
+    row, _ = browsing.repo.create_round("100", character, browsing.policy(), 0, True)
+    browsing.store.execute(
+        "INSERT INTO browsing_events VALUES('source','100','reply','502',?,'received','{}',NULL,?)",
+        (time.time(), time.time()),
+    )
+    coordinator = browsing.runtime.continuations
+    saved = coordinator.begin(
+        "generation.browsing", "synthetic-invalid", {
+            "task": "generation", "schema": "ResponseDecision", "account_id": "100",
+            "character": {"id": character["id"], "version": character["version"]},
+        }, {"kind": "validation_error", "message": message},
+        original_output="private-candidate",
+    )
+    coordinator._state(saved["id"], "invalid")
+
+    async def invalid(*args):
+        raise GenerationInvalid(coordinator.dto("generation.browsing", "synthetic-invalid"))
+
+    monkeypatch.setattr(browsing, "_event", invalid)
+    await browsing._process_events(row, {"failures": 0})
+    browsing.account = "100"
+    inbox, = browsing.inbox()["items"]
+    feed, = messages_center_view(browsing, kind="reply")["items"]
+    for item in (inbox, feed):
+        assert item["status"] == "invalid"
+        assert item["generation_diagnostic"]["code"] == code
+        assert "private-candidate" not in json.dumps(item, ensure_ascii=False)
+    assert inbox["generation_diagnostic"] == feed["generation_diagnostic"]
+    audit = coordinator.get(saved["id"])
+    assert audit["feedback"]["message"] == message and audit["original_output"] == "private-candidate"
+    assert not browsing.adapter.sent
+
+    # A misbound copied reference must never expose another event's diagnosis.
+    event_error = browsing.store.one("SELECT error FROM browsing_events WHERE id='source'")["error"]
+    browsing.store.execute(
+        "INSERT INTO browsing_events VALUES('other','100','reply','503',?,'invalid','{}',?,?)",
+        (time.time(), event_error, time.time()),
+    )
+    other = next(item for item in browsing.inbox()["items"] if item["id"] == "other")
+    assert "generation_diagnostic" not in other
+
+
 @pytest.mark.parametrize("failure_kind", ["network", "daily_reply_limit"])
 async def test_notification_retry_keeps_source_and_waits_until_eligible(browsing, monkeypatch, failure_kind):
     config = browsing.policy() | {"reply_enabled": True}

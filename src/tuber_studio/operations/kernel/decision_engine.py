@@ -888,7 +888,7 @@ class ResponseEngine:
         elif comment_reply:
             instruction += (
                 COMMENT_INTERACTION_INSTRUCTION
-                + "evidence 可填已读片段 ID 或原文，expression_pattern 可说明句式。"
+                + "expression_pattern 可说明句式。"
                 "无需回应或只是在附和时选 skip。"
             )
         response = await self._model(

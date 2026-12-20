@@ -81,7 +81,10 @@ class InteractionSignals(StrictModel):
     topic: str = Field(default="", max_length=120)
     acknowledgement: bool | None = None
     contribution: str = Field(default="", max_length=180)
-    evidence: str = Field(default="", max_length=180)
+    evidence: str = Field(
+        default="", max_length=180,
+        description="可核验的来源标识或原文中的连续短句，不填概述；没有精确引用时留空",
+    )
     expression_pattern: str = Field(default="", max_length=100)
     appreciation: str = Field(default="", max_length=180, description="选择点赞时，原内容本身值得认可的具体原因")
     appreciation_quote: str = Field(default="", max_length=180, description="点赞对象原文中支持认可理由的连续片段")

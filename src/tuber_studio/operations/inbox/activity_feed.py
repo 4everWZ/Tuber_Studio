@@ -22,6 +22,7 @@ from ..kernel.follow_drafts import (
     reject_follow_draft,
 )
 from ..kernel.models import BrowsingPolicy
+from .inbound import event_generation_diagnostic
 
 ActivityRoute = Literal["archive_only", "pulse_only", "interact"]
 
@@ -684,6 +685,7 @@ def messages_center_view(
         )
         for row in rows:
             payload = _safe_json(row["payload"], {})
+            diagnostic = event_generation_diagnostic(browsing, row, character_id)
             actor_uid = str(payload.get("sender_uid") or "")
             actor_tier = _resolve_actor_tier(
                 actor_uid,
@@ -724,6 +726,7 @@ def messages_center_view(
                     "resource_type": resource_type,
                     "urgent": False,
                     "status": str(row["status"] or "received"),
+                    **({"generation_diagnostic": diagnostic} if diagnostic else {}),
                     "occurred_at": float(payload.get("timestamp") or row["timestamp"] or row["created_at"] or 0.0),
                     "payload": payload,
                 }

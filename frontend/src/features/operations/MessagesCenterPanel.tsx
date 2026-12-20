@@ -630,6 +630,11 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
                       {body}
                     </p>
                   )}
+                  {item.status === "invalid" && (
+                    <p className="error-text" data-generation-diagnostic="">
+                      {item.generation_diagnostic?.message || "输出无效，已保留诊断记录"}
+                    </p>
+                  )}
                   {sourceHref && (
                     <a href={sourceHref} target="_blank" rel="noreferrer" className="win-link-btn">
                       查看来源 ↗

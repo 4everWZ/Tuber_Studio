@@ -1,6 +1,7 @@
 import type { ContinuationRecord } from "@/shared";
 import type {
   ActivityRouteMode,
+  GenerationDiagnostic,
   AutomationStatus as SharedAutomationStatus,
   MessagePolicyState,
   PipelineSource,
@@ -747,6 +748,7 @@ export interface MessagesCenterItem {
   route?: ActivityRouteMode | string | null;
   urgent?: boolean;
   status?: string | null;
+  generation_diagnostic?: GenerationDiagnostic | null;
   occurred_at?: number | string | null;
   timestamp?: number | string | null;
   created_at?: number | string | null;

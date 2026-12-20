@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from ...core.identity import ACTOR_TIER_PRIORITY, resolve_actor_identity
 from ..channels.direct_messages.summary import inbound_counts, user_messages
 from ..kernel.event_archive import recent_event_rows
-from ..kernel.feedback import generation_view
+from ..kernel.feedback import generation_diagnostic, generation_view
 
 INBOUND_KIND_TO_PIPELINE_KIND = {
     "reply": "comment_reply",
@@ -206,6 +206,32 @@ def inbox_priority_key(message: InboundMessage) -> tuple:
     )
 
 
+def event_generation_diagnostic(browsing, event, character_id):
+    if event["status"] != "invalid":
+        return None
+    identity = _json_dict(event.get("error")).get("generation_continuation_id")
+    coordinator = getattr(browsing.runtime, "continuations", None)
+    if not isinstance(identity, str) or not identity or coordinator is None:
+        return None
+    try:
+        row = coordinator.get(identity)
+    except ValueError:
+        return None
+    binding = row["binding"]
+    if (
+        str(binding.get("account_id")) != str(event["account_id"])
+        or binding.get("character", {}).get("id") != character_id
+    ):
+        return None
+    target = {"channel": "browsing", "local_id": "generation:event:" + str(event["id"])}
+    if not any(
+        step["phase"] == "source_view" and (step.get("context") or {}).get("resume_target") == target
+        for step in row["revisions"]
+    ):
+        return None
+    return generation_diagnostic(row)
+
+
 def inbox(browsing) -> dict:
     """Read-only projection of notification/own-content events and cursors (isolated from DM text)."""
     account = getattr(browsing, "account", None) or (
@@ -214,6 +240,7 @@ def inbox(browsing) -> dict:
     character = str((getattr(browsing.runtime, "character", None) or {}).get("id") or "")
     items = []
     for item in recent_event_rows(browsing.store, account, character):
+        diagnostic = event_generation_diagnostic(browsing, item, character)
         row = browsing.repo.decode(item)
         saved = {}
         if row.get("error"):
@@ -232,6 +259,8 @@ def inbox(browsing) -> dict:
                 browsing.runtime, saved.get("generation_continuation_id"), "browsing", "event:" + row["id"]
             )
             row["error"] = saved.get("message")
+        if diagnostic:
+            row["generation_diagnostic"] = diagnostic
         row["inbound_kind"] = INBOUND_KIND_TO_PIPELINE_KIND.get(row.get("kind", ""), row.get("kind", ""))
         row["source_pipeline"] = "discovery" if row.get("kind") == "comment_visit" else "inbox"
         items.append(row)

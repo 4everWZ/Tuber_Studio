@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { apiPost } from "../api/client";
 import { errorMessage } from "../lib/errors";
 import { emitNotice } from "../lib/errors";
+import type { GenerationDiagnostic } from "../operations/types";
 
 export interface ContinuationFeedback {
   kind?: string;
@@ -34,6 +35,7 @@ export interface ContinuationRecord {
   total_recoveries?: number;
   feedback?: ContinuationFeedback | string | null;
   trigger_feedback?: ContinuationFeedback | string | null;
+  generation_diagnostic?: GenerationDiagnostic | null;
   budget?: {
     model_calls?: number;
     input_tokens?: number;
@@ -235,11 +237,13 @@ export function OperationContinuationCard({
     feedbackTextRaw === triggerTextRaw || !triggerTextRaw
       ? feedbackTextRaw
       : `${triggerTextRaw}\n当前：${feedbackTextRaw || continuationStateLabel(currentRecord.state)}`;
-  const feedbackText = publicHandoff
-    ? ""
-    : currentRecord.state === "completed" && combinedFeedback
-      ? `此前反馈：${combinedFeedback}`
-      : combinedFeedback;
+  const feedbackText = currentRecord.state === "invalid" && currentRecord.generation_diagnostic
+    ? currentRecord.generation_diagnostic.message
+    : publicHandoff
+      ? ""
+      : currentRecord.state === "completed" && combinedFeedback
+        ? `此前反馈：${combinedFeedback}`
+        : combinedFeedback;
 
   const revisions = Array.isArray(currentRecord.revisions) ? currentRecord.revisions : [];
   const lastReconcile = [...revisions].reverse().find((row) => row.phase === "reconciliation");

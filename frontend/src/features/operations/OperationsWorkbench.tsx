@@ -478,6 +478,11 @@ export function OperationsWorkbench({
                       {event.resource_title && (
                         <small className="hint">来源视频：{event.resource_title}</small>
                       )}
+                      {event.status === "invalid" && (
+                        <p className="error-text" data-generation-diagnostic="">
+                          {event.generation_diagnostic?.message || "输出无效，已保留诊断记录"}
+                        </p>
+                      )}
                       {event.continuation && (
                         <OperationContinuationCard
                           value={event.continuation}

@@ -83,23 +83,37 @@ def test_optional_contribution_anchor_is_limited_to_shown_material_or_a_successf
     assert matches_comment_evidence("动态中的原句", thread, {"bvid": None})
 
 
-async def test_structured_floor_keeps_an_unverified_claim_out_of_interaction_history(browsing):
+@pytest.mark.parametrize("anchor,valid", [
+    ("d", False), ("评论者想确认加的是什么盐", False), ("是海盐吗", True), ("", True),
+])
+async def test_structured_floor_keeps_an_unverified_claim_out_of_interaction_history(browsing, anchor, valid):
     from tuber_studio.operations.kernel.generation import GenerationInvalid
 
     row = await prepared_row(browsing)
     original = {"action": "reply_public", "reason": "specific_detail", "explanation": "说明细节",
-                "text": "这里用的是蓝色小勺。", "interaction": {"novelty": True, "evidence": "d"}}
+                "text": "你是在问加进去的盐是什么种类吧。", "interaction": {"novelty": True, "evidence": anchor}}
+    calls = []
 
     async def generate(messages, schema, *, max_tokens):
+        calls.append(messages)
+        assert any("没有精确引用就留空" in m["content"] and "概述和观点填 contribution" in m["content"] for m in messages)
+        branch = next(b for b in schema["oneOf"] if b["properties"]["action"]["enum"] == ["reply_public"])
+        assert "不填概述" in branch["properties"]["interaction"]["properties"]["evidence"]["description"]
         return original
 
     browsing.runtime.operation_llm.generate_json = generate
-    with pytest.raises(GenerationInvalid, match="依据无法") as failure:
-        await browsing.decisions._response(
-            row, _material(), _thread("P2 01:05 是海盐吗？"), {"b", "d"}, "reply_public", {"lock_wait_seconds": 0},
-        )
-    audit = browsing.runtime.continuations.get(failure.value.continuation["id"])
-    assert audit["state"] == "invalid" and original["text"] in str(audit["original_output"])
+    response = browsing.decisions._response(
+        row, _material(), _thread("P2 01:05 是海盐吗？"), {"b", "d"}, "reply_public", {"lock_wait_seconds": 0},
+    )
+    if valid:
+        decision = await response
+        assert browsing.runtime.continuations.get(decision._generation_id)["state"] == "completed"
+    else:
+        with pytest.raises(GenerationInvalid, match="依据无法") as failure:
+            await response
+        audit = browsing.runtime.continuations.get(failure.value.continuation["id"])
+        assert audit["state"] == "invalid" and original["text"] in str(audit["original_output"])
+    assert len(calls) == 1
     assert not browsing.adapter.sent
 
 
