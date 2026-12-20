@@ -78,7 +78,8 @@ def test_layer0_core_identity_static_compact_and_agnostic() -> None:
     layer0 = compiler.compile_core_identity(aqua)
     assert _approx_tokens(layer0) < 300
     assert "Aqua" in layer0
-    assert "大肥鱼" in layer0
+    assert "大肥鱼" not in layer0
+    assert "大肥鱼" in aqua["core"]["stance"]
     # Zero dynamic variables, clocks, speakers, blacklist, or defensive boilerplate.
     for forbidden in ("local_clock", "UID", "白饭已经揭盖", "讨白饭", "认知主权", "苦情剧本"):
         assert forbidden not in layer0
