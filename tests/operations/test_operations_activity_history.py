@@ -8,6 +8,7 @@ from tests.support.operations_helpers import BV, reply, round_row, stamp, task
 from tests.support.operations_helpers import activity_service as activity_service
 from tuber_studio.operations.activity import activity, history
 from tuber_studio.operations.channels.comments.timeline import observe_thread
+from tuber_studio.operations.channels.direct_messages.sources import install_sources
 from tuber_studio.operations.kernel.control import OperationsControl
 from tuber_studio.operations.kernel.feedback import publication_binding
 
@@ -19,10 +20,11 @@ def channels(activity_service):
     if "account_id" not in columns:
         store.execute("ALTER TABLE drafts ADD COLUMN account_id TEXT DEFAULT ''")
     store.db.executescript("""
-        CREATE TABLE dm_inbox(id INTEGER PRIMARY KEY,account_id TEXT,character_id TEXT,display_name TEXT,platform_user_id TEXT,content TEXT,sent_at REAL,received_at REAL);
+        CREATE TABLE dm_inbox(id INTEGER PRIMARY KEY,account_id TEXT,character_id TEXT,display_name TEXT,platform_user_id TEXT,content TEXT,sent_at REAL,received_at REAL,source_kind TEXT);
         CREATE TABLE dm_drafts(id INTEGER PRIMARY KEY,account_id TEXT,character_id TEXT,character_version INTEGER,display_name TEXT,platform_user_id TEXT,text TEXT,status TEXT,reason TEXT,error TEXT,receipt TEXT,updated_at REAL);
         CREATE TABLE dynamic_posts(id INTEGER PRIMARY KEY,account_id TEXT,character_id TEXT,character_version INTEGER,content TEXT,reason TEXT,status TEXT,error TEXT,receipt TEXT,published_at REAL,updated_at REAL);
     """)
+    install_sources(store)
     return activity_service
 
 
@@ -118,7 +120,7 @@ def test_all_channels_share_one_day_filter_and_pagination_without_cross_account_
     reply(channels, row, "auto-main", at, kind="top_level")
     manual_comment(channels, 1, at + 1)
     channels.store.execute(
-        "INSERT INTO dm_inbox VALUES(1,'100','whale','鲸友','user-7','鱼鱼，私下聊一聊这个比例？',?,?)",
+        "INSERT INTO dm_inbox VALUES(1,'100','whale','鲸友','user-7','鱼鱼，私下聊一聊这个比例？',?,?,'user')",
         (at + 2, at + 2),
     )
     private_message(channels, 1, at + 3)
@@ -160,7 +162,10 @@ def test_private_receive_send_days_cutoff_and_draft_states_are_real(channels):
     before = stamp("2026-11-07T15:59:00+00:00")
     after = stamp("2026-11-07T16:01:00+00:00")
     channels.store.execute(
-        "INSERT INTO dm_inbox VALUES(1,'100','whale','鲸友','7','昨晚收到的私信',?,?)", (before, before)
+        "INSERT INTO dm_inbox VALUES(1,'100','whale','鲸友','7','昨晚收到的私信',?,?,'user')", (before, before)
+    )
+    channels.store.execute(
+        "INSERT INTO dm_inbox VALUES(2,'100','whale','服务','8','服务事件',?,?,'service')", (before, before)
     )
     private_message(channels, 1, after, status="published")
     private_message(channels, 2, after, status="queued", text="")

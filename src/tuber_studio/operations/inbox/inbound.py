@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 from ...core.identity import ACTOR_TIER_PRIORITY, resolve_actor_identity
+from ..channels.direct_messages.summary import inbound_counts, user_messages
 from ..kernel.event_archive import recent_event_rows
 from ..kernel.feedback import generation_view
 
@@ -122,6 +123,8 @@ def normalize_inbound_event(
     normalized_kind = INBOUND_KIND_TO_PIPELINE_KIND.get(raw_kind, raw_kind)
     payload = _json_dict(row.get("payload"))
     if normalized_kind == "dm":
+        if row.get("source_kind") != "user":
+            raise ValueError("当前来源不属于用户私信")
         account_id = str(row.get("account_id") or "")
         uid = str(row.get("platform_user_id") or payload.get("platform_user_id") or "")
         tier = _resolve_tier(
@@ -239,12 +242,14 @@ def inbox(browsing) -> dict:
         "SELECT * FROM browsing_cursors" + (" WHERE account_id=?" if account else "") + " ORDER BY kind",
         (account,) if account else (),
     )
-    dm_count = browsing.store.one("SELECT COUNT(*) AS n FROM dm_inbox")["n"]
+    counts = inbound_counts(browsing.store, account, character)
+    dm_count = user_messages(counts)
     return {
         "items": items,
         "cursors": [browsing.repo.decode(c) for c in cursors],
         "messages": dm_count,
         "private_count": dm_count,
+        "inbound_counts": counts,
         "private_href": "#messages",
         "account_id": account,
         "character_id": character,

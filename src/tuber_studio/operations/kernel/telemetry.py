@@ -49,7 +49,7 @@ PRIVATE = """SELECT i.id, i.platform, i.account_id, i.character_id, i.platform_u
      AND d.platform=i.platform AND d.platform_user_id=i.platform_user_id
      AND (d.status IN ('publishing','publish_uncertain') OR d.source_kind='message' AND d.source_id=i.id
       AND d.status IN ('rejected','copied','published'))) AS held
-  FROM dm_inbox i WHERE i.account_id<>'' AND i.sent_at>0
+  FROM dm_user_inbox i WHERE i.account_id<>'' AND i.sent_at>0
   AND i.sent_at<COALESCE((SELECT CAST(value AS REAL) FROM kv WHERE key='message_inbox_cutoff:'||i.account_id||':'||i.character_id),0)
   AND NOT EXISTS(SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id)"""
 

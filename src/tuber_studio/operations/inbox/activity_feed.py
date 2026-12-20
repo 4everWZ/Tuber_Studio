@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from ...core.identity import resolve_actor_identity
 from ...infra.platforms.bilibili.account import PROFILE_CACHE_KEY
+from ..channels.direct_messages.summary import inbound_counts, user_messages
 from ..kernel.follow_drafts import (
     approve_follow_draft,
     create_follow_draft,
@@ -631,40 +632,6 @@ def _context_for_tier(browsing: Any) -> tuple[str, dict[str, Any] | None, set[st
     return account_id, char if isinstance(char, dict) else None, trusted, relationships
 
 
-def _count_dm_sessions(store: Any, account_id: str, character_id: str = "") -> int:
-    # Strictly count only: NEVER read DM message or draft text bodies into Messages Center.
-    total = 0
-    drafts_exists = store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dm_drafts'")
-    if drafts_exists:
-        cols = {col[1] for col in store.db.execute("PRAGMA table_info(dm_drafts)")}
-        if "account_id" in cols:
-            scoped = bool(character_id and "character_id" in cols)
-            row = store.one(
-                "SELECT COUNT(*) AS cnt FROM dm_drafts WHERE account_id=? AND status='pending_review'"
-                + (" AND character_id=?" if scoped else ""),
-                (account_id, character_id) if scoped else (account_id,),
-            )
-        else:
-            row = store.one("SELECT COUNT(*) AS cnt FROM dm_drafts WHERE status='pending_review'")
-        if row:
-            total += int(row["cnt"] or 0)
-    inbox_exists = store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dm_inbox'")
-    if inbox_exists:
-        cols = {col[1] for col in store.db.execute("PRAGMA table_info(dm_inbox)")}
-        if "account_id" in cols:
-            scoped = bool(character_id and "character_id" in cols)
-            row = store.one(
-                "SELECT COUNT(DISTINCT platform_user_id) AS cnt FROM dm_inbox WHERE account_id=?"
-                + (" AND character_id=?" if scoped else ""),
-                (account_id, character_id) if scoped else (account_id,),
-            )
-        else:
-            row = store.one("SELECT COUNT(DISTINCT platform_user_id) AS cnt FROM dm_inbox")
-        if row:
-            total += int(row["cnt"] or 0)
-    return total
-
-
 def messages_center_view(
     browsing: Any,
     *,
@@ -675,7 +642,7 @@ def messages_center_view(
 ) -> dict[str, Any]:
     """Return paginated unified Messages Center items across replies/mentions and activity feeds.
 
-    Strictly isolates private DMs: returns only ``dm_count`` and ``private_href='#messages'``,
+    Strictly isolates private DMs: returns only scoped counts and navigation,
     never querying or returning DM text contents.
     """
     store = browsing.store
@@ -799,7 +766,7 @@ def messages_center_view(
         if isinstance(snap.get("unread"), dict):
             unread_summary = dict(snap["unread"])
 
-    dm_count = _count_dm_sessions(store, account_id, (char or {}).get("id", "")) if account_id else 0
+    counts = inbound_counts(store, account_id, (char or {}).get("id", ""))
     faults = getattr(getattr(browsing, "sends", None), "faults", None)
     return {
         "account_id": account_id,
@@ -809,7 +776,8 @@ def messages_center_view(
         "page_size": page_size,
         "has_more": (start + page_size) < total,
         "unread": unread_summary,
-        "dm_count": dm_count,
+        "dm_count": user_messages(counts),
+        "inbound_counts": counts,
         "dm_fault_count": faults.open_count(account_id, char["id"]) if faults and char and account_id else 0,
         "private_href": "#messages",
         "kind": normalized_kind,

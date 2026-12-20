@@ -217,6 +217,8 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
         dm_rows = db_store.all(
             "SELECT id, created_at FROM dm_drafts WHERE account_id=? AND character_id=? "
             "AND status IN ('pending_review','queued','publish_uncertain') "
+            "AND (status='publish_uncertain' OR source_kind<>'message' OR EXISTS("
+            "SELECT 1 FROM dm_reply_sources s WHERE s.id=dm_drafts.id AND s.reply_eligible)) "
             "AND NOT EXISTS(SELECT 1 FROM operation_send_queue q "
             "WHERE q.channel='messages' AND q.source_id=CAST(dm_drafts.id AS TEXT)) "
             "ORDER BY created_at DESC, id DESC", (account_id, character_id),

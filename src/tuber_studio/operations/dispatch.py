@@ -115,7 +115,7 @@ def backlog_status(svc, *, persist=True):
     )
     inbox = svc.store.one(
         """SELECT COUNT(*) AS n, AVG(received_at-sent_at) AS mean_seconds,
-                  MAX(received_at-sent_at) AS max_seconds FROM dm_inbox
+                  MAX(received_at-sent_at) AS max_seconds FROM dm_user_inbox
            WHERE account_id=:account AND character_id=:character AND sent_at>0
              AND received_at>=sent_at AND received_at>=:now-86400""",
         scope,

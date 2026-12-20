@@ -152,6 +152,12 @@ def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurren
                 (101, "bilibili", "u1", "观众A", "dm", 1, char_id, 1, "pending_review", "你好", 1000.0, 1000.0),
             )
             store.db.execute(
+                "INSERT INTO dm_drafts(id,platform,platform_user_id,source_kind,source_id,"
+                "character_id,character_version,status,text,created_at,updated_at) "
+                "VALUES(102,'bilibili','u2','message',900,?,1,'pending_review','',3000,3000)",
+                (char_id,),
+            )
+            store.db.execute(
                 "INSERT INTO dynamic_posts(id,decision_id,character_id,character_version,content,status,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?)",
                 (201, 1, char_id, 1, "一条动态草稿", "pending_review", 2000.0, 2000.0),

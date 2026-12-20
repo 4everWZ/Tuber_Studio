@@ -267,18 +267,29 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
         store.db.execute(
             "CREATE TABLE IF NOT EXISTS dm_inbox("
             "id INTEGER PRIMARY KEY,platform TEXT,account_id TEXT,message_id TEXT,"
-            "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL)"
+            "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL,source_kind TEXT)"
         )
         store.db.execute(
-            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','m1','5001','好友','绝密私信正文不应该泄漏',1700000500,?,1700000500)",
+            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','m1','5001','好友','绝密私信正文不应该泄漏',1700000500,?,1700000500,'user')",
             (runtime_stub.character["id"],),
         )
         store.db.execute(
-            "INSERT INTO dm_inbox VALUES(2,'bilibili','10001','m2','5002','好友','另一角色的来信',1700000501,'another',1700000501)"
+            "INSERT INTO dm_inbox VALUES(2,'bilibili','10001','m2','5002','好友','另一角色的来信',1700000501,'another',1700000501,'user')"
+        )
+
+        store.db.execute(
+            "INSERT INTO dm_inbox VALUES(3,'bilibili','10001','notice','5003','','通知正文',1700000501,?,1700000501,'system')",
+            (runtime_stub.character["id"],),
+        )
+        store.db.execute(
+            "INSERT INTO dm_inbox VALUES(4,'bilibili','10002','elsewhere','5004','','另一账号',1700000501,?,1700000501,'user')",
+            (runtime_stub.character["id"],),
         )
 
     center = messages_center_view(browsing_stub, kind="all")
     assert center["dm_count"] == 1
+    assert {i["source_kind"]: i["messages"] for i in center["inbound_counts"]} == {"user": 1, "system": 1}
+    assert "通知正文" not in json.dumps(center, ensure_ascii=False)
     assert center["private_href"] == "#messages"
     serialized = json.dumps(center, ensure_ascii=False)
     assert "绝密私信正文不应该泄漏" not in serialized
@@ -592,10 +603,10 @@ async def test_messages_center_and_sync_work_when_ops_off_and_browsing_adapter_c
         store.db.execute(
             "CREATE TABLE IF NOT EXISTS dm_inbox("
             "id INTEGER PRIMARY KEY,platform TEXT,account_id TEXT,message_id TEXT,"
-            "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL)"
+            "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL,source_kind TEXT)"
         )
         store.db.execute(
-            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','dm_off_1','5001','好友','私信内容不外泄',1700000300,?,1700000300)",
+            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','dm_off_1','5001','好友','私信内容不外泄',1700000300,?,1700000300,'user')",
             (store.character()["id"],),
         )
 

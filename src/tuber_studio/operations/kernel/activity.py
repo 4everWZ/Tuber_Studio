@@ -696,7 +696,7 @@ def activity(
 
     if kind != "public" and account and "dm_inbox" in tables:
         for row in store.all(
-            "SELECT id,display_name,platform_user_id,content,sent_at,received_at FROM dm_inbox WHERE account_id=? AND character_id=?",
+            "SELECT id,display_name,platform_user_id,content,sent_at,received_at FROM dm_user_inbox WHERE account_id=? AND character_id=?",
             (account, character),
         ):
             row = row | {"status": "received", "updated_at": row["sent_at"] or row["received_at"]}
