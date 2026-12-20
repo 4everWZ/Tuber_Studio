@@ -270,7 +270,11 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
             "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL)"
         )
         store.db.execute(
-            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','m1','5001','好友','绝密私信正文不应该泄漏',1700000500,'char_test',1700000500)"
+            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','m1','5001','好友','绝密私信正文不应该泄漏',1700000500,?,1700000500)",
+            (runtime_stub.character["id"],),
+        )
+        store.db.execute(
+            "INSERT INTO dm_inbox VALUES(2,'bilibili','10001','m2','5002','好友','另一角色的来信',1700000501,'another',1700000501)"
         )
 
     center = messages_center_view(browsing_stub, kind="all")
@@ -591,7 +595,8 @@ async def test_messages_center_and_sync_work_when_ops_off_and_browsing_adapter_c
             "platform_user_id TEXT,display_name TEXT,content TEXT,sent_at REAL,character_id TEXT,received_at REAL)"
         )
         store.db.execute(
-            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','dm_off_1','5001','好友','私信内容不外泄',1700000300,'char_test',1700000300)"
+            "INSERT INTO dm_inbox VALUES(1,'bilibili','10001','dm_off_1','5001','好友','私信内容不外泄',1700000300,?,1700000300)",
+            (store.character()["id"],),
         )
 
     runtime_stub = SimpleNamespace(
