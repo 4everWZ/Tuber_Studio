@@ -2,6 +2,8 @@
 
 ## 从任务找入口
 
+改动涉及哪些技能、主 Agent 如何复核、CI 会检查什么，见[文档校验与交付复核](guides/documentation.md)。
+
 | 现在要做什么 | 先读 | 再核对 |
 | --- | --- | --- |
 | 接手工作站或判断是否卡住 | [交接与第一轮检查](handoff.md) | [真实运营巡检](../.agents/skills/tuber-operations-audit/SKILL.md) · [切换与恢复](../.agents/skills/tuber-workstation-release/SKILL.md) |

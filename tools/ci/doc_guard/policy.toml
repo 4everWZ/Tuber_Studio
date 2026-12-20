@@ -1,0 +1,62 @@
+# Repository-specific ownership and checks. Paths in rules are root-relative shell globs.
+[documents]
+roots = ["AGENTS.md", "README*.md", "docs/*.md", ".agents/skills/*.md", "deploy/omni/README.md"]
+index = "docs/README.md"
+plans = ["docs/plans/current.md"]
+overview_headers = ["领域"]
+handoff = "docs/handoff.md"
+# Keep one transfer. Historical runs belong in evidence, not additional handoff sections.
+sections = ["从这里开始", "本次交付基线", "容易误处理的记录", "修改与验证", "后续接手运维提示", "交给下一位之前"]
+architecture = "docs/specs/foundation/architecture.md"
+domains_heading = "六、Everything Plugin 协议注册与面向协议去耦合"
+historical = ["docs/design/*"]
+evidence = ["evaluations/results/*", "tests/*", "src/*"]
+
+# Rules compose. The primary reviewer gets the union across the whole change.
+[review]
+skill = "tuber-docs-review"
+include = [
+    "*.md", ".agents/*", ".codex/*", ".github/workflows/*", ".env.example",
+    "src/*", "frontend/*", "remotion-studio/*", "config/*", "deploy/*", "docs/*",
+    "components/*", "connectors/*", "integrations/*", "tests/*", "evaluations/*",
+    "tools/*", "pyproject.toml", "uv.lock",
+]
+owners = ["docs/plans/current.md", "docs/specs/tuber-studio.md"]
+
+[[rule]]
+paths = ["docs/*.md", "README*.md", "AGENTS.md", "evaluations/results/*.md"]
+optional_skills = ["managing-project-docs"]
+owners = ["docs/README.md"]
+
+[[rule]]
+paths = ["*/control_specs.py", "*/control_overrides.py", "*/control/*", "*/control.py", "*/schedules.py", "*/agenda.py"]
+skills = ["tuber-control-plane"]
+owners = ["docs/specs/foundation/control-plane.md"]
+
+[[rule]]
+paths = ["*/core/*plugin*.py", "*/app/plugin_wiring.py", "*/*plugins/*", "*/infra/platforms/*", "*/operations/channels/*", "*/agent/skills/*", "*/agent/observations/*", "*/live/plugins/*", "connectors/*", "integrations/*"]
+skills = ["tuber-plugin-development"]
+owners = ["docs/specs/foundation/architecture.md"]
+
+[[rule]]
+paths = ["*/app/routes/*", "*/app/openapi.py", "frontend/src/shared/api/*"]
+owners = ["docs/specs/foundation/architecture.md", "docs/README.md"]
+
+[[rule]]
+paths = ["*/operations/*", "*/agent/social/*", "*/persona/interaction*.py"]
+skills = ["tuber-social-replay"]
+owners = ["docs/specs/operations/social-interactions.md", "docs/guides/operations.md"]
+
+[[rule]]
+paths = ["*/persona/context/*", "*/persona/memory/*", "*/agent/chat/*"]
+owners = ["docs/specs/foundation/context-and-compaction.md", "docs/specs/foundation/memory.md"]
+
+[[rule]]
+paths = ["deploy/*", "tools/deployment/*", "docs/handoff.md", "docs/guides/deployment.md", "*/app/backup*"]
+skills = ["tuber-workstation-release"]
+owners = ["docs/handoff.md", "docs/guides/deployment.md"]
+
+[[rule]]
+paths = [".agents/skills/tuber-operations-audit/*", "evaluations/results/*workstation*", "evaluations/results/*operations*"]
+skills = ["tuber-operations-audit"]
+owners = ["docs/handoff.md", "docs/guides/operations.md"]

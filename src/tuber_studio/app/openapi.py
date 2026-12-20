@@ -46,6 +46,13 @@ def _isolated_schema_env(config_path: Path):
 
 def build_openapi_schema(*, root: Path = ROOT) -> dict:
     """Build the full `/api/v1/*` OpenAPI schema using an isolated ephemeral Store."""
+    with isolated_contract_app(root=root) as app:
+        return app.openapi()
+
+
+@contextmanager
+def isolated_contract_app(*, root: Path = ROOT):
+    """Expose the actual route table, including endpoints intentionally omitted from OpenAPI."""
     resolved_root = root.resolve()
     example_config = resolved_root / "config/studio.example.json"
     seeds = json.loads((resolved_root / "config/characters.json").read_text(encoding="utf-8"))
@@ -93,7 +100,7 @@ def build_openapi_schema(*, root: Path = ROOT) -> dict:
                 login_attempts={},
                 mount_static=False,
             )
-            return app.openapi()
+            yield app
         finally:
             store.close()
 

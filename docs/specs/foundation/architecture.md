@@ -75,7 +75,7 @@ flowchart TD
 
 ## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
 
-1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,account,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。
+1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,account,live,agent,control}/*`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。
 2. **统一错误信封：** 非 `2xx` API 响应经 `app/errors.py` 收敛为 `{code, message, details}`（`ErrorEnvelope`）。
 3. **契约同步：** 修改任何 Pydantic 请求/响应模型或 FastAPI 路由后，须同步更新 OpenAPI 导出并运行 `uv run --locked python tools/ci/export_openapi.py --check` 与 `pnpm --dir frontend run check:openapi`，生成产物位于 `frontend/src/shared/api/schema.d.ts`。
 4. **应用兼容入口：** `tuber_studio.app:create_app` 作为稳定入口保留，供 `python -m tuber_studio` 与 `uvicorn` 调用；所有 WebUI 与 API 经 `WebMount` 支持子路径（如 `/dafeiyu`）与 `<base href>` 挂载。

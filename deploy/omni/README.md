@@ -94,4 +94,4 @@ docker compose -f deploy/omni/app-compose.yml --profile media up -d --build --wa
 docker compose -f deploy/omni/app-compose.yml --profile remotion up -d remotion-worker
 ```
 
-每次启动前，准入任务通过 `GET /api/mode` 确认 `batch`。外部 worker 需在领取每个渲染任务前检查同一模式，按其任务协议处理切入 `live` 后的在途任务。仓库当前提供 Compose 接入和启动准入，Remotion 渲染程序及运行期暂停行为由外部 worker 提供。
+每次启动前，准入任务通过外部推理网关的 `GET ${OMNI_GATEWAY_URL}/api/mode` 确认 `batch`。外部 worker 需在领取每个渲染任务前检查同一模式，按其任务协议处理切入 `live` 后的在途任务。仓库当前提供 Compose 接入和启动准入，Remotion 渲染程序及运行期暂停行为由外部 worker 提供。

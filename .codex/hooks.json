@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --offline --no-sync --directory \"$(git rev-parse --show-toplevel)\" python -m tools.ci.doc_guard hook",
+            "commandWindows": "uv run --offline --no-sync python -c \"import os,subprocess,sys,runpy;os.chdir(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode('utf-8').strip());sys.argv=['doc_guard','hook'];runpy.run_module('tools.ci.doc_guard',run_name='__main__')\"",
+            "timeout": 12
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --offline --no-sync --directory \"$(git rev-parse --show-toplevel)\" python -m tools.ci.doc_guard hook",
+            "commandWindows": "uv run --offline --no-sync python -c \"import os,subprocess,sys,runpy;os.chdir(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode('utf-8').strip());sys.argv=['doc_guard','hook'];runpy.run_module('tools.ci.doc_guard',run_name='__main__')\"",
+            "timeout": 12
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --offline --no-sync --directory \"$(git rev-parse --show-toplevel)\" python -m tools.ci.doc_guard hook",
+            "commandWindows": "uv run --offline --no-sync python -c \"import os,subprocess,sys,runpy;os.chdir(subprocess.check_output(['git','rev-parse','--show-toplevel']).decode('utf-8').strip());sys.argv=['doc_guard','hook'];runpy.run_module('tools.ci.doc_guard',run_name='__main__')\"",
+            "timeout": 12
+          }
+        ]
+      }
+    ]
+  }
+}

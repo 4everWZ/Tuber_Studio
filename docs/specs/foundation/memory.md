@@ -18,7 +18,7 @@
   - `recall_history` / `recall_memory` 按当前 `scope`、日期、BV、实体或楼层做 BM25 + 时效衰减 + 精确 BV/实体加权混合排序（不可用时退回安全 SQL 匹配），按需检出且不灌入常驻提示前缀。
 - **后台记忆整理（`MemoryDreamingService` / `persona/memory/dreaming.py`）与在途生活态（`AlwaysOnActivityService` / `persona/memory/activity_state.py`）：**
   - `MemoryDreamingService` 基于持久化游标扫描已确认送达/完成回执的原文与里程碑，在严格保持 `owner`/`public` 作用域隔离及 `manual`/`owner_correction` 高优先级不被覆写的前提下，提炼或合并 Layer 1 长期记忆并记录来源追溯；受 `persona.memory_dreaming_enabled`（T0）控制。通过 `GET /api/v1/persona/memory-dreaming` 查看状态，手动执行使用 `POST /api/v1/persona/memory-dreaming/run`。
-  - 退役旧 `DailyRoutineService`（`/api/v1/persona/daily-routine` 返回 `404`），改由 `AlwaysOnActivityService`（`GET /api/v1/persona/activity-state`、`PUT /api/v1/persona/activity-state/settings`、`persona.always_on_activity_enabled` T0）按真实进行中的直播、游戏里程碑、运营与公开目标聚合结构化在途状态。
+  - 退役旧 `DailyRoutineService`（`404 /api/v1/persona/daily-routine`），改由 `AlwaysOnActivityService`（`GET /api/v1/persona/activity-state`、`PUT /api/v1/persona/activity-state/settings`、`persona.always_on_activity_enabled` T0）按真实进行中的直播、游戏里程碑、运营与公开目标聚合结构化在途状态。
 
 长期记忆和历史引用总开关（`system.memory_master_switch` / `system.history_master_switch`）属 `T2` 受保护设置，仅可在「设置 → 个性化」（精简开关、自定义指令与「管理记忆 (N / 100)」入口，不内联平铺记忆列表）手动调整，前台聊天与后台委派均不可自动修改。号主可以在私聊中经 `persona.memory.owner.*`（`T0`）增改删私有偏好，或经 `persona.memory.public.*`（`T1` 脱敏预览 + 确认后写入）沉淀公开记忆；临时对话关闭长期读写。控制面风险分级与权限边界见[统一控制面规范](control-plane.md)。
 

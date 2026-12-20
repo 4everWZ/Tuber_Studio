@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tuber 文档与交付复核"
+  short_description: "按实际变更选择仓库技能、核查文档与证据，并在最终工作树上复核交付范围"
+  default_prompt: "请用 $tuber-docs-review 对最终变更做文档与证据复核。"
