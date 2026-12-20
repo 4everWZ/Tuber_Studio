@@ -302,6 +302,8 @@ def _build_browsing_tree(
         uploader_uid = context.get("resource_author_uid") or (bound.get("video_source") or {}).get("owner_uid")
         owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
         extra_ctx: dict[str, Any] = {}
+        if bound.get("dynamic_context"):
+            extra_ctx["dynamic_context"] = bound["dynamic_context"]
         if context.get("video_context"):
             extra_ctx["video_context"] = context["video_context"]
         if context.get("interaction"):

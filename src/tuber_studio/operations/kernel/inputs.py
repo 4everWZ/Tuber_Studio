@@ -170,6 +170,10 @@ def bind_response_actors(
         if speaker_identities:
             result["speaker_identities"] = speaker_identities
         return result
+    target = thread.get("target") or {}
+    if thread.get("resource_type") == "dynamic" and not target.get("bvid") and not result.get("dynamic_evidence"):
+        if text := thread.get("public_text"):
+            result["dynamic_context"] = {"dynamic_id": target.get("dynamic_id"), "text": text}
     source = thread.get("source") or {}
     addressing = thread.setdefault("addressing", {})
     addressing["source_relation_to_self"] = relation(source.get("author_uid"))
