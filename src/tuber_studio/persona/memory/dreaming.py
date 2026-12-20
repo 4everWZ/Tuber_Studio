@@ -555,6 +555,7 @@ class MemoryDreamingService:
                 or not target.get("active")
                 or target["scope"] != scope_str
                 or target["character_id"] not in {character_id, ""}
+                or op.target_memory_id in self.unified.unavailable_ids(scope_str)
             ):
                 rejected += 1
                 entry_log["outcome"] = "rejected_target_scope_mismatch"

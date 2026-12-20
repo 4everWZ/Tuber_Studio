@@ -18,6 +18,7 @@ from pydantic import Field
 
 from ...core.models import StrictModel
 from ...core.time import coarse_period_for_hour
+from .saved_visibility import legacy_private_exposure, public_saved_source_current
 
 # Hong Kong Observatory conversion tables, interpreted in UTC+08 civil time.
 _WINTER_SOLSTICE = {2026: 22, 2027: 22, 2028: 21, 2029: 21}
@@ -84,14 +85,14 @@ class FictionalLifeService:
             store.execute("ALTER TABLE fictional_life_windows ADD COLUMN owner_tainted INTEGER NOT NULL DEFAULT 1")
         if "dependencies" not in {row[1] for row in store.db.execute("PRAGMA table_info(fictional_life_windows)")}:
             store.execute("ALTER TABLE fictional_life_windows ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]'")
+        if "sources" not in {row[1] for row in store.db.execute("PRAGMA table_info(fictional_life_windows)")}:
+            store.execute("ALTER TABLE fictional_life_windows ADD COLUMN sources TEXT")
 
     def _source_current(self, source: dict[str, Any], account_id: str, character_id: str) -> bool:
         identity = str(source.get("id") or "")
         try:
             if identity.startswith("public_memory:"):
-                row = self.store.one("SELECT content FROM memories WHERE id=? AND scope='public' AND active=1 "
-                                     "AND (character_id=? OR character_id='')", (identity[14:], character_id))
-                return bool(row and row["content"] == source.get("text"))
+                return public_saved_source_current(self.store, identity[14:], character_id, source.get("text"))
             if identity.startswith("watched_video:"):
                 history = getattr(self.store, "watch_history", None)
                 return bool(history and history.progress(account_id=account_id, character_id=character_id,
@@ -113,7 +114,7 @@ class FictionalLifeService:
             return False
         return False
 
-    def _visible(self, event_id: str, account_id: str, character_id: str) -> bool:
+    def _visible(self, event_id: str, account_id: str, character_id: str, *, public: bool = True) -> bool:
         seen, pending = set(), [event_id]
         while pending:
             identity = pending.pop()
@@ -123,23 +124,31 @@ class FictionalLifeService:
             row = self.store.one("SELECT source_json,public_allowed,archived FROM fictional_life_events "
                                  "WHERE id=? AND account_id=? AND character_id=?",
                                  (identity, account_id, character_id))
-            if not row or not row["public_allowed"] or row["archived"]:
+            if not row or row["archived"] or (public and not row["public_allowed"]):
                 return False
             source_data = json.loads(row["source_json"])
-            if any(source.get("scope") != "public" or not self._source_current(source, account_id, character_id)
-                   for source in source_data.get("sources", [])):
+            if not self._sources_visible(source_data.get("sources", []), account_id, character_id, public=public):
                 return False
             pending.extend(source_data.get("parents", []))
         return True
+
+    def _sources_visible(self, sources, account_id, character_id, *, public):
+        return all(self._source_current(source, account_id, character_id) if source.get("scope") == "public"
+                   else not public for source in sources)
 
     def _latest_window(self, account_id: str, character_id: str, *, public: bool):
         rows = self.store.all("SELECT * FROM fictional_life_windows WHERE account_id=? AND character_id=? "
                               "ORDER BY created_at DESC,rowid DESC", (account_id, character_id))
         for row in rows:
-            if public and (row["owner_tainted"] or any(
-                not self._visible(parent, account_id, character_id)
+            if (public and row["owner_tainted"]) or any(
+                not self._visible(parent, account_id, character_id, public=public)
                 for parent in json.loads(row["dependencies"])
-            ) or (row["event_id"] and not self._visible(row["event_id"], account_id, character_id))):
+            ) or (row["event_id"] and not self._visible(row["event_id"], account_id, character_id, public=public)):
+                return None
+            if row["sources"] is not None:
+                if not self._sources_visible(json.loads(row["sources"]), account_id, character_id, public=public):
+                    return None
+            elif not row["event_id"] and legacy_private_exposure(self.store, character_id, row["created_at"]):
                 return None
             return row
         return None
@@ -167,6 +176,8 @@ class FictionalLifeService:
             source_data = [LifeSource.model_validate(source).model_dump() for source in sources]
             owner_tainted = any(source["scope"] != "public" for source in source_data)
             public_allowed = bool(public_allowed and not owner_tainted)
+            if not self._sources_visible(source_data, account_id, character_id, public=public_allowed):
+                raise PermissionError("角色生活的真实来源已变化。")
             prior = self._latest_window(account_id, character_id, public=not owner_tainted)
             recent = self.snapshot(account_id=account_id, character_id=character_id, public=not owner_tainted)["events"]
             parents = {item["id"] for item in recent}
@@ -182,10 +193,9 @@ class FictionalLifeService:
             proposal = LifeProposal.model_validate(await generator(material))
             if not still_authorized():
                 raise PermissionError("角色生活的执行授权已变化。")
-            if public_allowed and any(not self._visible(parent, account_id, character_id) for parent in parents):
+            if any(not self._visible(parent, account_id, character_id, public=public_allowed) for parent in parents):
                 raise PermissionError("角色生活的来源已撤回。")
-            if public_allowed and any(not self._source_current(source, account_id, character_id)
-                                      for source in source_data):
+            if not self._sources_visible(source_data, account_id, character_id, public=public_allowed):
                 raise PermissionError("角色生活的真实来源已变化。")
             event_id = uuid4().hex if proposal.event.strip() else None
             created = now.astimezone(UTC).timestamp()
@@ -197,9 +207,9 @@ class FictionalLifeService:
                              json.dumps({"calendar": opportunities, "sources": source_data,
                                          "owner_tainted": owner_tainted, "parents": sorted(parents)}, ensure_ascii=False),
                              int(public_allowed)))
-                    db.execute("INSERT INTO fictional_life_windows VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    db.execute("INSERT INTO fictional_life_windows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (*key, version, timezone, event_id, proposal.next_intent.strip(), created,
-                         int(owner_tainted), json.dumps(sorted(parents))))
+                                int(owner_tainted), json.dumps(sorted(parents)), json.dumps(source_data, ensure_ascii=False)))
             except sqlite3.IntegrityError:
                 if not self.store.one("SELECT 1 FROM fictional_life_windows WHERE account_id=? AND character_id=? "
                                       "AND day=? AND beat=?", key):
@@ -212,8 +222,8 @@ class FictionalLifeService:
                               "WHERE account_id=? AND character_id=? AND archived=0 " +
                               ("AND public_allowed=1 " if public else "") +
                               "ORDER BY observed_at DESC LIMIT 10", (account_id, character_id))
-        return {"fictional": True, "events": [dict(row) for row in rows if not public or
-                                               self._visible(row["id"], account_id, character_id)],
+        return {"fictional": True, "events": [dict(row) for row in rows if
+                                               self._visible(row["id"], account_id, character_id, public=public)],
                 "next_intent": self.latest_intent(account_id, character_id, public=public)}
 
     def set_visibility(self, event_id: str, *, account_id: str, character_id: str,

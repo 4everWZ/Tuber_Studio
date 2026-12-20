@@ -188,6 +188,7 @@ export interface UnifiedMemoryItem {
   created_at: number;
   updated_at: number;
   active: boolean;
+  quarantined?: boolean;
 }
 
 export interface UnifiedMemoryListResponse {

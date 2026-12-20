@@ -28,6 +28,24 @@ describe("ManageMemoriesModal", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps a quarantined source visible to the manager without offering activation", async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      items: [makeMemory("private-source", { scope: "public", quarantined: true, source: "direct_message" })],
+      count: 0,
+      total_count: 1,
+      limit: 100,
+      over_limit: false,
+      legacy_migrated_count: 0,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ManageMemoriesModal open onClose={() => {}} />);
+    const button = await screen.findByRole("button", { name: "已隔离" });
+    expect(button).toBeDisabled();
+    expect(screen.getByText("来源待核验")).toBeVisible();
+    expect(screen.getByText("记忆内容 private-source")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("supports capacity meter, over_limit alert, legacy purge, scope tabs, search, CRUD, and clear confirmation", async () => {
     const user = userEvent.setup();
     let store: UnifiedMemoryItem[] = [

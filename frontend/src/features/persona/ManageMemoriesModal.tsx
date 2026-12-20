@@ -134,7 +134,7 @@ export function ManageMemoriesModal({
   const applyServerSnapshot = useCallback(
     (res: UnifiedMemoryListResponse, { notifyGlobal = false }: { notifyGlobal?: boolean } = {}) => {
       const nextItems = Array.isArray(res.items) ? res.items : [];
-      const activeFallback = nextItems.filter((item) => item.active).length;
+      const activeFallback = nextItems.filter((item) => item.active && !item.quarantined).length;
       const nextCount = typeof res.count === "number" ? res.count : activeFallback;
       const nextTotal = typeof res.total_count === "number" ? res.total_count : nextItems.length;
       const nextLimit = typeof res.limit === "number" && res.limit > 0 ? res.limit : DEFAULT_LIMIT;
@@ -292,7 +292,7 @@ export function ManageMemoriesModal({
   }
 
   async function handleToggleActive(item: UnifiedMemoryItem) {
-    if (busy) return;
+    if (busy || item.quarantined) return;
     setBusy(true);
     setErrorText("");
     setStatusMessage("");
@@ -609,7 +609,7 @@ export function ManageMemoriesModal({
                   data-highlighted={isHighlighted ? "true" : undefined}
                   className={[
                     styles.memoryItem,
-                    !item.active ? styles.memoryItemInactive : "",
+                    !item.active || item.quarantined ? styles.memoryItemInactive : "",
                     isHighlighted ? styles.memoryItemHighlighted : "",
                   ]
                     .filter(Boolean)
@@ -622,7 +622,7 @@ export function ManageMemoriesModal({
                           item.scope === "owner" ? styles.scopeBadgeOwner : styles.scopeBadgePublic
                         }`}
                       >
-                        {item.scope === "owner" ? "仅号主" : "公开互动"}
+                        {item.quarantined ? "来源待核验" : item.scope === "owner" ? "仅号主" : "公开互动"}
                       </span>
                       <span
                         className={`${styles.sourceBadge} ${sourceBadgeStyle(item.source)}`.trim()}
@@ -691,11 +691,12 @@ export function ManageMemoriesModal({
                       <button
                         type="button"
                         className={styles.subtleActionBtn}
-                        disabled={busy}
-                        aria-pressed={item.active}
+                        disabled={busy || item.quarantined}
+                        aria-pressed={item.active && !item.quarantined}
+                        title={item.quarantined ? "来源待核验，已停止所有自动及模型引用" : undefined}
                         onClick={() => void handleToggleActive(item)}
                       >
-                        {item.active ? "已启用" : "已停用"}
+                        {item.quarantined ? "已隔离" : item.active ? "已启用" : "已停用"}
                       </button>
                       <button
                         type="button"

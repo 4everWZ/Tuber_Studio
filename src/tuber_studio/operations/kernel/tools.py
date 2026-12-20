@@ -486,6 +486,9 @@ class OperationToolSession:
         return {"ok": False, "reason": "unknown_tool", "message": f"未知工具：{name}"}
 
     async def _search_web(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.channel == "direct_message":
+            return {"ok": False, "reason": "private_session_search", "results": [],
+                    "message": "当前私信上下文没有将查询内容提交给外部搜索服务的授权。"}
         query = " ".join(str(args.get("query") or "").split())
         if not query:
             return {"ok": False, "reason": "empty_query", "results": []}
@@ -591,6 +594,9 @@ class OperationToolSession:
         return out
 
     def _save_memory(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.channel == "direct_message":
+            return {"ok": False, "action": "rejected", "reason": "private_session_memory",
+                    "message": "私信资料只保留在原会话，不能写入共享记忆。"}
         if self.unified_memory is None:
             return {"ok": False, "action": "rejected", "reason": "memory_store_unavailable"}
         content = str(args.get("content") or "")

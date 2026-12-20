@@ -26,7 +26,7 @@ from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from .models import ConversationReply, IncomingSettlement
 
-DM_TOOL_NAMES = ("search_web", "save_memory", "recall_history", "skip_reply")
+DM_TOOL_NAMES = ("recall_history", "skip_reply")
 
 
 def should_use_native_dm_turns(service: Any) -> bool:
@@ -158,7 +158,7 @@ async def generate_native_dm_reply(
         unified_memory=unified,
         settings=service.settings,
         self_uid=str(draft["account_id"]),
-        web_search_allowed=not shared,
+        web_search_allowed=False,
     )
 
     maximum = service.settings.data["omni"].get("operations_max_tokens", 8192)

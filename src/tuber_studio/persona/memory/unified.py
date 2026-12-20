@@ -13,7 +13,8 @@ from pydantic import Field, StringConstraints, ValidationError
 from ...core.agent_types import VALID_MEMORY_SCOPES, MemoryItem, MemoryScope, parse_memory_scope
 from ...core.models import StrictModel, tool_function
 from .daily.models import contains_memory_credential
-from .live_receipts import private_live_grounded_sql, private_live_memory_ids
+from .legacy_saved import migrate_legacy_memories
+from .saved_visibility import PRIVATE_SESSION_SOURCE, install_saved_visibility, quarantined_saved_ids, unavailable_saved_ids
 
 DEFAULT_MEMORY_LIMIT = 100
 VALID_SCOPES = VALID_MEMORY_SCOPES
@@ -21,15 +22,6 @@ VALID_SCOPES = VALID_MEMORY_SCOPES
 
 def _normalize(text: str) -> str:
     return " ".join((text or "").split()).casefold()
-
-
-def _table_exists(db, name: str) -> bool:
-    return (
-        db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-        ).fetchone()
-        is not None
-    )
 
 
 def _column_names(db, table: str) -> set[str]:
@@ -67,6 +59,7 @@ class UnifiedMemoryStore:
             if "source_key" not in cols:
                 store.db.execute("ALTER TABLE memories ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
             store.db.execute("CREATE INDEX IF NOT EXISTS idx_memories_source_key ON memories(source_key)")
+        install_saved_visibility(store)
 
     @staticmethod
     def _decode(row: dict | None) -> dict | None:
@@ -149,11 +142,16 @@ class UnifiedMemoryStore:
             character_id=character_id,
             active_only=not include_inactive,
         )
+        quarantine = quarantined_saved_ids(self.store)
+        if not include_inactive and quarantine:
+            where += " AND id NOT IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(sorted(quarantine)))
         rows = self.store.all(
             f"SELECT * FROM memories {where} ORDER BY active DESC, updated_at DESC, rowid DESC LIMIT ?",
             (*params, max(1, min(int(limit), 500))),
         )
-        return [self._decode(row) for row in rows]
+        return [self._decode(row) | ({"quarantined": True} if row["id"] in quarantine else {})
+                for row in rows]
 
     def list_items(
         self,
@@ -180,6 +178,9 @@ class UnifiedMemoryStore:
         row = self.get(memory_id)
         return MemoryItem.from_dict(row) if row is not None else None
 
+    def unavailable_ids(self, scope):
+        return unavailable_saved_ids(self.store, str(parse_memory_scope(scope)))
+
     def count_memories(
         self,
         *,
@@ -192,6 +193,9 @@ class UnifiedMemoryStore:
             character_id=character_id,
             active_only=active_only,
         )
+        if active_only and (quarantine := quarantined_saved_ids(self.store)):
+            where += " AND id NOT IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(sorted(quarantine)))
         row = self.store.one(f"SELECT COUNT(*) AS n FROM memories {where}", tuple(params))
         return int(row["n"]) if row else 0
 
@@ -245,8 +249,9 @@ class UnifiedMemoryStore:
             "SELECT * FROM memories WHERE scope=? AND character_id=? AND active=1",
             (scope_str, char),
         )
+        excluded = self.unavailable_ids(scope_str)
         for existing in existing_rows:
-            if _normalize(existing["content"]) == norm:
+            if existing["id"] not in excluded and _normalize(existing["content"]) == norm:
                 return self._decode(existing)
         return None
 
@@ -264,6 +269,8 @@ class UnifiedMemoryStore:
         active: bool = True,
     ) -> dict:
         scope_str = str(parse_memory_scope(scope))
+        if (source or "").strip() == PRIVATE_SESSION_SOURCE:
+            raise ValueError("私信原文只能保留在原会话，不能写入共享记忆")
         text = self._validate_content(content)
         char = str(character_id or "").strip()
         cleaned_tags = self._clean_tags(tags)
@@ -321,6 +328,8 @@ class UnifiedMemoryStore:
         existing = self.get(memory_id)
         if existing is None:
             return None
+        if active is True and memory_id in quarantined_saved_ids(self.store):
+            raise ValueError("来源待核验的记忆不能直接启用")
         updates = ["updated_at=?"]
         params: list = [time.time()]
         if content is not None:
@@ -398,7 +407,7 @@ class UnifiedMemoryStore:
         """Return active memories strictly confined to `scope` (`owner` or `public`)."""
         scope_str = str(parse_memory_scope(scope))
         char = str(character_id or "").strip()
-        excluded = private_live_memory_ids(self.store) if scope_str == "public" else set()
+        excluded = self.unavailable_ids(scope_str)
         private_source_filter = "AND id NOT IN (SELECT value FROM json_each(?)) " if excluded else ""
         params = [scope_str, char]
         if excluded:
@@ -593,9 +602,10 @@ def _resolve_scoped_target(
     memory_id: str | None,
     query: str | None,
 ) -> tuple[dict | None, str | None]:
+    excluded = unified.unavailable_ids(scope_str)
     if memory_id:
         existing = unified.get(memory_id)
-        if existing is None:
+        if existing is None or memory_id in excluded:
             return None, "not_found"
         if existing["scope"] != scope_str or existing["character_id"] not in {char, ""}:
             return None, "rejected"
@@ -603,7 +613,8 @@ def _resolve_scoped_target(
     needle = _normalize(query or "")
     if not needle:
         return None, "not_found"
-    candidates = unified.list_memories(scope=scope_str, character_id=char, include_inactive=True, limit=500)
+    candidates = [row for row in unified.list_memories(scope=scope_str, character_id=char, include_inactive=True, limit=500)
+                  if row["id"] not in excluded]
     exact = [row for row in candidates if _normalize(row["content"]) == needle]
     if len(exact) == 1:
         return exact[0], None
@@ -640,6 +651,8 @@ def save_memory(
             error=scope_err or "无效记忆作用域",
         )
     try:
+        if (source or "").strip() == PRIVATE_SESSION_SOURCE:
+            raise ValueError("私信原文只能保留在原会话，不能写入共享记忆")
         cleaned_text = unified._validate_content(content)
     except ValueError as err:
         count = unified.count_memories(scope=scope_str, character_id=char, active_only=True)
@@ -921,89 +934,6 @@ def execute_saved_memory_tool(
     )
 
 
-def migrate_legacy_memories(store, *, unified: UnifiedMemoryStore | None = None) -> int:
-    """Explicit one-time idempotent migration from legacy tables into `memories` (legacy tables remain read-only)."""
-    state = store.get("unified_memories_migrated_v1")
-    if isinstance(state, dict) and state.get("version") == 1:
-        return 0
-    target = unified or UnifiedMemoryStore(store)
-    migrated = 0
-    if _table_exists(store.db, "daily_highlights"):
-        cols = _column_names(store.db, "daily_highlights")
-        evidence_col = "source_evidence" if "source_evidence" in cols else "NULL AS source_evidence"
-        source_ref_col = "source_ref" if "source_ref" in cols else "'' AS source_ref"
-        rows = store.all(
-            f"SELECT id, character_id, category, headline, {source_ref_col}, quote, anecdote, tags, {evidence_col} "
-            "FROM daily_highlights WHERE status='active' ORDER BY id"
-        )
-        for row in rows:
-            raw_text = (row.get("anecdote") or row.get("quote") or row.get("headline") or "").strip()
-            if not raw_text or contains_memory_credential(raw_text):
-                continue
-            ref = row.get("source_ref") or ""
-            ev = {}
-            if row.get("source_evidence"):
-                try:
-                    parsed = json.loads(row["source_evidence"])
-                    if isinstance(parsed, dict):
-                        ev = parsed
-                except (TypeError, ValueError):
-                    pass
-            is_public = (
-                row.get("category") == "public_incident"
-                or ref.startswith(("operator-public:", "system:downtime:"))
-                or ev.get("memory_kind") == "experience"
-                or ev.get("kind") in {"viewer", "live"}
-            )
-            scope = "public" if is_public else "owner"
-            try:
-                tags = json.loads(row.get("tags") or "[]")
-            except (TypeError, ValueError):
-                tags = []
-            try:
-                key = f"mig:dh:{row['id']}"
-                target.add_memory(
-                    raw_text,
-                    scope=scope,
-                    character_id=row.get("character_id") or "",
-                    source="legacy_daily_highlights",
-                    tags=tags if isinstance(tags, list) else [],
-                    memory_id=key,
-                    source_key=key,
-                )
-                migrated += 1
-            except ValueError:
-                continue
-    if _table_exists(store.db, "grounded_memory"):
-        private_source_filter = ""
-        if _table_exists(store.db, "events"):
-            private_source_filter = f" AND NOT ({private_live_grounded_sql('scope', 'event_id')}) "
-        rows = store.all(
-            "SELECT id, scope, character_id, text, kind, fictional "
-            "FROM grounded_memory WHERE fictional=0" + private_source_filter + " ORDER BY id"
-        )
-        for row in rows:
-            raw_text = (row.get("text") or "").strip()
-            if not raw_text or contains_memory_credential(raw_text):
-                continue
-            if row.get("kind") not in {"operator_note", "viewer_message"}:
-                continue
-            scope = "owner" if str(row.get("scope") or "").startswith("operator:") else "public"
-            try:
-                key = f"mig:gm:{row['id']}"
-                target.add_memory(
-                    raw_text,
-                    scope=scope,
-                    character_id=row.get("character_id") or "",
-                    source="legacy_grounded_memory",
-                    memory_id=key,
-                    source_key=key,
-                )
-                migrated += 1
-            except ValueError:
-                continue
-    store.set("unified_memories_migrated_v1", {"version": 1, "migrated_at": time.time(), "count": migrated})
-    return migrated
 
 
 __all__ = [

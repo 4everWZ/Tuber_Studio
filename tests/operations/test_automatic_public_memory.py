@@ -1,6 +1,8 @@
 """Verify actual input projected to public channels, not just the underlying saved-memory store."""
 
 import json
+import sqlite3
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -8,14 +10,19 @@ import pytest
 from tests.support.operations_helpers import BV, finished, prepared_row
 from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.core.models import Reply
+from tuber_studio.core.store import StoreConnection
 from tuber_studio.infra.inference.responses_provider import ResponseTurn
 from tuber_studio.operations.channels.comments.turns import generate_native_comment_reply
 from tuber_studio.operations.channels.direct_messages.turns import generate_native_dm_reply
+from tuber_studio.operations.kernel.tools import OperationToolSession
 from tuber_studio.persona.memory.daily import MemoryChanged
+from tuber_studio.persona.memory.fictional_life import FictionalLifeService, LifeSource
 from tuber_studio.persona.memory.projection import automatic_public_memory
+from tuber_studio.persona.memory.unified import UnifiedMemoryStore, execute_saved_memory_tool
 
 PUBLIC = "观星手册的封面是琥珀色"
 PRIVATE = "号主抽屉里的私人日记"
+RECIPIENT_ONLY = "访客仅在私信告知的琉璃气球"
 
 
 def _seed(browsing):
@@ -24,6 +31,10 @@ def _seed(browsing):
     scope = runtime.memory_organizer.scope()
     runtime.unified_memory.add_memory(PRIVATE, scope="owner", character_id=scope[1])
     item = runtime.unified_memory.add_memory(PUBLIC, scope="public", character_id=scope[1])
+    # Old operator tool versions wrote private session facts directly into public saved memory.
+    runtime.store.execute("INSERT INTO memories(id,scope,character_id,content,source,created_at,updated_at) "
+                          "VALUES('legacy-dm','public',?,?,'direct_message',1,1)",
+                          (scope[1], RECIPIENT_ONLY))
     return scope, item
 
 
@@ -37,6 +48,8 @@ async def test_real_model_input_respects_switch_and_revokes_pending_audit(browsi
 
     async def create(messages, **kwargs):
         captures.append(json.dumps(messages, ensure_ascii=False))
+        if channel == "dm":
+            assert not {"save_memory", "search_web"} & {tool["name"] for tool in kwargs["tools"]}
         return ResponseTurn("offline", (), "今天可以一起看星星。", {"id": "offline"})
 
     async def structured(messages, schema, **kwargs):
@@ -89,7 +102,7 @@ async def test_real_model_input_respects_switch_and_revokes_pending_audit(browsi
         return check
 
     first = await run(0)
-    assert PUBLIC in captures[-1] and PRIVATE not in captures[-1]
+    assert PUBLIC in captures[-1] and PRIVATE not in captures[-1] and RECIPIENT_ONLY not in captures[-1]
     assert item["id"] in first["public_saved"]["items"] and "public_saved" not in captures[-1]
     runtime.validate_memory_delivery(first)
     runtime.daily_memory.set_preference(scope, False)
@@ -99,12 +112,13 @@ async def test_real_model_input_respects_switch_and_revokes_pending_audit(browsi
         guard.setattr(runtime.unified_memory, "for_prompt", lambda *a, **kw: pytest.fail("关闭后仍发起自动读取"))
         disabled = await run(1)
     assert "public_saved" not in disabled and PUBLIC not in captures[-1] and PRIVATE not in captures[-1]
+    assert RECIPIENT_ONLY not in captures[-1]
     assert runtime.unified_memory.get(item["id"])["content"] == PUBLIC
     runtime.daily_memory.set_preference(scope, True)
     with pytest.raises(MemoryChanged):
         runtime.validate_memory_delivery(first)
     renewed = await run(2)
-    assert PUBLIC in captures[-1] and len(captures) == 3
+    assert PUBLIC in captures[-1] and RECIPIENT_ONLY not in captures[-1] and len(captures) == 3
     runtime.unified_memory.update_memory(item["id"], scope="owner")
     with pytest.raises(MemoryChanged):
         runtime.validate_memory_delivery(renewed)
@@ -148,6 +162,78 @@ async def test_video_topics_and_production_share_the_preference(browsing, tmp_pa
         _, memories = skill._public_candidates_and_memories(topic="观星", candidate_bvids=[], character_id=scope[1])
         assert (PUBLIC in str(selected)) is enabled and (PUBLIC in str(memories)) is enabled
         assert PRIVATE not in str(selected) + str(memories)
+        assert RECIPIENT_ONLY not in str(selected) + str(memories)
+
+
+async def test_private_tool_execution_fails_closed_even_when_manually_invoked(browsing):
+    runtime = browsing.runtime
+    scope, item = _seed(browsing)
+    invoked = []
+
+    async def search(query):
+        invoked.append(query)
+        return []
+
+    session = OperationToolSession(channel="direct_message", character=runtime.character, account_id="100",
+                                   store=runtime.store, unified_memory=runtime.unified_memory, search_fn=search)
+    denied = await session.execute("save_memory", {"content": RECIPIENT_ONLY})
+    assert not denied["ok"] and denied["reason"] == "private_session_memory"
+    denied = await session.execute("search_web", {"query": RECIPIENT_ONLY})
+    assert not denied["ok"] and denied["reason"] == "private_session_search" and invoked == []
+    direct = execute_saved_memory_tool(runtime.unified_memory, "save_memory", {"content": RECIPIENT_ONLY},
+                                       source="direct_message", scope="public", character_id=scope[1])
+    assert not direct["ok"]
+    lookup = await session.execute("recall_history", {"query": RECIPIENT_ONLY})
+    assert RECIPIENT_ONLY not in str(lookup["items"])
+    assert runtime.store.one("SELECT COUNT(*) AS n FROM memories WHERE content=?", (RECIPIENT_ONLY,))["n"] == 1
+    assert runtime.unified_memory.find_duplicate(RECIPIENT_ONLY, scope="public", character_id=scope[1]) is None
+    assert runtime.unified_memory.for_prompt("public", character_id=scope[1]) == [item]
+
+
+async def test_restart_quarantines_legacy_sources_and_cached_derivatives(browsing):
+    runtime = browsing.runtime
+    browsing.discovery.remember_account("100")
+    scope = runtime.memory_organizer.scope()
+    store, char = runtime.store, runtime.character
+    saved = runtime.unified_memory
+    suspect = saved.add_memory(RECIPIENT_ONLY, scope="public", character_id=scope[1])
+    derived = saved.add_memory("历史改写后的气球", scope="public", character_id=scope[1], source="dreaming")
+    manual = saved.add_memory(PUBLIC, scope="public", character_id=scope[1])
+    other = saved.add_memory("别的角色的记忆", scope="public", character_id="other", source="dreaming")
+    old_audit = automatic_public_memory(runtime, scope, "comment").audit
+    now = datetime(2026, 12, 18, 4, tzinfo=UTC)
+    async def generate(_):
+        return {"event": "含私信信息的虚构经历", "next_intent": "后续仍然复述"}
+    life = runtime.fictional_life
+    record = await life.advance(account_id="100", character=char, now=now, timezone="Asia/Taipei",
+                                generator=generate, still_authorized=lambda: True,
+                                sources=(LifeSource(id="public_memory:" + suspect["id"], text=RECIPIENT_ONLY, scope="public"),))
+    assert life.snapshot(account_id="100", character_id=scope[1], public=True)["events"]
+    store.execute("UPDATE memories SET source='direct_message',created_at=1,updated_at=1 WHERE id=?", (suspect["id"],))
+    store.execute("UPDATE memories SET created_at=2,updated_at=2 WHERE id IN (?,?)", (derived["id"], other["id"]))
+    path = store.one("PRAGMA database_list")["file"]
+    restarted = StoreConnection(sqlite3.connect(path))
+    try:
+        memory = UnifiedMemoryStore(restarted)
+        assert memory.for_prompt("public", character_id=scope[1]) == [manual]
+        assert memory.for_prompt("public", character_id="other")[0]["id"] == other["id"]
+        assert memory.get(suspect["id"])["content"] == RECIPIENT_ONLY
+        assert memory.get(derived["id"])["content"] == derived["content"]
+        denied = execute_saved_memory_tool(memory, "update_memory", {"memory_id": suspect["id"], "active": True},
+                                           scope="public", character_id=scope[1])
+        assert not denied["ok"] and denied["item"] is None
+        assert next(row for row in memory.list_memories() if row["id"] == suspect["id"])["quarantined"]
+        with pytest.raises(ValueError, match="来源待核验"):
+            memory.update_memory(suspect["id"], active=True)
+        memory.update_memory(suspect["id"], scope="owner")
+        assert not memory.for_prompt("owner", character_id=scope[1])
+        story = FictionalLifeService(restarted)
+        assert not story.public_sources(scope[1], scope[2], account_id="100", bound_ids=("fictional_life:" + record["event_id"],))
+        assert story.snapshot(account_id="100", character_id=scope[1]) == {"fictional": True, "events": [], "next_intent": ""}
+    finally:
+        restarted.close()
+    with pytest.raises(MemoryChanged):
+        runtime.validate_memory_delivery(old_audit)
 
 
 @pytest.mark.parametrize("withdraw", ["before_send", "after_delivery"])

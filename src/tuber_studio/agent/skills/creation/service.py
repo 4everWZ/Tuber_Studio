@@ -148,6 +148,7 @@ class VideoEvolution(Experiments, Feedback):
             memory = self.runtime.unified_memory.get(memory_id)
             if (
                 not memory
+                or memory_id in self.runtime.unified_memory.unavailable_ids("public")
                 or memory["scope"] != "public"
                 or not memory["active"]
                 or memory["updated_at"] != source["created_at"]

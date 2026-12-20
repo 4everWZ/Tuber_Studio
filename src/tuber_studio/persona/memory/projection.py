@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from ...core.models import content_hash
 from .daily import MemoryChanged
-from .live_receipts import private_live_memory_ids
+from .saved_visibility import quarantined_saved_ids
 
 
 @dataclass(frozen=True)
@@ -50,9 +50,13 @@ def automatic_public_memory(runtime, scope, channel, *, limit=15):
 
 
 def validate_memory_projection(runtime, audit, *, historical=False):
-    if not audit or not (audit.get("organized_memory") or "memory_preference_revision" in audit or audit.get("handoff")):
+    if not audit or not (audit.get("organized_memory") or "memory_preference_revision" in audit or
+                         audit.get("public_saved") or audit.get("handoff") is True):
         return
-    scope = tuple(audit["memory_scope"])
+    scope_value = audit.get("memory_scope")
+    if not isinstance(scope_value, (tuple, list)) or len(scope_value) != 3 or not audit.get("memory_channel"):
+        raise MemoryChanged("生成使用的记忆缺少来源与用途绑定，请重新生成")
+    scope = tuple(scope_value)
     saved = audit.get("public_saved") or {}
     # External inputs can carry a confirmed account before the workbench has an active discovery account.
     expected = (saved.get("active_account", scope[0]), *scope[1:])
@@ -64,9 +68,12 @@ def validate_memory_projection(runtime, audit, *, historical=False):
         not preference["enabled"] or preference["revision"] != audit.get("memory_preference_revision", 0)
     ):
         raise MemoryChanged("生成使用的记忆设置已变更，请重试")
-    if saved and not historical:
+    if saved:
         store = runtime.unified_memory
-        excluded = private_live_memory_ids(store.store)
+        if set(saved["items"]) & quarantined_saved_ids(store.store):
+            raise MemoryChanged("生成使用的记忆来源正在隔离核验，请重试")
+    if saved and not historical:
+        excluded = store.unavailable_ids("public")
         for identity, stamp in saved["items"].items():
             item = store.get(identity)
             if (not item or identity in excluded or not item["active"] or item["scope"] != "public"

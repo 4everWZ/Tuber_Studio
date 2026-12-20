@@ -60,6 +60,17 @@ def test_legacy_memory_migration_is_idempotent_and_preserves_legacy_tables(store
     assert len(store.all("SELECT * FROM daily_highlights")) == 2
 
 
+def test_legacy_migration_preserves_private_grounded_session_without_public_memories(store):
+    from tuber_studio.persona.memory.core_memory import GroundedMemory
+
+    GroundedMemory(store)
+    store.execute("INSERT INTO grounded_memory(scope,character_id,character_version,event_id,role,text,kind,fictional,facts,created_at) "
+                  "VALUES('dm:[\"test\",\"100\",\"200\"]','whale',1,'message:1','user','私信唯一标记','viewer_message',0,'[]',1)")
+    assert migrate_legacy_memories(store) == 0
+    assert not UnifiedMemoryStore(store).for_prompt("public", character_id="whale")
+    assert store.one("SELECT text FROM grounded_memory")["text"] == "私信唯一标记"
+
+
 def test_unified_memory_http_crud_endpoints(settings):
     app = create_app(settings)
     with TestClient(app) as client:

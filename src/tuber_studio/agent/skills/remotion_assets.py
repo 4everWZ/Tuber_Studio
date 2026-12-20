@@ -917,6 +917,9 @@ def assert_public_texts(texts: Sequence[str], *, contains_credential_fn, store=N
         raise ValueError("公开视频文案禁止包含凭据或敏感密钥")
     corpus = "\n".join(non_empty).casefold()
     if unified_memory is not None:
+        unavailable = unified_memory.unavailable_ids("public")
+        if unavailable.intersection(str(sid).removeprefix("memory:") for sid in source_ids):
+            raise ValueError("公开视频制作禁止使用来源正在隔离核验的记忆")
         owner_items = unified_memory.list_memories(scope="owner", character_id=character_id or None, include_inactive=True, limit=200)
         if any(sid in {str(item["id"]) for item in owner_items} for sid in source_ids):
             raise ValueError("公开视频制作禁止引用 owner 私有记忆")
