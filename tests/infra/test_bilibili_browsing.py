@@ -914,6 +914,28 @@ async def test_verify_publication_preserves_risk_error_code_and_publish_captures
     assert checked["auth_visible"] is True
     assert checked["anon_visible"] is None
 
+@pytest.mark.parametrize("failure", ["请求超时", "传输异常", "HTTP 502", "响应不是有效 JSON"])
+async def test_comment_transport_failure_is_sanitized_and_never_retried(adapter_factory, failure):
+    calls = []
+
+    def handle(request):
+        if request.url.path.endswith("/nav"):
+            return nav()
+        assert request.url.path == "/x/v2/reply/add"
+        calls.append(request.method)
+        if failure == "请求超时":
+            raise httpx.ReadTimeout("secret-session")
+        if failure == "传输异常":
+            raise httpx.RemoteProtocolError("secret-csrf")
+        return httpx.Response(502 if failure == "HTTP 502" else 200, text="secret-session")
+
+    adapter = await adapter_factory(handle)
+    with pytest.raises(PublishUncertain) as raised:
+        await adapter.publish_top_level({"resource_type": "video", "oid": "42"}, "测试原稿")
+    assert str(raised.value) == f"评论发布结果待核对（{failure}），不会自动重试"
+    assert calls == ["POST"]
+
+
 @pytest.mark.parametrize("nested", [False, True])
 async def test_image_comment_upload_then_one_bound_pictures_form(adapter_factory, settings, nested):
     content = (settings.root / "assets/whale/cheerful.gif").read_bytes()

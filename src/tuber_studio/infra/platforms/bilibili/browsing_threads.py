@@ -14,6 +14,7 @@ from .client import (
     _BV,
     PlatformReadError,
     PublishUncertain,
+    comment_submission_error,
 )
 
 DYNAMIC_COMMENT_TYPES = {11, 17}
@@ -300,8 +301,8 @@ class PublicThreads:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise PublishUncertain("评论发布结果待核对") from None
+        except (httpx.HTTPError, ValueError) as error:
+            raise comment_submission_error(error) from None
         if not isinstance(payload, dict) or type(payload.get("code")) is not int:
             raise PublishUncertain("B 站返回的评论回执格式无效")
         if payload["code"] != 0:

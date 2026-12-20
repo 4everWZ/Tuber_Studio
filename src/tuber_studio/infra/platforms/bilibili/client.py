@@ -117,6 +117,19 @@ def _video_params(value: str) -> dict:
     raise ValueError("请输入有效的 BV 号、av 号或 B 站视频链接")
 
 
+def comment_submission_error(error) -> PublishUncertain:
+    """Retain the failure class, never the request URL, credentials or response body."""
+    if isinstance(error, httpx.TimeoutException):
+        detail = "请求超时"
+    elif isinstance(error, httpx.HTTPStatusError):
+        detail = f"HTTP {error.response.status_code}"
+    elif isinstance(error, httpx.HTTPError):
+        detail = "传输异常"
+    else:
+        detail = "响应不是有效 JSON"
+    return PublishUncertain(f"评论发布结果待核对（{detail}），不会自动重试")
+
+
 def _positive_id(value) -> str:
     value = str(value)
     if not re.fullmatch(r"[1-9][0-9]{0,19}", value):
@@ -636,8 +649,8 @@ class BilibiliAdapter(WebSessionMixin):
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise PublishUncertain("发布结果未知，请到 B 站核对；不会自动重试") from None
+        except (httpx.HTTPError, ValueError) as error:
+            raise comment_submission_error(error) from None
         # A nonzero platform code is a definite rejection. Missing code/data/rpid
         # after a write cannot establish whether the comment was accepted.
         if not isinstance(payload, dict) or type(payload.get("code")) is not int:
