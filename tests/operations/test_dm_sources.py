@@ -36,6 +36,13 @@ def wire(seq, text="几点开播？", **fields):
     ({"sender_uid": "456"}, "unknown"),
     ({"receiver_id": "999"}, "unknown"),
     ({"msg_type": 991}, "unknown"),
+    *[({"msg_source": code}, "user") for code in (1, 2, 3, 4, 7)],
+    *[({"msg_source": code}, "service") for code in (8, 9, 10, 11, 12, 19)],
+    *[({"msg_source": code}, "system") for code in (5, 6, 13, 16, 17, 18)],
+    ({"msg_source": 1, "notify_code": "notice"}, "system"),
+    ({"msg_source": 7, "is_service_msg": 1}, "service"),
+    ({"msg_source": True}, "unknown"),
+    ({"msg_source": "7"}, "unknown"),
     ({"msg_source": 99}, "unknown"),
     ({"msg_type": True}, "unknown"),
     ({"official_verify": {"type": 1}}, "user"),
@@ -45,6 +52,26 @@ def test_wire_kind_never_uses_nickname_or_message_text(fields, expected):
     assert dm_history_kind(row, "123", "900") == expected
     if expected in {"system", "service", "group", "unknown"} and not fields.keys() & {"receiver_id", "sender_uid"}:
         assert parse_dm_history_row(row) is None
+
+
+async def test_mobile_history_revalidates_matching_incoming_and_manual_takeover_only(messages):
+    receipt = wire(2, "manual", sender_uid="900", receiver_id="123", msg_source=7)
+    incoming = wire(1, msg_source=99)
+    messages.adapter.rows = [incoming, receipt]
+    await messages.sync()
+    store = messages.store
+    store.execute("UPDATE dm_operator_replies SET origin='excluded'")
+    assert not store.one("SELECT id FROM dm_user_inbox")
+    for change in ({"content": {"content": "changed"}}, {"timestamp": receipt["timestamp"] - 1},
+                   {"msg_seqno": 3}, {"msg_source": 9}):
+        messages.adapter.rows = [incoming, receipt | change]
+        await messages.sync()
+        assert store.one("SELECT origin FROM dm_operator_replies")["origin"] == "excluded"
+    messages.adapter.rows = [incoming | {"msg_source": 2}, receipt]
+    await messages.sync()
+    assert store.one("SELECT COUNT(*) n FROM dm_user_inbox")["n"] == 1
+    assert store.one("SELECT origin FROM dm_operator_replies")["origin"] == "operator"
+    assert not store.one("SELECT 1 FROM dm_attempts")
 
 
 async def test_session_flags_and_unknown_card_do_not_hide_a_later_user(messages, monkeypatch):

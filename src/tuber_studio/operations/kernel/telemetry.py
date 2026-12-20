@@ -39,10 +39,10 @@ REACTIONS = """SELECT i.id FROM browsing_intents i JOIN browsing_rounds r ON r.i
       AND NOT EXISTS(SELECT 1 FROM account_writes w WHERE w.account_id=i.account_id AND w.intent=i.source_key)"""
 
 PRIVATE = """SELECT i.id, i.platform, i.account_id, i.character_id, i.platform_user_id,
-    (SELECT o.message_id FROM dm_operator_replies o WHERE o.platform=i.platform AND o.account_id=i.account_id
+    (SELECT o.message_id FROM dm_operator_replies o WHERE o.origin<>'excluded' AND o.platform=i.platform AND o.account_id=i.account_id
      AND o.character_id=i.character_id AND o.platform_user_id=i.platform_user_id
      AND i.sequence>0 AND o.sequence=i.sequence+1 ORDER BY o.sequence LIMIT 1) AS outgoing,
-    EXISTS(SELECT 1 FROM dm_operator_replies o WHERE o.platform=i.platform AND o.account_id=i.account_id
+    EXISTS(SELECT 1 FROM dm_operator_replies o WHERE o.origin<>'excluded' AND o.platform=i.platform AND o.account_id=i.account_id
      AND o.character_id=i.character_id AND o.platform_user_id=i.platform_user_id
      AND CASE WHEN i.sequence>0 AND o.sequence>0 THEN o.sequence>i.sequence ELSE o.sent_at>=i.sent_at END) AS ambiguous,
     EXISTS(SELECT 1 FROM dm_drafts d WHERE d.account_id=i.account_id AND d.character_id=i.character_id

@@ -42,6 +42,12 @@ def message_time(row):
 _IGNORED_DM_SYSTEM_TYPES = frozenset({5, 10, 11, 12, 13, 14, 15, 16, 18, 306})
 _DIRECT_TYPES = frozenset({1, 2, 6})
 
+# Message source and message type are distinct wire fields. Client origin
+# does not waive the peer, direction, status or session checks below.
+_CLIENT_SOURCES = frozenset({1, 2, 3, 4, 7})
+_PUSH_SOURCES = frozenset({5, 6, 13, 16, 17, 18})
+_AUTOMATED_SOURCES = frozenset({8, 9, 10, 11, 12, 19})
+
 
 def _notice_kind(row):
     # Only inspect transport fields. A verified creator, nickname, content or
@@ -53,9 +59,18 @@ def _notice_kind(row):
         return InboundKind.SYSTEM
     if flagged("is_service", "is_service_msg", "is_biz_msg", "biz_msg_type", "is_auto_reply"):
         return InboundKind.SERVICE
-    if flagged("msg_source"):
+    if row.get("notify_code") not in (None, ""):
+        return InboundKind.SYSTEM
+    source = row.get("msg_source", 0)
+    if type(source) is not int:
         return InboundKind.UNKNOWN
-    return None
+    if source in _PUSH_SOURCES:
+        return InboundKind.SYSTEM
+    if source in _AUTOMATED_SOURCES:
+        return InboundKind.SERVICE
+    if source == 0 or source in _CLIENT_SOURCES:
+        return None
+    return InboundKind.UNKNOWN
 
 
 def dm_history_kind(row: dict, peer, account) -> InboundKind:

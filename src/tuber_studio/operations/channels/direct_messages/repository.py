@@ -273,11 +273,15 @@ class DirectMessagesRepositoryMixin:
                        VALUES('bilibili', ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(platform,account_id,message_id) DO UPDATE SET
                            sequence=CASE WHEN saved.sequence=0 THEN excluded.sequence ELSE saved.sequence END,
-                           origin=CASE WHEN excluded.origin='oc' THEN 'oc' ELSE saved.origin END,
+                           origin=CASE WHEN excluded.origin='oc' THEN 'oc'
+                                       WHEN saved.origin='excluded' THEN 'operator' ELSE saved.origin END,
                            character_id=CASE WHEN excluded.origin='oc' THEN excluded.character_id ELSE saved.character_id END
                        WHERE saved.platform_user_id=excluded.platform_user_id
                          AND ((excluded.origin='oc' AND (saved.origin<>'oc' OR saved.character_id<>excluded.character_id))
-                              OR (saved.sequence=0 AND excluded.sequence>0))""",
+                              OR (saved.origin<>'excluded' AND saved.sequence=0 AND excluded.sequence>0)
+                              OR (saved.origin='excluded' AND saved.character_id=excluded.character_id
+                                  AND saved.content=excluded.content AND saved.sent_at=excluded.sent_at
+                                  AND (saved.sequence=0 OR saved.sequence=excluded.sequence)))""",
                     (str(own_uid), str(uid), msg_key, msg_text, ts, receipt_character or self.runtime.character["id"],
                      sequence, "oc" if receipt_character else "operator"),
                 )

@@ -168,6 +168,7 @@ def message(**changes):
         {"receiver_id": "801"},
         {"is_system_msg": 1},
         {"is_auto_reply": True},
+        {"msg_source": 8},
         {"msg_source": 777},
         {"msg_type": 2},
         {"msg_type": True},
@@ -185,7 +186,7 @@ async def test_private_confirmation_checks_owner_recipient_type_body_and_time(mu
             return httpx.Response(200, json={"code": 0, "data": {"mid": "900", "isLogin": True}})
         assert request.url.host == "api.vc.bilibili.com"
         assert request.url.params["talker_id"] == "800" and request.url.params["size"] == "30"
-        return httpx.Response(200, json={"code": 0, "data": {"messages": [message(**mutation)]}})
+        return httpx.Response(200, json={"code": 0, "data": {"messages": [message(**({"msg_source": 7} | mutation))]}})
 
     async with adapter_for(handle, BilibiliMessagesAdapter) as adapter:
         result = await adapter.reconcile_publication(
