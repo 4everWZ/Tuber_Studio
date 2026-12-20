@@ -159,6 +159,16 @@ class ControlledPlatform:
         return {"status": "not_found"}
 
 
+def _independent_experiments(browsing):
+    # These cases require separate legitimate posts; identical captions now
+    # exercise the cross-resource duplicate guard instead of the queue.
+    browsing.runtime.operation_llm.independent_captions = iter((
+        "盐水把鸡蛋托起来这段好有意思，鱼鱼也想试试！",
+        "如果再慢慢倒回清水，鸡蛋会停在中间那层吗？",
+        "想拿不同温度的水试试，看同样一勺盐多久能化开。",
+    ))
+
+
 class ControlledModel:
     def __init__(self):
         self.calls = []
@@ -167,6 +177,7 @@ class ControlledModel:
         self.worth = True
         self.response_action = "reply_public"
         self.bad_ref = False
+        self.independent_captions = iter(())
 
     async def health(self):
         return {"ok": True}
@@ -239,7 +250,7 @@ class ControlledModel:
                 "text": (
                     "先看 [ref:1]，盐水把鸡蛋托起来好有意思！"
                     if (self.bad_ref and action != "finish")
-                    else "盐水把鸡蛋托起来这段好有意思，鱼鱼也想试试！"
+                    else next(self.independent_captions, "盐水把鸡蛋托起来这段好有意思，鱼鱼也想试试！")
                     if action != "finish"
                     else ""
                 ),
@@ -506,6 +517,7 @@ async def test_background_discovery_uses_shared_worker_limit(browsing, monkeypat
 
 
 async def test_background_discovery_publishes_top_level_and_thread_replies(browsing, monkeypatch):
+    _independent_experiments(browsing)
     second_video = "BV1xx411c7mD"
     policy = browsing.policy
     browsing.bilibili_account.credentials = {"sessdata": "test", "csrf": "test"}
@@ -627,6 +639,7 @@ async def test_discovery_source_changes_at_the_next_round(browsing, monkeypatch)
 
 @pytest.mark.parametrize("failed_reads", [1, 3])
 async def test_discovery_defers_failed_attempt_then_continues_other_videos(browsing, monkeypatch, failed_reads):
+    _independent_experiments(browsing)
     from tuber_studio.infra.platforms.bilibili.browsing import PlatformReadError
 
     first, second = BV, "BV1xx411c7mD"
@@ -714,6 +727,7 @@ async def test_discovery_defers_failed_attempt_then_continues_other_videos(brows
 
 
 async def test_discovery_unknown_receipt_only_reads_original_and_keeps_publishing(browsing, monkeypatch):
+    _independent_experiments(browsing)
     from tuber_studio.infra.platforms.bilibili.client import PublishUncertain
 
     first, second = BV, "BV1xx411c7mD"
@@ -1430,6 +1444,7 @@ async def test_autonomous_like_and_favorite_auto_publish(browsing):
 
 
 async def test_model_selects_batch_order_and_parallel_agent_count(browsing):
+    _independent_experiments(browsing)
     videos = [BV, "BV1xx411c7mD", "BV17x411w7KC"]
     browsing.bilibili_account.credentials = {"sessdata": "test", "csrf": "test"}
     await browsing.configure(
