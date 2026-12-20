@@ -13,6 +13,7 @@ from ....core.errors import (
     platform_recovery_condition,
     platform_rejection_kind,
 )
+from ....core.inbound import InboundKind
 from ....core.models import ReflectionDirection, StrictModel, content_hash
 from ....infra.inference.providers import public_error
 
@@ -107,6 +108,8 @@ def effective_message_policy(operations, base: dict) -> dict:
 
 
 class IncomingMessage(StrictModel):
+    """Already normalized by the channel adapter, never accepted as HTTP input."""
+    source_kind: InboundKind = InboundKind.USER
     platform: str = Field(default="bilibili", pattern=r"^[a-z0-9_-]{1,32}$")
     message_id: str = Field(min_length=1, max_length=100)
     platform_user_id: str = Field(min_length=1, max_length=100)

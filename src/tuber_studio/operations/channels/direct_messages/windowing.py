@@ -9,6 +9,7 @@ from ....core.models import content_hash
 from ....infra.inference.providers import public_error
 from .models import ConversationWindow, MessageInputChanged
 from .outreach import confirmed_invitation, verified_agreement
+from .sources import require_reply_sources
 
 _ROLE_LABELS = {"viewer": "对方", "oc": "当前角色已发送", "operator": "号主人工接管"}
 
@@ -32,7 +33,7 @@ class DirectMessagesWindowingMixin:
                    SELECT id,platform,platform_user_id,sent_at,
                           MIN(received_at) OVER (PARTITION BY platform,platform_user_id) AS waiting_since,
                           ROW_NUMBER() OVER (PARTITION BY platform,platform_user_id ORDER BY sequence DESC,sent_at DESC,id DESC) AS rank
-                   FROM dm_inbox i WHERE account_id=? AND character_id=? AND sent_at>=?
+                   FROM dm_user_inbox i WHERE account_id=? AND character_id=? AND sent_at>=?
                    AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_drafts own WHERE own.account_id=i.account_id
@@ -44,7 +45,8 @@ class DirectMessagesWindowingMixin:
                    AND d.platform=n.platform AND d.platform_user_id=n.platform_user_id
                    AND ((d.source_kind='message' AND d.source_id=n.id) OR
                         (d.status IN ('queued','generating','publishing','publish_uncertain') AND d.character_version=?
-                         AND (d.source_kind='message' OR d.status IN ('publishing','publish_uncertain'))))
+                         AND (d.status IN ('publishing','publish_uncertain') OR
+                              EXISTS(SELECT 1 FROM dm_reply_sources r WHERE r.id=d.id AND r.reply_eligible))))
                ) ORDER BY waiting_since,id LIMIT ?""",
             (
                 account_id,
@@ -71,6 +73,8 @@ class DirectMessagesWindowingMixin:
             raise ValueError("私信缺少可确认的来源用户ID")
         if kind == "message" and row["character_id"] != character["id"]:
             raise ValueError("该来信属于其他OC，请切回对应角色")
+        if kind == "message" and not self.store.one("SELECT 1 FROM dm_user_inbox WHERE id=?", (identity,)):
+            raise ValueError("私信来源未核实为该会话的用户来信，不能回复")
         return row
 
     def _event(self, draft, character):
@@ -143,7 +147,7 @@ class DirectMessagesWindowingMixin:
         order = " ORDER BY sequence DESC,sent_at DESC,id DESC"
         incoming = self.store.all(
             "SELECT i.id,message_id,content,sent_at,sequence,COALESCE(i.metadata,'{}') AS metadata,s.incoming_id AS settled,'viewer' AS origin "
-            "FROM dm_inbox i LEFT JOIN dm_incoming_settlements s ON s.incoming_id=i.id WHERE "
+            "FROM dm_user_inbox i LEFT JOIN dm_incoming_settlements s ON s.incoming_id=i.id WHERE "
             + common
             + " AND CASE WHEN sequence>0 AND ?>0 THEN sequence<=? ELSE (sent_at,i.id)<=(?,?) END"
             + order.replace("id DESC", "i.id DESC")
@@ -274,7 +278,8 @@ class DirectMessagesWindowingMixin:
     def _conversation_matches(self, draft, expected):
         if draft["source_kind"] != "message":
             return True
-        source = self.store.one("SELECT * FROM dm_inbox WHERE id=?", (draft["source_id"],))
+        require_reply_sources(self.store, draft)
+        source = self.store.one("SELECT * FROM dm_user_inbox WHERE id=?", (draft["source_id"],))
         conversation = self._reply_window(draft, source)
         return bool(conversation.refs) and (
             conversation.fingerprint == expected if expected else not conversation.links
@@ -300,7 +305,7 @@ class DirectMessagesWindowingMixin:
         trigger = json.loads(draft.get("trigger_source") or "{}")
         head = trigger.get("inbox_head", 0) if trigger.get("continuous") else 0
         return self.store.one(
-            "SELECT i.id,i.message_id FROM dm_inbox i WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? "
+            "SELECT i.id,i.message_id FROM dm_user_inbox i WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? "
             "AND CASE WHEN sequence>0 AND ?>0 THEN sequence>? ELSE (sent_at,i.id)>(?,?) END "
             "AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id) "
             "AND (i.id>? OR (NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id) "
@@ -317,7 +322,7 @@ class DirectMessagesWindowingMixin:
             return False
         if row["source_kind"] == "comment":
             incoming = self.store.one(
-                "SELECT id FROM dm_inbox WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? "
+                "SELECT id FROM dm_user_inbox WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? "
                 "AND received_at>=? AND sent_at>=? ORDER BY sent_at DESC,id DESC LIMIT 1",
                 (row["account_id"], row["character_id"], row["platform"], row["platform_user_id"], row["created_at"], int(row["created_at"])),
             )
@@ -330,6 +335,7 @@ class DirectMessagesWindowingMixin:
             return False
         if row["source_kind"] != "message":
             return False
+        require_reply_sources(self.store, row)
         source = self._source("message", row["source_id"], self.store.character(row["character_id"], row["character_version"]))
         latest = self._newer_incoming(row, source)
         if not latest:

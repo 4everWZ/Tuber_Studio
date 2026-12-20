@@ -4,7 +4,7 @@ import asyncio
 import time
 
 from ....infra.inference.providers import public_error
-from ....infra.platforms.bilibili.messages import BilibiliMessagesAdapter
+from ....infra.platforms.bilibili.messages import BilibiliMessagesAdapter, message_time
 
 
 class DirectMessagesSyncMixin:
@@ -90,10 +90,12 @@ class DirectMessagesSyncMixin:
     async def _sync_history(
         self, adapter, uid, account, name, guard, *, cutoff=None, require_latest=False, background=False
     ):
+        session_source = getattr(adapter, "session_source", None)
+        kind = session_source(account, uid) if session_source else None
         if not hasattr(adapter, "history_page"):
             rows = await adapter.history(uid)
             guard()
-            return self._ingest_history(rows, uid, account, name), True
+            return self._ingest_history(rows, uid, account, name, session_kind=kind), True
         scope = (str(account), self.runtime.character["id"], str(uid))
         state = self.store.one(
             "SELECT newest,before_sequence,pending_newest FROM dm_sync_cursors WHERE account_id=? AND character_id=? AND platform_user_id=?",
@@ -109,12 +111,12 @@ class DirectMessagesSyncMixin:
             guard()
             if self.runtime.character["id"] != scope[1]:
                 raise ValueError("读取期间角色已变化")
-            count += self._ingest_history(rows, uid, account, name)
+            count += self._ingest_history(rows, uid, account, name, session_kind=kind)
             pending = max(pending, latest)
             before = next_page
             if before and (
                 (newest and before <= newest)
-                or (cutoff is not None and any(float(row.get("timestamp", 0)) < cutoff for row in rows))
+                or (cutoff is not None and rows and all(0 < message_time(row) < cutoff for row in rows))
             ):
                 before = 0
             self.store.execute(

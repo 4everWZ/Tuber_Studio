@@ -40,8 +40,8 @@ def test_private_upload_only_returns_to_verified_conversation(settings, monkeypa
         role = messages.runtime.character
         for index, peer in enumerate(["someone", "else"], 1):
             store.execute(
-                "INSERT INTO dm_inbox(platform,account_id,message_id,platform_user_id,content,character_id) "
-                "VALUES('wire','active',?,?,?,?)", (str(index), peer, "事件", role["id"]),
+                "INSERT INTO dm_inbox(platform,account_id,message_id,platform_user_id,content,character_id,source_kind) "
+                "VALUES('wire','active',?,?,?,?,'user')", (str(index), peer, "事件", role["id"]),
             )
             store.execute(
                 "INSERT INTO dm_drafts(id,platform,account_id,platform_user_id,character_id,character_version,status) "

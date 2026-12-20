@@ -118,6 +118,8 @@ async def test_inbox_event_worker_readback_filters_and_never_replies(studio, mon
         assert (await owner.put(url, json=payload | {"sender_uid": "100"})).status_code == 409
         assert (await owner.put(url, json=payload)).json()["enabled"]
         assert incoming(app, 2, outgoing=True) == 0
+        incoming(app, 8)
+        tasks.store.execute("UPDATE dm_inbox SET source_kind='service' WHERE message_id='8'")
         incoming(app, 3, sender="300")
         incoming(app, 4, account="999")
         incoming(app, 7)

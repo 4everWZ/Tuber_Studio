@@ -425,8 +425,8 @@ async def test_standalone_inbox_24h_all_four_types_no_discovery_batches_no_watch
 
     # Multi-account DM privacy isolation: another account_id with same (character_id, platform_user_id) must not mix.
     browsing.store.execute(
-        "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id) "
-        "VALUES('bilibili','other-acct-1','300','好友','secret-other-account',?,?,?,'999')",
+        "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id,source_kind) "
+        "VALUES('bilibili','other-acct-1','300','好友','secret-other-account',?,?,?,'999','user')",
         (base_ts + 45, browsing.runtime.character["id"], base_ts + 45),
     )
     acct100 = browsing.inbox_runner.dm_bridge.list_recent(

@@ -32,7 +32,7 @@ class DMBridge:
     def list_recent(self, *, account_id: str, character_id: str, platform_user_id: str, limit: int = 20) -> list:
         """Return strictly scoped DM messages for `(account_id, character_id, platform_user_id)`."""
         rows = self.browsing.store.all(
-            "SELECT * FROM dm_inbox WHERE platform='bilibili' AND account_id=? AND character_id=? "
+            "SELECT * FROM dm_user_inbox WHERE platform='bilibili' AND account_id=? AND character_id=? "
             "AND platform_user_id=? ORDER BY sent_at DESC, id DESC LIMIT ?",
             (str(account_id), str(character_id), str(platform_user_id), int(limit)),
         )

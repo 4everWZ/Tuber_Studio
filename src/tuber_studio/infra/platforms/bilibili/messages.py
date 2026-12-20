@@ -6,11 +6,13 @@ A single POST must return msg_key to establish delivery. Reads do not mark read.
 
 import asyncio
 import json
+import math
 import time
 
 import httpx
 
 from ....core.errors import PublishUncertain, platform_rejection
+from ....core.inbound import InboundKind
 from ....core.text import validate_operation_text
 from .client import _ERRORS, BilibiliAdapter, PlatformReadError, _positive_id
 from .images import upload_image
@@ -26,10 +28,81 @@ def message_sequence(value):
     return 0
 
 
+def message_time(row):
+    value = row.get("timestamp")
+    if isinstance(value, bool):
+        return 0
+    try:
+        value = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+    return value if math.isfinite(value) and value > 0 else 0
+
+
 _IGNORED_DM_SYSTEM_TYPES = frozenset({5, 10, 11, 12, 13, 14, 15, 16, 18, 306})
+_DIRECT_TYPES = frozenset({1, 2, 6})
 
 
-def parse_dm_history_row(row: dict) -> dict | None:
+def _notice_kind(row):
+    # Only inspect transport fields. A verified creator, nickname, content or
+    # notification badge does not identify a system sender.
+    def flagged(*keys):
+        return any(row.get(key) not in (None, 0, "0", "") for key in keys)
+
+    if flagged("is_system", "is_system_msg", "system_msg_type", "is_system_session", "is_sys_msg"):
+        return InboundKind.SYSTEM
+    if flagged("is_service", "is_service_msg", "is_biz_msg", "biz_msg_type", "is_auto_reply"):
+        return InboundKind.SERVICE
+    if flagged("msg_source"):
+        return InboundKind.UNKNOWN
+    return None
+
+
+def dm_history_kind(row: dict, peer, account) -> InboundKind:
+    """Classify a row from the adapter's one-to-one history request."""
+    if row.get("receiver_type") == 2 or row.get("session_type") == 2:
+        return InboundKind.GROUP
+    if (type(row.get("receiver_type", 1)) is not int or row.get("receiver_type", 1) != 1
+            or type(row.get("session_type", 1)) is not int or row.get("session_type", 1) != 1
+            or type(row.get("msg_status", 0)) is not int or row.get("msg_status", 0) != 0):
+        return InboundKind.UNKNOWN
+    sender, receiver = str(row.get("sender_uid")), str(row.get("receiver_id"))
+    if not row.get("sender_uid") or not row.get("receiver_id"):
+        return InboundKind.UNKNOWN
+    if sender == receiver and sender == str(account):
+        return InboundKind.SELF
+    if kind := _notice_kind(row):
+        return kind
+    msg_type = row.get("msg_type")
+    if type(msg_type) is int and msg_type in _IGNORED_DM_SYSTEM_TYPES:
+        return InboundKind.SYSTEM
+    if type(msg_type) is not int or msg_type not in _DIRECT_TYPES:
+        return InboundKind.UNKNOWN
+    if (sender, receiver) == (str(account), str(peer)):
+        return InboundKind.SELF
+    if (sender, receiver) == (str(peer), str(account)):
+        return InboundKind.USER
+    return InboundKind.UNKNOWN
+
+
+def historical_dm_kind(metadata, peer, account) -> InboundKind:
+    """Old imports discarded the envelope. Only exclusion evidence survives."""
+    if account and peer == account:
+        return InboundKind.SELF
+    try:
+        data = json.loads(metadata)
+    except (TypeError, ValueError):
+        return InboundKind.UNKNOWN
+    if not isinstance(data, dict):
+        return InboundKind.UNKNOWN
+    if data.get("receiver_type") == 2 or data.get("session_type") == 2:
+        return InboundKind.GROUP
+    if type(data.get("msg_type")) is int and data["msg_type"] in _IGNORED_DM_SYSTEM_TYPES:
+        return InboundKind.SYSTEM
+    return _notice_kind(data) or InboundKind.UNKNOWN
+
+
+def parse_dm_history_row(row: dict, *, for_display=False) -> dict | None:
     """Normalize a Bilibili DM history row into text or a structured unreadable-media placeholder.
 
     Returns ``None`` for group messages, recalled/revoked items, system/control events,
@@ -41,7 +114,14 @@ def parse_dm_history_row(row: dict) -> dict | None:
     if row.get("receiver_type", 1) != 1 or row.get("msg_status", 0) != 0:
         return None
     msg_type = row.get("msg_type")
-    if not isinstance(msg_type, int) or isinstance(msg_type, bool) or msg_type in _IGNORED_DM_SYSTEM_TYPES:
+    if type(msg_type) is not int or msg_type in _IGNORED_DM_SYSTEM_TYPES:
+        return None
+    if msg_type not in _DIRECT_TYPES:
+        if for_display:
+            return {"text": "[未识别的消息类型]", "media_unreadable": True,
+                    "media_kind": "unknown", "metadata": {"msg_type": msg_type}}
+        return None
+    if not for_display and (_notice_kind(row) or row.get("session_type", 1) != 1):
         return None
     raw_content = row.get("content")
     parsed_content = raw_content
@@ -51,7 +131,7 @@ def parse_dm_history_row(row: dict) -> dict | None:
         except ValueError:
             parsed_content = raw_content
     if msg_type == 1:
-        msg_text = parsed_content.get("content", "") if isinstance(parsed_content, dict) else str(parsed_content or "")
+        msg_text = parsed_content.get("content", "") if isinstance(parsed_content, dict) else parsed_content
         if not isinstance(msg_text, str) or not msg_text.strip():
             return None
         return {
@@ -120,11 +200,22 @@ class BilibiliMessagesAdapter(BilibiliAdapter):
             rows = []
         if not isinstance(rows, list):
             raise ValueError("平台私信会话列表无效")
-        return uid, [
-            _positive_id(row.get("talker_id"))
-            for row in rows[:20]
-            if isinstance(row, dict) and row.get("session_type") == 1
-        ]
+        sessions = {}
+        for row in rows[:20]:
+            if not isinstance(row, dict) or type(row.get("session_type")) is not int or row["session_type"] != 1:
+                continue
+            try:
+                peer = _positive_id(row.get("talker_id"))
+            except ValueError:
+                continue
+            if peer != uid:
+                sessions[peer] = _notice_kind(row) or sessions.get(peer)
+        self._session_sources = (uid, sessions)
+        return uid, list(sessions)
+
+    def session_source(self, account, peer):
+        owner, sessions = getattr(self, "_session_sources", (None, {}))
+        return sessions.get(str(peer)) if owner == str(account) else None
 
     async def history(self, uid):
         return (await self.history_page(uid))[0]

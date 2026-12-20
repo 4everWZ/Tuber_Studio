@@ -10,7 +10,7 @@ def upload_targets(messages):
     role = messages.runtime.character["id"]
     rows = messages.store.all(
         "SELECT account_id,character_id,platform,platform_user_id,MAX(display_name) AS name "
-        "FROM dm_inbox WHERE character_id=? AND account_id=? GROUP BY platform,platform_user_id "
+        "FROM dm_user_inbox WHERE character_id=? AND account_id=? GROUP BY platform,platform_user_id "
         "ORDER BY MAX(sent_at) DESC", (role, account),
     )
     for row in rows:

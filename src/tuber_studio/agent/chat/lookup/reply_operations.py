@@ -105,7 +105,7 @@ class ReplyOperations:
             if not set(ids).issubset(conversation.refs.values()):
                 raise ValueError("所选来信已处理或不属于当前会话")
             rows = self.store.all(
-                "SELECT id,message_id,content FROM dm_inbox WHERE platform='bilibili' AND account_id=? "
+                "SELECT id,message_id,content FROM dm_user_inbox WHERE platform='bilibili' AND account_id=? "
                 "AND character_id=? AND platform_user_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
                 (scope[0], scope[1], recipient, dump(ids)),
             )

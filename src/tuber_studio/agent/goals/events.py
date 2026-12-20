@@ -107,14 +107,14 @@ class GoalEvents:
             db.execute("UPDATE goal_event_watches SET enabled=0,revision=revision+1 WHERE enabled=1 AND scope<>?", (scope,))
             watch = db.execute("""
                 SELECT w.* FROM goal_event_watches w WHERE w.enabled=1 AND w.scope=? AND EXISTS (
-                    SELECT 1 FROM dm_inbox m WHERE m.platform='bilibili' AND m.account_id=w.account
+                    SELECT 1 FROM dm_user_inbox m WHERE m.platform='bilibili' AND m.account_id=w.account
                     AND m.character_id=w.character AND m.platform_user_id=w.sender_uid AND m.id>w.cursor)
                 ORDER BY w.consumed_at,w.goal_id LIMIT 1
             """, (scope,)).fetchone()
             if not watch:
                 return
             receipts = db.execute("""
-                SELECT id,message_id,content FROM dm_inbox WHERE platform='bilibili' AND account_id=? AND character_id=?
+                SELECT id,message_id,content FROM dm_user_inbox WHERE platform='bilibili' AND account_id=? AND character_id=?
                 AND platform_user_id=? AND id>? ORDER BY id LIMIT ?
             """, (watch["account"], watch["character"], watch["sender_uid"], watch["cursor"],
                   1 if watch["after_reply"] else BATCH)).fetchall()

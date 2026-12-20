@@ -47,6 +47,12 @@ from .turns import generate_native_dm_reply, should_use_native_dm_turns
 
 
 class DirectMessagesDrafterMixin:
+    def prepare_reply(self, identity):
+        source = self._source("message", identity, self.runtime.character)
+        if not source["account_id"] or source["account_id"] != self.display_account_id():
+            raise ValueError("当前账号下找不到这条来信")
+        return self.enqueue("message", identity)
+
     def enqueue(
         self,
         kind,
@@ -214,7 +220,7 @@ class DirectMessagesDrafterMixin:
             "SELECT id,source_id,purpose,trigger_source,status,outreach_check,updated_at,contact_key FROM dm_drafts d "
             "WHERE account_id=? AND character_id=? AND platform=? AND platform_user_id=? AND source_kind='comment' "
             "AND id<>? AND status IN ('published','publishing','publish_uncertain') AND NOT EXISTS ("
-            "SELECT 1 FROM dm_inbox i WHERE i.account_id=d.account_id AND i.character_id=d.character_id "
+            "SELECT 1 FROM dm_user_inbox i WHERE i.account_id=d.account_id AND i.character_id=d.character_id "
             "AND i.platform=d.platform AND i.platform_user_id=d.platform_user_id AND i.sent_at>d.updated_at) "
             "ORDER BY updated_at DESC LIMIT 20",
             (draft["account_id"], draft["character_id"], draft["platform"], draft["platform_user_id"], draft["id"]),
@@ -391,6 +397,7 @@ class DirectMessagesDrafterMixin:
         return bool(self.store.one(
             """SELECT 1 FROM dm_drafts d WHERE account_id=? AND character_id=? AND character_version=?
                AND platform_user_id=? AND source_kind='message'
+               AND (status='publishing' OR EXISTS (SELECT 1 FROM dm_reply_sources r WHERE r.id=d.id AND r.reply_eligible))
                AND (status IN ('queued','generating','publishing')
                  OR EXISTS(SELECT 1 FROM operation_send_queue q WHERE q.channel='messages'
                            AND q.source_id=CAST(d.id AS TEXT) AND q.wake_at<=?))

@@ -37,6 +37,7 @@ from .models import (
 )
 from .repository import DirectMessagesRepositoryMixin
 from .review import DirectMessagesReviewMixin
+from .sources import reply_eligible, require_reply_sources
 from .sync import DirectMessagesSyncMixin
 from .windowing import DirectMessagesWindowingMixin
 
@@ -162,7 +163,8 @@ class DirectMessages(
             return
         scope = "account_id=?" if not self.injected else "account_id IN (?, '')"
         rows = self.store.all(
-            "SELECT * FROM dm_drafts WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
+            "SELECT * FROM dm_drafts d WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
+            "AND (source_kind<>'message' OR EXISTS (SELECT 1 FROM dm_reply_sources r WHERE r.id=d.id AND r.reply_eligible)) "
             f"AND character_id=? AND character_version=? AND {scope} ORDER BY (source_kind<>'message'),created_at,id LIMIT 3",
             (time.time(), self.runtime.character["id"], self.runtime.character["version"], str(account_id)),
         )
@@ -354,7 +356,7 @@ class DirectMessages(
         check = json.loads(draft.get("answer_check") or "{}")
         if ids := check.get("reply_incoming_ids"):
             rows = self.store.all(
-                "SELECT id,message_id,content,sent_at,sequence FROM dm_inbox WHERE platform=? AND platform_user_id=? "
+                "SELECT id,message_id,content,sent_at,sequence FROM dm_user_inbox WHERE platform=? AND platform_user_id=? "
                 "AND character_id=? AND account_id=? AND id IN (SELECT value FROM json_each(?))",
                 (
                     draft["platform"],
@@ -443,6 +445,8 @@ class DirectMessages(
             character = self.store.character(draft["character_id"], draft["character_version"])
             payload = feedback.coordinator.find("messages", identity)["feedback"]["sent_payload"]
             record_message_image(self, draft, payload, receipt)
+            if not reply_eligible(self.store, draft):
+                return
             spoken = None if payload.get("message_kind") == "image" else payload["text"]
             check = json.loads(draft.get("answer_check") or "{}")
             if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
@@ -491,6 +495,7 @@ class DirectMessages(
                 raise ValueError("原会话尚未同步完整，须重新核对")
             self._requeue_changed_conversation(draft, automatic)
             raise MessageInputChanged("私信历史仍在补齐，已保留进度，暂未发送")
+        require_reply_sources(self.store, draft)
         if submission:
             character = self.store.character(draft["character_id"], draft["character_version"])
             identity_now = await self.runtime.refresh_identity(character, draft["account_id"])
@@ -584,6 +589,7 @@ class DirectMessages(
                 raise SendLimitReached("等待同一收件人的直接来信处理", time.time() + 1)
             character = self.store.character(row["character_id"], row["character_version"])
             source = self._source(row["source_kind"], row["source_id"], character)
+            require_reply_sources(self.store, row)
             if source["platform_user_id"] != row["platform_user_id"] or source["platform"] != row["platform"]:
                 raise ValueError("来源用户与私信收件人不一致")
             if row["platform"] != "bilibili" and not self.injected:
@@ -907,6 +913,10 @@ class DirectMessages(
                 self._uncertain(identity, attempt)
                 raise UnknownPublication("B 站已受理私信，本地回执待补录", token) from None
             self._close_delivery_fault(row)
+            if not reply_eligible(self.store, row):
+                if self.memes:
+                    self.memes.release(f"dm-draft:{identity}")
+                return {"status": "published", "receipt": receipt}
             check = json.loads(row.get("answer_check") or "{}")
             if payload.get("message_kind") != "image" and (turn_id := check.get("interaction", {}).get("id")):
                 Interaction(self.store).confirm(turn_id)

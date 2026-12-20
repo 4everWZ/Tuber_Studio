@@ -733,15 +733,18 @@ class OperationsService:
         return result
 
     async def linked_message_evidence(self, draft):
-        source = self.store.one("SELECT * FROM dm_inbox WHERE id=?", (draft["source_id"],))
-        if not source or str(source.get("account_id", "")) != str(draft.get("account_id", "")):
+        source = self.store.one(
+            "SELECT content FROM dm_user_inbox WHERE id=? AND account_id=? AND character_id=? AND platform=? AND platform_user_id=?",
+            (draft["source_id"], draft["account_id"], draft["character_id"], draft["platform"], draft["platform_user_id"]),
+        )
+        if not source:
             return None
         videos = list(dict.fromkeys(re.findall(r"\bBV1[0-9A-Za-z]{9}\b", source["content"])))[:2]
         if not videos and re.search("视频|刚才|继续|那个实验", source["content"]):
             previous = self.store.one(
-                "SELECT video_evidence FROM dm_drafts WHERE account_id=? AND platform_user_id=? "
+                "SELECT video_evidence FROM dm_drafts WHERE account_id=? AND platform_user_id=? AND platform=? "
                 "AND character_id=? AND id<? AND video_evidence IS NOT NULL ORDER BY id DESC LIMIT 1",
-                (draft["account_id"], draft["platform_user_id"], draft["character_id"], draft["id"]),
+                (draft["account_id"], draft["platform_user_id"], draft["platform"], draft["character_id"], draft["id"]),
             )
             if previous:
                 old = json.loads(previous["video_evidence"])

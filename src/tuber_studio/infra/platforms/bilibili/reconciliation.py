@@ -11,7 +11,9 @@ import time
 
 import httpx
 
+from ....core.inbound import InboundKind
 from .images import bfs_image_path
+from .messages import dm_history_kind
 
 # Published bilibili-api-python 17.4.2: user.get_dynamics_new / Dynamic.get_info.
 # Signing stays in the adapter; these are ordinary client query parameters.
@@ -212,6 +214,7 @@ async def reconcile_message(read, target, *, author_uid, text, started_at, recei
                     or row["receiver_type"] != 1
                     or type(row.get("msg_type")) is not int
                     or row["msg_type"] != (1 if kind == "text" else 2)
+                    or dm_history_kind(row | {"msg_status": 0}, receiver, author) != InboundKind.SELF
                     or (not expected and _timestamp(row.get("timestamp")) < cutoff)
                 ):
                     continue

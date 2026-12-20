@@ -566,7 +566,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
         prefix + "/messages/inbox/{identity}/reply", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
     )
     async def prepare_message_reply(identity: int):
-        return {"draft_id": messages.enqueue("message", identity)}
+        return {"draft_id": messages.prepare_reply(identity)}
 
     @app.post(
         prefix + "/messages/drafts/batch-reject", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]

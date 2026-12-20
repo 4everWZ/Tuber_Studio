@@ -5,8 +5,14 @@ import json
 import re
 import time
 
+from ....core.inbound import InboundKind
 from ....core.store import dump
-from ....infra.platforms.bilibili.messages import message_sequence, parse_dm_history_row
+from ....infra.platforms.bilibili.messages import (
+    dm_history_kind,
+    message_sequence,
+    message_time,
+    parse_dm_history_row,
+)
 from ....persona.memory.daily.models import MemoryChanged
 from ...kernel.delivery_faults import install_faults, latest_fault
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
@@ -16,6 +22,8 @@ from .coverage import incoming_states, install_coverage
 from .media import direct_profile
 from .models import IncomingMessage
 from .outreach import contact_state
+from .sources import install_sources, mark_sources, require_reply_sources
+from .summary import inbound_counts
 
 _RECEIPT_CHARACTERS = """
     SELECT CAST(json_extract(CASE WHEN json_valid(receipt) THEN receipt END, '$.msg_key') AS TEXT) AS message_id,
@@ -133,12 +141,16 @@ class DirectMessagesRepositoryMixin:
             PRIMARY KEY(account_id,character_id,platform_user_id))""")
 
         install_coverage(store)
+        install_sources(store)
 
     def ingest(self, value, *, sequence=0):
         message = IncomingMessage.model_validate(value).model_dump()
         if message["timestamp"] > time.time() + 30:
             raise ValueError("私信时间在未来")
         meta = dict(message.get("metadata") or {})
+        kind = message["source_kind"]
+        if message["platform_user_id"] == message["account_id"]:
+            kind = InboundKind.SELF
         if message.get("media_unreadable"):
             meta["media_unreadable"] = True
         existing = self.store.one(
@@ -156,12 +168,21 @@ class DirectMessagesRepositoryMixin:
                 )
             ):
                 raise ValueError("同一私信消息ID的来源或原文不能改写")
-            if sequence and not existing["sequence"]:
-                self.store.execute("UPDATE dm_inbox SET sequence=? WHERE id=?", (sequence, existing["id"]))
+            if existing["source_kind"] not in (InboundKind.USER, InboundKind.UNKNOWN):
+                kind = existing["source_kind"]
+            if kind == InboundKind.USER and (
+                existing["character_id"] != self.runtime.character["id"]
+                or existing["sent_at"] != message["timestamp"]
+            ):
+                kind = existing["source_kind"]
+            if existing["source_kind"] != kind or (sequence and not existing["sequence"]):
+                self.store.execute("UPDATE dm_inbox SET sequence=?,source_kind=? WHERE id=?",
+                                   (existing["sequence"] or sequence, kind, existing["id"]))
             return existing["id"], False
-        self.store.ensure_user(message["platform"], message["platform_user_id"], message["display_name"])
+        if kind == InboundKind.USER:
+            self.store.ensure_user(message["platform"], message["platform_user_id"], message["display_name"])
         identity = self.store.execute(
-            "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id,sequence,metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id,sequence,metadata,source_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 message["platform"],
                 message["message_id"],
@@ -174,39 +195,72 @@ class DirectMessagesRepositoryMixin:
                 message["account_id"],
                 sequence,
                 dump(meta),
+                kind,
             ),
         ).lastrowid
         return identity, True
 
-    def _ingest_history(self, rows, uid, own_uid, display_name):
+    def _ingest_history(self, rows, uid, own_uid, display_name, *, session_kind=None):
         count = 0
         receipt_characters = None
-        for row in sorted(rows, key=lambda row: (message_sequence(row.get("msg_seqno")), int(row.get("timestamp", 0)))):
-            parsed = parse_dm_history_row(row)
-            if parsed is None:
-                continue
+        uid, own_uid = str(uid), str(own_uid)
+        if uid == own_uid:
+            return 0
+        if session_kind:
+            self.store.execute(
+                "UPDATE dm_inbox SET source_kind=? WHERE platform='bilibili' AND account_id=? AND platform_user_id=? "
+                "AND source_kind IN ('user','unknown')",
+                (session_kind, own_uid, uid),
+            )
+        for row in sorted(rows, key=lambda row: (message_sequence(row.get("msg_seqno")), message_time(row))):
             sender = str(row.get("sender_uid", ""))
             receiver = str(row.get("receiver_id", ""))
+            if (sender, receiver) not in ((uid, own_uid), (own_uid, uid)):
+                continue
+            kind = session_kind or dm_history_kind(row, uid, own_uid)
             msg_key = str(row.get("msg_key", ""))
+            ts = message_time(row)
+            if not ts and kind in (InboundKind.USER, InboundKind.SELF):
+                kind = InboundKind.UNKNOWN
+            if sender == uid and kind != InboundKind.USER:
+                # A legacy placeholder can differ from today's rendering. Keep
+                # the original and demote it without re-importing its content.
+                if self.store.execute(
+                    "UPDATE dm_inbox SET source_kind=? WHERE platform='bilibili' AND account_id=? "
+                    "AND platform_user_id=? AND message_id=? AND source_kind IN ('user','unknown')",
+                    (kind, own_uid, uid, msg_key),
+                ).rowcount:
+                    continue
+            if sender == own_uid and kind != InboundKind.SELF:
+                self.store.execute(
+                    "UPDATE dm_operator_replies SET origin='excluded' WHERE platform='bilibili' AND account_id=? "
+                    "AND platform_user_id=? AND message_id=? AND origin='operator'", (own_uid, uid, msg_key),
+                )
+                continue
+            parsed = parse_dm_history_row(row, for_display=True)
+            if parsed is None or kind == InboundKind.GROUP:
+                continue
             sequence = message_sequence(row.get("msg_seqno"))
             if not re.fullmatch(r"[1-9][0-9]{0,19}", msg_key):
+                if kind not in (InboundKind.USER, InboundKind.SELF):
+                    continue
                 raise ValueError("平台私信缺少有效消息ID")
             msg_text = parsed["text"]
-            ts = float(row.get("timestamp", 0))
 
-            if sender == str(uid) and receiver == str(own_uid):
+            if sender == uid:
                 _, fresh = self.ingest({
+                    "source_kind": kind,
                     "message_id": msg_key,
-                    "platform_user_id": str(uid),
+                    "platform_user_id": uid,
                     "display_name": display_name,
                     "text": msg_text,
                     "timestamp": ts,
-                    "account_id": str(own_uid),
+                    "account_id": own_uid,
                     "media_unreadable": parsed["media_unreadable"],
                     "metadata": parsed["metadata"],
                 }, sequence=sequence)
-                count += int(fresh)
-            elif sender == str(own_uid) and receiver == str(uid):
+                count += int(fresh and kind == InboundKind.USER)
+            elif kind == InboundKind.SELF:
                 if receipt_characters is None:
                     receipt_characters = {
                         receipt["message_id"]: receipt["character_id"]
@@ -267,12 +321,17 @@ class DirectMessagesRepositoryMixin:
                 "policy": self.policy(),
                 "account_id": "",
                 "character_id": character["id"],
+                "inbound_counts": [],
                 "users": [],
                 "drafts": [],
                 "private_continuations": [],
             }
         users = self.store.all(
-            "SELECT platform,platform_user_id,MAX(display_name) AS display_name,MAX(sent_at) AS recent FROM dm_inbox WHERE character_id=? AND account_id=? GROUP BY platform,platform_user_id ORDER BY recent DESC LIMIT 100",
+            """SELECT platform,platform_user_id,display_name,sent_at AS recent,source_kind FROM (
+                SELECT platform,platform_user_id,display_name,sent_at,source_kind,
+                       ROW_NUMBER() OVER (PARTITION BY platform,platform_user_id ORDER BY sent_at DESC,sequence DESC,id DESC) AS rank
+                FROM dm_inbox WHERE character_id=? AND account_id=?
+            ) WHERE rank=1 ORDER BY recent DESC LIMIT 100""",
             (character["id"], account_id),
         )
         drafts = self.store.all(
@@ -285,9 +344,11 @@ class DirectMessagesRepositoryMixin:
             key = (draft["platform"], draft["platform_user_id"])
             if key not in known:
                 users.append(
-                    {"platform": key[0], "platform_user_id": key[1], "display_name": draft["display_name"]}
+                    {"platform": key[0], "platform_user_id": key[1], "display_name": draft["display_name"],
+                     "source_kind": None}
                 )
                 known.add(key)
+        mark_sources(self.store, users, [], drafts, account_id, character["id"])
         profile = direct_profile(self, {"account_id": account_id})
         return {
             "policy": self.policy(),
@@ -301,6 +362,7 @@ class DirectMessagesRepositoryMixin:
                 )),
             },
             "character_id": character["id"],
+            "inbound_counts": inbound_counts(self.store, account_id, character["id"]),
             "users": [
                 {
                     **user,
@@ -310,7 +372,7 @@ class DirectMessagesRepositoryMixin:
                         user["platform_user_id"],
                         user["display_name"],
                         account_id=account_id,
-                    ),
+                    ) if user["source_kind"] in (None, InboundKind.USER) else {},
                 }
                 for user in users
             ],
@@ -407,20 +469,22 @@ class DirectMessagesRepositoryMixin:
         )
         if target and not any(row["id"] == inbox_id for row in incoming):
             incoming.append(target)
+        drafts = [
+            self._draft_view(row)
+            for row in self.store.all(
+                "SELECT * FROM dm_drafts WHERE platform=? AND platform_user_id=? AND character_id=? AND account_id=? ORDER BY id DESC LIMIT 100",
+                (platform, uid, character["id"], account_id),
+            )
+        ]
+        mark_sources(self.store, [], incoming, drafts, account_id, character["id"])
         return {
             "account_id": account_id,
             "character_id": character["id"],
             "messages": incoming_states(self.store, self._ordered_messages(incoming)),
-            "drafts": [
-                self._draft_view(row)
-                for row in self.store.all(
-                    "SELECT * FROM dm_drafts WHERE platform=? AND platform_user_id=? AND character_id=? AND account_id=? ORDER BY id DESC LIMIT 100",
-                    (platform, uid, character["id"], account_id),
-                )
-            ],
+            "drafts": drafts,
             "relationship": self.runtime.relationships.view(
                 character["id"], platform, uid, account_id=account_id
-            ),
+            ) if not incoming or any(item["reply_eligible"] for item in incoming) else {},
         }
 
     @staticmethod
@@ -460,6 +524,7 @@ class DirectMessagesRepositoryMixin:
             raise ValueError("只可重试未发送的生成失败任务；不重发结果不确定的私信")
         if self._failure_stage(row) == "send":
             raise ValueError("平台已拒绝这次私信，原稿与发送记录已保留，不能重试生成")
+        require_reply_sources(self.store, row)
         if self.store.one(
             "SELECT 1 FROM character_archives WHERE character_id=? AND version=?",
             (row["character_id"], row["character_version"]),
