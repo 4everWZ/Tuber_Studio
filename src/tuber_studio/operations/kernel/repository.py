@@ -356,9 +356,15 @@ class BrowsingRepository:
                 (account, int(bool(config.get("interaction_only")))),
             )
             if previous and not config.get("full_video"):
-                if request_id:
+                active = self.decode(previous)
+                if request_id or bool(active["preview"]) != preview or (preview and (
+                    active["character_id"] != character["id"] or active["character_version"] != character["version"]
+                    or active["config"].get("operator_selection") != config.get("operator_selection")
+                    or bool(active["config"].get("video_only")) != bool(config.get("video_only"))
+                    or bool(active["config"].get("comment_visit")) != bool(config.get("comment_visit"))
+                )):
                     raise ValueError("已有浏览轮次正在运行")
-                return self.decode(previous), False
+                return active, False
             if config.get("autonomous_batch"):
                 previous = self.store.one(
                     "SELECT r.* FROM browsing_rounds r JOIN browsing_batches b ON b.round_id=r.id "

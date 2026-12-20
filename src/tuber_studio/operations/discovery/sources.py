@@ -492,10 +492,11 @@ async def discover_candidates(browsing, row, retries):
             (dump({"plan": plan.model_dump()}), row["id"]),
         )
         if plan.action == "wait":
-            browsing.store.set(
-                "browsing_next:" + row["account_id"] + ":" + row["character_id"],
-                time.time() + plan.delay_seconds,
-            )
+            if not row["preview"]:
+                browsing.store.set(
+                    "browsing_next:" + row["account_id"] + ":" + row["character_id"],
+                    time.time() + plan.delay_seconds,
+                )
             if batch:
                 browsing.repo.batches.save_plan(row, {"videos": [], "workers": 1}, presented=[])
             return retries

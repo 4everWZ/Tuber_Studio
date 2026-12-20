@@ -362,6 +362,8 @@ class OperationsService:
         if not automatic and not preview:
             raise ValueError("手工运行仅允许预览")
         selection = {"video": video, "keywords": keywords}
+        if comment_visit:
+            selection["comment_visit"] = True
         if request_id:
             if not preview or automatic or not video_only:
                 raise ValueError("对话任务只支持单个只读视频轮次")
@@ -396,9 +398,9 @@ class OperationsService:
             if self.blockers:
                 raise ValueError("；".join(self.blockers))
             config = self.configured() if preview else self.effective()
-        if video_only:
+        if video_only or (preview and (video or keywords)):
             config = config | {"video_only": True}
-        if request_id:
+        if preview and (request_id or video or keywords):
             config = config | {"operator_selection": selection}
         if automatic:
             config = config | dict.fromkeys(
@@ -407,9 +409,12 @@ class OperationsService:
             if not notifications_only and not interaction_only:
                 config["autonomous_batch"] = True
         if video:
-            config = config | {"sources": ["specified"], "watch_videos": [video], "force_read": True}
+            config = config | {
+                "sources": ["specified"], "watch_videos": [video], "force_read": True,
+                "autonomous_topics": False, "keywords": [],
+            }
         elif keywords:
-            config = config | {"sources": ["search"], "keywords": keywords}
+            config = config | {"sources": ["search"], "keywords": keywords, "autonomous_topics": False}
         if comment_visit:
             config = config | {"comment_visit": True}
         if (
