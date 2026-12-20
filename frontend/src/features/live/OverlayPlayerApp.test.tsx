@@ -651,6 +651,7 @@ describe("Live2DAvatarCanvas", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetLive2DScriptCacheForTest();
     delete window.PIXI;
     vi.unstubAllGlobals();
@@ -799,7 +800,8 @@ describe("Live2DAvatarCanvas", () => {
     expect(container.querySelector("[data-oc-avatar]")?.getAttribute("data-oc-state")).toBe("idle");
   });
 
-  it("falls back cleanly from 3D GLB OC canvas to 2D OcAvatarStage when WebGL is unavailable", () => {
+  it("keeps the 2D stage during GLB loading and after WebGL failure", async () => {
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const onWarning = vi.fn();
     const view: LiveViewData = {
       ...(buildViewPayload() as unknown as LiveViewData),
@@ -820,12 +822,15 @@ describe("Live2DAvatarCanvas", () => {
       <BroadcastStage scene={view.scene} view={view} onWarning={onWarning} />
     );
 
-    // jsdom lacks WebGL so Oc3DAvatarCanvas falls back cleanly to 2D OcAvatarStage
+    // The 2D layer must be visible while the renderer chunk is still loading.
     const fallbackImg = container.querySelector("[data-oc-avatar]") as HTMLImageElement | null;
     expect(fallbackImg).not.toBeNull();
     expect(fallbackImg?.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
+    await waitFor(() => expect(onWarning).toHaveBeenCalled());
+    expect(context).toHaveBeenCalled();
+    context.mockRestore();
+    expect(container.querySelector("[data-oc-avatar]")).toBe(fallbackImg);
     expect(container.querySelector("[data-oc-3d-avatar]")).toBeNull();
-    expect(onWarning).toHaveBeenCalled();
   });
 
   it("keeps OcAvatarStage on idle without firing onWarning when transient blink frame errors", () => {

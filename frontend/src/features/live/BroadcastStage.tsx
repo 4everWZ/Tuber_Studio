@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import styles from "./BroadcastStage.module.css";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
-import { Oc3DAvatarCanvas } from "./Oc3DAvatarCanvas";
+import { Oc3DAvatarCanvas } from "./LazyOc3DAvatar";
 import { OcAvatarStage } from "./OcAvatarStage";
 import { ShowStageLayer } from "./ShowStageLayer";
 import type {

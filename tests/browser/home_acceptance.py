@@ -45,9 +45,13 @@ def browse(origin, token):
                 return tools.send("Runtime.getHeapUsage")["usedSize"]
 
             before = heap()
+            # A static import through either live stage used to initialize Three.js
+            # on the workbench even with the room and both stages closed.
+            assert not page.evaluate("Boolean(window.__THREE__)")
             start = page.evaluate("performance.now()")
             opener.click()
             expect(canvas).to_have_attribute("data-lens", "wide")
+            assert page.evaluate("Boolean(window.__THREE__)")
             print("first frame ms", round(page.evaluate("performance.now()") - start))
             capture("wide")
             page.evaluate("""() => {

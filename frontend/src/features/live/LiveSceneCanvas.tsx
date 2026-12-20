@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { studioPath } from "@/shared/api/client";
 import { Live2DAvatarCanvas } from "./Live2DAvatarCanvas";
-import { Oc3DAvatarCanvas } from "./Oc3DAvatarCanvas";
+import { Oc3DAvatarCanvas } from "./LazyOc3DAvatar";
 import { OcAvatarStage } from "./OcAvatarStage";
 import { formatSongQuality, sanitizeCoverUrl } from "./liveControls";
 import styles from "./SceneCanvas.module.css";
