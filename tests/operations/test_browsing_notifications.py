@@ -360,3 +360,16 @@ async def test_invalid_or_millisecond_timestamps_do_not_change_watermark(inbox, 
     with pytest.raises(ValueError, match="时间"):
         await sync(inbox, config)
     assert not statuses(inbox) and cursor(inbox)[0]["watermark"] == 1000
+
+
+async def test_commit_wakes_on_single_replacement_but_not_duplicate_or_initial_scan(inbox, config):
+    releases = []
+    inbox.on_release = lambda: releases.append(statuses(inbox))
+    await sync(inbox, config)
+    for identity in ("one", "two"):
+        inbox.adapter.pages[("mention", None)] = page([event(identity, 1010)])
+        await sync(inbox, config)
+        await sync(inbox, config)
+        assert releases[-1][identity] == "received"
+        inbox.store.execute("UPDATE browsing_events SET status='skipped' WHERE status='received'")
+    assert len(releases) == 2

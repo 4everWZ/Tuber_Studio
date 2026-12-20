@@ -574,7 +574,7 @@ async def test_emergency_stop_persists_across_restart_and_auth_loss_and_char_swi
         assert "角色版本" in str(err)
 
 
-async def test_publish_uncertain_freezes_writes_across_both_pipelines(browsing, monkeypatch):
+async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_writes(browsing, monkeypatch):
     await _setup_dual_service(browsing, discovery=True, inbox=True)
     await browsing.configure(
         {
@@ -699,19 +699,22 @@ async def test_publish_uncertain_freezes_writes_across_both_pipelines(browsing, 
     assert browsing.has_uncertain_writes() is True
     status = browsing.status()
     assert status["frozen_reason"] == "reconciliation_pending"
-    assert status["inbox"]["state"] == "frozen"
+    assert status["inbox"]["state"] == "running"
+    assert status["inbox"]["read_gate"]["allowed"] and status["inbox"]["processing_allowed"]
+    assert status["inbox"]["write_restriction"] == "reconciliation_pending"
+    assert not status["automatic_sending_ready"]
     with pytest.raises(ValueError):
         browsing.publication.review(first_id, "approve")
     with pytest.raises(ValueError):
         browsing.messages.review(dm_id, "approve")
 
-    # Stage 2 runners freeze new discovery/inbox polling while uncertain reconciliation is unresolved.
+    # Discovery pauses, while Inbox can receive and process unrelated work.
     discover_calls.clear()
     notif_calls.clear()
     assert await browsing.discovery_runner.run_once() <= 10.0
-    assert await browsing.inbox_runner.poll_notifications_once() <= 10.0
-    assert await browsing.inbox_runner.process_interactions_once() <= 10.0
-    assert discover_calls == [] and notif_calls == []
+    await browsing.inbox_runner.poll_notifications_once()
+    await browsing.inbox_runner.process_interactions_once()
+    assert discover_calls == [] and set(notif_calls) == {"reply", "mention"}
 
     # Queue dispatch on BOTH uncertain items only performs read-only reconciliation (zero new writes).
     writes_before, dm_sent_before, reads_before = len(publish_writes), len(dm_adapter.sent), len(reconcile_reads)
@@ -916,3 +919,27 @@ async def test_set_discovery_enabled_while_inbox_active_runs_preflight_and_rolls
     await browsing.discovery_runner.stop()
     assert status["discovery"]["enabled"] is True
     assert status["inbox"]["enabled"] is True
+
+
+@pytest.mark.parametrize("loop,step,signal", [
+    ("notifications_loop", "poll_notifications_once", "notification_schedule"),
+    ("interaction_loop", "process_interactions_once", "interactions_changed"),
+])
+async def test_signal_arriving_during_inbox_work_survives(loop, step, signal, browsing, monkeypatch):
+    runner = browsing.inbox_runner
+    calls = []
+
+    async def pass_once():
+        calls.append(step)
+        if len(calls) == 1:
+            getattr(browsing, signal).set()
+        else:
+            browsing.closed = True
+        return 3600
+
+    monkeypatch.setattr(runner, step, pass_once)
+    try:
+        await asyncio.wait_for(getattr(runner, loop)(), timeout=1)
+    finally:
+        browsing.closed = False
+    assert calls == [step, step]

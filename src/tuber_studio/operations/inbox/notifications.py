@@ -21,7 +21,8 @@ from ..kernel.read_gate import PIPELINE_READ, is_rate_limit_error
 class NotificationInbox:
     """Atomic notification feed reader for Bilibili `@mention` and `reply` feeds."""
 
-    def __init__(self, store, reader, adapter):
+    def __init__(self, store, reader, adapter, *, on_release=None):
+        self.on_release = on_release
         self.store, self.reader, self.adapter = store, reader, adapter
         self.lock = asyncio.Lock()
         self.last = {"complete": True, "feeds": {}, "read_pages": 0, "buffered": 0, "released": 0}
@@ -200,6 +201,8 @@ class NotificationInbox:
                 "UPDATE browsing_cursors SET watermark=?,cursor=?,initialized=? WHERE account_id=? AND kind=?",
                 (watermark, dump(state), int(bool(current["initialized"]) or complete), account, kind),
             )
+        if counters["released"] and self.on_release is not None:
+            self.on_release()
         return self._row(account, kind), state, counters, complete
 
     def _stats(self, account, kind, row, state, pages=0, counters=None):

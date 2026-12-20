@@ -235,10 +235,13 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
     if db_store is not None and _table_exists(db_store, "dynamic_posts"):
         p_rows = db_store.all(
             "SELECT id, created_at FROM dynamic_posts "
-            "WHERE status IN ('pending_review','approved') "
-            "ORDER BY created_at DESC, id DESC"
+            "WHERE account_id=? AND character_id=? AND status IN ('pending_review','approved') "
+            "ORDER BY created_at DESC, id DESC", (account_id, character_id),
         )
-        u_row = db_store.one("SELECT COUNT(*) AS n FROM dynamic_posts WHERE status='publish_uncertain'")
+        u_row = db_store.one(
+            "SELECT COUNT(*) AS n FROM dynamic_posts WHERE account_id=? AND character_id=? AND status='publish_uncertain'",
+            (account_id, character_id),
+        )
         dyn_pending = len(p_rows)
         dyn_pending_ids = [str(row["id"]) for row in p_rows]
         if p_rows:
@@ -249,8 +252,8 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
     uncertain_ids: list[str] = []
     if db_store is not None and _table_exists(db_store, "operation_write_attempts"):
         u_rows = db_store.all(
-            "SELECT token FROM operation_write_attempts WHERE resolved_status='uncertain' "
-            "ORDER BY started_at DESC, token DESC"
+            "SELECT token FROM operation_write_attempts WHERE account_id=? AND resolved_status='uncertain' "
+            "ORDER BY started_at DESC, token DESC", (account_id,),
         )
         uncertain_writes = len(u_rows)
         uncertain_ids = [str(row["token"]) for row in u_rows]
@@ -297,7 +300,7 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
         "account_id": account_id,
         "character_id": character_id,
         "control_state": control_state,
-        "automatic_ready": bool(creds_ok and not blockers and not uncertain_writes),
+        "automatic_ready": bool(creds_ok and not blockers and not uncertain_writes and not inbox_info.get("write_restriction")),
         "account_error": acct_error,
         "credentials_configured": creds_ok,
         "blockers": blockers,

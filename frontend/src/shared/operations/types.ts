@@ -115,6 +115,8 @@ export interface InboxPipelineStatus {
   state?: string;
   pending_events?: number;
   dm_enabled?: boolean;
+  processing_allowed?: boolean;
+  write_restriction?: string | null;
   read_gate?: {
     allowed?: boolean;
     [key: string]: unknown;

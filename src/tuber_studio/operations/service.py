@@ -65,7 +65,6 @@ class OperationsService:
         self._initial_adapter_comment_transport = getattr(self.adapter, "_comment_transport", None)
         self.read_gate = PlatformReadGate(read_interval=read_interval)
         self.evidence = BrowsingEvidence(runtime, self.adapter, self._read, visual)
-        self.notifications = NotificationInbox(store, self._read_notification_feed, self.adapter)
         self.active = {}
         self.comment_active = {}
         self.event_active = set()
@@ -74,6 +73,9 @@ class OperationsService:
         self.loop = self.poller = self.interaction_worker = None
         self.changed = asyncio.Event()
         self.interactions_changed = asyncio.Event()
+        self.notifications = NotificationInbox(
+            store, self._read_notification_feed, self.adapter, on_release=self.interactions_changed.set
+        )
         self.notification_schedule = asyncio.Event()
         self.closed = False
         self.started_at = time.time()

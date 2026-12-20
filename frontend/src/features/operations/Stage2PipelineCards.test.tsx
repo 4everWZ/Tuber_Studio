@@ -119,6 +119,9 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
         enabled: true,
         state: "running",
         pending_events: 2,
+        read_gate: { allowed: true },
+        processing_allowed: true,
+        write_restriction: "reconciliation_pending",
         dm_enabled: true,
         counts: {
           comment_reply: 7,
@@ -203,7 +206,9 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
       "WBI 412 风控退避"
     );
     expect(screen.getAllByText("401 登录失效").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("待核对冻结 (1)")).toBeInTheDocument();
+    expect(screen.getByText("正在收件")).toBeInTheDocument();
+    expect(screen.getByText("可处理互动")).toBeInTheDocument();
+    expect(screen.getByText("原提交待核对，暂停相关发送（1）")).toBeInTheDocument();
     expect(screen.getByText(/楼租约 · BV1xx411c7mD \/ root-9 · #cmt-42/)).toBeInTheDocument();
   });
 

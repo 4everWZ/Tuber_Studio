@@ -251,8 +251,7 @@ def inbox_status(svc) -> dict:
         else 0
     )
     effective_state = state if state != "running" else ("running" if enabled else "off")
-    if effective_state == "running" and svc.has_uncertain_writes():
-        effective_state = "frozen"
+    receiving = bool(enabled and svc.operations.accepting_work and svc.account and not svc.closed)
     ov_msg = (svc.overrides.effective_dict().get("messages") or {}) if hasattr(svc, "overrides") else {}
     dm_base = svc.store.get("message_policy") or {}
     dm_enabled = bool(ov_msg["enabled"]) if "enabled" in ov_msg else bool(dm_base.get("enabled"))
@@ -262,7 +261,9 @@ def inbox_status(svc) -> dict:
         "state": effective_state,
         "pending_events": pending_events,
         "dm_enabled": dm_enabled,
-        "read_gate": {"allowed": True},
+        "read_gate": {"allowed": receiving},
+        "processing_allowed": bool(receiving and not svc.operations.draining and svc.operations.permits("interaction")),
+        "write_restriction": "reconciliation_pending" if svc.has_uncertain_writes() else None,
     }
 
 
@@ -357,7 +358,7 @@ def status(svc):
             svc.policy().get("daily_watch_limit", 0),
             svc.policy().get("business_timezone", "Asia/Taipei"),
         ),
-        "automatic_sending_ready": svc.bilibili_account.credentials_configured and ready and not svc.blockers,
+        "automatic_sending_ready": svc.bilibili_account.credentials_configured and ready and not svc.blockers and not uncertain,
         "semantic_validation": svc.store.get("browsing_semantic_validation", {}),
         "sending_note": "按设置中已开放的动作与审核方式运行",
         "cache": svc.runtime.cache.usage("browsing"),

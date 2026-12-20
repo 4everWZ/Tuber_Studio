@@ -45,9 +45,6 @@ class InboxRunner:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _has_publish_uncertain(self) -> bool:
-        return bool(self.browsing.has_uncertain_writes())
-
     def _pending_events_exist(self) -> bool:
         account_id = str(self.browsing.account or "")
         if not account_id:
@@ -68,10 +65,6 @@ class InboxRunner:
             return float(delay)
         if not browsing.account:
             return float(delay)
-        if self._has_publish_uncertain():
-            return min(float(delay), 10.0)
-        had_pending_before = self._pending_events_exist()
-        dm_result = {"polled": 0}
         try:
             async with browsing.operations.automatic_work() as admitted:
                 if admitted:
@@ -97,16 +90,24 @@ class InboxRunner:
                             raise
                     finally:
                         operation_checkpoint.reset(checkpoint)
-            dm_result = await self.dm_bridge.sync_once()
-            await self.activity_feed.sync_once()
         except BilibiliAccountExpired:
             await browsing.handle_auth_loss()
             return float(delay)
         except Exception:
             pass
+        for sync in (self.dm_bridge.sync_once, self.activity_feed.sync_once):
+            if not browsing.operations.accepting_work or not browsing.inbox_enabled() or not browsing.account:
+                return float(delay)
+            try:
+                result = await sync()
+                if result and result.get("polled"):
+                    browsing.interactions_changed.set()
+            except BilibiliAccountExpired:
+                await browsing.handle_auth_loss()
+                return float(delay)
+            except Exception:
+                continue
         report = getattr(browsing.notifications, "last", {}) or {}
-        if report.get("released") or dm_result.get("polled") or (not had_pending_before and self._pending_events_exist()):
-            browsing.interactions_changed.set()
         # Fast continuation is only for a successful partial page. A failed
         # read must not cause a one-second loop through every other feed.
         if any(feed.get("error") for feed in (report.get("feeds") or {}).values()):
@@ -127,8 +128,6 @@ class InboxRunner:
             or browsing.operations.draining
         ):
             return float(delay)
-        if self._has_publish_uncertain():
-            return min(float(delay), 10.0)
         if browsing.has_interactions() or self._pending_events_exist():
             with suppress(Exception):
                 token = INBOX_RUNNER_ACTIVE.set(True)
@@ -142,18 +141,18 @@ class InboxRunner:
 
     async def notifications_loop(self) -> None:
         while not self.browsing.closed:
+            self.browsing.notification_schedule.clear()
             delay = await self.poll_notifications_once()
             if self.browsing.closed:
                 return
-            self.browsing.notification_schedule.clear()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.browsing.notification_schedule.wait(), timeout=delay)
 
     async def interaction_loop(self) -> None:
         while not self.browsing.closed:
+            self.browsing.interactions_changed.clear()
             delay = await self.process_interactions_once()
             if self.browsing.closed:
                 return
-            self.browsing.interactions_changed.clear()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.browsing.interactions_changed.wait(), timeout=delay)

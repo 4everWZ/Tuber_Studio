@@ -316,7 +316,7 @@ export function Stage2PipelineCards({
           className={[
             styles.pipelineCard,
             inboxEffectiveState === "running" ? styles.pipelineCardActive : "",
-            emergency || hasUncertain ? styles.pipelineCardFrozen : "",
+            emergency ? styles.pipelineCardFrozen : "",
           ]
             .filter(Boolean)
             .join(" ")}
@@ -359,14 +359,20 @@ export function Stage2PipelineCards({
                 title={safeMessage(inboxLastRestricted.reason)}
               />
             ) : (
-              <StatusPill label="读取通道正常" tone="good" />
+              <StatusPill
+                label={inboxState?.read_gate?.allowed ? "正在收件" : "收件未运行"}
+                tone={inboxState?.read_gate?.allowed ? "good" : "neutral"}
+              />
             )}
             {authExpired && <StatusPill label="401 登录失效" tone="bad" />}
             {inboxPendingReview > 0 && (
               <StatusPill label={`待审核 ${inboxPendingReview}`} tone="amber" />
             )}
+            {inboxState?.read_gate?.allowed && (
+              <StatusPill label={inboxState.processing_allowed ? "可处理互动" : "只收件"} tone="neutral" />
+            )}
             {hasUncertain && (
-              <StatusPill label={`待核对冻结 (${uncertainCount})`} tone="bad" />
+              <StatusPill label={`原提交待核对，暂停相关发送${uncertainCount ? `（${uncertainCount}）` : ""}`} tone="amber" />
             )}
             {visibilityRisk?.active ? (
               <StatusPill label="发评风控暂停" tone="bad" title={safeMessage(visibilityRisk.reason)} />
