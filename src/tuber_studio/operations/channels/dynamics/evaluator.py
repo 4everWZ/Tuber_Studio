@@ -53,6 +53,7 @@ from .turns import (
     check_story_generation,
     dynamic_activity_summary,
     dynamic_decision_messages,
+    editorial_materials,
     evaluate_native_dynamic,
     should_use_native_dynamic_turns,
     unbound_source_review,
@@ -744,12 +745,11 @@ class DynamicsEvaluatorMixin:
                             (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
                             or "Asia/Taipei"
                         )
-                        if activity_summary := dynamic_activity_summary(self, char["id"], evaluation_account,
-                                                                       public_sources, tz_name):
+                        if activity_summary := dynamic_activity_summary(self, char["id"], evaluation_account, tz_name):
                             payload["activity_state"] = activity_summary
                         if ideas := task_context.get("reconsideration", {}).get("ideas"):
                             payload["deferred_ideas"] = ideas
-                        payload["public_sources"] = public_sources
+                        payload.update(editorial_materials(public_sources))
                         payload["role_rhythm"] = editorial_context(self)
                         if options := invitation_options(self, public_sources, evaluation_account, char):
                             payload["invitation_options"] = options

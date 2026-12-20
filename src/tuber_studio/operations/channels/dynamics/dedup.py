@@ -68,6 +68,16 @@ def _source_keys(source: str | dict[str, Any]) -> set[str]:
     kind, _, resource = sid.partition(":")
     if resource and kind in {"video", "watch"}:
         keys.update((f"video:{resource}", f"watch:{resource}"))
+    # A liked public comment and a read of that same comment refer to one
+    # source, regardless of the root and whether a like receipt exists.
+    if isinstance(source, dict) and source.get("type") == "public_comment":
+        ref = source.get("reference") or {}
+        if ref.get("resource") and COMMENT_ID.fullmatch(str(ref.get("comment_id") or "")):
+            keys.add(f"comment-target:{ref['resource']}:{ref['comment_id']}")
+    elif kind == "confirmed_like":
+        target_resource, _, comment = resource.rpartition(":")
+        if target_resource and COMMENT_ID.fullmatch(comment):
+            keys.add(f"comment-target:{target_resource}:{comment}")
     if isinstance(source, dict) and source.get("type") == "published_reply":
         resource = published_reply_resource(source)
         receipt = str(source.get("receipt_id") or "")

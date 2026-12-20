@@ -46,6 +46,30 @@ def test_role_cadence_uses_unique_receipts_and_distinct_attempts(service):
     assert rhythm(service.store, "other", service.policy(), now=now)["attempts_24h"] == 1
 
 
+def test_opening_reuse_uses_delivered_captions_and_never_exposes_their_words(service):
+    now, char = time.time(), service._character()["id"]
+    first = "刚刷到一个水母视频，光线让我想起灯塔。"
+    second = "刚刷到一个书评，想把这个故事推荐出去。"
+    unique = "今天打算在 Jetson 上折腾一下新东西。"
+    for actor, status, account, remote, caption in (
+        (char, "published", "first", "12", first),
+        (char, "published", "second", "12", first),  # same receipt across copies
+        (char, "published", "second", "13", second),
+        (char, "published", "second", "14", unique),
+        (char, "publish_uncertain", "second", None, first),
+        (char, "pending_review", "second", None, second),
+        ("other", "published", "second", "15", first),
+    ):
+        service.store.execute(
+            "INSERT INTO dynamic_posts(character_id,character_version,account_id,content,status,receipt,published_at,attempted_at) "
+            "VALUES(?,1,?,?,?,?,?,?)", (actor, account, caption, status, json.dumps({"dynamic_id": remote}),
+                                     now - 50 if status == "published" else None, now - 50),
+        )
+    state = rhythm(service.store, char, service.policy(), now=now, include_style=True)
+    assert state["opening_reuse"] == {"sample": 3, "repeated": 1}
+    assert all(phrase not in json.dumps(state, ensure_ascii=False) for phrase in ("刚刷到", "Jetson", "灯塔"))
+
+
 def test_role_last_slot_across_connections(service, settings):
     char = service._character()
     gate = threading.Barrier(2)

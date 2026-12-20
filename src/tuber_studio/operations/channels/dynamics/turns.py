@@ -67,7 +67,7 @@ DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply
 class DynamicSourceEvidence(StrictModel):
     source_id: str = Field(min_length=1, max_length=280, description="已读取素材的 ID")
     source_excerpt: str = Field(min_length=1, max_length=300, description="从素材原文中逐字复制的短句，不含来源标签和作者栏")
-    caption_excerpt: str = Field(min_length=1, max_length=300, description="从本次 content 中逐字复制的对应短句，可与素材原文不同")
+    caption_excerpt: str = Field(min_length=1, max_length=300, description="从本次 content 逐字摘录这份素材支持的发现、感受或新进展")
 
 
 class CitedDraft(StrictModel):
@@ -94,10 +94,9 @@ _CITATION_ONLY_TOOL = tool_function(DYNAMIC_DRAFT_TOOL["name"], DYNAMIC_DRAFT_TO
 
 
 _EDITORIAL_FOCUS = (
-    "发得越密、题材越集中，越要有独立发现、真实表达欲或时效理由。重复趣闻可积累，随时可以放下。"
-    "先想想此刻真想跟关注你的人说什么。抓住一个让你在意的细节，聊你的反应、疑问或发现，篇幅由你决定。"
-    "小动作、夸张和联想可以自然写。好几件事让你想到一起时，聊聊那个联系，省去逐项汇报。"
-    "聊过的事也可以再说，讲清这回的新变化、新理解，或者当初那件事后来怎样了。"
+    "先想想此刻真想跟关注你的人说什么，有自己的发现、感受或新进展就分享，篇幅由你决定。"
+    "近期题材或开场写法集中时，也可以换个切入点或积累想法。小动作、夸张和联想可以自然写。"
+    "素材用来支持这个想法，来源和署名资料由工坊保存。确实需要交代当事人或出处时再在正文提及。"
 )
 _EVERYDAY_TOPICS = "兴趣、创作、日常观察、角色小故事、心情或一句随想都能独立成稿，不必从视频或评论说起。"
 
@@ -108,7 +107,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
         "character": expressive_persona(operation_character(character)),
         "current_time": current_time,
         "recent_public_posts": [{"published_at": post.get("published_at")} for post in recent_posts],
-        "public_sources": public_sources,
+        **editorial_materials(public_sources),
     }
     return [
         {
@@ -116,7 +115,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
             "content": (
                 f"{_EDITORIAL_FOCUS}{_EVERYDAY_TOPICS}"
                 "public_incident是公开经历和原评论。published_reply 的 text 是带回执的回复，"
-                "original_comment 是来评，original_author 对应来评作者，reply_account_uid 对应回复账号。"
+                "original_comment 是来评，reply_account_uid 对应回复账号。source_credits 保存出处署名。"
                 "public_comment 是读到的评论，watched_video 是读到的视频内容。"
                 "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
                 "有虚构标记的角色故事沿设定表达。"
@@ -124,7 +123,7 @@ def dynamic_decision_messages(character, recent_posts, public_sources, *, curren
                 "适合用多镜头展示的内容可以留给视频。暂时没想说的就选 wait。"
                 "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
                 "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
-                "想请当事人来聊时，在 invitations 填这次的受邀人和缘由。引用、署名可直接写在正文里。"
+                "确实想请当事人来聊时，在 invitations 填这次的受邀人和缘由。"
                 "分享选post，content写正文。暂缓wait、积累collect、合并merge、搁置shelve时content留空，想保留的来源填source_ids。"
                 "reason说明决定，next_evaluation_seconds是下次评估间隔。"
             ),
@@ -158,15 +157,13 @@ def _source_bvid(src: dict[str, Any]) -> str:
     return ""
 
 
-def dynamic_activity_summary(service, character_id, account_id, public_sources, tz_name):
-    """Keep the shared activity context, except watch titles outside the current material pool."""
+def dynamic_activity_summary(service, character_id, account_id, tz_name):
+    """Keep shared activity context; watch details already have a source-bound projection."""
     if not always_on_activity_enabled(service.store):
         return ""
     activity = getattr(service.runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
-    available = {_source_bvid(source) for source in public_sources
-                 if source.get("type") in {"watched_video", "video_watch"} or source.get("event_kind") == "watched_video"}
     return activity.prompt_summary(character_id, scope="public", account_id=str(account_id or ""), tz_name=tz_name,
-                                   allowed_watch_ids=available)
+                                   allowed_watch_ids=set())
 
 
 def _source_author(src: dict[str, Any]) -> tuple[str, str]:
@@ -187,6 +184,37 @@ def _source_author(src: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def editorial_materials(sources):
+    """Supply facts for composition with separate attribution metadata.
+
+    Durable source records remain intact for receipts, linking and invitations.
+    The same projection is used by native and structured drafting providers.
+    """
+    materials, credits = [], []
+    for source in sources:
+        material = {key: value for key, value in source.items() if key not in {"participants", "original_author"}}
+        _, name = _source_author(source)
+        video = source.get("video")
+        if video:
+            name = str(video.get("owner") or name).strip()
+            material["video"] = {key: value for key, value in video.items() if key not in {"owner", "owner_uid"}}
+        if ref := source.get("reference"):
+            material["reference"] = {key: value for key, value in ref.items() if key != "author_name"}
+        if original := source.get("original_comment"):
+            material["original_comment"] = {key: value for key, value in original.items()
+                                            if key not in {"author", "author_name"}}
+        if name:
+            if source.get("type") in {"watched_video", "video_watch"} or source.get("event_kind") == "watched_video":
+                role = "视频作者"
+            elif source.get("type") == "published_reply" or source.get("event_kind") == "public_reply":
+                role = "原评论作者"
+            else:
+                role = "原素材作者"
+            credits.append({"source_id": source["id"], "role": role, "name": name})
+        materials.append(material)
+    return {"public_sources": materials, "source_credits": credits}
+
+
 _CLOSEOUT_EVENT_LABELS = {
     "watched_video": "观看素材",
     "confirmed_like": "点赞对象",
@@ -197,7 +225,7 @@ _CLOSEOUT_EVENT_LABELS = {
 
 
 def _format_dynamic_sources(
-    public_sources: list[dict[str, Any]], *, self_uid: str = "", tz_name: str = "Asia/Taipei"
+    public_sources: list[dict[str, Any]], *, self_uid: str = "", tz_name: str = "Asia/Taipei", credits_separate: bool = False,
 ) -> str:
     if not public_sources:
         return "最近没有强制要提的公开互动记录；如果你想分享个人随想、日常观察或角色灵感，也可以直接发表一条独立动态。"
@@ -227,11 +255,11 @@ def _format_dynamic_sources(
         elif stype == "public_comment":
             uid, author = _source_author(src)
             text = str(src.get("text") or src.get("quote") or "").strip()
-            actor = author or "资料缺失"
+            credit = "" if credits_separate else f"作者 {author or '资料缺失'}，"
             relation = "旁观到的他人评论" if uid else "读到的公开评论"
             if self_uid and uid and str(uid) == str(self_uid):
                 relation = "同账号的公开评论，角色归属未确认"
-            lines.append(f"- [{relation} {resource}{age_suffix}] 作者 {actor}，评论 "
+            lines.append(f"- [{relation} {resource}{age_suffix}] {credit}评论 "
                          f"{(src.get('reference') or {}).get('comment_id') or '编号未保存'}\n"
                          f"  原文：{json.dumps(text, ensure_ascii=False)}")
         elif stype == "public_incident":
@@ -239,9 +267,9 @@ def _format_dynamic_sources(
             if material_kind:
                 _, name = _source_author(src)
                 label = "收录的第三方评论" if material_kind == "comment" else "收录的视频字幕"
-                author = f"作者 {name}" if name else "作者资料未保存"
+                author = "" if credits_separate else f"作者 {name or '资料未保存'}，"
                 text = str(src.get("text") or "").strip()
-                lines.append(f"- [{label} {resource}{age_suffix}] {author}，摘录：{json.dumps(text, ensure_ascii=False)}")
+                lines.append(f"- [{label} {resource}{age_suffix}] {author}摘录：{json.dumps(text, ensure_ascii=False)}")
                 continue
             headline = src.get("headline") or ""
             anecdote = src.get("anecdote") or src.get("text") or ""
@@ -260,10 +288,12 @@ def _format_dynamic_sources(
             summary = str(src.get("text") or src.get("summary") or "").strip()
             video_header, separator, excerpts = summary.partition(" · 已读片段\n")
             title = title or (video_header if separator else "")
-            owner_label = f"UP主 {owner}" if owner else "UP 主资料未保存"
+            owner_label = f"UP主 {owner}，" if owner else "UP 主资料未保存，"
+            if credits_separate:
+                owner_label = ""
             title_label = f"《{title}》 " if title else ""
             progress = {"complete": " · 已读完可用材料", "partial": " · 已读部分材料"}.get(src.get("read_state"), "")
-            lines.append(f"- [观看素材 {resource}{age_suffix}{progress}] {title_label}{owner_label}，视频片段："
+            lines.append(f"- [观看素材 {resource}{age_suffix}{progress}] {title_label}{owner_label}视频片段："
                          f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
         elif stype == "closeout_event":
             _, author = _source_author(src)
@@ -385,6 +415,19 @@ def unbound_source_review(content, sources, source_ids):
         if matching and not any(source["id"] in selected or selected_comment_links.intersection(source_links(source))
                                 for source in matching):
             return "动态正文明确引用了素材原文，但未绑定该素材，保留原文待审"
+
+    # An explicit @ spelling alone is not authorization to send a notification.
+    # When it matches an author of the available material, retain the associated
+    # event before automatic sharing. Ordinary names in prose are ambiguous.
+    credits = editorial_materials(sources)["source_credits"]
+    for name in {credit["name"] for credit in credits}:
+        if not re.search(rf"@{re.escape(name)}(?![\w])", content):
+            continue
+        identifiers = {credit["source_id"] for credit in credits if credit["name"] == name}
+        matching = [source for source in sources if source["id"] in identifiers]
+        if not any(source["id"] in selected or selected_comment_links.intersection(source_links(source))
+                   for source in matching):
+            return "动态正文明确提到素材作者，但未绑定该素材，保留原文待审"
 
     selected_videos = {_source_bvid(source) for source in sources if source["id"] in selected}
     inline_urls = set(_inline_urls(content))
@@ -512,7 +555,7 @@ async def evaluate_native_dynamic(
         or "Asia/Taipei"
     )
     activity_summary = "" if resume_binding else dynamic_activity_summary(
-        service, char["id"], evaluation_account, public_sources, tz_name,
+        service, char["id"], evaluation_account, tz_name,
     )
     now = datetime.fromisoformat(current_time)
     local_clock = format_volatile_clock(tz_name=tz_name, now=now)
@@ -554,12 +597,16 @@ async def evaluate_native_dynamic(
         parts.append(f"本次指定分享主题：{topic}")
     if editorial_intent:
         parts.append(editorial_intent)
-    source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name}
+    editorial = editorial_materials(public_sources)
+    source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name, "credits_separate": True}
     source_text = (
-        "\n".join(f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format) for item in public_sources)
+        "\n".join(f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format)
+                  for item in editorial["public_sources"])
         if public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
     parts.append("可用公开经历与互动参考：\n" + source_text)
+    if editorial["source_credits"]:
+        parts.append("出处署名资料（按实际引用使用）：\n" + json.dumps(editorial["source_credits"], ensure_ascii=False))
     if ideas := (task_context or {}).get("reconsideration", {}).get("ideas"):
         parts.append("延期未发的灵感，结合当前材料重新考虑。\n" + json.dumps(ideas, ensure_ascii=False))
     invitees = invitation_options(service, public_sources, evaluation_account, char)
@@ -569,7 +616,6 @@ async def evaluate_native_dynamic(
     if not topic and not editorial_intent:
         parts.append(_EVERYDAY_TOPICS)
     parts.append(
-        "提到别人的话时说明是谁在什么地方说的，链接由工坊关联。"
         "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
     )
     parts.append(

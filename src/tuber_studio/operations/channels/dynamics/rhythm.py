@@ -1,10 +1,12 @@
 """Read the role's delivered cadence separately from its rolling safety ledger."""
 
 import json
+import re
 import time
 from collections import Counter
 
 from ....core.errors import SendLimitReached
+from ....core.expression import words
 from .dedup import check_quiet_gate
 
 
@@ -15,13 +17,26 @@ def _field(raw, field):
         return ""
 
 
-def rhythm(store, character_id, policy, *, account="", now=None):
+def _opening_reuse(rows):
+    """Coarse opening repetition from verified captions, without exposing past prose."""
+    openings = Counter()
+    for row in rows:
+        first_clause = re.split(r"[，,。！？；：\n!?;:]", row["content"] or "", maxsplit=1)[0]
+        opening = words(first_clause)
+        if len(opening) >= 5:
+            openings[opening[:5]] += 1
+    return {"sample": sum(openings.values()), "repeated": sum(count - 1 for count in openings.values())}
+
+
+def rhythm(store, character_id, policy, *, account="", now=None, include_style=False):
     now = time.time() if now is None else now
     cutoff = now - 86400
     horizon = now - max(86400, policy["min_post_interval_seconds"])
+    columns = "id,account_id,receipt,send_payload,attempted_at,status,published_at,sources,created_at"
+    if include_style:
+        columns += ",content"
     rows = store.all(
-        "SELECT id,account_id,receipt,send_payload,attempted_at,status,published_at,sources,created_at "
-        "FROM dynamic_posts WHERE character_id=? AND duplicate_of IS NULL AND "
+        f"SELECT {columns} FROM dynamic_posts WHERE character_id=? AND duplicate_of IS NULL AND "
         "(attempted_at>? OR published_at>? OR status='publishing') ORDER BY id",
         (character_id, horizon, horizon),
     )
@@ -77,12 +92,13 @@ def rhythm(store, character_id, policy, *, account="", now=None):
         "last_delivery": max((row["published_at"] for row in recent), default=None),
         "delivered_hour": sum(row["published_at"] > now - 3600 for row in recent),
         "source_kinds": dict(kinds), "blocked_reason": reason, "reconsider_at": due,
+        **({"opening_reuse": _opening_reuse(recent)} if include_style else {}),
     }
 
 
 def editorial_context(service):
-    state = rhythm(service.store, service._character()["id"], service.policy())
-    return {k: state[k] for k in ("delivered_24h", "last_delivery", "delivered_hour", "source_kinds")}
+    state = rhythm(service.store, service._character()["id"], service.policy(), include_style=True)
+    return {k: state[k] for k in ("delivered_24h", "last_delivery", "delivered_hour", "source_kinds", "opening_reuse")}
 
 
 def assert_quota(service, policy, *, autonomous=False):

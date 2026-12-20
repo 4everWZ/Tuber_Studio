@@ -50,14 +50,23 @@ from .repository import DynamicsRepositoryMixin, _content_hash, _delivery_key, _
 def _publication_point(row):
     """Reuse draft bindings already checked at admission. An ID alone is no novelty claim."""
     points = (row.get("presentation") or {}).get("points") or ()
-    selected = set(row["source_ids"])
-    materials = {source["id"]: source.get("text") or "" for source in row["sources"]}
+    materials = {}
+    for source in row["sources"]:
+        if source["id"] not in row["source_ids"]:
+            continue
+        if source.get("type") == "operations_closeout":
+            # A legacy point may bind the wrapper, whose text is the caption
+            # itself. Only the selected events can supply measurement evidence.
+            materials[source["id"]] = ""
+            materials.update({event["id"]: event.get("text") or "" for event in source.get("events") or ()})
+        else:
+            materials[source["id"]] = source.get("text") or ""
     summaries, evidence, reading = [], [], False
     for point in points:
         if not isinstance(point, dict) or not isinstance(point.get("text"), str):
             continue
         ids = point.get("source_ids")
-        if not isinstance(ids, list) or not all(isinstance(i, str) and i in selected for i in ids):
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i in materials for i in ids):
             continue
         summaries.append(point["text"].strip())
         evidence.extend(ids)

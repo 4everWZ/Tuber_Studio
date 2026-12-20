@@ -136,6 +136,14 @@ class DynamicsDrafterMixin:
             evaluation_id = source_id + (f":retry:{run['dynamic_retry_at']}" if run.get("dynamic_retry_at") else "")
             previous = coordinator.find("generation.dynamics", evaluation_id) if coordinator else None
             binding = previous["binding"] if previous else None
+            # A receipt for our previous dynamic is history, not a new
+            # experience. A liked comment may still supply concrete material.
+            candidates = [item for item in sources if item["event_kind"] != "public_dynamic"
+                          and (item["event_kind"] != "confirmed_like" or item["text"] != item["title"])]
+            if not binding or binding["source_sha256"] == content_hash(candidates):
+                sources = candidates
+            if not sources:
+                return None
             if binding and binding["source_sha256"] != content_hash(sources):
                 raise ValueError("收尾动态原取材已变化")
             account = run["account_id"]
@@ -151,8 +159,7 @@ class DynamicsDrafterMixin:
                     public_sources=sources, unified_public=[], current_time=datetime.now().astimezone().isoformat(),
                     evaluation_id=evaluation_id, history_allowed=False, guard=guard,
                     resume_binding=binding,
-                    editorial_intent="排班到点只给你一次分享机会。这里的经历里，有哪件事到现在还让你惦记？"
-                                     "有就从那个细节聊起，旧事有后续就说说哪里变了。没有就用 skip_reply。",
+                    editorial_intent="可从本期公开经历中挑选仍然想聊的事，也可以把想法留到以后。",
                 )
             guard()
             if data["action"] == "post" and not data.get("source_review"):

@@ -13,16 +13,19 @@ from tuber_studio.core.store import dump
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.infra.platforms.bilibili.urls import comment_href
 from tuber_studio.operations.channels.comments.timeline import observe_thread
+from tuber_studio.operations.channels.dynamics import publisher
 from tuber_studio.operations.channels.dynamics.dedup import (
     filter_auto_dynamic_sources,
     guard_auto_dynamic,
     recent_consumed_source_ids,
 )
+from tuber_studio.operations.channels.dynamics.publisher import _publication_point
 from tuber_studio.operations.channels.dynamics.turns import (
     _format_dynamic_sources,
     _verify_draft_sources,
     unbound_source_review,
 )
+from tuber_studio.operations.kernel.public_expression import reserve_expression
 
 
 def test_closeout_projects_action_without_attributing_a_public_reply_to_its_recipient():
@@ -69,7 +72,7 @@ def test_repeated_quote_in_same_comment_projection_needs_only_one_binding():
     assert "未绑定" in unbound_source_review(caption, sources, ["separate_reply"])
 
 
-@pytest.mark.parametrize("case", ["quote", "link", "bound", "association", "common", "holiday", "other_link", "manual",
+@pytest.mark.parametrize("case", ["quote", "link", "unbound_at", "bound", "association", "common", "holiday", "other_link", "manual",
                                   "legacy_quote", "legacy_bound"])
 async def test_dynamic_review_for_explicit_citation_without_binding(browsing, monkeypatch, case):
     dynamics = browsing.dynamics
@@ -83,12 +86,14 @@ async def test_dynamic_review_for_explicit_citation_without_binding(browsing, mo
     for video, cid, text in ((resource, "42", quote), (resource, "43", quote), (other, "52", "好耶"),
                              (other, "53", "祝大家圣诞节快乐")):
         observe_thread(dynamics.store, {"account_id": account, "character_id": char["id"], "round_id": "read"}, video,
-                       [{"comment_id": cid, "user_id": "20", "username": "观众", "text": text}], via="test")
+                       [{"comment_id": cid, "user_id": "20", "username": f"实验员{cid}", "text": text}], via="test")
     source_id = f"comment:{resource}:42:42"
     caption = f"有人留言「{quote}」，我已经想好排场了。"
     claims = []
     if case == "link":
         caption = "好想看看这段龙宫表演 " + comment_href(resource, "42")
+    elif case == "unbound_at":
+        caption = "@实验员42 我想起龙宫的灯笼了。"
     elif case in {"bound", "association", "other_link", "legacy_bound"}:
         claims = [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": quote}]
         if case == "association":
@@ -125,7 +130,7 @@ async def test_dynamic_review_for_explicit_citation_without_binding(browsing, mo
     assert decision["post_id"], decision
     post = dynamics._post(decision["post_id"])
     assert post["content"] == caption
-    if case in {"quote", "link", "manual", "other_link", "legacy_quote"}:
+    if case in {"quote", "link", "unbound_at", "manual", "other_link", "legacy_quote"}:
         assert not sends and post["status"] == "pending_review" and "未绑定" in post["error"]
     else:
         assert sends == [("dynamics", post["id"])] and not post["error"]
@@ -211,8 +216,72 @@ async def test_recent_activity_does_not_reintroduce_consumed_video_material(brow
     decision = await dynamics.evaluate(manual=manual, topic=title if manual else "")
     assert decision["action"] == "wait" and not decision["post_id"]
     assert len(packet) == 1 and (title in packet[0]) == manual
+    assert "最近完整观看" not in packet[0]
     if not native:
         assert "最近直播" in packet[0]
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("attribution", [False, True])
+async def test_model_draft_uses_source_content_and_keeps_credit_separate(browsing, monkeypatch, native, attribution):
+    dynamics = browsing.dynamics
+    account, video = "100", "BV00TEST1234"
+    dynamics.account.display_account_id = lambda: account
+    dynamics.account.credentials = {"sessdata": "test", "csrf": "test"}
+    char = dynamics._character()
+    dynamics.operations.configure({"enabled": True}, account_id=account, character=char)
+    author = "海底煮饭实验员"
+    quote = "鱼片切得厚一点，口感就会变得像虾滑"
+    observe_thread(dynamics.store, {"account_id": account, "character_id": char["id"], "round_id": "read"}, video,
+                   [{"comment_id": "42", "user_id": "20", "username": author, "text": quote}], via="test")
+    source_id = f"comment:{video}:42:42"
+    point = "原来口感还可以靠厚度来调，豆腐是不是也行？"
+    caption = (f"{author}在评论里提到鱼片切厚些会有弹性。" if attribution else "") + point
+    sends = []
+    for remote, old_caption in (("101", "刚刷到一个水母视频，想起灯塔。"),
+                                ("102", "刚刷到一个书评，想推荐这个故事。")):
+        dynamics.store.execute(
+            "INSERT INTO dynamic_posts(character_id,character_version,account_id,content,status,receipt,published_at,created_at) "
+            "VALUES(?,?,?,?,'published',?,?,?)", (char["id"], char["version"], account, old_caption,
+                                                dump({"dynamic_id": remote}), time.time() - 200, time.time() - 200),
+        )
+
+    async def respond(inputs, **_):
+        packet = json.dumps(inputs, ensure_ascii=False)
+        source_block, _, credit_block = packet.partition("出处署名资料")
+        assert quote in source_block and author not in source_block
+        assert author in credit_block and "可邀请参与话题的当事人" not in packet
+        assert '\\"opening_reuse\\": {\\"sample\\": 2, \\"repeated\\": 1}' in packet
+        assert "刚刷到一个" not in packet
+        return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": caption,
+            "sources": [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": point}],
+        }),), "", {})
+
+    async def decide(messages, schema, **_):
+        payload = json.loads(messages[1]["content"])
+        assert quote in dump(payload["public_sources"]) and author not in dump(payload["public_sources"])
+        assert payload["source_credits"] == [{"source_id": source_id, "role": "原素材作者", "name": author}]
+        assert "invitation_options" not in payload
+        assert payload["role_rhythm"]["opening_reuse"] == {"sample": 2, "repeated": 1}
+        assert "刚刷到一个" not in messages[1]["content"]
+        return {"action": "post", "reason": "独立发现", "content": caption, "source_ids": [source_id],
+                "points": [{"text": point, "source_ids": [source_id]}], "next_evaluation_seconds": 1800}
+
+    if native:
+        dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
+    else:
+        monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
+        monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", decide)
+    monkeypatch.setattr(browsing.sends, "enqueue", lambda *args: sends.append(args))
+    await dynamics.set_policy({"enabled": True, "min_post_interval_seconds": 0, "max_posts_per_day": 0})
+    decision = await dynamics.evaluate()
+    post = dynamics._post(decision["post_id"])
+    assert sends == [("dynamics", post["id"])] and not post["error"]
+    assert post["content"] == caption and post["mentions"] == []
+    assert post["sources"][0]["reference"]["author_name"] == author
+    assert _publication_point(post) == (point, source_id, False)
 
 
 def _watch(browsing, video, title, start):
@@ -244,6 +313,88 @@ async def _closeout(browsing, start, video=None, title=None, *, mode="review"):
     if worker := browsing.schedules.closeouts._worker:
         await worker
     return browsing.schedules.closeouts.list(schedule["id"])[0]
+
+
+async def test_closeout_keeps_liked_comment_material_but_omits_empty_like_receipt(browsing, monkeypatch):
+    browsing.bilibili_account.credentials = {"sessdata": "sess", "csrf": "csrf"}
+    await browsing.configure({"discovery_enabled": False, "inbox_enabled": True, "top_level_enabled": True})
+    browsing.store.set("dynamic_policy", {"enabled": True, "auto_publish": True,
+                                           "min_post_interval_seconds": 0, "max_posts_per_day": 0})
+    start, video = time.time() - 1800, "BV00TEST1234"
+    schedule = await browsing.schedules.create({
+        "kind": "duration", "duration_minutes": 30, "scope_discovery": False,
+        "closeout": {"dynamic_mode": "automatic", "video_mode": "off"},
+    }, now=start)
+    account, char = browsing.account, browsing.runtime.character
+    browsing.store.execute(
+        "INSERT INTO browsing_rounds(id,account_id,character_id,preview,status,config,created_at) "
+        "VALUES('likes',?,?,0,'completed','{}',?)", (account, char["id"], start),
+    )
+    quote, author = "鱼片切厚一点就像加过蛋白的虾滑", "做饭的实验员"
+    target = {"bvid": video, "parent": "42", "recipient": "301",
+              "source_discussion": {"source": {"comment_id": "42", "author_uid": "301", "author_name": author, "text": quote}}}
+    for identity, kind, payload in (("fish-like", "comment_like", target),
+                                     ("video-like", "video_like", {"bvid": "BV00TEST1235", "title": "只有标题的点赞"})):
+        browsing.store.execute(
+            "INSERT INTO browsing_intents(id,account_id,character_id,source_key,round_id,kind,status,receipt,target,created_at,updated_at) "
+            "VALUES(?,?,?,?,'likes',?,'published',?,?,?,?)",
+            (identity, account, char["id"], identity, kind, dump({"code": 0}), dump(payload), start + 30, start + 30),
+        )
+    older_video = "BV00TEST1236"
+    older_source = {"id": f"video:{older_video}", "type": "watched_video", "fictional": False,
+                    "video": {"bvid": older_video, "title": "已经分享过的旧主题"}}
+    browsing.store.execute(
+        "INSERT INTO dynamic_posts(character_id,character_version,account_id,content,status,receipt,created_at,"
+        "published_at,updated_at,source_ids,sources) VALUES(?,?,?,'以前的动态','published',?,?,?,?,?,?)",
+        (char["id"], char["version"], account, dump({"dynamic_id": "12345"}), start + 60, start + 60, start + 60,
+         dump([older_source["id"]]), dump([older_source])),
+    )
+    source_id = f"confirmed_like:{video}:42"
+    point = "用厚度改变弹性，好想试试豆腐片。"
+    sent = []
+
+    async def respond(inputs, **_):
+        packet = json.dumps(inputs, ensure_ascii=False)
+        assert source_id in packet and quote in packet and "只有标题的点赞" not in packet
+        assert "已经分享过的旧主题" not in packet
+        assert "排班到点只给你一次分享机会" not in packet
+        return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
+            "content": point,
+            "sources": [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": point}],
+        }),), "", {})
+
+    async def publish(_, text, *, before_send):
+        before_send()
+        sent.append(text)
+        return {"dynamic_id": "100001"}
+
+    monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
+    monkeypatch.setattr(publisher, "publish_text", publish)
+    await browsing.schedules.tick(now=start + 1800)
+    if worker := browsing.schedules.closeouts._worker:
+        await worker
+    run = browsing.schedules.closeouts.list(schedule["id"])[0]
+    assert run["dynamic_id"], (run["dynamic_status"], run["last_error"])
+    post = browsing.dynamics._post(run["dynamic_id"])
+    assert sent == [point + "\n\n原评论：" + comment_href(video, "42")] and not post["error"]
+    assert post["status"] == "published"
+    assert post["content"] == point and post["mentions"] == []
+    assert [source["id"] for source in post["sources"][0]["events"]] == [source_id]
+    assert _publication_point(post) == (point, source_id, False)
+    assert browsing.store.one("SELECT contribution,evidence FROM public_expression_claims") == {
+        "contribution": point, "evidence": source_id,
+    }
+    with pytest.raises(ValueError, match="其他公开场合已表达过这个观点"):
+        browsing.operations.reserve(account, char, "same-comment-point", "comments", admission_hook=lambda token: reserve_expression(
+            browsing.store, token, account=account, character=char["id"], resource=video,
+            text="看来厚度影响弹性，等会儿拿豆腐片试试。", contribution=point,
+        ))
+    assert source_id in recent_consumed_source_ids(browsing.store, account_id=account, character_id=char["id"])
+    ordinary = {"id": f"comment:{video}:42:42", "type": "public_comment", "text": quote,
+                "reference": {"resource": video, "comment_id": "42"}}
+    fresh = ordinary | {"id": f"comment:{video}:43:43", "reference": {"resource": video, "comment_id": "43"}}
+    consumed = recent_consumed_source_ids(browsing.store, account_id=account, character_id=char["id"])
+    assert filter_auto_dynamic_sources([ordinary, fresh], consumed_ids=consumed) == [fresh]
 
 
 async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_material(browsing, monkeypatch):
