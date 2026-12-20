@@ -109,6 +109,25 @@ export function dateTime(value: number | string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? display(value) : date.toISOString().replace("T", " ").slice(0, 19);
 }
 
+export function contextProjection(context: import("../hooks/useAppSession").ContextStatusSnapshot): string {
+  const state = { dirty: "待整理", checked: "已检查，无需压缩", unavailable: "来源不可用", failed: "整理失败" }[
+    context.maintenance || ""
+  ];
+  const frame = context.projection_budget;
+  const parts = state ? [state] : [];
+  if (frame) {
+    parts.push(`本次窗口 ${tokenCount(frame.window)}，输出预留 ${tokenCount(frame.reserve)}`);
+    if (frame.history_limit != null && frame.history_tokens != null) {
+      parts.push(`必留输入 ${tokenCount(frame.base)}，压缩历史 ${tokenCount(frame.history_tokens)} / ${tokenCount(frame.history_limit)}`);
+    }
+    parts.push(`保留原文 ${frame.retained} 项，摘要覆盖 ${frame.summarized} 项，去重 ${frame.omitted} 项`);
+    if (frame.summary_reservations.length) {
+      parts.push(`摘要请求共预留 ${tokenCount(frame.summary_reservations.reduce((a, b) => a + b, 0))}`);
+    }
+  }
+  return parts.join("。");
+}
+
 export function tokenCount(value: number | null | undefined): string {
   return typeof value === "number" ? `${value.toLocaleString("en-US")} tokens` : "—";
 }

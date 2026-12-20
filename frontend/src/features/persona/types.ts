@@ -422,21 +422,7 @@ export interface MemoryDreamingStatusResponse {
   memory_limit: number;
 }
 
-export interface PersonaContextStatus {
-  scope?: string | null;
-  usable?: boolean;
-  error?: string | null;
-  configured_tokens?: number | null;
-  server_tokens?: number | null;
-  native_tokens?: number | null;
-  active_tokens?: number | null;
-  compact_count?: number | null;
-  compaction_passes_last?: number | null;
-  summary_budgets_last?: number[] | null;
-  secondary_threshold_percent?: number | null;
-  last_compaction_warning?: string | null;
-  last_compaction_error?: string | null;
-}
+export type PersonaContextStatus = import("@/shared/hooks/useAppSession").ContextStatusSnapshot;
 
 export type OrganizedMemoryChange = ApiComponents["schemas"]["OrganizedMemoryChange"];
 export type MemeUploadPayload = ApiComponents["schemas"]["MemeUpload"] & {

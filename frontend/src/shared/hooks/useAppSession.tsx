@@ -2,6 +2,18 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { CharacterLike } from "../lib/errors";
 
 export interface ContextStatusSnapshot {
+  projection_budget?: {
+    window: number;
+    base?: number;
+    reserve: number;
+    history_tokens?: number;
+    history_limit?: number;
+    retained: number;
+    summarized: number;
+    omitted: number;
+    summary_reservations: number[];
+  } | null;
+  maintenance?: string | null;
   scope?: string | null;
   usable?: boolean;
   error?: string | null;

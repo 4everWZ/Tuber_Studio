@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OperationContinuationCard } from "@/shared";
 import { apiGet, apiPost } from "@/shared/api/client";
-import { useAppSession } from "@/shared/hooks/useAppSession";
+import { useAppSession, type ContextStatusSnapshot } from "@/shared/hooks/useAppSession";
 import {
   badgeTone,
+  contextProjection,
   label as displayLabel,
   occupancyText,
   tokenCount,
@@ -24,13 +25,7 @@ import { formatRelationshipSummary } from "./relationshipSummary";
 import type { CommentRecord, CommentTaskRecord } from "./types";
 import { UserMemoryModal, type UserMemoryTarget } from "./UserMemoryModal";
 
-interface ContextStatusResponse {
-  active_tokens?: number | null;
-  configured_tokens?: number | null;
-  compact_count?: number | null;
-  compaction_passes_last?: number | null;
-  last_compaction_warning?: string | null;
-}
+type ContextStatusResponse = ContextStatusSnapshot;
 
 function parseCommentsRoute(route: ParsedRoute): {
   view: QueueViewName;
@@ -162,7 +157,7 @@ export function CommentsPage({ route }: { route: ParsedRoute }) {
         });
         if (threadContextKeyRef.current !== target.key) return;
         setThreadContextState(
-          `所选楼 ${target.videoId} / ${target.threadId}：${tokenCount(context.active_tokens ?? 0)} / ${tokenCount(context.configured_tokens)}（${occupancyText(context)}），累计压缩 ${context.compact_count ?? 0} 轮、最近 ${context.compaction_passes_last ?? 0} 轮。${context.last_compaction_warning || ""}`
+          `所选楼 ${target.videoId} / ${target.threadId}，${tokenCount(context.active_tokens ?? 0)} / ${tokenCount(context.configured_tokens)}（${occupancyText(context)}），累计压缩 ${context.compact_count ?? 0} 轮、最近 ${context.compaction_passes_last ?? 0} 轮。${contextProjection(context)} ${context.last_compaction_error || context.last_compaction_warning || ""}`
         );
       } catch (err) {
         if (threadContextKeyRef.current === target.key) {

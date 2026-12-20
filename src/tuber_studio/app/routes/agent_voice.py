@@ -18,6 +18,7 @@ from .system import ERROR_RESPONSES
 
 
 def register_voice_routes(app, runtime, require_admin, guards, *, handoff=None):
+    runtime.private_call_active = lambda: any(guard.active for guard in guards.values())
     deps = [Depends(require_admin)]
     playback = PlaybackSessions()
     call_prefix = "/api/v1/agent/private-call"

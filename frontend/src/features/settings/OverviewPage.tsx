@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/shared/api/client";
 import { useAppSession, type ContextStatusSnapshot } from "@/shared/hooks/useAppSession";
-import { label, list, occupancyText, tokenCount } from "@/shared/lib/display";
+import { contextProjection, label, list, occupancyText, tokenCount } from "@/shared/lib/display";
 import { emitNotice, errorMessage } from "@/shared/lib/errors";
 import { BackupRotationPanel } from "./BackupRotationPanel";
 import { CachePanel } from "./CachePanel";
@@ -208,8 +208,10 @@ export function OverviewPage() {
                 {(activeContext.summary_budgets_last || []).map((v) => `${v} tokens`).join(" / ") ||
                   "尚未压缩"}
               </dd>
-              <dt>二轮触发占用</dt>
-              <dd>{`${activeContext.secondary_threshold_percent ?? 40}%`}</dd>
+              <dt>压缩历史上限</dt>
+              <dd>{`剩余容量的 ${activeContext.secondary_threshold_percent ?? 40}%`}</dd>
+              <dt>整理与来源</dt>
+              <dd>{contextProjection(activeContext) || "尚无整理记录"}</dd>
               <dt>最近压缩提示</dt>
               <dd>{activeContext.last_compaction_warning || "无"}</dd>
               <dt>最近压缩错误</dt>

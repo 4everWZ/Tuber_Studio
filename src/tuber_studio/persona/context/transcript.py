@@ -50,6 +50,7 @@ async def fit_transcript(
     context_tokens: int,
     output_tokens: int,
     saved: dict[str, Any] | None = None,
+    diagnostic: dict[str, Any] | None = None,
 ) -> tuple[list[WireItem], dict[str, Any] | None, int]:
     """Compact only complete turns and keep authoritative inputs in their owning store."""
 
@@ -89,6 +90,8 @@ async def fit_transcript(
         return candidate, None, tokens
 
     budget = FrameBudget(context_tokens, measured(await count([*head, *tail])), output_tokens)
+    if diagnostic is not None:
+        diagnostic.update(base=budget.base, history_limit=budget.allowance)
     if not turns:
         return candidate, None, budget.base
 
@@ -96,6 +99,8 @@ async def fit_transcript(
         without_cached = budget.base if installed == len(turns) else await probe(wire(installed, ""))
         if (tokens + output_tokens < automatic and without_cached <= context_tokens
                 and budget.accepts(tokens, without_cached=without_cached)):
+            if diagnostic is not None:
+                diagnostic.update(history_tokens=tokens - without_cached)
             return candidate, saved, tokens
 
     def summary_prompt(end: int) -> list[WireItem]:
@@ -143,6 +148,8 @@ async def fit_transcript(
         candidate = wire(covered, summary)
         tokens = await probe(candidate)
         if budget.accepts(tokens):
+            if diagnostic is not None:
+                diagnostic.update(history_tokens=tokens - budget.base)
             return candidate, {
                 "covered": covered, "installed": len(turns), "stamp": content_hash(turns),
                 "summary": summary, "passes": passes,

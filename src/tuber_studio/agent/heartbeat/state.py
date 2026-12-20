@@ -759,6 +759,25 @@ async def run_always_on_maintenance(
         return summary, last_dreaming_at
 
     next_dreaming_at = last_dreaming_at
+    manager = getattr(runtime, "operation_context", None)
+    if manager and account_id and getattr(manager.provider, "uses_model_card", False):
+        from ...persona.context.maintenance import maintain_window
+
+        character = runtime.character
+
+        def idle():
+            queues = runtime.operation_turns.queues
+            return (
+                not (live and live.busy) and not runtime.generation_lock.locked()
+                and not getattr(runtime, "private_call_active", lambda: False)()
+                and not queues["chat"] and not queues["direct"]
+                and runtime.character == character and character["id"] == char_id
+                and runtime.account.context_account_id() == account_id
+            )
+
+        if idle() and (row := manager.next_dirty_window(character, account_id)):
+            async with runtime.offline_generation("background"):
+                summary["context"] = await maintain_window(manager, character, account_id, row=row, current=idle)
     if memory_dreaming_enabled(store):
         dreaming = getattr(runtime, "memory_dreaming", None)
         llm = getattr(runtime, "operation_llm", None) or getattr(runtime, "llm", None)

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { apiGet, apiPost, apiPut } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useUnsavedGuard } from "@/shared/hooks/useUnsavedGuard";
-import { occupancyText, tokenCount } from "@/shared/lib/display";
+import { contextProjection, occupancyText, tokenCount } from "@/shared/lib/display";
 import { errorMessage } from "@/shared/lib/errors";
 import { RememberButton } from "@/shared/ui/RememberButton";
 import { useControlRefresh } from "@/shared/ui/SessionOverrideBanner";
@@ -1254,6 +1254,8 @@ export function PersonalizationPage() {
                 <dd>{`${tokenCount(ctxStatus.active_tokens ?? 0)}（${occupancyText(ctxStatus)}）`}</dd>
                 <dt>累计压缩轮数</dt>
                 <dd>{ctxStatus.compact_count ?? 0}</dd>
+                <dt>整理与来源</dt>
+                <dd>{contextProjection(ctxStatus) || "尚无整理记录"} {ctxStatus.last_compaction_error}</dd>
               </dl>
             )}
             {ctxFeedback && (

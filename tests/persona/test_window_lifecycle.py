@@ -7,7 +7,9 @@ import pytest
 from tuber_studio.core.errors import ContextWindowExceeded, IncompleteCompaction
 from tuber_studio.persona.context.budget import SummaryOperation
 from tuber_studio.persona.context.compaction import SUMMARY_PREFIX
+from tuber_studio.persona.context.maintenance import maintain_window
 from tuber_studio.persona.context.manager import ContextManager
+from tuber_studio.persona.context.sources import read_turn
 
 
 class Meter:
@@ -129,3 +131,95 @@ async def test_last_instruction_counts_even_when_no_history_can_be_removed(setti
         await manager.prepare("test", store.character(), {"event_id": "new", "text": "当前问题"},
                               output_tokens=100, count_tokens=count, finalize=finalize)
     assert len(seen) == 1 and not provider.calls
+
+
+async def test_replayed_sources_stay_omitted_across_reloads_and_exact_reads_check_revisions(settings, store):
+    provider = Meter()
+    manager = ContextManager(settings, store, provider)
+    first = [{"role": "user", "content": "原文" * 370, "_source_id": "source:a"}]
+    second = [{"role": "user", "content": "新问题", "_source_id": "source:b"}]
+    turns = [first, first, second]
+    await project(manager, turns=turns)
+    await project(ContextManager(settings, store, provider), turns=turns)
+    assert len(provider.calls) == 1 and str(provider.calls).count("source:a") == 1
+    assert manager.status()["projection_budget"]["omitted"] == 1
+    page = read_turn(turns, "source:a", validate=lambda: None, size=100)
+    assert page["next"] == "source:b" and page["next_offset"] == 100
+    continuation = dict(offset=page["next_offset"], revision=page["revision"], validate=lambda: None)
+    assert read_turn(turns, "source:a", **continuation)["available"]
+    assert not read_turn([second], "source:a", **continuation)["available"]
+    first[0]["content"] = "更正"
+    assert not read_turn(turns, "source:a", **continuation)["available"]
+
+
+async def test_idle_rechecks_after_foreground_arrival_and_restart(settings, store):
+    scope = 'comments:["a","sample","resource","thread"]'
+    char = store.character()
+
+    class Busy(Meter):
+        config = Meter.config | {"operations_max_tokens": 100}
+        interrupted = False
+
+        async def count_tokens(self, items):
+            if "原问题" in str(items) and not any("摘要" in str(item["content"]) for item in items):
+                return 830
+            return 200
+
+        async def summarize(self, messages, *, max_tokens):
+            if not self.interrupted:
+                self.interrupted = True
+                manager.record_source(scope, char, {"event_id": "new", "text": "前台新增"}, "comment_draft")
+            return await super().summarize(messages, max_tokens=max_tokens)
+
+    provider = Busy()
+    manager = ContextManager(settings, store, provider)
+    manager.record_source(scope, char, {"event_id": "first", "text": "原问题"}, "comment_draft")
+    assert not manager.next_dirty_window(char, "b")
+    result = await maintain_window(manager, char, "a", current=lambda: True)
+    assert result["state"] == "conflict"
+    assert "前台新增" in manager.existing(scope, char)["history"]
+    manager = ContextManager(settings, store, provider)
+    result = await maintain_window(manager, char, "a", current=lambda: True)
+    assert result["state"] == "compacted"
+    assert (await maintain_window(manager, char, "a", current=lambda: True))["state"] == "idle"
+    assert len(provider.calls) == 2
+
+
+async def test_heartbeat_only_admits_dirty_current_windows_outside_call(runtime, monkeypatch):
+    from tuber_studio.agent.heartbeat.state import run_always_on_maintenance
+
+    class Provider(Meter):
+        uses_model_card = True
+        server_tokens = 1000
+        config = Meter.config | {"operations_max_tokens": 100}
+        measurements = 0
+
+        async def ensure_capacity(self):
+            pass
+
+        async def count_tokens(self, items):
+            self.measurements += 1
+            return 200
+
+    scope = 'comments:["a","sample","resource","thread"]'
+    provider = Provider()
+    manager = runtime.operation_context
+    manager.provider = provider
+    manager.record_source(scope, runtime.character, {"event_id": "one", "text": "问题"}, "comment_draft")
+    manager.record_source(scope, runtime.character, {"event_id": "two", "text": "补充"}, "comment_draft")
+    active = True
+    monkeypatch.setattr(runtime, "private_call_active", lambda: active, raising=False)
+    monkeypatch.setattr(runtime, "account", type("Account", (), {"context_account_id": lambda self: "a"})(),
+                        raising=False)
+
+    async def tick():
+        await run_always_on_maintenance(runtime, runtime.store, char_id=runtime.character["id"],
+                                        account_id="a", now=1, last_dreaming_at=1)
+
+    await tick()
+    assert not provider.measurements
+    active = False
+    await tick()
+    await tick()
+    assert provider.measurements == 1 and not provider.calls
+    assert manager.status(scope, runtime.character)["maintenance"] == "checked"

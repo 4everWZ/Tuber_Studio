@@ -26,6 +26,7 @@ from .compaction import (
 )
 from .delivery import DELIVERY_SCOPES, delivered_history, memory_source_allowed, operation_delivery
 from .message_builder import build_messages
+from .sources import original_ids, select_turns, source_ranges, summarized_inputs
 from .tools import build_default_tool_registry
 from .transcript import fit_transcript, response_transcript
 
@@ -112,12 +113,15 @@ class ContextManager:
             ("transcript_summary", "TEXT"),
             ("revision", "TEXT"),
             ("projection_budget", "TEXT"),
+            ("maintenance", "TEXT"),
         ):
             if name not in columns:
                 store.execute(f"ALTER TABLE context_windows ADD COLUMN {name} {definition}")
         # A fresh opaque revision survives equal timestamps and delete/recreate.
         # Include updates from source invalidation, retention and live ingestion.
         store.execute("UPDATE context_windows SET revision=hex(randomblob(16)) WHERE revision IS NULL")
+        store.execute("CREATE INDEX IF NOT EXISTS context_dirty ON context_windows(character_id,character_version,"
+                      "updated_at) WHERE maintenance='dirty'")
         store.execute("""CREATE TRIGGER IF NOT EXISTS context_revision_insert AFTER INSERT ON context_windows
             BEGIN UPDATE context_windows SET revision=hex(randomblob(16)) WHERE key=NEW.key; END""")
         store.execute("""CREATE TRIGGER IF NOT EXISTS context_revision_update AFTER UPDATE ON context_windows
@@ -153,6 +157,14 @@ class ContextManager:
     def existing(self, scope, character):
         return self.store.one("SELECT * FROM context_windows WHERE key=?", (self.key(scope, character),))
 
+    def next_dirty_window(self, character, account_id):
+        return self.store.one(
+            "SELECT * FROM context_windows WHERE maintenance='dirty' AND character_id=? AND character_version=? "
+            "AND mode LIKE 'comments:%' AND CASE WHEN json_valid(substr(mode,10)) "
+            "THEN json_extract(substr(mode,10),'$[0]') END=? ORDER BY updated_at,key LIMIT 1",
+            (character["id"], character["version"], account_id),
+        )
+
     async def prepare_transcript(
         self, scope, character, head, turns, tail=(), *,
         provider=None, output_tokens, count_tokens=None, context_tokens=None, validate=None, persist=True,
@@ -185,21 +197,39 @@ class ContextManager:
             with without_model_identity():
                 return await operation.request(messages, summary_budget)
 
+        turns, omissions = select_turns(turns)
         row = self.window(scope, character) if persist else None
         saved = json.loads(row["transcript_summary"]) if row and row["transcript_summary"] else None
         with model_request_guard(validate):
-            async with asyncio.timeout(operation.timeout * 2):
-                result, summary, tokens = await fit_transcript(
-                    head, turns, tail, count=count, summarize=summarize,
-                    count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
-                    context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
-                )
+            diagnostic = {"window": context_tokens, "reserve": output_tokens}
+            try:
+                async with asyncio.timeout(operation.timeout * 2):
+                    result, summary, tokens = await fit_transcript(
+                        head, turns, tail, count=count, summarize=summarize,
+                        count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
+                        context_tokens=context_tokens, output_tokens=output_tokens, saved=saved, diagnostic=diagnostic,
+                    )
+            except (ContextWindowExceeded, IncompleteCompaction, TimeoutError) as error:
+                if row:
+                    self.store.execute(
+                        "UPDATE context_windows SET last_error=? WHERE key=? AND revision=?",
+                        (public_error(error), row["key"], row["revision"]),
+                    )
+                raise
             check_model_request()
             if row:
                 passes = summary["passes"] if summary and summary is not saved else 0
+                ranges = source_ranges(turns, summary["covered"] if summary else 0)
+                diagnostic.update(summary_reservations=operation.reservations,
+                                  summarized=summary["covered"] if summary else 0,
+                                  retained=len(turns) - (summary["covered"] if summary else 0),
+                                  omitted=sum(item["end"] - item["start"] for item in omissions))
+                if summary:
+                    summary = dict(summary, ranges=ranges, omitted_ranges=omissions)
                 self._commit(row, "transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
-                             "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END",
-                             (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes))
+                             "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END,projection_budget=?,last_error=NULL",
+                             (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes,
+                              json.dumps(diagnostic)))
         return result
 
     async def prepare_dialogue(self, character, client, items, options):
@@ -481,7 +511,9 @@ class ContextManager:
         count_tokens = count_tokens or self.provider.count_tokens
         try:
             character = {"id": row["character_id"], "version": row["character_version"]}
-            original = replacement = self._verified_history(row)
+            original = self._verified_history(row)
+            replacement = summarized_inputs(original)
+            originals = original_ids(original)
             if not replacement:
                 raise ValueError("当前范围没有可核验历史，保留原摘要审计，请从原文重新准备上下文")
             delivery_sources = {}
@@ -512,6 +544,7 @@ class ContextManager:
                     base = measured(await count_tokens(self.render(prefix, initial, [], pending, suffix)))
                     frame = FrameBudget(window, base, output)
                     for passes in (1, 2):
+                        replacement = summarized_inputs(replacement)
                         budget = min(summary_budget(replacement, config), max(1, frame.allowance))
                         budgets.append(budget)
                         with without_model_identity():
@@ -522,6 +555,7 @@ class ContextManager:
                                 summary_prompt=SUMMARIZATION_PROMPT + "\n\n" + DOMAIN_GUIDANCE,
                                 retained_user_tokens=retained_user_budget(config) if passes == 1 else 0,
                             )
+                        replacement[-1]["originals"] = originals
                         messages = self.render(prefix, initial, replacement, pending, suffix)
                         try:
                             count = measured(await count_tokens(messages))
@@ -556,10 +590,12 @@ class ContextManager:
                         item["delivery_provenance"] = {"version": 1, "scope": row["mode"],
                                                        "sources": list(delivery_sources.values())}
             diagnostic = {"window": window, "base": base, "reserve": output, "history_tokens": history_tokens,
-                          "history_limit": frame.allowance, "summary_reservations": operation.reservations}
+                          "history_limit": frame.allowance, "summary_reservations": operation.reservations,
+                          "summarized": len(originals), "retained": len(replacement) - 1,
+                          "omitted": len(original) - len(summarized_inputs(original))}
             self._commit(
                 row, "history=?,input_tokens=?,carried_prefix_tokens=?,compact_count=compact_count+?,"
-                "last_passes=?,last_warning=NULL,last_budgets=?,last_error=NULL,projection_budget=?",
+                "last_passes=?,last_warning=NULL,last_budgets=?,last_error=NULL,projection_budget=?,maintenance=NULL",
                 (json.dumps(replacement, ensure_ascii=False), count, carried_count, passes,
                  passes, json.dumps(budgets), json.dumps(diagnostic)),
                 archive=("Replaced by a summary of receipt-verified history"
@@ -570,7 +606,8 @@ class ContextManager:
             if commit_guard is not None and not commit_guard():
                 raise
             self.store.execute(
-                "UPDATE context_windows SET last_error=?,last_passes=?,last_budgets=?,last_warning=NULL,updated_at=? "
+                "UPDATE context_windows SET last_error=?,last_passes=?,last_budgets=?,last_warning=NULL,updated_at=?,"
+                "maintenance=CASE WHEN maintenance='dirty' THEN 'failed' ELSE maintenance END "
                 "WHERE key=? AND revision=?",
                 (public_error(error), passes, json.dumps(budgets), time.time(), row["key"], row["revision"]),
             )
@@ -655,8 +692,9 @@ class ContextManager:
                     "created_at": now,
                 })
         self.store.execute(
-            "UPDATE context_windows SET history=?,updated_at=?,oldest_source_at=? WHERE key=?",
-            (json.dumps(history, ensure_ascii=False), now, oldest, row["key"]),
+            "UPDATE context_windows SET history=?,updated_at=?,oldest_source_at=?,maintenance=? WHERE key=?",
+            (json.dumps(history, ensure_ascii=False), now, oldest,
+             "dirty" if mode == "comment_draft" else None, row["key"]),
         )
         if event["text"].strip():
             self.memory.record(scope, character, event["event_id"], "user", event["text"])
@@ -703,6 +741,7 @@ class ContextManager:
             "compaction_passes_last": row["last_passes"] if row else 0,
             "secondary_threshold_percent": HISTORY_PERCENT,
             "projection_budget": json.loads(row["projection_budget"] or "null") if row else None,
+            "maintenance": row["maintenance"] if row else None,
             "summary_budgets_last": json.loads(row["last_budgets"] or "[]") if row else [],
             "occupancy_percent": round((row["input_tokens"] if row else 0) * 100 / configured, 2) if configured else None,
             "profile_error": getattr(self.provider, "profile_error", None),
