@@ -266,6 +266,15 @@ class ActivityFeedCollector:
         self._last_unread: dict[str, dict[str, int]] = {}
         ensure_activity_feed_schema(browsing.store)
 
+    def campaign_notices(self, account):
+        if not account or account != _resolve_account_id(self.browsing):
+            return []
+        return self.browsing.store.all(
+            "SELECT source_key,title,occurred_at FROM bilibili_activity_feed "
+            "WHERE account_id=? AND kind='system_notice' AND urgent=0 ORDER BY occurred_at DESC",
+            (account,),
+        )
+
     async def _emit_pulse(self, event: dict[str, Any]) -> None:
         cb = self.on_pulse_event or getattr(self.browsing, "on_activity_pulse", None)
         if callable(cb):

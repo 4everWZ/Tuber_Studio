@@ -200,6 +200,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     register_builtin_channel_plugins(
         channel_registry,
         adapter_provider=lambda: getattr(getattr(runtime, "browsing", None), "adapter", None),
+        notice_provider=lambda account: runtime.browsing.inbox_runner.activity_feed.campaign_notices(account),
         read_provider=lambda: getattr(getattr(runtime, "browsing", None), "_read", None),
     )
     register_builtin_qq_channels(channel_registry)

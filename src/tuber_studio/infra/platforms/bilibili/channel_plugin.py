@@ -297,6 +297,7 @@ def register_builtin_channel_plugins(
     profiles: Mapping[str, VisualChannelProfile] | None = None,
     adapter_provider: Callable | None = None,
     read_provider: Callable | None = None,
+    notice_provider: Callable | None = None,
     replace: bool = False,
 ) -> list[PluginMeta]:
     """Register all built-in visual channel plugins (Bilibili + studio/video) into registry."""
@@ -306,5 +307,7 @@ def register_builtin_channel_plugins(
         plugin = build_builtin_channel_plugin(
             profile, adapter_provider=adapter_provider, read_provider=read_provider, store=registry.store,
         )
+        if profile.channel_id == "bilibili_dynamic" and notice_provider:
+            plugin.campaign_notices = notice_provider
         registered.append(registry.register(plugin, replace=replace))
     return registered
