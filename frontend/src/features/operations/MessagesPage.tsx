@@ -7,7 +7,7 @@ import { apiGet, apiPost, apiPut, isAbortError } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { emitNotice, errorMessage, webCharacterName } from "@/shared/lib/errors";
 import type { ParsedRoute } from "@/shell/navigation";
-import { contactLabel } from "./messageLabels";
+import { contactLabel, originLabel } from "./messageLabels";
 import { FaultLetters } from "./FaultLetters";
 import { MessageDraftEditor, messageDraftState } from "./MessageDraftEditor";
 import { DraftDispositionNotice } from "./DraftDispositionNotice";
@@ -467,11 +467,13 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
   const relationship = conversation?.relationship;
   const relationshipSummary = formatRelationshipSummary(relationship);
   const inboxUserCount = value?.users.length ?? 0;
+  const selectedContact = value?.users.find(u => `${u.platform}|${u.platform_user_id}` === selectedUser);
+  const contactAvailable = selectedContact?.reply_eligible !== false;
   const totalPendingDrafts = value
     ? value.drafts.filter((row) => !messageDraftState(row).history).length
     : 0;
   const statusLine = value
-    ? `${value.account_id ? `当前账号 ${value.account_id}` : "当前账号尚未核验"} · ${policy?.enabled ? "私信已启用" : "私信已关闭"} · ${messagePolicyStatus(policy)} · 来信会话 ${inboxUserCount} · 待处理回复草稿 ${totalPendingDrafts}${!policy?.credentials_configured ? " · 尚未配置账号凭证" : ""}${policyDirty ? " · 基础策略有未保存修改" : ""}${syncNote ? ` · ${syncNote}` : ""}`
+    ? `${value.account_id ? `当前账号 ${value.account_id}` : "当前账号尚未核验"} · ${policy?.enabled ? "私信已启用" : "私信已关闭"} · ${messagePolicyStatus(policy)} · 已载入会话 ${inboxUserCount} · 待处理回复草稿 ${totalPendingDrafts}${!policy?.credentials_configured ? " · 尚未配置账号凭证" : ""}${policyDirty ? " · 基础策略有未保存修改" : ""}${syncNote ? ` · ${syncNote}` : ""}`
     : loadingList
       ? "正在读取私信工作台…"
       : "私信工作台读取失败，可点击刷新重试。";
@@ -480,7 +482,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
     conversationStateText ||
     (!selectedUser && !inboxId && value
       ? inboxUserCount > 0
-        ? `共 ${inboxUserCount} 个来信会话，选择会话查看对方来信并生成回复草稿。`
+        ? `共 ${inboxUserCount} 个来信会话，选择会话查看来源、回复和回执。`
         : "暂无来信会话。"
       : "");
 
@@ -526,7 +528,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
         </div>
 
         <p className="hint">
-          从来信选择回复对象。收到私聊邀请或完成约定后，可向原发言人联系一次。
+          用户私信、系统通知和服务消息分别标记。只有确认来自用户会话的来信可选作回复来源。
         </p>
 
         {value && <FaultLetters key={JSON.stringify([value.account_id, value.character_id])} />}
@@ -565,6 +567,13 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
           {/* Left: Incoming Conversations */}
           <section className="panel">
             <h2>来信会话</h2>
+            {!!value?.inbound_counts?.length && <div className="hint" aria-label="按渠道与来源统计">
+              {value.inbound_counts.map(row => <div key={row.platform + ":" + row.source_kind}>
+                {row.platform} · {originLabel(row.source_kind)} {row.messages} 条 · {row.conversations} 个会话
+                {row.historical > 0 && ` · 含 ${row.historical} 条历史导入`}
+              </div>)}
+            </div>}
+            <p className="hint"><a href="#social">QQ 与微信会话</a> · <a href="#automation/messages-center">平台互动与通知</a></p>
             <label>
               会话
               <select
@@ -590,7 +599,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                   const key = `${user.platform}|${user.platform_user_id}`;
                   return (
                     <option key={key} value={key}>
-                      {user.display_name || "来信人"} · {user.platform_user_id}
+                      {user.display_name || "来信人"} · {user.platform_user_id} · {user.platform} · {user.source_kind === null ? "主动联系" : originLabel(user.source_kind)}
                     </option>
                   );
                 })}
@@ -598,14 +607,14 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
             </label>
 
             <p data-relation="" className="hint">
-              {relationship
+              {contactAvailable && relationship
                 ? relationshipSummary
                   ? `与当前OC的关系：${relationshipSummary}（评论／私信共享）`
                   : "个性化未启用"
                 : ""}
             </p>
 
-            {selectedUser && value?.account_id && (
+            {contactAvailable && selectedUser && value?.account_id && (
               <button
                 type="button"
                 data-user-profile=""
@@ -657,17 +666,19 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                     tabIndex={isTarget ? -1 : undefined}
                     aria-current={isTarget ? "true" : undefined}
                   >
-                    <small>{isTarget ? `来源来信 · ${ts}` : ts} · {
+                    <small>{isTarget ? `来源来信 · ${ts}` : ts} · {originLabel(msg.source_kind)}{msg.historical && " · 历史导入"} · {
                       msg.settlement === "operator" ? "号主已接手"
                       : msg.settlement ? "已确认答复"
                       : known?.status === "closed" ? "主动收尾"
                       : known ? messageDraftState(known).label
-                      : msg.draft_id ? "已关联历史稿件" : "尚未关联回复"
+                      : msg.draft_id ? "已关联历史稿件"
+                      : msg.reply_eligible === false ? "仅供查看"
+                      : msg.historical ? "不自动追发" : "尚未关联回复"
                     }</small>
                     <p>{msg.content}</p>
                     <button
                       type="button"
-                      disabled={busy || (!known && !!msg.settlement && !msg.draft_id)}
+                      disabled={busy || (!known && !msg.draft_id && (!!msg.settlement || msg.reply_eligible === false))}
                       onClick={() =>
                         void runAction(async () => {
                           if (!known && msg.draft_id) {
@@ -691,7 +702,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                         })
                       }
                     >
-                      {known || msg.draft_id ? "查看已有回复" : msg.settlement ? "已处理" : "生成私信回复"}
+                      {known || msg.draft_id ? "查看已有回复" : msg.settlement ? "已处理" : msg.reply_eligible === false ? "不可回复" : "生成私信回复"}
                     </button>
                   </article>
                 );
@@ -739,7 +750,7 @@ export function MessagesPage({ route }: { route: ParsedRoute }) {
                 drafts.map((row) => {
                   const label = `#${row.id} ${contactLabel(row)} · ${row.display_name || row.platform_user_id} · ${messageDraftState(row).label}`;
                   const canDelegate =
-                    Boolean(row.reply_source_ids?.length) &&
+                    row.reply_eligible !== false && Boolean(row.reply_source_ids?.length) &&
                     ["pending_review", "approved", "copied"].includes(row.status);
                   const buttonEl = (
                     <button

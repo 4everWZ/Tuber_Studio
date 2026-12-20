@@ -1,3 +1,4 @@
+import { originLabel } from "./messageLabels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Paginator, StatusPill } from "@/shared";
 import { isAbortError } from "@/shared/api/client";
@@ -496,7 +497,10 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
               className={styles.dmCountPill}
               title="私信正文仅在私信工作台查看"
             >
-              <span>私信 {dmCount} 条</span>
+              <span>用户私信 {dmCount} 条</span>
+              {feedData?.inbound_counts?.filter(item => item.source_kind !== "user").map(item =>
+                <span key={item.platform + item.source_kind}>{item.platform} · {originLabel(item.source_kind)} {item.messages} 条</span>
+              )}
               {!!feedData?.dm_fault_count && <span>私信异常 {feedData.dm_fault_count} 项</span>}
               <span>前往私信 →</span>
             </a>

@@ -1,3 +1,4 @@
+import { originLabel } from "./messageLabels";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { apiGet, apiPost, isAbortError } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
@@ -221,7 +222,7 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
                   <span className={styles.avatar} aria-hidden="true">{item.scope === "group" ? "群" : (item.name || item.peer || "私").slice(0, 1)}</span>
                   <div className={styles.truncate}>
                     <div className={styles.summary}><strong className={styles.truncate}>{item.name || item.peer}</strong><span className={styles.minor}>{item.muted ? "静音" : item.owner ? "号主" : scopeLabel(item.scope)}</span></div>
-                    <div className={`${styles.minor} ${styles.truncate}`}>{item.last_text || "暂无消息"}</div>
+                    <div className={`${styles.minor} ${styles.truncate}`}>{item.last_text || (item.last_source_kind ? originLabel(item.last_source_kind) : "暂无消息")}</div>
                   </div>
                 </button>)}
               </div>

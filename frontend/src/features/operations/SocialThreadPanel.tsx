@@ -1,3 +1,4 @@
+import { originLabel } from "./messageLabels";
 import { useEffect, useRef, useState } from "react";
 import { SocialMemePicker } from "./SocialMemePicker";
 import { apiDelete, apiPost, apiPut, studioPath } from "@/shared/api/client";
@@ -37,7 +38,7 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
   const source = messages.find((message) => message.id === edit.source);
   const draft = messages.find((message) => message.id === edit.draft);
   const submitted = (sourceId: string) => messages.some((message) => message.direction === "out" && message.reply_to === sourceId && ["sending", "uncertain", "accepted", "verified"].includes(message.state));
-  const replyable = (message: SocialMessage) => Boolean(message.text) && !submitted(message.id) && !["handled", "command", "discarded", "processing"].includes(message.state);
+  const replyable = (message: SocialMessage) => Boolean(message.text) && !submitted(message.id) && !["blocked", "handled", "command", "discarded", "processing"].includes(message.state);
   const unresolved = messages.some((message) => message.direction === "out" && message.reply_to === edit.source && ["sending", "uncertain"].includes(message.state));
   const sourceReady = source && replyable(source);
   const hasText = Boolean(edit.text.trim());
@@ -126,6 +127,7 @@ export function SocialThreadPanel({ thread, conversation, account, overview, bus
           <article key={message.id} className={styles.message} data-outgoing={message.direction === "out"}>
             <div className={styles.line}>
               <strong>{message.name || (message.direction === "out" ? overview.character : message.sender)}</strong>
+              <span className={styles.minor}>{originLabel(message.source_kind)}</span>
               <span className={styles.minor}>{socialTime(message.at)}</span>
               {message.mentioned && <span className={styles.badge}>提及</span>}
               {message.forwarded && <span className={styles.badge}>转发</span>}

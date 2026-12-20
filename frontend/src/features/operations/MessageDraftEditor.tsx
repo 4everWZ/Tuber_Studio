@@ -3,7 +3,7 @@ import { MemePickerModal, OperationContinuationCard, type MemeAsset } from "@/sh
 import { apiPost } from "@/shared/api/client";
 import { emitNotice } from "@/shared/lib/errors";
 import { illustrationStatus, illustrationUrl } from "@/shared/lib/operationImage";
-import { contactLabel, contactReason, contactStatus } from "./messageLabels";
+import { contactLabel, contactReason, contactStatus, originLabel } from "./messageLabels";
 import styles from "./operations.module.css";
 import type { MessageDraft, MessagesListResponse } from "./types";
 
@@ -24,7 +24,7 @@ const DRAFT_STATUS_LABELS: Record<string, string> = {
   not_initiated: "未发起私信",
 };
 
-const HISTORY_STATUSES = new Set(["published", "rejected", "copied", "closed", "not_initiated"]);
+const HISTORY_STATUSES = new Set(["published", "rejected", "copied", "closed", "cancelled", "not_initiated"]);
 const ACCEPT_ALL_MEMES = () => true;
 function sendFailed(row?: MessageDraft | null) {
   return row?.status === "failed" && row.failure_stage === "send";
@@ -38,7 +38,8 @@ export function messageDraftState(row: MessageDraft | null | undefined): {
   label: string;
 } {
   const status = row?.status || "";
-  const history = HISTORY_STATUSES.has(status) || sendFailed(row);
+  const unverified = row?.reply_eligible === false && !["publishing", "publish_uncertain"].includes(status);
+  const history = HISTORY_STATUSES.has(status) || sendFailed(row) || unverified;
   const delivery = row?.delivery_fault;
   const issue = delivery && status === "pending_review"
     ? { waiting: "发送前中断，等待恢复", blocked: "发送受阻", rejected: "平台拒绝", uncertain: "待核对回执",
@@ -50,7 +51,9 @@ export function messageDraftState(row: MessageDraft | null | undefined): {
     progress: status === "queued" || status === "generating",
     waiting: status === "waiting",
     continueAgreement: status === "waiting" && row?.contact_state === "awaiting_completion",
-    label,
+    label: unverified && !HISTORY_STATUSES.has(status) && !sendFailed(row)
+      ? "暂停回复 · " + originLabel(row?.inbound_kind)
+      : label,
   };
 }
 
@@ -158,7 +161,7 @@ export function MessageDraftEditor({
   const terminalInPending = draftView !== "history" && draftState.history;
   const editable = Boolean(
     selectedDraft &&
-      !terminalInPending &&
+      !terminalInPending && selectedDraft.reply_eligible !== false &&
       ["pending_review", "approved", "rejected", "copied"].includes(selectedDraft.status)
   );
   const hideEditor = !isSelectedDirty && (draftState.progress || draftState.waiting || selectedDraft?.status === "closed");
@@ -196,10 +199,13 @@ export function MessageDraftEditor({
     <>
       <p data-source="" className="quoted-text">
         {selectedDraft
-          ? `${contactLabel(selectedDraft)} · ${selectedDraft.display_name || selectedDraft.platform_user_id} · UID ${selectedDraft.platform_user_id} · ${selectedDraft.source_kind === "comment" ? "评论转入" : selectedDraft.source_kind === "message" ? "对方来信" : "来源记录"} #${selectedDraft.source_id} · ${contactReason(selectedDraft.reason)} · ${selectedDraft.character_id}`
+          ? `${contactLabel(selectedDraft)} · ${selectedDraft.display_name || selectedDraft.platform_user_id} · UID ${selectedDraft.platform_user_id} · ${selectedDraft.source_kind === "comment" ? "评论转入" : selectedDraft.source_kind === "message" ? originLabel(selectedDraft.inbound_kind) : "来源记录"} #${selectedDraft.source_id} · ${contactReason(selectedDraft.reason)} · ${selectedDraft.character_id}`
           : "选择草稿查看来源和回复。"}
       </p>
 
+      {selectedDraft?.reply_eligible === false && (
+        <p className="hint">原来信或合并来源无法确认为用户私信。保留原稿和回执，暂停回复。</p>
+      )}
       <TriggerProvenanceDetails draft={selectedDraft} />
 
       {selectedDraft?.delivery_fault && (
@@ -560,7 +566,7 @@ export function MessageDraftEditor({
           </>
         )}
 
-        {canContinueOrRetry && !hideRetryForGeneration && (
+        {selectedDraft?.reply_eligible !== false && canContinueOrRetry && !hideRetryForGeneration && (
           <button
             type="button"
             data-retry=""

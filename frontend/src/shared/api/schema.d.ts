@@ -9142,6 +9142,11 @@ export interface components {
             /** Observed At */
             observed_at: number;
         };
+        /**
+         * InboundKind
+         * @enum {string}
+         */
+        InboundKind: "user" | "system" | "service" | "group" | "self" | "unknown";
         /** InteractionRecord */
         InteractionRecord: {
             /**
@@ -11213,6 +11218,7 @@ export interface components {
             channel: string;
             /** Id */
             id: string;
+            last_source_kind?: components["schemas"]["InboundKind"] | null;
             /** Last Text */
             last_text: string;
             /** Left */
@@ -11329,6 +11335,8 @@ export interface components {
             shared: boolean;
             /** Sharing Revision */
             sharing_revision: string;
+            /** @default unknown */
+            source_kind: components["schemas"]["InboundKind"];
             /** State */
             state: string;
             /** Text */

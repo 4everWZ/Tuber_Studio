@@ -43,6 +43,13 @@ function makeDraft(id: number, overrides: Partial<MessageDraft> = {}): MessageDr
 }
 
 describe("messageLabels & messagePolicyStatus & TriggerProvenanceDetails", () => {
+  it("keeps unverified and cancelled drafts out of pending without losing uncertain sends", () => {
+    const held = makeDraft(4, { reply_eligible: false, inbound_kind: "unknown" });
+    expect(messageDraftState(held)).toMatchObject({ history: true, label: "暂停回复 · 来源待核实" });
+    expect(messageDraftState({ ...held, status: "publish_uncertain" }).history).toBe(false);
+    expect(messageDraftState(makeDraft(5, { status: "cancelled" })).history).toBe(true);
+  });
+
   it("formats outreach vs reply labels, stopped parent policy, and provenance details", () => {
     expect(contactLabel({ direction: "outbound", contact_type: "outreach" })).toBe("主动私信");
     expect(contactLabel({ direction: "inbound", type: "reply" })).toBe("回复来信");
@@ -362,7 +369,7 @@ describe("MessagesPage", () => {
     await waitFor(() => {
       const status = container.querySelector('[data-status]')?.textContent || "";
       expect(status).toContain("当前账号 acc-1");
-      expect(status).toContain("来信会话 1");
+      expect(status).toContain("已载入会话 1");
       expect(status).toContain("待处理回复草稿 1");
       expect(status).not.toContain("正在读取私信工作台");
     });

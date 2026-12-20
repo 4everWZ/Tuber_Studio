@@ -1,3 +1,14 @@
+import type { InboundKind } from "./types";
+
+const ORIGIN_LABELS = {
+  user: "用户私信", group: "群聊", system: "系统通知",
+  service: "服务消息", self: "本人发出", unknown: "来源待核实",
+} satisfies Record<InboundKind, string>;
+
+export function originLabel(kind?: InboundKind | null) {
+  return ORIGIN_LABELS[kind ?? "unknown"] ?? ORIGIN_LABELS.unknown;
+}
+
 export interface ContactLabelRow {
   direction?: string | null;
   contact_type?: string | null;

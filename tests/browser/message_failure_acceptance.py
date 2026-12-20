@@ -12,6 +12,10 @@ def seed_failures(state, adapter, monkeypatch):
     bind_studio(state, adapter, monkeypatch)
     now = time.time()
     char = state.runtime.character
+    state.messages.ingest({
+        "account_id": adapter.account, "platform_user_id": "900", "message_id": "system-one",
+        "text": "隔离通知", "timestamp": now, "source_kind": "system",
+    })
     for i, (body, error) in enumerate([("", "读取超时"), ("保留的图文原稿", "平台拒绝本次发送"),
                                         ("待核实读取权限", None)]):
         uid = str(400 + i)
@@ -57,6 +61,14 @@ def verify_failure_routes(origin, token):
             page.locator("#workspace-sidebar").wait_for()
             page.evaluate("location.hash='#messages'")
             drafts = page.locator("[data-drafts] button")
+            expect(drafts).to_have_count(2)
+            counts = page.locator('[aria-label="按渠道与来源统计"]')
+            expect(counts).to_contain_text("系统通知 1 条")
+            expect(counts).to_contain_text("用户私信 3 条")
+            page.locator('select[data-users]').select_option("bilibili|900")
+            expect(page.get_by_role("button", name="不可回复")).to_be_disabled()
+            expect(page.get_by_text("隔离通知", exact=True)).to_be_visible()
+            page.locator('select[data-users]').select_option("")
             expect(drafts).to_have_count(2)
             page.get_by_text("私信故障信", exact=True).click()
             letters = page.get_by_role("region", name="故障信记录")

@@ -456,13 +456,32 @@ export interface QueueListResponse {
   task?: CommentTaskRecord | null;
 }
 
-export interface MessageUser {
+export type InboundKind = import("@/shared/api/schema").components["schemas"]["InboundKind"];
+
+export interface InboundCount {
+  platform: string;
+  source_kind: InboundKind;
+  messages: number;
+  conversations: number;
+  historical: number;
+}
+
+interface MessageOrigin {
+  source_kind?: InboundKind | null;
+  reply_eligible?: boolean;
+  historical?: boolean;
+}
+
+export interface MessageUser extends MessageOrigin {
   platform: string;
   platform_user_id: string;
   display_name?: string | null;
 }
 
 export interface MessageDraft {
+  inbound_kind?: InboundKind | null;
+  reply_eligible?: boolean | null;
+  historical?: boolean;
   delivery_fault?: {
     id: number;
     state: "waiting" | "blocked" | "uncertain" | "resolved" | "rejected" | "closed";
@@ -535,6 +554,7 @@ export interface PrivateGenerationItem extends ContinuationRecord {
 }
 
 export interface MessagesListResponse {
+  inbound_counts?: InboundCount[];
   image_permissions?: { image_only: boolean; image_with_text: boolean };
   account_id: string;
   character_id: string;
@@ -544,7 +564,7 @@ export interface MessagesListResponse {
   private_continuations?: PrivateGenerationItem[];
 }
 
-export interface InboxMessage {
+export interface InboxMessage extends MessageOrigin {
   draft_id?: number | null;
   settlement?: "operator" | "settled" | null;
   id: number;
@@ -748,6 +768,7 @@ export interface MessagesCenterResponse {
   pages?: number;
   unread?: MessagesCenterUnreadSummary | number | null;
   dm_count: number;
+  inbound_counts?: InboundCount[];
   dm_fault_count?: number;
   private_href?: string;
   account_id?: string | null;
