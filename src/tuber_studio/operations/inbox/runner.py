@@ -107,6 +107,10 @@ class InboxRunner:
         report = getattr(browsing.notifications, "last", {}) or {}
         if report.get("released") or dm_result.get("polled") or (not had_pending_before and self._pending_events_exist()):
             browsing.interactions_changed.set()
+        # Fast continuation is only for a successful partial page. A failed
+        # read must not cause a one-second loop through every other feed.
+        if any(feed.get("error") for feed in (report.get("feeds") or {}).values()):
+            return float(delay)
         if not report.get("complete", True):
             return min(float(delay), 1.0)
         return float(delay)

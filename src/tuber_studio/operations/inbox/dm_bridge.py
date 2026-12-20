@@ -21,7 +21,10 @@ class DMBridge:
             return result
         await messages.resume_pending()
         result["resumed"] = True
-        if policy.get("auto_poll"):
+        # The DM service owns its own cadence. A public notification or local
+        # interaction may resume work but must not poll all private sessions again.
+        poller = getattr(messages, "poller", None)
+        if policy.get("auto_poll") and (poller is None or poller.done()):
             synced = await messages.sync(automatic=True)
             result["polled"] = int(synced.get("imported", 0)) if isinstance(synced, dict) else int(bool(synced))
         return result

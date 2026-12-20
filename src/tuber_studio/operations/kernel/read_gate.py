@@ -49,6 +49,7 @@ class PlatformReadGate:
         self.discovery_max_cooldown = float(discovery_max_cooldown)
         self._discovery_backoff: dict[str, dict] = {}
         self._inbox_last_restricted: dict[str, dict] = {}
+        self._inbox_until: dict[tuple[str, str], float] = {}
 
     def _scope_key(self, account_id="") -> str:
         return str(account_id or "__default__")
@@ -76,7 +77,10 @@ class PlatformReadGate:
         key = self._scope_key(account_id)
         prev = self._discovery_backoff.get(key)
         strikes = (prev["strikes"] + 1) if prev else 1
-        cooldown = min(self.discovery_max_cooldown, self.discovery_base_cooldown * (2 ** (strikes - 1)))
+        # Keep the diagnostic count independent of the bounded wait. A busy
+        # account can see thousands of restrictions without a Discovery success.
+        delay = prev["cooldown_seconds"] * 2 if prev else self.discovery_base_cooldown
+        cooldown = min(self.discovery_max_cooldown, delay)
         until = current + cooldown
         state = {
             "until": until,
@@ -158,16 +162,32 @@ class PlatformReadGate:
         if effective_pipeline == "discovery" and not reconciliation:
             if backoff := self.discovery_backoff(account_id):
                 raise SendLimitReached("平台读频受限，暂停探索读取并优先保障收件箱", backoff["until"])
+        # Scope by the adapter operation, never by target, query or credentials.
+        # Other inbound methods remain available while one endpoint cools down.
+        endpoint = (self._scope_key(account_id), getattr(method, "__qualname__", type(method).__name__))
+        throttle_inbox = effective_pipeline == "inbox" and not reconciliation
         for attempt in range(retries + 1):
+            if throttle_inbox and (until := self._inbox_until.get(endpoint)):
+                if until > time.time():
+                    raise SendLimitReached("此收件来源读取受限，保留原游标", until)
+                self._inbox_until.pop(endpoint, None)
             try:
                 if not use_adapter_gate and gate_fn is not None:
                     await gate_fn()
                 result = await method(*args, **kwargs)
                 self.record_success(pipeline=effective_pipeline, account_id=account_id)
                 return result
+            except SendLimitReached:
+                # A local quota or a previously recorded cooldown is not another platform failure.
+                raise
             except ValueError as error:
                 if is_rate_limit_error(error):
-                    self.record_restriction(error, pipeline=effective_pipeline, account_id=account_id)
+                    state = self.record_restriction(error, pipeline=effective_pipeline, account_id=account_id)
+                    if throttle_inbox:
+                        self._inbox_until[endpoint] = max(state["until"], getattr(error, "next_at", None) or 0)
+                        self._inbox_last_restricted[endpoint[0]].update(
+                            operation=endpoint[1], until=self._inbox_until[endpoint],
+                        )
                     raise
                 if getattr(error, "kind", None) != "network" or attempt >= retries:
                     raise

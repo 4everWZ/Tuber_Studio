@@ -567,8 +567,24 @@ async def preflight(svc, *, for_automation=False):
 
 async def check_preflight(svc, *, for_automation=False):
     """Verify account identity, LLM health, required adapter capabilities, and read feeds."""
+    # Preserve a still-valid binding during a refresh. Clearing it before
+    # awaiting the probes used to invalidate concurrent inbox checkpoints.
+    signature = svc.credential_signature()
+    generation = svc.control_generation
+    if signature != svc.ready_signature:
+        svc.ready_signature = None
     svc.blockers = []
-    svc.ready_signature = None
+    completed = False
+    try:
+        await _probe_inputs(svc, for_automation=for_automation)
+        if signature != svc.credential_signature() or generation != svc.control_generation:
+            svc.blockers.append("核验期间运营授权或账号凭证已变化，请重新核验")
+        completed = True
+    finally:
+        svc.ready_signature = signature if completed and not svc.blockers else None
+
+
+async def _probe_inputs(svc, *, for_automation):
     try:
         await svc._current_account()
     except (ValueError, AttributeError) as error:
@@ -631,7 +647,6 @@ async def check_preflight(svc, *, for_automation=False):
                     raise ValueError("私信账号身份与公开互动不一致")
             except ValueError as error:
                 svc.blockers.append("私信读取不可用：" + public_error(error))
-    svc.ready_signature = svc.credential_signature() if not svc.blockers else None
 
 
 async def start_review_session(svc, *, resume_session_id=None):
