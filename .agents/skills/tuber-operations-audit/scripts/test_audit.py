@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from audit import Reader, collect
+from audit import Reader, automation_summary, collect
 
 SECRET = "synthetic-sensitive-marker"
 SCOPE = {"account_id": SECRET, "character_id": SECRET, "character_version": 7}
@@ -124,6 +124,17 @@ def test_real_http_aggregates_and_no_sensitive_output():
     assert checks["private_drafts"]["failure_stages_in_updated_drafts"] == {"generation": 1, "send": 1}
     assert checks["backup_rotation"]["protected"] == 1
     assert checks["history_storage"]["domains"][0]["reported_error"] is True
+
+
+def test_pending_receipt_does_not_imply_a_global_freeze():
+    base = fixture()["/api/v1/operations/automation"]
+    summary = automation_summary(base | {
+        "reconciliation_pending": True, "automatic_sending_ready": True,
+        "discovery": {"enabled": True}, "inbox": {"processing_allowed": True},
+    })
+    assert summary["reconciliation_pending"] and summary["automatic_sending_ready"]
+    assert summary["discovery"]["enabled"] and summary["inbox"]["processing_allowed"]
+    assert automation_summary(base | {"frozen_reason": "reconciliation_pending"})["reconciliation_pending"]
 
 
 def test_http_failure_redirect_and_changed_scope_are_explicit():

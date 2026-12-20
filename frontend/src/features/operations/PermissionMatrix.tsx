@@ -96,9 +96,6 @@ export function deriveAutomaticSendingWarning(
   if (configured === false) {
     return "请先登录 B 站账号。";
   }
-  if (status.inbox?.write_restriction === "reconciliation_pending") {
-    return "原提交待核对，相关发送暂停。其他发送仍按授权与额度处理。";
-  }
   if (status.startup_check === "checking") {
     return "正在核验账号与模型连接…";
   }

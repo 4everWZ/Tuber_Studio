@@ -337,6 +337,7 @@ export interface AutomationStatus extends OperationCapabilityStatus {
   inbox?: InboxPipelineStatus | null;
   read_gate?: ReadGateStatus | null;
   frozen_reason?: string | null;
+  reconciliation_pending?: boolean;
   backlog?: AutomationBacklog | null;
   daily_watch?: DailyWatchStatus | null;
   claims?: OperationClaim[];
@@ -372,6 +373,7 @@ export interface InboxEventItem {
   source_text?: string;
   resource_title?: string;
   error?: string | null;
+  generation_diagnostic?: GenerationDiagnostic | null;
   next_at?: number | null;
   occurrences?: number;
   payload?: {
@@ -381,6 +383,11 @@ export interface InboxEventItem {
     [key: string]: unknown;
   } | null;
   continuation?: ContinuationRecord | null;
+}
+
+export interface GenerationDiagnostic {
+  code: string;
+  message: string;
 }
 
 export interface InboxRecordsResponse {

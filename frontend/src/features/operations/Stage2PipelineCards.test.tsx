@@ -208,8 +208,28 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
     expect(screen.getAllByText("401 登录失效").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("正在收件")).toBeInTheDocument();
     expect(screen.getByText("可处理互动")).toBeInTheDocument();
-    expect(screen.getByText("原提交待核对，暂停相关发送（1）")).toBeInTheDocument();
+    expect(screen.getByText("相关回复待核对")).toBeInTheDocument();
+    expect(screen.getByText("1 条提交待核对")).toBeInTheDocument();
     expect(screen.getByText(/楼租约 · BV1xx411c7mD \/ root-9 · #cmt-42/)).toBeInTheDocument();
+  });
+
+  it("keeps pending receipts apart from the actual phase and clears the notice after settlement", () => {
+    const props = {
+      account: null, discovery: null, quotas: null, inboxRecords: null, claims: [], controlPending: false,
+      onToggleInbox: vi.fn(), onToggleDiscovery: vi.fn(), onSaveInboxSettings: vi.fn(),
+      onSaveDiscoverySettings: vi.fn(), onSaveQuotas: vi.fn(),
+    };
+    const status = makeStatus({
+      discovery: { enabled: true, state: "reading" },
+      automatic_sending_ready: true, reconciliation_pending: true,
+    });
+    const { rerender } = render(<Stage2PipelineCards {...props} status={status} />);
+    expect(screen.getByText("正在取材")).toBeInTheDocument();
+    expect(screen.getByText(/只核对原提交/)).toBeInTheDocument();
+    expect(screen.queryByText("相关回复待核对")).toBeNull();
+    expect(screen.queryByText("待核对冻结")).toBeNull();
+    rerender(<Stage2PipelineCards {...props} status={{ ...status, reconciliation_pending: false }} />);
+    expect(screen.queryByText(/只核对原提交/)).toBeNull();
   });
 
   it("toggles Inbox and Discovery independently and updates direct_quota_reserve (0 vs >0)", async () => {

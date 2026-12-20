@@ -8,6 +8,7 @@ export interface ContinuationFeedback {
   kind?: string;
   code?: string | number | null;
   message?: string | null;
+  last_check?: { status?: string; reason?: string };
 }
 
 export interface ContinuationRevision {
@@ -89,6 +90,7 @@ const FEEDBACK_KINDS: Record<string, string> = {
   round_budget: "轮次额度",
   model_error: "模型反馈",
   platform_uncertain: "平台结果待核对",
+  unknown_write: "发送结果待核对",
 };
 
 const RECONCILIATION_LABELS: Record<string, string> = {
@@ -98,6 +100,18 @@ const RECONCILIATION_LABELS: Record<string, string> = {
   ambiguous: "存在多条候选，仍需核对",
   check_failed: "本次平台读取未成功",
   unsupported: "当前渠道尚不支持读回核对",
+};
+
+const CHECK_REASONS: Record<string, string> = {
+  image_receipt_required: "缺少可核对的图片凭据",
+  invalid_picture_binding: "无法确认原提交与上传图片的对应关系",
+  incomplete_comment_window: "读取的评论未完整覆盖原提交时段",
+  mentions_mismatch: "提及对象与原提交不一致",
+  comment_not_visible: "暂时无法确认评论可见性",
+  account_changed: "当前账号与提交账号不一致",
+  account_unavailable: "暂时无法核验原提交账号",
+  channel_unavailable: "当前渠道不可用",
+  channel_timeout: "读取回执超时",
 };
 
 const REVISION_PHASES: Record<string, string> = {
@@ -247,9 +261,14 @@ export function OperationContinuationCard({
 
   const revisions = Array.isArray(currentRecord.revisions) ? currentRecord.revisions : [];
   const lastReconcile = [...revisions].reverse().find((row) => row.phase === "reconciliation");
+  const check = typeof currentRecord.feedback === "object" ? currentRecord.feedback?.last_check : null;
+  const checkStatus = check?.status || lastReconcile?.status;
+  const checkReason = check?.reason && Object.hasOwn(CHECK_REASONS, check.reason)
+    ? CHECK_REASONS[check.reason]
+    : "";
   const reconciliationText =
-    !publicHandoff && lastReconcile
-      ? `平台核对：${RECONCILIATION_LABELS[lastReconcile.status || ""] || lastReconcile.status || ""}`
+    !publicHandoff && checkStatus
+      ? `平台核对：${checkReason || RECONCILIATION_LABELS[checkStatus] || "尚无确定结果"}`
       : "";
 
   const budget = currentRecord.budget || {};
@@ -273,10 +292,10 @@ export function OperationContinuationCard({
   }
   const budgetText = publicHandoff ? "" : budgetParts.join(" · ");
 
-  const reconciling =
-    currentRecord.state === "needs_reconciliation" || entityStatus === "publish_uncertain";
+  const reconciling = currentRecord.state === "needs_reconciliation";
   let noteText = "";
   if (!publicHandoff) {
+    if (reconciling) noteText = "只核对原提交，不会再次发送。";
     if (dirty && !reconciling) noteText = "保存修改后再继续处理。";
     if (awaitingRound && !dirty) noteText = "已保存进度，等下一轮额度恢复后继续。";
     if (generation && !dirty && currentRecord.state === "invalid") noteText = "可展开记录查看原稿。";
@@ -288,7 +307,8 @@ export function OperationContinuationCard({
     }
   }
 
-  const showResume = !publicHandoff && Boolean(currentRecord.can_resume) && !reconciling;
+  const showResume = !publicHandoff && Boolean(currentRecord.can_resume) && !reconciling &&
+    entityStatus !== "publish_uncertain";
   const resumeDisabled =
     pending || dirty || !currentRecord.can_resume || reconciling || resolvedLocalId == null;
   const resumeLabel = pending

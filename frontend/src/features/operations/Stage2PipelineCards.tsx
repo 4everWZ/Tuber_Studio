@@ -107,7 +107,9 @@ export function Stage2PipelineCards({
     (sum, n) => sum + Number(n || 0),
     0
   );
-  const hasUncertain = status?.frozen_reason === "reconciliation_pending" || uncertainCount > 0;
+  const legacyFreeze = status?.reconciliation_pending == null &&
+    status?.frozen_reason === "reconciliation_pending";
+  const hasUncertain = status?.reconciliation_pending ?? (legacyFreeze || uncertainCount > 0);
   const commentCooldownUntil = status?.comment_cooldown_until ?? null;
   const commentCooldownActive = Boolean(
     commentCooldownUntil && commentCooldownUntil > Date.now() / 1000
@@ -286,6 +288,15 @@ export function Stage2PipelineCards({
 
   return (
     <section aria-label="双管道独立控制台">
+      {hasUncertain && (
+        <p className="feature-note" role="status" data-reconciliation-pending="">
+          <strong>{uncertainCount ? `${uncertainCount} 条提交待核对` : "有提交待核对"}</strong>
+          {" · "}
+          {legacyFreeze
+            ? "当前服务暂停探索，仍可收件。"
+            : "只核对原提交，不会重复发送。其他探索和互动仍按排班、授权与额度进行。"}
+        </p>
+      )}
       {(showVisibilityRisk || commentCooldownActive) && (
         <div
           className="feature-note"
@@ -371,8 +382,8 @@ export function Stage2PipelineCards({
             {inboxState?.read_gate?.allowed && (
               <StatusPill label={inboxState.processing_allowed ? "可处理互动" : "只收件"} tone="neutral" />
             )}
-            {hasUncertain && (
-              <StatusPill label={`原提交待核对，暂停相关发送${uncertainCount ? `（${uncertainCount}）` : ""}`} tone="amber" />
+            {inboxState?.write_restriction === "reconciliation_pending" && (
+              <StatusPill label="相关回复待核对" tone="amber" />
             )}
             {visibilityRisk?.active ? (
               <StatusPill label="发评风控暂停" tone="bad" title={safeMessage(visibilityRisk.reason)} />
@@ -539,7 +550,6 @@ export function Stage2PipelineCards({
               <StatusPill label="楼头积压暂缓新视频" tone="amber" />
             )}
             {authExpired && <StatusPill label="401 登录失效" tone="bad" />}
-            {hasUncertain && <StatusPill label="待核对冻结" tone="bad" />}
             {visibilityRisk?.active ? (
               <StatusPill label="发评风控暂停" tone="bad" title={safeMessage(visibilityRisk.reason)} />
             ) : commentCooldownActive ? (

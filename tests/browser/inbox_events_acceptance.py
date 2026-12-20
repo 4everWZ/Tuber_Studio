@@ -28,20 +28,31 @@ def check_inbox(origin, token):
             page.locator("#workspace-sidebar").wait_for()
             page.goto(origin + "/#automation")
             card = page.locator("#pipeline-inbox-card")
-            expect(card).to_contain_text("原提交待核对，暂停相关发送")
+            pending = page.locator("[data-reconciliation-pending]")
+            expect(pending).to_contain_text("只核对原提交")
+            expect(card).not_to_contain_text("相关回复待核对")
+            expect(page.get_by_text("待核对冻结", exact=True)).to_have_count(0)
             expect(card).to_contain_text("收件未运行")
             page.locator("#dashboard-tab-messages-center").click()
             page.locator('[data-msg-kind="reply"]').click()
             expect(page.get_by_text("种子第几天发芽？", exact=True)).to_be_visible()
             expect(page.get_by_text("其他账号来信", exact=True)).to_have_count(0)
+            diagnostic = page.locator("[data-generation-diagnostic]")
+            expect(diagnostic).to_contain_text("互动依据无法在原评论或已读片段中核实")
+            expect(page.get_by_text("仅供本地原稿核查", exact=True)).to_have_count(0)
             campaigns = page.get_by_role("region", name="平台活动")
             expect(campaigns).to_contain_text("年度报告邀请")
             expect(campaigns).to_contain_text("尚未核实活动条款和入口")
             expect(campaigns.get_by_role("button")).to_have_count(0)
             page.locator("#dashboard-tab-overview").click()
-            expect(card).to_contain_text("原提交待核对，暂停相关发送")
+            expect(pending).to_contain_text("只核对原提交")
             page.reload()
-            expect(card).to_contain_text("原提交待核对，暂停相关发送")
+            expect(pending).to_contain_text("只核对原提交")
+            page.goto(origin + "/#automation-records")
+            page.locator("#automation-diagnostics > summary").click()
+            page.get_by_role("tab", name="互动收件箱").click()
+            expect(page.locator("[data-generation-diagnostic]")).to_contain_text("互动依据无法在原评论或已读片段中核实")
+            expect(page.get_by_text("仅供本地原稿核查", exact=True)).to_have_count(0)
         finally:
             browser.close()
 
@@ -64,6 +75,21 @@ def test_inbox_roundtrip(settings, monkeypatch):
 
     async def prepare(runtime):
         runtime.browsing.account = "100"
+        coordinator = runtime.continuations
+        character = runtime.character
+        saved = coordinator.begin(
+            "generation.browsing", "fixture-invalid", {
+                "task": "generation", "schema": "ResponseDecision", "account_id": "100",
+                "character": {"id": character["id"], "version": character["version"]},
+            }, {"kind": "validation_error", "message": "本次互动的依据无法在原评或已读片段中核实，保留原稿与诊断"},
+            original_output="仅供本地原稿核查",
+        )
+        coordinator._state(saved["id"], "invalid")
+        coordinator.bind_source_view(saved["id"], "browsing", "event:own:100", "通知回应生成记录")
+        runtime.store.execute(
+            "UPDATE browsing_events SET status='invalid',error=? WHERE id='own:100'",
+            (dump({"message": "输出无效", "generation_continuation_id": saved["id"]}),),
+        )
         await runtime.browsing.inbox_runner.activity_feed._insert_item(
             account_id="100", kind="system_notice", source_key="invite:1", actor_uid="", actor_name="系统",
             actor_tier="system", route="archive_only", title="年度报告", summary="年度报告邀请", uri="",
