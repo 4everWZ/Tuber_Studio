@@ -15,7 +15,14 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 STATUSES = frozenset("""queued running completed paused partial cancelled failed stopped skipped later
     selected viewed evidence_ready pending pending_review approved rejected publishing published
     publish_uncertain rejected_by_platform automatic_pending automatic_skipped send_queued send_waiting
-    send_blocked private_handoff copied archived daily_wait generating invalid""".split())
+    send_blocked private_handoff copied archived daily_wait generating invalid closed waiting not_initiated""".split())
+SOCIAL_CHANNELS = frozenset({"qq", "weixin", "weixin_ilink"})
+PLATFORMS = SOCIAL_CHANNELS | {"bilibili"}
+SOURCES = frozenset({"user", "group", "system", "service", "self", "unknown"})
+FAULT_STATES = frozenset({"waiting", "blocked", "uncertain", "rejected", "resolved", "closed"})
+NOTICE_RECEIPTS = frozenset({"recorded", "accepted", "verified"})
+MAIL_DECISIONS = NOTICE_RECEIPTS | {"received", "silent", "unavailable", "sending", "uncertain", "rejected"}
+NOTICE_TARGETS = {"chat"} | {"direct/" + channel for channel in SOCIAL_CHANNELS}
 VISIBILITY = frozenset("public_visible self_only shadow_deleted not_visible unknown unchecked check_failed verification_failed".split())
 ACTIONS = frozenset("reply like meme reply_meme silence".split())
 KINDS = frozenset("top_level reply_public private_handoff comment_like video_like video_favorite".split())
@@ -166,6 +173,24 @@ def dynamic_summary(data, scope, start, stop, status):
     }
 
 
+def source_key(row, platform="platform", kind="source_kind"):
+    return label(row.get(platform), PLATFORMS) + "/" + label(row.get(kind), SOURCES)
+
+
+def inbox_totals(data):
+    if "inbound_counts" not in data:
+        return None  # A legacy deployment cannot supply these totals.
+    result = {}
+    for row in records(data["inbound_counts"]):
+        group = result.setdefault(source_key(row), Counter())
+        for key in ("messages", "conversations", "historical"):
+            count = row.get(key)
+            if type(count) is not int or count < 0:
+                raise ValueError("invalid inbox count")
+            group[key] += count
+    return result
+
+
 def private_summary(data, scope, start, stop):
     data = object_value(data)
     if (str(data.get("account_id") or ""), data.get("character_id")) != scope[:2] or not all(scope):
@@ -174,10 +199,79 @@ def private_summary(data, scope, start, stop):
     selected = scoped(rows, scope)
     updated = cohort(selected, "updated_at", start, stop)
     failures = [r for r in updated if r.get("status") == "failed"]
+    replies = [r for r in updated if r.get("source_kind") == "message"]
+    policy = object_value(data.get("policy", {}))
+    recent = [r for r in records(data.get("users", [])) if numeric(r.get("recent")) is not None]
     return list_coverage(rows, selected, 100) | {
+        "policy": flags(policy, ("enabled", "auto_poll", "auto_send")),
+        "account_character_inbox_all_time": inbox_totals(data),
+        "latest_inbox_sample": {
+            "returned": len(recent), "route_limit": 100, "possibly_truncated": len(recent) >= 100,
+            "conversations_with_latest_in_window": dict(Counter(
+                source_key(row) for row in cohort(recent, "recent", start, stop)
+            )),
+        } if "users" in data else None,
+        "reply_drafts_updated_in_window_by_inbound": dict(Counter(
+            source_key(r, kind="inbound_kind") for r in replies
+        )),
+        "historical_reply_drafts_updated_in_window": sum(r.get("historical") is True for r in replies)
+        if "inbound_counts" in data else None,
         "current_status_of_drafts_updated_in_window": status_counts(updated),
         "failure_stages_in_updated_drafts": dict(Counter(label(r.get("failure_stage"), {"send", "generation"})
                                                          for r in failures)),
+    }
+
+
+def social_summary(data, start, stop):
+    # Endpoint scope is the active operator identity. No channel IDs from
+    # third-party plugins or remote account fields are emitted.
+    policies = object_value(object_value(data.get("policy", {})).get("channels", {}))
+    channels = []
+    for item in records(data["channels"]):
+        channel = label(object_value(item["profile"]).get("id"), SOCIAL_CHANNELS)
+        access = object_value(policies.get(channel, {})) if channel in SOCIAL_CHANNELS else {}
+        granted = access.get("capabilities")
+        channels.append({
+            "channel": channel,
+            "state": label(item.get("state"), {"connected", "offline", "pending", "revoked"}),
+            "mode": label(access.get("mode"), {"manual", "draft", "auto"}),
+            "grants": {key: key in granted if isinstance(granted, list) else None
+                       for key in ("direct", "group", "proactive_direct")},
+            "owner_bound": bool(item.get("owner_uid")) if "owner_uid" in item else None,
+            "last_sync_in_window": in_window(item.get("last_sync"), start, stop)
+            if numeric(item.get("last_sync")) else None,
+        } | flags(item, ("enabled",)))
+    rows = records(data["conversations"])
+    updated = cohort(rows, "updated_at", start, stop)
+
+    def by_latest(items):
+        return dict(Counter(source_key(row, "channel", "last_source_kind") for row in items))
+
+    return {"channels": channels, "visible_conversations_by_last_source": by_latest(rows),
+            "conversations_last_updated_in_window_by_last_source": by_latest(updated)}
+
+
+def fault_summary(data, start, stop):
+    # The mailbox returns current incident states, not an append-only event log.
+    rows = records(data)
+    updated = cohort(rows, "updated_at", start, stop)
+    mail = [object_value(r["mail"]) for r in rows if r.get("mail") is not None]
+    notifications = [r for r in cohort(mail, "notified_at", start, stop)
+                     if label(r.get("decision"), NOTICE_RECEIPTS) in NOTICE_RECEIPTS]
+    return {
+        "returned": len(rows), "route_limit": 50, "possibly_truncated": len(rows) >= 50,
+        "open_in_sample": sum("closed_at" in r and r["closed_at"] is None for r in rows),
+        "current_states": dict(Counter(label(r.get("state"), FAULT_STATES) for r in rows)),
+        "states_updated_in_window": dict(Counter(label(r.get("state"), FAULT_STATES) for r in updated)),
+        "stages_updated_in_window": dict(Counter(label(r.get("stage"), {"sync", "read", "prepare", "submit"})
+                                                for r in updated)),
+        "without_mail_receipt": len(rows) - len(mail),
+        "current_mail_decisions": dict(Counter(label(r.get("decision"), MAIL_DECISIONS) for r in mail)),
+        "mail_received_in_window": len(cohort(mail, "received_at", start, stop)),
+        "mail_read_in_window": len(cohort(mail, "read_at", start, stop)),
+        "notice_receipts_in_window": dict(Counter(
+            label(r.get("target"), NOTICE_TARGETS) + "/" + r["decision"] for r in notifications
+        )),
     }
 
 
@@ -253,7 +347,7 @@ class Reader:
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
         self.checks = {}
 
-    def check(self, name, path, project):
+    def check(self, name, path, project, *, optional=False):
         started = time.monotonic()
         try:
             with self.opener.open(Request(self.base + path, headers=self.headers, method="GET"),
@@ -265,6 +359,8 @@ class Reader:
             result = {"ok": True, "summary": project(data)}
         except HTTPError as error:
             result = {"ok": False, "failure": "http", "http_status": error.code}
+            if optional and error.code == 404:
+                result = {"ok": True, "available": False, "http_status": 404, "summary": None}
             error.close()
         except (URLError, OSError, TimeoutError):
             result = {"ok": False, "failure": "transport_or_timeout"}
@@ -306,6 +402,9 @@ def collect(reader, start, stop, *, day=None, private=False):
                          lambda d: dynamic_summary(d, initial_scope, start, stop, state))
         if private:
             reader.check("private_drafts", op + "/messages", lambda d: private_summary(d, initial_scope, start, stop))
+            reader.check("social_access", op + "/social", lambda d: social_summary(d, start, stop), optional=True)
+            reader.check("fault_letters", "/api/v1/agent/fault-letters?limit=50",
+                         lambda d: fault_summary(d, start, stop), optional=True)
         if day is not None:
             reader.check("business_day_discovery", op + f"/discovery/history?day={day.isoformat()}&page_size=1",
                          lambda d: day_summary(d, day, ("videos", "watched", "fully_read", "partial", "replied", "skipped", "replies", "failed")))
