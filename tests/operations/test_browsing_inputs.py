@@ -678,6 +678,15 @@ async def test_interrupted_read_resumes_at_unfinished_chunk(browsing):
     with pytest.raises(ConnectionError):
         await browsing.decisions._content_decisions(value, row, {"lock_wait_seconds": 0})
     assert len(browsing.store.all("SELECT * FROM browsing_read_progress")) == 1
+    checkpoint, = browsing.store.all(
+        "SELECT feedback FROM operation_continuations WHERE state='checkpoint' AND parent_round_id=?",
+        (row["id"],),
+    )
+    diagnostic = json.loads(checkpoint["feedback"])
+    assert diagnostic["kind"] == "interrupted" and diagnostic["error_type"] == "ConnectionError"
+    assert diagnostic["site"]["module"].startswith("tuber_studio.")
+    assert diagnostic["site"]["function"] and diagnostic["site"]["line"] > 0
+    assert "network disconnected" not in checkpoint["feedback"]
 
     async def resumed(messages, schema, *, max_tokens):
         if schema["title"] == "ContinuationDecision":

@@ -36,6 +36,19 @@ from .receipt_checks import same_unresolved_check
 continuation_context = ContextVar("operation_continuation_context", default=None)
 
 
+def _interruption_site(error):
+    """Keep the last project call site, without arguments, local paths or exception text."""
+    trace = error.__traceback__
+    site = None
+    while trace is not None:
+        frame = trace.tb_frame
+        module = frame.f_globals.get("__name__", "")
+        if isinstance(module, str) and module.startswith("tuber_studio."):
+            site = {"module": module, "function": frame.f_code.co_name, "line": trace.tb_lineno}
+        trace = trace.tb_next
+    return site
+
+
 def continuation_messages(messages):
     row = continuation_context.get()
     if row is None:
@@ -758,6 +771,8 @@ class ContinuationCoordinator:
             return ContinuationResult("checkpoint", continuation_id=identity)
         except Exception as error:
             feedback = {"kind": "interrupted", "error_type": type(error).__name__}
+            if site := _interruption_site(error):
+                feedback["site"] = site
             if isinstance(error, httpx.HTTPStatusError):
                 status = error.response.status_code
                 feedback.update(http_status=status, message=f"推理请求返回 HTTP {status}，已保存当前生成检查点")
