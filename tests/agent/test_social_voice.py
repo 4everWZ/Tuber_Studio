@@ -89,7 +89,11 @@ async def test_manual_inbox_asr_once_then_silk_send_and_restart(voices, monkeypa
     assert message.voice and message.text == "听得到吗？" and message.duration_ms == source.duration_ms
     assert s.secrets.read(s.message(mid)["context"]) == {"token": "reply-secret"}
     assert "sensitive" not in view.model_dump_json()
-    s.mark(mid, "blocked", "起草失败")
+    with monkeypatch.context() as patch:
+        patch.setattr(s, "decide", AsyncMock(side_effect=RuntimeError("unavailable")))
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await s.draft(key, mid)
+    assert s.message(mid)["state"] == "manual"
     s = SocialService(runtime)
     wire.result = "timeout"
     request = Send(request_id="one", voice=True, reply_to=mid, text="听得到。")
@@ -110,6 +114,21 @@ async def test_manual_inbox_asr_once_then_silk_send_and_restart(voices, monkeypa
     wire.readback = AsyncMock(return_value={"state": "verified", "receipt": "stamp"})
     await s.recheck(out.id)
     assert s.thread(key).messages[-1].state == "verified" and len(wire.calls) == 1
+
+
+async def test_retry_after_automatic_generation_failure_preserves_source_guards(voices):
+    runtime, s, wire = voices
+    set_access(s, mode="draft", capabilities=CAPS)
+    runtime.operations.configure({"enabled": True}, account_id=s.scope()[0], character=runtime.character)
+    s.decide = AsyncMock(side_effect=RuntimeError("unavailable"))
+    key, mid = receive(s, audio())
+    await s.process(mid)
+    assert s.message(mid)["state"] == "manual" and not s.pending() and not wire.calls
+    t, a = s.conversation(key)
+    assert s.source(t, a, mid)["text"]
+    s.mark(mid, "blocked")
+    with pytest.raises(ValueError, match="原消息"):
+        s.source(t, a, mid)
 
 
 async def test_scope_and_revocation_stop_media_before_observation_or_sending(voices):

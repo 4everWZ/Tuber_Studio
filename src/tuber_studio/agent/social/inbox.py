@@ -182,7 +182,18 @@ class Inbox:
             if caps(a).mode == "manual":
                 self.mark(mid, "manual", "等待手动处理")
                 return
-            await self.draft(t["id"], mid, automatic=True)
+            try:
+                await self.draft(t["id"], mid, automatic=True)
+            except (ValueError, SessionExpired):
+                raise
+            except Exception:
+                # A failed generation can be handled manually. Never reset a later
+                # draft, uncertain submission, or a concurrent authorization block.
+                self.store.execute(
+                    "UPDATE social_messages SET state='manual',reason='起草未完成，请人工核对' "
+                    "WHERE id=? AND state='processing'",
+                    (mid,),
+                )
         except (ValueError, SessionExpired):
             self.store.execute(
                 "UPDATE social_messages SET state='blocked',reason='条件已变化，请核对后手动处理' WHERE id=? AND state='processing'",
