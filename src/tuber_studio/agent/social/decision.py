@@ -7,10 +7,12 @@ from ...core.identity import without_model_identity
 from ...core.models import content_hash
 from ...core.skill_plugins import OwnerTurn, execute_command, matching_commands
 from ...core.store import dump
+from ...core.turns import model_request_guard
 from ...persona.assets.meme_selection import curation_intent
 from ...persona.interaction import Interaction
 from ...persona.self_model import build_self_model_system_message
 from .accounts import caps
+from .history import dialogue, history_before, prepare_decision
 from .models import Decision, Send
 from .threads import require_scope
 
@@ -34,11 +36,9 @@ class Decisions:
         )
         async with self.runtime.offline_generation("background" if "outreach" in payload else "direct"):
             with without_model_identity():
-                output = await self.runtime.operation_llm.generate_json(
-                    [message, {"role": "user", "content": dump(payload)}],
-                    Decision.model_json_schema(),
-                    max_tokens=768,
-                )
+                schema = Decision.model_json_schema()
+                messages = await prepare_decision(self.runtime, message, payload, schema, 768)
+                output = await self.runtime.operation_llm.generate_json(messages, schema, max_tokens=768)
         return Decision.model_validate(output)
 
     async def choose(self, t, a, payload, audit, *, event, manual=False):
@@ -68,7 +68,9 @@ class Decisions:
         payload["interaction"] = service.context(**params)
         if options.candidates:
             payload["memes"] = [item.model_dump(exclude={"url"}) for item in options.candidates]
-        decision = Decision.model_validate(await self.decide(payload))
+        with model_request_guard(lambda: self.check_audit(t, a, audit)):
+            self.check_audit(t, a, audit)
+            decision = Decision.model_validate(await self.decide(payload))
         self.check_audit(t, a, audit)
         image = decision.action in ("meme", "reply_meme")
         if image and decision.meme_id not in {item.meme_id for item in options.candidates}:
@@ -102,6 +104,10 @@ class Decisions:
             self.runtime.private_sharing.validate(audit["sharing"], self.runtime.character)
         if audit.get("linked_sources") and self.contact_memory(t)[1] != audit["linked_sources"]:
             raise ValueError("联系人私聊共享授权已失效，请重新生成")
+        if stamp := audit.get("history"):
+            history, _, _ = history_before(self, t, a, stamp["before"])
+            if content_hash(history) != stamp["revision"]:
+                raise ValueError("会话原文或送达记录已变化，请重新生成")
         self.runtime.world_state.validate_story(audit)
         if audit.get("owner_binding") and audit["owner_binding"] != a["binding"]:
             raise ValueError("号主身份已变化")
@@ -113,26 +119,14 @@ class Decisions:
             character["id"], self.scope()[0], public=True
         )
         audit = {"revision": self.guard_key(t, a), "fictional_life": story_audit}
-        # A previous reply derived from private memory must not resurrect that memory after withdrawal.
-        recent = self.store.all(
-            """SELECT direction,sender,text FROM social_messages
-            WHERE thread=? AND rowid<? AND text<>'' AND
-            ((direction='in' AND state NOT IN ('blocked','command')) OR
-             (direction='out' AND state='verified' AND
-                 json_extract(NULLIF(audit,''),'$.sharing') IS NULL AND
-                 json_extract(NULLIF(audit,''),'$.linked_sources') IS NULL AND
-                 json_extract(NULLIF(audit,''),'$.owner_binding') IS NULL AND
-                 json_extract(NULLIF(audit,''),'$.fictional_life') IS NULL))
-            ORDER BY rowid DESC LIMIT 16""",
-            (t["id"], m["seq"]),
-        )
+        recent, audit["history"] = dialogue(self, t, a, m)
         payload = {
             "scope": t["scope"],
             "addressed": m["mentioned"] or t["scope"] == "direct",
             "sender": {"id": m["sender"], "name": m["name"], "owner": owner},
             "relationship": self.actor_view(t, a, m["sender"]),
             "story": story,
-            "conversation": list(reversed(recent)),
+            "conversation": recent,
             "input": m["text"],
             "voice_transcript": bool(m["voice"]),
             "quoted": bool(m["quote"]),
