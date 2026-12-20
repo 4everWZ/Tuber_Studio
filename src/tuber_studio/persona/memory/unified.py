@@ -13,7 +13,7 @@ from pydantic import Field, StringConstraints, ValidationError
 from ...core.agent_types import VALID_MEMORY_SCOPES, MemoryItem, MemoryScope, parse_memory_scope
 from ...core.models import StrictModel, tool_function
 from .daily.models import contains_memory_credential
-from .legacy_saved import migrate_legacy_memories
+from .legacy_saved import migrate_legacy_memories_into
 from .saved_visibility import PRIVATE_SESSION_SOURCE, install_saved_visibility, quarantined_saved_ids, unavailable_saved_ids
 
 DEFAULT_MEMORY_LIMIT = 100
@@ -934,6 +934,10 @@ def execute_saved_memory_tool(
     )
 
 
+
+
+def migrate_legacy_memories(store, *, unified=None):
+    return migrate_legacy_memories_into(store, lambda: unified or UnifiedMemoryStore(store))
 
 
 __all__ = [

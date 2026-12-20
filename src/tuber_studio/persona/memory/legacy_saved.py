@@ -10,14 +10,12 @@ from .live_receipts import private_live_grounded_sql
 from .sources import has_table
 
 
-def migrate_legacy_memories(store, *, unified: UnifiedMemoryStore | None = None) -> int:
+def migrate_legacy_memories_into(store, resolve_target) -> int:
     """Explicit one-time idempotent migration from legacy tables into `memories` (legacy tables remain read-only)."""
-    from .unified import UnifiedMemoryStore
-
     state = store.get("unified_memories_migrated_v1")
     if isinstance(state, dict) and state.get("version") == 1:
         return 0
-    target = unified or UnifiedMemoryStore(store)
+    target = resolve_target()
     migrated = 0
     if has_table(store.db, "daily_highlights"):
         cols = {row[1] for row in store.db.execute("PRAGMA table_info(daily_highlights)")}
