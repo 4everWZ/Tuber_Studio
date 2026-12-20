@@ -13,6 +13,8 @@ from ...agent.api.tasks import (
     GoalStop,
     TaskControl,
     TaskCreate,
+    TaskBudgetUpdate,
+    ChildCreate,
     attach_workbench_task_extensions,
 )
 from ...agent.chat.lookup.dynamic_publication import approval_image
@@ -131,6 +133,7 @@ def register_task_routes(app, tasks, require_admin) -> None:
                     video_selection=body.video_selection,
                     allow_code=body.allow_code,
                     browser_sources=body.browser_sources,
+                    subagent_budget=body.subagent_budget,
                 )
             )
         except ValueError as error:
@@ -139,6 +142,30 @@ def register_task_routes(app, tasks, require_admin) -> None:
     @app.get(prefix + "/tasks/{identity}", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def get(identity: UUID):
         return detail(visible(identity))
+
+    @app.post(prefix + "/tasks/{identity}/subagent-budget", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def subagent_budget(identity: UUID, body: TaskBudgetUpdate):
+        parent = visible(identity)
+        if parent["revision"] != body.revision:
+            raise HTTPException(409, "父任务修订已变化，请刷新")
+        try:
+            async with tasks.controls:
+                tasks.subagents.configure(parent, body.budget)
+        except (ValueError, PermissionError) as error:
+            raise HTTPException(409, str(error)) from error
+        return detail(visible(identity))
+
+    @app.post(prefix + "/tasks/{identity}/subagents", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def add_subagent(identity: UUID, body: ChildCreate):
+        parent = visible(identity)
+        if parent["revision"] != body.revision:
+            raise HTTPException(409, "父任务修订已变化，请刷新")
+        try:
+            async with tasks.controls:
+                tasks.subagents.create_batch(parent, [body.child], step_id=str(body.request_id), manual=True)
+            return detail(visible(identity))
+        except (ValueError, PermissionError) as error:
+            raise HTTPException(409, str(error)) from error
 
     @app.get(
         prefix + "/tasks/{identity}/approval/{step_id}/dynamics/{post_id}/images/{index}",

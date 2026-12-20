@@ -56,6 +56,7 @@ class GenerationReservation:
     output_tokens: int
     conservative_input: bool = False
     settled: bool = False
+    reference: object = None
 
 
 class GenerationMeter:
@@ -78,10 +79,10 @@ class GenerationMeter:
             or output_tokens < 1
         ):
             raise ValueError("模型生成预算无效")
-        self.repository.reserve_budget(
+        reference = self.repository.reserve_budget(
             self.round_id, model_calls=1, input_tokens=input_tokens, output_tokens=output_tokens
         )
-        return GenerationReservation(self, input_tokens, output_tokens, conservative_input)
+        return GenerationReservation(self, input_tokens, output_tokens, conservative_input, reference=reference)
 
 
 def reserve_generation(input_tokens, output_tokens, *, conservative_input=False):
@@ -89,6 +90,14 @@ def reserve_generation(input_tokens, output_tokens, *, conservative_input=False)
     return (
         meter.reserve(input_tokens, output_tokens, conservative_input=conservative_input) if meter else None
     )
+
+
+def release_generation(reservation):
+    """Release a durable task reservation only for a proven non-admitted request."""
+    if reservation and not reservation.settled:
+        if release := getattr(reservation.meter.repository, "release_request", None):
+            release(reservation.meter.round_id, reservation.reference)
+            reservation.settled = True
 
 
 async def budgeted_call(provider, callback, messages, *, max_tokens, input_tokens=None):
@@ -146,6 +155,11 @@ def settle_generation(reservation, usage):
         raise ValueError("模型输出计量超出父轮预占预算")
     # Native counts already came from the real tokenizer. Remote input admission
     # uses the declared context ceiling until the service returns actual usage.
+    if durable_settle := getattr(reservation.meter.repository, "settle_request", None):
+        durable_settle(reservation.meter.round_id, reservation.reference,
+                       prompt if reservation.conservative_input else reservation.input_tokens, completion)
+        reservation.settled = True
+        return
     if reservation.conservative_input and prompt is not None:
         reservation.meter.repository.settle_input(
             reservation.meter.round_id, reservation.input_tokens, prompt

@@ -9,7 +9,7 @@ from collections import OrderedDict
 from ...core.config import chat_profile, operation_profile
 from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.identity import provider_identity_messages
-from ...core.meter import reserve_generation, settle_generation
+from ...core.meter import release_generation, reserve_generation, settle_generation
 from ...core.turns import defer_background_request, mark_model_request, prepare_model_request
 from .http_api import (
     InferenceBudgetExceeded,
@@ -199,7 +199,7 @@ class APIProvider:
         return min(thinking_budget(output), self.config.get("thinking_token_limit", output))
 
     async def _complete(self, messages, *, budget, summary=False, probe=False, schema=None,
-                        on_content=None, temperature=None, enable_thinking=None):
+                        on_content=None, temperature=None, enable_thinking=None, generation_reservation=None):
         thinking = self._thinking(enable_thinking)
         payload = self.chat_payload(messages, enable_thinking=thinking, schema=schema)
         payload.update(max_tokens=budget, stream=False)
@@ -221,7 +221,7 @@ class APIProvider:
                 self.capacity_window - budget, budget, conservative_input=True
             )
             if probe
-            else None
+            else generation_reservation
         )
         mark_model_request()
         timeout = self.config.get("compaction_timeout_seconds" if summary else "prefill_timeout_seconds", 600)
@@ -233,11 +233,16 @@ class APIProvider:
                     break
                 except InferenceQueueBusy as busy:
                     if time.monotonic() + busy.retry_after > deadline or not await defer_background_request(busy.retry_after):
+                        release_generation(reservation)
                         raise
         else:
-            async with self.client.stream("POST", "chat/completions", json=chat_stream_payload(payload),
-                                          timeout=timeout) as response:
-                data = await read_chat_stream(response, on_content)
+            try:
+                async with self.client.stream("POST", "chat/completions", json=chat_stream_payload(payload),
+                                              timeout=timeout) as response:
+                    data = await read_chat_stream(response, on_content)
+            except InferenceQueueBusy:
+                release_generation(reservation)
+                raise
         choices = data.get("choices")
         if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
             raise ValueError("API未返回唯一完整回答")
@@ -335,7 +340,7 @@ class APIProvider:
         if count + budget > self.capacity_window:
             raise ContextWindowExceeded("API压缩输入超窗")
         reservation = self._reserve_counted(count, budget)
-        content, _ = await self._complete(messages, budget=budget, summary=True)
+        content, _ = await self._complete(messages, budget=budget, summary=True, generation_reservation=reservation)
         if not content.strip():
             raise IncompleteCompaction("API摘要为空；原上下文保留")
         settle_generation(reservation, self.last_usage)
@@ -360,7 +365,7 @@ class APIProvider:
             raise ContextWindowExceeded("输入超出API窗口预算；禁止静默丢弃历史")
         reservation = self._reserve_counted(count, budget)
         content, _ = await self._complete(
-            messages, budget=budget, schema=schema, enable_thinking=enable_thinking
+            messages, budget=budget, schema=schema, enable_thinking=enable_thinking, generation_reservation=reservation
         )
         reply = validate_reply(content, character, event_id, source_text)
         settle_generation(reservation, self.last_usage)
@@ -416,7 +421,7 @@ class APIProvider:
         reservation = self._reserve_counted(count, max_tokens)
         content, actual = await self._complete(
             messages, budget=max_tokens, on_content=on_content, temperature=temperature,
-            enable_thinking=thinking,
+            enable_thinking=thinking, generation_reservation=reservation,
         )
         if actual + max_tokens > self.capacity_window:
             raise ContextWindowExceeded("API文本实际计量超窗；未采用结果")
@@ -505,7 +510,7 @@ class APIProvider:
         reservation = self._reserve_counted(count, max_tokens)
         content, actual = await self._complete(messages, budget=max_tokens, schema=schema,
                                                on_content=on_content, temperature=temperature,
-                                               enable_thinking=enable_thinking)
+                                               enable_thinking=enable_thinking, generation_reservation=reservation)
         if actual + max_tokens > self.capacity_window:
             raise ContextWindowExceeded(f"结构化实际输入 {actual} tokens，分配输出 {max_tokens} tokens，"
                                         f"有效窗口 {self.capacity_window} tokens。")

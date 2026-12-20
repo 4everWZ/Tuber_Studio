@@ -26,6 +26,8 @@ class CreativeWorkspace:
         store.execute("CREATE INDEX IF NOT EXISTS agent_tasks_goal ON agent_tasks(creative_goal_id)")
 
     def promote(self, task):
+        if isinstance(task.get("plan"), dict) and task["plan"].get("backend") == "subagent":
+            raise ValueError("子代理不能独立成为长期目标")
         if task["creative_goal_id"] and task["creative_goal_id"] != task["id"]:
             raise ValueError("这次执行已属于另一个目标")
         with self.store.db as database:

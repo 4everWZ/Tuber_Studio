@@ -11,6 +11,7 @@ import { DynamicPublicationApproval } from "./DynamicPublicationApproval";
 import { GoalEventsList } from "./GoalEventsList";
 import { GoalFollowupForm } from "./GoalFollowupForm";
 import { BrowserTaskCreateForm, TaskBrowserPanel } from "./TaskBrowserPanel";
+import { TaskSubagentPanel } from "./TaskSubagentPanel";
 import {
   calmChatMessage,
   createRequestId,
@@ -1254,7 +1255,10 @@ export function TaskActivityDrawer({
           ))}
         </ol>
 
-        {task.can_control !== false &&
+        <TaskSubagentPanel key={`${task.id}:${task.revision}`} task={task} onUpdated={(updated) => setTaskDetail((current) => current?.id === updated.id ? updated : current)}
+          onOpenTask={(id) => onSelectView(id, "activity")} />
+
+        {!task.parent_task && task.can_control !== false &&
           (subView.kind === "steer" ? (
             <form
               className="chat-task-steer"
@@ -1320,11 +1324,11 @@ export function TaskActivityDrawer({
         <GoalFollowupForm goal={goal} onEditingChange={setNestedEditing} />
         <GoalEventsList goal={goal} onEditingChange={setNestedEditing} />
 
-        {!goal ? (
+        {!goal && !task.parent_task ? (
           <button type="button" disabled={formBusy} onClick={() => void promoteGoal(task.id)}>
             设为长期创作目标
           </button>
-        ) : (
+        ) : goal ? (
           <>
             <h3>{goal.title}</h3>
             <p className="hint">{goal.closed ? "长期目标已结束" : "长期目标 · 执行记录"}</p>
@@ -1363,7 +1367,7 @@ export function TaskActivityDrawer({
               </>
             )}
           </>
-        )}
+        ) : null}
 
         {artifact && (
           <section className="chat-task-result">
@@ -1436,7 +1440,7 @@ export function TaskActivityDrawer({
           </section>
         )}
 
-        <TaskBrowserPanel
+        {!task.parent_task && <TaskBrowserPanel
           task={task}
           isOpen={false}
           onOpen={() => {
@@ -1444,7 +1448,7 @@ export function TaskActivityDrawer({
             setSubView({ kind: "browser_panel" });
           }}
           onClose={() => setSubView({ kind: "main" })}
-        />
+        />}
 
         {approvalStep && approval && (
           approval.kind === "dynamic_publication" ? (

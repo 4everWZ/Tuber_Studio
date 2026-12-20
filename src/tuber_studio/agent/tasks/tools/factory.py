@@ -335,6 +335,10 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
             return TaskDecision.model_validate(await request_json(messages, schema))
 
     tasks = TaskRuntime(store, scope, decide, make_plan)
+    tasks.subagents.output_limit = lambda: runtime.settings.responses_config["max_output_tokens"]
+    tasks.subagents.release_context = lambda identity, scope, revision: runtime.operation_context.release_task_transcript(
+        identity, scope, revision,
+    )
     if (dynamics := getattr(browsing, "dynamics", None)) is not None:
         tasks.recall_dynamics = dynamics
     tasks.model_context = model_context
@@ -659,9 +663,9 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
 
     for name, tool in {
         "web_search": Tool("检索公开网页，返回候选网址。", Search, web_search, parallel_read=True, reusable=True,
-                           foreground_read=True),
+                           foreground_read=True, public_subagent_read=True),
         "web_page": Tool("读公开 HTTPS 网页并返回带来源的摘录。", WebFetchRequest, web_page,
-                         parallel_read=True, reusable=True, foreground_read=True),
+                         parallel_read=True, reusable=True, foreground_read=True, public_subagent_read=True),
         "bilibili_owner": Tool("读取当前角色绑定的 B 站号主公开主页。", StrictModel, owner, foreground_read=True),
         "operating_account": Tool("读取角色在工坊运营时使用的 B 站账号，包含已核验昵称、数字 UID 和主页。",
                                   StrictModel, operating_account, foreground_read=True),

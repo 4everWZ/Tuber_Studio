@@ -82,6 +82,8 @@ class PrivateBrowser:
         if not task or not self.tasks.can_control(task):
             self.readers.release(identity, force=True)
             raise LookupError("当前授权下找不到任务")
+        if (coordinator := getattr(self.tasks, "subagents", None)) and coordinator.child(identity):
+            raise LookupError("子代理仅能使用父任务分配的公开只读工具")
         return task
 
     def session(self, task):

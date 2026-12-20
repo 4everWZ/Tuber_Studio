@@ -16,6 +16,7 @@ from ..goals.events import attach_goal_events
 from ..goals.followups import attach_goal_followups
 from ..memory_organizer import recall as recall_memory
 from ..tasks.runtime import Tool
+from ..tasks.subagents import ChildSpec, TaskBudget
 from ..tasks.tools import create_task_runtime as _create_base_task_runtime
 
 
@@ -40,6 +41,7 @@ class TaskCreate(StrictModel):
     allow_code: bool = Field(default=False, strict=True)
     browser_sources: list[str] | None = Field(default=None, min_length=1, max_length=6)
     video_selection: VideoSelection | None = None
+    subagent_budget: TaskBudget | None = None
 
     @field_validator("goal")
     @classmethod
@@ -56,6 +58,17 @@ class TaskControl(StrictModel):
     step_id: UUID | None = None
     video_selection: VideoSelection | None = None
     selected_ids: list[PositiveInt] | None = Field(default=None, min_length=1)
+
+
+class TaskBudgetUpdate(StrictModel):
+    revision: int = Field(ge=1, strict=True)
+    budget: TaskBudget
+
+
+class ChildCreate(StrictModel):
+    request_id: UUID
+    revision: int = Field(ge=1, strict=True)
+    child: ChildSpec
 
 
 class EditionEdit(StrictModel):

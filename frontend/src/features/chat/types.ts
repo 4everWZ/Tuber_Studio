@@ -205,6 +205,38 @@ export interface AgentTask {
   steps: AgentTaskStep[];
   creative_goal?: CreativeGoal | null;
   artifact?: CreativeEdition | null;
+  parent_task?: { id: string; revision: number };
+  subagent_budget?: SubagentBudget;
+  earlier_subagents?: Array<SubagentItem & { parent_revision: number }>;
+}
+
+export interface TaskBudget {
+  model_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface SubagentItem {
+  id: string;
+  goal: string;
+  status: string;
+  revision: number;
+  message?: string;
+  budget: TaskBudget;
+  used: TaskBudget;
+  released: boolean;
+  read_tools: string[];
+}
+
+export interface SubagentBudget {
+  caps: TaskBudget;
+  used: TaskBudget;
+  reserved: TaskBudget;
+  unconfirmed_usage?: { requests: number; input_tokens: number; output_tokens: number };
+  available: TaskBudget;
+  read_tools: string[];
+  source_steps: Array<{ id: string; tool: string; label: string }>;
+  children: SubagentItem[];
 }
 
 export interface AgentTaskActivityResponse {

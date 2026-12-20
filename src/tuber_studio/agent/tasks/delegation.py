@@ -28,6 +28,7 @@ from .delivery import (
 )
 from .public_sources import restriction_messages
 from .video_scope import permits, scoped_video_step, video_binding
+from .subagents import ChildBatch
 
 
 class Clarification(StrictModel):
@@ -134,12 +135,34 @@ def visible_steps(runtime, task):
                 continue
         if step["tool"] == "delegate_text" and not set(step["arguments"]["sources"]) <= evidence_index(context).keys():
             continue
+        if step["tool"] == "spawn_subagents" and getattr(runtime, "subagents", None):
+            step = runtime.subagents.visible_batch(task, step)
         context.append(step)
     if hasattr(runtime, "unread_web_addresses") and any(s["tool"] in {"web_page", "inspect_video"} for s in context):
         pages = runtime.unread_web_addresses(task["goal"], ())
         if pages:
             context[0] = context[0] | {"provided_page_urls": pages}
+    if coordinator := getattr(runtime, "subagents", None):
+        context.extend(coordinator.parent_receipts(task))
     return context
+
+
+def allowed_task_tools(runtime, task, context=None):
+    """The same existing tool profile is used by the parent and its child grants."""
+    source = visible_steps(runtime, task) if context is None and isinstance(task.get("plan"), dict) else (context or [])
+    available = private_tools(runtime.tools, source)
+    brief = (task.get("plan") or {}).get("delegation_brief", {}) if isinstance(task.get("plan"), dict) else {}
+    profile, read_tools = brief.get("profile"), brief.get("read_tools")
+    if profile in TASK_TOOL_PROFILES:
+        profile_names = set(TASK_TOOL_PROFILES[profile])
+        names = profile_names & set(read_tools) if read_tools else profile_names
+    elif read_tools is not None:
+        names = set(read_tools)
+        if _wants_video_production(task):
+            names.update(_VIDEO_PRODUCTION_TOOLS)
+    else:
+        names = set(available)
+    return {name: tool for name, tool in available.items() if name in names and name not in {"recall_memory", "delegate_task"}}
 
 
 # Schema builder delegates to core.models.tool_function.
@@ -452,23 +475,7 @@ async def _advance_impl(runtime, task):
     if client is None:
         runtime._save(task, status="waiting", due=time.time() + 30, message="等待后台 Responses 服务连接。")
         return
-    all_private = private_tools(runtime.tools, context)
-    allowed = all_private
-    brief = task["plan"].get("delegation_brief") or {}
-    profile = brief.get("profile")
-    read_tools = brief.get("read_tools")
-    if profile in TASK_TOOL_PROFILES:
-        profile_names = set(TASK_TOOL_PROFILES[profile])
-        allowed_names = profile_names & set(read_tools) if read_tools else profile_names
-        allowed = {name: all_private[name] for name in allowed_names if name in all_private}
-    elif read_tools is not None:
-        allowed = {name: all_private[name] for name in read_tools if name in all_private}
-        if _wants_video_production(task):
-            for tool_name in _VIDEO_PRODUCTION_TOOLS:
-                if tool_name in all_private:
-                    allowed[tool_name] = all_private[tool_name]
-    allowed.pop("recall_memory", None)
-    allowed.pop("delegate_task", None)
+    allowed = allowed_task_tools(runtime, task, context)
     if browser:
         allowed = browser.menu(task, allowed)
     tools = [function(name, tool.description, tool.arguments) for name, tool in allowed.items()]
@@ -513,7 +520,22 @@ async def _advance_impl(runtime, task):
             if tool["name"] == "delegate_text":
                 tool["parameters"]["properties"]["sources"]["items"]["enum"] = list(evidence)
     tools.extend([submission, function("ask_owner", "向对方询问完成任务还缺少的资料。", Clarification)])
+    coordinator = getattr(runtime, "subagents", None)
+    if coordinator and coordinator.spawn_available(task) and not browser:
+        tool = function("spawn_subagents", "从父任务已获准的总预算中分派独立、公开只读的子任务。子任务会交回结论和证据，不对外发送。", ChildBatch)
+        fields = tool["parameters"]["properties"]["children"]["items"]["properties"]
+        if tool_names := sorted(coordinator.eligible_tools(task)):
+            fields["read_tools"]["items"]["enum"] = tool_names
+        else:
+            fields["read_tools"]["maxItems"] = 0
+        if source_ids := coordinator.available_source_steps(task):
+            fields["source_steps"]["items"]["enum"] = source_ids
+        else:
+            fields["source_steps"]["maxItems"] = 0
+        tools.append(tool)
     history = nomination_input(task, evidence, context) if nominate else model_input(task, context)
+    if coordinator and (budget := coordinator.snapshot(task)):
+        history.insert(2, {"role": "user", "content": dump({"task_resource_budget": budget["available"]})})
     if runtime.scope() != task["scope"]:
         return
     if context_for_model := getattr(runtime, "model_context", None):
@@ -529,6 +551,8 @@ async def _advance_impl(runtime, task):
             choice = {"type": "function", "name": options[0]["name"]}
     try:
         binding = {"studio_task": task} if getattr(client, "_accepts_studio_task", False) else {}
+        if coordinator and (output := coordinator.parent_output(task)) is not None:
+            binding["max_output_tokens"] = output
         reply = await client(input=history, tools=options, tool_choice=choice, **binding)
     except EmptyResponseTurn as error:
         if runtime.scope() == task["scope"]:
@@ -592,6 +616,18 @@ async def _advance_impl(runtime, task):
         restriction = restriction_messages(current)
         runtime._save(task, status="needs_input", message="\n".join(filter(None, (restriction, question))))
         return
+    if name == "spawn_subagents" and len(calls) == 1:
+        call = calls[0]
+        children = ChildBatch.model_validate(call.arguments).children
+        step_id = str(uuid5(UUID(task["id"]), f"{task['revision']}:{call.call_id}"))
+        try:
+            coordinator.create_batch(task, children, step_id=step_id, call_id=call.call_id, response_id=reply.id)
+        except ValueError as error:
+            runtime._save(task, status="queued", due=time.time(), steps=[*task["steps"], {
+                "id": step_id, "revision": task["revision"], "tool": name, "arguments": call.arguments,
+                "call_id": call.call_id, "response_id": reply.id, "invalid_call": True, "result": {"error": str(error)},
+            }])
+        return
     if len(calls) == 1 and name == "submit_materials":
         try:
             product = PrivateDelivery.model_validate(calls[0].arguments)
@@ -616,7 +652,7 @@ async def _advance_impl(runtime, task):
         step = {"id": str(uuid5(UUID(task["id"]), f"{task['revision']}:{call.call_id}")),
                 "call_id": call.call_id, "response_id": reply.id, "revision": task["revision"],
                 "tool": call.name, "arguments": call.arguments}
-        if call.name in {"submit_materials", "ask_owner"}:
+        if call.name in {"submit_materials", "ask_owner", "spawn_subagents"}:
             steps.append(step | {"invalid_call": True, "result": {"error": "须在读取结束后单独提交一次完整候选或问题。"}})
             continue
         tool = allowed[call.name]

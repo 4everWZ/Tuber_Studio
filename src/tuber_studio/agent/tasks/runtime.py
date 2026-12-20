@@ -18,6 +18,7 @@ from uuid import UUID, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.store import dump
+from ...core.meter import GenerationBudgetExceeded
 from ...infra.inference.http_api import InferenceBudgetExceeded, InferenceQueueBusy
 from ...infra.inference.reasoning import current_efforts, effort_scope
 from ..creative.workspace import CreativeWorkspace
@@ -27,6 +28,7 @@ from .delivery import LABELS, DelegationError, deliver_from_receipts, waiting_de
 from .identity import TaskIdentity
 from .public_sources import restriction_messages
 from .task_archive import restore_current, task_fields
+from .subagents import SubagentCoordinator, TaskBudget
 from .video_scope import selection_plan, video_binding
 
 MAX_STEPS = 8
@@ -127,6 +129,7 @@ class Tool:
     foreground_read: bool = False
     select_approval: Callable[[dict, list[int] | None], tuple[dict, bool]] | None = None
     fixed_only: bool = False
+    public_subagent_read: bool = False
 
     async def invoke(self, request, arguments):
         async with asyncio.timeout(None if self.own_deadline else 20):
@@ -175,6 +178,8 @@ class TaskRuntime:
         if self.identity:
             self.identity.install()
         self.workspace = CreativeWorkspace(store)
+        self.subagents = SubagentCoordinator(self)
+        self.subagents.parent_tools = lambda task: task_delegation.allowed_task_tools(self, task)
 
     def register(self, name: str, tool: Tool):
         if name in self.tools:
@@ -216,6 +221,13 @@ class TaskRuntime:
 
     def view(self, task):
         result = {key: task[key] for key in ("id", "goal", "revision", "status", "steps", "message", "due", "updated")}
+        child = self.subagents.child(task["id"])
+        if child:
+            result["parent_task"] = {"id": child["parent_id"], "revision": child["parent_revision"]}
+        elif budget := self.subagents.snapshot(task):
+            result["subagent_budget"] = budget
+        if not child and (earlier := self.subagents.earlier_children(task)):
+            result["earlier_subagents"] = earlier
         if self._pause_request(task) is not None:
             result["pause_requested"] = True
         try:
@@ -235,7 +247,7 @@ class TaskRuntime:
                     elif checkpoint.get("status") == "needs_reconciliation":
                         result.update(message=checkpoint["reason"] + "；原提交待核对。")
                     break
-        if result["status"] == "completed" and not task_delegation.uses_responses(task):
+        if result["status"] == "completed" and not child and not task_delegation.uses_responses(task):
             verified, result["message"] = self._deliver(task)
             if not verified:
                 result["status"] = "failed"
@@ -271,7 +283,7 @@ class TaskRuntime:
         # Only legacy deliveries and submissions with a stale grant can change
         # their displayed status in view(). Keep the full checks for those rows.
         scopes, params = self.visible_scopes()
-        restriction = ""
+        restriction = "AND NOT EXISTS (SELECT 1 FROM agent_subagents WHERE agent_subagents.id=agent_tasks.id) "
         if identity is not None:
             restriction = "AND id=? "
             params = (*params, identity)
@@ -290,7 +302,7 @@ class TaskRuntime:
 
     def create(self, identity, goal, *, due=None, source_key=None, creative_goal_id=None, attachments=(),
                video_selection=None, allow_code=False, browser_sources=None, delegation=None, on_create=None,
-               prepared_step=None, read_receipts=()):
+               prepared_step=None, read_receipts=(), subagent_budget=None):
         if ACTIVE_TASK_EXECUTION.get() is not None:
             raise ValueError("两层扁平架构禁止在后台任务内嵌套派发子任务（最大派发深度为 1）")
         scope, now = dump(self.scope()), time.time()
@@ -299,7 +311,8 @@ class TaskRuntime:
             if not project or not self.current(creative_goal_id) or project["closed"]:
                 raise ValueError("长期目标已结束或不可访问")
         selection = selection_plan(video_selection, goal) if video_selection is not None else {}
-        key = dump([source_key, goal, due] + ([selection["video_selection"]] if selection else []))
+        budget_input = [TaskBudget.model_validate(subagent_budget).model_dump()] if subagent_budget is not None else []
+        key = dump([source_key, goal, due] + ([selection["video_selection"]] if selection else []) + budget_input)
         inputs = [{"id": str(uuid5(UUID(identity), f"attachment:{index}")), "revision": 0,
                    "tool": "owner_attachment", "arguments": {}, "result": attachment}
                   for index, attachment in enumerate(attachments)]
@@ -340,6 +353,8 @@ class TaskRuntime:
                 raise ValueError("该请求编号已用于另一项任务")
             if on_create:
                 on_create(database)
+            if subagent_budget is not None:
+                self.subagents.configure(task, subagent_budget, creating=True)
         self.wake.set()
         return task
 
@@ -363,7 +378,7 @@ class TaskRuntime:
         if status == "paused":
             status = json.loads(task["pending_control"])["resume_status"]
         return [item["id"] for item in self._current_steps(task)
-                if "result" not in item and status != "awaiting_approval"
+                if "result" not in item and item["tool"] != "spawn_subagents" and status != "awaiting_approval"
                 and (item["tool"] not in self.tools or self.tools[item["tool"]].stop
                      or (self.tools[item["tool"]].checkpoint_submission and item.get("checkpoint")))]
 
@@ -418,6 +433,11 @@ class TaskRuntime:
             raise ValueError("原任务的执行授权已失效，历史仍可查看；请重新交办")
         if task["revision"] != revision:
             raise ValueError("任务已更新，请刷新后重试")
+        if child := self.subagents.child(identity):
+            if action not in {"pause", "resume", "cancel"}:
+                raise ValueError("子代理重新交办须由父任务分配新修订")
+            if action == "resume" and (not (parent := self.current(child["parent_id"])) or parent["status"] == "paused"):
+                raise ValueError("请先恢复父任务")
         status = task["status"]
         paused = json.loads(task["pending_control"]) if status == "paused" and task["pending_control"] else None
         if task["pending_control"] and not paused:
@@ -449,6 +469,7 @@ class TaskRuntime:
             else:
                 raise ValueError("任务当前无法执行此操作")
             self.wake.set()
+            self.subagents.interrupt_invalid()
             return self.current(identity)
         if action == "approve":
             step = task["steps"][-1] if task["steps"] else None
@@ -534,11 +555,13 @@ class TaskRuntime:
             change.update(status="waiting", message="正在核对关联操作的停止结果。",
                           pending_control=dump({"status": final_status, "message": final_message, "stops": stops}))
         elif pending:
-            change["steps"] = [item for item in task["steps"] if item not in pending]
+            change["steps"] = [self.subagents.ending_batch(item) if item in pending else item for item in task["steps"]
+                               if item not in pending or item["tool"] == "spawn_subagents"]
         updated = self._save(task, **change)
         if not updated:
             raise ValueError("任务已更新，请刷新后重试")
         self.wake.set()
+        self.subagents.interrupt_invalid()
         if running := self.active.get(identity):
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
@@ -660,6 +683,10 @@ class TaskRuntime:
                 query + " WHERE id=? AND revision=? AND updated=?",
                 (*changes.values(), task["id"], task["revision"], task["updated"]),
             ).rowcount == 1
+            if applied:
+                self.subagents.transition(database, task, changes)
+            if self.subagents.child(task["id"]):
+                return applied
             if applied and changes.get("status") == "completed" and changes.get("message"):
                 self.workspace.record_delivery(database, task, changes["message"])
                 if uses:
@@ -703,6 +730,7 @@ class TaskRuntime:
     async def _work(self):
         while True:
             self.wake.clear()
+            self.subagents.invalidate_revoked(self.scope())
             if followups := getattr(self, "followups", None):
                 await followups.tick()
             if events := getattr(self, "goal_events", None):
@@ -715,7 +743,9 @@ class TaskRuntime:
                     "SELECT * FROM agent_tasks WHERE scope=? AND status IN ('queued','running','waiting','scheduled') "
                     "AND due<=? AND (creative_goal_id IS NULL OR NOT EXISTS "
                     "(SELECT 1 FROM creative_goals WHERE id=agent_tasks.creative_goal_id AND closed=1) "
-                    "OR json_extract(pending_control,'$.goal_stop')=1)" + exclusion + " ORDER BY due,created LIMIT ?",
+                    "OR json_extract(pending_control,'$.goal_stop')=1) "
+                    "AND NOT EXISTS (SELECT 1 FROM agent_subagents s WHERE s.parent_id=agent_tasks.id "
+                    "AND s.parent_revision=agent_tasks.revision AND s.released=0)" + exclusion + " ORDER BY due,created LIMIT ?",
                     (dump(self.scope()), time.time(), *occupied, slots),
                 ) if slots else []
                 for row in rows:
@@ -740,15 +770,18 @@ class TaskRuntime:
 
     async def _advance(self, task):
         try:
-            with effort_scope(current_efforts(self.store)["subagent_effort"]):
+            with effort_scope(current_efforts(self.store)["subagent_effort"]), self.subagents.meter(task):
                 if task["pending_control"]:
                     await self._finish_control(task)
                 else:
                     self._validate_reads(task["steps"], task["plan"])
-                    await self._step(task)
+                    if self.subagents.child(task["id"]):
+                        await self.subagents.advance_child(task)
+                    elif not self.subagents.collect(task):
+                        await self._step(task)
         except InferenceQueueBusy as busy:
             fresh = self.executable(task["id"])
-            if fresh and fresh["revision"] == task["revision"]:
+            if fresh and fresh["revision"] == task["revision"] and fresh["status"] != "paused":
                 self._save(fresh, status="waiting", due=time.time() + busy.retry_after,
                            message="等待推理资源，已保存任务进度。")
         except Exception as error:
@@ -758,7 +791,7 @@ class TaskRuntime:
             log.warning("Agent task %s failed: %s in %s:%s (%s)", task["id"], type(error).__name__,
                         Path(site.filename).name, site.lineno, site.name)
             fresh = self.executable(task["id"])
-            if fresh and fresh["revision"] == task["revision"]:
+            if fresh and fresh["revision"] == task["revision"] and fresh["status"] != "paused":
                 try:
                     self._validate_reads(fresh["steps"], fresh["plan"])
                 except ValueError:
@@ -769,9 +802,11 @@ class TaskRuntime:
                 reason = "任务未完成。"
                 if isinstance(error, (DelegationError, InferenceBudgetExceeded)):
                     reason = task_delegation.calm_task_failure(error)
+                elif isinstance(error, GenerationBudgetExceeded):
+                    reason = str(error)
                 elif task_delegation.uses_responses(fresh) and "candidate" in fresh["plan"]:
                     reason = "后台未能完成选材；已保留候选材料，尚未交付。"
-                if task_delegation.uses_responses(fresh):
+                if self.subagents.child(fresh["id"]) or task_delegation.uses_responses(fresh):
                     # Unedited source excerpts can reveal the plot behind a spoiler-free brief.
                     self._save(fresh, status="failed", message=reason)
                 else:
@@ -899,6 +934,8 @@ class TaskRuntime:
             ACTIVE_TASK_EXECUTION.reset(token)
 
     async def _invoke_scoped(self, task, step, context, goal):
+        if not self.subagents.allows_tool(task, step["tool"]):
+            raise PermissionError("子代理工具授权已变化")
         tool = self.tools[step["tool"]]
         try:
             if tool.fixed_only and task["plan"] != {"backend": "fixed"}:

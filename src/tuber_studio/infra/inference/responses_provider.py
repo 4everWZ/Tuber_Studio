@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary
 import httpx
 
 from ...core.errors import ContextWindowExceeded
-from ...core.meter import current_meter, reserve_generation, settle_generation
+from ...core.meter import current_meter, release_generation, reserve_generation, settle_generation
 from ...core.models import ResponsesConfig
 from ...core.sse import event_data
 from ...core.turns import (
@@ -281,9 +281,14 @@ async def generate_image_text(
             data = await response_json(client, "POST", "responses", payload=payload, timeout=timeout)
         except InferenceQueueBusy as error:
             if not await defer_background_request(error.retry_after):
+                release_generation(reservation)
                 raise
             mark_model_request()
-            data = await response_json(client, "POST", "responses", payload=payload, timeout=timeout)
+            try:
+                data = await response_json(client, "POST", "responses", payload=payload, timeout=timeout)
+            except InferenceQueueBusy:
+                release_generation(reservation)
+                raise
         usage = data.get("usage") or {}
         tokens = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens")}
         if any(type(count) is not int or count < 0 for count in tokens.values()):
@@ -304,9 +309,14 @@ async def generate_image_text(
         text, tokens = await _stream_once()
     except InferenceQueueBusy as error:
         if not await defer_background_request(error.retry_after):
+            release_generation(reservation)
             raise
         mark_model_request()
-        text, tokens = await _stream_once()
+        try:
+            text, tokens = await _stream_once()
+        except InferenceQueueBusy:
+            release_generation(reservation)
+            raise
     settle(tokens)
     return text, tokens
 
@@ -470,10 +480,15 @@ class ResponsesClient:
             data = await response_json(self.client, "POST", "responses", payload=payload)
         except InferenceQueueBusy as error:
             if not defer_queue_busy or not await defer_background_request(error.retry_after):
+                release_generation(reservation)
                 raise
             check_model_request()
             mark_model_request()
-            data = await response_json(self.client, "POST", "responses", payload=payload)
+            try:
+                data = await response_json(self.client, "POST", "responses", payload=payload)
+            except InferenceQueueBusy:
+                release_generation(reservation)
+                raise
         usage = data.get("usage") or {}
         settle_generation(reservation, {
             "prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens"),
