@@ -108,6 +108,7 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 `Runtime` 装配 `HeartbeatService`、`HeartbeatStateStore`（`state.py`）与去重冷却总线 `AgentEventBus`（`src/tuber_studio/agent/heartbeat/`）：
 
 - **统一事件总线（`AgentEventBus`）：** 收敛周期后台信号（`tick`、`discovery_health`、`inbox_health`、`dm_health`、`dynamics_health`、`hot_topic`、`video_candidate`）与观看热门话题触发的好奇心公开联网调研（`curiosity_research`），结合内存指纹冷却与 SQLite `agent_heartbeat_dedup` 7 天持久去重（`hot_topic_dedup_seconds=604800`）防止重启重复搜题与刷屏。
+- 业务订阅与号主提醒分开。订阅者用稳定消费标识接收按角色、账号、来源、事件与内容修订区分的信号。活动回调在入库后等待异步发布。总线先持久化逐消费者交接，再调用处理器，成功或已持久移交才返回。成功后只留去重依据，失败和中断在原作用域恢复，超时租约到期可重领。消费者按原始业务键幂等处理，未知外发结果先对账。总线确认不能代替平台回执。内存提醒按作用域有界淘汰，冷却与积压阈值只控制提醒。
 - **边沿触发与分级门控（`HeartbeatStateStore` + `HeartbeatService`）：**
   - `HeartbeatPolicy` 默认收敛为 `pulse_cooldown_seconds=10800`（3h）、`max_pulses_per_day=3`、`max_unreplied_pulses=1`（`0` 表示不限）、勿扰时段 `quiet_hours_start="23:00"` / `quiet_hours_end="08:30"`（留空关闭）。
   - `urgent` 故障（紧急停机、账号凭证异常、412/风控冷却、收件箱冻结、动态或写入 `uncertain`）基于持久化 `active_faults` 在「非激活 → 激活」边沿触发并穿透冷却/未读上限/勿扰时段，故障恢复后清除键位以便复发再报。

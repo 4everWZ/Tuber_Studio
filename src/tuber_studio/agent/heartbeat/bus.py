@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import inspect
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, Literal
 from uuid import uuid4
@@ -12,6 +11,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from ...core.models import StrictModel, content_hash
+from .event_delivery import ConsumerDeliveries
 
 HeartbeatEventKind = Literal[
     "tick",
@@ -45,7 +45,7 @@ class HeartbeatEvent(StrictModel):
 
 
 class BusEmissionResult(StrictModel):
-    """Outcome of publishing an event onto AgentEventBus."""
+    """accepted and reason govern reminders only. Delivery failures retry separately."""
 
     accepted: bool
     reason: Literal["emitted", "deduplicated", "cooldown", "persisted_dedup"]
@@ -54,7 +54,7 @@ class BusEmissionResult(StrictModel):
 
 
 class AgentEventBus:
-    """In-process deduplicated and cooldown-governed event bus for always-on agent signals."""
+    """Deliver source revisions independently of the owner reminder cooldown."""
 
     def __init__(
         self,
@@ -71,26 +71,35 @@ class AgentEventBus:
         self._clock = clock or time.time
         self._state_store = state_store
         self._scope_getter = scope_getter
-        self._history: deque[HeartbeatEvent] = deque(maxlen=max(10, int(max_history)))
-        self._last_by_key: dict[str, tuple[float, str]] = {}
-        self._subscribers: dict[str, list[Callable[[HeartbeatEvent], Any]]] = {}
+        self._history: deque[tuple[tuple[str, str], HeartbeatEvent]] = deque(maxlen=max(10, int(max_history)))
+        self._last_by_key = OrderedDict()
+        self._subscribers: dict[str, dict[str, Callable[[HeartbeatEvent], Any]]] = {}
+        self._deliveries = ConsumerDeliveries(state_store, self._clock, self._scope)
 
-    def subscribe(self, kind: str, handler: Callable[[HeartbeatEvent], Any]) -> Callable[[], None]:
-        """Subscribe a sync or async handler to a specific event kind or `*`."""
-        bucket = self._subscribers.setdefault(kind, [])
-        if handler not in bucket:
-            bucket.append(handler)
+    def _scope(self):
+        return tuple(str(part or "") for part in self._scope_getter()) if self._scope_getter else ("", "")
+
+    def subscribe(self, kind: str, handler: Callable[[HeartbeatEvent], Any], *, consumer_id: str | None = None):
+        """Use a stable explicit consumer_id for multiple instances of the same callback."""
+        bucket = self._subscribers.setdefault(kind, {})
+        name = consumer_id or f"{handler.__module__}.{getattr(handler, '__qualname__', type(handler).__qualname__)}"
+        if name in bucket and bucket[name] != handler:
+            raise ValueError("同类消费者须提供不同的稳定标识")
+        bucket[name] = handler
         return lambda: self.unsubscribe(kind, handler)
 
-    def unsubscribe(self, kind: str, handler: Callable[[HeartbeatEvent], Any]) -> None:
-        """Remove a previously registered handler."""
-        bucket = self._subscribers.get(kind)
-        if not bucket:
-            return
-        while handler in bucket:
-            bucket.remove(handler)
+    def unsubscribe(self, kind, handler):
+        bucket = self._subscribers.get(kind, {})
+        for name in [key for key, callback in bucket.items() if callback == handler]:
+            del bucket[name]
         if not bucket:
             self._subscribers.pop(kind, None)
+
+    def _consumers_for(self, kind):
+        return {**self._subscribers.get("*", {}), **self._subscribers.get(kind, {})}
+
+    async def retry_pending(self):
+        return await self._deliveries.retry(HeartbeatEvent, self._consumers_for)
 
     @staticmethod
     def _fingerprint(event: HeartbeatEvent) -> str:
@@ -112,10 +121,13 @@ class AgentEventBus:
         bypass_cooldown: bool = False,
         persisted_ttl_seconds: float | None = None,
     ) -> BusEmissionResult:
-        """Publish an event if it passes deduplication and cooldown checks."""
+        """Commit and deliver first, then determine eligibility for a user reminder."""
         now = float(self._clock())
         digest = self._fingerprint(event)
-        char_id, account_id = self._scope_getter() if callable(self._scope_getter) else ("", "")
+        scope = self._scope()
+        char_id, account_id = scope
+        key = (*scope, event.source, event.kind, event.dedup_key)
+        errors = await self._deliveries.dispatch(scope, event, digest, self._consumers_for(event.kind))
         if (
             self._state_store is not None
             and persisted_ttl_seconds is not None
@@ -123,22 +135,25 @@ class AgentEventBus:
             and not bypass_cooldown
             and self._state_store.is_dedup_active(char_id, account_id, event.dedup_key, now=now)
         ):
-            return BusEmissionResult(accepted=False, reason="persisted_dedup", event=event)
+            return BusEmissionResult(accepted=False, reason="persisted_dedup", event=event, handler_errors=errors)
 
-        previous = self._last_by_key.get(event.dedup_key)
+        previous = self._last_by_key.get(key)
         if previous is not None and not bypass_cooldown:
             last_at, last_digest = previous
             elapsed = now - last_at
             if last_digest == digest and elapsed < self.dedup_window_seconds:
-                return BusEmissionResult(accepted=False, reason="deduplicated", event=event)
+                return BusEmissionResult(accepted=False, reason="deduplicated", event=event, handler_errors=errors)
             effective_cooldown = (
                 self.default_cooldown_seconds if cooldown_seconds is None else max(0.0, float(cooldown_seconds))
             )
             if elapsed < effective_cooldown:
-                return BusEmissionResult(accepted=False, reason="cooldown", event=event)
+                return BusEmissionResult(accepted=False, reason="cooldown", event=event, handler_errors=errors)
 
-        self._last_by_key[event.dedup_key] = (now, digest)
-        self._history.append(event)
+        self._last_by_key[key] = (now, digest)
+        self._last_by_key.move_to_end(key)
+        while len(self._last_by_key) > self._history.maxlen:
+            self._last_by_key.popitem(last=False)
+        self._history.append((scope, event))
         if self._state_store is not None and persisted_ttl_seconds is not None and persisted_ttl_seconds > 0:
             self._state_store.record_dedup(
                 char_id,
@@ -150,21 +165,12 @@ class AgentEventBus:
                 now=now,
             )
 
-        errors: list[str] = []
-        handlers = [*self._subscribers.get(event.kind, ()), *self._subscribers.get("*", ())]
-        for handler in handlers:
-            try:
-                outcome = handler(event)
-                if inspect.isawaitable(outcome):
-                    await outcome
-            except Exception as exc:
-                errors.append(type(exc).__name__)
-
         return BusEmissionResult(accepted=True, reason="emitted", event=event, handler_errors=errors)
 
     def recent_events(self, *, kind: str | None = None, limit: int = 50) -> list[HeartbeatEvent]:
         """Return most recent emitted events, optionally filtered by kind."""
-        items = list(self._history)
+        scope = self._scope()
+        items = [event for owner, event in self._history if owner == scope]
         if kind is not None:
             items = [item for item in items if item.kind == kind]
         return list(reversed(items[-max(1, int(limit)) :]))
@@ -174,7 +180,9 @@ class AgentEventBus:
         if dedup_key is None:
             self._last_by_key.clear()
         else:
-            self._last_by_key.pop(dedup_key, None)
+            for key in list(self._last_by_key):
+                if key[:2] == self._scope() and key[-1] == dedup_key:
+                    del self._last_by_key[key]
 
     def stats(self) -> dict[str, Any]:
         """Return compact bus metrics for diagnostics."""

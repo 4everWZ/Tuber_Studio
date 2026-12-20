@@ -85,12 +85,13 @@ def test_event_bus_dedup_cooldown_and_handler_isolation():
         assert r2.accepted is False
         assert r2.reason == "deduplicated"
 
-        # Changed payload inside cooldown is blocked by cooldown.
+        # A changed revision is delivered immediately even during the owner reminder cooldown.
         ev_changed = ev1.model_copy(update={"title": "视频热点更新"})
         clock_now[0] = 1020.0
         r3 = await bus.publish(ev_changed)
         assert r3.accepted is False
         assert r3.reason == "cooldown"
+        assert seen == ["hot_topic:视频热点", "hot_topic:视频热点更新"]
 
         # Advancing past cooldown allows re-emission.
         clock_now[0] = 1075.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import time
@@ -262,10 +263,12 @@ class ActivityFeedCollector:
         self._last_unread: dict[str, dict[str, int]] = {}
         ensure_activity_feed_schema(browsing.store)
 
-    def _emit_pulse(self, event: dict[str, Any]) -> None:
+    async def _emit_pulse(self, event: dict[str, Any]) -> None:
         cb = self.on_pulse_event or getattr(self.browsing, "on_activity_pulse", None)
         if callable(cb):
-            cb(event)
+            result = cb(event)
+            if inspect.isawaitable(result):
+                await result
 
     def _character_and_trusted(self, policy: dict[str, Any]) -> tuple[dict[str, Any] | None, set[str]]:
         runtime = getattr(self.browsing, "runtime", None)
@@ -273,7 +276,7 @@ class ActivityFeedCollector:
         trusted = {str(u).strip() for u in (policy.get("trusted_uids") or []) if str(u).strip()}
         return char if isinstance(char, dict) else None, trusted
 
-    def _insert_item(
+    async def _insert_item(
         self,
         *,
         account_id: str,
@@ -337,7 +340,7 @@ class ActivityFeedCollector:
             "occurred_at": float(occurred_at),
         }
         if route == "pulse_only":
-            self._emit_pulse(item)
+            await self._emit_pulse(item)
         return item
 
     async def sync_once(self, *, force_unread: bool = False) -> dict[str, Any]:
@@ -418,7 +421,7 @@ class ActivityFeedCollector:
                             best_name = str(u.get("name") or "")
                             best_tier = tier
                     route = resolve_activity_route("like_received", best_tier, policy)
-                    created = self._insert_item(
+                    created = await self._insert_item(
                         account_id=account_id,
                         kind="like_received",
                         source_key=f"like:{ev.get('event_id')}:{ev.get('timestamp')}",
@@ -468,7 +471,7 @@ class ActivityFeedCollector:
                         if is_urgent
                         else resolve_activity_route("system_notice", "system", policy)
                     )
-                    created = self._insert_item(
+                    created = await self._insert_item(
                         account_id=account_id,
                         kind="system_notice",
                         source_key=f"sys:{ev.get('event_id')}",
@@ -512,7 +515,7 @@ class ActivityFeedCollector:
                     )
                     route = resolve_activity_route("new_follower", tier, policy)
                     uname = str(u.get("name") or "")
-                    created = self._insert_item(
+                    created = await self._insert_item(
                         account_id=account_id,
                         kind="new_follower",
                         source_key=f"follower:{uid}",
@@ -552,7 +555,7 @@ class ActivityFeedCollector:
                     dyn_id = str(entry.get("dynamic_id") or entry.get("bvid") or "")
                     if not dyn_id:
                         continue
-                    created = self._insert_item(
+                    created = await self._insert_item(
                         account_id=account_id,
                         kind="follow_update",
                         source_key=f"follow_upd:{dyn_id}",
@@ -598,7 +601,7 @@ class ActivityFeedCollector:
                                 continue
                             highest = crossed[-1]
                             route = resolve_activity_route("work_milestone", "bound_owner", policy)
-                            created = self._insert_item(
+                            created = await self._insert_item(
                                 account_id=account_id,
                                 kind="work_milestone",
                                 source_key=f"milestone:{bvid}:{metric}:{highest}",

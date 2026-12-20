@@ -132,7 +132,10 @@ class HeartbeatService:
         self.store = store
         self._clock = clock or time.time
         self.state_store = HeartbeatStateStore(store)
-        self.bus = bus or AgentEventBus(clock=self._clock, state_store=self.state_store)
+        self.bus = bus or AgentEventBus(
+            clock=self._clock, state_store=self.state_store,
+            scope_getter=lambda: (self._current_character().get("id"), getattr(self._current_browsing(), "account", "")),
+        )
         self._web_search_fn = web_search_fn or search_public_web
         self._web_fetch_fn = web_fetch_fn or fetch_excerpt
         self._brief_generator = brief_generator
@@ -210,12 +213,14 @@ class HeartbeatService:
     async def _loop(self, *, initial_delay: float) -> None:
         delay = initial_delay
         while not self._closed:
-            self._wake.clear()
             if delay > 0:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), timeout=delay)
+            self._wake.clear()
             if self._closed:
                 return
+            with suppress(Exception):
+                await self.bus.retry_pending()
             policy = self.policy()
             if policy.enabled:
                 with suppress(Exception):
@@ -256,13 +261,14 @@ class HeartbeatService:
         with suppress(Exception):
             await stats_svc.query(uid, ttl_seconds=int(ACCOUNT_STATS_REFRESH_SECONDS))
 
-    def emit_activity_pulse(self, activity_event: dict[str, Any]) -> None:
+    async def emit_activity_pulse(self, activity_event: dict[str, Any]) -> None:
         kind = str(activity_event.get("kind") or "activity")
         source_key = str(activity_event.get("source_key") or activity_event.get("id") or "")
         title = str(activity_event.get("title") or "B站消息动态")[:160]
         summary = str(activity_event.get("summary") or "")[:800]
         urgent = bool(activity_event.get("urgent"))
         ev = HeartbeatEvent(
+            event_id=content_hash([activity_event.get("account_id"), kind, source_key]),
             kind="activity_pulse",
             source="activity_feed",
             dedup_key=f"activity:{kind}:{source_key}"[:240],
@@ -271,7 +277,7 @@ class HeartbeatService:
             summary=summary,
             payload=dict(activity_event),
         )
-        self.bus.publish(ev)
+        await self.bus.publish(ev)
 
     async def research_topic(
         self,
