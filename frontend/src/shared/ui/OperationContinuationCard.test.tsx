@@ -11,11 +11,14 @@ describe("OperationContinuationCard", () => {
   it("shows a safe readback explanation and suppresses stale check controls after settlement", () => {
     const value: ContinuationRecord = {
       id: "uncertain", state: "needs_reconciliation",
-      feedback: { kind: "unknown_write", last_check: { status: "check_failed", reason: "incomplete_comment_window" } },
+      feedback: { kind: "unknown_write", last_check: {
+        status: "check_failed", reason: "incomplete_comment_window", observations: 3, checked_at: 1700000000,
+      } },
     };
     const props = { channel: "browsing", localId: "one", entityStatus: "publish_uncertain" } as const;
     const { rerender } = render(<OperationContinuationCard {...props} value={value} />);
     expect(screen.getByText(/未完整覆盖原提交时段/)).toBeVisible();
+    expect(screen.getByText(/连续 3 次结果相同/)).toBeVisible();
     expect(screen.getByText(/不会再次发送/)).toBeVisible();
     rerender(<OperationContinuationCard {...props} value={{
       ...value, state: "completed", feedback: { last_check: { status: "visible", reason: "internal-details" } },

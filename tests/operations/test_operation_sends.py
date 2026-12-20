@@ -58,11 +58,16 @@ async def test_reconciliation_needs_no_send_slot_and_cannot_consume_one(browsing
         return {"status": "visible", "receipt": {"rpid": "998", "code": 0}}
 
     monkeypatch.setattr(browsing.adapter, "reconcile_publication", read, raising=False)
+    browsing.store.execute("UPDATE operation_send_queue SET ready_at=?", (time.time() - 48 * 3600,))
     for state in ("publish_uncertain", "published"):
         browsing.store.execute("UPDATE operation_send_queue SET wake_at=0")
         browsing.sends.changed.set()
         await wait_for_sends(browsing)
         assert browsing.public_comment_intent(draft["id"])["status"] == state
+        if state == "publish_uncertain":
+            retry, = browsing.store.all("SELECT * FROM operation_send_items")
+            assert retry["blocked"] == "reconciliation"
+            assert 21590 < retry["wake_at"] - time.time() <= 21600
     assert len(reads) == 2
     assert len(browsing.adapter.sent) == 1
     assert browsing.sends.comments_pacing_until("100") == pacing

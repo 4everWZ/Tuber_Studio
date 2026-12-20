@@ -25,6 +25,7 @@ from ...infra.platforms.bilibili.account import record_comment_capability_restri
 from .control import COMMENT_WRITE_FILTER, REACTION_CHANNELS
 from .delivery_faults import DeliveryFaults
 from .quotas import DailyReplyLimitReached, publication_time
+from .receipt_checks import ReconciliationPending
 
 current_send = ContextVar("current_operation_send", default=None)
 
@@ -32,11 +33,6 @@ VISIBILITY_RISK_THRESHOLD = 2
 VISIBILITY_RISK_COOLDOWN_SECONDS = 1800
 VISIBILITY_INVISIBLE_STATES = frozenset({"self_only", "shadow_deleted", "not_visible"})
 VISIBILITY_PUBLIC_STATES = frozenset({"public_visible", "visible"})
-
-
-class ReconciliationPending(SendLimitReached):
-    def __init__(self):
-        super().__init__("平台提交结果待核对", time.time() + 60)
 
 
 def approved_version(row, payload):

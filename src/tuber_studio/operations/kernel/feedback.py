@@ -521,7 +521,8 @@ class FeedbackPublication:
             "unsupported",
         }:
             raise ValueError("核对接口没有返回有效读取结果")
-        self.coordinator._step(row, "reconciliation", result["status"], context=result)
+        row = current
+        result = self.coordinator.record_receipt_check(row, result)
         if result.get("reason") in {"account_changed", "account_unavailable"}:
             self.coordinator._state(
                 row["id"], "needs_reconciliation", feedback=row["feedback"] | {"last_check": result}

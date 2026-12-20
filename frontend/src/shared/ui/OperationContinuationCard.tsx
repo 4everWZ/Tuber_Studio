@@ -8,7 +8,7 @@ export interface ContinuationFeedback {
   kind?: string;
   code?: string | number | null;
   message?: string | null;
-  last_check?: { status?: string; reason?: string };
+  last_check?: { status?: string; reason?: string; observations?: number; checked_at?: number };
 }
 
 export interface ContinuationRevision {
@@ -108,6 +108,11 @@ const CHECK_REASONS: Record<string, string> = {
   incomplete_comment_window: "读取的评论未完整覆盖原提交时段",
   mentions_mismatch: "提及对象与原提交不一致",
   comment_not_visible: "暂时无法确认评论可见性",
+  visibility_unavailable: "暂时无法读取公开可见性",
+  readback_unavailable: "当前渠道缺少只读核对能力",
+  comment_unverified: "无法完整验证原评论",
+  invalid_comment_binding: "原提交的目标信息不完整",
+  channel_failed: "当前渠道核对失败",
   account_changed: "当前账号与提交账号不一致",
   account_unavailable: "暂时无法核验原提交账号",
   channel_unavailable: "当前渠道不可用",
@@ -266,10 +271,11 @@ export function OperationContinuationCard({
   const checkReason = check?.reason && Object.hasOwn(CHECK_REASONS, check.reason)
     ? CHECK_REASONS[check.reason]
     : "";
-  const reconciliationText =
-    !publicHandoff && checkStatus
-      ? `平台核对：${checkReason || RECONCILIATION_LABELS[checkStatus] || "尚无确定结果"}`
-      : "";
+  const reconciliationText = !publicHandoff && checkStatus ? [
+    `平台核对：${checkReason || RECONCILIATION_LABELS[checkStatus] || "尚无确定结果"}`,
+    check?.observations && check.observations > 1 ? `连续 ${check.observations} 次结果相同` : "",
+    check?.checked_at ? new Date(check.checked_at * 1000).toLocaleString("zh-CN") : "",
+  ].filter(Boolean).join(" · ") : "";
 
   const budget = currentRecord.budget || {};
   const limits = currentRecord.limits || {};

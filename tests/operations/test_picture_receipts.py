@@ -146,6 +146,30 @@ async def test_missing_corrupt_or_unbound_uploads_never_fall_back_to_caption(bro
     assert store.all("SELECT * FROM operation_write_resolutions") == []
 
 
+async def test_unchanged_readback_is_coalesced_until_new_evidence_arrives(browsing, monkeypatch):
+    identity, continuation, _, _ = await _uncertain(browsing, monkeypatch)
+    initial = browsing.runtime.continuations.find("browsing", identity)
+    prior = [s for s in initial["revisions"] if s["phase"] == "reconciliation"]
+    assert len(prior) == 1  # Initial read after the lost response.
+    results = iter((19, 19, 19, 20))
+    times = iter((11, 12, 13, 14))
+
+    async def miss(*args, **kwargs):
+        return {"status": "not_found", "coverage": {"records": next(results)}, "checked_at": next(times)}
+
+    monkeypatch.setattr(browsing.adapter, "reconcile_publication", miss, raising=False)
+    for observations, expected, stamp in ((1, 1, 11), (2, 1, 12), (3, 1, 13), (1, 2, 14)):
+        result = await browsing.resume_continuation(identity, continuation)
+        row = result["continuation"]
+        history = [s for s in row["revisions"] if s["phase"] == "reconciliation"]
+        assert history[:1] == prior
+        assert len(history) == len(prior) + expected
+        current = row["feedback"]["last_check"]
+        assert (current.get("observations", 1), current["checked_at"]) == (observations, stamp)
+        assert row["state"] == "needs_reconciliation"
+    assert len(browsing.adapter.sent) == 1
+
+
 async def test_admitted_upload_rebuilds_interrupted_continuation_without_retry(browsing, monkeypatch):
     identity, continuation, _, _ = await _uncertain(browsing, monkeypatch)
     store = browsing.store

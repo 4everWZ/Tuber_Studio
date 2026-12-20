@@ -12,8 +12,8 @@ from .channels.attachments.attachments import (
     image_decision_pending,
 )
 from .kernel.control import COMMENT_WRITE_FILTER
+from .kernel.receipt_checks import ReconciliationPending
 from .kernel.repository import eligible_event_heads
-from .kernel.sends import ReconciliationPending
 from .kernel.telemetry import flow_window
 
 
@@ -332,8 +332,11 @@ async def _reconcile_queued(svc, item, draft):
     """An old authorization can never be used to send again, even after a restart."""
     if not draft or draft["status"] != "publish_uncertain":
         return True
+    # The first check still runs after a minute. Repeated automatic checks use
+    # the durable queue age, so restarting a worker cannot reset the backoff.
+    queued_at = item.get("ready_at")
     if (draft["account_id"], draft["character_id"]) != svc.operation_scope()[:2] or draft["account_id"] != svc.account:
-        raise ReconciliationPending()
+        raise ReconciliationPending(queued_at=queued_at)
     channel, identity = item["channel"], item["source_id"]
     if channel == "dynamics":
         identity = draft.get("duplicate_of") or draft["id"]
@@ -345,9 +348,9 @@ async def _reconcile_queued(svc, item, draft):
         raise
     except PlatformReadError as error:
         # An unavailable read target cannot prove that the submission failed.
-        raise ReconciliationPending() from error
+        raise ReconciliationPending(queued_at=queued_at) from error
     if not resolved:
-        raise ReconciliationPending()
+        raise ReconciliationPending(queued_at=queued_at)
     return True
 
 

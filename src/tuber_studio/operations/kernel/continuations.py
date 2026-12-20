@@ -31,6 +31,7 @@ from ...core.models import StrictModel, content_hash
 from ...core.store import dump
 from ...infra.inference.http_api import InferenceBudgetExceeded
 from ...infra.inference.responses_provider import IncompleteResponseOutput
+from .receipt_checks import same_unresolved_check
 
 continuation_context = ContextVar("operation_continuation_context", default=None)
 
@@ -469,6 +470,14 @@ class ContinuationCoordinator:
                 dump(visible_payload(resume_value)) if resume_value is not None else None,
             ),
         ).lastrowid
+
+    def record_receipt_check(self, row, result):
+        """Keep evidence changes in the journal and the latest repeated observation in feedback."""
+        if same_unresolved_check(row, result):
+            previous = row["feedback"]["last_check"]
+            return result | {"observations": previous.get("observations", 1) + 1}
+        self._step(row, "reconciliation", result["status"], context=result)
+        return result
 
     def generation_checkpoint(self, identity):
         steps = self.store.all(
