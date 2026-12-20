@@ -1,4 +1,4 @@
-"""Local Codex compaction port, preserving its selection/reconstruction algorithm.
+"""Local Codex compaction port with bounded, source-preserving overflow recovery.
 
 Adapted from openai/codex f021168bde5357009fceb0477835ad90bd54c17c:
 core/src/compact.rs and utils/string/src/truncate.rs. Apache-2.0; see
@@ -146,31 +146,46 @@ async def compact_history(
     retry_base_seconds=0.2,
     summary_prompt=SUMMARIZATION_PROMPT,
     retained_user_tokens=COMPACT_USER_MESSAGE_MAX_TOKENS,
+    operation=None,
+    output_tokens=None,
 ):
     """Clone → append trigger → summarize → rebuild → reinject; commit is caller-owned.
 
-    Context overflow removes one oldest item and resets retries. Interrupted and
-    incomplete generations fail without installing history. Other retryable transport
-    errors retry with bounded exponential backoff. Each response attempt is isolated.
+    Split only at source boundaries. On an unsplittable input or an incomplete
+    generation, leave the owner's original history intact.
     """
     original = copy.deepcopy(history)
-    work = copy.deepcopy(history) + [{"role": "user", "content": summary_prompt, "kind": "compact_trigger"}]
+    trigger = {"role": "user", "content": summary_prompt, "kind": "compact_trigger"}
     retries = 0
-    while True:
+    summary = ""
+    offset, end = 0, len(original)
+    while offset < len(original):
+        work = ([{"role": "user", "content": SUMMARY_PREFIX + "\n" + summary, "kind": "summary"}]
+                if offset else [])
+        work.extend(original[offset:end])
+        work.append(trigger)
         rendered = prefix + insert_initial_context_before_last_real_user_or_summary(work, initial_context)
         try:
-            summary = await provider.summarize(wire_messages(rendered))
-            break
+            messages = wire_messages(rendered)
+            if operation:
+                result = await operation.request(messages, output_tokens)
+            else:
+                result = await provider.summarize(messages)
+            if not isinstance(result, str) or not result.strip():
+                raise IncompleteCompaction("模型没有返回完整压缩摘要；原上下文保留")
+            summary = result
+            offset, end = end, len(original)
         except ContextWindowExceeded:
-            if len(work) <= 1:
+            if end - offset <= 1:
                 raise
-            work.pop(0)
-            retries = 0
-        except (asyncio.CancelledError, IncompleteCompaction):
+            end = (offset + end) // 2
+        except (asyncio.CancelledError, IncompleteCompaction, PermissionError, ValueError):
             raise
         except Exception:
-            if retries >= max_retries:
+            if retries >= max_retries or operation and not operation.retries:
                 raise
+            if operation:
+                operation.retries -= 1
             retries += 1
             # Codex async-utils/backoff.rs: 200ms * 2^(attempt-1), ±10% jitter,
             # floored to milliseconds. Retry count, not an invented delay cap, bounds it.

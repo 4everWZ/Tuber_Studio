@@ -1,19 +1,20 @@
 """Independent context windows, source evidence and adaptive compaction budgets."""
 
+import asyncio
 import hashlib
 import json
 import re
 import time
 from pathlib import Path
 
-from ...core.errors import ContextWindowExceeded
+from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.identity import without_model_identity
-from ...core.models import content_hash
 from ...core.store import Store
 from ...core.text import reply_output_budget
-from ...core.turns import model_request_guard
+from ...core.turns import check_model_request, model_request_guard
 from ...infra.inference.providers import public_error
 from ..memory.core_memory import GroundedMemory, extract_facts
+from .budget import HISTORY_PERCENT, FrameBudget, SummaryOperation, measured
 from .compaction import (
     SUMMARIZATION_PROMPT,
     compact_history,
@@ -29,7 +30,7 @@ from .tools import build_default_tool_registry
 from .transcript import fit_transcript, response_transcript
 
 DOMAIN_GUIDANCE = (Path(__file__).resolve().parents[2] / "prompts/domain-compact.md").read_text(encoding="utf-8").strip()
-SECOND_PASS_OCCUPANCY_PERCENT = 40
+SECOND_PASS_OCCUPANCY_PERCENT = HISTORY_PERCENT
 
 
 def summary_budget(history, config):
@@ -57,14 +58,6 @@ def retained_user_budget(config):
     # The upstream selector/truncator is unchanged. A deliberately smaller
     # window gets a proportional local retention budget; 128K+ retains 20K.
     return min(20_000, max(1, config["context_tokens"] * 20_000 // 131072))
-
-
-class BudgetedSummary:
-    def __init__(self, provider, budget):
-        self.provider, self.budget = provider, budget
-
-    async def summarize(self, messages):
-        return await self.provider.summarize(messages, max_tokens=self.budget)
 
 
 class ContextManager:
@@ -117,9 +110,31 @@ class ContextManager:
             ("last_budgets", "TEXT DEFAULT '[]'"),
             ("oldest_source_at", "REAL"),
             ("transcript_summary", "TEXT"),
+            ("revision", "TEXT"),
+            ("projection_budget", "TEXT"),
         ):
             if name not in columns:
                 store.execute(f"ALTER TABLE context_windows ADD COLUMN {name} {definition}")
+        # A fresh opaque revision survives equal timestamps and delete/recreate.
+        # Include updates from source invalidation, retention and live ingestion.
+        store.execute("UPDATE context_windows SET revision=hex(randomblob(16)) WHERE revision IS NULL")
+        store.execute("""CREATE TRIGGER IF NOT EXISTS context_revision_insert AFTER INSERT ON context_windows
+            BEGIN UPDATE context_windows SET revision=hex(randomblob(16)) WHERE key=NEW.key; END""")
+        store.execute("""CREATE TRIGGER IF NOT EXISTS context_revision_update AFTER UPDATE ON context_windows
+            WHEN NEW.revision IS OLD.revision
+            BEGIN UPDATE context_windows SET revision=hex(randomblob(16)) WHERE key=NEW.key; END""")
+
+    def _commit(self, row, assignments, values, *, archive=None):
+        check_model_request()
+        with self.store.db as db:
+            cursor = db.execute(
+                f"UPDATE context_windows SET {assignments},updated_at=? WHERE key=? AND revision=?",
+                (*values, time.time(), row["key"], row["revision"]),
+            )
+            if cursor.rowcount != 1:
+                raise IncompleteCompaction("上下文修订已变化，未使用旧候选，请重新准备")
+            if archive:
+                self._archive_history(row, archive, db=db)
 
     def key(self, scope, character):
         return json.dumps([scope, character["id"], character["version"]], separators=(",", ":"))
@@ -140,59 +155,51 @@ class ContextManager:
 
     async def prepare_transcript(
         self, scope, character, head, turns, tail=(), *,
-        provider=None, output_tokens, count_tokens=None, context_tokens=None, validate=None,
+        provider=None, output_tokens, count_tokens=None, context_tokens=None, validate=None, persist=True,
     ):
         """Fit a verified transcript and cache the projection beside its original sources."""
         provider = provider or self.provider
         if context_tokens is None:
-            ensure_capacity = getattr(provider, "ensure_capacity", None)
-            if ensure_capacity is not None:
+            if ensure_capacity := getattr(provider, "ensure_capacity", None):
                 await ensure_capacity()
             context_tokens = getattr(provider, "capacity_window", None)
         if type(context_tokens) is not int or context_tokens <= 0:
             raise ContextWindowExceeded("当前推理窗口尚未实报，未改写原始上下文")
         measure = count_tokens or provider.count_tokens
         config = getattr(provider, "config", None) or self.settings.data["omni"]
+        measured(output_tokens)
+        operation = SummaryOperation(provider, context_tokens, config)
         summary_budget = max(1, min(config.get("compaction_max_tokens", 2048), context_tokens // 12))
 
         async def count(messages):
-            if validate is not None:
-                validate()
-            return await measure(messages)
+            check_model_request()
+            tokens = await measure(messages)
+            check_model_request()
+            return tokens
 
         async def count_summary(messages):
-            if validate is not None:
-                validate()
-            return await provider.count_tokens(messages)
+            with without_model_identity():
+                return await operation.count(messages)
 
         async def summarize(messages):
-            if validate is not None:
-                validate()
             with without_model_identity():
-                return await provider.summarize(messages, max_tokens=summary_budget)
+                return await operation.request(messages, summary_budget)
 
-        row = self.window(scope, character)
-        saved = json.loads(row["transcript_summary"]) if row["transcript_summary"] else None
-        if saved:
-            covered = saved["covered"]
-            if covered > len(turns) or saved["stamp"] != content_hash(turns[:covered]):
-                saved = None
+        row = self.window(scope, character) if persist else None
+        saved = json.loads(row["transcript_summary"]) if row and row["transcript_summary"] else None
         with model_request_guard(validate):
-            result, replacement, tokens = await fit_transcript(
-                head, turns, tail, count=count, summarize=summarize,
-                count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
-                context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
-            )
-        if validate is not None:
-            validate()
-        summary = replacement or saved
-        passes = replacement["passes"] if replacement else 0
-        self.store.execute(
-            "UPDATE context_windows SET transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
-            "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END,updated_at=? WHERE key=? AND updated_at=?",
-            (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes,
-             time.time(), row["key"], row["updated_at"]),
-        )
+            async with asyncio.timeout(operation.timeout * 2):
+                result, summary, tokens = await fit_transcript(
+                    head, turns, tail, count=count, summarize=summarize,
+                    count_summary=count_summary, summary_input_limit=context_tokens - summary_budget,
+                    context_tokens=context_tokens, output_tokens=output_tokens, saved=saved,
+                )
+            check_model_request()
+            if row:
+                passes = summary["passes"] if summary and summary is not saved else 0
+                self._commit(row, "transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
+                             "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END",
+                             (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes))
         return result
 
     async def prepare_responses(self, scope, character, client, items, options, *, validate=None):
@@ -213,14 +220,15 @@ class ContextManager:
             history = json.loads(row["history"]) if row else []
         return delivered_history(self.store, scope, character, history)
 
-    def _archive_history(self, row, reason):
-        self.store.execute("INSERT OR IGNORE INTO context_history_audit("
+    def _archive_history(self, row, reason, *, db=None):
+        (db or self.store).execute("INSERT OR IGNORE INTO context_history_audit("
                            "window_key,history_sha256,history,reason,created_at) VALUES(?,?,?,?,?)",
                            (row["key"], hashlib.sha256(row["history"].encode()).hexdigest(),
                             row["history"], reason, time.time()))
 
     def source_candidate(self, scope, character, events):
         """Stage original viewer data separately from persistent conversation state."""
+        baseline = self.existing(scope, character)
         candidate = ContextManager(
             self.settings,
             Store(":memory:", [character]),
@@ -232,6 +240,8 @@ class ContextManager:
             actor_formatter=self.actor_formatter,
         )
         try:
+            candidate._source_revision = baseline["revision"] if baseline else None
+            candidate._source_character = self.store.character()
             row = candidate.window(scope, character)
             history = []
             for event in events:
@@ -254,6 +264,10 @@ class ContextManager:
     def install_candidate(self, scope, character, candidate):
         """Install one complete staged window, never overwrite an existing history."""
         previous = self.existing(scope, character)
+        check_model_request()
+        if ((previous["revision"] if previous else None) != candidate._source_revision
+                or self.store.character() != candidate._source_character):
+            raise IncompleteCompaction("上下文在重建期间已变化，未覆盖")
         if previous and json.loads(previous["history"]):
             raise ValueError("当前楼已有非空上下文，请先清除后再重建")
         row = candidate.existing(scope, character)
@@ -268,9 +282,11 @@ class ContextManager:
         )
         with self.store.db:
             cursor = self.store.db.execute(
-                f"INSERT INTO context_windows({','.join(columns)}) VALUES({','.join('?' for _ in columns)}) "
-                f"ON CONFLICT(key) DO UPDATE SET {assignments} WHERE context_windows.history=?",
-                tuple(row[column] for column in columns) + (previous["history"] if previous else None,),
+                f"INSERT INTO context_windows({','.join(columns)}) SELECT {','.join('?' for _ in columns)} "
+                "WHERE ? IS NULL OR EXISTS(SELECT 1 FROM context_windows WHERE key=? AND revision=?) "
+                f"ON CONFLICT(key) DO UPDATE SET {assignments} WHERE context_windows.revision=?",
+                (*[row[column] for column in columns], candidate._source_revision, row["key"],
+                 candidate._source_revision, candidate._source_revision),
             )
             if not cursor.rowcount:
                 raise ValueError("上下文在重建期间已变化，未覆盖")
@@ -344,7 +360,7 @@ class ContextManager:
         self, scope, character, event, relationship=None, mode="live", *, evidence=None, output_tokens=None,
         extra=(), daily_memory_enabled=True, on_memory=None, operating_account=None,
         activity_state="", local_clock="", unreadable_media=False,
-        include_rule_anchor=True,
+        include_rule_anchor=True, finalize=None, count_tokens=None,
     ):
         row = self.window(scope, character)
         history = self.history_for_model(scope, character, json.loads(row["history"]))
@@ -389,44 +405,70 @@ class ContextManager:
             )
             initial.extend(augmentations)
         initial.extend(extra)
-        messages = self.render(prefix, initial, history, pending, suffix)
-        overflow = False
-        try:
-            count = await self.provider.count_tokens(messages)
-        except ContextWindowExceeded:
-            # A remote usage probe may reject overlong input before it can
-            # report a count. Enter the same full compactor, which owns the
-            # upstream overflow-recovery loop, rather than truncating here.
-            overflow, count = True, 0
+        if getattr(self.provider, "uses_model_card", False):
+            await self.provider.ensure_capacity()
         config = self.effective_llm_config()
         output = reply_output_budget(config, mode) if output_tokens is None else output_tokens
-        total = count + output
-        if overflow or needs_compaction(total, config, row["carried_prefix_tokens"]):
-            if not history and (config.get("context_source") != "model_card" or overflow or total > limits(config)[1]):
-                raise ContextWindowExceeded("核心设定或当前输入已超窗，没有可压缩历史；请调整输入")
-            if history:
-                await self._compact(row, prefix, initial, pending, suffix, output_tokens=output)
-                row = self.window(scope, character)
-                history = json.loads(row["history"])
-                messages = self.render(prefix, initial, history, pending, suffix)
-                count = await self.provider.count_tokens(messages)
-        if count + output > limits(config)[1]:
-            raise ContextWindowExceeded("压缩后仍超出有效窗口；保留原始记录，不截断核心或当前输入")
-        self.store.execute(
-            "UPDATE context_windows SET input_tokens=?,updated_at=? WHERE key=?",
-            (count, time.time(), row["key"]),
-        )
+        async def count(messages):
+            wire = finalize([item.copy() for item in messages]) if finalize else messages
+            return await (count_tokens or self.provider.count_tokens)(wire)
+
+        messages = await self.prepare_frame(row, prefix, initial, pending, suffix, output_tokens=output,
+                                             count_tokens=count)
+        return finalize(messages) if finalize else messages
+
+    def _verified_history(self, row):
+        character = {"id": row["character_id"], "version": row["character_version"]}
+        return self.history_for_model(row["mode"], character, json.loads(row["history"]))
+
+    async def prepare_frame(self, row, prefix, initial, pending, suffix, *, output_tokens,
+                            commit_guard=None, count_tokens=None, preserve_appended=False):
+        count_tokens = count_tokens or self.provider.count_tokens
+        history = self._verified_history(row)
+
+        def render(items):
+            return self.render(prefix, initial, items, pending, suffix)
+
+        messages = render(history)
+        config = self.effective_llm_config()
+        window = measured(limits(config)[1])
+        try:
+            count = measured(await count_tokens(messages))
+            compact = needs_compaction(count + output_tokens, config, row["carried_prefix_tokens"])
+            if not compact:
+                # The summary concludes the installed prefix. Later raw messages grow normally.
+                end = next((i + 1 for i in reversed(range(len(history))) if is_summary_message(history[i])), 0)
+                if end:
+                    base = measured(await count_tokens(render([])))
+                    budget = FrameBudget(window, base, output_tokens)
+                    without = measured(await count_tokens(render(history[end:]))) if end < len(history) else base
+                    compact = not budget.accepts(count, without_cached=without)
+        except ContextWindowExceeded:
+            count, compact = window + 1, True
+        if commit_guard and not commit_guard():
+            return None
+        if compact and history:
+            return await self._compact(
+                row, prefix, initial, pending, suffix, output_tokens=output_tokens,
+                commit_guard=commit_guard, count_tokens=count_tokens, preserve_appended=preserve_appended,
+            )
+        if count + output_tokens > window:
+            raise ContextWindowExceeded("核心设定或当前输入已超窗，没有可压缩历史；请调整输入")
+        if history != self._verified_history(row):
+            raise IncompleteCompaction("历史来源已变化，请重新准备")
+        self._commit(row, "input_tokens=?", (count,))
         return messages
 
     async def _compact(
         self, row, prefix, initial, pending=None, suffix=None, *,
-        output_tokens=None, commit_guard=None, preserve_appended=False,
+        output_tokens=None, commit_guard=None, preserve_appended=False, count_tokens=None,
     ):
         passes = 0
         budgets = []
+        count_tokens = count_tokens or self.provider.count_tokens
         try:
             character = {"id": row["character_id"], "version": row["character_version"]}
-            replacement = self.history_for_model(row["mode"], character, json.loads(row["history"]))
+            original = replacement = self._verified_history(row)
             if not replacement:
                 raise ValueError("当前范围没有可核验历史，保留原摘要审计，请从原文重新准备上下文")
             delivery_sources = {}
@@ -441,80 +483,83 @@ class ContextManager:
             if getattr(self.provider, "uses_model_card", False):
                 await self.provider.ensure_capacity()
             config = self.effective_llm_config()
-            for _ in range(2):
-                passes += 1
-                budget = summary_budget(replacement, config)
-                budgets.append(budget)
-                with without_model_identity():
-                    replacement = await compact_history(
-                        replacement, [{"role": "system", "content": "用中文整理前文对话，供下一轮继续交流。"}],
-                        [], BudgetedSummary(self.provider, budget),
-                        max_retries=config.get("compaction_max_retries", 3),
-                        summary_prompt=SUMMARIZATION_PROMPT + "\n\n" + DOMAIN_GUIDANCE,
-                        retained_user_tokens=retained_user_budget(config),
-                    )
-                # Use the entire actual input frame, including pending event and
-                # output instructions. The denominator is the full model window.
-                count = await self.provider.count_tokens(
-                    self.render(prefix, initial, replacement, pending, suffix)
-                )
-                if count * 100 < config["context_tokens"] * SECOND_PASS_OCCUPANCY_PERCENT:
-                    break
-            if (
-                count + (config.get("max_tokens", 160) if output_tokens is None else output_tokens)
-                > limits(config)[1]
-            ):
-                raise ContextWindowExceeded("压缩结果仍超窗，未替换原历史")
-            warning = (
-                "两轮压缩后占用仍达到40%，原始记录保留；请检查角色设定和保留内容。"
-                if count * 100 >= config["context_tokens"] * SECOND_PASS_OCCUPANCY_PERCENT
-                else None
-            )
-            carried_count = (
-                count
-                if pending is None
-                else await self.provider.count_tokens(
-                    self.render(prefix, initial, replacement, suffix=suffix)
-                )
-            )
-            if commit_guard is not None and not commit_guard():
-                return
-            if preserve_appended:
-                original = json.loads(row["history"])
-                current = self.store.one("SELECT history FROM context_windows WHERE key=?", (row["key"],))
-                latest = json.loads(current["history"]) if current else []
-                if latest[:len(original)] != original:
-                    return
-                replacement.extend(latest[len(original):])
-            # Both rounds are one atomic install. A second-round failure never
-            # leaves a half-completed history replacement in persistent state.
+            window = measured(limits(config)[1])
+            output = config.get("max_tokens", 160) if output_tokens is None else output_tokens
+            operation = SummaryOperation(self.provider, window, config)
+
+            def verify():
+                if commit_guard and not commit_guard():
+                    raise IncompleteCompaction("整理任务已失效")
+                if original != self._verified_history(row):
+                    raise IncompleteCompaction("历史来源已变化，未安装摘要")
+
+            with model_request_guard(verify):
+                async with asyncio.timeout(operation.timeout * 2):
+                    check_model_request()
+                    base = measured(await count_tokens(self.render(prefix, initial, [], pending, suffix)))
+                    frame = FrameBudget(window, base, output)
+                    for passes in (1, 2):
+                        budget = min(summary_budget(replacement, config), max(1, frame.allowance))
+                        budgets.append(budget)
+                        with without_model_identity():
+                            replacement = await compact_history(
+                                replacement, [{"role": "system", "content": "用中文整理前文对话，供下一轮继续交流。"}],
+                                [], self.provider, operation=operation, output_tokens=budget,
+                                max_retries=operation.retries,
+                                summary_prompt=SUMMARIZATION_PROMPT + "\n\n" + DOMAIN_GUIDANCE,
+                                retained_user_tokens=retained_user_budget(config) if passes == 1 else 0,
+                            )
+                        messages = self.render(prefix, initial, replacement, pending, suffix)
+                        try:
+                            count = measured(await count_tokens(messages))
+                        except ContextWindowExceeded:
+                            count = window + 1
+                        if frame.accepts(count):
+                            break
+                    else:
+                        raise ContextWindowExceeded("压缩历史超过剩余容量的 40%，未安装候选摘要")
+                    carried_count = count if pending is None else measured(await count_tokens(
+                        self.render(prefix, initial, replacement, suffix=suffix)
+                    ))
+                    history_tokens = count - base
+                    if preserve_appended:
+                        current = self.store.one("SELECT * FROM context_windows WHERE key=?", (row["key"],))
+                        latest = self._verified_history(current) if current else []
+                        if latest[:len(original)] != original:
+                            raise IncompleteCompaction("历史版本已变化，未安装摘要")
+                        if appended := latest[len(original):]:
+                            without = measured(await count_tokens(self.render(prefix, initial, appended, pending, suffix)))
+                            replacement.extend(appended)
+                            messages = self.render(prefix, initial, replacement, pending, suffix)
+                            count = measured(await count_tokens(messages))
+                            if not frame.accepts(count, without_cached=without):
+                                raise ContextWindowExceeded("新增输入后超出预算，未安装候选摘要")
+                            history_tokens = count - without
+                            row = current
+                    check_model_request()
             if row["mode"].startswith(DELIVERY_SCOPES):
                 for item in replacement:
                     if is_summary_message(item):
                         item["delivery_provenance"] = {"version": 1, "scope": row["mode"],
                                                        "sources": list(delivery_sources.values())}
-                self._archive_history(row, "Replaced by a summary of receipt-verified history")
-            self.store.execute(
-                "UPDATE context_windows SET history=?,input_tokens=?,carried_prefix_tokens=?,"
-                "compact_count=compact_count+?,last_passes=?,last_warning=?,last_budgets=?,last_error=NULL,updated_at=? WHERE key=?",
-                (
-                    json.dumps(replacement, ensure_ascii=False),
-                    count,
-                    carried_count,
-                    passes,
-                    passes,
-                    warning,
-                    json.dumps(budgets),
-                    time.time(),
-                    row["key"],
-                ),
+            diagnostic = {"window": window, "base": base, "reserve": output, "history_tokens": history_tokens,
+                          "history_limit": frame.allowance, "summary_reservations": operation.reservations}
+            self._commit(
+                row, "history=?,input_tokens=?,carried_prefix_tokens=?,compact_count=compact_count+?,"
+                "last_passes=?,last_warning=NULL,last_budgets=?,last_error=NULL,projection_budget=?",
+                (json.dumps(replacement, ensure_ascii=False), count, carried_count, passes,
+                 passes, json.dumps(budgets), json.dumps(diagnostic)),
+                archive=("Replaced by a summary of receipt-verified history"
+                         if row["mode"].startswith(DELIVERY_SCOPES) else None),
             )
+            return messages
         except BaseException as error:
             if commit_guard is not None and not commit_guard():
                 raise
             self.store.execute(
-                "UPDATE context_windows SET last_error=?,last_passes=?,last_budgets=?,last_warning=NULL,updated_at=? WHERE key=?",
-                (public_error(error), passes, json.dumps(budgets), time.time(), row["key"]),
+                "UPDATE context_windows SET last_error=?,last_passes=?,last_budgets=?,last_warning=NULL,updated_at=? "
+                "WHERE key=? AND revision=?",
+                (public_error(error), passes, json.dumps(budgets), time.time(), row["key"], row["revision"]),
             )
             raise
 
@@ -643,7 +688,8 @@ class ContextManager:
             "last_compaction_error": row["last_error"] if row else None,
             "last_compaction_warning": row["last_warning"] if row else None,
             "compaction_passes_last": row["last_passes"] if row else 0,
-            "secondary_threshold_percent": SECOND_PASS_OCCUPANCY_PERCENT,
+            "secondary_threshold_percent": HISTORY_PERCENT,
+            "projection_budget": json.loads(row["projection_budget"] or "null") if row else None,
             "summary_budgets_last": json.loads(row["last_budgets"] or "[]") if row else [],
             "occupancy_percent": round((row["input_tokens"] if row else 0) * 100 / configured, 2) if configured else None,
             "profile_error": getattr(self.provider, "profile_error", None),

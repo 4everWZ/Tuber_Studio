@@ -8,6 +8,7 @@ from typing import Any
 from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.models import content_hash
 from ...core.store import dump
+from .budget import FrameBudget, measured
 from .compaction import SUMMARIZATION_PROMPT, SUMMARY_PREFIX
 
 WireItem = dict[str, Any]
@@ -65,28 +66,37 @@ async def fit_transcript(
     def wire(start: int, summary: str) -> list[WireItem]:
         return [*head, *summary_item(summary), *flattened(start, len(turns)), *tail]
 
-    covered = 0
+    async def probe(messages):
+        try:
+            return measured(await count(messages))
+        except ContextWindowExceeded:
+            return context_tokens + 1
+
+    covered = installed = 0
     summary = ""
     if saved:
         previous = saved.get("covered", 0)
-        if isinstance(previous, int) and 0 < previous <= len(turns) and saved.get("stamp") == content_hash(turns[:previous]):
-            covered = previous
-            summary = str(saved["summary"])
+        endpoint = saved.get("installed", previous)
+        if (type(previous) is int and type(endpoint) is int and 0 < previous <= endpoint <= len(turns)
+                and saved.get("stamp") == content_hash(turns[:endpoint]) and saved.get("summary")):
+            covered, installed = previous, endpoint
+            summary = saved["summary"]
 
-    input_limit = context_tokens - output_tokens
-    automatic = min(input_limit, context_tokens * 9 // 10 - output_tokens)
-    target = max(1, context_tokens * 4 // 10 - output_tokens)
     candidate = wire(covered, summary)
-    tokens = await count(candidate)
-    if tokens < automatic or (not turns and tokens <= input_limit):
+    tokens = await probe(candidate)
+    automatic = context_tokens * 9 // 10
+    if not summary and tokens + output_tokens < automatic:
         return candidate, None, tokens
 
-    base = await count([*head, *tail])
-    if base > input_limit:
-        raise ContextWindowExceeded("当前授权范围、工具和本轮输入超出服务窗口，已保留原始记录")
+    budget = FrameBudget(context_tokens, measured(await count([*head, *tail])), output_tokens)
+    if not turns:
+        return candidate, None, budget.base
 
-    goal = max(target, base)
-    passes = 0
+    if summary:
+        without_cached = budget.base if installed == len(turns) else await probe(wire(installed, ""))
+        if (tokens + output_tokens < automatic and without_cached <= context_tokens
+                and budget.accepts(tokens, without_cached=without_cached)):
+            return candidate, saved, tokens
 
     def summary_prompt(end: int) -> list[WireItem]:
         return [
@@ -95,28 +105,32 @@ async def fit_transcript(
             {"role": "user", "content": dump(flattened(covered, end, provenance=True))},
         ]
 
-    for _ in range(2):
-        # Use the actual rendered frame to retain as many complete turns as fit.
+    async def fits_summary(end):
+        try:
+            return measured(await count_summary(summary_prompt(end))) <= summary_input_limit
+        except ContextWindowExceeded:
+            return False
+
+    for passes in (1, 2):
+        # Preserve recent full turns when possible. Never divide a tool batch.
         start, end = covered, len(turns)
         while start < end:
             middle = (start + end) // 2
-            if await count(wire(middle, summary)) <= goal:
+            if budget.accepts(await probe(wire(middle, summary))):
                 end = middle
             else:
                 start = middle + 1
-        next_covered = start
-        if next_covered == covered:
-            break
-        passes += 1
+        if start == covered and not summary:
+            return candidate, None, tokens
 
-        # Older turns may themselves need more than one summarization request.
-        while covered < next_covered:
-            first, last = covered + 1, next_covered
-            if await count_summary(summary_prompt(first)) > summary_input_limit:
+        while True:
+            # If all sources are already covered, shorten the summary itself.
+            first, last = min(covered + 1, start), start
+            if not await fits_summary(first):
                 raise ContextWindowExceeded("单个已确认回合超出服务窗口，原始记录已保留")
             while first < last:
                 middle = (first + last + 1) // 2
-                if await count_summary(summary_prompt(middle)) <= summary_input_limit:
+                if await fits_summary(middle):
                     first = middle
                 else:
                     last = middle - 1
@@ -124,15 +138,15 @@ async def fit_transcript(
             if not isinstance(summary, str) or not summary.strip():
                 raise IncompleteCompaction("历史摘要未完整返回，原始记录已保留")
             covered = first
+            if covered == start:
+                break
         candidate = wire(covered, summary)
-        tokens = await count(candidate)
-        if tokens <= goal:
-            break
+        tokens = await probe(candidate)
+        if budget.accepts(tokens):
+            return candidate, {
+                "covered": covered, "installed": len(turns), "stamp": content_hash(turns),
+                "summary": summary, "passes": passes,
+                "history_tokens": tokens - budget.base, "history_limit": budget.allowance,
+            }, tokens
 
-    if tokens > input_limit:
-        raise ContextWindowExceeded("历史摘要和当前材料仍超出服务窗口，原始记录已保留")
-    state = (
-        {"covered": covered, "stamp": content_hash(turns[:covered]), "summary": summary, "passes": passes}
-        if passes else None
-    )
-    return candidate, state, tokens
+    raise ContextWindowExceeded("压缩历史超过剩余容量的 40%，未安装候选摘要")

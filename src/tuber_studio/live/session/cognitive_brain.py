@@ -13,12 +13,11 @@ from uuid import uuid4
 
 from pydantic import Field, field_validator
 
-from ...core.errors import ContextWindowExceeded
 from ...core.identity import without_model_identity
+from ...core.meter import count_json_tokens
 from ...core.models import StrictModel
 from ...core.store import dump
 from ...core.turns import operation_ticket
-from ...persona.context.compaction import approx_token_count, limits, needs_compaction
 from ...persona.context.manager import SECOND_PASS_OCCUPANCY_PERCENT, ContextManager
 from ...persona.memory.daily.models import contains_memory_credential
 from ...persona.memory.sources import memory_transaction
@@ -392,15 +391,6 @@ class LiveCognitiveBrain:
             reason="game_delta",
         )
 
-    async def _count_tokens(self, provider, messages: list[dict[str, Any]]) -> int:
-        fn = getattr(provider, "count_tokens", None)
-        if callable(fn):
-            count = await fn(messages)
-            if type(count) is not int or count <= 0:
-                raise ValueError("Slow Brain 推理网关未返回有效输入计量")
-            return count
-        return sum(approx_token_count(str(m.get("content") or "")) + 8 for m in messages)
-
     @staticmethod
     def _output_tokens(provider) -> int:
         return min(2048, int((getattr(provider, "config", None) or {}).get("max_tokens", 2048)))
@@ -457,37 +447,23 @@ class LiveCognitiveBrain:
     ) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
         provider = self._sync_context_provider()
         row = self.context_manager.window(self.scope, character)
-        history = json.loads(row["history"])
         prefix, initial, pending, suffix = self._build_frames(character, trigger_reason)
-        messages = self.context_manager.render(prefix, initial, history, pending, suffix)
-        count = await self._count_tokens(provider, messages)
-        if not is_current():
-            return None
-        config = self.context_manager.effective_llm_config()
         output_tokens = self._output_tokens(provider)
-        total = count + output_tokens
-        if config.get("context_tokens"):
-            if needs_compaction(total, config, row["carried_prefix_tokens"]) and history:
-                await self.context_manager._compact(
-                    row, prefix, initial, pending, suffix, output_tokens=output_tokens,
-                    commit_guard=is_current, preserve_appended=True,
-                )
-                if not is_current():
-                    return None
-                row = self.context_manager.window(self.scope, character)
-                history = json.loads(row["history"])
-                messages = self.context_manager.render(prefix, initial, history, pending, suffix)
-                count = await self._count_tokens(provider, messages)
-                if not is_current():
-                    return None
-            if count + output_tokens > limits(config)[1]:
-                raise ContextWindowExceeded("Slow Brain 131K 窗口超限，保留原简报")
-        with self.store.db:
-            self.store.db.execute(
-                "UPDATE context_windows SET input_tokens=?,updated_at=? WHERE key=?",
-                (count, time.time(), row["key"]),
+        schema = CognitiveBriefProposal.model_json_schema()
+
+        async def count(messages):
+            return await count_json_tokens(provider, messages, schema, max_tokens=output_tokens)
+
+        with without_model_identity():
+            if getattr(provider, "uses_model_card", False):
+                await provider.ensure_capacity()
+            messages = await self.context_manager.prepare_frame(
+                row, prefix, initial, pending, suffix, output_tokens=output_tokens,
+                commit_guard=is_current, preserve_appended=True, count_tokens=count,
             )
-        return messages, row
+        if not is_current() or messages is None:
+            return None
+        return messages, self.context_manager.existing(self.scope, character)
 
     async def _invoke_llm(
         self,

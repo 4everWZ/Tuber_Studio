@@ -159,11 +159,13 @@ class Summarizer:
         return sum(approx_token_count(m["content"]) for m in messages)
 
 
-async def test_overflow_trims_only_work_copy_and_still_retains_original_users():
-    provider = Summarizer([ContextWindowExceeded("full"), "summary"])
-    original = [user("old"), {"role": "assistant", "content": "response"}, user("new")]
+async def test_overflow_partitions_all_sources_and_preserves_first_promise():
+    provider = Summarizer([ContextWindowExceeded("full"), "早期承诺", "summary"])
+    original = [{"role": "assistant", "content": "最早的承诺"}, user("old"), user("new")]
     result = await compact_history(original, [], [], provider)
-    assert len(provider.inputs[1]) == len(provider.inputs[0]) - 1
+    assert provider.inputs[1][0]["content"] == "最早的承诺"
+    assert provider.inputs[2][0]["content"] == SUMMARY_PREFIX + "\n早期承诺"
+    assert [m["content"] for m in provider.inputs[2][1:-1]] == ["old", "new"]
     assert [m["content"] for m in result[:-1]] == ["old", "new"]
     assert len(original) == 3
     assert result[-1]["content"] == SUMMARY_PREFIX + "\nsummary"
@@ -241,11 +243,13 @@ class TokenCountSummarizer(Summarizer):
 
     async def count_tokens(self, messages):
         self.counted_frames.append(copy.deepcopy(messages))
+        if messages[0]["content"].startswith("用中文整理前文对话"):
+            return 500
         return next(self.counts)
 
 
 async def test_summary_receives_dialogue_and_generation_retains_single_resident_context(settings, store):
-    provider = TokenCountSummarizer(["整理了两轮对话。"], [120])
+    provider = TokenCountSummarizer(["整理了两轮对话。"], [80, 120])
     manager = ContextManager(settings, store, provider)
     character = store.character()
     scope = "operator:summary-context"
@@ -256,18 +260,22 @@ async def test_summary_receives_dialogue_and_generation_retains_single_resident_
     assert "昨天讨论了上架流程。" in str(provider.inputs)
     for value in ("常驻的完整角色卡", "常驻记忆使用月度表"):
         assert value not in str(provider.inputs)
-        assert str(provider.counted_frames).count(value) == 1
+        assert str(provider.counted_frames[-1]).count(value) == 1
 
 
-@pytest.mark.parametrize("counts,rounds", [([52428], 1), ([52429, 45000], 2)])
-async def test_40_percent_threshold_runs_second_full_core_round_only_when_reached(
+@pytest.mark.parametrize("counts,rounds", [([45000, 63000], 1), ([45000, 63001, 60000], 2)])
+async def test_remaining_capacity_accepts_exact_limit_but_one_more_needs_a_second_pass(
     settings, store, counts, rounds
 ):
     provider = TokenCountSummarizer(["first", "second"], counts)
+    provider.config = {"context_source": "model_card", "context_tokens": 100000}
     manager = ContextManager(settings, store, provider)
     character = store.character()
     manager.record("comments:video", character, {"event_id": "c1", "text": "鱼鱼好"}, "欢迎")
-    result = await manager.compact("comments:video", character)
+    row = manager.window("comments:video", character)
+    await manager._compact(row, [{"role": "system", "content": "规则"}], [], output_tokens=10000)
+    result = manager.status()
+    assert result["projection_budget"]["history_limit"] == 18000
     assert len(provider.inputs) == rounds
     assert result["compaction_passes_last"] == rounds
     assert result["compact_count"] == rounds
@@ -276,20 +284,23 @@ async def test_40_percent_threshold_runs_second_full_core_round_only_when_reache
         assert any(m["content"] == SUMMARY_PREFIX + "\nfirst" for m in provider.inputs[1])
 
 
-async def test_second_round_still_above_40_percent_is_visible_and_bounded(settings, store):
-    provider = TokenCountSummarizer(["first", "second"], [60000, 55000])
+async def test_second_round_one_token_over_limit_rolls_back(settings, store):
+    provider = TokenCountSummarizer(["first", "second"], [45000, 64000, 63001])
+    provider.config = {"context_source": "model_card", "context_tokens": 100000}
     manager = ContextManager(settings, store, provider)
     character = store.character()
     manager.record("comments:video", character, {"event_id": "c1", "text": "鱼鱼好"}, "欢迎")
-    result = await manager.compact("comments:video", character)
+    row = manager.window("comments:video", character)
+    with pytest.raises(ContextWindowExceeded, match="40%"):
+        await manager._compact(row, [{"role": "system", "content": "规则"}], [], output_tokens=10000)
     assert len(provider.inputs) == 2
-    assert result["occupancy_percent"] >= 40
-    assert result["last_compaction_warning"]
-    assert result["last_compaction_error"] is None
+    assert manager.window("comments:video", character)["history"] == row["history"]
+    assert manager.status()["compact_count"] == 0
+    assert manager.status()["last_compaction_error"]
 
 
 async def test_second_round_failure_preserves_entire_pre_operation_window(settings, store):
-    provider = TokenCountSummarizer(["first", IncompleteCompaction("partial second pass")], [60000])
+    provider = TokenCountSummarizer(["first", IncompleteCompaction("partial second pass")], [100, 60000])
     manager = ContextManager(settings, store, provider)
     character = store.character()
     manager.record("comments:video", character, {"event_id": "c1", "text": "鱼鱼好"}, "欢迎")
@@ -304,7 +315,7 @@ async def test_second_round_failure_preserves_entire_pre_operation_window(settin
 
 
 async def test_second_round_ratio_counts_pending_input_but_does_not_persist_it(settings, store):
-    provider = TokenCountSummarizer(["first", "second"], [60000, 45000, 44000])
+    provider = TokenCountSummarizer(["first", "second"], [100, 60000, 45000, 44000])
     manager = ContextManager(settings, store, provider)
     character = store.character()
     manager.record("comments:video", character, {"event_id": "old", "text": "旧问题"}, "旧回复")
@@ -317,5 +328,5 @@ async def test_second_round_ratio_counts_pending_input_but_does_not_persist_it(s
     assert row["input_tokens"] == 45000
     assert row["carried_prefix_tokens"] == 44000
     assert "pending" not in row["history"]
-    assert all(any("新问题" in m["content"] for m in frame) for frame in provider.counted_frames[:2])
+    assert all(any("新问题" in m["content"] for m in frame) for frame in provider.counted_frames[::2])
     assert not any("新问题" in m["content"] for m in provider.counted_frames[-1])
