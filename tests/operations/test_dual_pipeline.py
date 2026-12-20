@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from dataclasses import replace
 
 import pytest
 from fastapi import FastAPI
@@ -652,11 +653,24 @@ async def test_publish_uncertain_freezes_writes_across_both_pipelines(browsing, 
     monkeypatch.setattr(browsing.adapter, "reconcile_publication", reconcile_browsing, raising=False)
     monkeypatch.setattr(browsing.adapter, "notifications", notifications)
 
+    # The default fake repeats one caption on every video. This test needs
+    # independent public points so the second write is not a retry of the first.
+    points = ("对照组最好用同一颗鸡蛋，先测清水里的位置。", "每次只加一小勺盐，等完全溶解后再记录高度。")
+    replies = iter(points)
+    create = browsing.runtime.operation_llm.create
+
+    async def distinct_replies(*args, **kwargs):
+        turn = await create(*args, **kwargs)
+        return replace(turn, text=next(replies)) if turn.text else turn
+
+    monkeypatch.setattr(browsing.runtime.operation_llm, "create", distinct_replies)
     # Produce two real Discovery top-level intents, then drive `first` into `publish_uncertain`.
     round_res = await finished(browsing, automatic=True, video_only=True)
     assert round_res["status"] == "completed"
     intents = {item["target"]["bvid"]: item for item in browsing.intents()}
     assert first in intents and second in intents
+    assert {intents[first]["text"], intents[second]["text"]} == set(points)
+    monkeypatch.setattr(browsing.runtime.operation_llm, "create", create)
     first_id, second_id = intents[first]["id"], intents[second]["id"]
     browsing.queue_publication(first_id, direct=False)
     browsing.queue_publication(second_id, direct=False)
