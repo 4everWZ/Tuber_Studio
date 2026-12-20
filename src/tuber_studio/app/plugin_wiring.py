@@ -9,6 +9,7 @@ from typing import Any
 from ..agent.control.owner_command import OwnerSettingCommand
 from ..agent.control.resources import ResourceService
 from ..agent.control.updates import ControlUpdates
+from ..agent.observations.campaigns import CampaignObservations
 from ..agent.observations.registry import (
     ObservationPluginRegistry,
     register_builtin_observation_plugins,
@@ -51,6 +52,7 @@ from ..live.replay.highlights import RepeatedTopic
 from ..live.replay.service import ReplayService
 from ..live.session.agenda import LiveActivityPlugin
 from ..operations.agenda import DiscoveryActivityPlugin, InteractionActivityPlugin
+from ..operations.campaigns import CampaignService
 from ..operations.kernel.draft_archive import DraftArchive
 from ..operations.kernel.event_archive import EventArchive
 from ..operations.kernel.visit_archive import VisitArchive
@@ -219,6 +221,12 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         image_trials_provider=lambda: runtime.operation_images.trials,
     )
     observation_registry.register(ResourceChanges(runtime))
+    if ledger is not None:
+        runtime.campaigns = CampaignService(runtime, channel_registry, observation_registry)
+        observation_registry.register(CampaignObservations(runtime.campaigns))
+        heartbeat = getattr(runtime, "heartbeat", None)
+        if heartbeat is not None:
+            heartbeat.bus.subscribe("campaign_ready", runtime.campaigns.consume, consumer_id="campaign_decision")
     hub.register_registry("observation", observation_registry)
 
     meme_source_registry: PluginRegistry[Any] = PluginRegistry("meme_source", store=store)

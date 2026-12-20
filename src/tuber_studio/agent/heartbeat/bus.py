@@ -23,6 +23,7 @@ HeartbeatEventKind = Literal[
     "curiosity_research",
     "video_candidate",
     "activity_pulse",
+    "campaign_ready",
     "liveness_stall",
     "daily_digest",
     "custom",

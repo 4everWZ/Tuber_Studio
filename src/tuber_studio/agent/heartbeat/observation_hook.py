@@ -189,6 +189,13 @@ async def observation_heartbeat_events(
         timeout_seconds=5.0,
         skip_plugin_ids=skip_ids,
     )
+    campaigns = getattr(runtime, "campaigns", None)
+    if campaigns is not None and result.get("enabled") and (item := campaigns.pending()):
+        if (item["character_id"], item["account_id"]) == (character_id, account_id):
+            await runtime.heartbeat.bus.publish(HeartbeatEvent(
+                kind="campaign_ready", source="observation", title="平台活动待判断",
+                dedup_key="campaign:" + item["id"], payload={"campaign_id": item["id"]},
+            ))
     errors = result.get("errors") or {}
     timed_out = [pid for pid, err in errors.items() if str(err).startswith("TimeoutError")]
     if timed_out:

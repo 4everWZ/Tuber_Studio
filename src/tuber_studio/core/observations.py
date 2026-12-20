@@ -15,6 +15,7 @@ from .plugins import PluginHealth, PluginMeta
 ObservationKind = Literal[
     "system_evolution",
     "official_release",
+    "platform_campaign",
     "watched_video_highlight",
     "own_post_followup",
     "operator_drop",

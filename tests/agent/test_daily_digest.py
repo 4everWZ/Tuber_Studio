@@ -109,7 +109,7 @@ def test_plugin_wiring_registers_observation_plugins_and_keeps_fictional_off(set
         "system_evolution", "ai_feeds", "bilibili_sightings", "operator_drop", "fictional_life",
         "business_calendar",
         "desktop_perception",
-        "resource_changes",
+        "resource_changes", "platform_campaigns",
     }
     assert registry.is_enabled("fictional_life") is False
     assert fictional_life_enabled(runtime.store) is False
