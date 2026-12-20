@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.identity import without_model_identity
+from ...core.models import content_hash
 from ...core.store import Store
 from ...core.text import reply_output_budget
 from ...core.turns import check_model_request, model_request_guard
@@ -156,6 +157,11 @@ class ContextManager:
 
     def existing(self, scope, character):
         return self.store.one("SELECT * FROM context_windows WHERE key=?", (self.key(scope, character),))
+
+    def release_task_transcript(self, identity, task_scope, revision):
+        """Release only the temporary projected task window. Task receipts stay in their domain store."""
+        scope = "task-transcript:" + content_hash([task_scope, identity, revision])
+        self.store.execute("DELETE FROM context_windows WHERE mode=?", (scope,))
 
     def next_dirty_window(self, character, account_id):
         return self.store.one(
