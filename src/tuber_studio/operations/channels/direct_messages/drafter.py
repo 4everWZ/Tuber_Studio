@@ -8,10 +8,10 @@ from contextlib import nullcontext
 import httpx
 
 from ....core.identity import runtime_identity
-from ....core.meter import GenerationMeter, budgeted_json
+from ....core.meter import GenerationMeter, budgeted_json, count_json_tokens
 from ....core.models import OperationReply, content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
-from ....core.turns import operation_ready_at
+from ....core.turns import model_request_guard, operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme, selection_cues
 from ....persona.interaction import Interaction
@@ -20,7 +20,7 @@ from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.control import canonical_intent
-from ...kernel.draft_governance import refresh_draft, register_draft
+from ...kernel.draft_governance import register_draft
 from ...kernel.feedback import (
     FeedbackPublication,
     generation_view,
@@ -34,6 +34,7 @@ from ..attachments import (
 )
 from ..attachments.usage import message_scope
 from ..dynamics.materials import REFLECTION_INSTRUCTION, REFLECTIONS
+from .handoff import save_generated
 from .media import check_direct_image, direct_profile, draft_body
 from .models import ConversationReply, MessageInputChanged
 from .outreach import (
@@ -372,18 +373,23 @@ class DirectMessagesDrafterMixin:
                 error, (httpx.HTTPError, TimeoutError, ConnectionError, OSError)
             ) or getattr(error, "kind", None) in {"network", "timeout", "rate_limited", "anti_bot"}
             continuation = getattr(error, "continuation", None)
-            updated = self.store.execute(
-                "UPDATE dm_drafts SET status=?,resume_pending=?,next_attempt_at=?,error=?,generation_continuation_id=COALESCE(?,generation_continuation_id),updated_at=? WHERE id=? AND status IN ('queued','generating')",
-                (
-                    "queued" if transient else "failed",
-                    int(transient),
-                    time.time() + self.policy()["poll_interval_seconds"] if transient else 0,
-                    public_error(error),
-                    continuation["id"] if continuation else None,
-                    time.time(),
-                    identity,
-                ),
-            )
+            browsing = getattr(self.runtime, "browsing", None)
+            letter = None
+            with self.store.db as db:
+                updated = db.execute(
+                    "UPDATE dm_drafts SET status=?,resume_pending=?,next_attempt_at=?,error=?,"
+                    "generation_continuation_id=COALESCE(?,generation_continuation_id),updated_at=? "
+                    "WHERE id=? AND status IN ('queued','generating')",
+                    (
+                        "queued" if transient else "failed", int(transient),
+                        time.time() + self.policy()["poll_interval_seconds"] if transient else 0,
+                        public_error(error), continuation["id"] if continuation else None, time.time(), identity,
+                    ),
+                )
+                if updated.rowcount and automatic and browsing:
+                    letter = browsing.sends.faults.handoff(db, draft, interrupted=transient)
+            if letter is not None:
+                browsing.sends.faults.notify_committed(letter)
             if updated.rowcount and continuation:
                 self.runtime.continuations.bind_source_view(
                     continuation["id"], "messages", identity, "私信回复生成"
@@ -427,6 +433,8 @@ class DirectMessagesDrafterMixin:
             (draft["character_id"], draft["character_version"]),
         ):
             raise ValueError("角色版本已归档，保留原稿与来源，请使用当前角色重新准备回复")
+        if trigger.get("reconsidered_at") and not await self._refresh_conversation_inbox(draft):
+            raise ValueError("无法核实最新会话，已停止重评")
         self._merge_incoming(identity, automatic=automatic)
         draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
         if draft["status"] != "queued":
@@ -506,6 +514,11 @@ class DirectMessagesDrafterMixin:
             character = self.store.character(draft["character_id"], draft["character_version"])
             source = self._source(draft["source_kind"], draft["source_id"], character)
             event = self._event(draft, character)
+            if trigger.get("reconsidered_at"):
+                event["reassessment"] = {
+                    "received_at": source["sent_at"], "now": time.time(),
+                    "purpose": "此前没有提交回复。以当前会话判断是否仍值得回应，可自然收尾。",
+                }
             handled, reply_ids = [], []
             ambiguous_order = False
             if draft["source_kind"] == "message":
@@ -576,7 +589,9 @@ class DirectMessagesDrafterMixin:
                 )
                 turn = dict(
                     channel="bilibili_dm", account=draft["account_id"], character=character["id"],
-                    thread=peer, actor=peer, event=source["message_id"], relationship=relationship,
+                    thread=peer, actor=peer, event=(source["message_id"] if not trigger.get("reconsidered_at")
+                        else content_hash([source["message_id"], identity, trigger["reconsidered_at"]])),
+                    relationship=relationship,
                     text="\n".join(item["text"] for item in event["conversation"] if item.get("open")) or event["text"],
                     allowed=("reply", "meme") if can_react else ("reply",),
                 )
@@ -649,16 +664,21 @@ class DirectMessagesDrafterMixin:
                         selection_failed = True
             if self._merge_incoming(identity, automatic=automatic):
                 raise MessageInputChanged("新来信已合并，重新准备回复")
+            decide = None
             if draft["source_kind"] == "message":
                 self._check_conversation(draft, event["conversation_sha256"], automatic=automatic)
                 if not preserve_attachments and managed:
-                    outcome = interaction.decide(
-                        **turn, proposed="meme" if selected else "reply", defer=True,
-                        reply=reply.spoken_text, signals=getattr(reply, "interaction", None),
-                    )
+                    def decide(*, preview=False):
+                        return interaction.decide(
+                            **turn, proposed="meme" if selected else "reply", defer=True, preview=preview,
+                            reply=reply.spoken_text, signals=getattr(reply, "interaction", None),
+                        )
+                    outcome = decide(preview=True)
                     check["interaction"] = outcome.model_dump()
                     if outcome.action == "silence":
                         with self.store.db:
+                            self.store.db.execute("BEGIN IMMEDIATE")
+                            check["interaction"] = decide().model_dump()
                             for incoming, outgoing in handled:
                                 self._settle_incoming(draft, [incoming], outgoing)
                             self.store.db.execute(
@@ -692,40 +712,11 @@ class DirectMessagesDrafterMixin:
                                    "recipient_uid": draft["platform_user_id"],
                                    "reply_incoming_ids": reply_ids,
                                    "interaction": selection_cues(event.get("interaction"))}, reply.spoken_text)
-            with self.store.db:
-                self.store.db.execute(
-                    "UPDATE dm_drafts SET status=?,resume_pending=0,next_attempt_at=0,text=?,answer_check=?,model=?,"
-                    "image_ref=?,message_kind=?,meme_id=?,error=NULL,updated_at=? WHERE id=?",
-                    (
-                        "pending_review",
-                        "" if selected and automatic else reply.spoken_text,
-                        json.dumps(check, ensure_ascii=False),
-                        self.settings.data["omni"]["responses_model"],
-                        json.dumps(ref) if ref else None,
-                        draft["message_kind"] if preserve_attachments else "text",
-                        draft["meme_id"] if preserve_attachments else None,
-                        time.time(),
-                        identity,
-                    ),
-                )
-                refresh_draft(self.store.db, "messages", identity)
-            if selected:
-                owner = f"dm-draft:{identity}"
-                self.memes.pin(selected["asset_id"], character, owner, audience=message_scope(draft))
-                try:
-                    self.store.execute(
-                        "UPDATE dm_drafts SET message_kind='image',meme_id=? WHERE id=?",
-                        (selected["asset_id"], identity),
-                    )
-                except BaseException:
-                    self.memes.release(owner, keep_asset_id=draft.get("meme_id"))
-                    raise
-                self.memes.release(owner, keep_asset_id=selected["asset_id"])
-            elif selection_failed:
-                self.store.execute(
-                    "UPDATE dm_drafts SET error=? WHERE id=?",
-                    ("表情选择失败，正文已保存", identity),
-                )
+            submit_direct = save_generated(
+                self, draft, check, automatic=automatic, epoch=authorization_epoch, selected=selected,
+                selection_failed=selection_failed, preserve_attachments=preserve_attachments,
+                reply=reply, ref=ref, character=character, decide=decide,
+            )
             draft = self.store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
         if not selected and not shared and not reused_proposal and reply and getattr(reply, "spoken_text", ""):
             schedule_runtime_post_turn(
@@ -740,17 +731,8 @@ class DirectMessagesDrafterMixin:
                 assistant_text=reply.spoken_text,
                 source_id=dm_source_intent,
             )
-        if (
-            automatic
-            and self.policy()["auto_send"]
-            and not selection_failed
-            and not check.get("output", {}).get("needs_review")
-        ):
-            self._origin_round(draft, active=True)
-            if browsing := getattr(self.runtime, "browsing", None):
-                browsing.sends.enqueue("messages", identity, direct=draft["source_kind"] == "message")
-            else:
-                await self.send(identity, automatic=True, authorization_epoch=authorization_epoch, _conversation_owned=True)
+        if submit_direct:
+            await self.send(identity, automatic=True, authorization_epoch=authorization_epoch, _conversation_owned=True)
 
     def _origin_round(self, draft, *, active):
         evidence = json.loads(draft.get("video_evidence") or "null")
@@ -794,26 +776,15 @@ class DirectMessagesDrafterMixin:
         if projection.items:
             extra.append({"role": "user", "kind": "context", "content": "已保存的公开记忆：\n" +
                           "\n".join(f"- {item['content']}" for item in projection.items)})
-        messages = await self.runtime.operation_context.prepare(
-            scope,
-            character,
-            event,
-            relationship,
-            "direct_message",
-            output_tokens=maximum,
-            daily_memory_enabled=projection.enabled,
-            evidence=None if projection.enabled else {},
-            on_memory=record_dependency,
-            extra=extra,
-        )
-        binding.update(memory_audit)
         sharing = getattr(self.runtime, "private_sharing", None)
         shared = sharing.project_message(character, event) if sharing else None
         if shared:
-            messages.insert(-1, {"role": "user", "content": shared[0]})
             binding["private_sharing"] = shared[1]
-        messages.append(
-            {
+
+        def finalize(messages):
+            if shared:
+                messages.insert(-1, {"role": "user", "content": shared[0]})
+            messages.append({
                 "role": "system",
                 "content": (
                     "conversation依次列出用户、号主和你已发送的话。open是待处理来信。"
@@ -822,8 +793,8 @@ class DirectMessagesDrafterMixin:
                     "待判断的来信留在open，在reason说明原因。全答过时text留空。"
                     + ("" if shared else REFLECTION_INSTRUCTION)
                 ),
-            }
-        )
+            })
+            return messages
         schema = ConversationReply.model_json_schema()
         schema["properties"]["handled"]["items"] = schema.pop("$defs")["IncomingSettlement"]
         schema["properties"]["reply_to"]["items"]["enum"] = sorted(refs)
@@ -867,6 +838,17 @@ class DirectMessagesDrafterMixin:
                 != snapshot
             ):
                 raise ValueError("私信生成期间账号或角色已变化")
+
+        async def count_tokens(messages):
+            return await count_json_tokens(self.runtime.operation_llm, messages, schema, max_tokens=maximum)
+
+        with model_request_guard(guard):
+            messages = await self.runtime.operation_context.prepare(
+                scope, character, event, relationship, "direct_message", output_tokens=maximum,
+                daily_memory_enabled=projection.enabled, evidence=None if projection.enabled else {},
+                on_memory=record_dependency, extra=extra, finalize=finalize, count_tokens=count_tokens,
+            )
+        binding.update(memory_audit)
 
         async def generate(packet, wire_schema):
             return await budgeted_json(self.runtime.operation_llm, packet, wire_schema, max_tokens=maximum)

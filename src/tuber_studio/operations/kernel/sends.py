@@ -545,19 +545,35 @@ class OperationSends:
     def enqueue(self, channel, identity, *, direct=False, approval=None, scope=None):
         policy = self.control.policy()
         if approval is None and (not policy["enabled"] or policy["emergency"]):
-            return
+            return False
         if scope is None:
             scope = (policy["account_id"], policy["character_id"], policy["character_version"])
+        with self.store.db as db:
+            accepted = self.stage(db, channel, identity, scope, policy["epoch"], direct=direct, approval=approval)
+        if accepted:
+            self.wake()
+        return accepted
+
+    def stage(self, db, channel, identity, scope, epoch, *, direct=False, approval=None):
+        """Join the caller's transaction. Never wake the worker before commit."""
         now = time.time()
-        with self.store.db:
-            added = self.store.db.execute(
-                "INSERT OR IGNORE INTO operation_send_queue(channel,source_id,account_id,character_id,character_version,"
-                "epoch,direct,ready_at,wake_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (channel, str(identity), *scope, policy["epoch"], int(direct), now, now),
-            ).rowcount
-            if added and approval:
-                self.store.db.execute("INSERT INTO operation_send_details VALUES(?,?,?,NULL)",
-                                      (channel, str(identity), approval))
+        key = (channel, str(identity))
+        added = db.execute(
+            "INSERT INTO operation_send_queue(channel,source_id,account_id,character_id,character_version,"
+            "epoch,direct,ready_at,wake_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(channel,source_id) DO NOTHING",
+            (*key, *scope, epoch, int(direct), now, now),
+        ).rowcount
+        if added and approval:
+            db.execute("INSERT INTO operation_send_details VALUES(?,?,?,NULL)", (*key, approval))
+        if added:
+            return True
+        previous = db.execute(
+            "SELECT account_id,character_id,character_version,epoch,direct,approval FROM operation_send_items "
+            "WHERE channel=? AND source_id=?", key,
+        ).fetchone()
+        return previous is not None and tuple(previous) == (*scope, epoch, int(direct), approval)
+
+    def wake(self):
         self.changed.set()
         self.start()
 

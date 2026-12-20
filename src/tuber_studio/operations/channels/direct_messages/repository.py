@@ -15,6 +15,7 @@ from ....infra.platforms.bilibili.messages import (
 )
 from ....persona.memory.daily.models import MemoryChanged
 from ...kernel.delivery_faults import install_faults, latest_fault
+from .handoff import handoff_status, may_reconsider, reconsider
 from ...kernel.feedback import continuation_view, generation_view, private_generation_views
 from ..attachments import decision as image_decision
 from ..attachments import image_choice, row_ref, uploads
@@ -142,6 +143,14 @@ class DirectMessagesRepositoryMixin:
 
         install_coverage(store)
         install_sources(store)
+        store.db.executescript("""
+            CREATE TABLE IF NOT EXISTS dm_pending_transfer(draft_id INTEGER PRIMARY KEY, version REAL NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS dm_drop_old_transfer AFTER UPDATE OF updated_at,status ON dm_drafts
+            WHEN NEW.status<>'pending_review' OR NEW.updated_at IS NOT OLD.updated_at
+            BEGIN DELETE FROM dm_pending_transfer WHERE draft_id=NEW.id AND version IS NOT NEW.updated_at; END;
+            CREATE TRIGGER IF NOT EXISTS dm_remove_transfer AFTER DELETE ON dm_drafts
+            BEGIN DELETE FROM dm_pending_transfer WHERE draft_id=OLD.id; END;
+        """)
 
     def ingest(self, value, *, sequence=0):
         message = IncomingMessage.model_validate(value).model_dump()
@@ -421,8 +430,12 @@ class DirectMessagesRepositoryMixin:
             return "send"
         return "generation"
 
+    def reconsider(self, identity, updated_at):
+        return reconsider(self, identity, updated_at)
+
     def _draft_view(self, row):
-        row = row | {"delivery_fault": latest_fault(self.store, row)}
+        row = row | {"delivery_fault": latest_fault(self.store, row), "handoff": handoff_status(self.store, row)}
+        row["may_reconsider"] = may_reconsider(self, row)
         if stage := self._failure_stage(row):
             row = row | {"failure_stage": stage}
         if expired := self._expired_sharing(row):

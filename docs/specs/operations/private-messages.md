@@ -103,4 +103,8 @@ B 站适配器分别读取会话类型、消息类型与消息来源。按[社�
 - 可能已经提交时只核对同一次提交。明确拒绝保留失败记录。图片上传、拟稿和消息送达分别记账。
 - 私信工作台的故障信来自[常驻 Agent 的故障投递](../foundation/agent-runtime.md#私有故障信)。消息中心只显示当前身份下未结束的故障数。故障按原任务处理，查看记录不会清除错误、批准草稿或唤醒平台发送。
 
-隔离验证见 [发送前故障与合并窗口](../../../tests/operations/test_dm_fault_delivery.py) 和 [私信工作台](../../../tests/browser/message_failure_acceptance.py)。
+自动生成时将正文、覆盖范围、处理去向与唯一发送队列项在同一事务内保存，提交后才唤醒。交接写入失败时回滚队列子事务，保留原稿、中断标记和故障信。系统按交接事件或启动恢复原标记，先重验版本与授权。常规待审不进入恢复范围。不得通过角色轮询寻找旧稿。
+
+对已核实没有提交记录的旧自动稿，可按当前版本调用 `POST /api/v1/operations/messages/drafts/{identity}/reconsider?updated_at=...`。只接收有效的用户来信和当前角色版本，排除人工保护、已结清、待核对、已有队列或尝试的稿件。以最新会话重新判断一次，可收尾。旧正文不直接发送。
+
+隔离验证见 [交接与重评](../../../tests/operations/test_dm_handoff.py)、[发送前故障与合并窗口](../../../tests/operations/test_dm_fault_delivery.py) 和 [私信工作台](../../../tests/browser/message_failure_acceptance.py)。

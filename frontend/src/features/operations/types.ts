@@ -479,6 +479,8 @@ export interface MessageUser extends MessageOrigin {
 }
 
 export interface MessageDraft {
+  handoff?: { state: string; reason: string } | null;
+  may_reconsider?: boolean;
   inbound_kind?: InboundKind | null;
   reply_eligible?: boolean | null;
   historical?: boolean;

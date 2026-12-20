@@ -26,6 +26,7 @@ from ..attachments import decision as image_decision
 from ..attachments.usage import message_scope, record_message_image
 from ..dynamics.materials import ensure_reflections
 from .drafter import DirectMessagesDrafterMixin
+from .handoff import restore_interrupted
 from .media import check_direct_image
 from .models import (
     MessageIdentityChanged,
@@ -137,8 +138,9 @@ class DirectMessages(
 
     async def resume_pending(self):
         """Explicit activation of the operations inbox; never inferred at boot."""
-        if self.operations.policy()["enabled"]:
+        if self.operations.policy()["enabled"] and not self.operations_resumed:
             self.operations_resumed = True
+            restore_interrupted(self)
         await self._resume_pending()
 
     async def _resume_pending(self):
@@ -697,6 +699,15 @@ class DirectMessages(
                                                            "payload": payload}), attempt))
 
                 def authorized(*, reserve=True):
+                    nonlocal checking
+                    checking = True
+                    result = check_admission(reserve=reserve)
+                    checking = False
+                    return result
+
+                checking = False
+
+                def check_admission(*, reserve=True):
                     nonlocal token
                     if submission:
                         submission.check(publishing=True)
@@ -885,8 +896,16 @@ class DirectMessages(
                     FeedbackPublication(self.runtime, self.store, self.operations).record_unknown(
                         "messages", identity, token, actual_binding, payload, "私信发送结果不确定"
                     )
+                elif checking and not submission:
+                    # No admission ticket means the adapter has not passed its
+                    # pre-write guard. Never manufacture an uncertain receipt.
+                    with self.store.db as db:
+                        db.execute("UPDATE dm_drafts SET status=?,error=?,updated_at=? WHERE id=?",
+                                   (previous, "提交前校验中断，未发送", time.time(), identity))
+                        db.execute("UPDATE dm_attempts SET status='cancelled',error='提交前校验中断' WHERE id=?",
+                                   (attempt,))
+                    raise
                 self._uncertain(identity, attempt)
-                raise UnknownPublication("私信发送结果待核对", token) from None
             try:
                 encoded = json.dumps(receipt, ensure_ascii=False)
                 with self.store.db:

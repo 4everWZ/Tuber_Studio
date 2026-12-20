@@ -207,6 +207,27 @@ export function MessageDraftEditor({
         <p className="hint">原来信或合并来源无法确认为用户私信。保留原稿和回执，暂停回复。</p>
       )}
       <TriggerProvenanceDetails draft={selectedDraft} />
+      {selectedDraft?.handoff && (
+        <p className="hint" data-handoff={selectedDraft.handoff.state}>{selectedDraft.handoff.reason}</p>
+      )}
+      {selectedDraft?.may_reconsider && selectedDraft.updated_at != null && (
+        <div className="hint">
+          未找到提交记录。将核对最新会话和授权，仍有必要时会生成新回复并自动发送。
+          <button
+            type="button"
+            disabled={busy || isSelectedDirty || !policy?.auto_send}
+            onClick={() => void runAction(async () => {
+              await apiPost("/api/v1/operations/messages/drafts/{identity}/reconsider", {
+                pathParams: { identity: selectedDraft.id },
+                query: { updated_at: selectedDraft.updated_at! },
+              });
+              await refreshMessages();
+            })}
+          >
+            按当前会话重新判断
+          </button>
+        </div>
+      )}
 
       {selectedDraft?.delivery_fault && (
         <p className="hint" role="status" data-delivery-fault={selectedDraft.delivery_fault.state}>

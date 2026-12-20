@@ -615,3 +615,10 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     )
     async def retry_message(identity: int):
         return messages.retry(identity)
+
+    @app.post(
+        prefix + "/messages/drafts/{identity}/reconsider", dependencies=deps, responses=ERROR_RESPONSES,
+        tags=["operations"],
+    )
+    async def reconsider_message(identity: int, updated_at: float):
+        return messages.reconsider(identity, updated_at)

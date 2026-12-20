@@ -75,6 +75,24 @@ class DeliveryFaults:
                 # The durable outbox is still pending and is resumed on startup.
                 _LOG.exception("Could not signal delivery incident %s", identity)
 
+    def handoff(self, db, draft, *, interrupted=False):
+        """Persist the incident with its draft. The caller signals after commit."""
+        now = time.time()
+        reason = ("私信准备意外中断，已保留来源与恢复进度" if interrupted
+                  else "自动私信未交给发送队列，原稿已保留，需重新判断")
+        row = db.execute(
+            "INSERT INTO delivery_faults(account_id,character_id,channel,source_id,stage,state,reason,created_at,updated_at) "
+            "VALUES(?,?,'messages',?,'handoff',?,?,?,?) ON CONFLICT(account_id,character_id,channel,source_id) "
+            "WHERE closed_at IS NULL DO NOTHING RETURNING id",
+            (draft["account_id"], draft["character_id"], str(draft["id"]),
+             "waiting" if interrupted else "blocked", reason, now, now),
+        ).fetchone()
+        return row[0] if row else None
+
+    def notify_committed(self, identity):
+        if identity is not None:
+            self._emit(identity)
+
     def interrupt(self, item, error, *, blocked_reason=None):
         """Handle queued private sends before the generic sender can discard them."""
         if item["channel"] != "messages":
@@ -177,14 +195,14 @@ class DeliveryFaults:
         if draft and draft["status"] == "published":
             self.resolve(item["account_id"], item["character_id"], item["source_id"])
 
-    def withdraw(self, source):
+    def withdraw(self, source, *, reason="原任务已撤下，未自动补发"):
         now = time.time()
         with self.store.db as db:
             row = db.execute(
-                "UPDATE delivery_faults SET state='closed',reason='原任务已撤下，未自动补发',updated_at=?,"
+                "UPDATE delivery_faults SET state='closed',reason=?,updated_at=?,"
                 "closed_at=?,wake_at=NULL,revision=revision+1 WHERE channel='messages' AND source_id=? "
                 "AND closed_at IS NULL AND state IN ('waiting','blocked','rejected') RETURNING id",
-                (now, now, str(source)),
+                (reason, now, now, str(source)),
             ).fetchone()
         if row:
             self._emit(row[0])
