@@ -12,6 +12,7 @@ import time
 import httpx
 
 from ....core.inbound import InboundKind
+from .comment_materials import CDN_PATH
 from .images import bfs_image_path
 from .messages import dm_history_kind
 
@@ -95,8 +96,55 @@ def _rows(data, key):
     return rows or []
 
 
+def _picture_identity(picture, *, original=False):
+    """Compare original BFS assets, independent of CDN mirror and thumbnail presentation."""
+    if not isinstance(picture, dict):
+        return None
+    path = bfs_image_path(picture.get("img_src"))
+    width, height = picture.get("img_width"), picture.get("img_height")
+    if not path or any(type(n) is not int or not 1 <= n <= 4096 for n in (width, height)):
+        return None
+    base, at, variant = path.partition("@")
+    if at and (original or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", variant)):
+        return None
+    if not CDN_PATH.fullmatch(base) or "." in base.split("/"):
+        return None
+    return base, width, height
+
+
+async def _picture_comment_records(read, params, cutoff, coverage):
+    """Cover the submission second, including ties on later pages. Fail closed on drift."""
+    coverage.update(scope="newest_until_attempt", records=0, covered=False)
+    records, seen = [], set()
+    total, previous = None, math.inf
+    for page in range(1, 9):
+        data = await read("/x/v2/reply", params | {"sort": 0, "pn": page})
+        rows = _rows(data, "replies")
+        meta = data.get("page") or {}
+        count, size = meta.get("count"), meta.get("size", params["ps"])
+        coverage.update(page=page, records=len(records) + len(rows))
+        if (meta.get("num", page) != page or type(size) is not int or not 0 < size <= params["ps"]
+                or len(rows) > size or (page > 1 and total != count)
+                or (count is not None and (type(count) is not int or count < len(records) + len(rows)))):
+            break
+        total = count
+        for row in rows:
+            identifier, created = _raw_id(row, "rpid"), _timestamp(row.get("ctime"))
+            if identifier in seen or created > previous:
+                return None
+            previous = created
+            seen.add(identifier)
+        records.extend(rows)
+        if previous < cutoff or total == len(records) or (total is None and len(rows) < size):
+            coverage["covered"] = True
+            return records
+        if not rows:
+            break
+    return None
+
+
 async def reconcile_comment(read, target, *, author_uid, text, started_at, receipt=None):
-    """Check the first reply page, using raw root/parent fields, never previews."""
+    """Use raw root/parent fields, never previews or a caption alone for an uploaded picture."""
     coverage = {"scope": "first_page_only", "page": 1, "page_size": 20}
     try:
         oid = _id(target.get("oid"))
@@ -111,13 +159,23 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
             raise ValueError("核对缺少实际发送正文")
         expected = _id(receipt["rpid"]) if receipt and receipt.get("rpid") is not None else None
         params = {"oid": oid, "type": kind, "pn": 1, "ps": 20}
-        if root != "0":
+        picture = None
+        if "uploaded_picture" in target:
+            picture = _picture_identity(target["uploaded_picture"], original=True)
+            end = math.floor(_timestamp(target.get("submitted_until")))
+            if not picture or root != "0" or kind != 1 or cutoff > end:
+                return _result("unsupported", coverage, reason="invalid_picture_binding")
+            records = await _picture_comment_records(read, params, cutoff, coverage)
+            if records is None:
+                return _result("check_failed", coverage, reason="incomplete_comment_window")
+        elif root != "0":
             params["root"] = root
             data = await read("/x/v2/reply/reply", params)
+            records = _rows(data, "replies")[:20]
         else:
             params["sort"] = 0
             data = await read("/x/v2/reply", params)
-        records = _rows(data, "replies")[:20]
+            records = _rows(data, "replies")[:20]
         coverage["records"] = len(records)
         matches, known_seen = {}, False
         expected_uids = {item["uid"] for item in target.get("mentions", [])}
@@ -140,6 +198,18 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
                 ):
                     continue
                 members = row["content"].get("members") or []
+                if picture:
+                    pictures = row["content"].get("pictures")
+                    if (
+                        _raw_id(row, "oid") != oid or row["type"] != kind
+                        or ("mid" in row and _id(row["mid"]) != author)
+                        or not cutoff <= _timestamp(row["ctime"]) <= end
+                        or not isinstance(pictures, list) or len(pictures) != 1
+                        or _picture_identity(pictures[0]) != picture
+                        or not isinstance(members, list) or len(members) != len(expected_uids)
+                        or any(expected_names.get(_id(p["mid"])) != p["uname"] for p in members)
+                    ):
+                        continue
                 if expected_uids:
                     observed = {_id(person.get("mid")) for person in members}
                     mismatched_name = expected_names and any(
@@ -159,6 +229,8 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
             return _result("check_failed" if known_seen else "not_found", coverage,
                            **({"reason": "mentions_mismatch", "observed_mention_uids": mismatch} if mismatch is not None else {}))
         identifier, hidden = next(iter(matches.items()))
+        if picture and hidden:
+            return _result("check_failed", coverage, reason="comment_not_visible")
         return _result(
             "not_visible" if hidden else "visible",
             coverage,
@@ -169,10 +241,11 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
                 "type": kind,
                 "root": root,
                 "parent": parent,
+                **({"attachment_verified": True} if picture else {}),
                 **({"mention_uids": sorted(expected_uids), "mention_status": "verified"} if expected_uids else {}),
             },
         )
-    except (ValueError, TypeError, KeyError, httpx.HTTPError) as error:
+    except (ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as error:
         return _failure(error, coverage)
 
 

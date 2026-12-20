@@ -214,6 +214,7 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
             or not (root == parent == "0" or UID.fullmatch(root) and UID.fullmatch(parent))
             or ("action" in target and target["action"] != ("top_level" if root == "0" else "reply_public"))
             or (not readback and not _BV.fullmatch(str(target.get("bvid", ""))))
+            or (not readback and ("uploaded_picture" in target or "submitted_until" in target))
             or target.get("pending_mentions")
         ):
             raise ValueError("未核实视频、楼层或提及")
@@ -268,6 +269,9 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
         )
         observed = check.get("receipt") or {}
         expected = {item["uid"] for item in target.get("mentions", [])}
+        picture = "uploaded_picture" in target
+        if picture and check.get("status") in {"ambiguous", "not_found", "check_failed", "unsupported"}:
+            return ChannelResult(status="uncertain", reason=check.get("reason") or check["status"], verification=check)
         if (
             check.get("status") not in {"visible", "not_visible"} or not UID.fullmatch(str(observed.get("rpid", "")))
             or (receipt and receipt.get("rpid") and str(receipt["rpid"]) != str(observed["rpid"]))
@@ -275,8 +279,20 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
             or observed.get("type", 1) != 1
             or set(observed.get("mention_uids", [])) != expected
             or (expected and observed.get("mention_status") != "verified")
+            or picture and (check.get("status") != "visible" or observed.get("attachment_verified") is not True
+                            or not {"oid", "root", "parent", "type"} <= observed.keys())
         ):
             return ChannelResult(status="uncertain", reason="comment_unverified")
+        if picture:
+            if not callable(getattr(adapter, "verify_publication", None)) or self._adapter_provider() is not adapter:
+                return ChannelResult(status="uncertain", reason="visibility_unavailable")
+            visibility = await adapter.verify_publication(target, observed)
+            check = check | {"visibility": visibility}
+            if (self._adapter_provider() is not adapter or visibility.get("status") != "public_visible"
+                    or visibility.get("auth_visible") is not True or visibility.get("anon_visible") is not True):
+                return ChannelResult(status="uncertain", reason="comment_not_visible",
+                                     verification={"status": "check_failed", "coverage": check.get("coverage"),
+                                                   "visibility": visibility})
         return ChannelResult(status="verified", receipt=observed, verification=check)
 
 

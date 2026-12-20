@@ -154,7 +154,7 @@ async def test_real_adapter_submission_and_readback_preserve_comment_identity_an
     {"mentions": []}, {"mentions": [MENTION | {"uid": "0"}]}, {"mentions": [MENTION | {"start": True}]},
     {"mentions": [MENTION | {"end": 8}]}, {"mentions": [MENTION | {"name": "同名"}]},
     {"parent": "8"}, {"resource_type": "dynamic"}, {"bvid": ""}, {"pending_mentions": [{}]},
-    {"action": "reply_public"},
+    {"action": "reply_public"}, {"uploaded_picture": {}},
 ])
 async def test_invalid_comment_destination_or_mention_is_rejected_before_transport(override):
     registry = registry_for(None)
@@ -176,3 +176,74 @@ async def test_browser_mention_is_unsupported_even_when_visible_text_looks_corre
     assert result.status == "unsupported" and result.reason == "mentions_unavailable"
     with pytest.raises(ValueError, match="未发送"):
         await BilibiliBrowserCommentPublisher.publish_comment(object(), TARGET, TEXT)
+
+
+async def test_unknown_picture_comment_requires_unique_original_on_a_covered_interval_and_both_views():
+    picture = {"img_src": "https://i0.hdslb.com/bfs/new_dyn/post.png", "img_width": 960, "img_height": 512,
+               "img_size": 123.4}
+    target = TARGET | {"uploaded_picture": picture, "submitted_until": 104.2}
+    shown = picture | {"img_src": "//i2.hdslb.com/bfs/new_dyn/post.png@320w.webp"}
+    content = {"message": TEXT, "pictures": [shown], "members": [{"mid": "75", "uname": "珊瑚"}]}
+    row = {
+        "rpid": 503, "oid": 12, "type": 1, "root": 0, "parent": 0, "ctime": 100,
+        "member": {"mid": "900"}, "content": content,
+    }
+    pages, probes, views = [], [], []
+    adapter = BrowsingAdapter({"sessdata": "fixture", "csrf": "fixture"})
+    await adapter.client.aclose()
+    adapter._read_spacing = 0
+
+    def respond(request):
+        assert request.method == "GET" and request.url.path == "/x/v2/reply"
+        assert request.url.params["oid"] == "12" and request.url.params["sort"] == "0"
+        page = int(request.url.params["pn"])
+        probes.append(page)
+        return httpx.Response(200, json={"code": 0, "data": pages[page - 1]})
+
+    async def verify(destination, receipt):
+        views.append(receipt["rpid"])
+        return {"status": "public_visible", "auth_visible": True, "anon_visible": len(views) == 1}
+
+    adapter.verify_publication = verify
+    registry = registry_for(adapter)
+    adapter.client = httpx.AsyncClient(base_url="https://api.bilibili.com", transport=httpx.MockTransport(respond))
+
+    async def check():
+        return await registry.reconcile(VIDEO_COMMENT_CHANNEL, target, author_uid="900", text=TEXT, started_at=100.8)
+
+    async with adapter.client:
+        pages.extend([
+            {"replies": [row | {"rpid": 501, "ctime": 105}], "page": {"num": 1, "size": 1, "count": 2}},
+            {"replies": [row], "page": {"num": 2, "size": 1, "count": 2}},
+        ])
+        result = await check()
+        assert result.status == "verified" and result.receipt["rpid"] == "503"
+        assert result.receipt["attachment_verified"] and probes == [1, 2]
+        assert "post.png" not in repr(result)
+        assert (await check()).reason == "comment_not_visible"
+        pages[0]["replies"][0]["ctime"] = 100
+        assert (await check()).reason == "ambiguous"
+        pages[1]["page"]["count"] = 3
+        assert (await check()).reason == "incomplete_comment_window"
+        for override in [
+            {"member": {"mid": 901}}, {"mid": 901}, {"oid": 13}, {"type": 17}, {"parent": 2},
+            {"root": 2}, {"ctime": 99}, {"ctime": 105}, {"invisible": 1},
+            {"content": content | {"message": TEXT + " "}},
+            {"content": content | {"members": [{"mid": "76", "uname": "珊瑚"}]}},
+            {"content": content | {"members": [{"mid": "75", "uname": "珊瑚2"}]}},
+            {"content": content | {"members": [{"mid": "75"}]}},
+            {"content": content | {"pictures": []}},
+            {"content": content | {"pictures": [shown, shown]}},
+            {"content": content | {"pictures": [shown | {"img_height": 511}]}},
+            *({"content": content | {"pictures": [shown | {"img_src": url}]}} for url in (
+                "https://i0.hdslb.com/bfs/new_dyn/different.png",
+                "https://i0.hdslb.com.example.org/bfs/new_dyn/post.png",
+                "https://i0.hdslb.com/bfs/new_dyn/post.png@x/other.png",
+                "https://i0.hdslb.com/bfs/new_dyn/post.png?query=1",
+            )),
+        ]:
+            pages[:] = [{"replies": [row | override]}]
+            unresolved = await check()
+            assert unresolved.status == "uncertain" and not unresolved.receipt, override
+        assert views == ["503", "503"]
+    await adapter.close()
