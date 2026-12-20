@@ -136,10 +136,6 @@ class OperatorChat:
     def conversation_objects(self, char, account, turn_id=None):
         return self.context.conversation_objects(char, account, turn_id)
 
-    @staticmethod
-    async def _fit_assistant_history(provider, prefix, history, current, schema, output):
-        return await ChatContext.fit_assistant_history(provider, prefix, history, current, schema, output)
-
     def current_turn(self, request_id, *, read_only=False):
         return self.context.current_turn(request_id, read_only=read_only)
 

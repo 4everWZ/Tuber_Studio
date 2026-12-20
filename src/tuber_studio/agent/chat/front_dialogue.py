@@ -369,15 +369,11 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
             if discussed_facts is not None:
                 wire = [*prefix, directive_msg, current]
             elif uses_model_card:
-                if data.temporary:
-                    wire = await ChatContext.fit_assistant_history(provider, prefix, stripped_history, current, None, maximum)
-                    wire.insert(-1, directive_msg)
-                else:
-                    turns = [stripped_history[index:index + 2] for index in range(0, len(stripped_history), 2)]
-                    wire = await runtime.context.prepare_transcript(
-                        context.scope(char), char, prefix, turns, [directive_msg, current], provider=provider,
-                        output_tokens=maximum, validate=check_transcript_scope,
-                    )
+                turns = [stripped_history[index:index + 2] for index in range(0, len(stripped_history), 2)]
+                wire = await runtime.context.prepare_transcript(
+                    context.scope(char), char, prefix, turns, [directive_msg, current], provider=provider,
+                    output_tokens=maximum, validate=check_transcript_scope, persist=not data.temporary,
+                )
             else:
                 wire = [*prefix, *stripped_history, directive_msg, current]
             if streamable and (not discussed or not discussed.get("artifact")):

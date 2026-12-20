@@ -4,7 +4,6 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tuber_studio.agent.chat import OperatorChat
 from tuber_studio.app import create_app
 from tuber_studio.core.identity import provider_identity_messages
 from tuber_studio.core.models import Reply, resident_character_profile
@@ -105,9 +104,13 @@ async def test_chat_model_packet_keeps_account_out_and_uses_current_question(
     app.state.store.close()
 
 
-async def test_window_slides_whole_turns_without_changing_the_resident_context():
+async def test_temporary_window_compacts_whole_turns_and_counts_directive_without_persisting(runtime):
     class Provider:
-        capacity_window = 3000
+        capacity_window = 4200
+
+        async def summarize(self, messages, **kwargs):
+            assert "旧问题" in str(messages)
+            return "早期承诺"
 
         async def count_tokens(self, messages):
             return sum(len(row["content"]) for row in messages)
@@ -116,8 +119,14 @@ async def test_window_slides_whole_turns_without_changing_the_resident_context()
     old = [{"role": "user", "content": "旧问题" * 350}, {"role": "assistant", "content": "旧回复" * 350}]
     recent = [{"role": "user", "content": "最近问题" * 80}, {"role": "assistant", "content": "最近回复" * 80}]
     current = {"role": "user", "content": "当前问题"}
-    packed = await OperatorChat._fit_assistant_history(Provider(), resident, old + recent, current, None, 1800)
-    assert packed == resident + recent + [current]
+    directive = {"role": "system", "content": "最终指令" * 40}
+    packed = await runtime.context.prepare_transcript(
+        "temporary", runtime.character, resident, [old, recent], [directive, current],
+        provider=Provider(), output_tokens=1800, persist=False,
+    )
+    assert packed[:2] == resident and packed[-2:] == [directive, current]
+    assert "早期承诺" in packed[2]["content"]
+    assert not runtime.context.existing("temporary", runtime.character)
 
 
 async def test_durable_native_transcript_compacts_whole_tool_rounds_more_than_once(runtime):

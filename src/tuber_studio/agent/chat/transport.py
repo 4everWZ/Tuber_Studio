@@ -471,6 +471,7 @@ class ChatTransport:
                 data,
                 task_context,
                 history=history,
+                validate_history=validate_history,
                 report=report,
                 generation_slot=self._generation_slot,
                 model_caller=self._model,

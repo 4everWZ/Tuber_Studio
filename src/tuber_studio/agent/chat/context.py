@@ -9,7 +9,6 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from ...core.identity import operating_account_facts
-from ...core.meter import count_json_tokens
 from ...core.models import content_hash
 from ...core.store import dump
 from ...live.facade import live_facade
@@ -208,7 +207,7 @@ class ChatContext:
             "COALESCE(json_extract(result,'$.owner_source')=?,1) AND json_type(result,'$.call_origin') IS NULL AND "
             "(json_extract(result,'$.private')=1 OR json_extract(result,'$.assistant_read_scope')=?) AND "
             "((character_version=? AND json_extract(result,'$.account_id')=?)" + portable + ") "
-            "ORDER BY created_at DESC,request_id DESC" + ("" if full_turns else " LIMIT 4"),
+            "ORDER BY created_at DESC,request_id DESC",
             bindings,
         )
         pairs, reply_prompts = [], {}
@@ -250,8 +249,6 @@ class ChatContext:
                         continue
             message = row["message"]
             reply_prompts.setdefault(saved["reply_text"], set()).add(message)
-            if not full_turns:
-                message, reply = message[:320], reply[:420]
             if row["character_version"] != char["version"] or saved.get("account_id") != account:
                 message = "早先的私聊：" + message
             source_metadata = {"_source_id": source} if include_source_ids else {}
@@ -266,28 +263,6 @@ class ChatContext:
             if discussion or len(reply_prompts[original]) == 1
             for message in (prompt, reply)
         ]
-
-    @staticmethod
-    async def fit_assistant_history(provider, prefix, history, current, schema, output):
-        async def count(start):
-            candidate = [*prefix, *history[start * 2:], current]
-            if schema:
-                return await count_json_tokens(provider, candidate, schema, max_tokens=output)
-            return await provider.count_tokens(candidate)
-
-        start, end = 0, len(history) // 2
-        if end:
-            full = await count(0)
-            limit = provider.capacity_window - min(output, 1024)
-            if full > limit:
-                limit = max(limit, await count(end))
-                while start < end:
-                    middle = (start + end) // 2
-                    if await count(middle) <= limit:
-                        end = middle
-                    else:
-                        start = middle + 1
-        return [*prefix, *history[start * 2:], current]
 
     def task_context(self, char, account, data):
         semantic = not data.intent or data.intent.action == "chat"
@@ -359,12 +334,11 @@ class ChatContext:
         return context
 
     def router_context_packet(self, char, account, data, context, *, history=None):
-        """Build the bounded background routing context with recent turns and numbered candidates."""
+        """Pass authorized dialogue to the router's exact request meter."""
         if data.temporary:
-            recent = [{"role": item.role, "content": item.content[:400]} for item in data.window[-6:]]
+            recent = [item.model_dump() for item in data.window]
         elif history_preference(self.runtime)["history_enabled"]:
-            source = history if history is not None else self.assistant_history(char, account, discussion=False)
-            recent = [{"role": item["role"], "content": item["content"][:400]} for item in source[-6:]]
+            recent = history if history is not None else self.assistant_history(char, account, full_turns=True)
         else:
             recent = []
         objects = context.get("objects", {})

@@ -366,7 +366,7 @@ async def handle_configure_control(
         try:
             recent = ctx.assistant_history(char, ctx.account(), discussion=True)
             if recent:
-                compile_ctx["recent_dialogue"] = recent[-6:]
+                compile_ctx["recent_dialogue"] = recent
         except Exception:
             pass
 

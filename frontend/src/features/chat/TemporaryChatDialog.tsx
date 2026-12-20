@@ -109,12 +109,7 @@ export function TemporaryChatDialog({ open, onClose }: TemporaryChatDialogProps)
         { role: "user", content: message },
         { role: "assistant", content: reply },
       ];
-      setMessages((prev) =>
-        [
-          ...prev,
-          ...turn.map((item) => ({ ...item, content: item.content.slice(0, 8000) })),
-        ].slice(-8)
-      );
+      setMessages((prev) => [...prev, ...turn]);
       setInputValue((prev) => (prev.trim() === message ? "" : prev));
       setStatus("");
       inputRef.current?.focus();
@@ -149,7 +144,7 @@ export function TemporaryChatDialog({ open, onClose }: TemporaryChatDialogProps)
         </button>
       </header>
       <div className={`personalization-dialog-body ${styles.tempDialogBody}`}>
-        <p>仅使用本窗口最近的对话。关闭后清除，不读取或保存长期记忆。</p>
+        <p>仅使用本窗口的对话。关闭后清除，不读取或保存长期记忆。</p>
         <div data-turns="" role="log" className={styles.tempTurns}>
           {messages.map((item, idx) => (
             <p key={`${item.role}-${idx}`}>{item.content}</p>

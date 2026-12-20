@@ -294,7 +294,7 @@ class ChatIntent(StrictModel):
 
 class TemporaryMessage(StrictModel):
     role: Literal["user", "assistant"]
-    content: Annotated[str, StringConstraints(min_length=1, max_length=8000)]
+    content: Annotated[str, StringConstraints(min_length=1)]
 
 
 class OpenedArtifact(StrictModel):
@@ -315,7 +315,7 @@ class ChatTurn(StrictModel):
     call_scope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
     call_context: CallOrigin | None = Field(default=None, exclude=True)
     conversation_id: str | None = Field(default=None, max_length=100, exclude=True)
-    window: list[TemporaryMessage] = Field(default_factory=list, max_length=8)
+    window: list[TemporaryMessage] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def private_window(self):

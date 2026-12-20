@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from tuber_studio.agent.chat import OperatorChat
 from tuber_studio.core.errors import ContextWindowExceeded, IncompleteCompaction
 from tuber_studio.core.meter import GenerationBudgetExceeded, GenerationMeter
 from tuber_studio.core.turns import operation_ticket
@@ -18,6 +17,7 @@ from tuber_studio.infra.inference.api_providers import (
 from tuber_studio.infra.inference.reasoning import effort_scope
 from tuber_studio.operations.kernel.models import BrowsingPolicy
 from tuber_studio.operations.kernel.turns import OperationTurns
+from tuber_studio.persona.context.manager import ContextManager
 
 
 async def test_workstation_congestion_releases_background_turn_for_chat(settings):
@@ -466,14 +466,19 @@ async def test_omni_chat_uses_the_reported_full_window_and_remaining_output_budg
 
 @pytest.mark.parametrize(
     ("older_size", "latest_size", "expected_history"),
-    [(39916, 10, 4), (39917, 10, 2), (39000, 40950, 0)],
-    ids=["history-fits-with-1024-output", "history-exceeds-reserve", "current-input-near-window-limit"],
+    [(32000, 10, 4), (35000, 10, 2), (39000, 40950, 0)],
+    ids=["history-fits-with-full-output", "history-exceeds-reserve", "current-input-near-window-limit"],
 )
-async def test_omni_chat_reserves_output_without_shortening_current_input(older_size, latest_size, expected_history):
+async def test_omni_chat_reserves_output_without_shortening_current_input(
+    settings, store, older_size, latest_size, expected_history,
+):
     async def count(messages):
         return sum(len(message["content"]) for message in messages)
 
-    provider = SimpleNamespace(capacity_window=40960, count_tokens=count)
+    async def summarize(messages, **kwargs):
+        return "前文摘要"
+
+    provider = SimpleNamespace(capacity_window=40960, count_tokens=count, summarize=summarize)
     prefix = [{"role": "system", "content": "设定"}]
     history = [
         {"role": "user", "content": "甲" * older_size},
@@ -482,8 +487,17 @@ async def test_omni_chat_reserves_output_without_shortening_current_input(older_
         {"role": "assistant", "content": "明白"},
     ]
     current = {"role": "user", "content": "乙" * latest_size}
-    fitted = await OperatorChat._fit_assistant_history(provider, prefix, history, current, None, 4096)
-    assert fitted == prefix + history[len(history) - expected_history:] + [current]
+    manager = ContextManager(settings, store, provider)
+    request = manager.prepare_transcript("temporary", store.character(), prefix, [history[:2], history[2:]],
+                                         [current], output_tokens=4096, persist=False)
+    if not expected_history:
+        with pytest.raises(ContextWindowExceeded):
+            await request
+        return
+    fitted = await request
+    assert fitted[-1] == current and fitted[0] == prefix[0]
+    assert fitted[-expected_history-1:-1] == history[-expected_history:]
+    assert await count(fitted) + 4096 <= 40960
 
 
 async def test_public_text_parent_budget_denies_completion_before_request(settings, runtime, transport):

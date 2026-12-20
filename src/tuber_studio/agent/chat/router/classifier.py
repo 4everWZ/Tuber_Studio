@@ -8,7 +8,9 @@ from contextlib import nullcontext
 import httpx
 from fastapi import HTTPException
 
+from ....core.errors import ContextWindowExceeded
 from ....core.identity import without_model_identity
+from ....core.turns import model_request_guard
 from ...voice.work import classify as route_voice_utterance  # noqa: F401
 from ..context import ChatContext
 from ..models import (
@@ -29,7 +31,8 @@ from .schemas import route_tools, routing_client
 
 
 async def route_chat_turn(context: ChatContext, char, account, request_id, data, task_context, *,
-                          history=(), report=None, generation_slot=None, model_caller=None) -> ChatIntent:
+                          history=(), report=None, generation_slot=None, model_caller=None,
+                          validate_history=None) -> ChatIntent:
     """Determine what the user turn means using the background router or offline fallback."""
     runtime = context.runtime
     cards = list({c["id"]: c for c in [*task_context.get("recent_task_cards", []), *task_context.get("history_task_cards", [])]}.values())
@@ -63,24 +66,39 @@ async def route_chat_turn(context: ChatContext, char, account, request_id, data,
             has_clarification=bool(packet.get("clarification")),
         )
         messages = _build_router_messages(char, data, packet)
+        options = dict(tools=tools, tool_choice="required", parallel_tool_calls=False, max_output_tokens=640,
+                       store=False, thinking=True, thinking_budget_tokens=160, temperature=0.0)
+
+        def verify():
+            context.check_scope(char, account)
+            if validate_history:
+                validate_history()
+
+        async def count(items):
+            return await client.count_input_tokens(items, **options)
+
         started = time.monotonic()
         if report:
             report("routing")
         slot = getattr(runtime, "chat_routing_generation", nullcontext)
         try:
             async with slot(), asyncio.timeout(45):
-                with without_model_identity():
-                    reply = await client(
-                        input=messages,
-                        tools=tools,
-                        tool_choice="required",
-                        parallel_tool_calls=False,
-                        max_output_tokens=640,
-                        store=False,
-                        thinking=True,
-                        thinking_budget_tokens=160,
-                        temperature=0.0,
-                    )
+                with without_model_identity(), model_request_guard(verify):
+                    if callable(getattr(client, "count_input_tokens", None)):
+                        dialogue = messages[1:-1]
+                        messages = await runtime.operation_context.prepare_transcript(
+                            context.scope(char), char, messages[:1],
+                            [dialogue[i:i + 2] for i in range(0, len(dialogue), 2)], messages[-1:],
+                            count_tokens=count, context_tokens=await client.context_window(),
+                            output_tokens=options["max_output_tokens"], persist=False,
+                        )
+                    verify()
+                    reply = await client(input=messages, **options)
+                    verify()
+        except ContextWindowExceeded as error:
+            raise HTTPException(422, str(error)) from error
+        except HTTPException:
+            raise
         except TimeoutError as error:
             raise HTTPException(503, "后台路由超时，可以重试。") from error
         except Exception as error:
