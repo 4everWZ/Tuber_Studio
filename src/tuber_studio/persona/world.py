@@ -129,7 +129,8 @@ class WorldState:
     def _saved(self, character, account):
         if not self.memory.preference((account, character["id"], character["version"]))["enabled"]:
             return ()
-        return tuple(self.saved_memory.for_prompt("owner", character_id=character["id"], limit=15))
+        saved = self.saved_memory.for_prompt("owner", character_id=character["id"], limit=15)
+        return tuple(self.saved_memory.describe(saved))
 
     def validate_owner(self, audit, character):
         if binding := audit.get("owner_experiences"):

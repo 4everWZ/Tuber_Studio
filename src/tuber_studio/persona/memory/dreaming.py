@@ -25,8 +25,10 @@ from ..runtime.bootstrap import (
 from ..runtime.bootstrap import (
     read_memory_dreaming_enabled,
 )
+from . import facts
 from .daily.models import contains_memory_credential
 from .fts_index import EpisodicFtsIndex, iter_verified_episodic_records
+from .sources import memory_transaction
 from .unified import DEFAULT_MEMORY_LIMIT, UnifiedMemoryStore
 
 PROTECTED_OWNER_SOURCES = frozenset({"manual", "owner_correction"})
@@ -230,13 +232,14 @@ class MemoryDreamingService:
             if prev is None or (ts, skey) > prev:
                 max_by_kind[kind] = (ts, skey)
         now = time.time()
-        with self.store.db:
+        with memory_transaction(self.store.db):
             for kind, (ts, skey) in max_by_kind.items():
                 self.store.db.execute(
                     "INSERT INTO memory_dreaming_cursors(scope, character_id, source_kind, last_ts, last_source_key, updated_at) "
                     "VALUES(?,?,?,?,?,?) "
                     "ON CONFLICT(scope, character_id, source_kind) DO UPDATE SET "
-                    "last_ts=excluded.last_ts, last_source_key=excluded.last_source_key, updated_at=excluded.updated_at",
+                    "last_ts=excluded.last_ts, last_source_key=excluded.last_source_key, updated_at=excluded.updated_at "
+                    "WHERE (excluded.last_ts,excluded.last_source_key)>(last_ts,last_source_key)",
                     (scope_str, character_id, kind, ts, skey, now),
                 )
 
@@ -355,6 +358,10 @@ class MemoryDreamingService:
             "last_run": recent_runs[0] if recent_runs else None,
             "memory_count": stats["count"],
             "memory_limit": stats["limit"],
+            "waiting_capacity": self.store.one(
+                "SELECT COUNT(*) AS n FROM dreaming_admission WHERE (? IS NULL OR scope=?) AND character_id=?",
+                (scope_str, scope_str, char),
+            )["n"],
         }
 
     @staticmethod
@@ -395,7 +402,7 @@ class MemoryDreamingService:
                 "source": m["source"],
                 "content": m["content"],
                 "tags": m["tags"],
-                "protected": m["source"] in PROTECTED_OWNER_SOURCES,
+                "protected": m["source"] in PROTECTED_OWNER_SOURCES or bool(m.get("pinned")),
             }
             for m in existing_memories[:60]
         ]
@@ -458,7 +465,10 @@ class MemoryDreamingService:
         character_id: str,
         batch: list[dict[str, Any]],
     ) -> tuple[int, int, int, list[dict[str, Any]]]:
-        batch_by_key = {str(rec["source_key"]): rec for rec in batch}
+        by_key = {}
+        for rec in batch:
+            by_key.setdefault(str(rec["source_key"]), []).append(rec)
+        batch_by_key = {key: group[0] for key, group in by_key.items() if len(group) == 1}
         applied = 0
         skipped = 0
         rejected = 0
@@ -484,6 +494,7 @@ class MemoryDreamingService:
                 continue
 
             src_rec = batch_by_key[op.source_key]
+            episode = self._format_episode_for_llm(src_rec)
             if scope_str == "public" and (
                 src_rec["scope"] != "public" or src_rec["source_kind"] == "owner_chat_turn"
             ):
@@ -514,7 +525,9 @@ class MemoryDreamingService:
             tags = list(dict.fromkeys([t for t in op.tags if t] or ([op.category] if op.category != "other" else [])))
 
             if op.action == "add":
-                if self.unified.find_duplicate(content, scope=scope_str, character_id=character_id):
+                if existing := self.unified.find_duplicate(content, scope=scope_str, character_id=character_id):
+                    if existing["source"] == "dreaming" and not existing.get("pinned"):
+                        facts.attach(self.store.db, existing["id"], episode, op.category, "confirm")
                     skipped += 1
                     entry_log["outcome"] = "deduplicated"
                     audit_ops.append(entry_log)
@@ -522,7 +535,8 @@ class MemoryDreamingService:
                 active_count = self.unified.count_memories(
                     scope=scope_str, character_id=character_id, active_only=True
                 )
-                if active_count >= self.unified.limit:
+                if active_count > self.unified.limit or (active_count == self.unified.limit
+                        and not facts.retire_for_room(self.store, scope_str, character_id)):
                     rejected += 1
                     entry_log["outcome"] = "rejected_limit_reached"
                     audit_ops.append(entry_log)
@@ -537,6 +551,7 @@ class MemoryDreamingService:
                     enforce_limit=True,
                 )
                 applied += 1
+                facts.attach(self.store.db, saved["id"], episode, op.category, "add")
                 entry_log["outcome"] = "added"
                 entry_log["memory_id"] = saved["id"]
                 audit_ops.append(entry_log)
@@ -554,7 +569,7 @@ class MemoryDreamingService:
                 target is None
                 or not target.get("active")
                 or target["scope"] != scope_str
-                or target["character_id"] not in {character_id, ""}
+                or target["character_id"] != character_id
                 or op.target_memory_id in self.unified.unavailable_ids(scope_str)
             ):
                 rejected += 1
@@ -562,7 +577,7 @@ class MemoryDreamingService:
                 audit_ops.append(entry_log)
                 continue
 
-            if target["source"] in PROTECTED_OWNER_SOURCES:
+            if target["source"] in PROTECTED_OWNER_SOURCES or target.get("pinned"):
                 rejected += 1
                 entry_log["outcome"] = "rejected_owner_precedence"
                 audit_ops.append(entry_log)
@@ -574,7 +589,9 @@ class MemoryDreamingService:
                     target["id"],
                     content=content,
                     tags=merged_tags[:10],
+                    automatic=True,
                 )
+                facts.attach(self.store.db, target["id"], episode, op.category, "merge")
                 applied += 1
                 entry_log["outcome"] = "merged"
                 entry_log["memory_id"] = updated["id"] if updated else target["id"]
@@ -589,7 +606,13 @@ class MemoryDreamingService:
                 entry_log["outcome"] = "rejected_invalid_content"
                 audit_ops.append(entry_log)
                 continue
-            self.unified.update_memory(target["id"], active=False)
+            if self.unified.find_duplicate(content, scope=scope_str, character_id=character_id):
+                skipped += 1
+                entry_log["outcome"] = "deduplicated"
+                audit_ops.append(entry_log)
+                continue
+            self.unified.update_memory(target["id"], active=False, automatic=True)
+            facts.history(self.store.db, target["id"], "superseded")
             saved = self.unified.add_memory(
                 content,
                 scope=scope_str,
@@ -600,6 +623,7 @@ class MemoryDreamingService:
                 enforce_limit=True,
             )
             applied += 1
+            facts.attach(self.store.db, saved["id"], episode, op.category, "supersede", target["id"])
             entry_log["outcome"] = "superseded"
             entry_log["superseded_id"] = target["id"]
             entry_log["memory_id"] = saved["id"]
@@ -657,16 +681,33 @@ class MemoryDreamingService:
             }
 
         cursors = self.get_cursors(scope=scope_str, character_id=char)
+        # At most one failed batch of references per source. Don't re-run the model while full.
+        pending = {(r["kind"], r["source_key"]) for r in self.store.all(
+            "SELECT kind,source_key FROM dreaming_admission WHERE scope=? AND character_id=?", (scope_str, char)
+        ) if r["kind"] in requested}
+        full = pending and self.unified.count_memories(scope=scope_str, character_id=char) >= self.unified.limit
+        blocked = {kind for kind, _ in pending} if full else set()
+        requested = [k for k in requested if k not in blocked]
+        replay = {kind for kind, _ in pending} - blocked
+        scan = {k: v for k, v in cursors.items() if k not in replay}
         records = iter_verified_episodic_records(
             self.store,
             source_kinds=requested,
-            after_cursors=cursors,
+            after_cursors=scan,
             scope=scope_str,
             character_id=char,
             account_id=acct,
         )
         # A playback confirms the words, not the story behind them.
-        records = [r for r in records if not r["metadata"].get("fictional_context")]
+        records = [r for r in records if not r["metadata"].get("fictional_context")
+                   and (r["source_kind"] not in replay or (r["source_kind"], r["source_key"]) in pending)]
+        if replay:
+            present = {(r["source_kind"], r["source_key"]) for r in records}
+            with memory_transaction(self.store.db):
+                for kind, key in pending - present:
+                    if kind in replay:
+                        self.store.db.execute("DELETE FROM dreaming_admission WHERE scope=? AND character_id=? "
+                                              "AND kind=? AND source_key=?", (scope_str, char, kind, key))
         if scope_str == "public":
             records = [
                 r for r in records if r["scope"] == "public" and r["source_kind"] != "owner_chat_turn"
@@ -733,13 +774,29 @@ class MemoryDreamingService:
                 "error": str(exc)[:300],
             }
 
-        applied, skipped, rejected, audit_ops = self._validate_and_apply_proposal(
-            proposal,
-            scope_str=scope_str,
-            character_id=char,
-            batch=batch,
-        )
-        self._advance_cursors(scope_str=scope_str, character_id=char, batch=batch)
+        with self.store._lock, memory_transaction(self.store.db):
+            current = iter_verified_episodic_records(
+                self.store, source_kinds=requested, after_cursors=scan, scope=scope_str,
+                character_id=char, account_id=acct,
+            )
+            actual = {(r["source_kind"], r["source_key"]): r for r in current}
+            if (not self.is_enabled() or cursors != self.get_cursors(scope=scope_str, character_id=char)
+                    or existing != self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit)
+                    or any(actual.get((r["source_kind"], r["source_key"])) != r for r in batch)):
+                return {"ok": False, "status": "conflict", "actions_applied": 0,
+                        "error": "整理期间原件、授权或记忆已改变，保留原进度"}
+            applied, skipped, rejected, audit_ops = self._validate_and_apply_proposal(
+                proposal, scope_str=scope_str, character_id=char, batch=batch,
+            )
+            waiting = {op["source_key"] for op in audit_ops if op["outcome"] == "rejected_limit_reached"}
+            for rec in batch:
+                key = (scope_str, char, rec["source_kind"], rec["source_key"])
+                if rec["source_key"] in waiting:
+                    self.store.db.execute("INSERT OR IGNORE INTO dreaming_admission VALUES(?,?,?,?)", key)
+                elif key[2:] in pending:
+                    self.store.db.execute("DELETE FROM dreaming_admission WHERE scope=? AND character_id=? "
+                                          "AND kind=? AND source_key=?", key)
+            self._advance_cursors(scope_str=scope_str, character_id=char, batch=batch)
         run_record = self._record_run(
             run_id=run_id,
             scope_str=scope_str,

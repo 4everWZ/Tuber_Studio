@@ -460,6 +460,9 @@ class EpisodicFtsIndex:
                 )
                 deleted += int(cur.rowcount or 0)
             if tombstone:
+                from .facts import withdraw
+
+                withdraw(self.store.db, kind, key)
                 self.store.db.execute(
                     "INSERT OR REPLACE INTO memory_episodic_tombstones(source_kind, source_key, deleted_at) "
                     "VALUES(?,?,?)",

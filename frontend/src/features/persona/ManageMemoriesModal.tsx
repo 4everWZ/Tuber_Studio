@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/shared/api/client";
 import { errorMessage } from "@/shared/lib/errors";
 import styles from "./Personalization.module.css";
+import { MemoryBasis } from "./MemoryBasis";
 import {
   MEMORIES_CHANGED_EVENT,
   type ClearUnifiedMemoriesResponse,
@@ -291,7 +292,9 @@ export function ManageMemoriesModal({
     }
   }
 
-  async function handleToggleActive(item: UnifiedMemoryItem) {
+  async function handleToggleActive(item: UnifiedMemoryItem, changes?: {
+    pinned: boolean; valid_from: number | null; valid_until: number | null;
+  }) {
     if (busy || item.quarantined) return;
     setBusy(true);
     setErrorText("");
@@ -299,9 +302,9 @@ export function ManageMemoriesModal({
     try {
       await apiPatch("/api/v1/persona/memories/{memory_id}", {
         pathParams: { memory_id: item.id },
-        body: { active: !item.active },
+        body: changes ?? { active: !item.active },
       });
-      setStatusMessage(item.active ? "已停用该条记忆。" : "已启用该条记忆。");
+      setStatusMessage(changes ? "已更新记忆的有效期和保护状态。" : item.active ? "已停用该条记忆。" : "已启用该条记忆。");
       await loadMemories({ notifyGlobal: true });
     } catch (err) {
       setErrorText(`更新记忆状态失败：${errorMessage(err)}`);
@@ -675,6 +678,10 @@ export function ManageMemoriesModal({
                       <p className={styles.memoryContent}>{item.content}</p>
                     )}
 
+                    {!isEditing && item.basis && !item.quarantined && (
+                      <MemoryBasis key={item.updated_at} item={item} busy={busy}
+                        update={(fields) => void handleToggleActive(item, fields)} />
+                    )}
                     {!isEditing && item.tags && item.tags.length > 0 && (
                       <div className={styles.tagRow}>
                         {item.tags.map((tag) => (

@@ -12,9 +12,15 @@ from pydantic import Field, StringConstraints, ValidationError
 
 from ...core.agent_types import VALID_MEMORY_SCOPES, MemoryItem, MemoryScope, parse_memory_scope
 from ...core.models import StrictModel, tool_function
+from . import facts
 from .daily.models import contains_memory_credential
 from .legacy_saved import migrate_legacy_memories_into
-from .saved_visibility import PRIVATE_SESSION_SOURCE, install_saved_visibility, quarantined_saved_ids, unavailable_saved_ids
+from .saved_visibility import (
+    PRIVATE_SESSION_SOURCE,
+    install_saved_visibility,
+    quarantined_saved_ids,
+    unavailable_saved_ids,
+)
 
 DEFAULT_MEMORY_LIMIT = 100
 VALID_SCOPES = VALID_MEMORY_SCOPES
@@ -60,6 +66,7 @@ class UnifiedMemoryStore:
                 store.db.execute("ALTER TABLE memories ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
             store.db.execute("CREATE INDEX IF NOT EXISTS idx_memories_source_key ON memories(source_key)")
         install_saved_visibility(store)
+        facts.install(store)
 
     @staticmethod
     def _decode(row: dict | None) -> dict | None:
@@ -82,6 +89,8 @@ class UnifiedMemoryStore:
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
             "active": bool(row["active"]),
+            **{k: row[k] for k in ("pinned", "retirement", "valid_from", "valid_until") if row.get(k) is not None
+               and (k != "pinned" or row[k])},
         }
 
     @staticmethod
@@ -143,6 +152,8 @@ class UnifiedMemoryStore:
             active_only=not include_inactive,
         )
         quarantine = quarantined_saved_ids(self.store)
+        if not include_inactive:
+            quarantine.update(facts.unavailable(self.store))
         if not include_inactive and quarantine:
             where += " AND id NOT IN (SELECT value FROM json_each(?))"
             params.append(json.dumps(sorted(quarantine)))
@@ -193,7 +204,7 @@ class UnifiedMemoryStore:
             character_id=character_id,
             active_only=active_only,
         )
-        if active_only and (quarantine := quarantined_saved_ids(self.store)):
+        if active_only and (quarantine := quarantined_saved_ids(self.store) | facts.unavailable(self.store)):
             where += " AND id NOT IN (SELECT value FROM json_each(?))"
             params.append(json.dumps(sorted(quarantine)))
         row = self.store.one(f"SELECT COUNT(*) AS n FROM memories {where}", tuple(params))
@@ -255,6 +266,7 @@ class UnifiedMemoryStore:
                 return self._decode(existing)
         return None
 
+    @facts.atomic
     def add_memory(
         self,
         content: str,
@@ -282,11 +294,11 @@ class UnifiedMemoryStore:
             now = time.time()
             need_source_key = bool(effective_source_key and not decoded.get("source_key"))
             if merged_tags != decoded["tags"] or need_source_key:
-                self.store.execute(
+                self.store.db.execute(
                     "UPDATE memories SET tags=?, source_key=?, updated_at=? WHERE id=?",
                     (
                         json.dumps(merged_tags, ensure_ascii=False),
-                        effective_source_key or decoded.get("source_key") or "",
+                        decoded.get("source_key") or effective_source_key or "",
                         now,
                         decoded["id"],
                     ),
@@ -298,7 +310,7 @@ class UnifiedMemoryStore:
             raise ValueError(f"记忆数量已达到上限（{self.limit} 条），请先精简或删除旧记忆")
 
         now = time.time()
-        self.store.execute(
+        self.store.db.execute(
             "INSERT OR IGNORE INTO memories(id,scope,character_id,content,source,source_key,tags,created_at,updated_at,active) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
@@ -316,6 +328,7 @@ class UnifiedMemoryStore:
         )
         return self.get(ident)
 
+    @facts.atomic
     def update_memory(
         self,
         memory_id: str,
@@ -324,14 +337,26 @@ class UnifiedMemoryStore:
         scope: str | MemoryScope | None = None,
         active: bool | None = None,
         tags=None,
+        valid_from=...,
+        valid_until=...,
+        pinned: bool | None = None,
+        owner_edit: bool = False,
+        automatic: bool = False,
     ) -> dict | None:
         existing = self.get(memory_id)
         if existing is None:
             return None
-        if active is True and memory_id in quarantined_saved_ids(self.store):
+        if active is True and (memory_id in quarantined_saved_ids(self.store)
+                               or existing.get("retirement") == "unavailable"):
             raise ValueError("来源待核验的记忆不能直接启用")
         updates = ["updated_at=?"]
         params: list = [time.time()]
+        fields = dict(active=active, content=content, scope=scope, pinned=pinned, owner_edit=owner_edit)
+        if valid_from is not ...:
+            fields["valid_from"] = valid_from
+        if valid_until is not ...:
+            fields["valid_until"] = valid_until
+        facts.edit_fields(self.store, existing, fields, updates, params)
         if content is not None:
             updates.append("content=?")
             params.append(self._validate_content(content))
@@ -345,8 +370,13 @@ class UnifiedMemoryStore:
             updates.append("tags=?")
             params.append(json.dumps(self._clean_tags(tags), ensure_ascii=False))
         params.append(memory_id)
-        self.store.execute(f"UPDATE memories SET {', '.join(updates)} WHERE id=?", tuple(params))
+        self.store.db.execute(f"UPDATE memories SET {', '.join(updates)} WHERE id=?", tuple(params))
+        if not automatic:
+            facts.history(self.store.db, memory_id, "correction" if owner_edit and content is not None else "edit")
         return self.get(memory_id)
+
+    def describe(self, items, *, owner=False):
+        return facts.describe(self.store, items, owner=owner)
 
     def delete_memory(self, memory_id: str) -> bool:
         cursor = self.store.execute("DELETE FROM memories WHERE id=?", (memory_id,))

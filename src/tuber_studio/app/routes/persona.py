@@ -65,6 +65,9 @@ class UnifiedMemoryCreate(StrictModel):
 
 
 class UnifiedMemoryPatch(StrictModel):
+    pinned: bool | None = None
+    valid_from: float | None = None
+    valid_until: float | None = None
     content: str | None = Field(default=None, min_length=1, max_length=1000)
     scope: Literal["owner", "public"] | None = None
     active: bool | None = None
@@ -458,9 +461,9 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
         stats = runtime.unified_memory.stats(scope=scope, character_id=char["id"])
         return {
             "character_id": char["id"],
-            "items": runtime.unified_memory.list_memories(
+            "items": runtime.unified_memory.describe(runtime.unified_memory.list_memories(
                 scope=scope, character_id=char["id"], include_inactive=include_inactive,
-            ),
+            ), owner=True),
             "count": stats["count"], "total_count": stats["total_count"],
             "limit": stats["limit"], "over_limit": stats["over_limit"],
             "legacy_migrated_count": stats["legacy_migrated_count"],
@@ -509,9 +512,10 @@ def register_persona_routes(app, settings, runtime, store, comments, memes, requ
 
     @app.patch(prefix + "/memories/{memory_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["persona"])
     async def update_unified_memory(memory_id: str, data: UnifiedMemoryPatch):
-        updated = runtime.unified_memory.update_memory(
-            memory_id, content=data.content, scope=data.scope, active=data.active, tags=data.tags,
-        )
+        item = runtime.unified_memory.get(memory_id)
+        if not item or item["character_id"] not in ("", runtime.character["id"]):
+            raise HTTPException(404, "未找到该记忆条目")
+        updated = runtime.unified_memory.update_memory(memory_id, owner_edit=True, **data.model_dump(exclude_unset=True))
         if updated is None:
             raise HTTPException(404, "未找到该记忆条目")
         return updated

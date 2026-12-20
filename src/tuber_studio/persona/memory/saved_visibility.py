@@ -2,9 +2,9 @@
 
 import time
 
+from . import facts
 from .live_receipts import private_live_memory_ids
 from .sources import has_table, memory_transaction
-
 
 PRIVATE_SESSION_SOURCE = "direct_message"
 
@@ -59,7 +59,7 @@ def quarantined_saved_ids(store):
 
 
 def unavailable_saved_ids(store, scope):
-    excluded = quarantined_saved_ids(store)
+    excluded = quarantined_saved_ids(store) | facts.unavailable(store)
     if scope == "public":
         excluded.update(private_live_memory_ids(store))
     return excluded

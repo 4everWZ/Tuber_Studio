@@ -179,6 +179,14 @@ export interface MemoryPreferenceState {
 }
 
 export interface UnifiedMemoryItem {
+  pinned?: boolean | number;
+  valid_from?: number;
+  valid_until?: number;
+  last_confirmed?: number | null;
+  retirement?: string;
+  basis?: string;
+  evidence?: { kind: string; source_key: string; basis: string; observed: number; operation: string }[];
+  revisions?: { seq: number; recorded: number; operation: string }[];
   id: string;
   scope: "owner" | "public";
   character_id: string;
