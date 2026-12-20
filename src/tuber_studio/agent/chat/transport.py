@@ -275,6 +275,9 @@ class ChatTransport:
             "INSERT INTO operator_chat_turns VALUES(?,?,?,?,?,?)",
             (request_id, char["id"], char["version"], message, dump(result), time.time()),
         )
+        if (not call_origin and (result.get("assistant_context") or result.get("assistant_read_scope"))
+                and history_preference(ctx.runtime)["history_enabled"]):
+            ctx.runtime.context.mark_transcript_dirty(database, ctx.scope(char), char)
 
     async def _handle_task_history_discussion(self, char, account, data, intent, task_context, audit):
         ctx = self.ctx

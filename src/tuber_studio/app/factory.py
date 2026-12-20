@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..agent.api import create_workbench_task_runtime as create_task_runtime
 from ..agent.chat.lookup.reply_operations import attach_reply_operations
+from ..agent.chat.maintenance import OwnerTranscript
 from ..agent.day_review import DayReviewWorker
 from ..agent.fault_mail import FaultMailbox
 from ..agent.memory_organizer.writer import connect_private_writer
@@ -117,6 +118,7 @@ def register_all_routes(
         call_guards=call_guards,
     )
     app.state.operator_chat = operator_chat
+    runtime.owner_transcript = OwnerTranscript(operator_chat.context)
     register_observation_routes(app, runtime, store, browsing, dynamics, auth.require_admin)
     register_control_routes(app, runtime, auth.require_admin)
     register_resource_routes(app, runtime, auth)

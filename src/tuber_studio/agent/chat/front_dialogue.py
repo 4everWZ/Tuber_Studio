@@ -192,6 +192,15 @@ def _thin_system_messages(
     return messages
 
 
+def dialogue_output_tokens(provider):
+    return max(512, min(2048, getattr(provider, "config", {}).get("max_tokens", 1024)))
+
+
+def dialogue_turns(history):
+    stripped = PersonaPromptCompiler.strip_runtime_directives(history)
+    return [stripped[index:index + 2] for index in range(0, len(stripped), 2)]
+
+
 async def generate_chat_reply(context: ChatContext, char, account, request_id, data, *, notes=(), audit=None,
                               history=(), emit=None, clock_fields=(), local=None, discussed=None,
                               discussed_facts=None, validate_history=None, report=None,
@@ -364,18 +373,17 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
             provider = chat_model_provider(runtime)
             if provider is not prepared_provider:
                 raise HTTPException(409, "推理模型已切换，可重新发送")
-            maximum = max(512, min(2048, getattr(provider, "config", {}).get("max_tokens", 1024)))
-            stripped_history = PersonaPromptCompiler.strip_runtime_directives(history)
+            maximum = dialogue_output_tokens(provider)
             if discussed_facts is not None:
                 wire = [*prefix, directive_msg, current]
             elif uses_model_card:
-                turns = [stripped_history[index:index + 2] for index in range(0, len(stripped_history), 2)]
+                turns = dialogue_turns(history)
                 wire = await runtime.context.prepare_transcript(
                     context.scope(char), char, prefix, turns, [directive_msg, current], provider=provider,
                     output_tokens=maximum, validate=check_transcript_scope, persist=not data.temporary,
                 )
             else:
-                wire = [*prefix, *stripped_history, directive_msg, current]
+                wire = [*prefix, *PersonaPromptCompiler.strip_runtime_directives(history), directive_msg, current]
             if streamable and (not discussed or not discussed.get("artifact")):
                 decoder = AssistantTextStream(deliver, plain=use_plain_decoder, allow_reply_only=not use_plain_decoder)
             check_transcript_scope()

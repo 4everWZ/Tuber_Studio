@@ -94,6 +94,8 @@ async def test_chat_model_packet_keeps_account_out_and_uses_current_question(
     dialogue = [m["content"] for m in calls[-1] if m["role"] != "system"]
     assert question in dialogue[-1]
     if temporary:
+        assert not runtime.owner_transcript.pending(runtime.character)
+        assert not runtime.store.one("SELECT 1 FROM operator_chat_turns WHERE request_id=?", (body["request_id"],))
         if semantic:
             assert dialogue[-3:-1] == ["上一句在这里", "我在听"]
         else:

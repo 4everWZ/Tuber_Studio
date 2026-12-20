@@ -158,6 +158,26 @@ class ContextManager:
     def existing(self, scope, character):
         return self.store.one("SELECT * FROM context_windows WHERE key=?", (self.key(scope, character),))
 
+    def mark_transcript_dirty(self, db, scope, character):
+        """Advance the watermark atomically with a durable source, without copying its text."""
+        now = time.time()
+        db.execute(
+            "INSERT INTO context_windows(key,mode,character_id,character_version,updated_at,oldest_source_at,maintenance) "
+            "VALUES(?,?,?,?,?,?,'dirty') ON CONFLICT(key) DO UPDATE SET maintenance='dirty',updated_at=excluded.updated_at",
+            (self.key(scope, character), scope, character["id"], character["version"], now, now),
+        )
+
+    def dirty_transcript(self, scope, character):
+        return self.store.one(
+            "SELECT key,revision,maintenance,updated_at,transcript_summary,compact_count FROM context_windows "
+            "WHERE key=? AND maintenance='dirty'", (self.key(scope, character),),
+        )
+
+    def finish_transcript_check(self, row, *, error=None, unavailable=False):
+        self._commit(row, "maintenance=?,last_error=?,transcript_summary=CASE WHEN ? THEN NULL ELSE transcript_summary END",
+                     ("unavailable" if unavailable else "failed" if error else "checked",
+                      public_error(error) if error else None, unavailable))
+
     def release_task_transcript(self, identity, task_scope, revision):
         """Release only the temporary projected task window. Task receipts stay in their domain store."""
         scope = "task-transcript:" + content_hash([task_scope, identity, revision])
@@ -174,6 +194,7 @@ class ContextManager:
     async def prepare_transcript(
         self, scope, character, head, turns, tail=(), *,
         provider=None, output_tokens, count_tokens=None, context_tokens=None, validate=None, persist=True,
+        maintenance_row=None,
     ):
         """Fit a verified transcript and cache the projection beside its original sources."""
         provider = provider or self.provider
@@ -204,7 +225,11 @@ class ContextManager:
                 return await operation.request(messages, summary_budget)
 
         turns, omissions = select_turns(turns)
-        row = self.window(scope, character) if persist else None
+        if maintenance_row is not None and (
+            not persist or maintenance_row["key"] != self.key(scope, character) or maintenance_row["maintenance"] != "dirty"
+        ):
+            raise IncompleteCompaction("整理范围已变化")
+        row = (maintenance_row or self.window(scope, character)) if persist else None
         saved = json.loads(row["transcript_summary"]) if row and row["transcript_summary"] else None
         with model_request_guard(validate):
             diagnostic = {"window": context_tokens, "reserve": output_tokens}
@@ -216,7 +241,7 @@ class ContextManager:
                         context_tokens=context_tokens, output_tokens=output_tokens, saved=saved, diagnostic=diagnostic,
                     )
             except (ContextWindowExceeded, IncompleteCompaction, TimeoutError) as error:
-                if row:
+                if row and maintenance_row is None:
                     self.store.execute(
                         "UPDATE context_windows SET last_error=? WHERE key=? AND revision=?",
                         (public_error(error), row["key"], row["revision"]),
@@ -233,9 +258,10 @@ class ContextManager:
                 if summary:
                     summary = dict(summary, ranges=ranges, omitted_ranges=omissions)
                 self._commit(row, "transcript_summary=?,input_tokens=?,compact_count=compact_count+?,"
-                             "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END,projection_budget=?,last_error=NULL",
+                             "last_passes=CASE WHEN ? > 0 THEN ? ELSE last_passes END,projection_budget=?,last_error=NULL,"
+                             "maintenance=?",
                              (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes,
-                              json.dumps(diagnostic)))
+                              json.dumps(diagnostic), "checked" if maintenance_row and not passes else None))
         return result
 
     async def prepare_dialogue(self, character, client, items, options):

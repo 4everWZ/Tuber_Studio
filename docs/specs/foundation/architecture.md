@@ -67,6 +67,12 @@ flowchart TD
 
 [角色的互动判断](../operations/social-interactions.md)与逐人关系归 Persona，Operations 独占公开资源发送预约和回执。通过 Persona 的摘要接口在同一事务复核候选，禁止跨域查询内部表。Chat、语音、工作台是入口。号主身份、私有共享授权和任务工具在路由注册前装配。领域状态的保留期不依赖入口会话或插件启停。见[跨域依赖守卫](../../../tests/architecture/test_social_boundaries.py)、[无路由装配](../../../tests/app/test_headless_social.py)和[双入口回放](../../../tests/operations/test_public_expression.py)。
 
+### 会话原件与工作窗口
+
+所有入口按[上下文与压缩契约](context-and-compaction.md#来源与空闲整理)使用模型实报窗口。禁止按最近轮数、条数或固定字符数裁剪模型历史。展示分页、平台读取批次与推理上下文分别处理。每次请求计量完整输入与输出预留，压缩历史的真实增量不得超过剩余容量的 40%。候选和缓存复用都要重新校验，失败、撤权、过期或修订冲突不安装候选。
+
+原件、承诺、任务和回执归各领域。L2 ContextManager 负责有界投影与修订提交，仍获准保留的原文可定位回读。摘要、索引和冷归档不得扩大受众或刷新原始年龄。L3 只将当前授权的来源交给整理器，L4 注入可选的持久会话适配器。心跳按已提交的变更水位处理，缺少 Chat 装配不影响其他领域。临时会话不创建持久投影。见[预算与冲突回放](../../../tests/persona/test_window_lifecycle.py)、[号主历史撤权回放](../../../tests/agent/test_owner_transcript_maintenance.py)和[社交来源回放](../../../tests/agent/test_social_windows.py)。
+
 ## 二、HTTP `/api/v1/*` 契约与 OpenAPI 同步
 
 1. **命名空间：** 全部 JSON / SSE API 收敛在 `/api/v1/{system,persona,operations,live,agent,control}/...`，由 `src/tuber_studio/app/openapi.py` 的 `API_V1_DOMAINS` 约束；仅保留 `/`、`/live`、`/overlay`、`/overlay/draw-guess`、`/media/*`、`/assets/*`、`/healthz`、`/ws/admin` 与 `/ws/overlay` 非 API 入口。

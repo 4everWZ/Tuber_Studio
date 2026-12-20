@@ -760,7 +760,9 @@ async def run_always_on_maintenance(
 
     next_dreaming_at = last_dreaming_at
     manager = getattr(runtime, "operation_context", None)
-    if manager and account_id and getattr(manager.provider, "uses_model_card", False):
+    owner = getattr(runtime, "owner_transcript", None)
+    public = manager and account_id and getattr(manager.provider, "uses_model_card", False)
+    if public or owner:
         from ...persona.context.maintenance import maintain_window
 
         character = runtime.character
@@ -772,12 +774,20 @@ async def run_always_on_maintenance(
                 and not getattr(runtime, "private_call_active", lambda: False)()
                 and not queues["chat"] and not queues["direct"]
                 and runtime.character == character and character["id"] == char_id
-                and runtime.account.context_account_id() == account_id
             )
 
-        if idle() and (row := manager.next_dirty_window(character, account_id)):
-            async with runtime.offline_generation("background"):
-                summary["context"] = await maintain_window(manager, character, account_id, row=row, current=idle)
+        def public_idle():
+            return idle() and runtime.account.context_account_id() == account_id
+
+        if idle():
+            row = manager.next_dirty_window(character, account_id) if public and public_idle() else None
+            private = owner.pending(character) if owner else None
+            if private and (not row or private["updated_at"] < row["updated_at"]):
+                async with runtime.offline_generation("background"):
+                    summary["context"] = await owner.maintain(character, private, current=idle)
+            elif row:
+                async with runtime.offline_generation("background"):
+                    summary["context"] = await maintain_window(manager, character, account_id, row=row, current=public_idle)
     if memory_dreaming_enabled(store):
         dreaming = getattr(runtime, "memory_dreaming", None)
         llm = getattr(runtime, "operation_llm", None) or getattr(runtime, "llm", None)
