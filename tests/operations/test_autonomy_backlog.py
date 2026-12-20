@@ -157,7 +157,8 @@ async def test_dynamic_like_requires_readback_and_does_not_consume_comment_hour(
         monkeypatch.setattr(browsing.adapter, "read_dynamic_like", read, raising=False)
         candidate = browsing.publication._intent(row, "dynamic_like", {"type": 17, "dynamic_id": "81000", "oid": "81000",
             "resource_type": "dynamic", "root": "0", "parent": "0", "source_text": original, "recipient": "300"},
-            ResponseDecision(action="like_dynamic", reason="light_interaction", evidence_ids=["dynamic:81000"]), [], ["dynamic:81000"])
+            ResponseDecision(action="like_dynamic", reason="light_interaction", evidence_ids=["dynamic:81000"],
+                             interaction={"appreciation": "这篇动态内容值得认可", "appreciation_quote": original}), [], ["dynamic:81000"])
         browsing.queue_publication(candidate["id"])
         await wait_for_sends(browsing)
         assert sent == ["/x/dynamic/feed/dyn/thumb"] and liked

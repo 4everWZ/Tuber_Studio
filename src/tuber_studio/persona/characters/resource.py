@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 
+from ...core.models import CHARACTER_STANCE_MAX_CHARS
 from ...core.plugins import PluginMeta
 from ...core.resource_plugins import (
     ResourceChange,
@@ -27,6 +28,7 @@ _FIELDS = (
     ResourceField(path="core.background", label="角色背景", aliases=["背景", "背景故事", "身世"], max_length=4000),
     ResourceField(path="core.traits", label="性格特征", aliases=["性格", "特质"], kind="list", max_length=1000),
     ResourceField(path="core.interaction", label="互动风格", aliases=["互动方式"], max_length=2000),
+    ResourceField(path="core.stance", label="角色立场", aliases=["立场", "审美与底线"], max_length=CHARACTER_STANCE_MAX_CHARS),
     ResourceField(path="style.instructions", label="表达指导", aliases=["风格说明", "说话指导"], max_length=4000),
     ResourceField(path="style.catchphrases", label="口头禅", aliases=["口癖", "惯用语"], kind="list", max_length=300),
 )

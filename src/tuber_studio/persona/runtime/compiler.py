@@ -168,7 +168,7 @@ class PersonaPromptCompiler:
         tier: RelationshipTier = "STRANGER",
         channel: str | None = None,
     ) -> str:
-        """Layer 1 (~150-300 tokens): mount ONLY the matched Scene Skill + Tier Skill."""
+        """Mount the matched scene, relationship skill and concise character stance."""
         char_id = _clean_line(str(character.get("id") or "")) or None
         resolved_scene = resolve_scene_skill_name(scene_key, channel, self.rules)
         scene_md = load_skill_markdown(
@@ -184,6 +184,8 @@ class PersonaPromptCompiler:
             base_dir=self._skills_base_dir,
         )
         blocks = [block for block in (scene_md, tier_md) if block]
+        if stance := _clean_line((character.get("core") or {}).get("stance")):
+            blocks.append("角色立场：" + stance)
         return "\n\n".join(blocks)
 
     def compile_ephemeral_directive(

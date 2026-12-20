@@ -814,6 +814,18 @@ class ResponseEngine:
                 "resource": target.get("bvid") or "dynamic:" + str(target["oid"]),
                 "comment_id": str(context["source"]["comment_id"]),
             }
+
+        async def apply_turn(response):
+            async def reviewer(packet):
+                async with self.browsing.runtime.offline_generation():
+                    self.browsing.check_step(row)
+                    self.browsing._check_round(row)
+                    self.browsing.runtime.validate_memory_delivery(response._memory_audit)
+                    with GenerationMeter(self.browsing.repo, row["id"]):
+                        return await self._channel("generate_contribution_review")(self.browsing.runtime, packet)
+
+            return await self._channel("apply_public_turn")(turn, response, reviewer=reviewer)
+
         if self._use_native_multiturn() and not (allow_comment_like or dynamic_source):
             if comment_reply:
                 context["video_context"] = comment_video_context(material, context)
@@ -836,7 +848,7 @@ class ResponseEngine:
                 video_actions=video_actions,
                 source_links=source_links,
             )
-            return self._channel("apply_public_turn")(turn, response) if comment_reply else response
+            return await apply_turn(response) if comment_reply else response
         instruction = (
             RESPONSE_INSTRUCTION
             + (
@@ -844,8 +856,8 @@ class ResponseEngine:
                 if comment_materials
                 else ""
             )
-            + (" 想给当前评论点个赞时选like_comment，正文留空。" if allow_comment_like else "")
-            + (" 想给原动态点赞时选like_dynamic，正文留空。" if dynamic_source else "")
+            + (" 想认可当前评论内容本身时选like_comment，填interaction.appreciation及appreciation_quote，正文留空；无需礼貌性收尾点赞。" if allow_comment_like else "")
+            + (" 想认可原动态内容本身时选like_dynamic，引用原动态的appreciation_quote并说明appreciation，正文留空；无需礼貌性收尾点赞。" if dynamic_source else "")
             + (
                 " grouped_comments是同一用户对同一对象的连续来评。若一并公开回答，"
                 "covered_comments列当前回复目标和正文一并回答的其他来评。"
@@ -906,7 +918,7 @@ class ResponseEngine:
                 web_search_links=source_links,
             )
         response._comment_materials = comment_materials
-        return self._channel("apply_public_turn")(turn, response) if comment_reply else response
+        return await apply_turn(response) if comment_reply else response
 
     @staticmethod
     def _selected_video_segments(material, allowed):

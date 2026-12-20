@@ -48,7 +48,7 @@ def test_verified_participation(mentioned, parent_author, verified, owner, role)
     assert participation(bound["thread"], "100") == role
 
 
-@pytest.mark.parametrize("choice", ["skip", "like_comment"])
+@pytest.mark.parametrize("choice", ["skip", "like_comment", "closure_like"])
 async def test_third_party_discussion_only_liked_by_explicit_choice(browsing, monkeypatch, choice):
     from tests.support.operations_helpers import prepared_row
     from tuber_studio.operations.channels.comments.timeline import comment_thread_context
@@ -61,8 +61,11 @@ async def test_third_party_discussion_only_liked_by_explicit_choice(browsing, mo
 
     async def choose(messages, schema, **kwargs):
         choices.append({branch["properties"]["action"]["enum"][0] for branch in schema["oneOf"]})
-        return {"action": choice, "text": "", "explanation": "对方是在跟楼主聊",
-                "reason": "no_interest" if choice == "skip" else "light_interaction"}
+        result = {"action": "like_comment" if choice == "closure_like" else choice, "text": "",
+                  "explanation": "对方是在跟楼主聊", "reason": "no_interest" if choice == "skip" else "light_interaction"}
+        if choice == "like_comment":
+            result["interaction"] = {"appreciation": "提问切中鸡蛋浮力现象", "appreciation_quote": "鸡蛋怎么浮起来"}
+        return result
 
     monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", choose)
     for allowed in (False, True):
@@ -70,7 +73,7 @@ async def test_third_party_discussion_only_liked_by_explicit_choice(browsing, mo
             row, None, thread | {"_allow_comment_like": allowed}, {"public:602"},
             "reply_public", {"lock_wait_seconds": 0},
         )
-        assert response.action == (choice if allowed else "skip") and not response.text
+        assert response.action == (choice if allowed and choice != "closure_like" else "skip") and not response.text
     assert len(choices) == 1 and {"skip", "like_comment"} <= choices[0]
     assert "reply_public" not in choices[0]
     assert not browsing.adapter.sent
@@ -269,7 +272,8 @@ async def test_comment_like_after_reply_quota_is_full_is_single_and_reconcilable
             offered.append(actions)
             if "reply_public" not in actions:
                 return {"action": "like_comment", "text": "", "reason": "light_interaction",
-                        "explanation": "三勺盐的结果值得记一下"}
+                        "explanation": "三勺盐的结果值得记一下", "interaction": {
+                            "appreciation": "给出了使鸡蛋浮起的盐量", "appreciation_quote": "加了三勺盐以后鸡蛋才浮起来"}}
         return await generate(messages, schema, max_tokens=max_tokens)
 
     monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", choose)

@@ -33,6 +33,7 @@ interface VisualFormState {
   bilibiliOwnerAltUids: string;
   identity: string;
   background: string;
+  stance: string;
   traits: string;
   minChars: string;
   maxChars: string;
@@ -53,6 +54,7 @@ const EMPTY_VISUAL: VisualFormState = {
   bilibiliOwnerAltUids: "",
   identity: "",
   background: "",
+  stance: "",
   traits: "",
   minChars: "1",
   maxChars: "60",
@@ -149,6 +151,7 @@ function visualFromCard(card: CharacterCard): VisualFormState {
     bilibiliOwnerAltUids: rawAltUids.join("、"),
     identity: card.core?.identity || "",
     background: card.core?.background || "",
+    stance: card.core?.stance || "",
     traits: Array.isArray(traits) ? traits.join("\n") : typeof traits === "string" ? traits : "",
     minChars: String(card.style?.min_chars ?? 1),
     maxChars: String(card.style?.max_chars ?? 60),
@@ -247,6 +250,9 @@ function applyVisualFieldToCard(
       break;
     case "background":
       next.core = { ...next.core, background: value.trim() };
+      break;
+    case "stance":
+      next.core = { ...next.core, stance: value.trim() };
       break;
     case "traits":
       next.core = {
@@ -1381,6 +1387,18 @@ export function CharactersPage() {
                 disabled={!character}
                 value={visual.traits}
                 onChange={(event) => handleVisualInput("traits", event.target.value)}
+              />
+            </label>
+            <label style={{ marginTop: 10 }}>
+              角色立场与底线
+              <textarea
+                id="oc-stance"
+                className="code-editor"
+                rows={4}
+                maxLength={400}
+                disabled={!character}
+                value={visual.stance}
+                onChange={(event) => handleVisualInput("stance", event.target.value)}
               />
             </label>
           </div>

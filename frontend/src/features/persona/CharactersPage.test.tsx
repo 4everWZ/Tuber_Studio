@@ -173,10 +173,12 @@ describe("CharactersPage", () => {
 
     await user.click(personaTab);
     fireEvent.change(bgInput, { target: { value: "新背景" } });
+    fireEvent.change(screen.getByLabelText("角色立场与底线"), { target: { value: "以真实观测为依据。" } });
 
     const editor = document.getElementById("character-editor") as HTMLTextAreaElement;
     const saved = JSON.parse(editor.value) as CharacterCard;
     expect(saved.core?.background).toBe("新背景");
+    expect(saved.core?.stance).toBe("以真实观测为依据。");
     expect(saved.core?.traits).toEqual(WHALE_FIXTURE.core?.traits);
     expect(saved.style).toEqual(WHALE_FIXTURE.style);
     expect(saved.core?.variants).toEqual(WHALE_FIXTURE.core?.variants);

@@ -1,5 +1,6 @@
 """Private persistence boundary for social decisions. Never join to chat transcripts."""
 
+import json
 import re
 import time
 from contextlib import contextmanager
@@ -7,12 +8,15 @@ from contextlib import contextmanager
 from ..core.interaction import InteractionRecord
 from ..core.models import InteractionSignals, content_hash
 
+_PUBLIC_FIELDS = {"contribution", "evidence", "expression_pattern", "novelty", "question", "pending", "resolved",
+                  "emotion_changed", "relevant", "desire", "acknowledgement", "topic"}
+
 
 def _key(*parts):
     return content_hash([str(part or "") for part in parts])
 
 
-def public_proposal(store, decision, body, *, account, character):
+def bound_public_proposal(store, decision, body, *, account, character):
     """Read within a caller's transaction, never initializing schema or committing it."""
     # Delivery recovery can run before the first new decision on a reopened Store.
     if decision and (getattr(store, "_interaction_ready", False) or store.one(
@@ -25,7 +29,11 @@ def public_proposal(store, decision, body, *, account, character):
         )
         if row:
             return InteractionSignals.model_validate_json(row["summary"])
-    return InteractionSignals()
+    return None
+
+
+def public_proposal(store, decision, body, *, account, character):
+    return bound_public_proposal(store, decision, body, account=account, character=character) or InteractionSignals()
 
 
 class DecisionLedger:
@@ -68,6 +76,8 @@ class DecisionLedger:
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS interaction_style_owner ON interaction_styles(owner,at)"
                 )
+                db.execute("CREATE TABLE IF NOT EXISTS interaction_reviews("
+                           "id TEXT PRIMARY KEY,result TEXT,created_at REAL NOT NULL)")
             store._interaction_ready = True
 
     def records(self, account, character, limit=40):
@@ -80,29 +90,39 @@ class DecisionLedger:
         )
         return [InteractionRecord.model_validate(row) for row in rows]
 
-    def last(self, pair, topic=""):
+    def topic_links(self, account, character, identities):
+        """Return opaque topic links only for the caller's authorized source IDs."""
+        if not identities or self.store is None:
+            return {}
+        rows = self.store.all(
+            "SELECT id,topic,due FROM interaction_decisions WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+            (_key(account, character), json.dumps(list(identities))),
+        )
+        return {row["id"]: (row["topic"], bool(row["due"])) for row in rows}
+
+    def last(self, pair, topic="", *, excluding=""):
         if self.store is None:
             return {}
         predicate = " AND topic=?" if topic else ""
         return (
             self.store.one(
-                "SELECT topic,incoming,action,pending FROM interaction_decisions WHERE pair=?"
+                "SELECT topic,incoming,action,pending FROM interaction_decisions WHERE pair=? AND id<>?"
                 + predicate
                 + " ORDER BY at DESC,rowid DESC LIMIT 1",
-                (pair, topic) if topic else (pair,),
+                (pair, excluding, topic) if topic else (pair, excluding),
             )
             or {}
         )
 
-    def has_pending(self, pair, topic=""):
+    def has_pending(self, pair, topic="", *, excluding=""):
         if self.store is None:
             return False
         return (
             self.store.one(
-                "SELECT 1 FROM interaction_decisions WHERE pair=? AND due=1"
+                "SELECT 1 FROM interaction_decisions WHERE pair=? AND due=1 AND id<>?"
                 + (" AND topic=?" if topic else "")
                 + " LIMIT 1",
-                (pair, topic) if topic else (pair,),
+                (pair, excluding, topic) if topic else (pair, excluding),
             )
             is not None
         )
@@ -151,6 +171,28 @@ class DecisionLedger:
     def exists(self, identity):
         return self.store.one("SELECT 1 FROM interaction_decisions WHERE id=?", (identity,))
 
+    def begin_review(self, identity):
+        """Reserve a single independent review before making the external model call."""
+        with self.transaction() as db:
+            cursor = db.execute("INSERT OR IGNORE INTO interaction_reviews VALUES(?,NULL,?)", (identity, time.time()))
+            if cursor.rowcount:
+                return True, None
+            row = db.execute("SELECT result FROM interaction_reviews WHERE id=?", (identity,)).fetchone()
+            return False, row["result"]
+
+    def finish_review(self, identity, result):
+        with self.transaction() as db:
+            db.execute("UPDATE interaction_reviews SET result=? WHERE id=? AND result IS NULL", (result, identity))
+
+    def replace_proposal(self, identity, previous_text, text, signal, *, account, character):
+        with self.transaction() as db:
+            changed = db.execute("UPDATE interaction_proposals SET body_key=?,summary=? WHERE id=? AND body_key=? "
+                                 "AND EXISTS(SELECT 1 FROM interaction_decisions WHERE id=? AND owner=?)",
+                                 (content_hash(text.strip()), signal.model_dump_json(include=_PUBLIC_FIELDS), identity,
+                                  content_hash(previous_text.strip()), identity, _key(account, character)))
+            if changed.rowcount != 1:
+                raise ValueError("参与判断已变化，无法更新候选正文")
+
     def record(
         self, result, account, character, channel, pair, topic, incoming, due, settles, public_body, signal
     ):
@@ -179,9 +221,6 @@ class DecisionLedger:
                 (
                     result.id,
                     content_hash(public_body.strip()),
-                    signal.model_dump_json(
-                        include={"contribution", "evidence", "expression_pattern", "novelty", "question",
-                                 "pending", "resolved", "emotion_changed"}
-                    ),
+                    signal.model_dump_json(include=_PUBLIC_FIELDS),
                 ),
             )

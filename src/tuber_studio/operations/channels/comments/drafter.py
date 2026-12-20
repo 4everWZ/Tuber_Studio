@@ -13,7 +13,7 @@ from ...kernel.control import canonical_intent
 from ...kernel.draft_governance import register_draft
 from ...kernel.inputs import bind_response_actors, public_interaction_context
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
-from .interaction import public_turn
+from .interaction import generate_contribution_review, public_turn
 from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
 from .timeline import comment_source, comment_thread, comment_thread_context
 from .turns import _comment_video_material, generate_native_comment_reply, should_use_native_comment_turns
@@ -249,9 +249,14 @@ class CommentsDrafterMixin:
                                 [item.model_dump() for item in mentions],
                                 mention_participants({"source": comment_source(row)}))
                             check.update(mentions=bound, pending_mentions=pending)
+                    proposal = {"proposed": "reply" if reply else "silence", "reply": reply.spoken_text if reply else "",
+                                "signals": getattr(reply, "interaction", None)}
+                    review = await interaction.review_public_contribution(
+                        lambda data: generate_contribution_review(self.runtime, data), **params, **proposal,
+                    )
                     outcome = interaction.decide(
                         **params, proposed="reply" if reply else "silence", defer=True,
-                        reply=reply.spoken_text if reply else "", signals=getattr(reply, "interaction", None),
+                        reply=reply.spoken_text if reply else "", signals=getattr(reply, "interaction", None), review=review,
                     )
                     check["interaction"] = outcome.model_dump() | {"participation": params["participation"]}
                     if outcome.action == "silence":

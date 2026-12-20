@@ -9,12 +9,13 @@ from ....core.store import dump
 from ....core.text import validate_comment_body
 from ....infra.platforms.bilibili.client import PlatformReadError
 from ...channels.comments.timeline import comment_is_third_party, comment_thread_context
+from ...channels.comments.interaction import revalidate_public_reply, review_refreshed_reply
 from ...kernel.comment_topics import verify_self_followup
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.feedback import publication_binding as make_publication_binding
 from ...kernel.generation import generate_with_recovery
 from ...kernel.inputs import ResponseDecisionInput
-from ...kernel.models import RESPONSE_INSTRUCTION, ResponseDecision
+from ...kernel.models import COMMENT_INTERACTION_INSTRUCTION, RESPONSE_INSTRUCTION, ResponseDecision
 
 _COMMENT_KINDS = {"top_level", "reply_public"}
 _ENGAGEMENT_CHANNELS = {
@@ -170,6 +171,8 @@ async def refresh_intent_identity(publisher, identity, automatic):
             thread |= comment_thread_context(source_row, items, model_target)
         else:
             thread = thread | {"target": model_target}
+        if not thread.get("resource_author_uid"):
+            thread["resource_author_uid"] = next((material["metadata"].get("owner_uid") for material in materials), "")
     else:
         segments = [segment for material in materials for segment in browsing._segments(material)]
         thread = {"target": model_target, "video": [material["metadata"] for material in materials]}
@@ -193,7 +196,9 @@ async def refresh_intent_identity(publisher, identity, automatic):
     memory_audit = data.pop("_memory_audit", None)
     response_input = ResponseDecisionInput(data)
     _, messages, schema = engine._model_input(
-        request, ResponseDecision, data, RESPONSE_INSTRUCTION, response_input=response_input
+        request, ResponseDecision, data, RESPONSE_INSTRUCTION + (
+            COMMENT_INTERACTION_INSTRUCTION if row["kind"] == "reply_public" else ""
+        ), response_input=response_input
     )
 
     def guard():
@@ -243,6 +248,13 @@ async def refresh_intent_identity(publisher, identity, automatic):
         guard()
         if response.action != "reply_public":
             raise ValueError("身份更新后选择暂不发送：" + (response.explanation or response.reason))
+        previous_decision = target.get("interaction_id") if row["kind"] == "reply_public" else None
+        if previous_decision:
+            service, outcome = await review_refreshed_reply(
+                browsing.runtime, browsing.store, request, thread, previous_decision=previous_decision,
+                text=response.text, signals=response.interaction,
+            )
+            guard()
         target = target | {"generation_identity": current}
         target.pop("memory_audit", None)
         if memory_audit:
@@ -251,17 +263,15 @@ async def refresh_intent_identity(publisher, identity, automatic):
             target["mentions"] = rebase_mentions(response.text, target["mentions"])
         if audit:
             target["generation_continuation_id"] = audit["id"]
-        browsing.store.execute(
-            "UPDATE browsing_intents SET text=?,target=?,evidence=?,reason=?,error=NULL,updated_at=? WHERE id=?",
-            (
-                response.text,
-                dump(target),
-                dump(response.evidence_ids),
-                response.explanation or response.reason,
-                time.time(),
-                identity,
-            ),
-        )
+        with browsing.store.db:
+            if previous_decision:
+                service.replace_proposal(previous_decision, row["text"], response.text, response.interaction,
+                                         account=account, character=character["id"])
+            browsing.store.db.execute(
+                "UPDATE browsing_intents SET text=?,target=?,evidence=?,reason=?,error=NULL,updated_at=? WHERE id=?",
+                (response.text, dump(target), dump(response.evidence_ids), response.explanation or response.reason,
+                 time.time(), identity),
+            )
         if audit and audit["state"] == "awaiting_review":
             browsing.store.execute(
                 "UPDATE browsing_intents SET status='pending_review',auto_authorized=0 WHERE id=?", (identity,)
@@ -412,6 +422,26 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
         return None
     if handled := operator_reply(items, target, account):
         return publisher._record_account_reply(row, handled)
+    if row["status"] == "pending_review" and target.get("interaction_id"):
+        source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
+        if source is None:
+            reason = "原楼参与关系无法核验，保留草稿待审核"
+        else:
+            owner = verified.get("resource_author_uid") or next((material["metadata"].get("owner_uid")
+                                                                 for material in materials if material.get("metadata")), "")
+            thread = comment_thread_context(source, items, target) | {"resource_author_uid": owner}
+            try:
+                revalidate_public_reply(publisher.browsing.runtime, store, row, thread,
+                                        decision=target["interaction_id"], text=row["text"])
+            except ValueError as error:
+                reason = str(error)
+            else:
+                reason = ""
+        if reason:
+            store.execute("UPDATE browsing_intents SET auto_authorized=0,error=?,updated_at=? "
+                          "WHERE id=? AND status='pending_review' AND text=?",
+                          (reason, time.time(), identity, row["text"]))
+            raise ValueError(reason)
     # During an automatic send the draft is pending review. Explicitly
     # approved sends can still join an existing discussion.
     if row["status"] == "pending_review" and target.get("bvid") and not target.get("source_event"):

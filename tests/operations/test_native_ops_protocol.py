@@ -162,6 +162,11 @@ async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, 
                "emotion_changed": True, "evidence": "public:601"} if contribution else {}
     payloads = []
 
+    async def independent_review(runtime, data):
+        assert data["source_text"] == source and data["candidate_reply"] == text
+        return {"supported": novel, "reason": "判断原稿是否有独立补充"}
+    monkeypatch.setitem(browsing.decisions.channels, "generate_contribution_review", independent_review)
+
     def native_reply(request):
         packet = json.loads(request.content)
         payloads.append(json.dumps(packet["input"], ensure_ascii=False))
@@ -194,6 +199,42 @@ async def test_public_comment_needs_an_independent_point(browsing, monkeypatch, 
         assert decision.interaction.contribution == signals["contribution"]
         assert decision.text == text
     assert not browsing.adapter.sent
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_both_comment_model_paths_share_independent_contribution_review(browsing, monkeypatch, native):
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+
+    row = await _prepared_row(browsing)
+    source = "今天又把提示词写成了随机掷骰子，结果选中了第三行"
+    text = "骰子还挺会挑行数的，要不看看提示词下一次结果"
+    signals = {"contribution": "提示词骰子挑行数", "novelty": True, "relevant": True}
+    item = {"comment_id": "601", "platform_user_id": "300", "content": source}
+    context = comment_thread_context(item, [item], {"bvid": BV, "oid": "42", "root": "601", "parent": "601"})
+    reviewed = []
+
+    async def independent_review(runtime, data):
+        reviewed.append(data)
+        return {"supported": False, "reason": "只改写了同一个骰子笑话"}
+
+    monkeypatch.setitem(browsing.decisions.channels, "generate_contribution_review", independent_review)
+    if native:
+        client = await _attach_responses(browsing.runtime, browsing.settings, lambda request: _resp_calls(
+            "c1", [("call_1", "submit_comment_reply", {"content": text, "interaction": signals})]))
+    else:
+        async def generate(messages, schema, **kwargs):
+            return {"action": "reply_public", "reason": "specific_detail", "text": text,
+                    "explanation": "想接骰子梗", "interaction": signals}
+        monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", generate)
+    try:
+        result = await browsing.decisions._response(row, _sample_material(), context,
+                                                   {"public:601"}, "reply_public", {"lock_wait_seconds": 0})
+        assert result.action == "skip" and result.explanation == "只改写了同一个骰子笑话"
+        assert len(reviewed) == 1 and reviewed[0]["source_text"] == source and reviewed[0]["candidate_reply"] == text
+        assert not browsing.adapter.sent
+    finally:
+        if native:
+            await client.close()
 
 
 @pytest.mark.parametrize("native", [True, False])

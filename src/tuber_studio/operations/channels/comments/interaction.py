@@ -1,7 +1,14 @@
 """Bind one verified public discussion to the shared social decision service."""
 
 from ....core.channel_plugins import BUILTIN_VISUAL_CHANNEL_PROFILES, VIDEO_COMMENT_CHANNEL
-from ....persona.interaction import Interaction
+from ....core.identity import without_model_identity
+from ....core.identity import runtime_identity
+from ....core.meter import budgeted_json
+from ....core.store import dump
+from ....persona.interaction import Interaction, PUBLIC_CONTRIBUTION_REVIEW, PublicContributionReview
+from ....persona.memory.relationship_world import interaction_view
+from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
+from ...kernel.inputs import bind_response_actors
 from ...kernel.models import ResponseDecision
 from ...kernel.public_expression import public_history
 from .timeline import resource_key
@@ -66,19 +73,84 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic):
     return service, params, dynamic
 
 
-def apply_public_turn(turn, response):
+def _revalidation_turn(runtime, store, row, thread):
+    account, role = row["account_id"], row["character_id"]
+    character = store.character(role, row["character_version"])
+    identity = runtime_identity(runtime, character, account)
+    browsing = getattr(runtime, "browsing", None)
+    addressed = bind_response_actors({"thread": thread}, identity, character=character,
+                                     social_lookup=social_lookup_for_account(browsing, account) if browsing else None,
+                                     trusted_uids=trusted_uids_for_host(browsing, row.get("config")) if browsing else ())['thread']
+    source = addressed.get("source") or {}
+    addressed["confirmed_relationship"] = interaction_view(
+        runtime, character, account, source.get("platform") or "bilibili", str(source.get("author_uid") or ""),
+        channel="comment_reply",
+    )
+    service, params, _ = public_turn(store, row | {"preview": True}, addressed,
+                                     allow_public=True, allow_like=False, dynamic=False)
+    return service, params
+
+
+def revalidate_public_reply(runtime, store, row, thread, *, decision, text):
+    """Reassess the exact generated candidate without consuming the event again."""
+    if not decision:
+        return  # Earlier operator-approved and explicitly delegated drafts retain their original authorization.
+    service, params = _revalidation_turn(runtime, store, row, thread)
+    if decision != service.event_id(**params):
+        raise ValueError("参与判断与当前评论来源不匹配，保留草稿待审核")
+    signals = service.bound_proposal(store, decision, text, account=params["account"], character=params["character"])
+    if signals is None:
+        raise ValueError("发送前候选的原始参与判断已变化，保留草稿待审核")
+    outcome = service.decide(**params, proposed="reply", reply=text, signals=signals, defer=True,
+                             exclude_decision=decision)
+    if outcome.action != "reply":
+        raise ValueError("发送前不再适合参与，保留草稿待审核：" + outcome.reason)
+
+
+async def review_refreshed_reply(runtime, store, row, thread, *, previous_decision, text, signals):
+    service, params = _revalidation_turn(runtime, store, row, thread)
+    if previous_decision != service.event_id(**params):
+        raise ValueError("原参与判断与当前评论来源不匹配")
+    review = await service.review_public_contribution(
+        lambda data: generate_contribution_review(runtime, data), **params, proposed="reply", reply=text, signals=signals,
+    )
+    outcome = service.decide(**params, proposed="reply", reply=text, signals=signals, defer=True,
+                             exclude_decision=previous_decision, review=review)
+    if outcome.action != "reply":
+        raise ValueError("身份更新后选择暂不发送：" + outcome.reason)
+    return service, outcome
+
+
+async def generate_contribution_review(runtime, data):
+    messages = [{"role": "system", "content": PUBLIC_CONTRIBUTION_REVIEW},
+                {"role": "user", "content": dump(data)}]
+    with without_model_identity():
+        return await budgeted_json(runtime.operation_llm, messages, PublicContributionReview.model_json_schema(),
+                                   max_tokens=256)
+
+
+async def apply_public_turn(turn, response, *, reviewer=None):
     if response.action not in {"skip", "reply_public", "like_comment", "like_dynamic"}:
         return response
     service, params, dynamic = turn
     if response.action == "like_dynamic":
-        params = params | {"allowed": ("like",) if dynamic else (), "channel": "bilibili_dynamic"}
+        params = params | {"allowed": ("like",) if dynamic else (), "channel": "bilibili_dynamic",
+                           "reaction_text": dynamic["text"] if dynamic else ""}
     action = {"skip": "silence", "reply_public": "reply"}.get(response.action, "like")
-    result = service.decide(**params, proposed=action, reply=response.text, signals=response.interaction, defer=True)
+    review = await service.review_public_contribution(
+        reviewer, **params, proposed=action, reply=response.text, signals=response.interaction,
+    ) if reviewer else None
+    result = service.decide(**params, proposed=action, reply=response.text, signals=response.interaction,
+                            defer=True, review=review)
     if result.action == "reply" and not params["preview"]:
         response._interaction_id = result.id
     if result.action == "silence" and response.action != "skip":
         closed = ResponseDecision(action="skip", reason="no_interest", explanation=result.reason)
         closed._comment_materials = response._comment_materials
         closed._generation_id = response._generation_id
+        closed._generation_identity = response._generation_identity
+        closed._memory_audit = response._memory_audit
         return closed
+    if result.action == "like":
+        response.explanation = result.reason
     return response

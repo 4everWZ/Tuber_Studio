@@ -92,6 +92,16 @@ def reuses_fragments(current, previous, *, measurements=None, contribution=""):
     return len(shared_new) < 2
 
 
+def ambiguous_overlap(body, source, contribution):
+    """Detect shared material worth semantic review without deciding equivalence."""
+    original = _shingles(words(source))
+    if len(original) < 8:
+        return False
+    body_terms = _shingles(words(body))
+    point_terms = _shingles(words(contribution))
+    return bool(point_terms and len(body_terms & original) >= 4 and len(point_terms & original) >= 2)
+
+
 def _opening(text):
     """One bounded clause, excluding salutations and short generic fragments."""
     lead = words(re.split(r"[，,。！？；：\n!?;:]", text[:100], maxsplit=1)[0])

@@ -46,7 +46,7 @@ async def test_workbench_and_resource_share_revision_history_and_authority(setti
             original = (await client.get(path)).raise_for_status()
             initial = resource.snapshot(cid)
             assert original.headers["etag"] == f'"{initial.revision}"'
-            patch = {"core.background": "住在山顶。", "speaking_style": "轻声慢说。"}
+            patch = {"core.background": "住在山顶。", "core.stance": "依据实际观测。", "speaking_style": "轻声慢说。"}
             plan = resource.preview(cid, patch)
             assert "停用" in str(plan.impacts) and "授权" in str(plan.impacts)
             assert runtime.operations.policy()["enabled"] and runtime.tasks.executable(task_id)
@@ -55,14 +55,16 @@ async def test_workbench_and_resource_share_revision_history_and_authority(setti
             assert not runtime.operations.policy()["enabled"] and not runtime.tasks.executable(task_id)
             assert runtime.tasks.current(task_id)["id"] == task_id
             updated = (await client.get(path)).raise_for_status()
-            assert updated.json()["core"] == original.json()["core"] | {"background": "住在山顶。"}
+            assert updated.json()["core"] == original.json()["core"] | {"background": "住在山顶。", "stance": "依据实际观测。"}
             assert updated.headers["etag"] == f'"{receipt.revision}"'
             assert (await client.put(path, headers={"If-Match": original.headers["etag"]},
                                      json=original.json())).status_code == 412
 
             manual = (await client.put(path, headers={"If-Match": updated.headers["etag"]},
-                                       json=updated.json() | {"speaking_style": "轻快。"})).raise_for_status()
+                                       json=updated.json() | {"speaking_style": "轻快。", "core": updated.json()["core"] | {
+                                           "stance": "只引用已经核实的观测。"}})).raise_for_status()
             assert resource.snapshot(cid).values["speaking_style"] == "轻快。"
+            assert resource.snapshot(cid).values["core.stance"] == "只引用已经核实的观测。"
             latest, prior = resource.history(cid)
             assert manual.headers["etag"] == f'"{latest.revision}"'
             assert latest.origin == "manual" and latest.can_undo and not prior.can_undo

@@ -12,6 +12,7 @@ export interface CharacterCore {
   identity?: string;
   background?: string;
   traits?: string[] | string;
+  stance?: string;
   [key: string]: unknown;
 }
 

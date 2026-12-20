@@ -83,6 +83,8 @@ class InteractionSignals(StrictModel):
     contribution: str = Field(default="", max_length=180)
     evidence: str = Field(default="", max_length=180)
     expression_pattern: str = Field(default="", max_length=100)
+    appreciation: str = Field(default="", max_length=180, description="选择点赞时，原内容本身值得认可的具体原因")
+    appreciation_quote: str = Field(default="", max_length=180, description="点赞对象原文中支持认可理由的连续片段")
 
 
 class Reply(BaseModel):
@@ -231,6 +233,9 @@ def canonical_voice_id(voice_id):
     return LEGACY_VOICE_IDS.get(voice_id, voice_id) if isinstance(voice_id, str) else voice_id
 
 
+CHARACTER_STANCE_MAX_CHARS = 400
+
+
 class Character(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[a-z0-9_-]{1,50}$")
@@ -313,6 +318,13 @@ class Character(BaseModel):
         minimum, maximum = value.get("min_chars", 1), value.get("max_chars", 60)
         if not isinstance(minimum, int) or not isinstance(maximum, int) or not 1 <= minimum <= maximum <= 120:
             raise ValueError("角色台词长度必须满足 1 ≤ min_chars ≤ max_chars ≤ 120")
+        return value
+
+    @field_validator("core")
+    @classmethod
+    def concise_stance(cls, value):
+        if "stance" in value and (not isinstance(value["stance"], str) or len(value["stance"]) > CHARACTER_STANCE_MAX_CHARS):
+            raise ValueError(f"角色立场须为不超过{CHARACTER_STANCE_MAX_CHARS}字的文本")
         return value
 
 

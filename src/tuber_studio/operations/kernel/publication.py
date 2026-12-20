@@ -562,7 +562,7 @@ class IntentPublisher(IntentCreationMixin):
             is_like = row["kind"] == "comment_like"
             is_dynamic_like = row["kind"] == "dynamic_like"
             channel = _ENGAGEMENT_CHANNELS.get(row["kind"], "comments")
-            def check_like():
+            def check_like(*, for_write=False):
                 if is_like and not self.browsing.effective().get("comment_like_enabled"):
                     raise ValueError("评论点赞授权已关闭")
                 if is_dynamic_like and not self.browsing.effective().get("dynamic_like_enabled"):
@@ -571,6 +571,11 @@ class IntentPublisher(IntentCreationMixin):
                     self.browsing.runtime, row["account_id"], dynamic=is_dynamic_like,
                 ):
                     raise ValueError("当前账号或位置未开放点赞")
+                if for_write and automatic and (is_like or is_dynamic_like):
+                    from ...persona.interaction import public_appreciation
+
+                    if not public_appreciation(row["target"].get("like_basis"), row["target"].get("source_text") or ""):
+                        raise ValueError("点赞缺少独立、可定位的认可依据，保留候选待审核")
 
             check_like()
             if row["kind"] in _COMMENT_KINDS:
@@ -594,6 +599,7 @@ class IntentPublisher(IntentCreationMixin):
                 materials = self._intent_materials(row)
                 if short_circuit := await self._verify_intent_source(row, account, materials, job=current_send.get()):
                     return short_circuit
+                check_like(for_write=True)
             except Exception as error:
                 if _sends.is_unavailable_read_error(error):
                     _sends.mark_intent_source_unavailable(self.browsing.store, identity, public_error(error))
@@ -638,7 +644,7 @@ class IntentPublisher(IntentCreationMixin):
             token = None
 
             def authorize():
-                check_like()
+                check_like(for_write=True)
                 if image:
                     allowed, reason = self._channel("comment_attachment_allowed")(
                         self.browsing.store, account, image, runtime=self.browsing.runtime,

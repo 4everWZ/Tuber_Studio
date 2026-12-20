@@ -55,6 +55,8 @@
 
 声明式技能树由 `config/persona_runtime/fsm_rules.json` 与模块化 Markdown 技能（`config/persona_runtime/skills/{scenes,tiers,overrides}/*.md`，含 9 个场景技能、6 个关系层级技能与 3 个瞬态覆盖技能 `user_fatigue` / `troll_defense` / `barge_in_recovery`）组成，每份技能简明约定策略与 1–2 条状态示例。`rules_loader.py` 的 `resolve_skill_path()` 在加载时优先查找 `config/persona_runtime/characters/<character_id>/skills/...` 按角色覆盖目录，未命中时回退共享技能目录。
 
+角色卡 `core.stance` 是当前 OC 自己的立场、审美及底线，最多 400 字。角色编辑页和资源授权接口同样持有此字段，由 `compile_mounted_skills()` 随当前角色进入各渠道编译，结构化决策也读取同一角色卡。这些声明表达角色偏好，互动对象、来源权限和证据真实性仍由程序核验。内置预设从已知旧版本追加新版本，保留历史、原角色 ID、音色和角色自定义版本。
+
 ### 角色生成方式
 
 直播、评论、私信、动态与实时语音通过 `PersonaPromptCompiler` 按当前角色卡、Scene FSM、关系阶梯与瞬态情绪投影组装三层前缀缓存友好型上下文（详见[上下文与压缩契约](context-and-compaction.md#三层前缀缓存友好型上下文编译器personapromptcompiler)），并入各任务的来源、材料与对话历史；实时语音通话调用 `compile_voice_instructions()` 替代旧版整卡 JSON 拼接。推理由配置的服务提供，更换模型沿用所选卡片。账号、收件人、事实来源、任务结构和额度由业务程序验证。

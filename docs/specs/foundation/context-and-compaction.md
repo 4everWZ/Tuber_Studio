@@ -18,7 +18,7 @@
 | 层级 | 编译入口与典型体积 | 组成内容与缓存语义 |
 | --- | --- | --- |
 | **Layer 0：不可变核心** | `compile_core_identity(character)`（`< 300 tokens`） | 从当前激活角色卡提取角色名、别名、定位、声线/常用词与 3 条精简硬边界；零动态变量、零时钟、零账号/发言人信息、零禁用词表，跨轮次与跨渠道前缀保持字节级稳定。 |
-| **Layer 1：挂载技能 + 不可变 Base** | `compile_mounted_skills(character, scene_key, tier, channel)`（`~150–300 tokens`）+ `Base` | 由 `resolve_scene_skill_name()` 与 `fsm_rules.json` 解析并仅按需挂载 1 份 `skills/scenes/<scene>.md` 与 1 份 `skills/tiers/<tier>.md`（支持按角色 ID 覆盖），后接不可变 `Base` 中的长期记忆、视觉自锚与 `Video Base`。 |
+| **Layer 1：挂载技能 + 不可变 Base** | `compile_mounted_skills(character, scene_key, tier, channel)` + `Base` | 由 `resolve_scene_skill_name()` 与 `fsm_rules.json` 解析并仅按需挂载 1 份 `skills/scenes/<scene>.md` 与 1 份 `skills/tiers/<tier>.md`（支持按角色 ID 覆盖）及角色卡可选的精简 `core.stance` 声明，后接不可变 `Base` 中的长期记忆、视觉自锚与 `Video Base`。实际全部内容均计量。 |
 | **History：已剥离指令的历史** | `strip_runtime_directives(messages)` | 剥离过往回合消息中的 `<runtime_directive>...</runtime_directive>`，防止瞬态时钟、账号状态或已过期情绪提示污染后续轮次上下文与 KV 缓存。 |
 | **Layer 2：瞬态运行指令** | `compile_ephemeral_directive(...)`（`~60–80 tokens`） | 仅在本次推理紧邻最新 `user` 消息前动态挂载单块 `<runtime_directive>...</runtime_directive>`，汇总离散关系策略（`tier` 中文标签与 1–2 句提示，**零原始浮点分值**）、`AffectProjection` 阈值提示与覆盖标签、发言人及核验身份、运营账号状态、分钟级本地时钟 `local_clock`、近期活动状态 `activity_state` 及 `unreadable_media` 不可读媒体提示；推理结束后不作为持久历史回灌后续前缀。 |
 

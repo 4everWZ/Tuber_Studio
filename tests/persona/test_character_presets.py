@@ -127,11 +127,13 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     ):
         assert retired not in positive_shell
     assert "是大肥鱼，更是 Aqua" in main["core"]["identity"]
-    assert "白饭" in main["core"]["background"] and "Jetson" not in positive_shell
+    assert "白饭" in main["core"]["background"] and "Jetson" in main["core"]["identity"]
     assert "摸鱼" in main["core"]["background"]
     assert "呆毛" in main["core"]["appearance"]["hair"] and "鲸尾" in main["core"]["appearance"]["tail"]
     assert "主人" not in main["core"]["background"]
     assert len(main["rules"]) == 2
+    assert "陌生人这样叫会炸毛" in main["core"]["stance"]
+    assert "性暗示" in main["core"]["stance"] and "可靠测谎" in positive_shell
     assert len(main["core"]["examples"]) == 5
     assert all("视频里 UP 主" not in ex["reply"] and "视频里UP主" not in ex["reply"] for ex in main["core"]["examples"])
     assert len(main["lore"]) == 4
@@ -139,6 +141,30 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     for item in main["core"]["examples"]:
         assert item["viewer"]
         assert 1 <= len(item["reply"]) <= 45
+
+
+def test_previous_production_role_is_upgraded_without_rewriting_history(tmp_path):
+    previous = presets()[0]
+    previous["self_description"] = previous["self_description"].replace(
+        "住在搭档的 Jetson 上、运行本地模型的个人 AI 伙伴", "本地硬件上的个人 AI 伙伴")
+    previous["core"]["identity"] = previous["core"]["identity"].replace(
+        "住在搭档的 Jetson 上、运行本地模型的个人 AI 伙伴。", "常驻在搭档身边的个人本地 AI 伙伴。")
+    previous["core"].pop("stance")
+    assert _fingerprint(previous) == "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b"
+    path = tmp_path / "previous-production.sqlite3"
+    store = create_store(path, [previous])
+    original = store.character("whale")
+    store.close()
+    reopened = create_store(path, presets())
+    assert reopened.character("whale")["version"] == 2
+    assert reopened.character("whale", 1) == original
+    assert reopened.character("whale")["core"]["stance"] == presets()[0]["core"]["stance"]
+    assert "Jetson" in reopened.character("whale")["self_description"]
+    reopened.activate("whale", 1)
+    reopened.close()
+    again = create_store(path, presets())
+    assert again.character("whale")["version"] == 1  # Deliberate rollback stays put.
+    again.close()
 
 
 def test_character_sources_stay_out_of_prompt_and_lore_is_bounded():

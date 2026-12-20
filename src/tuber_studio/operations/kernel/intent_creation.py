@@ -7,6 +7,7 @@ from uuid import uuid4
 from ...core.identity import runtime_identity
 from ...core.store import dump
 from ...core.text import comment_body_issue
+from ...persona.interaction import public_appreciation
 from .comment_topics import plan_topic
 from .control import canonical_intent
 from .draft_governance import register_draft
@@ -50,6 +51,11 @@ class IntentCreationMixin:
             target["generation_continuation_id"] = response._generation_id
         if response._interaction_id:
             target["interaction_id"] = response._interaction_id
+        like_basis_verified = True
+        if kind in {"comment_like", "dynamic_like"}:
+            like_basis_verified = bool(public_appreciation(response.interaction, target.get("source_text") or ""))
+            if like_basis_verified:
+                target["like_basis"] = response.interaction.model_dump(include={"appreciation", "appreciation_quote"})
         target.update(getattr(response, "_mention_selection", {}))
         if response._memory_audit:
             self.browsing.runtime.validate_memory_delivery(response._memory_audit)
@@ -116,6 +122,7 @@ class IntentCreationMixin:
             not row["preview"]
             and not delegated
             and not body_issue
+            and like_basis_verified
             and not target.get("pending_mentions")
             and self.browsing.operations.policy()["enabled"]
             and self.browsing.operations.policy()["epoch"] == row["epoch"]

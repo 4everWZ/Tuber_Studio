@@ -30,10 +30,11 @@ from ...kernel.quotas import DailyReplyLimitReached, publication_time
 from ..attachments import comment_payload, decision, require_comment_attachment, row_ref
 from ..mentions import draft_mentions, rebase_mentions, revision_payload
 from .drafter import CommentsDrafterMixin
+from .interaction import revalidate_public_reply, review_refreshed_reply
 from .materials import validate_comment_material_sources
 from .repository import CommentsRepositoryMixin
 from .scanner import CommentsScannerMixin
-from .timeline import comment_source, operator_reply, read_scoped_thread
+from .timeline import comment_source, comment_thread, comment_thread_context, operator_reply, read_scoped_thread
 
 
 class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMixin):
@@ -268,6 +269,11 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         source = self.store.one("SELECT * FROM comments WHERE id=?", (row["comment_id"],))
         event = self._comment_event(source) | {"account_id": account}
         event.update(self._comment_actors(source, character, account))
+        event["comment_context"]["target"]["bvid"] = row["video_id"]
+        event["comment_context"]["resource_author_uid"] = comment_thread(
+            self.store, row["video_id"], row["thread_id"], account_id=account, character_id=character["id"],
+        ).get("resource_author_uid")
+        previous_decision = (json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id")
         browsing = getattr(self.runtime, "browsing", None)
         materials = await self._attach_current_materials(browsing, source, event) if browsing else []
         scope = self.account_context_scope(row["video_id"], row["thread_id"], "bilibili", account_id=account)
@@ -286,6 +292,12 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                 self._check_sources(sources, row["video_id"], row["thread_id"], "bilibili")
                 if runtime_identity(self.runtime, character, account)["identity_version"] != current["identity_version"]:
                     raise ValueError("生成期间账号身份再次变化，保留草稿")
+                if previous_decision:
+                    service, outcome = await review_refreshed_reply(
+                        self.runtime, self.store, row | {"account_id": account}, event["comment_context"],
+                        previous_decision=previous_decision, text=reply.spoken_text, signals=reply.interaction,
+                    )
+                    check["interaction"] = outcome.model_dump()
                 check["generation_identity"] = current
                 old_mentions = draft_mentions(row)
                 if old_mentions.get("mentions") or old_mentions.get("pending_mentions"):
@@ -293,14 +305,18 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                     check["pending_mentions"] = old_mentions.get("pending_mentions", [])
                 if materials:
                     check["comment_materials"] = materials
-                changed = self.store.execute(
-                    "UPDATE drafts SET text=?,input_summary=?,answer_check=?,error=NULL,updated_at=? "
-                    "WHERE id=? AND status=? AND text=?",
-                    (reply.spoken_text, json.dumps(event, ensure_ascii=False), json.dumps(check, ensure_ascii=False),
-                     time.time(), draft_id, row["status"], row["text"]),
-                )
-                if changed.rowcount != 1:
-                    raise ValueError("生成期间草稿已更新，未覆盖")
+                with self.store.db:
+                    if previous_decision:
+                        service.replace_proposal(previous_decision, row["text"], reply.spoken_text, reply.interaction,
+                                                 account=account, character=character["id"])
+                    changed = self.store.db.execute(
+                        "UPDATE drafts SET text=?,input_summary=?,answer_check=?,error=NULL,updated_at=? "
+                        "WHERE id=? AND status=? AND text=?",
+                        (reply.spoken_text, json.dumps(event, ensure_ascii=False), json.dumps(check, ensure_ascii=False),
+                         time.time(), draft_id, row["status"], row["text"]),
+                    )
+                    if changed.rowcount != 1:
+                        raise ValueError("生成期间草稿已更新，未覆盖")
                 if check.get("output", {}).get("needs_review"):
                     self.store.execute("UPDATE drafts SET status='pending_review' WHERE id=?", (draft_id,))
             finally:
@@ -547,6 +563,14 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                     return self.store.one("SELECT * FROM drafts WHERE id=?", (draft_id,))
                 validate_comment_material_sources(json.loads(row["answer_check"] or "{}").get("comment_materials", []),
                                                   thread["items"], row["platform_comment_id"])
+                if automatic and (interaction_id := (json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id")):
+                    source_row = next((value for value in thread["items"] if str(value["comment_id"]) == str(row["platform_comment_id"])), None)
+                    if source_row is None:
+                        raise ValueError("原楼参与关系无法核验，保留草稿待审核")
+                    checked_thread = comment_thread_context(source_row, thread["items"], target) | {
+                        "resource_author_uid": thread.get("resource_author_uid")}
+                    revalidate_public_reply(self.runtime, self.store, row | {"account_id": account_id}, checked_thread,
+                                            decision=interaction_id, text=row["text"])
             character = self.store.character(row["character_id"], row["character_version"])
             fresh = self._draft_source(draft_id)
             if not fresh or any(

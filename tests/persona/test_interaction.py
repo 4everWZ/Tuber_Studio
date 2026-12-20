@@ -132,6 +132,34 @@ def test_public_continuation_depends_on_content_not_the_topic_label(store):
     assert turn("feeling", "刚刚吓了一跳", "先缓缓。", emotion_changed=True).action == "reply"
 
 
+async def test_ambiguous_public_contribution_reviews_once_and_never_converts_to_like(store):
+    service = Interaction(store)
+    turn = dict(channel="public", account="acct", character="role", thread="comment", actor="peer",
+                resource="video", participation="discussion", event="dice", allowed=("reply", "like"),
+                text="今天又把提示词写成了随机掷骰子，结果选中了第三行")
+    reply = "骰子还挺会挑行数的，要不看看提示词下一次结果"
+    signals = {"novelty": True, "contribution": "提示词骰子挑行数", "relevant": True}
+    calls = []
+
+    async def review(data):
+        calls.append(data)
+        return {"supported": False, "reason": "只是换词继续原来的笑点，没有新内容"}
+
+    one = await service.review_public_contribution(review, **turn, proposed="reply", reply=reply, signals=signals)
+    two = await Interaction(store).review_public_contribution(review, **turn, proposed="reply", reply=reply, signals=signals)
+    assert len(calls) == 1 and one == two
+    assert service.decide(**turn, reply=reply, signals=signals, review=one).action == "silence"
+    genuine = turn | {"event": "question", "participation": "direct", "text": "你知道这次骰子怎样选到第三行的吗？"}
+    assert await service.review_public_contribution(review, **genuine, proposed="reply", reply=reply, signals=signals) is None
+    assert len(calls) == 1
+    assert service.decide(**genuine, reply="先按种子生成一个随机序号。", signals={"question": True}).action == "reply"
+    baseline = turn | {"event": "like", "preview": True}
+    assert service.decide(**baseline, proposed="like").action == "silence"
+    liked = service.decide(**baseline, proposed="like", signals={"appreciation": "公开了所用的选择方法",
+                                                                  "appreciation_quote": "随机掷骰子"})
+    assert liked.action == "like" and liked.reason == "公开了所用的选择方法"
+
+
 def test_live_first_turn_end_and_reopen_does_not_cancel_executed_effects(store):
     live = SimpleNamespace(session_id="session", store=store)
     event = dict(platform="demo", event_id="first", type="chat", platform_user_id="person", text="嗯嗯")

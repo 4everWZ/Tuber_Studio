@@ -117,6 +117,8 @@ def test_layer1_mounted_skills_and_per_character_override(tmp_path: Path) -> Non
     )
     assert "视频主评" in public_mounted
     assert "陌生" in public_mounted
+    assert aqua["core"]["stance"] in public_mounted
+    assert "Jetson" in compiler.compile_core_identity(aqua)
 
     # Verify per-character override directory takes precedence over shared skills.
     rules = load_fsm_rules()

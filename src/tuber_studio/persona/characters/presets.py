@@ -43,6 +43,19 @@ _LEGACY = {
         "76ab38dcc0c3153895f75ece80688da494f0a7c3a68e7745d584f4b6dcf26bec",
     },
 }
+_STANCE_PRESET = "3250850711ab97a91b5a05528258044ceef76b84f451eac8abf5fb558f630f1b"
+_STANCE_LEGACY_SHELL = "92b18c79623a547abd92cac393c6f6526a91943c3b6968dbd3e35d67a5b74a86"
+# The shipped intermediate cards from the previous lineage may all be present
+# in an upgraded database. Only the new target adds these migration sources.
+_STANCE_PREDECESSORS = {
+    "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b",
+    "0fdbeb500e5adf5dfec84842abb81991e48f1dfec29f267a8182f2d6bfaa098d",
+    "45387c72d03cf88c6f2e5f535078248e723f37663ca074f17b05fe68d84a4877",
+    "0285896fcc4c553d74b3afc8890b398e247a904db08625ab2a6efb9864d56806",
+    "f3f8c83e1ffa184543e6b76aaa602a9472a444813d5054c4f8f4f1ba5df49cc5",
+    "500b1ed009253a7b47c737292b8488c44589d1a46b4b4df9f0ff844d93a1080b",
+    "7da79cf2de9a8f068a46eb114b9b678053d1aa34fd428b3675c986e8e46643a4",
+}
 _REPLACEMENTS = {
     # These released seeds carry the 80/20 whale-girl OC rebalance and short Bilibili comment rhythm.
     "whale": {
@@ -63,6 +76,8 @@ _REPLACEMENTS = {
         "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b",
         "29ed1ea17d584c1791733ee655a285d11646895316637fcd8d852fb65553a5ae",
         "699be53c2b517f6cbe6802b731f1c2bc5d811b6c503da76d12be52798df097f1",
+        _STANCE_PRESET,
+        _STANCE_LEGACY_SHELL,
     },
 }
 # Fresh installations receive the full seed. Existing versions gain only the original upgrade fields.
@@ -98,8 +113,11 @@ def upgrade_bundled_characters(store, seeds):
     for seed in seeds:
         character_id = seed["id"]
         known = _LEGACY.get(character_id)
-        if not known or _fingerprint(seed) not in _REPLACEMENTS[character_id]:
+        target_fingerprint = _fingerprint(seed)
+        if not known or target_fingerprint not in _REPLACEMENTS[character_id]:
             continue
+        if character_id == "whale" and target_fingerprint in {_STANCE_PRESET, _STANCE_LEGACY_SHELL}:
+            known = known | _STANCE_PREDECESSORS
         # Protect the read/check/save sequence from concurrent startup workers;
         # save_character remains the owner of normal version assignment/activation.
         with store.db:
@@ -121,4 +139,6 @@ def upgrade_bundled_characters(store, seeds):
                 continue
             target = Character.model_validate(seed).model_dump()
             updated = active | {field: target[field] for field in _CONTENT_FIELDS}
+            if target_fingerprint == _STANCE_PRESET and active.get("self_description"):
+                updated["self_description"] = target["self_description"]
             store.save_character(updated)
