@@ -133,6 +133,9 @@ async def generate_native_dm_reply(
         "请直接自然地回应对方尚未答复的私信（不要使用JSON包裹）。"
         "如果对话里号主人工接管已经替你回复完、或对方只是客套无需继续回复，请调用 skip_reply。"
     )
+    if reassessment := event.get("reassessment"):
+        elapsed = max(0, int(reassessment["now"] - reassessment["received_at"]))
+        objective += f"\n这条来信距今约 {elapsed // 60} 分钟。{reassessment['purpose']}"
     branch = fork_dm_session_branch(
         tree,
         peer_uid=peer_uid,

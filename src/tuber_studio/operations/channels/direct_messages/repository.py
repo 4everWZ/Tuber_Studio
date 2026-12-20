@@ -144,6 +144,13 @@ class DirectMessagesRepositoryMixin:
         install_coverage(store)
         install_sources(store)
         store.db.executescript("""
+            CREATE TABLE IF NOT EXISTS dm_reassessment_audit(
+                draft_id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, character_version INTEGER NOT NULL,
+                original_updated_at REAL NOT NULL, original_text TEXT NOT NULL, original_trigger TEXT NOT NULL,
+                original_check TEXT NOT NULL, original_image_ref TEXT,
+                authorized_at REAL NOT NULL, new_version INTEGER NOT NULL, epoch INTEGER NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS dm_delete_reassessment AFTER DELETE ON dm_drafts
+            BEGIN DELETE FROM dm_reassessment_audit WHERE draft_id=OLD.id; END;
             CREATE TABLE IF NOT EXISTS dm_pending_transfer(draft_id INTEGER PRIMARY KEY, version REAL NOT NULL);
             CREATE TRIGGER IF NOT EXISTS dm_drop_old_transfer AFTER UPDATE OF updated_at,status ON dm_drafts
             WHEN NEW.status<>'pending_review' OR NEW.updated_at IS NOT OLD.updated_at

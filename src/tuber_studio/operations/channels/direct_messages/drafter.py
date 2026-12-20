@@ -515,6 +515,8 @@ class DirectMessagesDrafterMixin:
             source = self._source(draft["source_kind"], draft["source_id"], character)
             event = self._event(draft, character)
             if trigger.get("reconsidered_at"):
+                # Re-enter generation, even when the source and character revision did not change.
+                event["event_id"] += ":reassessment:" + str(trigger["reconsidered_at"])
                 event["reassessment"] = {
                     "received_at": source["sent_at"], "now": time.time(),
                     "purpose": "此前没有提交回复。以当前会话判断是否仍值得回应，可自然收尾。",
@@ -595,6 +597,9 @@ class DirectMessagesDrafterMixin:
                     text="\n".join(item["text"] for item in event["conversation"] if item.get("open")) or event["text"],
                     allowed=("reply", "meme") if can_react else ("reply",),
                 )
+                if trigger.get("reconsidered_at") and draft["source_id"] == trigger.get("reconsidered_source_id"):
+                    # An undelivered proposal is not a previous turn by the character.
+                    turn["exclude_decision"] = interaction.event_id(**(turn | {"event": source["message_id"]}))
                 event["interaction"] = interaction.context(**turn)
             meter = (
                 GenerationMeter(self.runtime.browsing_repository, origin["id"])

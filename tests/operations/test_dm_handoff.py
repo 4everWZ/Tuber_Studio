@@ -118,3 +118,125 @@ async def test_authorization_revoked_during_generation_keeps_review_without_fals
     assert not view["may_reconsider"] and not queue.faults.pending()
     assert not store.one("SELECT 1 FROM operation_send_queue WHERE channel='messages'")
     await svc.close()
+
+
+async def _legacy_gap(svc, queue, store):
+    source = incoming(svc, account_id="100", timestamp=time.time() - 86400)
+    identity = svc.enqueue("message", source, automatic=True, continuous=True)
+    row = await dm_finished(svc, identity)
+    audit = json.loads(row["answer_check"])
+    assert audit.pop("dm_delivery_route")["state"] == "queue"
+    queue.withdraw("messages", identity)
+    store.execute(
+        "UPDATE dm_drafts SET answer_check=?,updated_at=?,text=? WHERE id=?",
+        (json.dumps(audit), time.time() - 86300, "原稿只归档，不发送", identity),
+    )
+    return store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+
+
+async def test_audited_same_character_revision_reconsidered_once_with_unrelated_uncertain(browsing, monkeypatch):
+    svc, queue, store = await setup(browsing, monkeypatch)
+    try:
+        old = await _legacy_gap(svc, queue, store)
+        current = store.save_character(store.character())
+        assert current["version"] > old["character_version"]
+        assert not svc._draft_view(old)["may_reconsider"]
+        policy = svc.operations.configure({"enabled": True}, account_id="100", character=current)
+        assert policy["epoch"] != json.loads(old["trigger_source"])["automatic_epoch"]
+        token = svc.operations.reserve("100", current, "video-unknown", "comments")
+        svc.operations.finish(token, "uncertain")
+        await svc.resume_pending()
+        assert not store.one("SELECT 1 FROM dm_reassessment_audit")
+        assert svc._draft_view(old)["may_reconsider"]
+        with pytest.raises(ValueError):
+            svc.reconsider(old["id"], old["updated_at"] - 1)
+        svc.reconsider(old["id"], old["updated_at"])
+        queued = store.one("SELECT * FROM dm_drafts WHERE id=?", (old["id"],))
+        assert queued["character_version"] == current["version"] and not queued["text"]
+        with pytest.raises(ValueError):
+            svc.reconsider(old["id"], old["updated_at"])
+        await asyncio.wait_for(svc.queue.join(), 6)
+        audit = store.one("SELECT * FROM dm_reassessment_audit WHERE draft_id=?", (old["id"],))
+        assert audit["original_text"] == old["text"] and audit["original_check"] == old["answer_check"]
+        assert audit["original_trigger"] == old["trigger_source"]
+        assert audit["new_version"] == current["version"] and audit["epoch"] == policy["epoch"]
+        assert store.one("SELECT text FROM dm_drafts WHERE id=?", (old["id"],))["text"] != old["text"]
+        assert store.all("SELECT character_version,epoch FROM operation_send_queue WHERE channel='messages'") == [
+            {"character_version": current["version"], "epoch": policy["epoch"]}
+        ]
+        assert svc.operations.get_attempt(token)["status"] == "uncertain"
+        assert not store.one("SELECT 1 FROM dm_attempts")
+        assert not queue.faults.pending()
+    finally:
+        await svc.close()
+
+
+@pytest.mark.parametrize("case", ["same_recipient_uncertain", "operator", "revoked", "different_character"])
+async def test_legacy_reassessment_rejects_unsafe_transition(browsing, monkeypatch, case):
+    svc, queue, store = await setup(browsing, monkeypatch)
+    try:
+        old = await _legacy_gap(svc, queue, store)
+        if case == "operator":
+            store.execute(
+                "INSERT INTO dm_operator_replies(platform,account_id,platform_user_id,message_id,content,sent_at,"
+                "character_id) VALUES(?,?,?,?,?,?,?)",
+                (old["platform"], "100", old["platform_user_id"], "manual", "接手", time.time(), old["character_id"]),
+            )
+        elif case == "same_recipient_uncertain":
+            token = svc.operations.reserve("100", store.character(), "dm-unknown", "messages",
+                                           recipient=old["platform_user_id"])
+            svc.operations.finish(token, "uncertain")
+        elif case == "different_character":
+            other = store.save_character(store.character() | {"id": "other-role"})
+            store.set("active_character", other["id"])
+            svc.operations.configure({"enabled": True}, account_id="100", character=other)
+        else:
+            svc.operations.configure({"enabled": False})
+        assert not svc._draft_view(old)["may_reconsider"]
+        with pytest.raises(ValueError):
+            svc.reconsider(old["id"], old["updated_at"])
+        assert not store.one("SELECT 1 FROM dm_reassessment_audit")
+        assert not store.one("SELECT 1 FROM operation_send_queue WHERE channel='messages'")
+        assert store.one("SELECT text FROM dm_drafts WHERE id=?", (old["id"],))["text"] == old["text"]
+    finally:
+        await svc.close()
+
+
+async def test_unclassified_requires_exact_original_and_explicit_recovery(browsing, monkeypatch):
+    from tuber_studio.operations.channels.direct_messages.handoff import may_reconsider
+    from tuber_studio.operations.channels.attachments import image_scope
+    from tuber_studio.operations.channels.attachments.images import scope_key
+
+    svc, queue, store = await setup(browsing, monkeypatch)
+    try:
+        old = await _legacy_gap(svc, queue, store)
+        identity = old["id"]
+        generation = store.one(
+            "SELECT * FROM operation_continuations WHERE channel='generation.direct_message' AND entity_id GLOB ?",
+            (f"dm:{identity}:*",),
+        )
+        text = json.loads(generation["current_output"])["spoken_text"]
+        check = json.loads(old["answer_check"])
+        check.setdefault("output", {})["visible_utf8_bytes"] = len(text.encode("utf-8"))
+        store.execute("UPDATE operation_draft_dispositions SET protected=1,reason='legacy_unclassified',updated_at=? "
+                      "WHERE channel='messages' AND draft_id=?", (old["updated_at"], str(identity)))
+        store.execute("INSERT INTO operation_image_jobs(job_id,scope,request_key,material,status,created) "
+                      "VALUES('fixture',?,'key','{}','gallery',?)", (scope_key(image_scope("messages", old)), time.time()))
+        store.execute("UPDATE dm_drafts SET text=?,answer_check=?,image_ref=? WHERE id=?",
+                      (text, json.dumps(check), json.dumps({"job_id": "fixture"}), identity))
+        row = store.one("SELECT * FROM dm_drafts WHERE id=?", (identity,))
+        assert may_reconsider(svc, row)
+        assert not may_reconsider(svc, row, explicit=False)
+        assert not may_reconsider(svc, row | {"text": "x" * len(text.encode("utf-8"))})
+        store.execute("UPDATE operation_draft_dispositions SET reason='owner_review' WHERE channel='messages'")
+        with pytest.raises(ValueError):
+            svc.reconsider(identity, old["updated_at"])
+        store.execute("UPDATE operation_draft_dispositions SET reason='legacy_unclassified' WHERE channel='messages'")
+        svc.reconsider(identity, old["updated_at"])
+        await asyncio.wait_for(svc.queue.join(), 6)
+        assert store.one("SELECT COUNT(*) n FROM operation_continuations WHERE channel='generation.direct_message' "
+                         "AND entity_id GLOB ?", (f"dm:{identity}:*",))["n"] == 2
+        assert store.one("SELECT COUNT(*) n FROM operation_send_queue WHERE channel='messages'")["n"] == 1
+        assert not store.one("SELECT 1 FROM dm_attempts")
+    finally:
+        await svc.close()
