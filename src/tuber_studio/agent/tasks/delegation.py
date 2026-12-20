@@ -170,6 +170,8 @@ def allowed_task_tools(runtime, task, context=None):
 
 def model_input(task, context):
     evidence = evidence_index(context)
+    owner_added_subagents = [step["result"] for step in context if step["tool"] == "spawn_subagents"
+                            and "result" in step and "call_id" not in step]
     video_guidance = (
         "按对方指定的分 P、时段和对象推进。每项视频选材用 primary_frame 指定一个画面；"
         "sources 可另引独立出处或有同窗回执的采样点。单帧只支持该时点的画面，音轨和连续性要有各自的观察依据。"
@@ -205,6 +207,7 @@ def model_input(task, context):
                                            "saved_evidence": evidence_index([
                                                step for step in context if step["revision"] != task["revision"]
                                                or step.get("discovery_window") or step.get("source_document")]),
+                                           **({"owner_added_subagents": owner_added_subagents} if owner_added_subagents else {}),
                                            "new_clip_receipts": {step["id"]: evidence.video_coverage.get(step["id"])
                                                                  for step in context if step.get("discovery_window")
                                                                  and step["revision"] == task["revision"]},

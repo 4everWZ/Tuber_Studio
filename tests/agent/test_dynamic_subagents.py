@@ -89,10 +89,13 @@ def test_atomic_parent_allocation_and_idempotent_replay(tmp_path):
             store.close()
 
 
-async def test_parent_decides_subagent_and_receives_cited_results_and_actual_usage(tmp_path):
+@pytest.mark.parametrize("manual", [False, True])
+async def test_parent_decides_subagent_and_receives_cited_results_and_actual_usage(tmp_path, manual):
     store = Store(tmp_path / "worker.sqlite3", [])
     tasks = runtime(store, ["principal"])
     parent = root(tasks)
+    if manual:
+        tasks.subagents.create_batch(parent, [spec()], step_id=str(uuid4()), manual=True)
     seen_parent_result = []
     child_requests = []
 
@@ -131,7 +134,8 @@ async def test_parent_decides_subagent_and_receives_cited_results_and_actual_usa
         assert len(child_requests) == 2 and len(seen_parent_result) == 1
         budget = tasks.subagents.snapshot(current)
         assert budget["reserved"] == {"model_calls": 0, "input_tokens": 0, "output_tokens": 0}
-        assert budget["used"] == {"model_calls": 4, "input_tokens": 160, "output_tokens": 48}
+        calls = 3 if manual else 4
+        assert budget["used"] == {"model_calls": calls, "input_tokens": calls * 40, "output_tokens": calls * 12}
         child, = budget["children"]
         assert child["status"] == "completed" and child["released"]
         assert released == [(child["id"], 1)]
