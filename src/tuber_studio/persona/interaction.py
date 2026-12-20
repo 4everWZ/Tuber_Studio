@@ -52,9 +52,24 @@ class PublicContributionReview(StrictModel):
 
 PUBLIC_CONTRIBUTION_REVIEW = (
     "独立复核这条拟回复是否带来具体新观点、笑点或有意义的进展。"
-    "把换词复述、互相捧场和真正的新内容区分开。"
+    "对照已送达的父评和对方原话。沿同一笑点换比喻、推演下一个结果或互相捧场都没有推进。"
     "保留真实问题、纠错、共同经历和情绪变化，只判定是否值得发出原稿，不改稿。"
 )
+
+
+def _continuation(signal, text, history, relationship, pending):
+    """A confirmed parent distinguishes reciprocal riffing from a fresh contribution elsewhere."""
+    parent = next((h for h in history if isinstance(h, dict) and h.get("parent")), None)
+    if (not parent or pending or signal.pending or signal.resolved or signal.question or _QUESTION.search(text)
+            or signal.emotion_changed or is_familiar(relationship)):
+        return ""
+    pattern = _normalized(signal.expression_pattern)
+    same_form = bool(pattern and pattern == _normalized(parent.get("expression_pattern")))
+    # A self-declared novelty flag is not independent corroboration of an acknowledgement.
+    quote = _normalized(signal.evidence)
+    if signal.acknowledgement and same_form and (not quote or quote in _normalized(text)):
+        return "close"
+    return "review" if same_form or signal.acknowledgement else ""
 
 
 def public_appreciation(signals, target_text):
@@ -132,6 +147,7 @@ class Interaction:
                         {
                             "point": item.get("contribution") or item["body"][:140],
                             "pattern": item.get("expression_pattern") or "",
+                            **({"parent": True} if item.get("parent") else {}),
                             "excerpt": item["body"][-60:],
                         }
                         for item in history[:8]
@@ -172,6 +188,10 @@ class Interaction:
                 or (signal.emotion_changed and is_familiar(turn.get("relationship")))
                 or (context["addressed"] and _QUESTION.search(turn["text"]))):
             return False
+        followup = _continuation(signal, turn["text"], turn.get("history", ()), turn.get("relationship"),
+                                 context["pending"])
+        if followup:
+            return followup == "review"
         overlap = ambiguous_overlap(reply, turn["text"], signal.contribution) or any(
             isinstance(old, dict) and ambiguous_overlap(reply, old.get("body", ""), signal.contribution)
             for old in turn.get("history", ())
@@ -274,10 +294,14 @@ class Interaction:
             choice = proposed
             target_text = text if reaction_text is None else reaction_text
             appreciation = public_appreciation(signal, target_text) if proposed == "like" else ""
+            followup = (_continuation(signal, text, history, relationship, outstanding or prior)
+                        if resource and participation == "direct" and reaction_text is None else "")
             if proposed == "silence":
                 reason = "还有待跟进的事项，本次先听" if outstanding else "本次自然收尾"
             elif proposed not in set(allowed):
                 choice, reason = "silence", "当前账号或位置未授权该动作"
+            elif followup == "close" and (speech or proposed == "like"):
+                choice, reason = "silence", "已回应过同一表达，当前只是顺着对方继续附和"
             elif (proposed == "like" and resource and participation
                   and not appreciation):
                 choice, reason = "silence", "没有独立、可定位的点赞依据"

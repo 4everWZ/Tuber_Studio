@@ -57,10 +57,16 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic):
     account = str(row.get("account_id") or "")
     role = participation(thread, account)
     actor = str(source.get("author_uid") or "")
+    parent = thread.get("parent") or {}
+    parent_id = source.get("parent_comment_id") or (thread.get("addressing") or {}).get("source_parent_comment_id")
+    if (role != "direct" or str(parent.get("author_uid") or "") != account
+            or str(parent.get("comment_id") or "") != str(parent_id or "")):
+        parent_id = ""
     params = dict(
         channel="bilibili_dynamic" if str(resource).startswith("dynamic:") else VIDEO_COMMENT_CHANNEL,
         account=account, resource=str(resource or ""),
-        history=public_history(store, account, row["character_id"], resource, across_resources=role == "discussion"),
+        history=public_history(store, account, row["character_id"], resource, across_resources=role == "discussion",
+                               parent_id=parent_id),
         character=row["character_id"], actor=actor, thread=f"{resource}/{root}",
         event=str(event or ""), text=source.get("text") or "",
         relationship=thread.get("confirmed_relationship"),

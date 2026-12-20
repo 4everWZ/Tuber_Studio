@@ -41,7 +41,7 @@ def _claims(store, tables, account, character, resource, *, sending=False, acros
     return rows
 
 
-def public_history(store, account, character, resource, *, across_resources=False):
+def public_history(store, account, character, resource, *, across_resources=False, parent_id=""):
     if not account or not character or not resource:
         return []
     tables = _tables(store)
@@ -51,7 +51,9 @@ def public_history(store, account, character, resource, *, across_resources=Fals
     if "browsing_intents" in tables:
         rows.extend(
             store.all(
-                """SELECT text AS body FROM browsing_intents WHERE account_id=? AND character_id=?
+                """SELECT text AS body, COALESCE(json_extract(receipt,'$.rpid'),
+                json_extract(receipt,'$.comment_id')) AS receipt_id
+            FROM browsing_intents WHERE account_id=? AND character_id=?
             AND status='published' AND kind IN ('top_level','reply_public')
             AND COALESCE(NULLIF(json_extract(target,'$.bvid'),''),'dynamic:'||coalesce(
                 json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')))=?
@@ -73,7 +75,8 @@ def public_history(store, account, character, resource, *, across_resources=Fals
     }:
         rows.extend(
             store.all(
-                """SELECT d.text AS body FROM drafts d JOIN comments c ON c.id=d.comment_id
+                """SELECT d.text AS body,json_extract(d.receipt,'$.rpid') AS receipt_id
+            FROM drafts d JOIN comments c ON c.id=d.comment_id
             WHERE d.account_id=? AND d.character_id=? AND c.video_id=? AND d.status='published'
             AND json_valid(d.receipt) AND json_extract(d.receipt,'$.rpid') IS NOT NULL
             ORDER BY d.updated_at DESC""",
@@ -95,10 +98,15 @@ def public_history(store, account, character, resource, *, across_resources=Fals
             ORDER BY published_at DESC LIMIT 64""", params[:2]))
     unique = {}
     for row in rows:
+        receipt = row.pop("receipt_id", None)
         if row["body"]:
             current = unique.get(row["body"])
             if current is None or current.get("cross_resource") and not row.get("cross_resource"):
                 unique[row["body"]] = row
+            if parent_id and receipt and str(receipt) == str(parent_id) and not row.get("cross_resource"):
+                unique[row["body"]]["parent"] = True
+    if parent_id:
+        return sorted(unique.values(), key=lambda r: not r.get("parent"))
     return list(unique.values())
 
 
