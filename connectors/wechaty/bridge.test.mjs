@@ -15,12 +15,12 @@ const outgoing = {id:"attempt", scope:"direct", peer:"friend", reply_to:"", ment
 function fixture() {
   const writes = [];
   const self = {id:"self"};
-  const contact = {id:"friend", friend:() => true, name:() => "Aqua"};
+  const contact = {id:"friend", type:() => 1, friend:() => true, name:() => "Aqua"};
   const room = {id:"room", has:async member => [self,contact].includes(member)};
   const bot = Object.assign(new EventEmitter(), {
     currentUser:self, isLoggedIn:true,
     Message:{Type:{Text:7}},
-    Contact:{find:async () => contact},
+    Contact:{Type:{Individual:1,Official:2},find:async () => contact},
     Room:{find:async () => room},
   });
   contact.say = room.say = async function (...args) {
@@ -266,4 +266,19 @@ test("voice downloads are lazy, bound to native event, session, sender and curre
   });
   const response = await api("voice",{source},token,401);
   assert.equal(response.data,undefined);
+});
+
+
+test("structured contact origin separates official and unverified senders from private users", async t => {
+  const {bot, incoming, contact} = fixture();
+  const server = await attachWechaty(bot, config);
+  t.after(() => server.close());
+  const api = client(server.port);
+  await api("connect");
+  for (const type of [2, 0, 1]) {
+    bot.emit("message", {...incoming, id:"id-" + type, talker:() => ({...contact, type:() => type})});
+  }
+  const {events} = await api("poll", {cursor:""});
+  assert.deepEqual(events.map(e => e.source_kind), ["service", "unknown", "user"]);
+  assert.deepEqual(events.map(e => e.text), ["", "", incoming.text()]);
 });

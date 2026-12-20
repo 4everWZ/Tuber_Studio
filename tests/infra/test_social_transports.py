@@ -222,6 +222,10 @@ async def test_qq_handshake_cannot_sign_dispatch_and_private_forward_not_command
     payload["d"].update(author={"user_openid": "user"}, message_type=102, message_scene={})
     (event,) = (await channel.callback(_QQ, *_signed(payload))).events
     assert event.scope == "direct" and event.peer == event.sender == "user" and event.forwarded
+    assert event.source_kind == "unknown"
+    payload["d"].update(author={"user_openid": "service", "bot": True}, message_type=0)
+    (notice,) = (await channel.callback(_QQ, *_signed(payload))).events
+    assert notice.source_kind == "service" and not notice.voice
     payload.update(
         t="GROUP_DEL_ROBOT",
         id="evt",
@@ -446,11 +450,11 @@ async def test_personal_weixin_loopback_contract():
         import {EventEmitter} from 'node:events';
         import {attachWechaty} from './connectors/wechaty/bridge.mjs';
         const owner = {id:'aqua'};
-        const friend = {id:'friend', name:() => 'name', friend:() => true, say:async text => ({
+        const friend = {id:'friend', name:() => 'name', type:() => 1, friend:() => true, say:async text => ({
             id:'receipt', self:() => true, room:() => undefined, listener:() => friend,
         })};
         const bot = Object.assign(new EventEmitter(), {currentUser:owner, isLoggedIn:true,
-            Contact:{find:async () => friend}, Message:{Type:{Text:7}}});
+            Contact:{Type:{Individual:1, Official:2}, find:async () => friend}, Message:{Type:{Text:7}}});
         const server = await attachWechaty(bot,{accountId:'aqua', database:':memory:', port:0,
             token:'x'.repeat(43), capabilities:['direct','readback','gif_direct'],
             FileBox:{fromBuffer:(buffer,name) => ({buffer,name})},

@@ -16,6 +16,8 @@ def require_scope(t, a):
 
 
 def inbound_reason(t, a, event):
+    if not event.conversational:
+        return "来源不属于可回复的会话消息，仅保留事件记录"
     try:
         require_scope(t, a)
     except ValueError as exc:
@@ -85,7 +87,7 @@ class Threads:
         rows = self.store.all(
             """SELECT t.*,a.owner AS verified_owner,
             CASE WHEN m.voice THEN '［语音］' || m.text WHEN m.text='' AND json_extract(NULLIF(m.audit,''),'$.meme_id')<>''
-                THEN '［表情］' ELSE m.text END AS last_text,m.at,m.state
+                THEN '［表情］' ELSE m.text END AS last_text,m.at,m.state,m.source_kind
             FROM social_threads t JOIN social_accounts a USING(channel,account_id,scope_key)
             LEFT JOIN social_messages m ON m.rowid=(SELECT max(s.rowid) FROM social_messages s WHERE s.thread=t.id)
             WHERE t.scope_key=? AND a.state='connected' AND (?='' OR t.id=?) ORDER BY m.rowid DESC""",
@@ -99,6 +101,7 @@ class Threads:
                 peer=t["peer"],
                 name=t["name"] or t["peer"],
                 last_text=(t["last_text"] or "")[:160],
+                last_source_kind=t["source_kind"],
                 updated_at=t["at"] or 0,
                 state=t["state"] or "empty",
                 muted=bool(t["muted"]),
@@ -120,7 +123,7 @@ class Threads:
         )
         view = self.actor_view(t, a, t["peer"]) if t["scope"] == "direct" else {}
         previews = self.media_previews(t, rows)
-        context = next((m["text"] for m in reversed(rows) if m["direction"] == "in"), "")
+        context = next((m["text"] for m in reversed(rows) if m["direction"] == "in" and m["state"] not in {"blocked", "command"}), "")
         messages = [public_message(m, self.sharing_state(m, peers), previews) for m in rows]
         drafts = {m.meme_id for m in messages if m.direction == "out" and m.state == "draft" and m.meme_url}
         return SocialThread(

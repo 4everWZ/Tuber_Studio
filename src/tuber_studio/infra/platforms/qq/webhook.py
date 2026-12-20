@@ -10,6 +10,7 @@ from datetime import datetime
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from tuber_studio.core.inbound import InboundKind
 from tuber_studio.core.social import Inbound, Webhook
 
 from ..social_http import required
@@ -69,8 +70,14 @@ def _event(payload: dict) -> Inbound | None:
     )
     attachments = data.get("attachments") or []
     message_type = data.get("message_type", 0)
+    origin = InboundKind.GROUP if group else InboundKind.USER
+    if author.get("bot") is True:
+        origin = InboundKind.SERVICE
+    elif type(message_type) is not int or message_type not in (0, 103):
+        origin = InboundKind.UNKNOWN
     voice = (
-        isinstance(attachments, list)
+        origin in (InboundKind.USER, InboundKind.GROUP)
+        and isinstance(attachments, list)
         and len(attachments) == 1
         and isinstance(attachments[0], dict)
         and attachments[0].get("content_type") == "voice"
@@ -81,6 +88,7 @@ def _event(payload: dict) -> Inbound | None:
         context["voice_source"] = voice_source(attachments[0])
     return Inbound(
         id=index or message_id,
+        source_kind=origin,
         scope="group" if group else "direct",
         peer=peer,
         sender=sender,

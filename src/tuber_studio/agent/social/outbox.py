@@ -43,7 +43,8 @@ class Outbox:
             or m["direction"] != "in"
             or not m["text"]
             or m["grant"] != self.guard_key(t, a)
-            or m["state"] == "discarded"
+            or m["state"] in {"discarded", "blocked"}
+            or m["source_kind"] not in {"user", "group"}
         ):
             raise ValueError("原消息不适用于此会话或其授权已变化")
         return m

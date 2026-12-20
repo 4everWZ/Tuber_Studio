@@ -5,6 +5,7 @@ from typing import Any, Literal, Protocol
 from pydantic import Field, model_validator
 
 from .channel_plugins import ChannelPlugin, VisualChannelProfile
+from .inbound import InboundKind
 from .models import MAX_MEME_BYTES, StrictModel
 from .plugins import PluginHealth, PluginMeta
 
@@ -60,14 +61,27 @@ class Inbound(StrictModel):
     forwarded: bool = False
     voice: bool = False
     kind: Literal["message", "joined", "left", "revoked"] = "message"
+    # Existing typed message adapters vouch for the authenticated session scope.
+    # A transport carrying mixed events must classify notices before this boundary.
+    source_kind: InboundKind = Field(default_factory=lambda data: (
+        InboundKind.GROUP if data.get("scope") == "group" else InboundKind.USER
+    ))
     at: float = Field(0, ge=0, allow_inf_nan=False)
     context: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_sender(self):
+        if self.kind != "message":
+            self.source_kind = InboundKind.SYSTEM
+        elif self.conversational and (self.source_kind == InboundKind.GROUP) != (self.scope == "group"):
+            raise ValueError("消息来源与会话类型不一致")
         if self.kind == "message" and self.scope == "direct" and self.sender != self.peer:
             raise ValueError("私聊发送人不匹配")
         return self
+
+    @property
+    def conversational(self) -> bool:
+        return self.source_kind in (InboundKind.USER, InboundKind.GROUP)
 
 
 class Batch(StrictModel):

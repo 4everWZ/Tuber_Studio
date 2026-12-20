@@ -527,3 +527,32 @@ async def test_fault_letter_only_reaches_verified_owner_with_current_proactive_g
     with pytest.raises(ValueError, match="授权已变化"):
         await service.notify_owner("wire", grant, "不要发送。", "fault-letter-124")
     assert len(wire.calls) == 1
+
+
+@pytest.mark.parametrize("origin", ["system", "service", "unknown", "self"])
+async def test_notice_cannot_enter_owner_command_reply_or_relationship(ready, origin, monkeypatch):
+    state, s, wire, _ = ready
+    e = Inbound.model_validate(direct(text="AQUA-123456").model_dump() | {"source_kind": origin})
+    monkeypatch.setattr(s, "prove", lambda *args: pytest.fail("notice cannot verify an owner"))
+    monkeypatch.setattr(s, "observe_incoming", lambda *args: pytest.fail("notice cannot change relationships"))
+    thread, mid = receive(s, e)
+    receive(s, e)
+    restored = SocialService(state.runtime)
+    (msg,) = restored.thread(thread).messages
+    assert msg.source_kind == origin and msg.state == "blocked" and not msg.shareable and not msg.text
+    assert not restored.pending()
+    with pytest.raises(ValueError):
+        await restored.send(thread, Send(request_id="notice-reply", text="no", reply_to=mid))
+    assert not wire.calls
+    with monkeypatch.context() as patch:
+        patch.setattr(s, "observe_incoming", lambda *args: None)
+        receive(s, direct("second", "平台系统通知"))
+    assert [i.source_kind for i in s.thread(thread).messages] == [origin, "user"]
+
+
+def test_group_sender_and_membership_are_distinct():
+    event = Inbound(id="e", scope="group", peer="room", sender="sender", text="收到")
+    assert event.source_kind == "group"
+    assert Inbound(id="m", kind="joined", scope="group", peer="room", sender="sender").source_kind == "system"
+    with pytest.raises(ValueError):
+        Inbound.model_validate(event.model_dump() | {"source_kind": "user"})

@@ -19,12 +19,12 @@ import {createHash} from "node:crypto";
 import {attachWechaty} from "./connectors/wechaty/bridge.mjs";
 
 const owner = {id:"account"};
-const friend = {id:"friend", name:() => "Friend", friend:() => true, say};
+const friend = {id:"friend", name:() => "Friend", type:() => 1, friend:() => true, say};
 const room = {id:"room", has:async member => member === owner, say};
 const received = new Map();
 const sent = new Map();
 const bot = Object.assign(new EventEmitter(), {currentUser:owner, isLoggedIn:true,
-  Contact:{find:async () => friend}, Room:{find:async () => room},
+  Contact:{Type:{Individual:1, Official:2}, find:async () => friend}, Room:{find:async () => room},
   Message:{Type:{Text:7,Audio:2},find:async ({id}) => received.get(id)}});
 const bytes = Buffer.from(process.argv[1], "base64");
 async function say(...args) {

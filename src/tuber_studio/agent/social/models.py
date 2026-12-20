@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StringConstraints, model_validator
 
+from ...core.inbound import InboundKind
 from ...core.interaction import Action
 from ...core.models import InteractionSignals, StrictModel
 from ...core.social import SOCIAL_VOICE_SPEED, Scope, SocialProfile
@@ -46,6 +47,7 @@ class SocialAccount(StrictModel):
 
 
 class SocialConversation(StrictModel):
+    last_source_kind: InboundKind | None = None
     id: str
     channel: str
     scope: Scope
@@ -74,6 +76,7 @@ class ShareMessage(StrictModel):
 
 
 class SocialMessage(StrictModel):
+    source_kind: InboundKind = InboundKind.UNKNOWN
     shareable: bool
     shared: bool
     share_targets: list[str]

@@ -131,7 +131,10 @@ class WeixinChannel(SocialAdapter):
 
     async def poll(self, session: dict, cursor: str) -> Batch:
         data = await self._request(session, "poll", cursor=cursor)
-        batch = Batch(events=data["events"], cursor=required(data, "cursor"))
+        # Legacy bridges did not distinguish official from personal accounts.
+        # Keep their position and surface an unclassified entry without dispatch.
+        events = [dict(event, source_kind=event.get("source_kind", "unknown")) for event in data["events"]]
+        batch = Batch(events=events, cursor=required(data, "cursor"))
         if not batch.cursor.isascii() or not batch.cursor.isdigit() or int(batch.cursor) < int(cursor or 0):
             raise ValueError("微信游标异常")
         for event in batch.events:

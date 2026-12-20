@@ -88,26 +88,26 @@ class Inbox:
                             "UPDATE social_accounts SET owner='',binding='',epoch=?,policy=? WHERE channel=?",
                             (uuid4().hex, access.model_dump_json(), channel),
                         )
-                elif not e.voice and has_owner_challenge(e.text):
+                elif e.conversational and not reason and not e.voice and has_owner_challenge(e.text):
                     ok = self.prove(db, t, a, e)
                     state, reason, text = (
                         ("command" if ok else "blocked"),
                         ("已核验号主" if ok else "未通过身份核验"),
                         "",
                     )
-                if e.name and e.scope == "direct":
+                if e.conversational and not reason and e.name and e.scope == "direct":
                     db.execute("UPDATE social_threads SET name=? WHERE id=?", (e.name, t["id"]))
                 mid = uuid4().hex
                 db.execute(
                     """INSERT INTO social_messages(id,thread,direction,wire_id,sender,name,text,at,
-                   mentioned,forwarded,quote,state,reason,context,grant,voice)
-                   VALUES(?,?,'in',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   mentioned,forwarded,quote,state,reason,context,grant,voice,source_kind)
+                   VALUES(?,?,'in',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         mid,
                         t["id"],
                         e.id,
                         e.sender,
-                        e.name,
+                        e.name if e.conversational else "",
                         text,
                         e.at or time.time(),
                         e.mentioned,
@@ -117,7 +117,8 @@ class Inbox:
                         reason,
                         self.secrets.seal(e.context) if state == "received" else "",
                         self.guard_key(t, a),
-                        e.voice,
+                        e.voice and e.conversational,
+                        e.source_kind,
                     ),
                 )
                 if state == "received" and not e.voice:

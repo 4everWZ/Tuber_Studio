@@ -100,7 +100,14 @@ export function createBridgeSession(bot, {
     if (!voice && (typeof text !== "string" || text.length > 20000 || !text.trim())) return;
     const at = message.date().getTime() / 1000;
     if (!Number.isFinite(at) || at <= 0) return;
-    return {id:message.id, kind:"message", scope, peer, sender:author.id, name:(author.name() || "").slice(0,256),
+    const kind = author.type?.();
+    const types = bot.Contact.Type;
+    const origin = kind != null && kind === types?.Individual ? (room ? "group" : "user")
+      : kind != null && kind === types?.Official ? "service" : "unknown";
+    if (origin === "service" || origin === "unknown") {
+      return {id:message.id, kind:"message", scope, peer, sender:author.id, source_kind:origin, at, text:""};
+    }
+    return {id:message.id, kind:"message", scope, peer, sender:author.id, source_kind:origin, name:(author.name() || "").slice(0,256),
       text, voice:voice || undefined, at, mentioned, forwarded:!!message.payload?.forwarded || !!message.payload?.quote};
   }
   function receive(message) {

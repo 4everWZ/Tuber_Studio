@@ -49,6 +49,16 @@ def install(store):
         UPDATE social_messages SET state='blocked',reason='处理已中断，请人工核对' WHERE state='processing';
         """)
         columns = {row[1] for row in store.db.execute("PRAGMA table_info(social_messages)")}
+        if "source_kind" not in columns:
+            store.db.execute("ALTER TABLE social_messages ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'self'")
+            # Existing typed transports admitted only direct and group messages.
+            # Some blocked entries were lifecycle events with no sender classification.
+            store.db.execute("""
+                UPDATE social_messages AS m SET source_kind=CASE
+                  WHEN m.state='blocked' THEN 'unknown'
+                  WHEN t.scope='group' THEN 'group' ELSE 'user' END
+                FROM social_threads AS t WHERE t.id=m.thread AND m.direction='in'
+            """)
         for column in ("voice", "duration_ms"):
             if column not in columns:
                 store.db.execute(f"ALTER TABLE social_messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
