@@ -10,7 +10,7 @@ from pydantic import Field
 
 from .models import StrictModel
 
-ContentChannel = Literal["comment", "dynamic", "video"]
+ContentChannel = Literal["comment", "dynamic", "article", "video", "live", "inspiration"]
 VideoMode = Literal[
     "commentary",
     "daily_vlog",
@@ -31,6 +31,7 @@ DEFAULT_DURATION_BY_MODE: dict[VideoMode, DurationPreset] = {
 }
 
 CHANNEL_TRIAGE_GUIDANCE = (
+    "需要反复查阅的分节材料、图注与引用适合长图文。需要现场问答时考虑直播。依据不足或没有表达欲时保留灵感。\n"
     "内容渠道分流原则（非强制建议，保持各通道定位清晰）：\n"
     "- 评论（comment）：针对单个视频或评论楼层的 1~3 句自然短评/吐槽/接话，无需多镜视觉信息。\n"
     "- 动态（dynamic）：单点感悟、心情碎碎念、一张配图或视频预告等低视觉复杂度轻量分享，1 条动态即可讲清。\n"
@@ -197,15 +198,28 @@ def assess_editorial_channel(
         and (bool(_DYNAMIC_MOOD_RE.search(combined)) or (len(clean_topic) < 48 and video_score < 0.52))
     )
 
-    if is_single_bv_reply:
-        channel: ContentChannel = "comment"
+    written = re.search(r"长图文|专栏|写一?篇|文章|图文教程|供.*查阅|图注|参考手册", clean_topic)
+    motion = re.search(r"做.*视频|录屏|剪辑|动画演示|实况演示|多镜头", clean_topic)
+    channel: ContentChannel
+    if not combined or re.search(r"仅留作灵感|只记一下|暂不创作", clean_topic):
+        channel, fit_score = "inspiration", 1.0
+        reasoning, dynamic_alt = "保留题材，等有材料和表达欲时再考虑。", ""
+    elif re.search(r"开直播|直播答疑|现场问答|直播互动", clean_topic) and not written and not motion:
+        channel, fit_score = "live", 0.86
+        reasoning, dynamic_alt = "听众的实时反馈会影响后续内容，适合在直播时展开。", ""
+    elif written or (not motion and re.search(r"反复查阅|图注|章节索引|参考手册", clean_brief)):
+        channel, fit_score = "article", 0.9
+        reasoning, dynamic_alt = "分节组织说明、图示和出处，读者可以按需回看具体细节。", ""
+        signals.append("读者需要定位原文与引用")
+    elif is_single_bv_reply:
+        channel = "comment"
         fit_score = 0.78
         reasoning = (
             "当前选题聚焦单条视频且无多镜视觉材料或长大纲，优先建议作为 1~3 句视频评论直接互动；"
             "若仍想做短吐槽视频，可继续走 short 模板。"
         )
         dynamic_alt = "若想面向全站粉丝发表简短观后感，可改为 1 条公开动态附带该视频链接。"
-    elif is_light_dynamic:
+    elif is_light_dynamic and not motion and not _DAILY_VLOG_RE.search(clean_topic):
         channel = "dynamic"
         fit_score = 0.76
         reasoning = (
@@ -250,8 +264,8 @@ class VideoIdeaPitch(StrictModel):
     title: str
     topic: str
     channel: ContentChannel
-    video_mode: VideoMode
-    duration_preset: DurationPreset
+    video_mode: VideoMode | None = None
+    duration_preset: DurationPreset | None = None
     hook: str
     visual_angle: str
     source_refs: list[str] = Field(default_factory=list)

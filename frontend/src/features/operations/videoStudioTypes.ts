@@ -10,7 +10,7 @@ export type DurationPreset = PlanValues["duration_preset"];
 export type SceneTheme = "dark_tech" | "aqua_light" | "cinema";
 export type CameraMotion = "static" | "push_in" | "pull_out" | "pan_right" | "focus_target";
 export type LineSfx = "none" | "pop" | "whoosh" | "chime" | "chapter_hit";
-export type ContentChannel = "comment" | "dynamic" | "video";
+export type ContentChannel = "comment" | "dynamic" | "article" | "video" | "live" | "inspiration";
 
 export interface VideoChartPoint {
   label: string;
@@ -121,18 +121,15 @@ export interface VideoEditorialFit {
   key_signals?: string[];
 }
 
-export interface VideoIdeaPitch {
+export type VideoIdeaPitch = {
   idea_id: string;
   title: string;
   topic: string;
-  channel: ContentChannel;
-  video_mode: VideoMode;
-  duration_preset: DurationPreset;
   hook: string;
   visual_angle: string;
   source_refs?: string[];
   why_this_channel: string;
-}
+} & ({channel: "video"; video_mode: VideoMode; duration_preset: DurationPreset} | {channel: Exclude<ContentChannel, "video">});
 
 export interface VideoVisualReviewSceneVerdict {
   scene_index: number;
@@ -476,6 +473,9 @@ export const SFX_LABELS: Record<string, string> = {
 };
 
 export const CHANNEL_META: Record<ContentChannel, { label: string; tone: StatusPillTone }> = {
+  article: { label: "长图文", tone: "blue" },
+  live: { label: "直播", tone: "good" },
+  inspiration: { label: "保留灵感", tone: "neutral" },
   video: { label: "适合视频", tone: "good" },
   dynamic: { label: "建议动态", tone: "amber" },
   comment: { label: "建议评论", tone: "neutral" },

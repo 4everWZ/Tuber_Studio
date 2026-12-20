@@ -567,32 +567,35 @@ async def plan_cinematic_script_two_stage(
 
 def pitch_video_ideas(
     *, candidates: Sequence[dict[str, Any]], public_memories: Sequence[dict[str, Any]], brief_hint: str = "", max_ideas: int = 5,
-    character: dict[str, Any] | None = None,
+    character: dict[str, Any] | None = None, opportunities=(),
 ) -> list[dict[str, Any]]:
     """Offer angles on available evidence without inventing a recent activity."""
     narrator=(character or {}).get("display_name") or (character or {}).get("name") or "角色"
     subjects=[]
     if hint:=brief_hint.strip():
         subjects.append((hint[:160],[ "operator_hint" ],hint[:500]))
+    for item in opportunities:
+        subjects.append((item.topic, [item.id], item.evidence))
     for c in candidates:
         if c.get("bvid") and c.get("title"):
             subjects.append((str(c["title"])[:160],[str(c["bvid"])],str(c.get("summary") or "")[:500]))
     for m in public_memories:
         if text:=str(m.get("content") or "").strip():
             subjects.append((text[:160],[str(m.get("id") or "public_memory")],text[:500]))
-    pitches=[]
+    pitches, seen = [], set()
     for topic,refs,evidence in subjects:
-        assessment=assess_editorial_channel(topic,brief_text=evidence)
+        normalized = "".join(topic.casefold().split())
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        assessment=assess_editorial_channel(topic,brief_text=evidence,candidate_bvids=[r for r in refs if r.startswith("BV")])
+        form = assessment.recommended_channel
         key=content_hash([topic,refs])[:16]
         pitches.append(VideoIdeaPitch(
-            idea_id="video_"+key,title=topic[:80],topic=topic,channel="video",video_mode=assessment.video_mode,
-            duration_preset=assessment.duration_preset,hook=f"「{topic[:48]}」里最值得验证的是什么？",
+            idea_id=form+"_"+key,title=topic[:80],topic=topic,channel=form,
+            video_mode=assessment.video_mode if form == "video" else None,
+            duration_preset=assessment.duration_preset if form == "video" else None,
+            hook=f"「{topic[:48]}」里最值得验证的是什么？",
             visual_angle=f"{narrator}从可看见的细节切入，先展示依据，再说自己的判断。",
             source_refs=refs,why_this_channel=assessment.reasoning))
-        if len(pitches)==1:
-            pitches.append(VideoIdeaPitch(
-                idea_id="thought_"+key,title=f"只谈一个细节 · {topic[:44]}",topic=topic,channel="dynamic",
-                video_mode=assessment.video_mode,duration_preset="short",hook=topic[:80],
-                visual_angle="选一张能说明这处细节的图。",source_refs=refs,
-                why_this_channel="只有一个感受或疑问时，可以留作短动态。"))
-    return [item.model_dump(mode="json") for item in pitches[:max(1,min(max_ideas,10))]]
+    return [item.model_dump(mode="json", exclude_none=True) for item in pitches[:max(1,min(max_ideas,10))]]

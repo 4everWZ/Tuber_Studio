@@ -654,7 +654,12 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
         char_id = str(self._current_character().get("id") or "")
         _ra.assert_public_texts([brief_hint], contains_credential_fn=contains_memory_credential, store=self.store, unified_memory=getattr(self.runtime, "unified_memory", None), character_id=char_id)
         candidates, public_memories = self._public_candidates_and_memories(topic=brief_hint, candidate_bvids=[], character_id=char_id)
-        return {"ok": True, "ideas": _rp.pitch_video_ideas(candidates=candidates, public_memories=public_memories, brief_hint=brief_hint, max_ideas=max_ideas,character=self._current_character()), "channel_guidance": CHANNEL_TRIAGE_GUIDANCE}
+        evolution = getattr(self.runtime, "video_evolution", None)
+        return {"ok": True, "ideas": _rp.pitch_video_ideas(
+            candidates=candidates, public_memories=public_memories, brief_hint=brief_hint,
+            max_ideas=max_ideas, character=self._current_character(),
+            opportunities=evolution.opportunities(unused=True) if evolution else (),
+        ), "channel_guidance": CHANNEL_TRIAGE_GUIDANCE}
 
     async def capture_job_ui_screenshots(self, job_id: str, *, base_url: str = "http://127.0.0.1:9020", routes: Sequence[str] | None = None, max_captures: int = 6) -> dict[str, Any]:
         job = self._require_editable_job(job_id, "写入截图")

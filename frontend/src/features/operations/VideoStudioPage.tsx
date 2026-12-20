@@ -290,6 +290,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
   }
 
   function handleApplyVideoIdea(idea: VideoIdeaPitch) {
+    if (idea.channel !== "video") return;
     setTopic(idea.topic || idea.title);
     setVideoMode(idea.video_mode);
     setDurationPreset(idea.duration_preset);

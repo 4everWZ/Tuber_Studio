@@ -485,9 +485,15 @@ def test_cinematic_http_routes_pitch_upload_video_capture_and_visual_review(sett
         pitch_res = client.post("/api/v1/operations/videos/pitch-ideas", json={"brief_hint": "LoRA 微调实录", "max_ideas": 4})
         assert pitch_res.status_code == 200, pitch_res.text
         ideas = pitch_res.json()["ideas"]
-        assert len(ideas) >= 2
-        assert any(item["channel"] == "video" for item in ideas)
-        assert any(item["channel"] == "dynamic" for item in ideas)
+        assert [i["channel"] for i in ideas if i["topic"] == "LoRA 微调实录"] == ["video"]
+        for brief, channel in [("今天心情很好，想发一条动态", "dynamic"),
+                               ("写一篇系统架构介绍，包含架构图、图注和资料来源，供读者随时查阅", "article"),
+                               ("开直播答疑", "live"), ("仅留作灵感", "inspiration")]:
+            response = client.post("/api/v1/operations/videos/pitch-ideas", json={"brief_hint": brief})
+            idea = response.json()["ideas"][0]
+            assert idea["channel"] == channel
+            assert idea["why_this_channel"] == assess_editorial_channel(brief, brief_text=brief).reasoning
+            assert "duration_preset" not in idea and "video_mode" not in idea
 
         # 2. Plan + patch duration_preset + upload webm clip
         plan_res = client.post(

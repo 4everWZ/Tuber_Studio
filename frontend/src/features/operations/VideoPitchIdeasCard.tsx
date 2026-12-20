@@ -51,9 +51,9 @@ export function VideoPitchIdeasCard({ disabled, onApplyVideoIdea }: VideoPitchId
     <div className="panel" style={{ marginTop: 12 }} data-pitch-ideas-card="">
       <div className="panel-heading">
         <div>
-          <strong>创作灵感与渠道判定（视频 / 动态 / 评论）</strong>
+          <strong>创作灵感与表达形式</strong>
           <p className="hint" style={{ margin: "2px 0 0" }}>
-            让当前角色结合近期已看视频与公开记忆，建议哪些选题适合做多镜视频、发动态或评论回复。
+            结合公开素材选题，比较长图文、视频、直播和简短互动。暂时不想说的可以先留下。
           </p>
         </div>
         <div className="actions">
