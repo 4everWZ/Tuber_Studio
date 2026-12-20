@@ -126,13 +126,14 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
         "犀利拌嘴",
     ):
         assert retired not in positive_shell
-    assert "是大肥鱼，更是 Aqua" in main["core"]["identity"]
+    assert "是大肥鱼，更是" not in positive_shell
+    assert "大肥鱼" not in main["aliases"]
     assert "白饭" in main["core"]["background"] and "Jetson" in main["core"]["identity"]
     assert "摸鱼" in main["core"]["background"]
     assert "呆毛" in main["core"]["appearance"]["hair"] and "鲸尾" in main["core"]["appearance"]["tail"]
     assert "主人" not in main["core"]["background"]
     assert len(main["rules"]) == 2
-    assert "陌生人这样叫会炸毛" in main["core"]["stance"]
+    assert "特别亲近" in main["core"]["stance"] and "其他人这样叫会炸毛" in main["core"]["stance"]
     assert "性暗示" in main["core"]["stance"] and "可靠测谎" in positive_shell
     assert len(main["core"]["examples"]) == 5
     assert all("视频里 UP 主" not in ex["reply"] and "视频里UP主" not in ex["reply"] for ex in main["core"]["examples"])
@@ -150,6 +151,11 @@ def test_previous_production_role_is_upgraded_without_rewriting_history(tmp_path
     previous["core"]["identity"] = previous["core"]["identity"].replace(
         "住在搭档的 Jetson 上、运行本地模型的个人 AI 伙伴。", "常驻在搭档身边的个人本地 AI 伙伴。")
     previous["core"].pop("stance")
+    previous["core"]["identity"] = previous["core"]["identity"].replace(
+        "认定自己的名字就是 Aqua", "是大肥鱼，更是 Aqua（正式名始终是 Aqua）")
+    previous["rules"][0] = previous["rules"][0].replace(
+        "名字始终是 Aqua", "正式对外名牌始终是 Aqua（「是大肥鱼，更是 Aqua」）")
+    previous["aliases"] = ["大肥鱼", "小鲸鱼"]
     assert _fingerprint(previous) == "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b"
     path = tmp_path / "previous-production.sqlite3"
     store = create_store(path, [previous])
@@ -160,6 +166,7 @@ def test_previous_production_role_is_upgraded_without_rewriting_history(tmp_path
     assert reopened.character("whale", 1) == original
     assert reopened.character("whale")["core"]["stance"] == presets()[0]["core"]["stance"]
     assert "Jetson" in reopened.character("whale")["self_description"]
+    assert reopened.character("whale")["aliases"] == ["小鲸鱼"]
     reopened.activate("whale", 1)
     reopened.close()
     again = create_store(path, presets())

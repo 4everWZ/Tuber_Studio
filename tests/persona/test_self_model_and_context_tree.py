@@ -123,7 +123,7 @@ def test_self_model_has_four_pillars_aqua_boundary_and_zero_prop_clutter():
     browsing_prompt = render_self_model_prompt(
         build_metacognitive_profile(real_card, channel="video_browsing"), character=real_card
     )
-    assert "Jetson" not in browsing_prompt
+    assert "Jetson" in browsing_prompt and "是大肥鱼，更是" not in browsing_prompt
     for banned in ("认知主权", "苦情剧本", "散热风扇", "MCN", "尖锐傲娇", "嘴毒"):
         assert banned not in browsing_prompt
 

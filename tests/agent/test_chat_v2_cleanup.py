@@ -46,7 +46,8 @@ def test_whale_preset_and_chat_prompts_drop_workshop_jargon():
     raw = json.loads((ROOT / "config" / "characters.json").read_text(encoding="utf-8"))
     whale = next(item for item in raw if item["id"] == "whale")
     assert whale["name"] == "Aqua" and whale["display_name"] == "Aqua"
-    assert "大肥鱼" in whale["aliases"]
+    assert "大肥鱼" not in whale["aliases"]
+    assert "大肥鱼" in whale["core"]["stance"]
     assert len(whale["lore"]) == 4
     for field in ("self_description", "speaking_style", "core", "style", "rules", "lore"):
         text = json.dumps(whale[field], ensure_ascii=False)
@@ -57,7 +58,7 @@ def test_whale_preset_and_chat_prompts_drop_workshop_jargon():
     assert "白饭" in whale["core"]["background"] and "摸鱼" in whale["core"]["background"]
     assert len(whale["core"]["traits"]) == 4 and len(whale["core"]["examples"]) == 5
     assert len(whale["rules"]) == 2
-    assert "大肥鱼" in whale["core"]["identity"] and "Aqua" in whale["core"]["identity"]
+    assert "大肥鱼" not in whale["core"]["identity"] and "Aqua" in whale["core"]["identity"]
 
     custom_char = whale | {"owner_address": "船长"}
     sys_msgs = front_dialogue._thin_system_messages(

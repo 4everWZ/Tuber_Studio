@@ -43,11 +43,12 @@ _LEGACY = {
         "76ab38dcc0c3153895f75ece80688da494f0a7c3a68e7745d584f4b6dcf26bec",
     },
 }
-_STANCE_PRESET = "3250850711ab97a91b5a05528258044ceef76b84f451eac8abf5fb558f630f1b"
-_STANCE_LEGACY_SHELL = "92b18c79623a547abd92cac393c6f6526a91943c3b6968dbd3e35d67a5b74a86"
+_STANCE_PRESET = "f80a67dc97733ce5ae8a5015dd68417a01876f2001c66116538a6de96d3bf78b"
+_STANCE_LEGACY_SHELL = "802c804bc204144ce51dc46be5004995c9a64538f0d32ef6e66d354141825315"
 # The shipped intermediate cards from the previous lineage may all be present
 # in an upgraded database. Only the new target adds these migration sources.
 _STANCE_PREDECESSORS = {
+    "3250850711ab97a91b5a05528258044ceef76b84f451eac8abf5fb558f630f1b",
     "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b",
     "0fdbeb500e5adf5dfec84842abb81991e48f1dfec29f267a8182f2d6bfaa098d",
     "45387c72d03cf88c6f2e5f535078248e723f37663ca074f17b05fe68d84a4877",
@@ -141,4 +142,6 @@ def upgrade_bundled_characters(store, seeds):
             updated = active | {field: target[field] for field in _CONTENT_FIELDS}
             if target_fingerprint == _STANCE_PRESET and active.get("self_description"):
                 updated["self_description"] = target["self_description"]
+            if target_fingerprint == _STANCE_PRESET and active.get("aliases") == ["大肥鱼", "小鲸鱼"]:
+                updated["aliases"] = target["aliases"]
             store.save_character(updated)
