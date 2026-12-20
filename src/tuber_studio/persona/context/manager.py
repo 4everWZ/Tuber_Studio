@@ -546,6 +546,8 @@ class ContextManager:
             original = self._verified_history(row)
             replacement = summarized_inputs(original)
             originals = original_ids(original)
+            generation = 1 + max((item["generation"] for item in original if is_summary_message(item)
+                                  and type(item.get("generation")) is int), default=0)
             if not replacement:
                 raise ValueError("当前范围没有可核验历史，保留原摘要审计，请从原文重新准备上下文")
             delivery_sources = {}
@@ -587,7 +589,7 @@ class ContextManager:
                                 summary_prompt=SUMMARIZATION_PROMPT + "\n\n" + DOMAIN_GUIDANCE,
                                 retained_user_tokens=retained_user_budget(config) if passes == 1 else 0,
                             )
-                        replacement[-1]["originals"] = originals
+                        replacement[-1].update(originals=originals, authority="derived", generation=generation)
                         messages = self.render(prefix, initial, replacement, pending, suffix)
                         try:
                             count = measured(await count_tokens(messages))

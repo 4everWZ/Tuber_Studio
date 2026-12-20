@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from ...core.errors import ContextWindowExceeded
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
+from ...core.models import content_hash
 from ...core.store import dump
 from ...core.turns import model_request_guard
 from ...persona.characters.embodiment import visual_self_anchor_enabled
@@ -143,7 +144,10 @@ def _thin_system_messages(
         messages.append({
             "role": "user",
             "content": "已记住的长期记忆（自然记在心里作为背景即可，不必刻意背诵或逐字复述）：\n"
-            + "\n".join(f"- {item['content']}" for item in unified_memories),
+            + "\n".join(
+                f"- {item['content']}" + (f"（{item['basis']}）" if item.get("basis") else "")
+                for item in unified_memories
+            ),
         })
     if notes:
         messages.append({
@@ -197,8 +201,17 @@ def dialogue_output_tokens(provider):
 
 
 def dialogue_turns(history):
-    stripped = PersonaPromptCompiler.strip_runtime_directives(history)
-    return [stripped[index:index + 2] for index in range(0, len(stripped), 2)]
+    turns = []
+    for index in range(0, len(history), 2):
+        original = history[index:index + 2]
+        stripped = PersonaPromptCompiler.strip_runtime_directives(original)
+        if not stripped:
+            continue
+        if original[0].get("_source_id") and stripped != original:
+            stripped[0].update({k: original[0][k] for k in ("_source_id", "_source_kind") if k in original[0]})
+            stripped[0]["_source_revision"] = content_hash(original)
+        turns.append(stripped)
+    return turns
 
 
 async def generate_chat_reply(context: ChatContext, char, account, request_id, data, *, notes=(), audit=None,

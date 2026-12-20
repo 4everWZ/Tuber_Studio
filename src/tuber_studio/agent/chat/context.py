@@ -116,9 +116,11 @@ class ChatContext:
             if self.conversation(char) != conversation:
                 raise HTTPException(409, "会话已切换，请重新读取")
 
-        messages = self.assistant_history(char, account, full_turns=True, include_source_ids=True)
-        return read_turn([messages[i:i + 2] for i in range(0, len(messages), 2)], "turn:" + str(request_id),
-                         validate=validate, offset=offset, revision=revision)
+        def authorized_turns():
+            messages = self.assistant_history(char, account, full_turns=True, include_source_ids=True)
+            return [messages[i:i + 2] for i in range(0, len(messages), 2)]
+
+        return read_turn(authorized_turns, "turn:" + str(request_id), validate=validate, offset=offset, revision=revision)
 
     def turn(self, request_id):
         return self.store.one("SELECT * FROM operator_chat_turns WHERE request_id=?", (request_id,))
@@ -273,6 +275,8 @@ class ChatContext:
             if row["character_version"] != char["version"] or saved.get("account_id") != account:
                 message = "早先的私聊：" + message
             source_metadata = {"_source_id": source} if include_source_ids else {}
+            if include_source_ids and saved.get("fictional_life"):
+                source_metadata["_source_kind"] = "fictional_life"
             pairs.append((
                 {"role": "user", "content": message, **source_metadata},
                 {"role": "assistant", "content": reply},

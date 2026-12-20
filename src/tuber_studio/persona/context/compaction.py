@@ -47,7 +47,7 @@ def truncate_text(text, max_tokens):
 
 def _legacy_summary_body(content):
     heading, separator, body = content.partition("\n")
-    if separator and heading == LEGACY_SUMMARY_PREFIX:
+    if separator and heading in (LEGACY_SUMMARY_PREFIX, "本次交流的前情摘要"):
         return body
 
 

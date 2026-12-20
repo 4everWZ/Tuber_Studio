@@ -10,6 +10,7 @@ from ...core.models import content_hash
 from ...core.store import dump
 from .budget import FrameBudget, measured
 from .compaction import SUMMARIZATION_PROMPT, SUMMARY_PREFIX
+from .sources import source_kind
 
 WireItem = dict[str, Any]
 Turn = Sequence[WireItem]
@@ -56,8 +57,8 @@ async def fit_transcript(
 
     def flattened(first: int, last: int, *, provenance=False) -> list[WireItem]:
         return [
-            item if provenance or "_source_id" not in item else
-            {key: value for key, value in item.items() if key != "_source_id"}
+            item if provenance else
+            {key: value for key, value in item.items() if key not in {"_source_id", "_source_kind", "_source_revision"}}
             for turn in turns[first:last] for item in turn
         ]
 
@@ -73,14 +74,16 @@ async def fit_transcript(
         except ContextWindowExceeded:
             return context_tokens + 1
 
-    covered = installed = 0
+    covered = installed = generation = 0
     summary = ""
     if saved:
         previous = saved.get("covered", 0)
         endpoint = saved.get("installed", previous)
-        if (type(previous) is int and type(endpoint) is int and 0 < previous <= endpoint <= len(turns)
+        if (saved.get("authority") == "derived" and type(saved.get("generation")) is int
+                and type(previous) is int and type(endpoint) is int and 0 < previous <= endpoint <= len(turns)
                 and saved.get("stamp") == content_hash(turns[:endpoint]) and saved.get("summary")):
             covered, installed = previous, endpoint
+            generation = saved["generation"]
             summary = saved["summary"]
 
     candidate = wire(covered, summary)
@@ -103,19 +106,44 @@ async def fit_transcript(
                 diagnostic.update(history_tokens=tokens - without_cached)
             return candidate, saved, tokens
 
-    def summary_prompt(end: int) -> list[WireItem]:
+    def summary_prompt(end: int, *, originals=False) -> list[WireItem]:
         return [
-            {"role": "system", "content": SUMMARIZATION_PROMPT + "\n保留已核验的来源、调用结果、约束和未决步骤。"},
-            *summary_item(summary),
-            {"role": "user", "content": dump(flattened(covered, end, provenance=True))},
+            {"role": "system", "content": SUMMARIZATION_PROMPT + "\n保留来源、承诺、更正和未决项，区分虚构、推测、玩笑与核验结果。"},
+            *([] if originals else summary_item(summary)),
+            {"role": "user", "content": dump(flattened(0 if originals else covered, end, provenance=True))},
         ]
 
-    async def fits_summary(end):
+    async def fits_summary(messages):
         try:
-            return measured(await count_summary(summary_prompt(end))) <= summary_input_limit
+            return measured(await count_summary(messages)) <= summary_input_limit
         except ContextWindowExceeded:
             return False
 
+    async def corroborate(end, require_raw):
+        """Prefer one original prefix. Under pressure, recheck typed commitments and corrections."""
+        request = summary_prompt(end)
+        if not covered or (not generation and end != covered and not require_raw):
+            return request, end, 0
+        raw = summary_prompt(end, originals=True)
+        if await fits_summary(raw):
+            return raw, end, end
+        anchors = [turn for turn in turns[:covered] if source_kind(turn) in ("commitment", "correction")]
+        if not anchors and end == covered:
+            anchors = [turns[0]]
+        if not anchors and not require_raw:
+            return request, end, 0
+        while anchors:
+            candidate = [*request[:-1], {"role": "user", "content": dump({
+                "复核原件": anchors, "新增": flattened(covered, end, provenance=True),
+            })}]
+            if await fits_summary(candidate):
+                return candidate, end, len(anchors)
+            if end - covered <= 1:
+                break
+            end = (end + covered) // 2
+        raise ContextWindowExceeded("无法同时核对原件与历史摘要，已保留原始记录")
+
+    refreshed = 0
     for passes in (1, 2):
         # Preserve recent full turns when possible. Never divide a tool batch.
         start, end = covered, len(turns)
@@ -131,15 +159,19 @@ async def fit_transcript(
         while True:
             # If all sources are already covered, shorten the summary itself.
             first, last = min(covered + 1, start), start
-            if not await fits_summary(first):
-                raise ContextWindowExceeded("单个已确认回合超出服务窗口，原始记录已保留")
+            require_raw = not await fits_summary(summary_prompt(first))
+            if require_raw:
+                if not covered or not await fits_summary(summary_prompt(first, originals=True)):
+                    raise ContextWindowExceeded("单个已确认回合超出服务窗口，原始记录已保留")
+                last = first
             while first < last:
                 middle = (first + last + 1) // 2
-                if await fits_summary(middle):
+                if await fits_summary(summary_prompt(middle)):
                     first = middle
                 else:
                     last = middle - 1
-            summary = await summarize(summary_prompt(first))
+            request, first, refreshed = await corroborate(first, require_raw)
+            summary = await summarize(request)
             if not isinstance(summary, str) or not summary.strip():
                 raise IncompleteCompaction("历史摘要未完整返回，原始记录已保留")
             covered = first
@@ -151,6 +183,7 @@ async def fit_transcript(
             if diagnostic is not None:
                 diagnostic.update(history_tokens=tokens - budget.base)
             return candidate, {
+                "authority": "derived", "generation": generation + 1, "refreshed_from_originals": refreshed,
                 "covered": covered, "installed": len(turns), "stamp": content_hash(turns),
                 "summary": summary, "passes": passes,
                 "history_tokens": tokens - budget.base, "history_limit": budget.allowance,

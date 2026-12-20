@@ -48,6 +48,23 @@ def operation_delivery(store, scope, character, event_id, text=None, *, legacy=F
     return comment_delivery(store, scope, character, event_id, text, legacy=legacy)
 
 
+def _verified_summary(store, scope, character, item):
+    """Every carried assistant event still needs its own matching receipt."""
+    provenance = item.get("delivery_provenance")
+    if not isinstance(provenance, dict) or provenance.get("scope") != scope:
+        return False
+    sources, originals = provenance.get("sources"), item.get("originals")
+    if (provenance.get("version") != 1 or not isinstance(sources, list) or not isinstance(originals, list)
+            or not originals or not all(isinstance(ref, dict) and isinstance(ref.get("source"), str)
+                                        for ref in originals)):
+        return False
+    required = {ref["source"] for ref in originals if ref.get("role") == "assistant"}
+    if not all(isinstance(source, dict) and isinstance(source.get("event_id"), str) for source in sources):
+        return False
+    return (len(required) == len(sources) and required == {source["event_id"] for source in sources}
+            and all(operation_delivery(store, scope, character, source["event_id"]) == source for source in sources))
+
+
 def delivered_history(store, scope, character, history, *, legacy=False):
     if not scope.startswith(DELIVERY_SCOPES):
         return history
@@ -57,11 +74,7 @@ def delivered_history(store, scope, character, history, *, legacy=False):
             if operation_delivery(store, scope, character, item.get("source_event_id"), item["content"], legacy=legacy):
                 result.append(item)
         elif is_summary_message(item):
-            provenance = item.get("delivery_provenance") or {}
-            if (isinstance(provenance, dict) and provenance.get("version") == 1 and provenance.get("scope") == scope
-                and isinstance(provenance.get("sources"), list)
-                and all(isinstance(source, dict) and operation_delivery(store, scope, character, source.get("event_id")) == source
-                        for source in provenance["sources"])):
+            if _verified_summary(store, scope, character, item):
                 result.append(item)
         else:
             result.append(item)
