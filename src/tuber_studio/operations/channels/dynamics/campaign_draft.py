@@ -1,6 +1,6 @@
 """Only an approved, public activity title and the character's proposed reflection enter a draft."""
 
-from ....core.text import validate_comment_body
+from ....infra.platforms.bilibili.dynamics import validate_text
 
 
 def save_reflection(dynamics, character, account, identity, title, text):
@@ -9,7 +9,7 @@ def save_reflection(dynamics, character, account, identity, title, text):
     source_id = "campaign:" + identity
     source = {"id": source_id, "type": "platform_campaign", "text": title}
     data = {
-        "action": "post", "reason": "参加活动后的公开感想", "content": validate_comment_body(text),
+        "action": "post", "reason": "参加活动后的公开感想", "content": validate_text(text),
         "source_ids": [source_id], "link_source_ids": [], "mentions": [], "illustration": "none",
         "next_evaluation_seconds": 1800, "presentation": {"image_choice": "text_only", "link_source_ids": []},
     }

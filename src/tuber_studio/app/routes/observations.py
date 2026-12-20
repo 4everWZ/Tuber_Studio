@@ -108,6 +108,12 @@ def register_observation_routes(app, runtime, store, browsing, dynamics, require
     prefix = "/api/v1/agent"
     register_desktop_perception_route(app, runtime, store, require_admin)
 
+    @app.post(prefix + "/observations/campaigns/{identity}/reconcile", dependencies=deps,
+              responses=ERROR_RESPONSES, tags=["agent"])
+    async def reconcile_campaign(identity: str):
+        await runtime.campaigns.reconcile(identity)
+        return {"items": runtime.campaigns.rows()}
+
     image_trials = prefix + "/observations/image-trials"
 
     def trial_context() -> ObservationContext | None:

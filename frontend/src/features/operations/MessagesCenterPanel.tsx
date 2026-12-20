@@ -1,3 +1,4 @@
+import { CampaignsPanel } from "./CampaignsPanel";
 import { originLabel } from "./messageLabels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Paginator, StatusPill } from "@/shared";
@@ -476,6 +477,10 @@ export function MessagesCenterPanel({ refreshTick = 0 }: MessagesCenterPanelProp
           </div>
         )}
       </section>
+
+      {Array.isArray(feedData?.campaigns) && (
+        <CampaignsPanel items={feedData.campaigns} refresh={() => loadMessagesCenter(kind, tier, page)} />
+      )}
 
       {/* 3. Unified Messages Center Feed */}
       <section

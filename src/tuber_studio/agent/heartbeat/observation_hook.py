@@ -193,7 +193,7 @@ async def observation_heartbeat_events(
     if campaigns is not None and result.get("enabled") and (item := campaigns.pending()):
         if (item["character_id"], item["account_id"]) == (character_id, account_id):
             await runtime.heartbeat.bus.publish(HeartbeatEvent(
-                kind="campaign_ready", source="observation", title="平台活动待判断",
+                event_id=item["event_id"], kind="campaign_ready", source="observation", title="平台活动待判断",
                 dedup_key="campaign:" + item["id"], payload={"campaign_id": item["id"]},
             ))
     errors = result.get("errors") or {}

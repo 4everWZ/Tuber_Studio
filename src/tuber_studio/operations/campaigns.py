@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import time
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from ..core.campaigns import CampaignChannel, CampaignOffer, CampaignReceipt
+from ..core.errors import SendLimitReached
 from ..core.models import StrictModel, content_hash
 from ..core.store import dump
 from ..persona.memory.observations import observation_policy
@@ -14,13 +15,13 @@ from .channels.dynamics.campaign_draft import save_reflection
 
 
 class CampaignDecision(StrictModel):
-    participate: bool
+    participate: StrictBool
     reason: str = Field(min_length=1, max_length=200)
     reflection: str = Field(default="", max_length=400)
 
 
 def restriction(offer):
-    if offer.expires_at <= time.time():
+    if offer.expires_at is not None and offer.expires_at <= time.time():
         return "活动已过期"
     if offer.access != "free":
         return {
@@ -29,6 +30,8 @@ def restriction(offer):
             "new_grant": "需要新增授权，须先询问号主",
             "unverified": "尚未核实活动条款和入口",
         }[offer.access]
+    if not offer.expires_at:
+        return "活动有效期未经核验"
     if not offer.authorized:
         return "未取得当前账号参与许可"
     if offer.transport == "unavailable":
@@ -52,7 +55,10 @@ class CampaignService:
 
     def scope(self):
         browsing = getattr(self.runtime, "browsing", None)
-        return self.runtime.character["id"], str(getattr(browsing, "account", "") or "")
+        account = getattr(browsing, "account", None)
+        if not account and callable(history := getattr(getattr(browsing, "discovery", None), "history_scope", None)):
+            account = history()[0]
+        return self.runtime.character["id"], str(account or "")
 
     def rows(self):
         character, account = self.scope()
@@ -107,7 +113,17 @@ class CampaignService:
         return found
 
     async def consume(self, event):
-        await self.process(event.payload["campaign_id"])
+        identity = event.payload["campaign_id"]
+        item = self._get(identity)
+        if item["status"] != "available" or event.event_id != self._event_id(item):
+            return
+        await self.process(identity)
+        item = self._get(identity)
+        if item["status"] == "available" and event.event_id == self._event_id(item):
+            raise ValueError("活动暂缓，保留当前决策事件")
+
+    def _event_id(self, item):
+        return content_hash([item["id"], item["updated_at"], self.runtime.browsing.operations.policy()["epoch"]])
 
     def _get(self, identity):
         character, account = self.scope()
@@ -121,8 +137,10 @@ class CampaignService:
 
     def _save(self, item, status, reason, *, draft_id=None):
         self.store.execute(
-            "UPDATE platform_campaigns SET status=?,reason=?,draft_id=COALESCE(?,draft_id),updated_at=? WHERE id=?",
-            (status, reason, draft_id, time.time(), item["id"]),
+            "UPDATE platform_campaigns SET status=?,reason=?,draft_id=COALESCE(?,draft_id),updated_at=? "
+            "WHERE id=? AND (? IS NULL OR (status='available' AND offer=? AND token IS NULL))",
+            (status, reason, draft_id, time.time(), item["id"],
+             item["offer"] if status in {"blocked", "declined", "failed"} else None, item["offer"]),
         )
 
     def _enabled(self, channel):
@@ -133,12 +151,19 @@ class CampaignService:
         character, account = self.scope()
         if not account or not self.runtime.browsing.operations.accepting_work:
             return None
-        row = self.store.one(
+        try:
+            self.runtime.browsing.operations.assert_allowed(
+                automatic=True, channel="campaign", account_id=account, character=self.runtime.character,
+            )
+        except ValueError:
+            return None
+        rows = self.store.all(
             "SELECT * FROM platform_campaigns WHERE account_id=? AND character_id=? AND status='available' "
-            "ORDER BY updated_at,id LIMIT 1", (account, character),
+            "ORDER BY updated_at,id", (account, character),
         )
-        if row and self._enabled(row["channel"]):
-            return row
+        for row in rows:
+            if self._enabled(row["channel"]):
+                return row | {"event_id": self._event_id(row)}
 
     async def _decide(self, offer):
         character = self.runtime.character
@@ -172,6 +197,7 @@ class CampaignService:
         plugin = self.channels.get(channel)
         generation = self.channels.generation(channel)
         token = None
+        limited = False
 
         def permitted():
             if (not self._enabled(channel) or self.channels.generation(channel) != generation
@@ -207,13 +233,17 @@ class CampaignService:
                 raise ValueError("活动已处理或发生变化")
 
         def before_send():
-            nonlocal token
+            nonlocal token, limited
             if token or not permitted():
                 raise ValueError("未获准提交该活动")
-            token = ops.reserve(
-                account, char, "campaign:" + item["id"], "campaign", automatic=True, epoch=epoch,
-                binding=offer.model_dump(), admission_hook=claim,
-            )
+            try:
+                token = ops.reserve(
+                    account, char, "campaign:" + item["id"], "campaign", automatic=True, epoch=epoch,
+                    binding=offer.model_dump(), admission_hook=claim,
+                )
+            except SendLimitReached:
+                limited = True
+                raise
 
         async def send():
             result = await plugin.participate(offer, before_send=before_send)
@@ -230,7 +260,7 @@ class CampaignService:
                 status = "published" if confirmed else "rejected" if result and result.status == "rejected" else "uncertain"
                 ops.finish(token, status, receipt=result.model_dump() if result else None)
         if not token:
-            self._save(item, "failed", "渠道未开始提交，请核验活动入口和授权")
+            self._save(item, "failed", "已达账号发送频率上限，未参与" if limited else "渠道未开始提交，请核验活动入口和授权")
             return
         if status != "published":
             self._save(item, status, "只核对原提交" if status == "uncertain" else "平台拒绝参与")

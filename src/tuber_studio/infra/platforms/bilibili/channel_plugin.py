@@ -19,6 +19,7 @@ from ....core.identity import owner_uids
 from ....core.plugins import PluginHealth, PluginMeta
 from ....core.text import validate_comment_body
 from .account import account_comment_capabilities
+from .campaigns import BilibiliCampaigns
 from .client import _BV
 from .mentions import UID, validate_bound_comment
 
@@ -118,6 +119,10 @@ class BilibiliChannelPlugin(BuiltinChannelPlugin):
             version=version,
             default_enabled=default_enabled,
         )
+
+
+class BilibiliDynamicChannel(BilibiliCampaigns, BilibiliChannelPlugin):
+    """Dynamic channel with optional verified campaign routes."""
 
 
 class BilibiliDMChannel(BilibiliChannelPlugin):
@@ -280,6 +285,8 @@ def build_builtin_channel_plugin(
     store=None,
 ) -> ChannelPlugin:
     """Instantiate the appropriate ChannelPlugin implementation for a built-in profile."""
+    if profile.channel_id == "bilibili_dynamic":
+        return BilibiliDynamicChannel(profile)
     if profile.channel_id == "bilibili_dm":
         return BilibiliDMChannel(profile)
     if profile.channel_id == VIDEO_COMMENT_CHANNEL:
@@ -307,7 +314,7 @@ def register_builtin_channel_plugins(
         plugin = build_builtin_channel_plugin(
             profile, adapter_provider=adapter_provider, read_provider=read_provider, store=registry.store,
         )
-        if profile.channel_id == "bilibili_dynamic" and notice_provider:
-            plugin.campaign_notices = notice_provider
+        if isinstance(plugin, BilibiliDynamicChannel) and notice_provider:
+            plugin.configure_campaigns(adapter_provider or (lambda: None), notice_provider)
         registered.append(registry.register(plugin, replace=replace))
     return registered

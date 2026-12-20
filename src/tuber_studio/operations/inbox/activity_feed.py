@@ -786,9 +786,11 @@ def messages_center_view(
 
     counts = inbound_counts(store, account_id, (char or {}).get("id", ""))
     faults = getattr(getattr(browsing, "sends", None), "faults", None)
+    campaigns = getattr(runtime, "campaigns", None)
     return {
         "account_id": account_id,
         "items": paginated,
+        "campaigns": campaigns.rows() if campaigns and campaigns.scope() == ((char or {}).get("id"), account_id) else [],
         "total": total,
         "page": page,
         "page_size": page_size,

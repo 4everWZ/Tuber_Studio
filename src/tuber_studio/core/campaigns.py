@@ -14,7 +14,7 @@ class CampaignOffer(StrictModel):
     account_id: str = Field(min_length=1)
     # Only audited, non-personal titles may cross the channel boundary.
     title: str = Field(min_length=1, max_length=100, pattern=r"^[^/:?#@\\\r\n]+$")
-    expires_at: float = Field(gt=0, allow_inf_nan=False)
+    expires_at: float | None = Field(gt=0, allow_inf_nan=False)
     access: Literal["unverified", "free", "paid", "disclosure", "new_grant"] = "unverified"
     authorized: StrictBool = False
     transport: Literal["api", "browser", "unavailable"] = "unavailable"
