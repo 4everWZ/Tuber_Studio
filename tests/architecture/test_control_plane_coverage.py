@@ -142,6 +142,8 @@ _PROTECTED_TARGETS = {
     },
     "system": {
         "system.video.publish_mode": "VideoProductionPolicy.publish_mode",
+        "system.articles.auto_publish_enabled": "ArticlePolicy.auto_publish_enabled",
+        "system.articles.submit": "Revision",
         "system.video.auto_publish_enabled": "VideoProductionPolicy.auto_publish_enabled",
         "system.video.submit": StageOrPublishVideoArgs.__name__,
         "system.cache.clear": None,

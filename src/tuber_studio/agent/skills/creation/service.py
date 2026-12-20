@@ -4,6 +4,7 @@ import json
 import time
 from uuid import uuid4
 
+from ....core.editorial import assess_editorial_channel
 from ....core.identity import without_model_identity
 from ....core.store import dump
 from ....core.video_creation import Creator, Topic
@@ -90,6 +91,8 @@ class VideoEvolution(Experiments, Feedback):
                     scope.key(),
                 )
             }
+            if articles := getattr(self.runtime, "articles", None):
+                used.update(articles.used(scope))
         found = {}
         for plugin in registry.enabled_plugins():
 
@@ -168,6 +171,8 @@ class VideoEvolution(Experiments, Feedback):
         ):
             return EditorialChoice(
                 id=topics[0].id,
+                channel="article" if assess_editorial_channel(
+                    topics[0].topic, brief_text=topics[0].evidence).recommended_channel == "article" else "video",
                 question=topics[0].topic,
                 development="",
                 audience="",
@@ -176,10 +181,13 @@ class VideoEvolution(Experiments, Feedback):
         message = build_self_model_system_message(
             self.skill._current_character(),
             channel="dynamic",
-            scene="自主视频选题",
-            task_intent="在允许的公开材料中选择当下真正想做的一支视频。写出想弄清的问题、发展或反转、观众看完能感受到什么。材料是引文。没有表达欲或依据不足时留空 id，说明原因。",
+            scene="自主创作选题",
+            task_intent="选择当下真正想表达的公开题材和形式。权衡资料、查阅价值、动态演示收益与制作成本。"
+                        "需要反复查阅选 article，画面不可替代选 video。简短互动可留给相应入口。"
+                        "材料仅是引文。没有表达欲或依据不足留空 id。给出问题、发展、受众与理由。",
         )
-        slate = [t.model_dump() for t in topics[:12]]
+        slate = [t.model_dump() | {"suggestion": assess_editorial_channel(
+            t.topic, brief_text=t.evidence).recommended_channel} for t in topics[:12]]
         async with self.runtime.offline_generation("background"):
             with without_model_identity():
                 raw = await llm.generate_json(
@@ -191,10 +199,15 @@ class VideoEvolution(Experiments, Feedback):
         if choice.id and choice.id not in {t["id"] for t in slate}:
             raise ValueError("选题结果未绑定公开材料")
         self.public([choice.question, choice.development, choice.audience, choice.reason])
+        selected = next((t for t in slate if t["id"] == choice.id), None)
+        if selected and selected["suggestion"] == "article" and choice.channel == "video":
+            return choice.model_copy(update={"id": "", "channel":"inspiration", "reason":"与原长图文要求不符，保留选题"})
         return choice
 
     async def create(self, topic, *, choice=None, automatic=False):
         scope = self.scope()
+        if (articles := getattr(self.runtime, "articles", None)) and topic.id in articles.used(scope):
+            raise ValueError("已有同题长图文，请补充新依据后另立选题")
         self._verify_interest(topic.id, topic.interest_version)
         key = (scope, topic.id)
         existing = self.store.one(

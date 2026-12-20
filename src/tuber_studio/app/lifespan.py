@@ -53,6 +53,7 @@ def build_lifespan(runtime, comments, account, dynamics, messages, browsing, sto
             runtime.meme_harvester.start()
             runtime.social.start()
             runtime.fault_mail.start()
+            await runtime.articles.restore_events()
             runtime.day_review.wake()
             runtime.history_storage.start()
             runtime.backup_rotation.start()

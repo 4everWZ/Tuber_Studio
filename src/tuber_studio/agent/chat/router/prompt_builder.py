@@ -21,7 +21,7 @@ def _build_router_messages(char, data, packet, *, allow_identity_read=True):
         "核心边界（严格按优先级判断）：\n"
         "1. 闲聊、问候、玩笑、设想（假如/要是/如果）、否定/阻止操作（先别/别动/先别接新活），或只问当前几点/几号/星期几 -> chat（仅问当前时间/日期/星期时填 clock_fields）；但若明确要求记住/修改/忘掉长期偏好或事实时选 direct_action。\n"
         "2. 凡是要求留下便笺/笔记/交接记录/总结/报告、「等我回来再看」、交给后台处理、同步图库/抓取二创图、制片或预约普通后台跟进 -> 必须选 delegate_task（即使同时提到核实演播间/直播/运营状态，也不能选 instant_read），并按工作类型填 profile："
-        "同步图库订阅源/抓取二创图/批量视觉筛选选 profile=meme_harvest；多段叙事/代码架构/微调对比/最近视频盘点/项目拆解/制片渲染或投稿（如 LoRA 微调展示、长篇科普）选 profile=video_production；视频分P抽帧核查选 profile=media_inspection；一般公开检索与状态调研选 profile=general_research。\n"
+        "图库同步选 meme_harvest，供查阅的文章、专栏、长图文起稿和编辑选 article_creation，多镜制片和视频投稿选 video_production，视频核查选 media_inspection，公开调研选 general_research。\n"
         "3. 对已有 task_id 改口、换重点、补充要求或取消 -> steer_task，且 change_quote 必须逐字复制对方原话里的新要求子句；与已有任务无关的日常闲聊必须选 chat。\n"
         "4. 轻量单点动态、情绪分享、短预告或评论回复/私信送审 -> 必须选 prepare_publication（操作待发队列，不受前文视频/观看记录影响；多幕可视化专题成片再走 delegate_task(profile=video_production)）。\n"
         "5. 仅当场口头只读查询、不留便笺/报告 -> instant_read："

@@ -28,6 +28,7 @@ PluginDomain = Literal[
     "video_media_slot",
     "video_audio_pack",
     "video_topic",
+    "article_publisher",
     "video_feedback",
     "video_experiment",
     "skill",

@@ -200,7 +200,7 @@ class VideoSelection(StrictModel):
         return self
 
 
-TaskProfile = Literal["meme_harvest", "video_production", "media_inspection", "general_research"]
+TaskProfile = Literal["meme_harvest", "video_production", "article_creation", "media_inspection", "general_research"]
 
 
 class DelegationBrief(StrictModel):

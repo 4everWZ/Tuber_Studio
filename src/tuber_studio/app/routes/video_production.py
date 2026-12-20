@@ -20,6 +20,7 @@ from ...agent.skills.remotion_video import (
 )
 from ...core.models import StrictModel
 from ...operations.facade import select_video_candidates
+from .articles import register_articles
 from .control_sync import control_dependencies
 from .system import ERROR_RESPONSES
 from .video_evolution import register_video_evolution_routes
@@ -130,6 +131,7 @@ def register_video_production_routes(app, runtime, store, browsing, require_admi
         }
 
     register_video_evolution_routes(app, runtime, prefix, deps, _present_job)
+    register_articles(app, runtime, deps)
 
     @app.get(prefix, dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])
     async def list_video_jobs(

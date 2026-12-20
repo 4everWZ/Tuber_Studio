@@ -16,6 +16,7 @@ from ..agent.observations.registry import (
 )
 from ..agent.observations.resource_changes import ResourceChanges
 from ..agent.skills.comment_command import VideoCommentCommand
+from ..agent.skills.creation.articles import Articles
 from ..agent.skills.creation.factors import OpeningTrim, Timing
 from ..agent.skills.creation.service import VideoEvolution
 from ..agent.skills.creation.sources import (
@@ -32,6 +33,7 @@ from ..agent.skills.video_plugins import register_all_video_plugins
 from ..agent.social.service import SocialService
 from ..agent.tasks.task_archive import TaskArchive
 from ..core.activity import ActivityPlugin
+from ..core.articles import ArticlePublisher
 from ..core.backup_rotation import BackupStore
 from ..core.channel_plugins import ChannelPluginRegistry
 from ..core.history_storage import HistoryStoragePlugin
@@ -41,6 +43,7 @@ from ..core.video_creation import VideoExperimentPlugin, VideoFeedbackPlugin, Vi
 from ..infra.backup_store import LocalBackupStore
 from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
+from ..infra.platforms.bilibili.article_publication import OfficialArticles
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..infra.platforms.bilibili.video_feedback import PublicVideoFeedback
 from ..infra.platforms.qq import register_builtin_qq_channels
@@ -126,6 +129,7 @@ def wire_media_services(runtime):
     runtime.creative_space = CreativeSpace(runtime)
     runtime.replays = ReplayService(runtime)
     runtime.video_evolution = VideoEvolution(runtime)
+    runtime.articles = Articles(runtime)
     runtime.social = SocialService(runtime)
     runtime.resources = ResourceService(runtime, command_id=ResourceCommand.meta.id)
 
@@ -181,6 +185,9 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         ):
             topics.register(source(runtime))
     hub.register_registry("video_topic", topics)
+    publishers: PluginRegistry[ArticlePublisher] = PluginRegistry("article_publisher", store=store)
+    publishers.register(OfficialArticles(lambda: getattr(getattr(runtime, "account", None), "article_client", None)))
+    hub.register_registry("article_publisher", publishers)
     feedback: PluginRegistry[VideoFeedbackPlugin] = PluginRegistry("video_feedback", store=store)
     feedback.register(PublicVideoFeedback(store))
     hub.register_registry("video_feedback", feedback)

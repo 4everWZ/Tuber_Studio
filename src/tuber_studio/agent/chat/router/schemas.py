@@ -232,8 +232,8 @@ def route_tools(runtime, *, cards=(), objects=(), candidates=(), read_only=False
                     "deliverable": {"type": "string", "minLength": 1, "maxLength": 400},
                     "profile": {
                         "type": "string",
-                        "enum": ["meme_harvest", "video_production", "media_inspection", "general_research"],
-                        "description": "后台窄工具集分组：meme_harvest=图库同步与二创筛选；video_production=制片/Remotion渲染/投稿；media_inspection=视频分P抽帧核查；general_research=公开检索与状态调研。",
+                        "enum": ["meme_harvest", "video_production", "article_creation", "media_inspection", "general_research"],
+                        "description": "article_creation 专栏、长图文与修订，meme_harvest 图库同步，video_production 制片渲染投稿，media_inspection 视频抽帧核查，general_research 公开检索。",
                     },
                     "constraints": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 200}},
                     "material_refs": {"type": "array", "maxItems": 6, "items": object_schema},

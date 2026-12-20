@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -241,6 +242,20 @@ class VideoActivityPlugin:
             return None, work
         topic = next(item for item in work.topics if item.id == choice.id)
         work = _Work("planning", topic.id, topics=work.topics)
+        if not topic.clip_id and choice.channel != "video":
+            if choice.channel == "article":
+                operations = self.runtime.browsing.operations
+                epoch = operations.policy()["epoch"]
+
+                def active():
+                    policy = operations.policy()
+                    return (self._matches(ctx) and ctx.allowed and policy["epoch"] == epoch
+                            and not policy["emergency"] and policy["enabled"]
+                            and (ctx.deadline is None or time.time() < ctx.deadline))
+
+                await self.runtime.articles.create_for_schedule(topic, active)
+            self._checkpoint(ctx, work, "declined", "")
+            return None, work
         return await evolution.create(topic, choice=choice, automatic=True), work
 
     async def _authorized_publish(self, ctx, job_id):

@@ -6,10 +6,11 @@ from ...infra.media.control_specs import CACHE_CONTROL_SPECS
 from ...live.facade import REPLAY_CONTROL_SPECS
 from ..agenda.control_specs import AGENDA_CONTROL_SPECS
 from ..heartbeat.control_specs import HEARTBEAT_CONTROL_SPECS
-from ..skills.control_specs import VIDEO_CONTROL_SPECS
+from ..skills.control_specs import ARTICLE_CONTROL_SPECS, VIDEO_CONTROL_SPECS
 from ..social.control_specs import SOCIAL_CONTROL_SPECS
 
 POLICIES = {
+    "articles": ARTICLE_CONTROL_SPECS,
     "agenda": AGENDA_CONTROL_SPECS,
     "replays": REPLAY_CONTROL_SPECS,
     "social": SOCIAL_CONTROL_SPECS,

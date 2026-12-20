@@ -16,6 +16,7 @@ from ..agent.day_review import DayReviewWorker
 from ..agent.fault_mail import FaultMailbox
 from ..agent.memory_organizer.writer import connect_private_writer
 from ..agent.skills import register_remotion_tools
+from ..agent.skills.creation.article_tools import register_article_tools
 from ..agent.tasks.tools import register_device_tools
 from ..agent.voice import origin as voice_origin
 from ..core.auth import AuthSessions
@@ -27,8 +28,8 @@ from ..infra.platforms.bilibili.account import BilibiliAccount
 from ..operations.channels.comments import Comments
 from ..operations.channels.direct_messages import DirectMessages
 from ..operations.channels.dynamics import Dynamics
-from ..operations.kernel.watch_history import bind_watch_history
 from ..operations.kernel.receipts import bind_operation_receipts
+from ..operations.kernel.watch_history import bind_watch_history
 from ..operations.service import BrowsingService
 from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
@@ -234,6 +235,7 @@ def create_app(
     voice_origin.install(store.db)
     runtime.reply_operations = attach_reply_operations(runtime.tasks, comments, messages)
     register_remotion_tools(runtime.tasks, runtime=runtime, store=store, browsing=browsing)
+    register_article_tools(runtime.tasks, runtime.articles)
 
     release_handle: weakref.finalize | None = None
     lifespan = build_lifespan(

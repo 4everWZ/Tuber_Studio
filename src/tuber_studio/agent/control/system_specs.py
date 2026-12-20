@@ -18,7 +18,7 @@ from ...core.control_specs import BACKUP_ROTATION_SPEC, DATABASE_CLEANUP_SPEC
 from ...infra.media.control_specs import CACHE_CLEANUP_SPEC
 from ...live.facade import REPLAY_OWNER_ACTIONS, live_facade
 from ...operations import facade as ops_facade
-from ..skills.control_specs import VIDEO_SUBMISSION_SPEC
+from ..skills.control_specs import ARTICLE_SUBMISSION_SPEC, VIDEO_SUBMISSION_SPEC
 from ..social.control_specs import SOCIAL_OWNER_ACTIONS
 from .reasoning import control_specs as reasoning
 from .system_policies import POLICIES as _POLICIES
@@ -485,6 +485,7 @@ _SPECS: tuple[ControlFieldSpec, ...] = (
     *reasoning.REASONING_CONTROL_SPECS,
     *(spec for specs in _POLICIES.values() for spec in specs),
     VIDEO_SUBMISSION_SPEC,
+    ARTICLE_SUBMISSION_SPEC,
     CACHE_CLEANUP_SPEC,
     *REPLAY_OWNER_ACTIONS,
     *SOCIAL_OWNER_ACTIONS,

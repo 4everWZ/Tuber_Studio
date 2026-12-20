@@ -41,6 +41,7 @@ _VIDEO_PRODUCTION_TOOLS = (
     "stage_or_publish_bilibili_video",
 )
 TASK_TOOL_PROFILES: dict[str, tuple[str, ...]] = {
+    "article_creation": ("article_workspace",),
     "meme_harvest": ("meme_harvester_status", "sync_meme_sources"),
     "video_production": (
         "plan_video_script",

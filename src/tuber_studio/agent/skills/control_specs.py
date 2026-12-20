@@ -1,6 +1,7 @@
 """Video production preferences and explicit workbench-only publication boundaries."""
 
 from ...core.control_plane import ControlFieldSpec, system_policy_specs
+from .creation.articles import ArticlePolicy, Revision
 from .remotion_publication import StageOrPublishVideoArgs
 from .remotion_video import VideoProductionPolicy
 
@@ -19,6 +20,16 @@ VIDEO_CONTROL_SPECS = system_policy_specs(VideoProductionPolicy, "video", {
     "render_timeout_seconds": ("渲染超时（秒）", "T0"),
     "upload_timeout_seconds": ("上传超时（秒）", "T0"),
 }, settings_href="#videos", writable_fields=frozenset({"default_narration_speed"}))
+
+ARTICLE_CONTROL_SPECS = system_policy_specs(ArticlePolicy, "articles", {
+    "auto_publish_enabled": ("专栏独立自主投稿授权", "T2"),
+}, settings_href="#videos")
+
+ARTICLE_SUBMISSION_SPEC = ControlFieldSpec(
+    domain="system", target="system.articles.submit", title="专栏投稿", kind="action",
+    value_schema=Revision.model_json_schema(), model_binding=Revision.__name__,
+    risk_tier="T2", allowed_scopes=["persistent"], settings_href="#videos",
+)
 
 VIDEO_SUBMISSION_SPEC = ControlFieldSpec(
     domain="system",

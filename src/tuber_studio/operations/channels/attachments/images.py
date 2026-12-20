@@ -149,7 +149,7 @@ def _compact_context_value(context, budget_bytes: int):
 class ImageScope(StrictModel):
     account_id: str = Field(min_length=1, max_length=200)
     character_id: str = Field(min_length=1, max_length=100)
-    channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset"]
+    channel: Literal["comment", "direct_message", "dynamic", "daily_digest", "video_asset", "article"]
     source_id: str = Field(min_length=1, max_length=512)
 
     def gallery_scope(self, channel=None):
@@ -282,6 +282,9 @@ async def choose(settings, material):
 
 
 class OperationImages:
+    def can_generate(self):
+        return image_permissions(self.store)[1]
+
     def __init__(self, settings, store, *, plugins=None):
         self.settings, self.store = settings, store
         self.catalog = None

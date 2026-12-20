@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, StrictFloat, field_validator
 
-from ....core.editorial import DurationPreset, VideoMode
+from ....core.editorial import ContentChannel, DurationPreset, VideoMode
 from ....core.models import StrictModel
 from ....core.video_creation import Factor, Topic
 
@@ -31,6 +31,7 @@ class SelectTopic(StrictModel):
 
 class EditorialChoice(StrictModel):
     id: str = Field(max_length=160)
+    channel: ContentChannel = "video"
     video_mode: VideoMode = "commentary"
     duration_preset: DurationPreset | None = None
     question: str = Field(max_length=400)

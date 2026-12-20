@@ -9,6 +9,7 @@ import type { ParsedRoute } from "@/shell/navigation";
 import { VideoPitchIdeasCard } from "./VideoPitchIdeasCard";
 import { VideoStoryboardTab } from "./VideoStoryboardTab";
 import { VideoOpportunities } from "./VideoOpportunities";
+import { ArticleWorkspace } from "./ArticleWorkspace";
 import { VideoSceneEditor } from "./VideoSceneEditor";
 import { VideoHumanReviewCard, type VideoReviewSubmission } from "./VideoHumanReviewCard";
 import { VideoEvolutionTab } from "./VideoEvolutionTab";
@@ -1005,6 +1006,7 @@ export function VideoStudioPage({ route }: { route: ParsedRoute }) {
           onAdd={(topic, evidence) => handleChangeOpportunity(topic, evidence)}
           onRemove={(id) => void handleChangeOpportunity("", "", id)} />
 
+        <ArticleWorkspace topics={opportunities} />
         <VideoPitchIdeasCard
           disabled={busyAction !== null}
           onApplyVideoIdea={handleApplyVideoIdea}
