@@ -130,6 +130,7 @@ async def test_reclassification_of_merged_source_stops_submission_and_preserves_
     first, last = [row["id"] for row in db.all("SELECT id FROM dm_inbox ORDER BY id")]
     identity = messages.enqueue("message", last, schedule=False)
     await messages._generate(identity, False)
+    assert db.one("SELECT id FROM dm_actionable_drafts WHERE id=?", (identity,))
     messages.review(identity, "approve")
     before, = messages.list()["drafts"]
     assert before["reply_eligible"] and set(before["reply_source_ids"]) == {first, last}
@@ -141,7 +142,10 @@ async def test_reclassification_of_merged_source_stops_submission_and_preserves_
     assert after["inbound_kind"] == "user" and not after["reply_eligible"]
     assert after["text"] == before["text"] and after["status"] == "approved"
     assert not db.one("SELECT 1 FROM dm_attempts") and not messages.adapter.sent
+    db.execute("UPDATE dm_drafts SET status='pending_review' WHERE id=?", (identity,))
+    assert not db.one("SELECT id FROM dm_actionable_drafts WHERE id=?", (identity,))
     db.execute("UPDATE dm_drafts SET status='publish_uncertain' WHERE id=?", (identity,))
+    assert db.one("SELECT id FROM dm_actionable_drafts WHERE id=?", (identity,))
     messages._init_storage(db)
     with pytest.raises(ValueError, match="核对"):
         await messages.send(identity)
@@ -160,6 +164,7 @@ def test_old_unknown_is_visible_until_same_account_reread_and_history_stays_manu
     now = int(time.time())
     with db.db:
         db.db.executescript("""
+            DROP VIEW dm_actionable_drafts;
             DROP VIEW dm_reply_sources;
             DROP VIEW dm_user_inbox;
             ALTER TABLE dm_inbox DROP COLUMN source_kind;
@@ -199,3 +204,22 @@ def test_old_unknown_is_visible_until_same_account_reread_and_history_stays_manu
         user, = data["users"]
         assert user["source_kind"] == "user" and user["historical"]
         assert not adapter.sent
+
+
+def test_workbench_review_counts_follow_source_recheck_and_keep_original(settings, monkeypatch):
+    app = create_app(settings, message_adapter=DMDelivery())
+    svc, db = app.state.messages, app.state.store
+    role = svc.runtime.character["id"]
+    monkeypatch.setattr(svc, "display_account_id", lambda: "900")
+    db.execute(
+        "INSERT INTO dm_drafts(platform,account_id,character_id,character_version,platform_user_id,"
+        "source_kind,source_id,status,text,created_at,updated_at) "
+        "VALUES('bilibili','900',?,1,'123','message',1,'pending_review','draft',1,1)", (role,),
+    )
+    assert app.state.browsing.review_counts("900", role)["messages"] == 0
+    svc._ingest_history([wire(1, timestamp=100, msg_source=7)], "123", "900", "sample")
+    assert app.state.browsing.review_counts("900", role)["messages"] == 1
+    svc._ingest_history([wire(1, timestamp=100, msg_source=6)], "123", "900", "sample")
+    assert app.state.browsing.review_counts("900", role)["messages"] == 0
+    draft, = svc.list()["drafts"]
+    assert draft["text"] == "draft" and not draft["reply_eligible"]

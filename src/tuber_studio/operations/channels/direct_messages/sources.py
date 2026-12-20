@@ -35,6 +35,10 @@ def install_sources(store):
                 (d.account_id,d.character_id,d.platform,d.platform_user_id)
             LEFT JOIN dm_user_inbox u ON u.id=i.id
             WHERE d.source_kind='message';
+        CREATE VIEW IF NOT EXISTS dm_actionable_drafts AS
+            SELECT d.* FROM dm_drafts d
+            WHERE d.status IN ('publishing','publish_uncertain') OR d.source_kind<>'message'
+               OR EXISTS (SELECT 1 FROM dm_reply_sources r WHERE r.id=d.id AND r.reply_eligible);
     """)
 
 

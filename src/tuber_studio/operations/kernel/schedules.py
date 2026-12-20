@@ -631,7 +631,7 @@ class OperationSchedules:
             if row["started_at"] <= float(item.get("occurred_at") or 0) <= row["ended_at"]
         ][:6]
         pending = self.store.one(
-            "SELECT COUNT(*) n FROM dm_drafts WHERE account_id=? AND character_id=? "
+            "SELECT COUNT(*) n FROM dm_actionable_drafts WHERE account_id=? AND character_id=? "
             "AND source_kind='message' AND status IN ('pending_review','queued','publishing','publish_uncertain')",
             (row["account_id"], row["character_id"]),
         )

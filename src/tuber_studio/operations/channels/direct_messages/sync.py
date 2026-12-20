@@ -185,7 +185,7 @@ class DirectMessagesSyncMixin:
                     "account_id", "character_id", "character_version"
                 ))
                 pending = self.store.one(
-                    "SELECT MIN(next_attempt_at) AS next_at FROM dm_drafts WHERE account_id=? AND character_id=? "
+                    "SELECT MIN(next_attempt_at) AS next_at FROM dm_actionable_drafts WHERE account_id=? AND character_id=? "
                     "AND character_version=? AND status='queued' AND resume_pending=1 AND next_attempt_at>?",
                     (account, character, version, time.time()),
                 )

@@ -217,7 +217,7 @@ def send_settled(svc):
 def review_counts(svc, account, character):
     """Count pending-review drafts per channel not currently queued for send."""
     result = {}
-    for channel, table in (("comments", "browsing_intents"), ("messages", "dm_drafts"), ("dynamics", "dynamic_posts")):
+    for channel, table in (("comments", "browsing_intents"), ("messages", "dm_actionable_drafts"), ("dynamics", "dynamic_posts")):
         policy = "AND kind IN ('reply_public','top_level')" if channel == "comments" else ""
         result[channel] = svc.store.one(
             f"SELECT COUNT(*) AS n FROM {table} AS d WHERE account_id=? AND character_id=? "

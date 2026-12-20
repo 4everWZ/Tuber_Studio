@@ -146,7 +146,7 @@ class DirectMessages(
         if self.closed or not self._processing_authorized() or not self.operations.accepting_work or self.queue.qsize() >= 2:
             return
         if not self.store.one(
-            "SELECT id FROM dm_drafts WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
+            "SELECT id FROM dm_actionable_drafts WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
             "AND character_id=? AND character_version=? LIMIT 1",
             (time.time(), self.runtime.character["id"], self.runtime.character["version"]),
         ):
@@ -163,8 +163,7 @@ class DirectMessages(
             return
         scope = "account_id=?" if not self.injected else "account_id IN (?, '')"
         rows = self.store.all(
-            "SELECT * FROM dm_drafts d WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
-            "AND (source_kind<>'message' OR EXISTS (SELECT 1 FROM dm_reply_sources r WHERE r.id=d.id AND r.reply_eligible)) "
+            "SELECT * FROM dm_actionable_drafts WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
             f"AND character_id=? AND character_version=? AND {scope} ORDER BY (source_kind<>'message'),created_at,id LIMIT 3",
             (time.time(), self.runtime.character["id"], self.runtime.character["version"], str(account_id)),
         )
