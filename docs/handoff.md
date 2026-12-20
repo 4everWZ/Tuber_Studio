@@ -2,7 +2,15 @@
 
 > 本文件仅记录工作站当前接手状态、镜像基线与运维边界；架构契约与历史里程碑由 `docs/specs/` 与 Git 历史维护。
 
-## 当前运行基线（2026-12-19）
+## 当前运行基线（2026-12-20）
+
+应用提交 `b0664303`，验收文档另行快进。核心、阅读进程和 HTTPS 入口使用同版程序包，五份 Compose 覆盖不变。微信宿主仍为 `9cb99921`，未重启、未扫码。独立推理网关不变。见[运营、故障与部署验收](../evaluations/results/20261220-workstation-life.md)和[三维家园实测](../evaluations/results/20261220-home-workstation.md)。
+
+- 沿用原账号、角色版本、授权及 8 条排班。基础只响应消息，Asia/Shanghai 每天 10:00–22:30 同时探索并响应消息，结束后回到基础设置。关班动态保留自动判断，视频自主投稿关闭。切换后运营运行中，未急停，待核对提交为零。
+- 12 月 19 日晚的一条来信有待审稿，缺少发送尝试。旧库存对账标记曾触发一次历史私信提交，平台拒绝，无送达回执，原记录保留。另一条已取消自动恢复。勿整批补发。后续排查先读[来信覆盖和故障定位](specs/operations/private-messages.md#来信覆盖和故障定位)。
+- 最近的安全回退应用为 `6625a0c2`，配套 `managed/pre-deploy-b0664303-20261220T045128Z.sqlite3.gz` 和 `deployment.env-before-b0664303-20261220T045128Z`。已在网络隔离副本完成完整性和迁移检查。保留业务库的新增回执，按托管轮转策略维护快照。不要用缺少历史收件边界修复的中间版本 `cb95edbd` 恢复自动运营。
+
+## 2026-12-19 部署与存储记录
 
 工作站应用版本为 `9cb99921`，文档单独提交。核心、阅读进程和网页入口使用 `tuber-studio-core:9cb99921`，微信宿主使用 `tuber-wechaty:9cb99921`，独立推理服务不变。见[社交接入与运营恢复](../evaluations/results/20261219-social-host.md)、[语音联验](../evaluations/results/20261219-voice-workstation.md)、[历史存储](../evaluations/results/20261219-agent-history.md)和[网关联验](../evaluations/results/20261219-optimized-gateway-operations.md)。
 
