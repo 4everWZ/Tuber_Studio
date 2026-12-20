@@ -160,6 +160,37 @@ def intent_summary(data, scope, start, stop):
     }
 
 
+def mention_summary(posts):
+    """Count distinct delivery receipts, never report names, UIDs or post contents."""
+    delivered, literal, verified = set(), set(), set()
+    bindings = set()
+    for post in posts:
+        info = receipt(post)
+        key = info.get("dynamic_id")
+        if post.get("status") != "published" or type(key) not in (int, str) or not key:
+            continue
+        key = str(key)
+        delivered.add(key)
+        text = post.get("content")
+        if isinstance(text, str) and "@" in text:
+            literal.add(key)
+        people = info.get("mention_uids")
+        if info.get("mention_status") != "verified" or not isinstance(people, list):
+            continue
+        for uid in people:
+            if type(uid) in (int, str) and str(uid).isascii() and str(uid).isdecimal() and str(uid).strip("0"):
+                verified.add(key)
+                bindings.add((key, str(uid)))
+    return {
+        "distinct_published_ids": len(delivered),
+        "posts_with_literal_at": len(literal),
+        "posts_with_verified_mentions": len(verified),
+        "posts_with_literal_at_without_verified_mentions": len(literal - verified),
+        "verified_post_recipient_pairs": len(bindings),
+        "distinct_verified_recipients": len({uid for _, uid in bindings}),
+    }
+
+
 def dynamic_summary(data, scope, start, stop, status):
     rows = records(data)
     selected = scoped(rows, scope)
@@ -167,6 +198,7 @@ def dynamic_summary(data, scope, start, stop, status):
     observed = cohort(selected, clock, start, stop)
     return list_coverage(rows, selected, 100) | {
         "clock": clock, "records_in_window": len(observed),
+        **({"mentions": mention_summary(observed)} if status == "published" else {}),
         "current_statuses": status_counts(observed),
         "with_recorded_dynamic_id": sum(bool(receipt(r).get("dynamic_id")) for r in observed),
         "manual": sum(r.get("manual") is True or r.get("manual") == 1 for r in observed),

@@ -107,3 +107,23 @@ def test_private_legacy_http_and_denied_or_missing_routes(monkeypatch):
         assert not denied["fault_letters"]["ok"] and denied["fault_letters"]["http_status"] == 302
         assert all(method == "GET" and path != "/token-leak" for method, path, _ in seen)
         assert helpers["SECRET"] not in json.dumps(denied)
+
+
+def test_dynamic_mentions_separate_literal_text_from_verified_receipt_and_deduplicate():
+    audit = runpy.run_path(str(SCRIPT))
+    base = dict(account_id="a", character_id="c", character_version=1, status="published", published_at=120)
+    one = base | {"content": "署名 @private", "receipt": {"dynamic_id": "1"}}
+    two = base | {"receipt": {"dynamic_id": "2", "mention_status": "verified", "mention_uids": [87132, "87132"]}}
+    three = base | {"receipt": {"dynamic_id": "3", "mention_status": "unknown", "mention_uids": [12]}}
+    rows = [one, two, two, three, one | {"published_at": 200}, two | {"character_version": 2},
+            one | {"receipt": None}, one | {"published_at": 200, "receipt": {"dynamic_id": "4"}}]
+    result = audit["dynamic_summary"](rows, ("a", "c", 1), 100, 200, "published")
+    assert result["mentions"] == {
+        "distinct_published_ids": 3,
+        "posts_with_literal_at": 1,
+        "posts_with_verified_mentions": 1,
+        "posts_with_literal_at_without_verified_mentions": 1,
+        "verified_post_recipient_pairs": 1,
+        "distinct_verified_recipients": 1,
+    }
+    assert all(field not in json.dumps(result) for field in ("private", "87132"))
