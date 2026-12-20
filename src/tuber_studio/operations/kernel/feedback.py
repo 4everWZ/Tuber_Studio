@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -67,6 +68,50 @@ def continuation_view(runtime, channel, row, identity=None):
     }
 
 
+def generation_diagnostic(row):
+    """Project a safe explanation without copying model- or exception-supplied text."""
+    if row["state"] != "invalid":
+        return None
+    feedback = row.get("feedback") or {}
+    kind, message = feedback.get("kind"), feedback.get("message")
+    if kind == "output_limit":
+        return {"code": "output_limit", "message": "模型输出额度耗尽，未取得完整结果"}
+    if kind == "validation_error":
+        reasons = {
+            "本次互动的依据无法在原评或已读片段中核实，保留原稿与诊断":
+                ("unverified_evidence", "互动依据无法在原评论或已读片段中核实"),
+            "补查视频须引用当前评论里需要核查的原话":
+                ("unverified_lookup_quote", "补查视频未引用原评论中可核实的原话"),
+            "公开回复渠道与理由不一致":
+                ("inconsistent_action", "公开回复动作与所选理由不一致"),
+            "回应缺少有效正文":
+                ("missing_body", "公开回复缺少有效正文"),
+            "当前任务未提供公开回复":
+                ("unavailable_action", "本次任务没有开放公开回复动作"),
+            "本次未开放公开留言，可调用 skip_reply":
+                ("unavailable_action", "本次任务没有开放公开回复动作"),
+            "私信由原评论邀请创建，当前输出为公开回应":
+                ("unavailable_action", "生成结果选择了当前任务未开放的动作"),
+            "点赞只接受本次已核验的目标评论":
+                ("unverified_like_target", "点赞结果未通过当前目标校验"),
+            "动态点赞须引用本次已读的原动态":
+                ("unverified_like_target", "点赞结果未通过当前目标校验"),
+            "当前动作不接受连续来评覆盖":
+                ("invalid_coverage", "当前动作未通过连续来评覆盖校验"),
+            "本轮多次工具调用后仍未完成自然发言或明确跳过":
+                ("unfinished_turn", "模型调用结束时未形成有效发言或明确跳过"),
+            "本轮返回多个动作，未执行工具":
+                ("multiple_actions", "模型在一次行动中返回了多个动作"),
+        }
+        if isinstance(message, str) and message in reasons:
+            code, description = reasons[message]
+            return {"code": code, "message": description}
+        if isinstance(message, str) and re.match(r"^\d+ validation errors? for ", message):
+            return {"code": "invalid_structure", "message": "模型结果未通过结构字段校验"}
+        return {"code": "validation_error", "message": "模型结果未通过业务或结构校验"}
+    return {"code": "invalid_output", "message": "模型未形成有效结果"}
+
+
 def generation_view(runtime, continuation_id, channel, local_id, *, private=False):
     if not continuation_id:
         return None
@@ -78,6 +123,8 @@ def generation_view(runtime, continuation_id, channel, local_id, *, private=Fals
         "phase": "generation",
         "resume_target": {"channel": channel, "local_id": "generation:" + str(local_id)},
     }
+    if diagnostic := generation_diagnostic(row):
+        view["generation_diagnostic"] = diagnostic
     if row["binding"].get("schema") in {"ResponseDecision", "ChannelDecision"}:
         dispositions = []
         outputs = [
