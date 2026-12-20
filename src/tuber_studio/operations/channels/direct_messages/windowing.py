@@ -32,8 +32,7 @@ class DirectMessagesWindowingMixin:
                    SELECT id,platform,platform_user_id,sent_at,
                           MIN(received_at) OVER (PARTITION BY platform,platform_user_id) AS waiting_since,
                           ROW_NUMBER() OVER (PARTITION BY platform,platform_user_id ORDER BY sequence DESC,sent_at DESC,id DESC) AS rank
-                   FROM dm_inbox i WHERE account_id=? AND character_id=? AND (sent_at>=? OR EXISTS(
-                     SELECT 1 FROM dm_recovered_incoming r WHERE r.incoming_id=i.id))
+                   FROM dm_inbox i WHERE account_id=? AND character_id=? AND sent_at>=?
                    AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_drafts own WHERE own.account_id=i.account_id
@@ -155,7 +154,7 @@ class DirectMessagesWindowingMixin:
         trigger = json.loads(draft.get("trigger_source") or "{}")
         cutoff = (
             self.store.get(f"message_inbox_cutoff:{draft['account_id']}:{draft['character_id']}", 0)
-            if trigger.get("continuous") and not self._recovered_incoming(source["id"])
+            if trigger.get("continuous")
             else 0
         )
         batch_start = max(source["sent_at"] - 600, cutoff)
@@ -271,9 +270,6 @@ class DirectMessagesWindowingMixin:
                 for value in incoming_ids
             ],
         )
-
-    def _recovered_incoming(self, incoming_id):
-        return self.store.one("SELECT 1 FROM dm_recovered_incoming WHERE incoming_id=?", (incoming_id,)) is not None
 
     def _conversation_matches(self, draft, expected):
         if draft["source_kind"] != "message":

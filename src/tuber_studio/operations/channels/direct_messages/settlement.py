@@ -595,7 +595,6 @@ class DirectMessages(
                 and row["source_kind"] == "message"
                 and source["sent_at"]
                 < self._inbox_cutoff(row["account_id"])
-                and not self._recovered_incoming(source["id"])
             ):
                 raise ValueError("历史来信不自动追发，保留草稿")
             # The account ledger applies the channel quota and cooldown atomically.

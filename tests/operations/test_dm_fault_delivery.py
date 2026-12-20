@@ -118,3 +118,35 @@ async def test_merged_sources_and_older_gap_are_tracked_independently(browsing, 
     assert svc._newer_incoming(row, source)["id"] == late
     assert svc._merge_incoming(row["id"])
     assert db.one("SELECT status FROM dm_drafts WHERE id=?", (row["id"],))["status"] == "cancelled"
+
+
+async def test_import_reconciliation_is_not_authority_to_reply_to_history(browsing, monkeypatch):
+    await browsing.set_enabled(True)
+    svc, db = browsing.messages, browsing.store
+    await svc.configure({"enabled": True, "auto_poll": True, "auto_send": True})
+    monkeypatch.setattr(svc, "display_account_id", lambda: "100")
+    monkeypatch.setattr(svc, "_processing_authorized", lambda: True)
+    now = time.time()
+    cutoff = now - 80
+    db.set(f"message_inbox_cutoff:100:{svc.runtime.character['id']}", cutoff)
+    old, interleaved, queued, live = [
+        incoming(svc, key=key, account_id="100", uid=uid, timestamp=now - age)
+        for key, uid, age in (("imported", "1", 300), ("previous", "2", 90),
+                              ("restarting", "3", 200), ("current", "2", 10))
+    ]
+    for message in (old, interleaved, queued):
+        db.execute("INSERT INTO dm_recovered_incoming VALUES(?)", (message,))
+    resumed = svc.enqueue("message", queued, automatic=True, continuous=True, schedule=False)
+    svc._init_storage(db)
+    held = db.one("SELECT * FROM dm_drafts WHERE id=?", (resumed,))
+    assert held["status"] == "cancelled" and not held["resume_pending"] and not held["receipt"]
+    assert not svc._reply_window(held, svc._source("message", queued, svc.runtime.character)).refs
+    # Repeated scans may still claim a genuine message after the original cutoff.
+    monkeypatch.setattr(svc, "_schedule", lambda *_: None)
+    for _ in range(2):
+        svc._queue_newest_messages("100")
+    assert not db.one("SELECT id FROM dm_drafts WHERE source_id IN (?,?)", (old, interleaved))
+    active = db.one("SELECT * FROM dm_drafts WHERE source_id=?", (live,))
+    assert active["status"] == "queued"
+    assert list(svc._reply_window(active, svc._source("message", live, svc.runtime.character)).refs.values()) == [live]
+    assert not db.one("SELECT 1 FROM dm_attempts")

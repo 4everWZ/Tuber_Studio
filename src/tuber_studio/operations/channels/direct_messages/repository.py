@@ -103,6 +103,19 @@ class DirectMessagesRepositoryMixin:
         ):
             if name not in columns:
                 store.execute(f"ALTER TABLE dm_drafts ADD COLUMN {name} {definition}")
+        # A historical reconciliation marker never authorizes unsolicited contact.
+        # Fence old automatic jobs before the poller resumes them (including cooldowns).
+        store.execute("""
+            UPDATE dm_drafts AS d
+            SET status='cancelled',resume_pending=0,error='早于首次自动收件时间，历史来信不自动追发'
+            FROM dm_inbox i JOIN kv k ON k.key='message_inbox_cutoff:'||i.account_id||':'||i.character_id
+            WHERE d.status='queued' AND d.source_kind='message' AND d.source_id=i.id AND d.receipt IS NULL
+              AND (d.account_id,d.character_id,d.platform,d.platform_user_id)
+                = (i.account_id,i.character_id,i.platform,i.platform_user_id)
+              AND json_extract(CASE WHEN json_valid(d.trigger_source) THEN d.trigger_source END,'$.continuous')=1
+              AND i.sent_at < CAST(k.value AS REAL)
+              AND NOT EXISTS (SELECT 1 FROM dm_attempts a WHERE a.draft_id=d.id)
+        """)
         store.execute("UPDATE dm_drafts SET resume_pending=1 WHERE status='queued'")
         store.execute("CREATE UNIQUE INDEX IF NOT EXISTS dm_outreach_invitation ON dm_drafts(account_id,character_id,platform,platform_user_id,contact_key) WHERE contact_key<>''")
         for table in ("dm_inbox", "dm_operator_replies"):
