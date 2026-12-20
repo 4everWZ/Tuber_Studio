@@ -2,6 +2,7 @@
 
 from ...channels.attachments.attachments import (
     TEXT_ONLY_IMAGE,
+    bind_comment_upload,
     checked_image,
     comment_attachment_allowed,
     comment_image,
@@ -48,6 +49,7 @@ from .verification import (
 )
 
 PUBLICATION_CHANNELS = {
+    "bind_comment_upload": bind_comment_upload,
     "record_comment_image": record_comment_image,
     "like_permitted": like_permitted,
     "submit_delegated_comment": submit_delegated_comment,

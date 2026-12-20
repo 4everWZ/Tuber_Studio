@@ -646,6 +646,8 @@ class IntentPublisher(IntentCreationMixin):
             def authorize():
                 check_like(for_write=True)
                 if image:
+                    if upload_id is None:
+                        verify_topic_copy(self.browsing, row)
                     allowed, reason = self._channel("comment_attachment_allowed")(
                         self.browsing.store, account, image, runtime=self.browsing.runtime,
                     )
@@ -711,7 +713,17 @@ class IntentPublisher(IntentCreationMixin):
                     )
                 return True
 
+            upload_id = None
+
+            def uploaded(picture):
+                nonlocal upload_id
+                if upload_id is not None or token is not None:
+                    raise ValueError("评论配图仅可在提交前登记一次")
+                upload_id = record_upload(self.browsing.store, "browsing", identity, ref, picture, payload=payload)
+
             def admit(ticket):
+                if upload_id is not None:
+                    self._channel("bind_comment_upload")(self.browsing.store.db, identity, upload_id, ticket)
                 verify_topic_copy(self.browsing, row)
                 if row["kind"] in _COMMENT_KINDS:
                     resource = self._channel("resource_key")(row["target"]) or row["target"].get("bvid")
@@ -755,7 +767,7 @@ class IntentPublisher(IntentCreationMixin):
                     options.update(
                         image=image,
                         prepare_authorized=authorize,
-                        on_uploaded=lambda pic: record_upload(self.browsing.store, "browsing", identity, ref, pic),
+                        on_uploaded=uploaded,
                     )
                 if is_like:
                     receipt = await self.browsing.adapter.like_comment(row["target"], before_send=before_send)

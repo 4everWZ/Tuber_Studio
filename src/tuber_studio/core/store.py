@@ -214,6 +214,10 @@ class Store(StoreConnection):
             CREATE INDEX IF NOT EXISTS daily_highlights_lookup
                 ON daily_highlights(character_id,character_version,highlight_date,status);
         """)
+        upload_columns = {row[1] for row in self.db.execute("PRAGMA table_info(operation_image_uploads)")}
+        for column in ("write_token", "upload_hash"):
+            if column not in upload_columns:
+                self.db.execute(f"ALTER TABLE operation_image_uploads ADD COLUMN {column} TEXT")
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(comments)")}
         if "category_source" not in columns:
             self.db.execute("ALTER TABLE comments ADD COLUMN category_source TEXT DEFAULT 'auto'")

@@ -311,17 +311,52 @@ def comment_image(catalog, payload, character, *, runtime=None, scope=None):
         )
 
 
-def record_upload(store, channel, draft_id, ref, picture):
-    store.execute(
-        "INSERT INTO operation_image_uploads(channel,draft_id,asset_id,sha256,picture) VALUES(?,?,?,?,?)",
+def record_upload(store, channel, draft_id, ref, picture, *, payload=None):
+    return store.execute(
+        "INSERT INTO operation_image_uploads(channel,draft_id,asset_id,sha256,picture,upload_hash) VALUES(?,?,?,?,?,?)",
         (
             channel,
             str(draft_id),
             ref.get("asset_id") or ref["artifact_id"],
             ref["sha256"],
             json.dumps(picture),
+            content_hash([payload, picture]) if payload else None,
         ),
+    ).lastrowid
+
+
+def bind_comment_upload(db, draft_id, upload_id, token):
+    """Run inside write admission. An upload abandoned before admission is never a receipt."""
+    if db.execute(
+        "UPDATE operation_image_uploads SET write_token=? WHERE id=? AND channel='browsing' "
+        "AND draft_id=? AND upload_hash IS NOT NULL AND write_token IS NULL",
+        (token, upload_id, str(draft_id)),
+    ).rowcount != 1:
+        raise ValueError("评论上传与原始提交不一致")
+
+
+def comment_upload(store, draft_id, attempt, payload):
+    """Resolve one submitted picture. Legacy uploads predate per-attempt bindings."""
+    records = store.all(
+        "SELECT asset_id,sha256,picture,write_token,upload_hash FROM operation_image_uploads "
+        "WHERE channel='browsing' AND draft_id=?",
+        (str(draft_id),),
     )
+    matches = [record for record in records if record["write_token"] == attempt["token"]]
+    if len(matches) == 1:
+        record = matches[0]
+    elif (len(records) == 1 and records[0]["write_token"] is None and records[0]["upload_hash"] is None
+          and not attempt["previous_token"]):
+        record = records[0]
+    else:
+        return None
+    assets = [payload[key] for key in ("meme_id", "artifact_id") if payload.get(key)]
+    if assets != [record["asset_id"]] or record["sha256"] != payload.get("asset_sha256"):
+        return None
+    picture = json.loads(record["picture"])
+    if matches and record["upload_hash"] != content_hash([payload, picture]):
+        return None
+    return picture if isinstance(picture, dict) else None
 
 
 def uploads(store, channel, draft_id):

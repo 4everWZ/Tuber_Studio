@@ -497,6 +497,21 @@ class FeedbackPublication:
         if not attempt or attempt.get("binding") != row["binding"]:
             raise ValueError("待核对发送缺少原始目标绑定")
         result = await reader(row, attempt)
+        # A manual probe and the scheduler can read the same attempt concurrently.
+        # A late read must not reopen a settled continuation or repeat its effects.
+        current = self.coordinator.find(channel, identity)
+        if (not current or current["id"] != row["id"] or current["binding"] != row["binding"]
+                or current["feedback"].get("write_token") != token):
+            raise ValueError("核对期间原始提交已变化")
+        latest = self.operations.get_attempt(token)
+        if current["state"] == "completed" and latest["resolved_status"] == "published":
+            return {
+                "status": "published",
+                "receipt": latest.get("resolution_receipt") or latest["receipt"],
+                "continuation": self.coordinator.dto(channel, identity),
+            }
+        if current["state"] != "needs_reconciliation":
+            raise ValueError("核对期间发送状态已变化")
         if not isinstance(result, dict) or result.get("status") not in {
             "visible",
             "not_visible",
@@ -512,7 +527,6 @@ class FeedbackPublication:
                 row["id"], "needs_reconciliation", feedback=row["feedback"] | {"last_check": result}
             )
             raise ValueError("原账号发送结果待核对：当前账号身份无法匹配")
-        latest = self.operations.get_attempt(token)
         receipt = (
             (latest.get("resolution_receipt") or latest["receipt"])
             if latest["resolved_status"] == "published"
@@ -628,6 +642,8 @@ class FeedbackPublication:
         row = self.coordinator.find(channel, identity)
         if row is None or row["id"] != continuation_id:
             raise ValueError("恢复任务与当前草稿不匹配")
+        if row["state"] == "completed":
+            raise ValueError("这次提交已完成，请刷新查看原回执")
         if row["state"] == "needs_reconciliation":
             resolved = (
                 await reconcile(row["feedback"]["write_token"], None) if reconcile is not None else None
