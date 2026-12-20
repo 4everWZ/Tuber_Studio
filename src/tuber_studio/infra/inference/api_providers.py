@@ -10,7 +10,6 @@ from ...core.config import chat_profile, operation_profile
 from ...core.errors import ContextWindowExceeded, IncompleteCompaction
 from ...core.identity import provider_identity_messages
 from ...core.meter import reserve_generation, settle_generation
-from ...core.models import Reply
 from ...core.turns import defer_background_request, mark_model_request, prepare_model_request
 from .http_api import (
     InferenceBudgetExceeded,
@@ -27,6 +26,7 @@ from .providers import (
     parse_json_object,
     public_error,
     read_chat_stream,
+    reply_schema,
     single_system_messages,
     validate_reply,
 )
@@ -341,11 +341,17 @@ class APIProvider:
         settle_generation(reservation, self.last_usage)
         return content
 
+    async def count_reply_tokens(self, messages, event_id, *, operation):
+        schema = reply_schema(event_id, operation=operation)
+        if operation or (self.responses_images and _has_image_parts(messages)):
+            output = self.config.get("operations_max_tokens", 8192) if operation else self.config.get("max_tokens", 1024)
+            return await self.count_json_tokens(messages, schema, max_tokens=output)
+        return await self.count_tokens(messages, schema=schema)
+
     async def generate(self, messages, character, event_id, source_text=None, *, enable_thinking: bool | None = None):
         budget = self.config.get("max_tokens", 1024)
         enable_thinking = self._thinking(enable_thinking)
-        schema = Reply.model_json_schema()
-        schema["properties"]["reply_to"] |= {"items": {"type": "string", "enum": [event_id]}, "maxItems": 1}
+        schema = reply_schema(event_id, operation=False)
         if self.responses_images and _has_image_parts(messages):
             value = await self.generate_json(messages, schema, max_tokens=budget, enable_thinking=enable_thinking)
             return validate_reply(json.dumps(value, ensure_ascii=False), character, event_id, source_text)

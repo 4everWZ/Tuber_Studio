@@ -341,11 +341,13 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
     tasks.unread_web_addresses = available_web_addresses
     tasks.read_parallelism = lambda: runtime.settings.responses_config.get("parallel_reads", 2)
 
-    async def respond(input, *, studio_task=None, **options):
+    async def respond(input, *, studio_task=None, studio_dialogue=False, **options):
         options["store"] = False
         slot = nullcontext() if operation_ticket.get() else runtime.offline_generation("background")
         async with slot, ResponsesClient.from_settings(runtime.settings) as client:
             generation_guard = None
+            if studio_dialogue:
+                input = await runtime.operation_context.prepare_dialogue(runtime.character, client, input, options)
             if studio_task is not None and isinstance(runtime.operation_llm, APIProvider):
                 def validate():
                     current = tasks.current(studio_task["id"])
@@ -369,6 +371,7 @@ def create_task_runtime(runtime, store, browsing, *, registrars=()):
 
     respond._requires_omni_key = True
     respond._accepts_studio_task = True
+    respond._accepts_studio_dialogue = True
     tasks.responses_client = lambda: respond
     tasks.requires_responses = lambda: True
 

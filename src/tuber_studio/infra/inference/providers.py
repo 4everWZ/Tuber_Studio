@@ -108,10 +108,15 @@ def validate_reply(content, character, event_id, source_text=None):
     return reply
 
 
-async def generate_operation_reply(provider, messages, event_id, *, web_fetch=None):
-    schema = OperationReply.model_json_schema()
+def reply_schema(event_id, *, operation):
+    schema = (OperationReply if operation else Reply).model_json_schema()
     schema["properties"]["reply_to"]["items"] = {"type": "string", "enum": [event_id]}
     schema["properties"]["reply_to"]["maxItems"] = 1
+    return schema
+
+
+async def generate_operation_reply(provider, messages, event_id, *, web_fetch=None):
+    schema = reply_schema(event_id, operation=True)
     provider.last_finish_reason = None
     provider.last_content_characters = None
     maximum = provider.config.get("operations_max_tokens", 8192)

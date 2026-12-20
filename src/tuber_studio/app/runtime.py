@@ -16,7 +16,7 @@ from ..agent.heartbeat import HeartbeatService
 from ..agent.memory_organizer import MemoryOrganizer
 from ..agent.observations.registry import observe_capabilities
 from ..agent.skills import RemotionVideoSkill
-from ..core.identity import identity_messages, identity_snapshot, operating_account_facts
+from ..core.identity import identity_messages, identity_snapshot
 from ..core.meter import budgeted_call
 from ..core.models import OperationReply, Reply, canonical_voice_id, content_hash
 from ..core.retention import INTERVAL_SECONDS, RetentionManager
@@ -64,6 +64,7 @@ from ..persona.runtime.bootstrap import build_persona_runtime
 from ..persona.world import WorldState
 from .live_frame import build_live_world_state_messages
 from .plugin_wiring import build_runtime_plugin_hub, wire_media_services
+from .reply_frame import prepare_reply_frame
 
 
 def _comment_actor_formatter(event):
@@ -699,6 +700,7 @@ class Runtime:
                 account_id=activity_account, tz_name=tz_name,
             )
         local_clock = format_volatile_clock(tz_name=tz_name)
+        generation_identity = self.identity_snapshot(character, event.get("account_id"))
         if is_live_world_state:
             brain = getattr(self.live, "cognitive_brain", None)
             fictional_life, fictional_binding = self.fictional_context(
@@ -729,6 +731,7 @@ class Runtime:
                 fictional_life=fictional_life,
                 interrupted_spoken=interrupted_spoken,
             )
+            messages = identity_messages(messages, generation_identity)
         else:
             extra = []
             if mode == "operator_chat" and (owner_text := owner_world.text_context()):
@@ -750,29 +753,12 @@ class Runtime:
                         "content": "与当前话题相关的记忆：" + dump([{"note": row["anecdote"]} for row in organized]),
                     }
                 )
-            messages = await context.prepare(
-                scope, character, event, relationship, mode, evidence=evidence, extra=extra,
-                daily_memory_enabled=daily_memory_enabled,
-                on_memory=remember_dependency,
-                operating_account=operating_account_facts(self.account.status()) if mode == "operator_chat" and hasattr(self, "account") else None,
-                activity_state=activity_summary,
-                local_clock=local_clock,
+            messages = await prepare_reply_frame(
+                self, context, provider, scope, character, event, relationship, mode, evidence=evidence, extra=extra,
+                daily_memory_enabled=daily_memory_enabled, remember_dependency=remember_dependency,
+                memory_scope=memory_scope, memory_audit=memory_audit, generation_identity=generation_identity,
+                activity_summary=activity_summary, local_clock=local_clock,
             )
-        if mode == "direct_message" and memory_scope and (shared := self.private_sharing.project_message(character, event)):
-            messages.insert(-1, {"role": "user", "content": shared[0]})
-            memory_audit["private_sharing"] = shared[1]
-            remember_dependency()
-        elif mode == "comment_draft":
-            from ..operations.channels.mentions import MENTION_INSTRUCTION
-
-            messages.append({"role": "system", "content": MENTION_INSTRUCTION})
-        elif mode == "direct_message" and event.get("share_reflection"):
-            from ..operations.channels.dynamics.materials import REFLECTION_INSTRUCTION
-
-            messages.append({"role": "system", "content": REFLECTION_INSTRUCTION})
-        generation_identity = self.identity_snapshot(character, event.get("account_id"))
-        if mode != "operator_chat":
-            messages = identity_messages(messages, generation_identity)
         generate = (
             getattr(provider, "generate_operation", getattr(provider, "generate", None))
             if operation

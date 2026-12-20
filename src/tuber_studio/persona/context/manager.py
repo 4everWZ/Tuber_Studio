@@ -202,6 +202,19 @@ class ContextManager:
                              (json.dumps(summary, ensure_ascii=False) if summary else None, tokens, passes, passes, passes))
         return result
 
+    async def prepare_dialogue(self, character, client, items, options):
+        """Meter a read-only router frame, keeping its system and current request intact."""
+        dialogue = items[1:-1]
+
+        async def count(messages):
+            return await client.count_input_tokens(messages, **options)
+
+        return await self.prepare_transcript(
+            None, character, items[:1], [dialogue[i:i + 2] for i in range(0, len(dialogue), 2)], items[-1:],
+            count_tokens=count, context_tokens=await client.context_window(),
+            output_tokens=options["max_output_tokens"], persist=False,
+        )
+
     async def prepare_responses(self, scope, character, client, items, options, *, validate=None):
         head, turns, tail = response_transcript(items)
         amount = options.get("max_output_tokens") or client.config.max_output_tokens

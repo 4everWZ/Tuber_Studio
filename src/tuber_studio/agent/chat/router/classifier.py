@@ -74,9 +74,6 @@ async def route_chat_turn(context: ChatContext, char, account, request_id, data,
             if validate_history:
                 validate_history()
 
-        async def count(items):
-            return await client.count_input_tokens(items, **options)
-
         started = time.monotonic()
         if report:
             report("routing")
@@ -84,14 +81,10 @@ async def route_chat_turn(context: ChatContext, char, account, request_id, data,
         try:
             async with slot(), asyncio.timeout(45):
                 with without_model_identity(), model_request_guard(verify):
-                    if callable(getattr(client, "count_input_tokens", None)):
-                        dialogue = messages[1:-1]
-                        messages = await runtime.operation_context.prepare_transcript(
-                            context.scope(char), char, messages[:1],
-                            [dialogue[i:i + 2] for i in range(0, len(dialogue), 2)], messages[-1:],
-                            count_tokens=count, context_tokens=await client.context_window(),
-                            output_tokens=options["max_output_tokens"], persist=False,
-                        )
+                    if getattr(client, "_accepts_studio_dialogue", False):
+                        options["studio_dialogue"] = True
+                    elif callable(getattr(client, "count_input_tokens", None)):
+                        messages = await runtime.operation_context.prepare_dialogue(char, client, messages, options)
                     verify()
                     reply = await client(input=messages, **options)
                     verify()
