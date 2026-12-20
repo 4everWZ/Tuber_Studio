@@ -521,15 +521,23 @@ class DynamicsEvaluatorMixin:
                 retired = register_draft(self.store.db, "dynamics", post_id, autonomous=not manual)
             if not manual and not error:
                 self._keep_ideas(char, owner, selected, decision_id, data["action"])
-            for item in data.get("reconsidering", []):
+            review = data.get("reconsideration") or {}
+            for post in review.get("waiting", ()):
+                self.store.db.execute(
+                    "UPDATE dynamic_posts SET reconsider_at=? WHERE id=? AND status='deferred' AND owner_reviewed=0 "
+                    "AND reconsider_at<=? AND account_id=? AND character_id=? AND character_version=?",
+                    (next_at, post, now, owner, char["id"], char["version"]),
+                )
+            for item in review.get("presented", ()):
                 if self.store.db.execute(
                     "UPDATE dynamic_posts SET status='reconsidered',reconsidered_by=?,updated_at=? "
-                    "WHERE id=? AND status='deferred' AND owner_reviewed=0",
-                    (decision_id, now, item["id"]),
+                    "WHERE id=? AND status='deferred' AND owner_reviewed=0 AND account_id=? "
+                    "AND character_id=? AND character_version=?",
+                    (decision_id, now, item["id"], owner, char["id"], char["version"]),
                 ).rowcount != 1:
                     raise ValueError("延期灵感已由其他评估处理")
                 if (data["action"] == "post" and not retired and not error
-                        and set(json.loads(item["source_ids"] or "[]")) & selected_ids):
+                        and set(item["source_ids"]) & selected_ids):
                     retire_draft(self.store.db, "dynamics", item["id"], reason="superseded",
                                  replacement=("dynamics", post_id))
         if data["action"] == "post" and shared_choice and not retired:
@@ -628,8 +636,7 @@ class DynamicsEvaluatorMixin:
                 if _resume:
                     sources = saved_context["sources"]
                 else:
-                    ids = [sid for item in deferred for sid in json.loads(item["source_ids"] or "[]")]
-                    sources = self._candidate_pool(ids, manual)
+                    sources = self._candidate_pool(deferred, manual)
                 async with self.runtime.offline_generation("background"):
                     check_story_generation(self.store, sources)
                     if not manual and self._live_busy():
@@ -692,6 +699,7 @@ class DynamicsEvaluatorMixin:
                     task_context = saved_context or {
                         "sources": sources, "current_time": current_time, "authorization": authorization,
                         "default_interval": policy["evaluate_interval_seconds"],
+                        "reconsideration": self._reconsideration(deferred, sources),
                     }
                     if _resume:
                         original = self.store.one(
@@ -739,6 +747,8 @@ class DynamicsEvaluatorMixin:
                         if activity_summary := dynamic_activity_summary(self, char["id"], evaluation_account,
                                                                        public_sources, tz_name):
                             payload["activity_state"] = activity_summary
+                        if ideas := task_context.get("reconsideration", {}).get("ideas"):
+                            payload["deferred_ideas"] = ideas
                         payload["public_sources"] = public_sources
                         payload["role_rhythm"] = editorial_context(self)
                         if options := invitation_options(self, public_sources, evaluation_account, char):
@@ -832,7 +842,7 @@ class DynamicsEvaluatorMixin:
                     data["next_evaluation_seconds"], policy["evaluate_interval_seconds"]
                 )
                 data["evaluation_account_id"] = evaluation_account
-                data["reconsidering"] = deferred
+                data["reconsideration"] = task_context.get("reconsideration")
                 if self._character()["id"] != char["id"] or self._character()["version"] != char["version"]:
                     raise ValueError("人物版本已变化")
                 output_review = "；".join(filter(None, (

@@ -18,6 +18,12 @@ def _numbers(text):
     return set(re.findall(r"\d+(?:\.\d+)?", unicodedata.normalize("NFKC", text)))
 
 
+def grounded_reading(body, point, evidence):
+    """The reading must appear in the caption, its own point and the cited source."""
+    readings = _numbers(body) & _numbers(point)
+    return bool(readings and readings <= _numbers(evidence))
+
+
 def reported_measurements(body, signals):
     """A cited correction needs a new reading in both the body and the proposed point."""
     if signals.novelty and signals.evidence.strip() and signals.contribution.strip():
@@ -110,6 +116,13 @@ def _same_opening(a, b):
     return all(char in remaining for char in short)
 
 
+def _same_public_words(text, prior):
+    # Whitespace, punctuation and presentation do not add a point. Keep numeric
+    # distinctions that word normalization alone erases, e.g. 1.2 versus 12.
+    normalized = words(text)
+    return bool(normalized and normalized == words(prior) and _numbers(text) == _numbers(prior))
+
+
 def repeated_expression(body, signals, history, *, unresolved=False):
     """Use confirmed propositions and structure independently from the actor's thread."""
     pattern = signals.expression_pattern
@@ -125,10 +138,19 @@ def repeated_expression(body, signals, history, *, unresolved=False):
             # a real follow-up to a familiar topic. Compare the actual point here.
             if signals.question or signals.pending or signals.resolved or signals.emotion_changed:
                 continue
-            if body.strip() == prior.strip():
+            if body.strip() == prior.strip() or _same_public_words(body, prior):
                 return "其他公开场合已有相同表达"
-            if signals.contribution and previous.get("contribution") and same_point(
-                signals.contribution, previous["contribution"], measurements=measurements
+            if measurements and measurements - _numbers(prior):
+                continue
+            old_point = previous.get("contribution")
+            if signals.contribution and old_point and same_point(
+                signals.contribution, old_point, measurements=measurements
+            ):
+                return "其他公开场合已表达过这个观点"
+            # Legacy receipts can lack a point. Require both a matching point
+            # and a similar body, never reject on body similarity alone.
+            if (_same_public_words(signals.contribution, prior) or _same_public_words(body, old_point)) and same_point(
+                body, prior, measurements=measurements
             ):
                 return "其他公开场合已表达过这个观点"
             continue

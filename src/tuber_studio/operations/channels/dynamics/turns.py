@@ -560,6 +560,8 @@ async def evaluate_native_dynamic(
         if public_sources else _format_dynamic_sources(public_sources, **source_format)
     )
     parts.append("可用公开经历与互动参考：\n" + source_text)
+    if ideas := (task_context or {}).get("reconsideration", {}).get("ideas"):
+        parts.append("延期未发的灵感，结合当前材料重新考虑。\n" + json.dumps(ideas, ensure_ascii=False))
     invitees = invitation_options(service, public_sources, evaluation_account, char)
     if invitees and not resume_binding:
         parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))

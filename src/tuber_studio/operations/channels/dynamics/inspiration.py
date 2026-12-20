@@ -1,10 +1,12 @@
 """Public topic selection. Pinning an interest grants no access to the source."""
 
+import json
 from collections import defaultdict
 
 from ....core.models import content_hash
 from ....persona.interests import InterestAction
 from ....persona.memory import recall
+from ....persona.memory.daily.scoring import extract_recall_keywords
 from .dedup import filter_auto_dynamic_sources, recent_consumed_source_ids
 from .materials import dynamic_model_material, published_reply_resource
 
@@ -29,11 +31,31 @@ def _label(source):
     return ((source.get("video") or {}).get("title") or source.get("title") or source["text"])[:80]
 
 
+def _idea_topic(row):
+    points = (row.get("presentation") or {}).get("points") or ()
+    for point in points:
+        if (isinstance(point, dict) and isinstance(point.get("text"), str)
+                and not point.get("source_ids") and point["text"].strip()):
+            return point["text"].strip()[:80]
+    # A standalone native draft has no source claims. Supply topic terms,
+    # never its old wording as a sample or the internal evaluation reason.
+    terms = []
+    for term in sorted(extract_recall_keywords(row["content"]), key=lambda t: (-len(t), t)):
+        if not any(term in other for other in terms):
+            terms.append(term)
+            if len(terms) == 6:
+                break
+    return "、".join(terms)[:80]
+
+
 class InspirationMixin:
     def _interest_rows(self):
         return self.interests.list(self._character()["id"], self._source_account())
 
-    def _candidate_pool(self, deferred_ids, manual):
+    def _candidate_pool(self, deferred, manual):
+        groups = [row["source_ids"] or [d["id"] for d in json.loads(row.get("context_sources") or "[]")]
+                  for row in deferred]
+        deferred_ids = [sid for group in groups for sid in group]
         interests = self._interest_rows()
         active = [r["source_id"] for r in interests if r["state"] in {"following", "saved"}]
         priority = list(dict.fromkeys([*deferred_ids, *active[:8]]))
@@ -51,7 +73,37 @@ class InspirationMixin:
         # Keep space for current discoveries even with a full shelf of older interests.
         ordered = balanced(candidates, priority)
         current = balanced([s for s in candidates if s["id"] not in priority], limit=4)
-        return list({s["id"]: s for s in [*ordered[:4], *current, *ordered[4:]]}.values())[:8]
+        by_id = {s["id"]: s for s in candidates}
+        # Never split the oldest eligible multi-source idea just to reserve
+        # four slots for new material. It would otherwise wait indefinitely.
+        complete = [group for group in groups if group and set(group) <= by_id.keys()]
+        due = [by_id[sid] for group in complete for sid in group]
+        preferred = list({s["id"]: s for s in [*due, *ordered]}.values())
+        keep = max(4, len(complete[0])) if complete else 4
+        return list({s["id"]: s for s in [*preferred[:keep], *current, *preferred[keep:]]}.values())[:8]
+
+    def _reconsideration(self, due, sources):
+        """Carry only current public material or a short, unpublished standalone idea."""
+        available = {source["id"] for source in sources}
+        presented, waiting, ideas = [], [], []
+        for row in due:
+            ids = row["source_ids"]
+            idea = {"source_ids": ids}
+            if ids:
+                eligible = set(ids) <= available
+            else:
+                dependencies = json.loads(row.get("context_sources") or "[]")
+                eligible = (not row["sources"] and all(d["id"] in available for d in dependencies)
+                            and self._valid_sources(row))
+                if eligible:
+                    idea["topic"] = _idea_topic(row)
+                    eligible = bool(idea["topic"])
+            if eligible:
+                presented.append({"id": row["id"], "source_ids": ids})
+                ideas.append(idea)
+            else:
+                waiting.append(row["id"])
+        return {"presented": presented, "waiting": waiting, "ideas": ideas}
 
     def interest_list(self):
         char, account = self._character()["id"], self._source_account()

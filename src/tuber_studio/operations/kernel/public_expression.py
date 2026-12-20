@@ -102,7 +102,10 @@ def public_history(store, account, character, resource, *, across_resources=Fals
     return list(unique.values())
 
 
-def reserve_expression(store, ticket, *, account, character, resource, text, decision="", automatic=True):
+def reserve_expression(
+    store, ticket, *, account, character, resource, text, decision="", automatic=True,
+    contribution="", evidence="", confirmed_reading=False,
+):
     """Must run inside OperationsControl.reserve, sharing rollback with the write token."""
     if not resource or not text.strip():
         return
@@ -113,6 +116,11 @@ def reserve_expression(store, ticket, *, account, character, resource, text, dec
         contribution TEXT NOT NULL,evidence TEXT NOT NULL,expression_pattern TEXT NOT NULL)""")
     store.db.execute("CREATE INDEX IF NOT EXISTS expression_scope ON public_expression_claims(scope)")
     signals = Interaction.proposal(store, decision, text, account=account, character=character)
+    if not decision and contribution:
+        signals.contribution = contribution[:180]
+        signals.evidence = evidence[:180]
+        if confirmed_reading and signals.evidence:
+            signals.novelty = True
     pending = _claims(store, _tables(store), account, character, resource, sending=True, across_resources=True)
     if repeated_expression(text, signals, pending, unresolved=True):
         raise ValueError("同一观点正在提交或待核对原回执")

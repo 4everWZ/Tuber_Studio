@@ -442,11 +442,13 @@ class DynamicsRepositoryMixin:
         return True
 
     def _deferred(self, char, account):
-        return self.store.all(
-            "SELECT id,source_ids FROM dynamic_posts WHERE status='deferred' AND account_id=? AND character_id=? "
-            "AND character_version=? AND reconsider_at<=? ORDER BY reconsider_at LIMIT 16",
+        rows = self.store.all(
+            "SELECT * FROM dynamic_posts WHERE status='deferred' AND account_id=? AND character_id=? "
+            "AND character_version=? AND reconsider_at<=? AND manual=0 AND owner_reviewed=0 "
+            "AND attempted_at IS NULL AND receipt IS NULL ORDER BY reconsider_at,id LIMIT 16",
             (account, char["id"], char["version"], time.time()),
         )
+        return [self._decode(row) for row in rows]
 
     def _quota(self, *, autonomous=False):
         assert_quota(self, self.policy(), autonomous=autonomous)

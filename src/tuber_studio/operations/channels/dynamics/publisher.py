@@ -9,6 +9,7 @@ import time
 import httpx
 
 from ....core.errors import PlatformRejected, SendLimitReached, UnknownPublication
+from ....core.expression import grounded_reading
 from ....core.models import content_hash
 from ....core.text import operation_output_diagnostics
 from ....infra.platforms.bilibili.client import PublishUncertain
@@ -44,6 +45,24 @@ from .evaluator import DynamicsEvaluatorMixin
 from .inspiration import InspirationMixin
 from .mention_intent import retained_selection, validate_dynamic_mentions
 from .repository import DynamicsRepositoryMixin, _content_hash, _delivery_key, _json
+
+
+def _publication_point(row):
+    """Reuse draft bindings already checked at admission. An ID alone is no novelty claim."""
+    points = (row.get("presentation") or {}).get("points") or ()
+    selected = set(row["source_ids"])
+    materials = {source["id"]: source.get("text") or "" for source in row["sources"]}
+    summaries, evidence, reading = [], [], False
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("text"), str):
+            continue
+        ids = point.get("source_ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i in selected for i in ids):
+            continue
+        summaries.append(point["text"].strip())
+        evidence.extend(ids)
+        reading |= any(grounded_reading(row["content"], point["text"], materials.get(i, "")) for i in ids)
+    return "；".join(summaries), ",".join(dict.fromkeys(evidence)), reading
 
 
 def _norm_pic(pic: dict) -> tuple:
@@ -540,9 +559,11 @@ class Dynamics(
                 return payload | {"prepared_images": prepared_images} if prepared_images else payload
 
             def save_attempt(attempt_token):
+                point, evidence, reading = _publication_point(row)
                 reserve_expression(
                     self.store, attempt_token, account=account_id, character=character["id"],
                     resource="dynamic", text=row["content"], automatic=autonomous,
+                    contribution=point, evidence=evidence, confirmed_reading=reading,
                 )
                 # OperationsControl holds BEGIN IMMEDIATE across this check and ledger insertion.
                 self._quota(autonomous=autonomous)
