@@ -7,18 +7,68 @@ import pytest
 
 from tests.support.operations_helpers import BV, Delivery, finished, incoming, wait_for_sends
 from tests.support.operations_helpers import browsing as browsing
-from tuber_studio.core.errors import PublishUncertain
+from tuber_studio.core.errors import PlatformReadError, PublishUncertain
 from tuber_studio.operations.channels.attachments import attachments as operation_attachments
 from tuber_studio.operations.channels.attachments import images as operation_images
 from tuber_studio.operations.kernel.quotas import day_window
 
 
 def arrival(browsing):
+    # Both generation and final admission need the actual source and its parent.
+    fetch = browsing.adapter.read_public_thread
+
+    async def read_thread(event):
+        result = await fetch(event)
+        return result | {"items": [
+            {"comment_id": "501", "thread_id": "501", "platform_user_id": "100", "content": "这组实验有意思。"},
+            {"comment_id": "502", "thread_id": "501", "platform_user_id": "300", "parent_comment_id": "501",
+             "content": result["source"]["text"]},
+        ]}
+
+    browsing.adapter.read_public_thread = read_thread
     browsing.store.execute(
         "INSERT INTO browsing_events VALUES('new','100','reply','502',?,'received',?,NULL,?)",
         (time.time(), '{"event_id":"new","kind":"reply","resource_type":"video","oid":"42","root":"501",'
                       '"comment_id":"502","sender_uid":"300"}', time.time()),
     )
+
+
+async def test_reconciliation_needs_no_send_slot_and_cannot_consume_one(browsing, monkeypatch):
+    await browsing.configure({"top_level_auto_publish": True, "min_comment_interval_seconds": 60})
+    await browsing.set_enabled(True)
+    browsing.adapter.failure = PublishUncertain("模拟提交响应超时")
+    await finished(browsing, automatic=True, video_only=True)
+    await wait_for_sends(browsing)
+    draft, = browsing.intents()
+    assert draft["status"] == "publish_uncertain"
+    attempt, = browsing.store.all("SELECT token FROM operation_write_attempts")
+    queue, = browsing.store.all("SELECT * FROM operation_send_items")
+    assert queue["blocked"] == "reconciliation"
+    # Exhaust the account slot and change the epoch. A read must still run.
+    pacing = browsing.sends.comments_pacing_until("100")
+    assert pacing > time.time()
+    current = browsing.operations.configure({"max_per_day": 1})
+    assert current["epoch"] != queue["epoch"]
+    reads = []
+
+    async def read(target, **kwargs):
+        reads.append(target)
+        if len(reads) == 1:
+            raise PlatformReadError("not_found", "目标暂时不可见")
+        return {"status": "visible", "receipt": {"rpid": "998", "code": 0}}
+
+    monkeypatch.setattr(browsing.adapter, "reconcile_publication", read, raising=False)
+    for state in ("publish_uncertain", "published"):
+        browsing.store.execute("UPDATE operation_send_queue SET wake_at=0")
+        browsing.sends.changed.set()
+        await wait_for_sends(browsing)
+        assert browsing.public_comment_intent(draft["id"])["status"] == state
+    assert len(reads) == 2
+    assert len(browsing.adapter.sent) == 1
+    assert browsing.sends.comments_pacing_until("100") == pacing
+    assert browsing.store.all("SELECT token,status,resolved_status FROM operation_write_attempts") == [
+        attempt | {"status": "uncertain", "resolved_status": "published"}
+    ]
 
 
 async def test_ready_direct_reply_gets_last_shared_send_slot(browsing, monkeypatch):

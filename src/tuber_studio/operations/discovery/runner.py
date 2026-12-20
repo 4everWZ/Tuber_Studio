@@ -42,8 +42,6 @@ class DiscoveryRunner:
         if await browsing._start_full_video():
             return 0.2
         if browsing.operations.accepting_work and browsing.discovery.enabled and not browsing.discovery_tasks():
-            if browsing.has_uncertain_writes():
-                return min(float(delay), 10.0)
             review = self._active_review_session()
             account_id = browsing.account or browsing.discovery.history_scope()[0] or ""
             waiting = browsing.waiting_round()

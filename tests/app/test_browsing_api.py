@@ -343,10 +343,12 @@ def test_public_inbox_only_links_to_private_area_without_private_body(admin):
             now,
         ),
     )
-    store.execute(
-        "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,received_at,account_id) VALUES(?,?,?,?,?,?,?,?,?)",
-        ("bilibili", "private-message", "300", "用户", "PRIVATE_INBOX_SENTINEL", now, "whale", now, "100"),
-    )
+    for kind in ("user", "unknown"):
+        store.execute(
+            "INSERT INTO dm_inbox(platform,message_id,platform_user_id,display_name,content,sent_at,character_id,"
+            "received_at,account_id,source_kind) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("bilibili", f"private-{kind}", "300", "用户", "PRIVATE_INBOX_SENTINEL", now, "whale", now, "100", kind),
+        )
     inbox = admin.get("/api/v1/operations/inbox").json()
     assert inbox["items"][0]["kind"] == "mention"
     assert inbox["private_count"] == 1 and inbox["private_href"] == "#messages"

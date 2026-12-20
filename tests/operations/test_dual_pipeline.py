@@ -29,9 +29,10 @@ from tuber_studio.infra.platforms.bilibili.client import (
 )
 from tuber_studio.operations.activity import activity
 from tuber_studio.operations.inbox.comment_events import reuse_or_prepare_light_evidence
-from tuber_studio.operations.kernel.control import OperationsControl
+from tuber_studio.operations.kernel.control import OperationsControl, canonical_intent
 from tuber_studio.operations.kernel.repository import BrowsingRepository
 from tuber_studio.operations.kernel.sends import ReconciliationPending
+from tuber_studio.operations.pulse import heartbeat_pulse_snapshot
 from tuber_studio.operations.service import OperationsService
 
 
@@ -595,7 +596,8 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
     await browsing.messages.configure({"enabled": True, "auto_send": True, "auto_poll": True})
     epoch = browsing.operations.policy()["epoch"]
 
-    first, second = BV, "BV1xx411c7mD"
+    first, second, third = BV, "BV1xx411c7mD", "BV1xx411c7mE"
+    videos = [first, second]
     publish_writes = []
     reconcile_reads = []
     discover_calls = []
@@ -604,7 +606,7 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
 
     async def discover(*args):
         discover_calls.append(args)
-        return {"items": [{"bvid": first}, {"bvid": second}], "has_more": False}
+        return {"items": [{"bvid": video} for video in videos], "has_more": False}
 
     async def publish_top_level(target, text, *, before_send):
         before_send()
@@ -681,6 +683,19 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
         await browsing._send_automatic(q_first)
     assert browsing.public_comment_intent(first_id)["status"] == "publish_uncertain"
     assert publish_writes == [first]
+    status = browsing.status()
+    assert status["reconciliation_pending"] and status["frozen_reason"] is None
+    assert status["backlog"]["uncertain"]["comments"] == 1
+    assert status["inbox"]["write_restriction"] is None
+    assert status["automatic_sending_ready"]
+    app = FastAPI()
+    register_browsing_routes(app, browsing, lambda: True)
+    with TestClient(app) as client:
+        api = client.get("/api/v1/operations/automation").raise_for_status().json()
+        assert api["reconciliation_pending"] and api["automatic_sending_ready"]
+        assert api["backlog"]["uncertain"] == status["backlog"]["uncertain"]
+    pulse = heartbeat_pulse_snapshot(browsing)
+    assert pulse["automatic_ready"] and pulse["writes"]["uncertain_count"] == 1
 
     # Create a real uncertain DM draft too.
     dm_source = incoming(browsing.messages, account_id="100", platform_user_id="300")
@@ -695,26 +710,25 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
         browsing.sends.enqueue("messages", str(dm_id), direct=True)
     q_dm = browsing.store.one("SELECT * FROM operation_send_items WHERE channel='messages' AND source_id=?", (str(dm_id),))
 
-    # Global freeze signals & review edit/approve lock on uncertain items.
+    # Pending receipts constrain the original writes, not independent work.
     assert browsing.has_uncertain_writes() is True
     status = browsing.status()
-    assert status["frozen_reason"] == "reconciliation_pending"
+    assert status["reconciliation_pending"] and status["frozen_reason"] is None
     assert status["inbox"]["state"] == "running"
     assert status["inbox"]["read_gate"]["allowed"] and status["inbox"]["processing_allowed"]
     assert status["inbox"]["write_restriction"] == "reconciliation_pending"
-    assert not status["automatic_sending_ready"]
+    assert status["automatic_sending_ready"]
     with pytest.raises(ValueError):
         browsing.publication.review(first_id, "approve")
     with pytest.raises(ValueError):
         browsing.messages.review(dm_id, "approve")
 
-    # Discovery pauses, while Inbox can receive and process unrelated work.
+    # Inbox can receive and process unrelated work.
     discover_calls.clear()
     notif_calls.clear()
-    assert await browsing.discovery_runner.run_once() <= 10.0
     await browsing.inbox_runner.poll_notifications_once()
     await browsing.inbox_runner.process_interactions_once()
-    assert discover_calls == [] and set(notif_calls) == {"reply", "mention"}
+    assert set(notif_calls) == {"reply", "mention"}
 
     # Queue dispatch on BOTH uncertain items only performs read-only reconciliation (zero new writes).
     writes_before, dm_sent_before, reads_before = len(publish_writes), len(dm_adapter.sent), len(reconcile_reads)
@@ -731,6 +745,16 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
     assert publish_writes == [first, second]
     assert browsing.public_comment_intent(first_id)["status"] == "publish_uncertain"
 
+    # The next automatic round must actually reach the provider, with both
+    # original receipts still pending. The first video cannot be sent twice.
+    videos[:] = [first, third]
+    await browsing.discovery_runner.run_once()
+    await asyncio.gather(*browsing.active.values())
+    assert discover_calls
+    assert browsing.store.one("SELECT 1 FROM browsing_watch_starts WHERE bvid=?", (third,))
+    assert publish_writes == [first, second]
+    assert browsing.public_comment_intent(first_id)["status"] == "publish_uncertain"
+
     # Once read-only reconciliation confirms platform visibility, both settle and unfreeze the pipelines.
     reconcile_visible = True
     await browsing._send_automatic(q_first)
@@ -738,6 +762,7 @@ async def test_publish_uncertain_preserves_inbox_and_reconciles_only_original_wr
     assert browsing.public_comment_intent(first_id)["status"] == "published"
     assert browsing.store.one("SELECT status FROM dm_drafts WHERE id=?", (dm_id,))["status"] == "published"
     assert browsing.has_uncertain_writes() is False
+    assert not browsing.status()["reconciliation_pending"]
     assert browsing.status()["frozen_reason"] is None
 
 
@@ -859,11 +884,16 @@ async def test_discovery_revisits_run_inside_discovery_runner_when_inbox_disable
     )
 
     assert browsing.inbox_enabled() is False
+    character = browsing.runtime.character
+    root = canonical_intent("bilibili", BV, "top-level", character["id"])
+    original = browsing.operations.reserve("100", character, root, "comments")
+    browsing.operations.finish(original, "uncertain")
     await browsing.discovery_runner.run_once()
     for active in list(browsing.active.values()):
         await active
 
     assert (BV, 2) in fetch_pages
+    assert browsing.operations.get_attempt(original)["resolved_status"] == "uncertain"
     intents = browsing.intents()
     events = browsing.store.all("SELECT id,kind,status,error FROM browsing_events")
     assert any(item["target"].get("parent") == "701" and item["source_pipeline"] == "discovery" for item in intents), (

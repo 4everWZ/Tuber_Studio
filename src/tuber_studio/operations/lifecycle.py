@@ -216,12 +216,12 @@ def control_state(svc, control=None):
 
 
 def has_uncertain_writes(svc) -> bool:
-    """Return True when any cross-channel `publish_uncertain`/`uncertain` receipt blocks new writes."""
+    """Report outstanding receipts. They guard their targets at write admission."""
     account_id = str(svc.account or svc.discovery.history_scope()[0] or "")
     if not account_id:
         return False
     character_id = str((svc.runtime.character or {}).get("id") or "")
-    for table in ("browsing_intents", "dm_drafts", "dynamic_posts"):
+    for table in ("browsing_intents", "drafts", "dm_drafts", "dynamic_posts"):
         if svc.store.one(
             f"SELECT 1 FROM {table} WHERE account_id=? AND character_id=? AND status='publish_uncertain' LIMIT 1",
             (account_id, character_id),
@@ -232,6 +232,15 @@ def has_uncertain_writes(svc) -> bool:
             "SELECT 1 FROM operation_write_attempts WHERE account_id=? AND resolved_status='uncertain' LIMIT 1",
             (account_id,),
         )
+    )
+
+
+def automatic_sending_ready(svc) -> bool:
+    """Account preflight only. Every write must still pass its own admission."""
+    signature = getattr(svc, "ready_signature", None)
+    return bool(
+        signature is not None and signature == svc.credential_signature()
+        and svc.bilibili_account.credentials_configured and not svc.blockers
     )
 
 
@@ -255,6 +264,12 @@ def inbox_status(svc) -> dict:
     ov_msg = (svc.overrides.effective_dict().get("messages") or {}) if hasattr(svc, "overrides") else {}
     dm_base = svc.store.get("message_policy") or {}
     dm_enabled = bool(ov_msg["enabled"]) if "enabled" in ov_msg else bool(dm_base.get("enabled"))
+    pending = account_id and svc.store.one(
+        "SELECT 1 FROM dm_drafts WHERE account_id=? AND status='publish_uncertain' "
+        "UNION ALL SELECT 1 FROM browsing_intents WHERE account_id=? "
+        "AND source_pipeline='inbox' AND status='publish_uncertain' LIMIT 1",
+        (account_id, account_id),
+    )
     return {
         "enabled": enabled,
         "configured_enabled": bool(svc.configured().get("inbox_enabled")),
@@ -263,7 +278,7 @@ def inbox_status(svc) -> dict:
         "dm_enabled": dm_enabled,
         "read_gate": {"allowed": receiving},
         "processing_allowed": bool(receiving and not svc.operations.draining and svc.operations.permits("interaction")),
-        "write_restriction": "reconciliation_pending" if svc.has_uncertain_writes() else None,
+        "write_restriction": "reconciliation_pending" if pending else None,
     }
 
 
@@ -343,7 +358,8 @@ def status(svc):
         },
         "inbox": svc.inbox_status(),
         "read_gate": gate_status,
-        "frozen_reason": "reconciliation_pending" if uncertain else None,
+        "frozen_reason": None,
+        "reconciliation_pending": uncertain,
         "backlog": svc.backlog_status(persist=False),
         "metrics": {
             "cache_hits": svc.evidence.hits,
@@ -358,7 +374,7 @@ def status(svc):
             svc.policy().get("daily_watch_limit", 0),
             svc.policy().get("business_timezone", "Asia/Taipei"),
         ),
-        "automatic_sending_ready": svc.bilibili_account.credentials_configured and ready and not svc.blockers and not uncertain,
+        "automatic_sending_ready": automatic_sending_ready(svc),
         "semantic_validation": svc.store.get("browsing_semantic_validation", {}),
         "sending_note": "按设置中已开放的动作与审核方式运行",
         "cache": svc.runtime.cache.usage("browsing"),

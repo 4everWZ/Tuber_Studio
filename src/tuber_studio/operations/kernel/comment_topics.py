@@ -21,9 +21,13 @@ def _normalized(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+def _root_intent(row, bvid):
+    return canonical_intent("bilibili", bvid, "top-level", row["character_id"])
+
+
 def _rows(browsing, row, bvid):
     # Include old video-wide reservations even when their target lacks a BV field.
-    legacy = canonical_intent("bilibili", bvid, "top-level", row["character_id"])
+    legacy = _root_intent(row, bvid)
     return browsing.store.all(
         "SELECT i.id,i.kind,i.status,i.target,i.text,i.receipt,t.root_intent_id,t.topic_id "
         "FROM browsing_intents i LEFT JOIN browsing_comment_topics t ON t.intent_id=i.id "
@@ -62,9 +66,22 @@ def _repeated(rows, target, text, *, exclude=None):
     )
 
 
+def _main_pending(browsing, row, bvid):
+    # Legacy drafts can predate the account write ledger. Do not export another
+    # character's draft or history to the current topic decision.
+    return browsing.store.one(
+        "SELECT 1 FROM browsing_intents WHERE account_id=? AND kind='top_level' "
+        "AND status IN ('publishing','publish_uncertain') AND "
+        "CASE WHEN json_valid(target) THEN json_extract(target,'$.bvid') END=? LIMIT 1",
+        (row["account_id"], bvid),
+    ) is not None or browsing.operations.reply_pending(row["account_id"], _root_intent(row, bvid))
+
+
 def verify_topic_copy(browsing, row):
     """A replacement in manual review or recovery must still be distinct at admission."""
     target = row["target"]
+    if row["kind"] == "top_level" and target.get("bvid") and _main_pending(browsing, row, target["bvid"]):
+        raise ValueError("该视频的主评正在提交或待核对原回执，禁止重复发送")
     if target.get("topic") and target.get("bvid"):
         rows = _rows(browsing, row, target["bvid"])
         if _repeated(rows, target, row["text"], exclude=row["id"]):
@@ -159,6 +176,8 @@ class TopicPlan:
 def plan_topic(browsing, row, target, response, segments):
     """Bind a model judgement to immutable evidence. Never let wording alone open a second root."""
     bvid = target["bvid"]
+    if _main_pending(browsing, row, bvid):
+        return None
     rows = _rows(browsing, row, bvid)
     history = _history(rows, bvid)
     claim = getattr(response, "topic", None)

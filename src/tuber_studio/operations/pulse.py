@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from .lifecycle import automatic_sending_ready
+
 
 def _raw_browsing(target):
     return getattr(target, "browsing", target)
@@ -300,7 +302,7 @@ def heartbeat_pulse_snapshot(browsing, *, store=None, hot_limit: int = 6) -> dic
         "account_id": account_id,
         "character_id": character_id,
         "control_state": control_state,
-        "automatic_ready": bool(creds_ok and not blockers and not uncertain_writes and not inbox_info.get("write_restriction")),
+        "automatic_ready": automatic_sending_ready(raw),
         "account_error": acct_error,
         "credentials_configured": creds_ok,
         "blockers": blockers,

@@ -4,7 +4,7 @@ import asyncio
 import math
 import time
 
-from ..core.errors import SendLimitReached
+from ..core.errors import PlatformAccountExpired, PlatformReadError, SendLimitReached
 from ..core.turns import operation_lane
 from .channels.attachments.attachments import (
     can_attach_comment_image,
@@ -126,6 +126,10 @@ def backlog_status(svc, *, persist=True):
             f"SELECT COUNT(*) AS n FROM {table} WHERE account_id=? AND character_id=? AND status='publish_uncertain'",
             (account, character),
         )["n"]
+    uncertain["comments"] += svc.store.one(
+        "SELECT COUNT(*) AS n FROM drafts WHERE account_id=? AND character_id=? AND status='publish_uncertain'",
+        (account, character),
+    )["n"]
     videos = svc.store.one(
         "SELECT COUNT(*) AS pending,COALESCE(SUM(history_count),0) AS history "
         "FROM browsing_video_work WHERE account_id=? AND character_id=? AND review=? AND preview=0",
@@ -310,6 +314,43 @@ def queue_publication(svc, identity, *, direct=None):
     svc.sends.enqueue("browsing", identity, direct=direct)
 
 
+def _publisher(svc, channel):
+    return {
+        "comments": svc.comments, "messages": svc.messages,
+        "dynamics": svc.dynamics, "browsing": svc.publication,
+    }[channel]
+
+
+def _reconcile_only(item, draft):
+    return (
+        item.get("reconcile_only") or item.get("blocked") == "reconciliation"
+        or draft and draft["status"] == "publish_uncertain"
+    )
+
+
+async def _reconcile_queued(svc, item, draft):
+    """An old authorization can never be used to send again, even after a restart."""
+    if not draft or draft["status"] != "publish_uncertain":
+        return True
+    if (draft["account_id"], draft["character_id"]) != svc.operation_scope()[:2] or draft["account_id"] != svc.account:
+        raise ReconciliationPending()
+    channel, identity = item["channel"], item["source_id"]
+    if channel == "dynamics":
+        identity = draft.get("duplicate_of") or draft["id"]
+    elif channel == "messages":
+        identity = int(identity)
+    try:
+        resolved = await _publisher(svc, channel)._reconcile(identity)
+    except PlatformAccountExpired:
+        raise
+    except PlatformReadError as error:
+        # An unavailable read target cannot prove that the submission failed.
+        raise ReconciliationPending() from error
+    if not resolved:
+        raise ReconciliationPending()
+    return True
+
+
 async def send_automatic(svc, item):
     """Dispatch one queued automatic or uncertain item across browsing/messages/dynamics."""
     identity, channel = item["source_id"], item["channel"]
@@ -319,21 +360,18 @@ async def send_automatic(svc, item):
     if item["approval"]:
         return await svc._send_approved(item)
     draft = svc._send_draft(item)
+    if _reconcile_only(item, draft):
+        return await _reconcile_queued(svc, item, draft)
     if channel == "messages" and draft and draft["status"] == "pending_review" and (
         item["epoch"] != control["epoch"] or not svc.messages.policy()["auto_send"]
     ):
         svc.sends.faults.interrupt(item, None, blocked_reason="自动发送授权已改变，保留原稿供核对")
         return False
-    if item["epoch"] != control["epoch"] and not (
-        channel in {"dynamics", "messages"} and draft and draft["status"] == "publish_uncertain"
-    ):
+    if item["epoch"] != control["epoch"]:
         return True
     if channel == "browsing":
         candidate = draft if draft and draft["auto_authorized"] else None
-        if candidate and candidate["status"] == "publish_uncertain":
-            if not await svc.publication._reconcile(identity):
-                raise ReconciliationPending()
-        elif (
+        if (
             candidate
             and candidate["status"] == "pending_review"
             and svc.publication._action_allowed(candidate["kind"], svc.effective())
@@ -356,20 +394,14 @@ async def send_automatic(svc, item):
             if result and result.get("status") == "publish_uncertain":
                 raise ReconciliationPending()
     elif channel == "messages":
-        if draft and draft["status"] == "publish_uncertain":
-            if not await svc.messages._reconcile(int(identity)):
-                raise ReconciliationPending()
-        elif draft and draft["status"] == "pending_review" and svc.messages.policy()["auto_send"]:
+        if draft and draft["status"] == "pending_review" and svc.messages.policy()["auto_send"]:
             svc.messages.authorizations[int(identity)] = control["epoch"]
             result = await svc.messages.send(int(identity), automatic=True, authorization_epoch=control["epoch"])
             if result and result.get("status") == "publish_uncertain":
                 raise ReconciliationPending()
     elif channel == "dynamics":
         post = draft
-        if post and post["status"] == "publish_uncertain":
-            if not await svc.dynamics._reconcile(post.get("duplicate_of") or post["id"]):
-                raise ReconciliationPending()
-        elif post and post["status"] == "pending_review" and svc.dynamics.policy()["auto_publish"]:
+        if post and post["status"] == "pending_review" and svc.dynamics.policy()["auto_publish"]:
             svc.dynamics._automatic_post_id = post["id"]
             try:
                 published = await svc.dynamics.publish(post["id"], automatic=True)
@@ -386,25 +418,15 @@ async def send_approved(svc, item):
     draft = svc._send_draft(item)
     if not draft:
         return True
-    service = (
-        svc.comments
-        if channel == "comments"
-        else svc.messages
-        if channel == "messages"
-        else svc.dynamics
-        if channel == "dynamics"
-        else svc.publication
-    )
-    target_id = int(identity) if channel == "messages" else identity
-    if draft["status"] == "publish_uncertain":
-        if not await service._reconcile(target_id):
-            raise ReconciliationPending()
-        return True
+    if _reconcile_only(item, draft):
+        return await _reconcile_queued(svc, item, draft)
     if draft["status"] != "approved":
         return True
     svc.sends.assert_approval(channel, identity, draft, comment_payload(draft, svc.runtime, channel))
     if due := svc.comment_window_due():
         raise SendLimitReached("评论每小时发送额度已用完", due)
+    service = _publisher(svc, channel)
+    target_id = int(identity) if channel == "messages" else identity
     await service.publish(target_id) if channel != "messages" else await svc.messages.send(target_id)
     return True
 

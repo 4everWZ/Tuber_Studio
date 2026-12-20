@@ -643,7 +643,7 @@ class OperationSends:
     def ready_heads(self, scope, now):
         return self.store.all("""
             WITH pending AS (
-                SELECT q.*,
+                SELECT q.*, (q.blocked='reconciliation' OR COALESCE(i.status,d.status)='publish_uncertain') AS reconcile_only,
                        CASE WHEN q.reaction=0 AND q.channel IN ('browsing','comments') THEN
                          COALESCE(json_extract(i.target,'$.bvid'),c.video_id,
                                   'dynamic:'||json_extract(i.target,'$.oid')) || '/' ||
@@ -682,10 +682,12 @@ class OperationSends:
                 last_target = self.last_comment_target(scope[0]) if cbase > 0 else None
                 recent_targets = self.recent_comment_targets(scope[0]) if cbase > 0 else {"resources": {}, "floors": {}}
                 same_video_due = 0.0
-                # Keep background FIFO and preserve order within each direct
-                # channel. An image wait leaves the sender free for other heads.
+                reserve_block = self.direct_reserve_block(scope[0], retry_seconds=60, now=now)
                 heads = []
                 for head in self.ready_heads(scope, now):
+                    if head["reconcile_only"]:
+                        heads.append(head)
+                        continue
                     if head["reaction"] and reaction_due > now:
                         continue
                     if self._is_comment_head(head):
@@ -705,15 +707,10 @@ class OperationSends:
                             if sv_due > now:
                                 same_video_due = sv_due if same_video_due == 0.0 else min(same_video_due, sv_due)
                                 continue
-                    heads.append(head)
-                reserve_block = self.direct_reserve_block(scope[0], retry_seconds=60, now=now)
-                eligible_heads = []
-                for head in heads:
                     if not head["reaction"] and not head["direct"] and reserve_block is not None:
                         self._defer(head, reserve_block, max(now + 1, reserve_block.next_at), "wait")
                         continue
-                    eligible_heads.append(head)
-                heads = eligible_heads
+                    heads.append(head)
                 item = next((head for head in heads if not self.waiting_for_image(head)), None)
                 if item:
                     async with self.control.automatic_work() as admitted:
@@ -722,16 +719,16 @@ class OperationSends:
                             token = current_send.set(item)
                             item_bvid = self._item_bvid(item) if self._is_comment_head(item) else ""
                             item_scope = self._item_comment_scope(item) if self._is_comment_head(item) else ("", "")
+                            pace = False
                             try:
                                 if await self.dispatch(item):
                                     self.faults.finish(item)
-                                    self._record_send_pacing(
-                                        scope[0], item, sent_at=time.time(), item_bvid=item_bvid, item_scope=item_scope
-                                    )
+                                    pace = not item["reconcile_only"]
                                     self._remove(item)
                                     # Per-item errors stay on the original draft or review record.
                                     self.control.last_send_error = None
                             except ReconciliationPending as error:
+                                pace = item.get("reserved")
                                 self._defer(item, error, error.next_at, "reconciliation")
                             except (SendLimitReached, DailyReplyLimitReached, httpx.TransportError, TimeoutError) as error:
                                 if isinstance(error, (httpx.TransportError, TimeoutError)) and self.faults.interrupt(item, error):
@@ -787,6 +784,7 @@ class OperationSends:
                                 else:
                                     self._remove(item)
                             except UnknownPublication as error:
+                                pace = item.get("reserved")
                                 if self.faults.interrupt(item, error):
                                     continue
                                 if item["approval"] or item["channel"] in {"browsing", "dynamics"}:
@@ -806,6 +804,10 @@ class OperationSends:
                             finally:
                                 current_send.reset(token)
                                 self.active = None
+                                if pace:
+                                    self._record_send_pacing(
+                                        scope[0], item, sent_at=time.time(), item_bvid=item_bvid, item_scope=item_scope
+                                    )
                                 if self.settled:
                                     self.settled()
                     if self.control.accepting_work:
@@ -940,11 +942,12 @@ def is_unavailable_read_error(error) -> bool:
     )
 
 
-def mark_intent_source_unavailable(store, identity: str, error_message: str):
+def mark_intent_source_unavailable(store, identity: str, error_message: str, *, rejected=False):
     """Settle a `browsing_intents` row when its target video or comment no longer exists / is closed."""
     store.execute(
-        "UPDATE browsing_intents SET status='rejected_by_platform',auto_authorized=0,error=?,updated_at=? WHERE id=?",
-        (str(error_message or "平台目标不存在或已关闭")[:240], time.time(), identity),
+        "UPDATE browsing_intents SET status='rejected_by_platform',auto_authorized=0,error=?,updated_at=? "
+        "WHERE id=? AND status NOT IN ('published','publish_uncertain') AND (status<>'publishing' OR ?)",
+        (str(error_message or "平台目标不存在或已关闭")[:240], time.time(), identity, rejected),
     )
 
 
@@ -986,7 +989,7 @@ def settle_browsing_rejection(browsing, row: dict, error: PlatformRejected, *, a
         )
         return "pending_review"
     if is_terminal_target_rejection(error.code):
-        mark_intent_source_unavailable(browsing.store, identity, public_error(error))
+        mark_intent_source_unavailable(browsing.store, identity, public_error(error), rejected=True)
         return "rejected_by_platform"
     status = row["status"] if not is_like else "rejected_by_platform"
     browsing.store.execute(

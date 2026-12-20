@@ -132,6 +132,18 @@ def canonical_intent(platform, resource, source, character_id):
     return json.dumps([str(platform), str(resource), str(source), str(character_id)], separators=(",", ":"))
 
 
+def _reply_target(intent):
+    """While a receipt is outstanding, changing OC or root topic cannot prove a new target."""
+    try:
+        parts = json.loads(intent)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parts, list) or len(parts) != 4 or not all(isinstance(part, str) for part in parts):
+        return None
+    platform, resource, source, _ = parts
+    return platform, resource, "top-level" if source.startswith("top-level:") else source
+
+
 class OperationsControl:
     def __init__(self, store):
         self.store = store
@@ -383,6 +395,20 @@ class OperationsControl:
     def get_attempt(self, token):
         return self.revisions.get(token)
 
+    def reply_pending(self, account_id, intent):
+        """Use the resolved ledger, including retries, across public replies and private handoffs."""
+        target = _reply_target(intent)
+        if target is None:
+            return False
+        return any(
+            _reply_target(row[0]) == target
+            for row in self.store.db.execute(
+                "SELECT intent FROM operation_write_attempts WHERE account_id=? "
+                "AND channel IN ('comments','messages') AND resolved_status IN ('sending','uncertain')",
+                (str(account_id),),
+            )
+        )
+
     def issue_revision_ticket(self, previous_token, *, binding, content_hash, automatic=None, epoch=None):
         with self.store.db:
             self.store.db.execute("BEGIN IMMEDIATE")
@@ -492,6 +518,8 @@ class OperationsControl:
                 (str(account_id), intent, character["id"], channel, channel),
             ).fetchone():
                 raise ValueError("此回应意图已尝试提交，禁止重复发送")
+            if channel in {"comments", "messages"} and self.reply_pending(account_id, intent):
+                raise ValueError("同一回应目标有在途或待核对的发送，禁止重复发送")
             blocks = []
             where = "account_id=? AND started_at>? AND channel=?"
             if channel == "comments":

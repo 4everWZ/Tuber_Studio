@@ -61,13 +61,14 @@ async def test_uncertain_main_reply_keeps_same_video_new_threads_available_witho
         checks.append(target)
         return {"status": "not_found"}
 
-    async def read_reply(target):
-        return {"author_uid": "300", "text": "盐水浮鸡蛋要准备多少盐？"}
+    async def read_thread(target):
+        return {"account_id": "100", "target": target, "items": incoming,
+                "source": {"comment_id": "601", "author_uid": "300", "text": incoming[0]["content"]}}
 
     monkeypatch.setattr(browsing.adapter, "fetch", fetch)
     monkeypatch.setattr(browsing.adapter, "publish_top_level", publish)
     monkeypatch.setattr(browsing.adapter, "reconcile_publication", reconcile, raising=False)
-    monkeypatch.setattr(browsing.adapter, "read_video_reply", read_reply, raising=False)
+    monkeypatch.setattr(browsing.adapter, "read_video_thread", read_thread, raising=False)
     first = await finished(browsing, automatic=True, video_only=True)
     assert first["status"] == "completed" and first["metrics"]["failures"] == 0
     assert actions == ["0"]

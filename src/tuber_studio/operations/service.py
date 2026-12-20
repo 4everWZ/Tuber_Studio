@@ -814,7 +814,6 @@ class OperationsService:
             or not self.discovery.enabled
             or self.operations.draining
             or self.discovery_tasks()
-            or self.has_uncertain_writes()
         ):
             return 0
         if self.ready_signature != self.credential_signature() or not self.account:

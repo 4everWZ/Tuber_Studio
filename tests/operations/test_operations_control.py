@@ -167,6 +167,54 @@ def test_restart_turns_sending_into_uncertain_without_restoring_submission(store
     assert reopened.reserve("900", character, intent(character, "independent-target"), "comments")
 
 
+def test_concurrent_root_topics_share_one_pending_target_across_restart_and_role_switch(store, settings):
+    control, character = OperationsControl(store), store.character()
+    binding = {"source": {"kind": "top_level"}}
+    connection = Store(settings.runtime / "test.sqlite3", [character])
+    try:
+        second = OperationsControl(connection)
+
+        def reserve(args):
+            writer, source = args
+            try:
+                return writer.reserve("900", character, intent(character, source), "comments", binding=binding)
+            except ValueError as error:
+                assert "待核对" in str(error)
+                return None
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            tokens = list(pool.map(reserve, [(control, "top-level"), (second, "top-level:new")]))
+        original, = [token for token in tokens if token]
+    finally:
+        connection.close()
+
+    restarted = OperationsControl(store)
+    assert restarted.get_attempt(original)["resolved_status"] == "uncertain"
+    role = store.save_character(character | {"id": "other-persona"})
+    store.activate(role["id"])
+    restarted.configure({"enabled": True}, account_id="900", character=role)
+    for automatic in (False, True):
+        with pytest.raises(ValueError, match="待核对"):
+            restarted.reserve("900", role, intent(role, "top-level:another"), "comments", automatic=automatic)
+    assert restarted.reserve("901", role, intent(role, "top-level"), "comments")
+    assert restarted.reserve("900", role, intent(role, "other-floor"), "comments", automatic=True)
+    restarted.reconcile_attempt(original, account_id="900", binding=binding, receipt={"rpid": "9001"})
+    assert not restarted.reply_pending("900", intent(role, "top-level"))
+    assert restarted.get_attempt(original)["status"] == "uncertain"
+    assert restarted.get_attempt(original)["resolved_status"] == "published"
+
+
+def test_role_switch_does_not_reopen_unresolved_public_source_as_private_handoff(store):
+    control, character = OperationsControl(store), store.character()
+    token = control.reserve("900", character, intent(character), "comments")
+    control.finish(token, "uncertain")
+    role = store.save_character(character | {"id": "other-persona"})
+    store.activate(role["id"])
+    with pytest.raises(ValueError, match="待核对"):
+        control.reserve("900", role, intent(role), "messages", recipient="222")
+    assert control.reserve("900", role, intent(role, "43"), "messages", recipient="222")
+
+
 def test_automatic_admission_requires_parent_even_without_epoch_but_manual_work_remains_available(store):
     control, character = OperationsControl(store), store.character()
     with pytest.raises(ValueError, match="自主运营已停止"):
