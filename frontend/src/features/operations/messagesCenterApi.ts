@@ -30,6 +30,7 @@ export const MESSAGE_KIND_LABELS: Record<string, string> = {
   reply: "回复",
   comment_reply: "回复",
   own_content_comment: "作品评论",
+  own_comment: "作品评论",
   like_received: "收到的赞",
   like: "收到的赞",
   system_notice: "系统通知",

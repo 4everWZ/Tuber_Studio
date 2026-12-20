@@ -165,6 +165,7 @@ def test_reopened_database_restores_original_bytes_and_rescreens_changed_payload
 
 def test_historical_inbox_rehydrates_and_revisit_dedup_stays_terminal(browsing):
     store = browsing.store
+    browsing.account = "100"
     character = browsing.runtime.character
     identity = "visit:" + content_hash(["100", character["id"], None, "42", "601"])
     payload = _payload(identity) | {"character_id": character["id"]}

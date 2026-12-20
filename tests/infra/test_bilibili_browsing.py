@@ -1068,3 +1068,32 @@ async def test_verify_publication_anon_zero_with_auth_records_marks_check_failed
     assert report["coverage"]["anon_records"] == 0
     assert report["coverage"]["anon_covered"] is False
     assert "0 条记录" in report["reason"]
+
+
+async def test_dynamic_account_and_floor_cursor_use_actual_comment_resource(adapter_factory):
+    def handle(request):
+        path, params = request.url.path, request.url.params
+        assert request.method == "GET"
+        if path == "/x/web-interface/nav":
+            return nav()
+        if path.endswith("/feed/space"):
+            assert params["offset"] == "older"
+            return result({"items": [{"type": "DYNAMIC_TYPE_DRAW", "id_str": "900",
+                         "modules": {"module_author": {"mid": 9}},
+                         "basic": {"comment_id_str": "123", "comment_type": 11}}],
+                         "has_more": True, "offset": "next"})
+        assert params["oid"] == "123" and params["type"] == "11" and params["pn"] == "2"
+        if path == "/x/v2/reply":
+            return result({"replies": [comment(author=7) | {"rcount": 88}], "page": {"size": 20, "count": 41}})
+        assert path == "/x/v2/reply/reply" and params["root"] == "100"
+        return result({"root": comment(author=7), "replies": [comment(102, 8, 100, "新问题")],
+                       "page": {"size": 20, "count": 21}})
+
+    adapter = await adapter_factory(handle)
+    account_page = await adapter.own_dynamics_page("9", offset="older")
+    assert account_page["next_offset"] == "next"
+    target, = account_page["items"]
+    parents = await adapter.dynamic_comments_page(target, page=2)
+    assert parents["next_page"] == 3 and parents["items"][0]["reply_count"] == 88
+    replies = await adapter.dynamic_comments_page(target, page=2, root="100")
+    assert replies["next_page"] is None and replies["items"][0]["parent_comment_id"] == "100"

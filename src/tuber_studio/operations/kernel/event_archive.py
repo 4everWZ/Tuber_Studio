@@ -111,17 +111,31 @@ def _materialize(row):
     return row
 
 
-def recent_event_rows(store, limit=100):
-    """Read the complete historical event view, including cold rows when installed."""
+# Notifications belong to their account until a role takes ownership. A
+# canonical response key also binds the role on older rows without a payload ID.
+EVENT_SCOPE = """
+    e.account_id=? AND json_valid(e.payload) AND
+    (json_extract(e.payload, '$.character_id') IS NULL OR json_extract(e.payload, '$.character_id')=?)
+    AND (e.kind<>'comment_visit' OR json_extract(e.payload, '$.character_id') IS NOT NULL)
+    AND CASE WHEN json_valid(e.source_key) THEN
+        COALESCE(json_extract(e.source_key,'$[3]')=?,1) ELSE 1 END
+"""
+
+
+def recent_event_rows(store, account, character, limit=100):
+    """Apply account and role visibility before selecting or unpacking payloads."""
+    if not account or not character:
+        return []
     with store._lock:
+        fields, join = "", ""
         if _table_exists(store.db, _COLD):
-            rows = store.all(
-                f"SELECT e.*,a.packed AS _archive_packed,a.original_bytes AS _archive_raw_bytes,"
-                f"a.digest AS _archive_digest FROM browsing_events e LEFT JOIN {_COLD} a ON e.id=a.event_id "
-                "ORDER BY e.timestamp DESC LIMIT ?", (limit,),
-            )
-        else:
-            rows = store.all("SELECT * FROM browsing_events ORDER BY timestamp DESC LIMIT ?", (limit,))
+            fields = ",a.packed AS _archive_packed,a.original_bytes AS _archive_raw_bytes,a.digest AS _archive_digest"
+            join = f" LEFT JOIN {_COLD} a ON e.id=a.event_id"
+        rows = store.all(
+            f"SELECT e.*{fields} FROM browsing_events e{join} WHERE {EVENT_SCOPE} "
+            "ORDER BY e.timestamp DESC,e.created_at DESC,e.id DESC LIMIT ?",
+            (account, character, character, limit),
+        )
     return [_materialize(row) for row in rows]
 
 

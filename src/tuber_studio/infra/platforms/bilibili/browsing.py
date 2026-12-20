@@ -373,9 +373,15 @@ class BrowsingAdapter(AccountFeeds, PublicThreads, BilibiliAdapter):
         ]
 
     async def own_dynamics(self, account, limit=3):
+        return (await self.own_dynamics_page(account))["items"][:limit]
+
+    async def own_dynamics_page(self, account, *, offset=""):
         if str(account) != await self.self_uid():
             raise PlatformReadError("permission", "只能扫描当前账号的动态")
-        signed = await self.wbi_params({"host_mid": str(account), "timezone_offset": -480})
+        params = {"host_mid": str(account), "timezone_offset": -480}
+        if offset:
+            params["offset"] = _text(offset, 200)
+        signed = await self.wbi_params(params)
         data = await self._get("/x/polymer/web-dynamic/v1/feed/space", signed)
         items = data.get("items") or []
         if not isinstance(items, list):
@@ -386,9 +392,11 @@ class BrowsingAdapter(AccountFeeds, PublicThreads, BilibiliAdapter):
             if not target or str(target["author_uid"]) != str(account):
                 continue
             targets.append(target)
-            if len(targets) == limit:
-                break
-        return targets
+        more = data.get("has_more")
+        next_offset = _text(str(data.get("offset") or ""), 200) if more else ""
+        if more and (not next_offset or next_offset == offset):
+            raise PlatformReadError("invalid", "个人动态列表游标未推进")
+        return {"items": targets, "next_offset": next_offset}
 
     @staticmethod
     def _dynamic_comment_target(item):
@@ -461,17 +469,42 @@ class BrowsingAdapter(AccountFeeds, PublicThreads, BilibiliAdapter):
         return {"platform": "bilibili", "code": 0, "action": "dynamic_like", "dynamic_id": identifier}
 
     async def fetch_dynamic_comments(self, target):
+        return (await self.dynamic_comments_page(target))["items"]
+
+    async def dynamic_comments_page(self, target, *, page=1, root=""):
         target = self._target(target, top_level=True)
-        data = await self._get("/x/v2/reply", {"oid": target["oid"], "type": target["type"],
-                                              "pn": 1, "ps": 20, "sort": 0})
+        if target["resource_type"] != "dynamic":
+            raise ValueError("未核验动态评论区")
+        params = {"oid": target["oid"], "type": target["type"], "pn": _integer(page, minimum=1), "ps": 20}
+        if root:
+            params["root"] = _identifier(root)
+            data = await self._get("/x/v2/reply/reply", params)
+        else:
+            data = await self._get("/x/v2/reply", params | {"sort": 0})
+        replies, meta = data.get("replies") or [], data.get("page") or {}
+        if not isinstance(replies, list) or not isinstance(meta, dict):
+            raise PlatformReadError("invalid", "动态评论分页结构无效")
         items = []
-        for reply in data.get("replies") or []:
-            root = self._comment(reply)
-            items.append(root)
-            items.extend(self._comment(item, thread_id=root["thread_id"], parent_comment_id=root["comment_id"])
-                         for item in reply.get("replies") or [])
-        self._record_comment_read(target["oid"], target["type"], "0")
-        return items
+        try:
+            if root:
+                if data.get("root") and self._comment(data["root"])["comment_id"] != root:
+                    raise ValueError()
+                items = [self._comment(item, thread_id=root) for item in replies]
+            else:
+                for reply in replies:
+                    head = self._comment(reply)
+                    if head["thread_id"] != head["comment_id"] or head["parent_comment_id"]:
+                        raise ValueError()
+                    items.append(head)
+                    items.extend(self._comment(item, thread_id=head["thread_id"], parent_comment_id=head["comment_id"])
+                                 for item in reply.get("replies") or [])
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise PlatformReadError("invalid", "动态评论楼层关系无效") from None
+        size = _integer(meta.get("size", 20), minimum=1)
+        count = meta.get("count")
+        more = bool(replies) and (page * size < count if type(count) is int else len(replies) >= size)
+        self._record_comment_read(target["oid"], target["type"], root or "0")
+        return {"items": items, "next_page": page + 1 if more else None}
 
     async def discover(self, source, keyword="", page=1, limit=20):
         _integer(page, minimum=1, maximum=10)

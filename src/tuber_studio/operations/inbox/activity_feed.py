@@ -12,6 +12,7 @@ from typing import Any, Literal
 from ...core.identity import resolve_actor_identity
 from ...infra.platforms.bilibili.account import PROFILE_CACHE_KEY
 from ..channels.direct_messages.summary import inbound_counts, user_messages
+from ..kernel.event_archive import EVENT_SCOPE
 from ..kernel.follow_drafts import (
     approve_follow_draft,
     create_follow_draft,
@@ -235,6 +236,8 @@ def _resolve_account_id(browsing: Any) -> str:
     direct = str(getattr(browsing, "account", "") or "").strip()
     if direct:
         return direct
+    if callable(getattr(getattr(browsing, "discovery", None), "history_scope", None)):
+        return str(browsing.discovery.history_scope()[0] or "")
     runtime = getattr(browsing, "runtime", None)
     for account_obj in (
         getattr(browsing, "bilibili_account", None),
@@ -582,7 +585,7 @@ class ActivityFeedCollector:
             # Bilibili Web does not expose per-user favorite lists; detect aggregate upload milestones instead.
             runtime = getattr(self.browsing, "runtime", None)
             stats_svc = getattr(runtime, "account_stats", None) if runtime is not None else None
-            if stats_svc is not None and hasattr(stats_svc, "cached"):
+            if account_id and stats_svc is not None and hasattr(stats_svc, "cached"):
                 snap = stats_svc.cached(account_id)
                 if snap.get("available"):
                     now = time.time()
@@ -658,14 +661,17 @@ def messages_center_view(
 
     items: list[dict[str, Any]] = []
 
-    if account_id and normalized_kind in {"all", "mention", "reply"}:
-        kind_filter = ("mention", "reply") if normalized_kind == "all" else (normalized_kind,)
+    character_id = (char or {}).get("id")
+    if account_id and character_id and normalized_kind in {"all", "mention", "reply", "own_comment"}:
+        kind_filter = {"all": ("mention", "reply", "own_comment"), "reply": ("reply", "own_comment")}.get(
+            normalized_kind, (normalized_kind,),
+        )
         placeholders = ",".join("?" for _ in kind_filter)
         rows = store.all(
             f"SELECT id, kind, account_id, source_key, timestamp, status, payload, error, created_at "
-            f"FROM browsing_events WHERE account_id=? AND kind IN ({placeholders}) "
+            f"FROM browsing_events e WHERE {EVENT_SCOPE} AND kind IN ({placeholders}) "
             f"ORDER BY timestamp DESC, created_at DESC, id DESC LIMIT 500",
-            (account_id, *kind_filter),
+            (account_id, character_id, character_id, *kind_filter),
         )
         for row in rows:
             payload = _safe_json(row["payload"], {})
@@ -684,7 +690,7 @@ def messages_center_view(
                 if "reply_supported" in payload
                 else resource_type in {"video", "dynamic"} and row["status"] != "unsupported"
             )
-            title = str(payload.get("title") or ("@提及" if row["kind"] == "mention" else "收到回复"))
+            title = str(payload.get("title") or {"mention": "@提及", "own_comment": "作品评论"}.get(row["kind"], "收到回复"))
             items.append(
                 {
                     "id": f"event:{row['id']}",
@@ -764,7 +770,7 @@ def messages_center_view(
     runtime = getattr(browsing, "runtime", None)
     stats_svc = getattr(runtime, "account_stats", None) if runtime is not None else None
     unread_summary: dict[str, Any] = {}
-    if stats_svc is not None and hasattr(stats_svc, "cached"):
+    if account_id and stats_svc is not None and hasattr(stats_svc, "cached"):
         snap = stats_svc.cached(account_id or None)
         if isinstance(snap.get("unread"), dict):
             unread_summary = dict(snap["unread"])

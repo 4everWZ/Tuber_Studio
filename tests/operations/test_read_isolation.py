@@ -51,7 +51,10 @@ async def test_repeated_dynamic_comment_pressure_does_not_renew_discovery_pause(
     monkeypatch.setattr(browsing.adapter, "own_dynamics", dynamics, raising=False)
     monkeypatch.setattr(browsing.adapter, "fetch_dynamic_comments", Adapter().fetch_dynamic_comments, raising=False)
     monkeypatch.setattr(browsing.adapter, "notifications", notify)
-    scope = {"account_id": "100", "config": {"reply_enabled": True, "mentions_enabled": True,
+    browsing.ready_signature = browsing.credential_signature()
+    scope = {"account_id": "100", "character_id": browsing.runtime.character["id"],
+             "character_version": browsing.runtime.character["version"], "preview": True,
+             "config": {"reply_enabled": True, "mentions_enabled": True,
                                              "replies_enabled": True, "max_pages": 2}}
 
     async def poll():

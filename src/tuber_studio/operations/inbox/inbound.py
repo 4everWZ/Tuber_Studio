@@ -208,16 +208,13 @@ def inbox_priority_key(message: InboundMessage) -> tuple:
 
 def inbox(browsing) -> dict:
     """Read-only projection of notification/own-content events and cursors (isolated from DM text)."""
-    rows = [
-        browsing.repo.decode(item)
-        for item in recent_event_rows(browsing.store)
-    ]
     account = getattr(browsing, "account", None) or (
         browsing.discovery.history_scope()[0] if getattr(browsing, "discovery", None) else ""
     )
     character = str((getattr(browsing.runtime, "character", None) or {}).get("id") or "")
     items = []
-    for row in rows:
+    for item in recent_event_rows(browsing.store, account, character):
+        row = browsing.repo.decode(item)
         saved = {}
         if row.get("error"):
             try:
@@ -239,8 +236,7 @@ def inbox(browsing) -> dict:
         row["source_pipeline"] = "discovery" if row.get("kind") == "comment_visit" else "inbox"
         items.append(row)
     cursors = browsing.store.all(
-        "SELECT * FROM browsing_cursors" + (" WHERE account_id=?" if account else "") + " ORDER BY kind",
-        (account,) if account else (),
+        "SELECT * FROM browsing_cursors WHERE account_id=? ORDER BY kind", (account or None,),
     )
     counts = inbound_counts(browsing.store, account, character)
     dm_count = user_messages(counts)

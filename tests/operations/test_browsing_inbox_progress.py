@@ -37,6 +37,7 @@ async def test_notification_retry_keeps_source_and_waits_until_eligible(browsing
     await browsing._process_events(row, metrics)
     assert len(calls) == 1
     assert metrics["failures"] == 0
+    browsing.account = "100"
     view = browsing.inbox()["items"][0]
     assert view["error"] == details["message"] and view["next_at"] == details["next_at"]
 
