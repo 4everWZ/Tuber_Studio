@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 
+from tools.check_release_privacy import TAILNET_FIXTURE
 from tuber_studio.infra.inference.http_api import InferenceTransport, inference_transport
 from tuber_studio.infra.inference.providers import public_error, read_chat_stream, validate_reply
 
@@ -34,8 +35,9 @@ async def test_tailnet_inference_retries_before_delivery_or_for_safe_reads(
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     monkeypatch.setattr(InferenceTransport, "retry_delays", (0, 0, 0))
-    transport = inference_transport("http://100.64.0.10:9012")
-    async with httpx.AsyncClient(transport=transport, base_url="http://100.64.0.10:9012") as client:
+    base = f"http://{TAILNET_FIXTURE}:9012"
+    transport = inference_transport(base)
+    async with httpx.AsyncClient(transport=transport, base_url=base) as client:
         options = {"json": {"text": "same body"}} if method == "POST" else {}
         if expected_calls <= len(failures) and isinstance(failures[-1], type):
             with pytest.raises(failures[-1]):

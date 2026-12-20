@@ -15,7 +15,9 @@ PRIVATE_ADDRESS = re.compile(
     r"(?:\.\d{1,3}){2,3}(?![\w.])"
 )
 TAILNET_NAME = re.compile(r"\b[a-z0-9][a-z0-9._-]+\.ts\.net\b", re.IGNORECASE)
-TAILNET_V6 = re.compile(r"\bfd7a:115c:a1e0:[0-9a-f:]+", re.IGNORECASE)
+TAILNET_DNS_FIXTURE = re.compile(r"gateway\.example\.ts\.net", re.IGNORECASE)
+TAILNET_V6 = re.compile(r"\bfd7a:115c:a1e0:[0-9a-f:]+(?:/\d+)?", re.IGNORECASE)
+TAILNET_V6_NETWORK = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 HOME_PATH = re.compile(
     r"\b[a-z]:[/\\]+(?:Users|Code)[/\\]+[^/\\\s\"']+", re.IGNORECASE
 )
@@ -52,7 +54,11 @@ def categories(line, *, evidence=False, fixture=False):
         if address in TAILNET or address.is_private:
             yield "private-address"
             break
-    if TAILNET_NAME.search(line) or TAILNET_V6.search(line):
+    # Only the complete network declaration is public. Check every other match,
+    # including hosts on a line that also contains a permitted test fixture.
+    if any(not fixture or not TAILNET_DNS_FIXTURE.fullmatch(m[0]) for m in TAILNET_NAME.finditer(line)) or any(
+        m[0].lower() != str(TAILNET_V6_NETWORK) for m in TAILNET_V6.finditer(line)
+    ):
         yield "tailnet-identifier"
     if HOME_PATH.search(line) or any(m[1].casefold() not in BUILD_USERS for m in POSIX_HOME.finditer(line)):
         yield "personal-path"
