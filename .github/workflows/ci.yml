@@ -89,6 +89,8 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Locked project environment
         run: uv sync --locked --group dev
+      - name: Documentation, skill routing and API contracts
+        run: uv run --locked python -m tools.ci.doc_guard check
       - name: Frontend dependencies and OpenAPI contract sync
         run: |
           corepack enable
