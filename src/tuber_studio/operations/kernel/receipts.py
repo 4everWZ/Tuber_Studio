@@ -72,4 +72,3 @@ class OperationReceipts:
             return None
         return {"event_id": event_id, "msg_key": str(receipt["msg_key"]),
                 "text_sha256": hashlib.sha256(json.dumps(contents, ensure_ascii=False).encode()).hexdigest()}
-

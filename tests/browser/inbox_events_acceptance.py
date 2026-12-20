@@ -4,7 +4,6 @@ import time
 from contextlib import asynccontextmanager
 
 from playwright.async_api import async_playwright
-
 from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_browser_studio

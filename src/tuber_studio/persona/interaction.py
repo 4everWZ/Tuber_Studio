@@ -11,7 +11,13 @@ import unicodedata
 
 from pydantic import Field
 
-from ..core.expression import ambiguous_overlap, repeated_expression, reported_measurements, reuses_fragments, same_point
+from ..core.expression import (
+    ambiguous_overlap,
+    repeated_expression,
+    reported_measurements,
+    reuses_fragments,
+    same_point,
+)
 from ..core.interaction import Outcome
 from ..core.models import InteractionSignals, StrictModel
 from .interaction_ledger import DecisionLedger, _key, bound_public_proposal, public_proposal

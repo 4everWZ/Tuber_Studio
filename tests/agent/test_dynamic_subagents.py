@@ -7,21 +7,25 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 
-import pytest
 import httpx
+import pytest
 
+from tuber_studio.agent.tasks.delegation import visible_steps
 from tuber_studio.agent.tasks.runtime import TaskRuntime, Tool
 from tuber_studio.agent.tasks.subagents import ChildSpec
-from tuber_studio.agent.tasks.delegation import visible_steps
-from tuber_studio.core.meter import GenerationBudgetExceeded, GenerationMeter, reserve_generation, settle_generation
+from tuber_studio.app import create_app
+from tuber_studio.core.meter import (
+    GenerationBudgetExceeded,
+    GenerationMeter,
+    reserve_generation,
+    settle_generation,
+)
 from tuber_studio.core.models import StrictModel
 from tuber_studio.core.store import Store
-from tuber_studio.app import create_app
-from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.infra.inference.api_providers import APIProvider
 from tuber_studio.infra.inference.http_api import InferenceQueueBusy
+from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
 from tuber_studio.infra.web_client.fetch import WebFetchRequest
-
 
 PARENT = {"model_calls": 8, "input_tokens": 1000, "output_tokens": 600}
 CHILD = {"model_calls": 2, "input_tokens": 200, "output_tokens": 100}

@@ -3,8 +3,8 @@
 from pathlib import Path
 
 from tuber_studio.core.store import Store
-from tuber_studio.operations.kernel.watch_history import bind_watch_history
 from tuber_studio.operations.kernel.receipts import bind_operation_receipts
+from tuber_studio.operations.kernel.watch_history import bind_watch_history
 from tuber_studio.persona.assets.illustration_policy import migrate_illustration_policy
 from tuber_studio.persona.characters.presets import upgrade_bundled_characters
 

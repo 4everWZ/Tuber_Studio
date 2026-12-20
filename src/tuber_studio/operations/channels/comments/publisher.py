@@ -34,7 +34,13 @@ from .interaction import revalidate_public_reply, review_refreshed_reply
 from .materials import validate_comment_material_sources
 from .repository import CommentsRepositoryMixin
 from .scanner import CommentsScannerMixin
-from .timeline import comment_source, comment_thread, comment_thread_context, operator_reply, read_scoped_thread
+from .timeline import (
+    comment_source,
+    comment_thread,
+    comment_thread_context,
+    operator_reply,
+    read_scoped_thread,
+)
 
 
 class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMixin):

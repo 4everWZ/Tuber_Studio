@@ -8,8 +8,8 @@ from ....core.models import content_hash
 from ....core.store import dump
 from ....core.text import validate_comment_body
 from ....infra.platforms.bilibili.client import PlatformReadError
-from ...channels.comments.timeline import comment_is_third_party, comment_thread_context
 from ...channels.comments.interaction import revalidate_public_reply, review_refreshed_reply
+from ...channels.comments.timeline import comment_is_third_party, comment_thread_context
 from ...kernel.comment_topics import verify_self_followup
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.feedback import publication_binding as make_publication_binding

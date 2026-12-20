@@ -1,11 +1,10 @@
 """Bind one verified public discussion to the shared social decision service."""
 
 from ....core.channel_plugins import BUILTIN_VISUAL_CHANNEL_PROFILES, VIDEO_COMMENT_CHANNEL
-from ....core.identity import without_model_identity
-from ....core.identity import runtime_identity
+from ....core.identity import runtime_identity, without_model_identity
 from ....core.meter import budgeted_json
 from ....core.store import dump
-from ....persona.interaction import Interaction, PUBLIC_CONTRIBUTION_REVIEW, PublicContributionReview
+from ....persona.interaction import PUBLIC_CONTRIBUTION_REVIEW, Interaction, PublicContributionReview
 from ....persona.memory.relationship_world import interaction_view
 from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
 from ...kernel.inputs import bind_response_actors

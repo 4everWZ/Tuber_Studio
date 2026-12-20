@@ -1,6 +1,11 @@
 """Discovery decision coordinator composing shared kernel ResponseEngine with Discovery evaluators."""
 
-from ...channels.comments.interaction import apply_public_turn, generate_contribution_review, like_permitted, public_turn
+from ...channels.comments.interaction import (
+    apply_public_turn,
+    generate_contribution_review,
+    like_permitted,
+    public_turn,
+)
 from ...channels.comments.materials import model_comment_materials
 from ...channels.comments.timeline import comment_thread_context, confirmed_bot_comment_ids, resource_key
 from ...channels.direct_messages.outreach import confirmed_invitation

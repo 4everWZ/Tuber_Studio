@@ -7,7 +7,6 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.support.agenda_browser import run_schedule_studio
 
-
 PARENT_GOAL = "核验公开资料 https://example.com/paper"
 CHILD_GOAL = "独立核验来源"
 

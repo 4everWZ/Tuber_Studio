@@ -203,9 +203,9 @@ async def test_legacy_reassessment_rejects_unsafe_transition(browsing, monkeypat
 
 
 async def test_unclassified_requires_exact_original_and_explicit_recovery(browsing, monkeypatch):
-    from tuber_studio.operations.channels.direct_messages.handoff import may_reconsider
     from tuber_studio.operations.channels.attachments import image_scope
     from tuber_studio.operations.channels.attachments.images import scope_key
+    from tuber_studio.operations.channels.direct_messages.handoff import may_reconsider
 
     svc, queue, store = await setup(browsing, monkeypatch)
     try:

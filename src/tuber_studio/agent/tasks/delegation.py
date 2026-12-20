@@ -27,8 +27,8 @@ from .delivery import (
     render_private_delivery,
 )
 from .public_sources import restriction_messages
-from .video_scope import permits, scoped_video_step, video_binding
 from .subagents import ChildBatch
+from .video_scope import permits, scoped_video_step, video_binding
 
 
 class Clarification(StrictModel):

@@ -1,6 +1,7 @@
 """Optional channel extension for vetted platform activities. No arbitrary URL, HTML or tool input."""
 
-from typing import Callable, Literal, Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import Field, StrictBool
 
