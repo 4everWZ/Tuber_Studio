@@ -37,6 +37,7 @@ class OperationSchedules:
         self._stopping_from_schedule = False
         self.register_review = None
         self.review_ready = None
+        self._review_admitted = False
         self.store.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS operation_schedules(
@@ -692,8 +693,6 @@ class OperationSchedules:
                         self.register_review(period)
 
             if expired_ids:
-                if self.review_ready:
-                    self.review_ready()
                 self._clear_overrides_for_ended(ended_rows)
                 if any(bool(r.get("stop_on_end", 1)) for r in ended_rows):
                     await self._stop_service_if_no_active()
@@ -734,6 +733,16 @@ class OperationSchedules:
                         )
                     self._wake.set()
 
+        # A completed period may register work while autonomous operations are
+        # stopped. Wake only for new reviews or when admission reopens.
+        operations = self.service.operations
+        window_open = getattr(operations, "autonomous_window_open", None)
+        admitted = operations.accepting_work and not operations.policy()["emergency"] and (
+            window_open is None or window_open(now=now)
+        )
+        if admitted and (expired_ids or not self._review_admitted) and self.review_ready:
+            self.review_ready()
+        self._review_admitted = admitted
         self.closeouts.kick(now)
         return {
             "expired": expired_ids,
