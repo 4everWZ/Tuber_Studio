@@ -791,7 +791,7 @@ def assert_video_write_allowed(target, *, account_id, character, automatic, sche
     if ops is None or not hasattr(ops, "assert_allowed"):
         raise ValueError("OperationsControl 未就绪，无法预约平台投稿")
     if scheduled:
-        return ops.assert_review_writable(account_id)
+        return ops.assert_scheduled_video_allowed(account_id=account_id, character=character)
     return ops.assert_allowed(automatic=automatic, channel="video_publish", account_id=account_id,
                               character=character)
 

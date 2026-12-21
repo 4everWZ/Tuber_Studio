@@ -369,6 +369,19 @@ class OperationsControl:
         if review.get("state") in {"starting", "running"} and str(account_id) == review.get("account_id"):
             raise ValueError("当前为验收模式，草稿已保存，等待审核")
 
+    def assert_scheduled_video_allowed(self, *, account_id, character):
+        """Read-only admission shared by video readiness and the scheduled write transaction."""
+        self.assert_review_writable(account_id)
+        policy = self.policy()
+        if policy["emergency"] or self.draining:
+            raise ValueError("运营已急停或正在收尾，保留待发视频")
+        if not self.autonomous_window_open():
+            raise ValueError("当前不在每日自主运营窗口，保留待发视频")
+        current = self.store.character()
+        if (character["id"], character["version"]) != (current["id"], current["version"]):
+            raise ValueError("定时视频的角色版本已变化")
+        return policy
+
     def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None, recipient=None,
                        verified_owner_contact=False):
         self.assert_review_writable(account_id)
@@ -493,15 +506,7 @@ class OperationsControl:
             else:
                 if channel != "video_publish" or not automatic or epoch is not None or revision_ticket is not None:
                     raise ValueError("定时授权仅用于许可窗口内的首次视频投稿")
-                self.assert_review_writable(account_id)
-                policy = self.policy()
-                current = self.store.character()
-                if policy["emergency"] or self.draining:
-                    raise ValueError("运营已急停或正在收尾，保留待发视频")
-                if not self.autonomous_window_open():
-                    raise ValueError("当前不在每日自主运营窗口，保留待发视频")
-                if (character["id"], character["version"]) != (current["id"], current["version"]):
-                    raise ValueError("定时视频的角色版本已变化")
+                policy = self.assert_scheduled_video_allowed(account_id=account_id, character=character)
                 scheduled_guard()
             previous = None
             # An unresolved turn blocks later sends to that inbox, including other entry points.
