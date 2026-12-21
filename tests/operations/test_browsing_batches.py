@@ -69,7 +69,19 @@ async def test_later_search_batches_continue_to_other_pages_after_title_skips(br
     assert not browsing.store.all("SELECT * FROM browsing_watch_starts")
 
 
-async def test_autonomous_batch_has_no_hidden_single_main_comment_limit(browsing):
+async def test_autonomous_batch_has_no_hidden_single_main_comment_limit(browsing, monkeypatch):
+    # Distinct contributions keep the repetition guard independent of the quota under test.
+    from dataclasses import replace
+
+    model = browsing.runtime.operation_llm
+    create = model.create
+    replies = iter(("盐加到第几勺时鸡蛋第一次离开杯底？", "换个更宽的杯子，水位能差多少？"))
+
+    async def different_replies(*args, **kwargs):
+        turn = await create(*args, **kwargs)
+        return replace(turn, text=next(replies)) if turn.id == "controlled-text" else turn
+
+    monkeypatch.setattr(model, "create", different_replies)
     videos = [BV, "BV1xx411c7mD"]
     await browsing.configure(
         {

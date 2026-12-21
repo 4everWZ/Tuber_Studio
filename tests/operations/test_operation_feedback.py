@@ -659,7 +659,7 @@ async def test_other_channels_revise_real_business_rejection_under_same_intent(
                 "action": "post",
                 "reason": "接着聊公开故事",
                 "content": "原来的动态正文",
-                "source_ids": [sources[0]["id"]],
+                "source_ids": [next(s["id"] for s in sources if s["type"] == "published_reply")],
                 "next_evaluation_seconds": 1800,
             },
             sources,

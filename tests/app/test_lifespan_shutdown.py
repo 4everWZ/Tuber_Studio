@@ -15,6 +15,13 @@ class _FakeSubService:
         self.name = name
         self.events = events
         self.hang = hang
+        self.schedules = self
+
+    async def restore_events(self):
+        self.events.append(f"{self.name}.restore")
+
+    def wake(self):
+        self.events.append(f"{self.name}.wake")
 
     def start(self):
         self.events.append(f"{self.name}.start")
@@ -36,6 +43,9 @@ class _FakeRuntime(_FakeSubService):
         self.history_storage = _FakeSubService("history_storage", events)
         self.backup_rotation = _FakeSubService("backup_rotation", events)
         self.social = _FakeSubService("social", events)
+        self.articles = _FakeSubService("articles", events)
+        self.day_review = _FakeSubService("day_review", events)
+        self.fault_mail = _FakeSubService("fault_mail", events)
         self.tasks = _FakeSubService("tasks", events, hang=(hang_sub == "tasks"))
         self.meme_harvester = _FakeSubService("meme_harvester", events, hang=(hang_sub == "meme_harvester"))
         self.memory_organizer = _FakeSubService(
