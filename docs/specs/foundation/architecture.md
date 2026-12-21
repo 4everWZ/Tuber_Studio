@@ -119,7 +119,7 @@ flowchart TD
 | `replay_media` | `ReplayMediaPlugin` | 录播媒体实测、压缩及截取。与高光候选协议一起定义在 core/replay.py。 |
 | `highlight_selector` | `HighlightSelector` | 根据公开时轴提议选段。live/replay 校验实际覆盖区间、维护来源与保存结果。 |
 | `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片和高光切片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
-| `channel` | `ChannelPlugin`、`VisualChannelProfile`、可选 `SocialChannel` | B 站、QQ、独立微信号及微信 iLink 在 `app/plugin_wiring.py` 注册。社交协议在 `core/social.py`，插件执行收发与回查，`agent/social/` 统一管理授权、会话和回执。 |
+| `channel` | `ChannelPlugin`、`VisualChannelProfile`、可选 `SocialChannel` | B 站、QQ 开放平台、QQ OneBot、Telegram、独立微信号及微信 iLink 在 `app/plugin_wiring.py` 注册。社交协议在 `core/social.py`，插件执行收发与回查，`agent/social/` 统一管理授权、会话和回执。 |
 | `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
 | `image_backend` | `ImageBackendPlugin` | `infra/media/image_backends/*`（如 `omni_gateway`） |
