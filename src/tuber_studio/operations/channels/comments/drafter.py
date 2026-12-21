@@ -265,7 +265,10 @@ class CommentsDrafterMixin:
                         **params, proposed="reply" if reply else "silence", defer=True,
                         reply=reply.spoken_text if reply else "", signals=getattr(reply, "interaction", None), review=review,
                     )
-                    check["interaction"] = outcome.model_dump() | {"participation": params["participation"]}
+                    check["interaction"] = outcome.model_dump() | {
+                        "participation": params["participation"],
+                        "persisted": bool(outcome.action == "reply" and not params["preview"]),
+                    }
                     if outcome.action == "silence":
                         if automatic:
                             self.store.execute(
