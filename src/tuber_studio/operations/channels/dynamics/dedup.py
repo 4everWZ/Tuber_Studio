@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ....core.time import safe_zone
-from ....infra.platforms.bilibili.urls import COMMENT_ID
+from ....infra.platforms.bilibili.urls import COMMENT_ID, VIDEO_ID
 from .materials import published_reply_resource
 from .normalization import _content_hash
 
@@ -61,13 +61,37 @@ def _history_source_ids(post):
     return list(dict.fromkeys(ids))
 
 
+def watched_video_resource(source: str | dict[str, Any]) -> str:
+    """Return the canonical BV id only for watched-video projections, never for comments or followups."""
+    if isinstance(source, str):
+        kind, _, resource = source.partition(":")
+        return resource if kind in {"video", "watch"} and VIDEO_ID.fullmatch(resource) else ""
+    if not isinstance(source, dict):
+        return ""
+    sid = str(source.get("id") or "")
+    stype = str(source.get("type") or source.get("kind") or "")
+    ref = source.get("reference") if isinstance(source.get("reference"), dict) else {}
+    if stype in {"watched_video", "video_watch"} or sid.startswith("video:"):
+        candidate = str((source.get("video") or {}).get("bvid") or ref.get("resource") or sid.removeprefix("video:")).strip()
+        return candidate if VIDEO_ID.fullmatch(candidate) else ""
+    if (stype == "closeout_event" and source.get("event_kind") == "watched_video") or sid.startswith("watch:"):
+        candidate = str(ref.get("resource") or sid.removeprefix("watch:")).strip()
+        return candidate if VIDEO_ID.fullmatch(candidate) else ""
+    if stype == "public_observation" and source.get("observation_kind") == "watched_video_highlight":
+        if ref.get("comment_id"):
+            return ""
+        candidate = str(ref.get("resource") or "").strip()
+        return candidate if VIDEO_ID.fullmatch(candidate) else ""
+    return ""
+
+
 def _source_keys(source: str | dict[str, Any]) -> set[str]:
-    """Match a public event across everyday and scheduled projections, never a whole thread."""
+    """Match a public event across everyday, observation, and scheduled projections, never a whole thread."""
     sid = source if isinstance(source, str) else str(source.get("id") or "")
     keys = {sid} if sid else set()
     kind, _, resource = sid.partition(":")
-    if resource and kind in {"video", "watch"}:
-        keys.update((f"video:{resource}", f"watch:{resource}"))
+    if bvid := watched_video_resource(source):
+        keys.update((f"video:{bvid}", f"watch:{bvid}"))
     # A liked public comment and a read of that same comment refer to one
     # source, regardless of the root and whether a like receipt exists.
     if isinstance(source, dict) and source.get("type") == "public_comment":
@@ -94,7 +118,54 @@ def _consumed(source, keys):
         versions = [key for key in keys if key.startswith(prefix)]
         if versions:
             return prefix + source["material_version"] in versions
+        if source.get("type") == "watched_video" and (bvid := watched_video_resource(source)):
+            if f"watch-raw:{bvid}" not in keys:
+                obs_prefix = f"obs-watch-at:{bvid}:"
+                obs_times = []
+                for key in keys:
+                    if key.startswith(obs_prefix):
+                        try:
+                            obs_times.append(float(key[len(obs_prefix):]))
+                        except ValueError:
+                            continue
+                observed_at = source.get("observed_at")
+                if obs_times and isinstance(observed_at, (int, float)) and float(observed_at) > max(obs_times):
+                    return False
     return True
+
+
+def dedupe_watched_video_projections(
+    sources: list[dict[str, Any]],
+    *,
+    bound_ids: tuple[str, ...] | list[str] | set[str] = (),
+) -> list[dict[str, Any]]:
+    """Merge duplicate watched-video projections on the same BV, preferring rich watched_video records.
+
+    Explicitly bound observation IDs, standalone observation items without a watched_video twin,
+    and independent comments/followups on the same BV are all preserved.
+    """
+    bound = set(bound_ids or ())
+    watched_bvids = {
+        bvid
+        for source in sources
+        if isinstance(source, dict)
+        and source.get("type") in {"watched_video", "video_watch"}
+        and (bvid := watched_video_resource(source))
+    }
+    if not watched_bvids:
+        return list(sources)
+    kept: list[dict[str, Any]] = []
+    for source in sources:
+        if (
+            isinstance(source, dict)
+            and source.get("type") == "public_observation"
+            and source.get("observation_kind") == "watched_video_highlight"
+            and str(source.get("id") or "") not in bound
+            and watched_video_resource(source) in watched_bvids
+        ):
+            continue
+        kept.append(source)
+    return kept
 
 
 def recent_consumed_source_ids(
@@ -134,8 +205,20 @@ def recent_consumed_source_ids(
             for item in _source_events(parsed):
                 if isinstance(item, (str, dict)):
                     consumed.update(_source_keys(item))
+                    bvid = watched_video_resource(item)
                     if isinstance(item, dict) and item.get("material_version"):
                         consumed.add(f"material:{item['id']}:{item['material_version']}")
+                    elif (
+                        bvid
+                        and isinstance(item, dict)
+                        and item.get("type") == "public_observation"
+                        and item.get("observation_kind") == "watched_video_highlight"
+                    ):
+                        stamp = (item.get("reference") or {}).get("created_at") or item.get("observed_at")
+                        if isinstance(stamp, (int, float)) and float(stamp) > 0:
+                            consumed.add(f"obs-watch-at:{bvid}:{float(stamp)}")
+                    elif bvid:
+                        consumed.add(f"watch-raw:{bvid}")
     return consumed
 
 

@@ -7,7 +7,12 @@ from ....core.models import content_hash
 from ....persona.interests import InterestAction
 from ....persona.memory import recall
 from ....persona.memory.daily.scoring import extract_recall_keywords
-from .dedup import filter_auto_dynamic_sources, recent_consumed_source_ids
+from .dedup import (
+    _source_keys,
+    dedupe_watched_video_projections,
+    filter_auto_dynamic_sources,
+    recent_consumed_source_ids,
+)
 from .materials import dynamic_model_material, published_reply_resource
 
 
@@ -67,7 +72,17 @@ class InspirationMixin:
                 self.store, account_id=self._source_account(), character_id=self._character()["id"],
             )
             paused = {r["source_id"] for r in interests if r["state"] in {"shelved", "dropped"}}
-            sources = filter_auto_dynamic_sources([s for s in sources if s["id"] not in paused], consumed_ids=consumed)
+            paused_keys = set(paused)
+            for source in sources:
+                if source["id"] in paused:
+                    paused_keys.update(_source_keys(source))
+            for sid in paused:
+                paused_keys.update(_source_keys(sid))
+            sources = filter_auto_dynamic_sources(
+                [s for s in sources if not (_source_keys(s) & paused_keys)],
+                consumed_ids=consumed,
+            )
+        sources = dedupe_watched_video_projections(sources, bound_ids=priority)
         matches = recall.match_public_sources(sources, recall.RecallQuery(), terms=[])
         candidates = [item[2] for item in matches.values()]
         # Keep space for current discoveries even with a full shelf of older interests.

@@ -438,6 +438,8 @@ class DynamicsEvaluatorMixin:
             data["content"] = validate_text(data["content"])
         elif data["content"] != "" or links or mentions or data.get("invitations") or points or illustration not in (None, "none"):
             raise ValueError("等待决定不得包含待发布正文")
+        elif data["action"] in {"collect", "merge", "shelve"} and not ids:
+            raise ValueError("请关联灵感的来源")
         return data | {"link_source_ids": links, "illustration": illustration, "mentions": mentions, "points": points}
 
     def _save_decision(
