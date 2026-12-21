@@ -179,7 +179,7 @@ def _gifts_section(host: Any, gift_catalog: Any, registry: Any) -> dict[str, Any
                 )
         except Exception:
             pass
-    return {
+    payload: dict[str, Any] = {
         "recent_gifts": [
             {
                 "display_name": item.get("display_name"),
@@ -193,6 +193,10 @@ def _gifts_section(host: Any, gift_catalog: Any, registry: Any) -> dict[str, Any
         "unmatched_default_meaning": unmatched,
         "active_rules": rules_summary,
     }
+    presence = getattr(host, "presence", None)
+    if presence is not None and hasattr(presence, "gift_leaderboard"):
+        payload["session_leaderboard"] = presence.gift_leaderboard(limit=10)
+    return payload
 
 
 def _account_section(host: Any) -> dict[str, Any]:
