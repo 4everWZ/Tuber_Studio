@@ -16,7 +16,41 @@ function fixture(): { overview: SocialOverview; threads: Record<string, SocialTh
   } }));
   const conversations = channels.map((channel) => ({ id: channel.profile.id, channel: channel.profile.id, scope: "direct" as const, timeline_revision: "",
     peer: "11", name: channel.profile.name + "对话", last_text: "来信", updated_at: 100, state: "received", muted: false, left: false, owner: false, person_id: "" }));
-  const overview: SocialOverview = { channels, conversations, character: "Aqua", revision: "initial", policy: { channels: { alpha: { capabilities: ["direct", "quote"], mode: "manual", owner_commands: false } } } };
+  const overview: SocialOverview = {
+    channels,
+    conversations,
+    character: "Aqua",
+    revision: "initial",
+    policy: {
+      preferred_contact_channel: "",
+      studio_incoming_calls: false,
+      channels: {
+        alpha: {
+          capabilities: ["direct", "quote"],
+          mode: "manual",
+          owner_commands: false,
+          approval_confirmations: false,
+          proactive_media: false,
+          incoming_calls: false,
+        },
+      },
+    },
+    effective_policy: {
+      preferred_contact_channel: "",
+      studio_incoming_calls: false,
+      channels: {
+        alpha: {
+          capabilities: ["direct", "quote"],
+          mode: "manual",
+          owner_commands: false,
+          approval_confirmations: false,
+          proactive_media: false,
+          incoming_calls: false,
+        },
+      },
+    },
+    overrides: [],
+  };
   const threads = Object.fromEntries(conversations.map((conversation) => [conversation.id, { conversation, relationship: "初识", before: "", after: "", topic: "", messages: [
     { id: "in-" + conversation.id, sender: "11", source_kind: "user" as const, direction: "in" as const, name: conversation.name, text: "来信", voice: false, duration_ms: 0, meme_id: "", meme_url: "", at: 100, mentioned: false, forwarded: false, quote: "", state: "received", reason: "", receipt: "", reply_to: "", shareable: false, shared: false, share_targets: [], sharing_revision: "", has_submission: false, has_draft: false, topic_source: "" },
   ] }]));
@@ -32,7 +66,16 @@ function voiceFixture() {
   account.capabilities = capabilities;
   account.profile.voice_codec = "silk";
   account.profile.capabilities = [...capabilities, "group", "voice_group", "receive_voice_group"];
-  overview.policy.channels = { alpha: { capabilities, mode: "manual", owner_commands: false } };
+  overview.policy.channels = {
+    alpha: {
+      capabilities,
+      mode: "manual",
+      owner_commands: false,
+      approval_confirmations: false,
+      proactive_media: false,
+      incoming_calls: false,
+    },
+  };
   const thread = threads.alpha;
   thread.messages[0].voice = true;
   thread.messages[0].duration_ms = 2000;
@@ -255,6 +298,9 @@ describe("social plugin workspace", () => {
     const user = userEvent.setup();
     const { overview } = voiceFixture();
     const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.includes("/api/v1/control/approvals")) {
+        return Response.json({ approvals: [] });
+      }
       if (input.endsWith("/policy")) {
         const body = JSON.parse(String(init?.body));
         expect(body.revision).toBe("initial");
@@ -308,5 +354,85 @@ describe("social plugin workspace", () => {
     await user.click(screen.getByRole("button", { name: "撤回此条记忆授权" }));
     expect(await screen.findByRole("button", { name: "授权此条记忆" })).toBeEnabled();
     expect(updates).toEqual([{ enabled: true, revision: "message-v1" }, { enabled: false, revision: "message-v2" }]);
+  });
+
+  it("manages separated channel permissions, temporary overrides, and unified control approvals", async () => {
+    const user = userEvent.setup();
+    const { overview } = voiceFixture();
+    overview.channels[0].owner_uid = "owner-1";
+    overview.channels[0].capabilities = ["direct", "proactive_direct", "inline_buttons", "voice_direct"];
+    overview.policy.channels!.alpha = {
+      capabilities: ["direct", "proactive_direct", "inline_buttons", "voice_direct"],
+      mode: "manual",
+      owner_commands: true,
+      approval_confirmations: true,
+      proactive_media: false,
+      incoming_calls: false,
+    };
+    overview.effective_policy = structuredClone(overview.policy);
+    const approvals = [
+      {
+        request_id: "req-1",
+        status: "pending",
+        scope: "session",
+        max_risk_tier: "T1",
+        preview_version: "ver1234567890",
+        expires_at: Math.floor(Date.now() / 1000) + 600,
+        diffs: [{ op_id: "op-1", domain: "operations", target: "automation.start", title: "开启自主运营", before: false, after: true, risk_tier: "T1" }],
+        executable_op_ids: ["op-1"],
+        external_dispatches: [],
+      },
+    ];
+    let current = overview;
+    const dispatched: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/api/v1/control/approvals")) {
+        return Response.json({ approvals });
+      }
+      if (input.includes("/approvals/req-1/dispatch")) {
+        dispatched.push(String(init?.body));
+        return Response.json({
+          grant_id: "g1",
+          request_id: "req-1",
+          channel: "alpha",
+          thread_id: "alpha",
+          owner_uid: "owner-1",
+          delivery_method: "inline_buttons",
+          delivery_state: "verified",
+          preview_version: "ver1234567890",
+          expires_at: Math.floor(Date.now() / 1000) + 600,
+          state: "pending",
+        });
+      }
+      if (input.endsWith("/overrides") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        current = {
+          ...current,
+          overrides: [{ id: "ov-1", channel: body.channel, overrides: body.overrides, reason: body.reason, created_at: 100, expires_at: 3700 }],
+        };
+        return Response.json(current);
+      }
+      if (input.endsWith("/overrides/ov-1") && init?.method === "DELETE") {
+        current = { ...current, overrides: [] };
+        return Response.json(current);
+      }
+      return Response.json(current);
+    }));
+    render(<SocialPage route={parseHashRoute("#social/accounts")} />);
+    const perms = within(await screen.findByRole("region", { name: "渠道权限" }));
+    expect(perms.getByRole("checkbox", { name: /外部审批确认/ })).toBeChecked();
+    expect(perms.getByRole("checkbox", { name: /允许主动联系发送图片与语音媒体/ })).not.toBeChecked();
+    expect(perms.getByRole("checkbox", { name: /允许工坊主动来电/ })).not.toBeChecked();
+
+    const overrides = within(screen.getByRole("region", { name: "临时授权覆盖" }));
+    await user.click(overrides.getByRole("button", { name: "添加临时覆盖" }));
+    expect(await overrides.findByRole("button", { name: "撤销" })).toBeInTheDocument();
+    await user.click(overrides.getByRole("button", { name: "撤销" }));
+    await waitFor(() => expect(overrides.getByText("当前无生效中的临时授权覆盖。")).toBeInTheDocument());
+
+    const approvalPanel = within(screen.getByRole("region", { name: "统一控制审批" }));
+    expect(await approvalPanel.findByText(/ver123456789/)).toBeInTheDocument();
+    await user.click(approvalPanel.getByRole("button", { name: "派发外部确认" }));
+    await waitFor(() => expect(dispatched).toHaveLength(1));
   });
 });

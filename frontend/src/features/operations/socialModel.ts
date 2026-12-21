@@ -8,8 +8,17 @@ export type SocialThread = Schemas["SocialThread"];
 export type TimelineQuery = { before?: string; after?: string; topic?: string };
 export type SocialMessage = SocialThread["messages"][number];
 export type SocialAccess = Required<Schemas["SocialAccess"]>;
+export type SocialPermissionOverride = Schemas["SocialPermissionOverride"];
+export type ExternalApprovalDispatch = Schemas["ExternalApprovalDispatch"];
 
-const EMPTY_ACCESS: SocialAccess = { capabilities: [], mode: "manual", owner_commands: false };
+const EMPTY_ACCESS: SocialAccess = {
+  capabilities: [],
+  mode: "manual",
+  owner_commands: false,
+  approval_confirmations: false,
+  proactive_media: false,
+  incoming_calls: false,
+};
 
 export function accessFor(overview: SocialOverview | null, channel: string): SocialAccess {
   return { ...EMPTY_ACCESS, ...overview?.policy.channels?.[channel] };
@@ -33,6 +42,8 @@ const CAPABILITIES: Record<string, string> = {
   receive_voice_group: "群聊接收语音",
   voice_direct: "私聊发送语音",
   voice_group: "群聊发送语音",
+  inline_buttons: "交互确认按钮",
+  call: "实时通话",
 };
 
 const ACCOUNT_STATES: Record<string, string> = {

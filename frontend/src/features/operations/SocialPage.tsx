@@ -115,7 +115,13 @@ export function SocialPage({ route }: { route: ParsedRoute }) {
   useEffect(() => {
     void refresh();
     const timer = setInterval(() => { if (!document.hidden) void refresh(true); }, 6000);
-    return () => { clearInterval(timer); invalidateRequests(); };
+    const onControlSync = () => { void refresh(true); };
+    window.addEventListener("tuber:control-sync", onControlSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("tuber:control-sync", onControlSync);
+      invalidateRequests();
+    };
   }, [refresh, invalidateRequests]);
 
   useEffect(() => {

@@ -572,19 +572,22 @@ export function ControlBatchCard({
     }
   }
 
+  const isExpired = data.status === "expired";
   const isCancelled = data.status === "cancelled" || Boolean(data.cancelled);
 
-  if (isCancelled) {
+  if (isExpired || isCancelled) {
     const cancelMessage =
       note ||
       (typeof data.message === "string" && data.message
         ? calmChatMessage(data.message)
-        : "已取消本次控制调整。");
+        : isExpired
+          ? "该次控制确认已过期，请重新发起。"
+          : "已取消本次控制调整。");
     return (
       <div data-control-card={activeCard.type} style={{ display: "grid", gap: "0.65rem" }}>
         <div className="chat-card-header">
-          <h2>控制调整已取消</h2>
-          <StatusPill label="已取消" tone="neutral" />
+          <h2>{isExpired ? "控制确认已过期" : "控制调整已取消"}</h2>
+          <StatusPill label={isExpired ? "已过期" : "已取消"} tone="neutral" />
         </div>
         {diffs.length > 0 && (
           <ul
@@ -708,16 +711,31 @@ export function ControlBatchCard({
   const warnings = Array.isArray(data.warnings)
     ? data.warnings.filter((w): w is string => typeof w === "string" && w.length > 0)
     : [];
+  const riskTier = typeof data.max_risk_tier === "string" && data.max_risk_tier ? data.max_risk_tier : "T1";
+  const expiresAt = typeof data.expires_at === "number" && data.expires_at > 0 ? data.expires_at : null;
+  const previewVersion = typeof data.preview_version === "string" ? data.preview_version : "";
+  const expiryLabel = expiresAt
+    ? new Date(expiresAt * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    : "";
 
   return (
     <div data-control-card="control_confirmation" style={{ display: "grid", gap: "0.65rem" }}>
       <div className="chat-card-header">
         <h2>待确认控制改动</h2>
-        <StatusPill
-          label={scopeLabel(canToggleScope ? selectedScope : currentScope)}
-          tone={(canToggleScope ? selectedScope : currentScope) === "persistent" ? "blue" : "amber"}
-        />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+          <StatusPill label={`风险 ${riskTier}`} tone={riskTier === "T2" ? "amber" : "neutral"} />
+          <StatusPill
+            label={scopeLabel(canToggleScope ? selectedScope : currentScope)}
+            tone={(canToggleScope ? selectedScope : currentScope) === "persistent" ? "blue" : "amber"}
+          />
+        </div>
       </div>
+
+      {(expiryLabel || previewVersion) && (
+        <p className="hint" style={{ margin: 0 }}>
+          {[expiryLabel && `有效期至 ${expiryLabel}`, previewVersion && `预览版本 ${previewVersion.slice(0, 12)}`].filter(Boolean).join(" · ")}
+        </p>
+      )}
 
       {canToggleScope && (
         <div
