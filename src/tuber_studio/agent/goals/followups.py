@@ -15,6 +15,7 @@ from pydantic import Field, model_validator
 from ...core.models import StrictModel
 from ...core.store import dump
 from ...infra.web_client.fetch import fetch_excerpt, source_url
+from ..heartbeat.owner_contact import TaskOriginScope
 from ..tasks.delivery import deliver_from_receipts
 from ..tasks.runtime import ToolRequest
 from ..tasks.task_archive import task_fields
@@ -68,6 +69,11 @@ class FollowupGrant(StrictModel):
     weekday: int | None = Field(default=None, strict=True, ge=0, le=6)
     states: list[StatusSource] = Field(default_factory=list, max_length=4)
     pages: list[str] = Field(default_factory=list, max_length=4)
+    origin_channel: str = Field(default="chat", min_length=1, max_length=64)
+    origin_session_id: str = Field(default="", max_length=160)
+    owner_binding: str = Field(default="", max_length=160)
+    authority_epoch: str = Field(default="", max_length=160)
+    commitment_id: str | None = Field(default=None, max_length=120)
 
     @model_validator(mode="after")
     def valid_grant(self):
@@ -204,6 +210,7 @@ class GoalFollowups:
         if not self.granted(row):
             return
         success, body = deliver_from_receipts(steps, 1)
+        changed = False
         with self.store.db as db:
             moved = db.execute("UPDATE goal_followups SET next_due=? WHERE goal_id=? AND grant_id=? AND enabled=1 AND next_due=?",
                                (next_due, row["goal_id"], row["grant_id"], row["next_due"]))
@@ -221,12 +228,40 @@ class GoalFollowups:
             if success:
                 self.tasks.workspace.record_delivery(db, {"id": run_id, "revision": 1, "scope": json.loads(scope)}, body)
             if previous != (success, observations(steps)):
+                changed = True
                 if previous is not None:
                     self.tasks.workspace.notify(db, run_id, now)
                 if self.tasks.record_chat_delivery:
                     self.tasks.record_chat_delivery(db, {
                         "id": run_id, "scope": json.loads(scope), "revision": 1, "creative_goal_id": row["goal_id"],
                     }, "completed" if success else "failed", steps, now)
+        if changed:
+            owner_contact = getattr(self.tasks, "owner_contact", None)
+            if owner_contact is not None and callable(getattr(owner_contact, "enqueue_task_report", None)):
+                scope_vals = json.loads(scope)
+                account_id = str(scope_vals[0] or "") if len(scope_vals) > 0 else ""
+                character_id = str(scope_vals[1] or "") if len(scope_vals) > 1 else ""
+                owner_id = str(scope_vals[-2] or "") if len(scope_vals) >= 2 else ""
+                origin = TaskOriginScope(
+                    task_id=run_id,
+                    goal_id=row["goal_id"],
+                    account_id=account_id,
+                    character_id=character_id,
+                    owner_id=owner_id,
+                    origin_channel=grant.origin_channel,
+                    origin_session_id=grant.origin_session_id,
+                    owner_binding=grant.owner_binding,
+                    authority_epoch=grant.authority_epoch or (str(scope_vals[-1]) if scope_vals else ""),
+                    approved_summary=(body or f"周期跟进 · {label}")[:400],
+                    progress_status="completed" if success else "failed",
+                )
+                owner_contact.enqueue_task_report(
+                    origin,
+                    reason=f"周期跟进汇报 · {label}",
+                    summary=(body or f"周期跟进 · {label}")[:600],
+                    dedup_key=f"followup:{run_id}",
+                    now=now,
+                )
 
 
 def attach_goal_followups(tasks):

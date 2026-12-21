@@ -14,10 +14,8 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator
-
 from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
-from ...core.models import StrictModel, content_hash
+from ...core.models import content_hash
 from ...core.store import dump
 from ...core.time import day_bounds
 from ...infra.web_client.fetch import fetch_excerpt
@@ -27,6 +25,8 @@ from ...persona.self_model import build_self_model_system_message
 from .bus import AgentEventBus, HeartbeatEvent
 from .digest import build_daily_digest_event, build_daily_digest_view, persist_daily_digest
 from .observation_hook import observation_heartbeat_events, record_observation_surfacing
+from .owner_contact import OwnerContactService
+from .policy import HEARTBEAT_POLICY_KEY, HeartbeatPolicy
 from .state import (
     HeartbeatStateStore,
     collect_urgent_faults,
@@ -35,42 +35,15 @@ from .state import (
     pending_summary_from_snapshot,
     run_always_on_maintenance,
     sanitize_pulse_text,
-    validate_hhmm,
 )
 
 logger = logging.getLogger(__name__)
 
-HEARTBEAT_POLICY_KEY = "agent_heartbeat_policy"
 ACCOUNT_STATS_REFRESH_SECONDS = 7200.0
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_ENTITY_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{2,}")
 _BVID_ONLY_RE = re.compile(r"^(?:bv[0-9a-zA-Z]{6,}|av\d+)$", re.IGNORECASE)
 _NOISE_LATIN = frozenset({"bilibili", "youtube", "hotmail", "http", "https", "www", "com", "video"})
-
-
-class HeartbeatPolicy(StrictModel):
-    """Runtime policy governing always-on ticks, curiosity research, quiet hours, and brief rate-limits."""
-
-    enabled: bool = True
-    tick_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
-    pulse_cooldown_seconds: float = Field(default=10800.0, ge=0.0, le=86400.0)
-    event_cooldown_seconds: float = Field(default=900.0, ge=0.0, le=86400.0)
-    max_pulses_per_day: int = Field(default=3, ge=0, le=200)
-    max_unreplied_pulses: int = Field(default=1, ge=0, le=50)
-    hot_topic_dedup_seconds: float = Field(default=604800.0, ge=0.0, le=2592000.0)
-    quiet_hours_start: str = "23:00"
-    quiet_hours_end: str = "08:30"
-    curiosity_research_enabled: bool = True
-    curiosity_max_queries_per_tick: int = Field(default=2, ge=0, le=5)
-    surface_to_chat: bool = True
-    liveness_stall_minutes: int = Field(default=30, ge=0, le=1440)
-    daily_digest_enabled: bool = True
-    daily_digest_time: str = "09:00"
-
-    @field_validator("quiet_hours_start", "quiet_hours_end", "daily_digest_time")
-    @classmethod
-    def _validate_quiet_clock(cls, value: str) -> str:
-        return validate_hhmm(value)
 
 
 def _extract_research_query(topic: dict[str, Any]) -> str:
@@ -149,6 +122,7 @@ class HeartbeatService:
         self._last_snapshot: dict[str, Any] | None = None
         self._last_snapshot_synthetic = False
         self._install_storage()
+        self.owner_contact = OwnerContactService(runtime, store, heartbeat=self, clock=self._clock)
 
     def _install_storage(self) -> None:
         with self.store.db:
@@ -191,6 +165,10 @@ class HeartbeatService:
         self.store.set(HEARTBEAT_POLICY_KEY, updated.model_dump())
         self.wake()
         return updated
+
+    def configure_policy(self, patch: dict[str, Any]) -> HeartbeatPolicy:
+        """Control Plane adapter for writing persisted heartbeat & owner contact settings."""
+        return self.configure(patch)
 
     def wake(self) -> None:
         self._wake.set()
@@ -403,6 +381,14 @@ class HeartbeatService:
             )
             if owner_row and owner_row["ts"] is not None:
                 last_owner_ts = float(owner_row["ts"])
+        if self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_contact_state'"):
+            contact_row = self.store.one(
+                "SELECT MAX(last_owner_reply_at) AS ts FROM owner_contact_state "
+                "WHERE character_id=? AND account_id=? AND last_owner_reply_at IS NOT NULL",
+                (character_id, account_id),
+            )
+            if contact_row and contact_row["ts"] is not None:
+                last_owner_ts = max(last_owner_ts, float(contact_row["ts"]))
         row = self.store.one(
             "SELECT COUNT(*) AS n FROM agent_heartbeat_pulses "
             "WHERE character_id=? AND account_id=? AND severity!='urgent' AND created_at>?",
@@ -667,6 +653,9 @@ class HeartbeatService:
             result = await self._execute_tick_body(
                 policy=policy, now=now, snap=snap, char=char, char_id=char_id,
                 account_id=account_id, force_brief=force_brief, bypass_cooldown=bypass_cooldown,
+            )
+            result["owner_contact"] = await self.owner_contact.tick_owner_contacts(
+                now=now, account_id=account_id, character_id=char_id,
             )
             _, self._last_dreaming_at = await run_always_on_maintenance(
                 self.runtime, self.store, char_id=char_id, account_id=account_id,
@@ -952,6 +941,14 @@ class HeartbeatService:
             "liveness_stall_minutes": policy.liveness_stall_minutes,
             "daily_digest_enabled": policy.daily_digest_enabled,
             "daily_digest_time": policy.daily_digest_time,
+            "proactive_contact_enabled": policy.proactive_contact_enabled,
+            "preferred_contact_channel": policy.preferred_contact_channel,
+            "daily_share_backoff_base_seconds": policy.daily_share_backoff_base_seconds,
+            "daily_share_fresh_max_attempts": policy.daily_share_fresh_max_attempts,
+            "commitment_followup_interval_seconds": policy.commitment_followup_interval_seconds,
+            "commitment_max_reminders": policy.commitment_max_reminders,
+            "contact_request_ttl_seconds": policy.contact_request_ttl_seconds,
+            "owner_contact": self.owner_contact.status_summary(),
             "in_quiet_hours": in_quiet,
             "unreplied_pulses": unreplied,
             "pending_summary": pending_summary,

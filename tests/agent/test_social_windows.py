@@ -116,3 +116,111 @@ async def test_timeline_seek_topic_and_off_page_draft_source(ready, studio, sett
         service.mute(key, True)
         assert (await client.get(path, params={"topic": mid})).status_code == 409
     assert not wire.calls
+
+
+async def test_social_owner_contact_qq_wechat_recheck_unbind_and_summary_isolation(ready):
+    from tests.support.social_channels import Wire
+    from tuber_studio.agent.heartbeat.owner_contact import (
+        VerifiedOwnerUtterance,
+        get_cross_channel_owner_summary,
+        ingest_verified_owner_utterance,
+    )
+    from tuber_studio.agent.social.models import SocialAccess, Update
+    from tuber_studio.core.plugins import PluginMeta
+    from tuber_studio.core.social import SocialProfile
+
+    class _NamedChannel(Wire):
+        def __init__(self, cid: str, platform: str):
+            super().__init__()
+            self.meta = PluginMeta(id=cid, name=cid, domain="channel", capabilities=["social"])
+            self._cid = cid
+            self._platform = platform
+
+        def social_profile(self):
+            return SocialProfile(
+                id=self._cid, name=self._cid, platform=self._platform,
+                capabilities=self.abilities, description="本地", webhook=True,
+            )
+
+    state, service, _, _ = ready
+    runtime = state.runtime
+    qq = _NamedChannel("qq", "qq")
+    wechat = _NamedChannel("wechat", "wechat")
+    service.registry.register(qq, replace=True)
+    service.registry.register(wechat, replace=True)
+    await service.login("qq", {})
+    await service.login("wechat", {})
+    policy = service.policy()
+    policy.channels["qq"] = SocialAccess(capabilities=Wire.abilities, mode="auto")
+    policy.channels["wechat"] = SocialAccess(capabilities=Wire.abilities, mode="auto")
+    service.save_policy(Update(revision=service.revision(), policy=policy))
+    runtime.operations.configure(
+        {"enabled": True, "emergency": False},
+        account_id=service.scope()[0],
+        character=runtime.character,
+    )
+
+    # Real owner binding via challenge + prove on both QQ and WeChat.
+    for ch, peer in (("qq", "owner-qq"), ("wechat", "owner-wx")):
+        acct = service.connected(ch)
+        service.ingest(acct, [Inbound(id=f"hi-{ch}", scope="direct", peer=peer, sender=peer, text="你好", at=1000.0)])
+        thread = next(c for c in service.overview().conversations if c.channel == ch and c.peer == peer)
+        challenge = service.challenge(thread.id)
+        service.ingest(acct, [Inbound(id=f"prove-{ch}", scope="direct", peer=peer, sender=peer, text=challenge.code, at=1001.0)])
+
+    await runtime.heartbeat.close()
+    now = [10_000.0]
+    runtime.heartbeat._clock = lambda: now[0]
+    runtime.owner_contact._clock = lambda: now[0]
+    runtime.heartbeat.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
+    runtime.owner_contact.set_preferred_channel("qq", now=now[0])
+
+    # Create commitment via Chat; private raw text is NOT placed into approved cross-channel summary.
+    comm = state.operator_chat.register_commitment(
+        title="确认直播歌单",
+        summary="开播前核对今晚歌单",
+        due_at=now[0],
+        followup_interval_seconds=3600,
+        max_reminders=5,
+        now=now[0],
+    )
+    summary = get_cross_channel_owner_summary(runtime)
+    assert len(summary["commitments"]) == 1
+    assert summary["commitments"][0]["title"] == "确认直播歌单"
+
+    # Tick 1: real SocialService delivers reminder via QQ ONLY; WeChat gets 0 calls.
+    await runtime.heartbeat.tick(snapshot={"account_id": service.scope()[0]})
+    assert len(qq.calls) == 1 and len(wechat.calls) == 0
+
+    # Tick 2: QQ returns uncertain -> next tick calls readback (recheck) and settles without duplicate send!
+    now[0] += 3700.0
+    qq.result = "uncertain"
+    await runtime.heartbeat.tick(snapshot={"account_id": service.scope()[0]})
+    assert len(qq.calls) == 2
+    assert runtime.owner_contact.status_summary()["uncertain_requests"] == 1
+
+    now[0] += 60.0
+    qq.result = "verified"
+    await runtime.heartbeat.tick(snapshot={"account_id": service.scope()[0]})
+    assert len(qq.calls) == 2, "readback reconciliation must not send a duplicate message"
+    assert runtime.owner_contact.status_summary()["uncertain_requests"] == 0
+    assert runtime.owner_contact.get_commitment(comm.id).reminder_count == 2
+
+    # Unbind QQ via real SocialService -> next reminder leaves explicit unavailable status with 0 new sends!
+    service.unbind("qq")
+    now[0] += 3700.0
+    res_unbound = await runtime.heartbeat.tick(snapshot={"account_id": service.scope()[0]})
+    assert any(item["status"] == "unavailable" for item in res_unbound["owner_contact"]["dispatched"])
+    assert len(qq.calls) == 2 and len(wechat.calls) == 0
+
+    # Verified WeChat owner confirmation completes the commitment even while QQ is unbound.
+    wx_acct = service.connected("wechat")
+    confirm = ingest_verified_owner_utterance(
+        runtime,
+        VerifiedOwnerUtterance(
+            utterance_id="wx-done-1", channel="wechat", session_id="wx-thread",
+            text="确认直播歌单已经完成了", at=now[0] + 30, owner_binding=wx_acct["binding"],
+        ),
+    )
+    assert confirm.accepted and confirm.confirmed_commitment_ids == [comm.id]
+    assert runtime.owner_contact.get_commitment(comm.id).status == "completed"

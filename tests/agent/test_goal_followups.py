@@ -270,3 +270,110 @@ async def test_exact_page_does_not_read_substitutions_or_redirect_targets(monkey
     with pytest.raises(ValueError, match="重定向"):
         await web_fetch.fetch_excerpt("https://github.com/example/repo", exact_source=True)
     assert urls == [("github.com", "/example/repo")]
+
+
+async def test_goal_followup_routes_task_report_to_origin_session_and_respects_rollback(store, monkeypatch):
+    from tuber_studio.agent.goals.models import GoalCreate
+    from tuber_studio.agent.goals.store import AlwaysOnGoalStore
+    from tuber_studio.agent.heartbeat.owner_contact import (
+        ContactChannelTarget,
+        ContactDeliveryOutcome,
+        OwnerContactService,
+    )
+
+    class _DummyRuntime:
+        def __init__(self, st, tks):
+            self.store = st
+            self.tasks = tks
+            self.character = {"id": "whale", "name": "Aqua", "version": 1}
+
+    class _Bridge:
+        def __init__(self):
+            self.sent = []
+
+        def query_owner_targets(self, *, account_id, character_id, owner_id):
+            del account_id, character_id, owner_id
+            return [
+                ContactChannelTarget(channel="chat", platform="chat", session_id="chat-origin-1", owner_binding="chat_admin", available=True),
+                ContactChannelTarget(channel="qq", platform="qq", session_id="qq-dm-1", owner_binding="qq-bind-1", available=True, preferred=True),
+            ]
+
+        def preferred_channel(self, *, account_id, character_id, owner_id):
+            del account_id, character_id, owner_id
+            return "qq"
+
+        async def dispatch_contact(self, request, target):
+            self.sent.append((target.channel, request.target_session_id, request.kind))
+            return ContactDeliveryOutcome(status="delivered", external_message_id="ext-1", provider_receipt="rcpt-1")
+
+        async def recheck_receipt(self, receipt, target):
+            del target
+            return ContactDeliveryOutcome(status=receipt.status)
+
+    tasks = runtime(store)
+    dummy_rt = _DummyRuntime(store, tasks)
+    bridge = _Bridge()
+    contact = OwnerContactService(dummy_rt, store, channel_bridge=bridge)
+    contact.set_preferred_channel("qq")
+    tasks.owner_contact = contact
+
+    identity = root(tasks)
+    service = GoalFollowups(tasks)
+    start = stamp("2026-11-18T09:00:00+08:00")
+    excerpt = "原始动态内容"
+
+    async def read(page, *, exact_source):
+        assert exact_source
+        return {"url": page, "excerpt": excerpt}
+
+    monkeypatch.setattr(goal_followups, "fetch_excerpt", read)
+    service.configure(
+        identity,
+        schedule(tasks, origin_channel="chat", origin_session_id="chat-origin-1", owner_binding="chat_admin"),
+        start - 1,
+    )
+    await service.tick(start)
+
+    # Task report routes back to original chat session, NOT preferred QQ!
+    reqs = contact.contact_store.list_requests(kind="task_report")
+    assert len(reqs) == 1
+    assert reqs[0].routing_mode == "origin_session"
+    assert reqs[0].target_channel == "chat"
+    assert reqs[0].target_session_id == "chat-origin-1"
+
+    await contact.dispatch_request(reqs[0].id, now=start + 10)
+    # Normal daily share goes to preferred QQ!
+    await contact.send_daily_share(
+        share_source="experience", reason="分享", summary="平时主动分享走QQ", dedup_key="qq-share-1", now=start + 20,
+    )
+    assert bridge.sent == [
+        ("chat", "chat-origin-1", "task_report"),
+        ("qq", "qq-dm-1", "daily_share"),
+    ]
+
+    # Rollback safety: if workspace.notify fails, ZERO new owner_contact_requests are persisted.
+    due = service.get(identity)["next_due"]
+    excerpt = "变化后的内容"
+    with monkeypatch.context() as patch:
+        def reject(db, task_id, updated):
+            del db, task_id, updated
+            raise RuntimeError("rollback-check")
+
+        patch.setattr(tasks.workspace, "notify", reject)
+        with pytest.raises(RuntimeError, match="rollback-check"):
+            await service.tick(due)
+    assert len(contact.contact_store.list_requests(kind="task_report")) == 1
+
+    # AlwaysOnGoalStore commitment link & task origin projection.
+    goal_store = AlwaysOnGoalStore(store)
+    goal = goal_store.create_goal(
+        GoalCreate(
+            account_id="", character_id="whale", title="跟进周报进度",
+            metadata={"origin_channel": "chat", "origin_session_id": "chat-origin-1", "commitment_id": "comm-42"},
+        ),
+        now=start,
+    )
+    origin = goal_store.goal_task_origin(goal)
+    assert origin["origin_channel"] == "chat" and origin["origin_session_id"] == "chat-origin-1"
+    linked = goal_store.list_goals_by_commitment("comm-42", account_id="", character_id="whale")
+    assert [g.id for g in linked] == [goal.id]
