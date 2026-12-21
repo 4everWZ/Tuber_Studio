@@ -110,12 +110,15 @@ def test_heartbeat_tick_curiosity_sanitization_and_rate_limits(settings):
         store = runtime.store
         browsing = runtime.browsing
 
+        store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+        runtime.operations.configure({"enabled": True}, account_id="100", character=runtime.character)
+
         # Seed a watched popular candidate video & an uncertain DM draft for facade snapshot.
         with store.db:
             store.db.execute(
                 "INSERT INTO browsing_video_progress(account_id,character_id,bvid,material,decisions,updated_at) VALUES(?,?,?,?,?,?)",
                 (
-                    "",
+                    "100",
                     store.character()["id"],
                     BV,
                     dump(
@@ -197,7 +200,7 @@ def test_heartbeat_tick_curiosity_sanitization_and_rate_limits(settings):
         clock_now[0] += 30.0
         res_non_urgent = await hb.tick(
             snapshot={
-                "account_id": "",
+                "account_id": "100",
                 "control_state": "running",
                 "discovery": {"state": "running", "error": "暂时波动"},
                 "inbox": {"pending_events": 0, "dm_pending": 0},
@@ -211,7 +214,7 @@ def test_heartbeat_tick_curiosity_sanitization_and_rate_limits(settings):
 
         res2 = await hb.tick(
             snapshot={
-                "account_id": "",
+                "account_id": "100",
                 "control_state": "running",
                 "discovery": {"state": "running", "error": "412风控冷却"},
                 "inbox": {"pending_events": 0, "dm_pending": 0},
@@ -228,7 +231,7 @@ def test_heartbeat_tick_curiosity_sanitization_and_rate_limits(settings):
         clock_now[0] += 400.0
         res3 = await hb.tick(
             snapshot={
-                "account_id": "",
+                "account_id": "100",
                 "control_state": "running",
                 "discovery": {"state": "running", "error": "连接超时"},
                 "inbox": {"pending_events": 0, "dm_pending": 0},
@@ -244,7 +247,7 @@ def test_heartbeat_tick_curiosity_sanitization_and_rate_limits(settings):
         clock_now[0] += 30.0
         res4 = await hb.tick(
             snapshot={
-                "account_id": "",
+                "account_id": "100",
                 "control_state": "running",
                 "discovery": {"state": "running", "error": None},
                 "inbox": {"pending_events": 0, "dm_pending": 0},
@@ -306,6 +309,8 @@ async def test_heartbeat_app_lifecycle_chat_feed_and_sse_delivery(settings):
         assert "video_production" in status
         assert {"plan_video_script", "generate_remotion_project", "render_remotion_video", "stage_or_publish_bilibili_video"} <= set(runtime.tasks.tools)
 
+        runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+        runtime.operations.configure({"enabled": True}, account_id="uid_test", character=runtime.character)
         # Subscribe to delivery_events SSE stream BEFORE emitting a proactive heartbeat pulse.
         events_route = next(r for r in app.routes if getattr(r, "path", None) == "/api/v1/agent/chat/events")
         sse_gen = (await events_route.endpoint()).body_iterator
