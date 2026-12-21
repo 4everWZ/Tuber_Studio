@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tests.support.fake_providers import responses_wire_actions, responses_wire_call
 from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.core.store import dump
 from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponsesClient, ResponseTurn
@@ -24,15 +25,6 @@ def _choose_action(name: str, **arguments) -> dict:
         "call_id": f"call-{name}",
         "name": "choose_action",
         "arguments": json.dumps({"action": {"name": name, "arguments": arguments}}, ensure_ascii=False),
-    }
-
-
-def _direct_call(name: str, **arguments) -> dict:
-    return {
-        "type": "function_call",
-        "call_id": f"call-{name}",
-        "name": name,
-        "arguments": json.dumps(arguments, ensure_ascii=False),
     }
 
 
@@ -253,12 +245,12 @@ async def test_single_recovery_consistency_structured_and_legacy_checkpoint(brow
                 ]
             )
         if len(legacy_calls) == 2:
-            return _ok_response([_direct_call("search_web", query="潮汐叶片")])
+            return _ok_response([responses_wire_call(body, "search_web", query="潮汐叶片")])
         if len(legacy_calls) == 3:
             raise httpx.ConnectError("interrupt after round 1 tool call")
         return _ok_response(
             [
-                _direct_call(
+                responses_wire_call(body,
                     "submit_dynamic_draft",
                     disposition="post",
                     content="退潮时叶片反向转动照样稳稳发电。",
@@ -283,8 +275,8 @@ async def test_single_recovery_consistency_structured_and_legacy_checkpoint(brow
         await c_leg.close()
 
     assert len(legacy_calls) == 4
-    assert "submit_dynamic_draft" in {t["name"] for t in legacy_calls[3]["tools"]}
-    assert DYNAMIC_EDITORIAL_TOOL["name"] not in {t["name"] for t in legacy_calls[3]["tools"]}
+    assert "submit_dynamic_draft" in responses_wire_actions(legacy_calls[3])
+    assert DYNAMIC_EDITORIAL_TOOL["name"] not in responses_wire_actions(legacy_calls[3])
     assert resumed_leg["decision"]["post_id"] is not None
 
 

@@ -765,6 +765,7 @@ async def evaluate_native_dynamic(
             checkpoint=stage2_checkpoint,
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
             guard=checked_tool_guard,
+            result_guard=checked_guard,
             terminal_tool=draft_tool,
             require_tool=lambda: any(
                 _requires_binding(source) for source in (*public_sources, *recalled_materials.values())

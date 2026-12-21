@@ -294,7 +294,14 @@ class OperationCloseouts:
                     self._save(row["id"], dynamic_status="review", dynamic_retry_at=0)
                     return
                 self._save(row["id"], dynamic_id=None)
-            draft = await dynamics.prepare_schedule_closeout(row, brief, character, guard=lambda: self._guard(row))
+            def request_guard():
+                self._guard(row)
+                window_open = getattr(self.service.operations, "autonomous_window_open", None)
+                if window_open is not None and not window_open(now=clock()):
+                    raise ValueError("每日自主运营窗口已经结束，保留收尾检查点")
+
+            draft = await dynamics.prepare_schedule_closeout(row, brief, character, guard=lambda: self._guard(row),
+                                                             request_guard=request_guard)
             if draft is None:
                 self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
                 return

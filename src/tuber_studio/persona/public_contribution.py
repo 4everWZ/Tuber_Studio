@@ -21,6 +21,26 @@ def parent_item(history) -> dict | None:
     return next((h for h in (history or ()) if isinstance(h, dict) and h.get("parent")), None)
 
 
+def outgoing_questions(body):
+    """Keep actual question clauses rather than relying on an end-of-message flag."""
+    return [match.strip()[-180:] for match in re.findall(r"[^，,。！？!?；;\n]+[?？]", body or "") if match.strip()]
+
+
+def prior_own_questions(history):
+    questions = []
+    for item in history or ():
+        if not isinstance(item, dict) or not (item.get("same_thread") or item.get("parent")):
+            continue
+        questions.extend(outgoing_questions(item.get("body", "")))
+    return list(dict.fromkeys(questions))[:8]
+
+
+def repeated_outgoing_questions(reply, history):
+    previous = prior_own_questions(history)
+    return [question for question in outgoing_questions(reply)
+            if any(same_point(question, prior) for prior in previous)]
+
+
 def has_external_evidence(signal: InteractionSignals, text: str) -> bool:
     """True when evidence cites material beyond a substring of the incoming comment."""
     quote = _normalized(signal.evidence)
@@ -279,6 +299,7 @@ def build_review_payload(
     text: str,
     public_context: dict,
     reaction_text=None,
+    source_materials=None,
 ) -> dict:
     """Build bounded review input from candidate prose/appreciation, source text, and public context."""
     if proposed == "like":
@@ -298,4 +319,5 @@ def build_review_payload(
         "proposed_contribution": signal.contribution,
         "source_evidence": signal.evidence,
         "public_context": public_context,
+        **({"available_source_materials": source_materials} if source_materials is not None else {}),
     }

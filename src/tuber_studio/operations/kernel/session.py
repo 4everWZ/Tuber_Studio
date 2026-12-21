@@ -252,6 +252,7 @@ async def run_tool_session(
     checkpoint: dict | None = None,
     save_checkpoint: Callable[[dict], None] | None = None,
     guard: Callable[[], None] | None = None,
+    result_guard: Callable[[], None] | None = None,
     terminal_tool: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
     require_tool: Callable[[], bool] | None = None,
 ) -> OperationTurnResult:
@@ -327,8 +328,8 @@ async def run_tool_session(
         terminal = next((call for call in calls if call.name == terminal_name), None)
         terminal_issue = ""
         if terminal:
-            if guard is not None:
-                guard()
+            if validate_result := result_guard or guard:
+                validate_result()
             if len(calls) != 1:
                 terminal_issue = "终稿提交与其他工具同轮返回，保留原文待审"
             submitted_text = terminal.arguments.get("content")
@@ -345,8 +346,9 @@ async def run_tool_session(
                 raise ValueError("本轮返回多个动作，未执行工具")
             append_assistant_tool_calls(tree, branch_id, calls, content=raw_text)
             for call in calls:
-                if guard is not None:
-                    guard()
+                validate_tool = (result_guard or guard) if call.name == "skip_reply" else guard
+                if validate_tool is not None:
+                    validate_tool()
                 if call.call_id in recorded["results"]:
                     result = recorded["results"][call.call_id]
                     tool_session.restore_result(call.name, call.arguments, result)

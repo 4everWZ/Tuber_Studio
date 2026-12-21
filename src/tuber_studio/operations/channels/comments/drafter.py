@@ -10,6 +10,7 @@ from ....infra.platforms.bilibili.account import cached_account_actor
 from ....persona.memory.relationship_world import interaction_view
 from ...kernel.comment_evidence import (
     comment_video_context,
+    contribution_review_materials,
     material_evidence_segments,
     require_comment_evidence,
     viewing_issue,
@@ -258,8 +259,11 @@ class CommentsDrafterMixin:
                             check.update(mentions=bound, pending_mentions=pending)
                     proposal = {"proposed": "reply" if reply else "silence", "reply": reply.spoken_text if reply else "",
                                 "signals": getattr(reply, "interaction", None)}
+                    checked_video = check.get("video_context") or video_context
+                    source_materials = contribution_review_materials(checked_video.get("segments", []), materials)
                     review = await interaction.review_public_contribution(
                         lambda data: generate_contribution_review(self.runtime, data), **params, **proposal,
+                        source_materials=source_materials,
                     )
                     outcome = interaction.decide(
                         **params, proposed="reply" if reply else "silence", defer=True,
