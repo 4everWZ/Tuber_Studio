@@ -109,6 +109,12 @@ class ChannelIdentity(StrictModel):
     name: str = Field(min_length=1)
 
 
+class PublicShareChannel(ChannelPlugin, Protocol):
+    """The public address on this channel, independent of any private endpoints."""
+
+    def public_share_target(self, character: dict) -> ChannelIdentity | None: ...
+
+
 class ChannelSource(StrictModel):
     """A resource and optionally one explicitly addressed item in its discussion."""
 
@@ -278,6 +284,30 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
             public_identity="public_identity" in tags,
             public_source="public_source" in tags,
         )
+
+    def public_share_target(self, channel_id: str, character: dict) -> ChannelIdentity | None:
+        """Project one optional destination. The owning domain still authorizes each action."""
+        meta = self.get_meta(channel_id)
+        if not meta or "public_share_target" not in meta.capabilities or not self.is_enabled(channel_id):
+            return None
+        caps = self.delivery_capabilities(channel_id)
+        if not (caps.readback and caps.public_identity and caps.actions):
+            return None
+
+        def read(plugin: PublicShareChannel):
+            try:
+                value = plugin.public_share_target(deepcopy(character))
+                if value is None:
+                    return None
+                identity = ChannelIdentity.model_validate(value)
+                if not identity.uid.strip() or not identity.name.strip():
+                    raise ValueError
+                return identity
+            except Exception:
+                raise ValueError("invalid public channel binding") from None
+
+        result = self.run_isolated(channel_id, read, self.get(channel_id))
+        return result.result if result.ok else None
 
     async def _public_read(self, channel_id, method, key, timeout_seconds, **kwargs):
         plugin = self.get(channel_id)

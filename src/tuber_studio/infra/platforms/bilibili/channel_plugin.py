@@ -158,6 +158,16 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
             public_identity=read_provider is not None, public_source=read_provider is not None,
         )
         self.meta.capabilities.extend(self.capabilities.tags())
+        self.meta.capabilities.append("public_share_target")
+
+    def public_share_target(self, character):
+        uids = owner_uids(character)
+        if not uids or not UID.fullmatch(uids[0]):
+            return None
+        name = (character.get("bilibili_owner") or {}).get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        return ChannelIdentity(uid=uids[0], name=name.strip())
 
     def visual_profile_for(self, *, account_id, position):
         profile = self.visual_profile()

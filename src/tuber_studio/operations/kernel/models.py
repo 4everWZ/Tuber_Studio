@@ -81,6 +81,7 @@ class BrowsingPolicy(StrictModel):
     discovery_enabled: bool = False
     inbox_enabled: bool = False
     top_level_enabled: bool = False
+    public_owner_mentions_enabled: bool = False
     top_level_auto_publish: bool = False
     reply_enabled: bool = False
     reply_auto_publish: bool = False
