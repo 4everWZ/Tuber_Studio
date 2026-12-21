@@ -1,14 +1,14 @@
 # Tuber Studio 接手指南
 
-**下一步先看日间自动探索。** 最近一次实机记录截至 2026-12-21 01:23（UTC+8）。夜间收件正常，指定视频预览取得字幕和草稿，日间自动建轮只做过隔离对照。接手时先核实现场版本和观察窗口，保留原排班与未结回执。
+**工作站保持待命。** 2026-12-21 晚（UTC+8）按号主要求只做隔离验收。总开关已关闭，原排班、授权和一条待核对主评保留。不要恢复自动运营、补发或拨号。
 
-**本地开发与现场分开核对。** 12 月 21 日的[互动与陪伴联验](../evaluations/results/20261221-aqua-interaction.md)覆盖工坊与独立 Omni 通话网关。两仓本地代码未部署，机器版本、原角色卡、渠道授权、排班与发布上限沿用现场。复验先读取网关实报能力，再走隔离账号与临时数据目录。缺少视觉能力时只验语音，外部无原生通话时不拨号。不要用已发布记录倒推本批代码的表现。
+**先查回复对象和表达意愿。** 从[工作站实测](../evaluations/results/20261221-workstation-aqua.md)复现同楼漏接，区分首评、直接回复和身份不明的楼层，再比较连续附和与带新测量的追问。动态先看能否选择沉默、是否重复开场和是否误读时码。现场仍用原卡，统一人设候选仅在隔离对照中使用。
 
 ## 从这里开始
 
 1. 在仓库根目录执行 `git status -sb` 和 `git log -5 --oneline`，读[仓库约定](../AGENTS.md)。保留已有工作区修改。看[当前计划](plans/current.md)选择任务，按[文档索引](README.md)找对应规范。
 2. 有工作站巡检权限时，按[只读巡检步骤](../.agents/skills/tuber-operations-audit/references/http-audit.md)确认实际镜像、启动时间、业务时区及账号和角色版本。发生切换就分段统计。凭据只经获准环境传入。没有现场权限时沿用下方时间戳，注明缺少新样本。
-3. 先看 10:00–22:30 内首个具备探索条件的时段，比较[部署时的联验记录](../evaluations/results/20261221-receipt-recovery.md)。下表均为只读请求。等待自然流量，不点发布、重评或手动重读来证明自动运行。
+3. 下表均为只读请求。另获授权恢复运营后，再看 10:00–22:30 内首个具备探索条件的时段，比较[早间联验记录](../evaluations/results/20261221-receipt-recovery.md)。等待自然流量，不点发布、重评或手动重读来证明自动运行。
 
 | 检查顺序 | 读哪里 | 怎样判断 |
 | --- | --- | --- |
@@ -18,9 +18,8 @@
 
 ## 本次交付基线
 
-- 本次实机验收记录对应 `cfdd148d`。核心、阅读进程和 HTTPS 入口使用应用镜像 `2fa0b3ad`，微信宿主为 `45501e5a`。独立推理网关未随本批切换。后续文档和检查工具的提交不改变这次部署基线。
-- 最近切换后四个服务健康，原账号、角色版本 3 和 8 条排班保留，运营运行中且未急停。全天收件，按业务时区每天 10:00–22:30 增开探索。**冷启动后总开关待命**，保留排班和权限。仅在号主授权范围内恢复。
-- 01:19:37 的单视频手动预览读到 140 个证据引用，生成 3 条楼内待审稿，主评和实发均为 0。达到该轮 16 次模型调用预算后保存检查点，属部分完成。同期收件正常。保留原检查点，勿将预览稿转为自动发送。
+- 工坊核心、阅读进程和 HTTPS 入口使用 `ed817da5`，微信宿主保留 `45501e5a`。Omni 双工引擎使用 `71d56d6`，沿用原推理入口、文本模型与图片服务。交接和验收文档提交晚于运行镜像。
+- 四个工坊服务、双工引擎与推理入口健康。原账号、角色版本 3 和 8 条排班保留，运营关闭且未急停。5 个外部社交通道均离线。早间预览检查点和历史待审稿保留。
 
 ## 容易误处理的记录
 
@@ -48,12 +47,12 @@ uv run --locked pytest -q tests/operations/test_browsing_scope_isolation.py test
 **运行期间只通过应用 HTTP 查看业务数据。** 禁止外部进程打开在线 SQLite，包括只读连接。需要表级证据时使用[断网静止副本](../.agents/skills/tuber-operations-audit/references/http-audit.md#静止备份核对)。巡检不触发业务动作、轮转或清理。
 
 - 部署按[发布技能](../.agents/skills/tuber-workstation-release/SKILL.md)和[部署指南](guides/deployment.md)执行。在 [Compose 目录](../deploy/omni/README.md)保留原项目、环境、业务卷与五份配置，依次为 `app-compose.yml`、`workstation.compose.yml`、`app-business-data.compose.yml`、`workstation-backups.compose.yml`、`workstation-social.compose.yml`。核对 `TUBER_CORE_IMAGE` 和 `TUBER_WECHATY_IMAGE`，保留微信宿主的独立镜像与回执卷。阅读器随应用同步。发评专用代理只作用于 B 站发评，见[出口对照](../evaluations/results/avalon-fingerprint-egress-ab-20261129.md)。
-- 切换前盘点在途任务、授权和回执，优雅停机后按[托管快照流程](specs/foundation/backup-rotation.md#部署流程)备份并离线验证。快照文件名中的提交是切换目标，回退应用按旧配置确定。下列两份在交接时已断网恢复验证，使用前复核轮转后的可用性和配套 `deployment.env-before-<目标应用提交>` 配置。
+- 切换前盘点在途任务、授权和回执，优雅停机后按[托管快照流程](specs/foundation/backup-rotation.md#部署流程)备份并离线验证。快照编号中的提交是切换目标，回退应用按旧配置确定。使用前核对轮转后的可用性。
 
-| 回退范围 | 原应用 | 切换前快照 |
+| 回退范围 | 原应用 | 回退依据 |
 | --- | --- | --- |
-| 最近切换 | `3daa8511` | `managed/pre-deploy-2fa0b3ad-20261220T171815Z.sqlite3.gz` |
-| 本批修复前 | `e7ae9408` | `managed/pre-deploy-fca706fc-20261220T165545Z.sqlite3.gz` |
+| 工坊 | `2fa0b3ad` | 已校验的托管快照 `ed817da5-20261221T122609Z` 和同编号的 `deployment.env.pre-deploy-<编号>` |
+| Omni 双工 | 切换前的双工镜像 | 保留标签 `omni-api-duplex:pre-20261221T122609Z`，按原 Compose 仅重建双工引擎 |
 
 优先回退兼容的应用和配置，保留当前业务库。恢复整库前先保护新增回执、授权、会话与作品。旧程序不识别冷表时，先按[历史存储与回退](specs/foundation/history-storage.md)停机全域还原。不要用 `cb95edbd` 恢复运营。迁移包、冷表整理前的快照、事故救援库与 WAL 属于独立保留资料，见[清理与保留记录](../evaluations/results/20261219-backup-rotation.md)。
 

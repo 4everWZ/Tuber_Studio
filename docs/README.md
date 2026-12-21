@@ -12,6 +12,8 @@
 
 ## 近期验收证据
 
+- [工作站双仓部署、评论漏接和动态文风实测](../evaluations/results/20261221-workstation-aqua.md)
+
 - [互动分寸、主动联系、通话和直播的联验](../evaluations/results/20261221-aqua-interaction.md) · [动态来源与积累](../evaluations/results/20261221-dynamic-intent-replay.md) · [通话浏览器验收](../evaluations/results/private-video-call-20261221.md)
 
 - 运营与回执 · [带图主评、探索与预览](../evaluations/results/20261221-receipt-recovery.md) · [旧私信、故障信与互动判断](../evaluations/results/20261220-agent-release.md) · [动态选题回放](../evaluations/results/20261220-dynamic-editorial-replay.md)
