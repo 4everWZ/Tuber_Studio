@@ -419,6 +419,7 @@ def maybe_enqueue_digest_illustration(
             channel_id="daily_digest",
             character_id=char_id,
             draft=brief,
+            autonomous=True,
             context={"day_key": day_key, "highlights": payload.get("highlights") or []},
             account_id=account_id,
             use_memes=bool(pol.use_memes),

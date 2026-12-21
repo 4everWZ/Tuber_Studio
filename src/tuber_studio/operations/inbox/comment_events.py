@@ -7,7 +7,9 @@ from contextlib import ExitStack
 
 from ...core.errors import SendLimitReached
 from ...core.store import dump
-from ...core.turns import operation_lane, operation_ready_at
+from ...core.turns import operation_lane, operation_ready_at, model_request_guard
+from ...core.identity import owner_uids
+from ...core.activity import ActivityYield
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
 from ..channels.comments.interaction import dislike_permitted
@@ -749,7 +751,19 @@ async def event(browsing, event_row, row, metrics):
             if waited:
                 browsing._check_round(row)
                 thread = await read_event_thread(browsing, event)
-            return await browsing._event_unlocked(event_row, row, metrics, event, thread)
+            def guard_window():
+                if row["preview"] or browsing.operations.autonomous_window_open():
+                    return
+                if event_row["kind"] != "comment_visit" and str(thread["source"]["author_uid"]) in owner_uids(browsing.runtime.character):
+                    return
+                raise ActivityYield("每日自主运营窗口关闭，保留来信")
+
+            try:
+                guard_window()
+            except ActivityYield:
+                return None
+            with model_request_guard(guard_window):
+                return await browsing._event_unlocked(event_row, row, metrics, event, thread)
     finally:
         _release_inbox_claims(pre_claims)
         PIPELINE_READ.reset(token)
@@ -766,6 +780,12 @@ async def attempt_event(browsing, event_row, row, metrics):
             (event_row["id"],),
         )
         raise
+    except ActivityYield:
+        browsing.store.execute(
+            "UPDATE browsing_events SET status='received' WHERE id=? AND status IN ('context_ready','source_verified')",
+            (event_row["id"],),
+        )
+        return
     except Exception as error:
         continuation = getattr(error, "continuation", None)
         if continuation:
@@ -872,6 +892,8 @@ async def process_events(browsing, row, metrics, *, own_only=False, batch_only=F
         "batch": row["config"].get("batch_id"),
         "now": time.time(),
         "limit": max(2, row["config"]["workers"]),
+        "window_open": row["preview"] or browsing.operations.autonomous_window_open(),
+        "owner_uids": dump(owner_uids(browsing.runtime.character)),
         "revisits": revisit_only
         or row["preview"]
         or bool(row["config"].get("review_session_id"))
@@ -885,6 +907,9 @@ async def process_events(browsing, row, metrics, *, own_only=False, batch_only=F
                ROW_NUMBER() OVER (PARTITION BY (kind='comment_visit') ORDER BY created_at,id) AS lane_rank
         FROM heads h
         WHERE ready
+          AND (:window_open OR (kind<>'comment_visit' AND EXISTS (
+              SELECT 1 FROM browsing_events e JOIN json_each(:owner_uids) u
+              ON CAST(json_extract(e.payload,'$.sender_uid') AS TEXT)=u.value WHERE e.id=h.id)))
           AND (NOT :own OR kind='own_comment')
           AND (NOT :inbox_only OR kind<>'comment_visit')
           AND (NOT :revisit_only OR kind='comment_visit')

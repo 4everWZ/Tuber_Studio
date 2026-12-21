@@ -209,6 +209,11 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         validators[target] = adapter
 
     # Lifecycle & Schedule Actions
+    add_model(
+        "browsing.autonomous_window", "每日自主运营窗口", BrowsingPolicy, "autonomous_window",
+        description="每日按时区开启自主运营，窗外仅收集消息、核对回执及处理绑定号主互动",
+        risk_tier="T1", allowed_scopes=_PERSISTENT_ONLY,
+    )
     specs.append(
         _custom_spec(
             "automation.start",

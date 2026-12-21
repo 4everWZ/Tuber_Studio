@@ -53,6 +53,7 @@ _INTERNAL_BROWSING_FIELDS: frozenset[str] = frozenset(
 _PERSISTENT_ONLY_BROWSING_FIELDS: frozenset[str] = frozenset(
     {
         "trusted_uids",
+        "autonomous_window",
         "social_graph_sync_enabled",
         "activity_routing",
     }

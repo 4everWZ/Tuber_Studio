@@ -93,9 +93,18 @@ def queue_image(runtime, channel, row, context, text, *, comment_card=None, requ
     if callable(context):
         context = context()
     key = content_hash([scope, row["character_version"], text, context, options, comment_card])
+    if channel == "browsing":
+        origin = runtime.store.one("SELECT preview FROM browsing_rounds WHERE id=?", (row.get("round_id"),))
+        autonomous = bool(origin and not origin["preview"])
+    elif channel == "messages":
+        source = json.loads(row.get("trigger_source") or "{}")
+        autonomous = bool(source.get("continuous") or source.get("automatic_epoch") is not None)
+    else:
+        autonomous = channel == "dynamics" and not row.get("manual", True)
     job = runtime.operation_images.decide(
         scope, request_key=key, context=context, draft=text, character_version=row["character_version"],
         comment_card=comment_card,
+        autonomous=autonomous,
     )
     return {"job_id": job["job_id"]}
 

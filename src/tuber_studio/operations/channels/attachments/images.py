@@ -384,7 +384,7 @@ class OperationImages:
             return None
         return EmbodimentService(self.settings, self.store)
 
-    def decide(self, scope, *, request_key, context, draft, character_version=None, comment_card=None):
+    def decide(self, scope, *, request_key, context, draft, character_version=None, comment_card=None, autonomous=False):
         scope = ImageScope.model_validate(scope)
         if not scope.permits_decision():
             raise ValueError("仅视频一级评论提供配图能力")
@@ -459,7 +459,7 @@ class OperationImages:
                     pass
         packet = {"character": {k: card.get(k) for k in ("name", "core", "style", "version")},
                   "channel": scope.channel, "context": context, "draft": draft,
-                  "variants": [binding[1] for binding in bindings], "gallery": []}
+                  "variants": [binding[1] for binding in bindings], "gallery": [], "autonomous": bool(autonomous)}
         if embodiment_state is not None:
             packet["embodiment"] = {
                 "active_form": active_form,
@@ -640,12 +640,21 @@ class OperationImages:
             self.worker = None
 
     async def _run(self):
+        from ...kernel.autonomous_window import AutonomousWindow
+
         while True:
             self.wake.clear()
+            window = AutonomousWindow.model_validate((self.store.get("browsing_policy") or {}).get("autonomous_window", {}))
+            policy = self.store.get("operations_policy", {})
+            allowed = window.status()["open"] and policy.get("enabled") and not policy.get("emergency")
             job = self.store.one("SELECT * FROM operation_image_jobs WHERE status IN ('queued','running') "
-                                 "ORDER BY created LIMIT 1")
+                                 "AND (status='running' OR ? OR NOT COALESCE(json_extract(material,'$.autonomous'),0)) "
+                                 "ORDER BY created LIMIT 1", (bool(allowed),))
             if not job:
-                await self.wake.wait()
+                try:
+                    await asyncio.wait_for(self.wake.wait(), timeout=15)
+                except TimeoutError:
+                    pass
                 continue
             try:
                 await self._process(job)

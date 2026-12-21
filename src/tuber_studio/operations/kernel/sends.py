@@ -19,6 +19,7 @@ from ...core.errors import (
     is_terminal_target_rejection,
 )
 from ...core.models import content_hash
+from ...core.identity import owner_uids
 from ...core.store import dump
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.account import record_comment_capability_restriction
@@ -657,6 +658,22 @@ class OperationSends:
               ORDER BY reaction,direct DESC,(approval IS NULL),ready_at,queue_order
         """, (*scope, now))
 
+    def _owner_reply(self, item):
+        if item["reaction"] or item.get("blocked") or not item["direct"]:
+            return False
+        if item["channel"] == "messages":
+            row = self.store.one("SELECT platform_user_id AS recipient, source_kind FROM dm_drafts WHERE id=?", (item["source_id"],))
+            if not row or row["source_kind"] != "message":
+                return False
+        elif item["channel"] == "browsing":
+            row = self.store.one(
+                "SELECT json_extract(target,'$.recipient') AS recipient FROM browsing_intents "
+                "WHERE id=? AND kind='reply_public' AND source_pipeline='inbox'", (item["source_id"],)
+            )
+        else:
+            return False
+        return bool(row and str(row["recipient"]) in owner_uids(self.store.character()))
+
     async def run(self):
         while True:
             self.changed.clear()
@@ -684,6 +701,9 @@ class OperationSends:
                     if head["reconcile_only"]:
                         heads.append(head)
                         continue
+                    owner = self._owner_reply(head)
+                    if not self.control.autonomous_window_open() and not (head["approval"] or owner):
+                        continue
                     if head["reaction"] and reaction_due > now:
                         continue
                     if self._is_comment_head(head):
@@ -709,7 +729,9 @@ class OperationSends:
                     heads.append(head)
                 item = next((head for head in heads if not self.waiting_for_image(head)), None)
                 if item:
-                    async with self.control.automatic_work() as admitted:
+                    async with self.control.automatic_work(
+                        owner=bool(item["approval"]) or self._owner_reply(item), reconciliation=bool(item["reconcile_only"]),
+                    ) as admitted:
                         if admitted:
                             self.active = item
                             token = current_send.set(item)
@@ -789,6 +811,9 @@ class OperationSends:
                                 else:
                                     self._remove(item)
                             except Exception as error:
+                                if not self.control.autonomous_window_open() and not item["approval"] and not item["reconcile_only"]:
+                                    self.control.last_send_error = public_error(error)
+                                    continue
                                 if self.faults.interrupt(item, error):
                                     continue
                                 self.control.last_send_error = public_error(error)
@@ -822,6 +847,10 @@ class OperationSends:
                     delay = min(delay, same_video_due - now) if delay is not None else same_video_due - now
                 if heads:
                     delay = min(0.5, delay) if delay is not None else 0.5
+                transition = self.control.autonomous_window_status(now=now)["next_transition_at"]
+                if transition is not None:
+                    seconds = max(.05, transition - now)
+                    delay = min(seconds, delay) if delay is not None else seconds
             try:
                 await asyncio.wait_for(self.changed.wait(), delay)
             except TimeoutError:

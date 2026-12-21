@@ -41,6 +41,8 @@ class DiscoveryRunner:
         delay = max(1, browsing.effective().get("interval_seconds", 60))
         if await browsing._start_full_video():
             return 0.2
+        if not browsing.operations.autonomous_window_open():
+            return float(delay)
         if browsing.operations.accepting_work and browsing.discovery.enabled and not browsing.discovery_tasks():
             review = self._active_review_session()
             account_id = browsing.account or browsing.discovery.history_scope()[0] or ""
