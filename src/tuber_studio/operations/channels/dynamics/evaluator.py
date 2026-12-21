@@ -28,7 +28,7 @@ from .dedup import (
     find_related_posts,
     guard_auto_dynamic,
 )
-from .editorial import evaluate_structured_dynamic
+from .editorial import editorial_alignment_review, evaluate_structured_dynamic
 from .materials import (
     MaterialFilter,
     bound_episodes,
@@ -746,6 +746,7 @@ class DynamicsEvaluatorMixin:
                             manual=manual,
                             default_interval=task_context["default_interval"],
                             guard=guard,
+                            request_guard=tool_guard,
                             evaluation_id=evaluation_id,
                             task_context=task_context,
                             resume_binding=resume_binding,
@@ -758,6 +759,9 @@ class DynamicsEvaluatorMixin:
                     if data["action"] == "post" and not data.get("source_review"):
                         if review := unbound_source_review(data["content"], public_sources, data["source_ids"]):
                             data["source_review"] = review
+                    if not manual and not data.get("source_review"):
+                        if review := editorial_alignment_review(data, public_sources):
+                            data["source_review"] = review
                     if not manual:
                         data = guard_auto_dynamic(
                             self.store, data, account_id=evaluation_account, character_id=char["id"], sources=sources,
@@ -766,7 +770,7 @@ class DynamicsEvaluatorMixin:
                     if not authorized(include_enabled=False):
                         raise ValueError("动态素材或账号已变化")
                     if (
-                        data["action"] == "post" and data["illustration"] == "picture"
+                        data["action"] == "post" and data["illustration"] == "picture" and authorized()
                         and effective_illustration_policy(self.store).use_memes and self.memes and not workstation_image_decisions(self.runtime)
                     ):
                         try:
@@ -810,7 +814,7 @@ class DynamicsEvaluatorMixin:
                     output_review,
                     generation_identity=generation_identity,
                     account_id=evaluation_account or None,
-                    decide_image=not selected and not selection_failed,
+                    decide_image=authorized() and not selected and not selection_failed,
                     decision_id=decision_id,
                     continuation_id=generation_continuation["id"] if generation_continuation else None,
                 )

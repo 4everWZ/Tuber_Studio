@@ -12,6 +12,7 @@ import pytest
 
 from evaluations.operations.dynamic_intent_audit import analyze_database
 from tests.support.builders import public_memory
+from tests.support.fake_providers import responses_wire_actions, responses_wire_call
 from tests.support.operations_helpers import browsing as browsing
 from tests.support.operations_helpers import service as service
 from tuber_studio.agent.observations.bilibili_sightings import BilibiliSightingsPlugin
@@ -23,6 +24,7 @@ from tuber_studio.operations.channels.dynamics import publisher
 from tuber_studio.operations.channels.dynamics.editorial import (
     DYNAMIC_EDITORIAL_TOOL,
     EDITORIAL_INTENT_MAX_TOKENS,
+    editorial_alignment_review,
     validate_editorial_intent,
 )
 from tuber_studio.operations.channels.dynamics.rhythm import (
@@ -47,15 +49,6 @@ def _choose_action(name: str, **arguments) -> dict:
         "call_id": f"call-{name}",
         "name": "choose_action",
         "arguments": json.dumps({"action": {"name": name, "arguments": arguments}}, ensure_ascii=False),
-    }
-
-
-def _direct_call(name: str, **arguments) -> dict:
-    return {
-        "type": "function_call",
-        "call_id": f"call-{name}",
-        "name": name,
-        "arguments": json.dumps(arguments, ensure_ascii=False),
     }
 
 
@@ -355,7 +348,7 @@ async def test_native_editorial_gate_wire_separates_intent_from_drafting_and_cap
             )
         return _ok_response(
             [
-                _direct_call(
+                responses_wire_call(body,
                     "submit_dynamic_draft",
                     disposition="post",
                     content="靠水银槽托住整组旋转棱镜来消掉摩擦声，这种老机械的克制巧思越琢磨越着迷。",
@@ -379,7 +372,7 @@ async def test_native_editorial_gate_wire_separates_intent_from_drafting_and_cap
 
     assert len(requests_draft) == 2
     assert requests_draft[0]["max_output_tokens"] <= EDITORIAL_INTENT_MAX_TOKENS
-    s2_tool_names = {tool["name"] for tool in requests_draft[1]["tools"]}
+    s2_tool_names = responses_wire_actions(requests_draft[1])
     assert "submit_dynamic_draft" in s2_tool_names and DYNAMIC_EDITORIAL_TOOL["name"] not in s2_tool_names
     assert "单聊旋转棱镜靠水银槽承重消掉摩擦的设计巧思" in json.dumps(requests_draft[1]["input"], ensure_ascii=False)
     assert dec_post["action"] == "post" and dec_post["post_id"] is not None
@@ -415,7 +408,7 @@ async def test_native_editorial_gate_wire_separates_intent_from_drafting_and_cap
             )
         return _ok_response(
             [
-                _direct_call(
+                responses_wire_call(body,
                     "submit_dynamic_draft",
                     disposition="post",
                     content="窗边风铃慢半拍撞上的那一刻，连走廊里的脚步声都像跟着放轻了。",
@@ -740,7 +733,7 @@ async def test_manual_operator_topic_stage2_recovery_and_rule_wait_diagnostics(b
         manual_calls.append(body)
         return _ok_response(
             [
-                _direct_call(
+                responses_wire_call(body,
                     "submit_dynamic_draft",
                     disposition="post",
                     content="退潮时叶片反向旋转发电这个细节挺耐看。",
@@ -756,7 +749,7 @@ async def test_manual_operator_topic_stage2_recovery_and_rule_wait_diagnostics(b
         await c_manual.close()
 
     assert len(manual_calls) == 1
-    assert DYNAMIC_EDITORIAL_TOOL["name"] not in {t["name"] for t in manual_calls[0]["tools"]}
+    assert DYNAMIC_EDITORIAL_TOOL["name"] not in responses_wire_actions(manual_calls[0])
     assert dec_manual["post_id"] is not None and dec_manual["editorial_intent"] is None
 
     # 2. Operator topic skips Stage 1 completely.
@@ -766,7 +759,7 @@ async def test_manual_operator_topic_stage2_recovery_and_rule_wait_diagnostics(b
         body = json.loads(request.content)
         op_calls.append(body)
         return _ok_response(
-            [_direct_call("submit_dynamic_draft", disposition="post", content="按约定聊聊今天的潮汐观察。", sources=[])]
+            [responses_wire_call(body, "submit_dynamic_draft", disposition="post", content="按约定聊聊今天的潮汐观察。", sources=[])]
         )
 
     c_op = await _attach_wire_client(browsing, handle_op)
@@ -803,7 +796,7 @@ async def test_manual_operator_topic_stage2_recovery_and_rule_wait_diagnostics(b
             raise httpx.ConnectError("transient network drop in Stage 2")
         return _ok_response(
             [
-                _direct_call(
+                responses_wire_call(body,
                     "submit_dynamic_draft",
                     disposition="post",
                     content="退潮时叶片反向旋转照样发电，这种双向借力的设计真干脆。",
@@ -826,8 +819,8 @@ async def test_manual_operator_topic_stage2_recovery_and_rule_wait_diagnostics(b
 
     # Only 3 calls total: Stage 1 (ok) -> Stage 2 (ConnectError) -> Resumed Stage 2 (ok). Stage 1 NOT re-run!
     assert len(recovery_calls) == 3
-    assert "submit_dynamic_draft" in {t["name"] for t in recovery_calls[2]["tools"]}
-    assert DYNAMIC_EDITORIAL_TOOL["name"] not in {t["name"] for t in recovery_calls[2]["tools"]}
+    assert "submit_dynamic_draft" in responses_wire_actions(recovery_calls[2])
+    assert DYNAMIC_EDITORIAL_TOOL["name"] not in responses_wire_actions(recovery_calls[2])
     assert resumed["decision"]["post_id"] is not None
     assert resumed["decision"]["reason"] == "叶片反向旋转的物理反差很有趣"
 
@@ -879,6 +872,76 @@ async def test_source_revocation_between_stage1_and_stage2_aborts_draft(browsing
     assert dynamics.store.one("SELECT COUNT(*) AS n FROM dynamic_posts")["n"] == 0
 
 
+def test_editorial_topic_switch_remains_reviewable_and_watch_projection_equivalent():
+    data = {"action": "post", "source_ids": ["memory:2"],
+            "editorial_decision": {"decision": "draft", "source_ids": ["memory:1"]}}
+    sources = [{"id": "memory:1"}, {"id": "memory:2"}]
+    assert editorial_alignment_review(data, sources)
+    assert editorial_alignment_review(data | {"source_ids": ["memory:1", "memory:2"]}, sources) is None
+    watched = {"id": f"video:{BV1}", "type": "watched_video", "video": {"bvid": BV1}}
+    projection = {"id": f"watch:{BV1}", "type": "closeout_event", "event_kind": "watched_video",
+                  "reference": {"resource": BV1}}
+    assert editorial_alignment_review(data | {"source_ids": [watched["id"]], "editorial_decision": {
+        "decision": "draft", "source_ids": [projection["id"]]}}, [watched, projection]) is None
+
+
+async def test_native_completed_draft_saved_if_admission_closes_at_response(browsing):
+    dynamics, char = _configure_dynamics(browsing, auto_publish=True)
+    mem_id = public_memory(dynamics, "窗台上的纸船被海风吹翻了一次。")
+    sid = f"memory:{mem_id}"
+    calls = []
+    body = "窗台上的纸船被海风吹翻了一次。想给它折个压住角的小船底。"
+
+    def handle_response(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return _ok_response([_choose_action("decide_dynamic_editorial", decision="draft", reason="小插曲",
+                source_ids=[sid], angle="纸船折角", opening_approach="daily_moment", next_evaluation_seconds=1800)])
+        dynamics.operations.configure({"enabled": False})
+        return _ok_response([responses_wire_call(calls[-1], "submit_dynamic_draft", content=body, disposition="post",
+            sources=[{"source_id": sid, "source_excerpt": "纸船被海风吹翻了一次", "caption_excerpt": "纸船被海风吹翻了一次"}])])
+
+    client = await _attach_wire_client(browsing, handle_response)
+    try:
+        decision = await dynamics.evaluate(manual=False)
+    finally:
+        await client.close()
+    assert len(calls) == 2
+    assert decision["post_id"]
+    assert dynamics._post(decision["post_id"])["content"] == body
+    assert dynamics._post(decision["post_id"])["status"] == "pending_review"
+
+
+@pytest.mark.parametrize("close_after", [1, 2])
+async def test_structured_admission_checked_between_requests_but_completed_draft_retained(browsing, monkeypatch, close_after):
+    dynamics, _ = _configure_dynamics(browsing, auto_publish=True)
+    mem_id = public_memory(dynamics, "窗台上的纸船被海风吹翻了一次。")
+    sid = f"memory:{mem_id}"
+    monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
+    monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
+    calls = []
+    body = "纸船被海风吹翻了一次。给它折个压住角的小船底。"
+
+    async def generate(messages, schema, *, max_tokens):
+        calls.append(schema)
+        if len(calls) == close_after:
+            dynamics.operations.configure({"enabled": False})
+        if len(calls) == 1:
+            return {"decision": "draft", "reason": "小插曲", "source_ids": [sid], "angle": "纸船折角",
+                    "opening_approach": "daily_moment", "next_evaluation_seconds": 1800}
+        return {"action": "post", "reason": "纸船故事", "content": body, "source_ids": [sid],
+                "points": [{"text": "纸船被海风吹翻了一次", "source_ids": [sid]}], "next_evaluation_seconds": 1800}
+
+    monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", generate)
+    decision = await dynamics.evaluate(manual=False)
+    assert len(calls) == close_after
+    if close_after == 1:
+        assert decision["post_id"] is None
+    else:
+        assert dynamics._post(decision["post_id"])["content"] == body
+        assert dynamics._post(decision["post_id"])["status"] == "pending_review"
+
+
 async def test_stage2_can_still_abort_after_stage1_draft_and_closeout_can_silence_in_one_call(browsing):
     dynamics, char = _configure_dynamics(browsing, auto_publish=True)
     excerpt = "海湾灯塔的棱镜靠水银槽承重"
@@ -904,7 +967,7 @@ async def test_stage2_can_still_abort_after_stage1_draft_and_closeout_can_silenc
                 ]
             )
         return _ok_response(
-            [_direct_call("skip_reply", reason="no_interest", explanation="落笔时觉得视角还不够完整，先不发")]
+            [responses_wire_call(calls[-1], "skip_reply", reason="no_interest", explanation="落笔时觉得视角还不够完整，先不发")]
         )
 
     c1 = await _attach_wire_client(browsing, handle_abort)

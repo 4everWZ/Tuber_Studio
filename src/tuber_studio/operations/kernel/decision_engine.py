@@ -17,7 +17,12 @@ from ...persona.context.message_builder import SYSTEM_RULES
 from ...persona.memory.projection import automatic_public_memory
 from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
-from .comment_evidence import cited_video_segments, comment_material, comment_video_context
+from .comment_evidence import (
+    cited_video_segments,
+    comment_material,
+    comment_video_context,
+    contribution_review_materials,
+)
 from .comment_topics import TOPIC_INSTRUCTION, topic_history
 from .control import social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
@@ -832,7 +837,15 @@ class ResponseEngine:
                     with GenerationMeter(self.browsing.repo, row["id"]):
                         return await self._channel("generate_contribution_review")(self.browsing.runtime, packet)
 
-            return await self._channel("apply_public_turn")(turn, response, reviewer=reviewer)
+            # The reviewer must know what was actually read, including a literal
+            # empty set when the only evidence is the incoming comment.
+            observed = list(context.get("video_context", {}).get("segments", ()))
+            if material:
+                observed.extend(cited_video_segments(material, response.evidence_ids))
+            sources = contribution_review_materials(observed, comment_materials)
+            service, params, dynamic = turn
+            return await self._channel("apply_public_turn")((service, params | {"source_materials": sources}, dynamic),
+                                                            response, reviewer=reviewer)
 
         if self._use_native_multiturn() and not (allow_comment_like or allow_comment_dislike or dynamic_source):
             if comment_reply:

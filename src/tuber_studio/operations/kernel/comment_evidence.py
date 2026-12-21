@@ -108,6 +108,26 @@ def material_evidence_segments(materials):
     return segments
 
 
+def contribution_review_materials(video_segments, comment_materials):
+    """Project the same bounded, observed public sources into either contribution reviewer."""
+    videos = {item["id"]: item for item in video_segments if item.get("id")}
+    attachments = []
+    for item in comment_materials or ():
+        excerpts = material_evidence_segments([item])
+        if excerpts:
+            attachments.append({"kind": item.get("kind", ""), "coverage": item.get("coverage"),
+                                "excerpts": [segment["text"][:800] for segment in excerpts[:4]]})
+            if len(attachments) == 8:
+                break
+    return {
+        "video_segments": [
+            {key: item[key] for key in ("id", "cid", "part", "start", "end", "source_label") if key in item}
+            | {"text": str(item.get("text") or "")[:800]} for item in list(videos.values())[:8]
+        ],
+        "attachments": attachments,
+    }
+
+
 def matches_comment_evidence(value, thread, video_context, extra=()):
     """Only an observed comment, excerpt or successful video tool result can supply an anchor."""
     value = str(value or "").strip()
