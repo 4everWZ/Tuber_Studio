@@ -229,6 +229,7 @@ class HeartbeatService:
         topic: str,
         *,
         bvid: str | None = None,
+        resource_key: str | None = None,
         bypass_cooldown: bool = False,
         character_id: str | None = None,
         account_id: str | None = None,
@@ -240,11 +241,11 @@ class HeartbeatService:
         now = float(self._clock())
         cid = str(character_id if character_id is not None else (self._current_character().get("id") or ""))
         aid = str(account_id if account_id is not None else ((self._last_snapshot or {}).get("account_id") or ""))
-        dedup_suffix = bvid or content_hash(cleaned_query)[:12]
+        dedup_suffix = resource_key or bvid or content_hash(cleaned_query)[:12]
         dedup_key = f"curiosity:{dedup_suffix}"
         policy = self.policy()
         if (
-            bvid
+            (resource_key or bvid)
             and not bypass_cooldown
             and policy.hot_topic_dedup_seconds > 0
             and self.state_store.is_dedup_active(cid, aid, dedup_key, now=now)
@@ -739,6 +740,7 @@ class HeartbeatService:
                     research = await self.research_topic(
                         query,
                         bvid=hot.payload.get("bvid"),
+                        resource_key=hot.dedup_key.removeprefix("hot_topic:"),
                         bypass_cooldown=bypass_cooldown,
                         character_id=char_id,
                         account_id=account_id,
@@ -747,7 +749,7 @@ class HeartbeatService:
                         suppressions.append({
                             "at": now,
                             "reason": "persisted_dedup",
-                            "dedup_key": f"curiosity:{hot.payload.get('bvid') or ''}",
+                            "dedup_key": f"curiosity:{hot.dedup_key.removeprefix('hot_topic:')}",
                             "kind": "curiosity_research",
                             "detail": query,
                         })

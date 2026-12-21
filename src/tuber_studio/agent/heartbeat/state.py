@@ -691,34 +691,43 @@ def evaluate_snapshot(
 
     hot_events: list[HeartbeatEvent] = []
     for topic in snapshot.get("hot_topics") or ():
-        bvid = str(topic.get("bvid") or "").strip()
-        if not bvid or (not topic.get("popular") and not topic.get("summary")):
+        if not isinstance(topic, dict) or not (topic.get("popular") or topic.get("summary")):
             continue
-        dedup_key = f"hot_topic:{bvid}"
+        bvid = str(topic.get("bvid") or "").strip()
+        channel = str(topic.get("channel_id") or "").strip()
+        resource = str(topic.get("resource_id") or bvid).strip()
+        # Preserve existing BV cooldowns. Other sources must specify public scope and origin.
+        if (not resource or (not channel and not bvid)
+                or topic.get("scope", "" if channel else "public") != "public"):
+            continue
+        key = content_hash([channel, resource]) if channel else bvid
+        dedup_key = f"hot_topic:{key}"
         if not bypass_cooldown and state_store.is_dedup_active(character_id, account_id, dedup_key, now=now):
             suppressions.append({
                 "at": now,
                 "reason": "persisted_dedup",
                 "dedup_key": dedup_key,
                 "kind": "hot_topic",
-                "detail": f"bvid={bvid}",
+                "detail": f"resource={key}",
             })
             continue
-        title = str(topic.get("title") or bvid)[:120]
+        title = str(topic.get("title") or resource)[:120]
         hot_events.append(
             HeartbeatEvent(
                 kind="hot_topic",
                 source="discovery",
                 dedup_key=dedup_key,
                 severity="info",
-                title=f"刚刷到个有意思的视频：{title}",
-                summary=str(topic.get("summary") or f"刚看了《{title}》，觉得这个话题挺有意思。")[:300],
+                title=title,
+                summary=str(topic.get("summary") or title)[:300],
                 payload={
-                    "bvid": bvid,
+                    **({"bvid": bvid} if bvid else {}),
+                    **({"channel_id": channel, "resource_id": resource} if channel else {}),
+                    "source_kind": str(topic.get("source_kind") or "discovered"),
                     "title": title,
                     "tags": list(topic.get("tags") or ())[:6],
                     "popular": bool(topic.get("popular")),
-                    "url": topic.get("url") or f"https://www.bilibili.com/video/{bvid}",
+                    "url": topic.get("url") or "",
                 },
                 created_at=now,
             )

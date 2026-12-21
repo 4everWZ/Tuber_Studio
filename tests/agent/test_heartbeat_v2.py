@@ -102,6 +102,9 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
         async def fake_fetch(url: str):
             return {"url": url, "title": "本地 AI 吐槽实测", "excerpt": "关于本地 Jetson 视频吐槽的公开实测资料。"}
 
+        async def choose_share(messages, character):
+            return "本地跑模型的实测，竟然有专门的文档。"
+
         hot = [{"bvid": BV, "title": "本地 Jetson 视频吐槽实测", "tags": ["Jetson"], "popular": True}]
         snap = _make_snapshot(hot_topics=hot)
 
@@ -109,6 +112,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
             runtime,
             store,
             clock=lambda: clock_now[0],
+            brief_generator=choose_share,
             web_search_fn=fake_search,
             web_fetch_fn=fake_fetch,
         )
@@ -125,6 +129,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
             runtime,
             store,
             clock=lambda: clock_now[0],
+            brief_generator=choose_share,
             web_search_fn=fake_search,
             web_fetch_fn=fake_fetch,
         )
@@ -1220,3 +1225,33 @@ def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default
         assert len(bridge.sent.get("qq", [])) == 2, "must stop after bounded max_reminders"
 
     asyncio.run(scenario())
+
+
+async def test_discovery_share_is_public_origin_scoped_and_needs_private_decision(store):
+    from tuber_studio.agent.heartbeat.proactive_routing import compose_owner_brief
+    from tuber_studio.agent.heartbeat.state import HeartbeatStateStore, evaluate_snapshot
+
+    history = HeartbeatStateStore(store)
+    material = {"title": "灯光", "summary": "停顿一拍", "resource_id": "42", "scope": "public"}
+    topics = [material | {"channel_id": name} for name in ("gallery", "lecture")]
+    topics.append(material | {"scope": "private", "channel_id": "chat"})
+    topics.append({"resource_id": "42", "channel_id": "unknown", "popular": True})
+    scope = dict(character_id="role", account_id="actor", now=100.0, bypass_cooldown=False)
+
+    def candidates():
+        return evaluate_snapshot(history, _make_snapshot(hot_topics=topics), {}, **scope)["hot_events"]
+
+    first, second = candidates()
+    assert first.dedup_key != second.dedup_key
+    assert first.title == "灯光" and first.summary == "停顿一拍" and not first.payload["url"]
+    history.record_dedup("role", "actor", first.dedup_key, kind="hot_topic", ttl_seconds=60, now=100)
+    assert [e.payload["channel_id"] for e in candidates()] == ["lecture"]
+    seen = []
+
+    async def choose(messages, char):
+        seen.append(messages[-1]["content"])
+        return "静默"
+
+    assert not await compose_owner_brief(None, store.character(), [first], [], allow_silence=True, brief_generator=choose)
+    assert "discovered" in seen[0] and "刚刷到" not in seen[0]
+    assert not await compose_owner_brief(None, store.character(), [first], [], allow_silence=True)
