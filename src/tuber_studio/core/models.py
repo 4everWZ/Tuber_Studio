@@ -72,6 +72,7 @@ class Event(BaseModel):
 
 class InteractionSignals(StrictModel):
     novelty: bool | None = None
+    correction: bool = Field(default=False, description="对方是否对具体事实、步骤或数值提出了明确纠错")
     emotion_changed: bool = False
     question: bool | None = None
     pending: bool = False
@@ -88,6 +89,8 @@ class InteractionSignals(StrictModel):
     expression_pattern: str = Field(default="", max_length=100)
     appreciation: str = Field(default="", max_length=180, description="选择点赞时，原内容本身值得认可的具体原因")
     appreciation_quote: str = Field(default="", max_length=180, description="点赞对象原文中支持认可理由的连续片段")
+    disapproval: str = Field(default="", max_length=180, description="选择点踩时，原内容本身存在事实错误、误导或不当之处的具体原因")
+    disapproval_quote: str = Field(default="", max_length=180, description="点踩对象原文中支持反对理由的连续片段")
 
 
 class Reply(BaseModel):

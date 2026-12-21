@@ -36,12 +36,55 @@ _ACK = re.compile(
     r"哈{2,}|笑死我了|ok(?:ay)?|yes|yep|thanks?|agreed|exactly)+"
 )
 _QUESTION = re.compile(r"[?？]|(?:吗|么|呢|嘛|如何|怎么回事|为什么|怎么样|多少|谁|在哪)[。！!…\s]*$")
+_BARE_FOLLOWUP = re.compile(
+    r"(?:那|所以|不过|可是|但是|话说)?(?:你|您)?(?:"
+    r"觉得(?:呢|怎么样|如何|对吗|对不对|行吗|可以吗|好不好|是不是|好吗)|"
+    r"怎么(?:看|想|说|样)(?:呢|呀|啊)?|"
+    r"说(?:呢|是吧|对吧|是不是|对不对)|"
+    r"同意吗|认同吗|赞同吗|"
+    r"是(?:不是|吧|吗)|对(?:不对|吧|吗)|"
+    r"真的吗|不会吧|还有(?:吗|呢)|然后呢|怎么样|行吗|可以吗|好不好"
+    r")(?:呀|啊|呢|吧|嘛)?"
+)
+_CORRECTION_TEXT = re.compile(
+    r"(?:写反|说反|记反|搞反|弄反|看反|写错|说错|记错|算错|标错|弄错|搞错|看错)了?|"
+    r"其实(?:是|应该)|实际(?:上是|为)|应该(?:先|是)|不是.{1,16}(?:而是|是)"
+)
+_WARY_TIERS = frozenset({"HOSTILE", "WARY"})
 
 
 def _ack(text: str) -> bool:
     normalized = _normalized(text)
     return bool(_ACK.fullmatch(normalized)) or (
         not normalized and bool(text.strip()) and any(unicodedata.category(ch) == "So" for ch in text)
+    )
+
+
+def _bare_followup(text: str) -> bool:
+    normalized = _normalized(text)
+    return bool(normalized and _BARE_FOLLOWUP.fullmatch(normalized))
+
+
+def _is_wary(relationship) -> bool:
+    if isinstance(relationship, dict):
+        raw_tier = str(relationship.get("tier") or "").strip().upper()
+        if raw_tier:
+            return raw_tier in _WARY_TIERS
+    elif isinstance(relationship, str):
+        return relationship.strip().upper() in _WARY_TIERS
+    return False
+
+
+def _is_correction(signal: InteractionSignals, text: str, *, addressed: bool) -> bool:
+    if _ack(text) or _bare_followup(text) or signal.relevant is False:
+        return False
+    if signal.correction:
+        return bool(addressed or signal.contribution.strip() or signal.evidence.strip())
+    return bool(
+        signal.novelty is True
+        and signal.contribution.strip()
+        and signal.evidence.strip()
+        and _CORRECTION_TEXT.search(text)
     )
 
 
@@ -57,10 +100,13 @@ PUBLIC_CONTRIBUTION_REVIEW = (
 )
 
 
-def _continuation(signal, text, history, relationship, pending):
+def _continuation(signal, text, history, relationship, pending, *, correction=False):
     """A confirmed parent distinguishes reciprocal riffing from a fresh contribution elsewhere."""
     parent = next((h for h in history if isinstance(h, dict) and h.get("parent")), None)
-    if (not parent or pending or signal.pending or signal.resolved or signal.question or _QUESTION.search(text)
+    substantive_question = bool(
+        (signal.question or _QUESTION.search(text)) and not _bare_followup(text)
+    )
+    if (not parent or pending or signal.pending or signal.resolved or correction or substantive_question
             or signal.emotion_changed or is_familiar(relationship)):
         return ""
     pattern = _normalized(signal.expression_pattern)
@@ -78,6 +124,15 @@ def public_appreciation(signals, target_text):
     quote = signal.appreciation_quote.strip()
     if signal.appreciation.strip() and quote and quote in target_text:
         return signal.appreciation.strip()
+    return ""
+
+
+def public_disapproval(signals, target_text):
+    """An explicit reason and an exact quotation of the item being disliked."""
+    signal = InteractionSignals.model_validate(signals or {})
+    quote = signal.disapproval_quote.strip()
+    if signal.disapproval.strip() and quote and quote in target_text:
+        return signal.disapproval.strip()
     return ""
 
 
@@ -134,6 +189,7 @@ class Interaction:
         """Only authorized public points may be recalled across discussion threads."""
         pair = _key(channel, account, character, thread, actor)
         last = self.ledger.last(pair)
+        silence_streak = self.ledger.silence_streak(pair)
         relation = relationship or {}
         state = world or {}
         habits = self.ledger.habits(account, character)
@@ -158,8 +214,19 @@ class Interaction:
                 else {}
             ),
             "pending": bool(pending or self.ledger.has_pending(pair)),
-            "previously_closed": last.get("action") in {"silence", "meme", "like"},
+            "previously_closed": last.get("action") in {"silence", "meme", "like", "dislike"},
+            **({"prior_silence_count": silence_streak} if silence_streak else {}),
             "relationship_stage": relation.get("stage", "") if isinstance(relation, dict) else "",
+            **(
+                {"relationship_tier": relation["tier"]}
+                if isinstance(relation, dict) and relation.get("tier")
+                else {}
+            ),
+            **(
+                {"relationship_cues": list(relation["cues"][:4])}
+                if isinstance(relation, dict) and relation.get("cues")
+                else {}
+            ),
             **(
                 {"current_emotion": relation["current_emotion"]}
                 if isinstance(relation, dict) and relation.get("current_emotion")
@@ -184,12 +251,14 @@ class Interaction:
                 or not signal.novelty or not signal.contribution):
             return False
         context = self.context(**turn)
+        correction = _is_correction(signal, turn["text"], addressed=context["addressed"])
         if (signal.pending or signal.resolved or context["pending"]
+                or (correction and (context["addressed"] or signal.evidence.strip()))
                 or (signal.emotion_changed and is_familiar(turn.get("relationship")))
-                or (context["addressed"] and _QUESTION.search(turn["text"]))):
+                or (context["addressed"] and _QUESTION.search(turn["text"]) and not _bare_followup(turn["text"]))):
             return False
         followup = _continuation(signal, turn["text"], turn.get("history", ()), turn.get("relationship"),
-                                 context["pending"])
+                                 context["pending"], correction=correction)
         if followup:
             return followup == "review"
         overlap = ambiguous_overlap(reply, turn["text"], signal.contribution) or any(
@@ -265,42 +334,58 @@ class Interaction:
             last = self.ledger.last(pair, topic, excluding=exclude_decision) if topic and topic != previous.get("topic") else previous
             topic = topic or last.get("topic") or _key(pair)
             prior = self.ledger.has_pending(pair, topic, excluding=exclude_decision)
-            outstanding = bool(pending or signal.pending or (prior and (defer or not signal.resolved)))
             if participation:
                 addressed = participation in ("direct", "own")
             uninvited = participation in ("discussion", "unknown")
             speech = proposed in ("reply", "reply_meme")
+            previously_closed = previous.get("action") in ("silence", "like", "dislike", "meme")
+            bare_followup = _bare_followup(text)
+            correction = _is_correction(signal, text, addressed=addressed)
             duplicate_point = repeated_expression(reply, signal, history) if resource and speech else ""
             measurements = reported_measurements(reply, signal) if resource and speech else None
-            echo = resource and speech and same_point(reply, text, measurements=measurements)
+            echo = resource and speech and not correction and same_point(reply, text, measurements=measurements)
             addition = bool(
                 signal.contribution.strip()
-                and not same_point(signal.contribution, text, measurements=measurements)
+                and (correction or not same_point(signal.contribution, text, measurements=measurements))
                 and not echo
             )
-            independent = addition and signal.novelty is True
-            question = signal.question if signal.question is not None else bool(_QUESTION.search(text))
+            independent = (addition and signal.novelty is True) or (correction and bool(signal.contribution.strip() or signal.evidence.strip() or addressed))
+            raw_question = signal.question if signal.question is not None else bool(_QUESTION.search(text))
+            rephrased_followup = bool(
+                not (prior or pending or signal.pending or correction or signal.emotion_changed)
+                and (
+                    (bare_followup and bool(previous or history) and not independent)
+                    or (previously_closed and signal.novelty is False and not independent)
+                )
+            )
+            question = False if rephrased_followup else raw_question
             ack = signal.acknowledgement if signal.acknowledgement is not None else _ack(text)
             repeated = last.get("incoming") == incoming or any(
                 isinstance(old, str) and old and _normalized(old) and _normalized(old) == _normalized(text)
                 for old in history or ()
             )
-            fresh = question or signal.emotion_changed or signal.novelty is True
+            fresh = question or correction or signal.emotion_changed or signal.novelty is True
             desire = signal.desire
             if desire is None and isinstance(world, dict):
                 desire = world.get("expression_desire")
             familiar = is_familiar(relationship)
-            reason = "有新的问题或变化" if fresh else "结合当前关系和话题继续"
+            wary = _is_wary(relationship)
+            resolved_by_silence = proposed == "silence" and signal.resolved and not signal.pending and not pending
+            outstanding = bool(
+                pending or signal.pending or (prior and not resolved_by_silence and (defer or not signal.resolved))
+            )
+            reason = "有新的问题、纠错或变化" if fresh else "结合当前关系和话题继续"
             choice = proposed
             target_text = text if reaction_text is None else reaction_text
             appreciation = public_appreciation(signal, target_text) if proposed == "like" else ""
-            followup = (_continuation(signal, text, history, relationship, outstanding or prior)
+            disapproval = public_disapproval(signal, target_text) if proposed == "dislike" else ""
+            followup = (_continuation(signal, text, history, relationship, outstanding or prior, correction=correction)
                         if resource and participation == "direct" and reaction_text is None else "")
             if proposed == "silence":
                 reason = "还有待跟进的事项，本次先听" if outstanding else "本次自然收尾"
             elif proposed not in set(allowed):
                 choice, reason = "silence", "当前账号或位置未授权该动作"
-            elif followup == "close" and (speech or proposed == "like"):
+            elif followup == "close" and (speech or proposed in ("like", "dislike")):
                 choice, reason = "silence", "已回应过同一表达，当前只是顺着对方继续附和"
             elif (proposed == "like" and resource and participation
                   and not appreciation):
@@ -309,6 +394,13 @@ class Interaction:
                 choice, reason = "silence", "本次没有认可意愿或与目标无关"
             elif proposed == "like" and resource and participation and _ack(target_text) and not fresh:
                 choice, reason = "silence", "简短附和无需额外点赞"
+            elif (proposed == "dislike" and resource and participation
+                  and not disapproval):
+                choice, reason = "silence", "没有独立、可定位的点踩依据"
+            elif proposed == "dislike" and participation and (desire == 0 or signal.relevant is False):
+                choice, reason = "silence", "本次没有反对意愿或与目标无关"
+            elif proposed == "dislike" and resource and participation and _ack(target_text) and not fresh:
+                choice, reason = "silence", "简短附和无需额外点踩"
             elif speech and review is not None and not review.supported:
                 choice, reason = "silence", review.reason
             elif duplicate_point:
@@ -317,8 +409,17 @@ class Interaction:
                 choice, reason = "silence", "对方在与别人交谈"
             elif speech and participation and (signal.relevant is False or desire == 0):
                 choice, reason = "silence", "与当前话题无关" if signal.relevant is False else "本次没有表达意愿"
+            elif speech and rephrased_followup:
+                choice, reason = "silence", "本楼话题已收尾，换词追问无需再接"
+            elif speech and wary and uninvited and not (correction or prior or pending) and (desire is None or desire < 0.5):
+                choice, reason = "silence", "结合既往摩擦，本次暂不主动介入"
             elif (
-                speech and uninvited and not (prior or pending)
+                speech and wary and previously_closed
+                and not (question or correction or prior or pending or (desire is not None and desire >= 0.7))
+            ):
+                choice, reason = "silence", "结合既往摩擦且话题已收尾，本次保持沉默"
+            elif (
+                speech and uninvited and not (prior or pending or correction)
                 and reuses_fragments(
                     reply, text, measurements=measurements,
                     contribution=signal.contribution if not familiar else "",
@@ -342,7 +443,7 @@ class Interaction:
             elif (
                 not addressed
                 and not (uninvited and independent)
-                and proposed != "like"
+                and proposed not in ("like", "dislike")
                 and (
                     signal.relevant is False
                     or (
@@ -357,7 +458,7 @@ class Interaction:
             elif not fresh and ack and _ack(reply) and proposed in ("reply", "reply_meme"):
                 choice, reason = "silence", "相互附和没有推进话题"
             elif (
-                speech and resource and addressed and not (question or outstanding or signal.emotion_changed)
+                speech and resource and addressed and not (question or correction or outstanding or signal.emotion_changed)
                 and (echo or (previous and not independent))
             ):
                 # A new topic label alone cannot reopen a closed exchange. Initial direct
@@ -368,7 +469,7 @@ class Interaction:
             elif (
                 not outstanding
                 and not fresh
-                and (repeated or (ack or signal.novelty is False) and last.get("action") in ("like", "meme"))
+                and (repeated or (ack or signal.novelty is False) and last.get("action") in ("like", "dislike", "meme"))
             ):
                 choice, reason = "silence", "同一话题没有新进展"
             elif (
@@ -380,18 +481,35 @@ class Interaction:
                 choice, reason = "silence", "已收到对方的回应，无需再接一句"
             elif proposed == "like" and resource and participation:
                 reason = appreciation
+            elif proposed == "dislike" and resource and participation:
+                reason = disapproval
+            elif proposed == "dislike":
+                reason = "用点踩表达反对"
             elif proposed in ("like", "meme"):
                 reason = "用轻量回应收尾"
             elif outstanding:
                 reason = "继续处理未答问题或约定"
-            # Never mark a proposed action as delivered. A question that received no answer
-            # stays visible on later turns. Only an explicit resolution clears prior obligations.
+            # Never mark a proposed action as delivered. A substantive question that received
+            # no answer stays visible on later turns. Bare follow-ups in closed exchanges do
+            # not fabricate pending obligations. Only an explicit resolution clears prior obligations.
             answers = choice in ("reply", "reply_meme")
-            due = bool(signal.pending or (question and addressed and (defer or not answers)))
+            due = bool(
+                signal.pending
+                or (
+                    question
+                    and addressed
+                    and not (previously_closed and signal.relevant is False)
+                    and (defer or not answers)
+                )
+            )
             settles = 0
             if answers and not signal.pending:
                 settles = 2 if signal.resolved else 1
-            waiting = bool(outstanding or due or (prior and not settles and (defer or not signal.resolved)))
+            elif resolved_by_silence:
+                settles = 2
+            waiting = bool(
+                outstanding or due or (prior and not settles and (defer or not signal.resolved))
+            )
             result = Outcome(
                 id=identity,
                 action=choice,
@@ -399,7 +517,7 @@ class Interaction:
                 pending=waiting,
                 reopened=bool(
                     fresh
-                    and previous.get("action") in ("silence", "like", "meme")
+                    and previous.get("action") in ("silence", "like", "dislike", "meme")
                     and choice in ("reply", "reply_meme")
                 ),
             )
@@ -415,8 +533,10 @@ class Interaction:
                     due,
                     settles,
                     reply if resource and answers else "",
-                    signal.model_copy(update={"question": question, "pending": bool(outstanding or signal.pending)}),
+                    signal.model_copy(
+                        update={"question": question, "correction": correction, "pending": bool(outstanding or signal.pending)}
+                    ),
                 )
-                if not defer and settles:
+                if (not defer and settles) or resolved_by_silence:
                     self.confirm(identity)
             return result

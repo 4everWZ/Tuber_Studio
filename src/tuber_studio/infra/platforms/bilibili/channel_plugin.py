@@ -158,6 +158,7 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
         profile = self.visual_profile()
         caps = account_comment_capabilities(self._store, account_id)
         profile.supports_like = bool(profile.supports_like and account_id and position in {"reply", "dynamic_reply"})
+        profile.supports_dislike = False
         if not account_id or position != "video_top_level" or not caps["comment_image_allowed"]:
             profile.max_attachments = 0
         if not caps["comment_gif_allowed"]:
