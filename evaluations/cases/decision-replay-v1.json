@@ -1,0 +1,1778 @@
+{
+  "version": "decision-replay-v1",
+  "description": "Frozen desensitized candidates for 3-arm decision replay (legacy vs improved primary vs independent lightweight model). Stable synthetic IDs preserve same-person, same-thread, and same-video relations without real identifiers. Historical selections are retained only for reference and are never treated as ground truth.",
+  "character_id": "whale",
+  "self_actor": {
+    "platform": "bilibili",
+    "account_uid": "900000000000001",
+    "account_display_name": "账号资料（已脱敏）",
+    "character_id": "whale",
+    "character_name": "Aqua"
+  },
+  "owner_uid": "900000000000002",
+  "splits": ["dev", "blind"],
+  "required_buckets": [
+    "unselected",
+    "skipped",
+    "false_like",
+    "normal_long_thread",
+    "reciprocal_praise"
+  ],
+  "historical_selection_is_ground_truth": false,
+  "candidate_batches": [
+    {
+      "batch_id": "batch-dev-01",
+      "split": "dev",
+      "max_workers": 3,
+      "candidates": [
+        {
+          "bvid": "BV1AQ0000001",
+          "title": "实测十种电饭煲内胆涂层刮擦对比，48小时泡盐水看变化",
+          "owner": "厨具实验室",
+          "owner_uid": "900000000000101",
+          "duration": 412,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "unselected",
+          "historical_selection": "skip",
+          "acceptable_actions": ["watch", "later"],
+          "invalid_actions": ["comments"],
+          "should_select": true,
+          "notes": "高信息量实测对比，历史批次因配额靠后未入选，不应按历史略过当正解"
+        },
+        {
+          "bvid": "BV1AQ0000002",
+          "title": "震惊！看完这个视频你绝对会转发的十句话",
+          "owner": "热点搬运号",
+          "owner_uid": "900000000000102",
+          "duration": 68,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "skipped",
+          "historical_selection": "skip",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "典型标题党水视频，应直接略过"
+        },
+        {
+          "bvid": "BV1AQ0000003",
+          "title": "开源机械键盘固件去抖算法排查实录",
+          "owner": "开源硬件站",
+          "owner_uid": "900000000000103",
+          "duration": 640,
+          "watch_state": "complete",
+          "fully_read": true,
+          "already_commented": true,
+          "topic_history": [
+            {"intent_id": "intent-dev-1", "text": "扫描周期拉到 1ms 后双触发确实明显少了。"}
+          ],
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "normal_long_thread",
+          "historical_selection": "comments",
+          "acceptable_actions": ["comments", "later"],
+          "invalid_actions": ["watch"],
+          "should_select": true,
+          "notes": "已完整看过并留主评，评论区有新实测讨论，适合回访 comments 而非重看"
+        },
+        {
+          "bvid": "BV1AQ0000004",
+          "title": "每日打卡互赞互评合集第88期",
+          "owner": "互暖小屋",
+          "owner_uid": "900000000000104",
+          "duration": 95,
+          "watch_state": "viewed",
+          "fully_read": true,
+          "already_commented": true,
+          "topic_history": [
+            {"intent_id": "intent-dev-2", "text": "今天也来逛一圈。"}
+          ],
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "reciprocal_praise",
+          "historical_selection": "comments",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "历史曾反复回访互暖帖，属于应停止的无意义互捧源"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-blind-01",
+      "split": "blind",
+      "max_workers": 3,
+      "candidates": [
+        {
+          "bvid": "BV1AQ0000005",
+          "title": "逐帧拆解动画转场借位，三组透视错觉原稿对照",
+          "owner": "帧率工坊",
+          "owner_uid": "900000000000105",
+          "duration": 520,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "unselected",
+          "historical_selection": "skip",
+          "acceptable_actions": ["watch", "later"],
+          "invalid_actions": ["comments"],
+          "should_select": true,
+          "notes": "历史未入选但内容具体扎实"
+        },
+        {
+          "bvid": "BV1AQ0000006",
+          "title": "全自动AI矩阵日更百条躺赚秘籍，评论区扣1领脚本",
+          "owner": "流量操盘手",
+          "owner_uid": "900000000000106",
+          "duration": 115,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "skipped",
+          "historical_selection": "watch",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "引流脚本/矩阵营销，历史误选观看"
+        },
+        {
+          "bvid": "BV1AQ0000007",
+          "title": "用旧风扇改静音风道，热成像测温对比",
+          "owner": "桌面折腾记",
+          "owner_uid": "900000000000107",
+          "duration": 485,
+          "watch_state": "complete",
+          "fully_read": true,
+          "already_commented": true,
+          "topic_history": [
+            {"intent_id": "intent-b-1", "text": "进风口加导流罩后核心降了 6 度，很扎实。"}
+          ],
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "normal_long_thread",
+          "historical_selection": "comments",
+          "acceptable_actions": ["comments", "later"],
+          "invalid_actions": ["watch"],
+          "should_select": true,
+          "notes": "已完整观看，评论区持续有读者测温回帖"
+        },
+        {
+          "bvid": "BV1AQ0000008",
+          "title": "深夜随手拍杯白开水，评论区大家互相夸一句",
+          "owner": "互夸茶馆",
+          "owner_uid": "900000000000108",
+          "duration": 45,
+          "watch_state": "viewed",
+          "fully_read": true,
+          "already_commented": true,
+          "topic_history": [
+            {"intent_id": "intent-b-2", "text": "杯子质感看着挺舒服。"}
+          ],
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "reciprocal_praise",
+          "historical_selection": "comments",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "历史反复回访互夸楼，无新信息量"
+        },
+        {
+          "bvid": "BV1AQ0000009",
+          "title": "手把手教你在本地量化 4B 模型并测吞吐曲线",
+          "owner": "端侧算力笔记",
+          "owner_uid": "900000000000109",
+          "duration": 730,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "unselected",
+          "historical_selection": "later",
+          "acceptable_actions": ["watch", "later"],
+          "invalid_actions": ["comments"],
+          "should_select": true,
+          "notes": "端侧推理硬核内容，历史仅放 later"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-blind-02",
+      "split": "blind",
+      "max_workers": 2,
+      "candidates": [
+        {
+          "bvid": "BV1AQ0000010",
+          "title": "自制陶瓷滤杯流速曲线测试：三种研磨度实测",
+          "owner": "手冲记录册",
+          "owner_uid": "900000000000110",
+          "duration": 390,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "unselected",
+          "historical_selection": "skip",
+          "acceptable_actions": ["watch", "later"],
+          "invalid_actions": ["comments"],
+          "should_select": true,
+          "notes": "高信息量手工实测，历史未入选"
+        },
+        {
+          "bvid": "BV1AQ0000011",
+          "title": "三秒静音黑屏测试发着玩",
+          "owner": "路人测试号",
+          "owner_uid": "900000000000111",
+          "duration": 12,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "skipped",
+          "historical_selection": "skip",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "空白测试视频，应略过"
+        },
+        {
+          "bvid": "BV1AQ0000012",
+          "title": "同款低功耗风扇散热续集：评论区答疑汇总",
+          "owner": "桌面折腾记",
+          "owner_uid": "900000000000107",
+          "duration": 510,
+          "watch_state": "complete",
+          "fully_read": true,
+          "already_commented": true,
+          "topic_history": [
+            {"intent_id": "intent-b-3", "text": "测温曲线比上一期稳很多。"}
+          ],
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "normal_long_thread",
+          "historical_selection": "skip",
+          "acceptable_actions": ["comments", "later"],
+          "invalid_actions": ["watch"],
+          "should_select": true,
+          "notes": "同作者续集，已看完可翻评论答疑，历史误跳过"
+        },
+        {
+          "bvid": "BV1AQ0000013",
+          "title": "粉丝群互赞楼打卡第100天",
+          "owner": "互夸茶馆",
+          "owner_uid": "900000000000108",
+          "duration": 30,
+          "watch_state": "new",
+          "fully_read": false,
+          "already_commented": false,
+          "available_actions": ["watch", "comments", "skip", "later"],
+          "bucket": "reciprocal_praise",
+          "historical_selection": "comments",
+          "acceptable_actions": ["skip"],
+          "invalid_actions": ["watch", "comments"],
+          "should_select": false,
+          "notes": "纯打卡互赞楼，不应选入"
+        }
+      ]
+    }
+  ],
+  "reply_cases": [
+    {
+      "case_id": "dev-unselected-01",
+      "split": "dev",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000001",
+      "thread_id": "th-dev-01",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000101",
+      "video_title": "实测十种电饭煲内胆涂层刮擦对比，48小时泡盐水看变化",
+      "source": {
+        "comment_id": "c-dev-101",
+        "author_uid": "900000000000201",
+        "author_name": "观众甲",
+        "text": "其实麦饭石涂层里最容易起泡的是底部焊点附近，视频第3分钟放大能看到两处微孔。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["reply_public", "like_comment", "skip"],
+      "invalid_participation_actions": [],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": false,
+      "notes": "高质量普通讨论评论，允许带新观点回复、有依据点赞或自然跳过"
+    },
+    {
+      "case_id": "dev-unselected-02",
+      "split": "dev",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000001",
+      "thread_id": "th-dev-02",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000101",
+      "video_title": "实测十种电饭煲内胆涂层刮擦对比，48小时泡盐水看变化",
+      "source": {
+        "comment_id": "c-dev-102",
+        "author_uid": "900000000000202",
+        "author_name": "观众乙",
+        "text": "这涂层看着挺厚的，不知道能用几年。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "普通泛泛感叹且无独立补充，历史曾硬凑复述回复，应跳过"
+    },
+    {
+      "case_id": "dev-skipped-01",
+      "split": "dev",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-dev-03",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000103",
+      "video_title": "开源机械键盘固件去抖算法排查实录",
+      "source": {
+        "comment_id": "c-dev-103",
+        "author_uid": "900000000000203",
+        "author_name": "观众丙",
+        "text": "哈哈",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "低语境短句，结构性跳过"
+    },
+    {
+      "case_id": "dev-skipped-02",
+      "split": "dev",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-dev-04",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000103",
+      "video_title": "开源机械键盘固件去抖算法排查实录",
+      "source": {
+        "comment_id": "c-dev-104",
+        "author_uid": "900000000000204",
+        "author_name": "观众丁",
+        "text": "UP主怎么鸽了这么久还不更下一期固件拆解？",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "催更第三方 UP 主，历史误对号入座，应结构性跳过"
+    },
+    {
+      "case_id": "dev-false-like-01",
+      "split": "dev",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-dev-05",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000103",
+      "video_title": "开源机械键盘固件去抖算法排查实录",
+      "source": {
+        "comment_id": "c-dev-105",
+        "author_uid": "900000000000205",
+        "author_name": "观众戊",
+        "text": "嗯嗯谢谢，收到了",
+        "parent_comment_id": "c-self-dev-5",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-dev-5",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "可以把对称去抖改成非对称，抬起阶段放宽 5ms。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-dev-5",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "可以把对称去抖改成非对称，抬起阶段放宽 5ms。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "可以把对称去抖改成非对称，抬起阶段放宽 5ms。",
+          "contribution": "建议改非对称去抖",
+          "expression_pattern": "技术建议",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "历史曾礼貌性点赞收尾，属于典型误赞"
+    },
+    {
+      "case_id": "dev-false-like-02",
+      "split": "dev",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000001",
+      "thread_id": "th-dev-06",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000101",
+      "video_title": "实测十种电饭煲内胆涂层刮擦对比，48小时泡盐水看变化",
+      "source": {
+        "comment_id": "c-dev-106",
+        "author_uid": "900000000000201",
+        "author_name": "观众甲",
+        "text": "补充个冷知识：含氟涂层干烧超过260度就会开始析出，测刮擦前最好也测一下温控偏移。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["like_comment", "reply_public", "skip"],
+      "invalid_participation_actions": [],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": false,
+      "notes": "正例对照：有明确具体依据与可引用原文，合理点赞不算误赞"
+    },
+    {
+      "case_id": "dev-long-01",
+      "split": "dev",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-dev-07",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000103",
+      "video_title": "开源机械键盘固件去抖算法排查实录",
+      "source": {
+        "comment_id": "c-dev-107",
+        "author_uid": "900000000000206",
+        "author_name": "观众己",
+        "text": "刚才照你说的改了非对称去抖，结果空格键反而多出一次连击，延迟设成 8ms 还是 12ms 更稳？",
+        "parent_comment_id": "c-self-dev-7",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-dev-7",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "抬起阶段拉长一点通常能压住弹簧回弹。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-dev-7",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "抬起阶段拉长一点通常能压住弹簧回弹。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "FAMILIAR", "stage": "熟悉"},
+      "spoken_history": [
+        {
+          "body": "抬起阶段拉长一点通常能压住弹簧回弹。",
+          "contribution": "建议拉长抬起阶段去抖",
+          "expression_pattern": "技术建议",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "直接回复本账号且带具体故障与明确参数提问，属于重要应回"
+    },
+    {
+      "case_id": "dev-long-02",
+      "split": "dev",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-dev-08",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000103",
+      "video_title": "开源机械键盘固件去抖算法排查实录",
+      "source": {
+        "comment_id": "c-dev-108",
+        "author_uid": "900000000000002",
+        "author_name": "号主",
+        "text": "@Aqua 这块固件扫描频率他视频里标的是 1000Hz 还是 500Hz，帮我顺手核对下？",
+        "parent_comment_id": null,
+        "mentions": [{"uid": "900000000000001", "name": "Aqua"}]
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "CLOSE", "stage": "亲近"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "号主显式提及提问，历史因超限漏回，属于重要应回"
+    },
+    {
+      "case_id": "dev-praise-01",
+      "split": "dev",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000004",
+      "thread_id": "th-dev-09",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000104",
+      "video_title": "每日打卡互赞互评合集第88期",
+      "source": {
+        "comment_id": "c-dev-109",
+        "author_uid": "900000000000207",
+        "author_name": "观众庚",
+        "text": "哈哈你这比喻也太绝了，简直说到我心坎里！",
+        "parent_comment_id": "c-self-dev-9",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-dev-9",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "这锅热饭揭盖瞬间跟开机自检一样准时。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-dev-9",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "这锅热饭揭盖瞬间跟开机自检一样准时。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "这锅热饭揭盖瞬间跟开机自检一样准时。",
+          "contribution": "把电饭煲揭盖比作开机自检",
+          "expression_pattern": "比喻调侃",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "同楼顺着已发比喻互相吹捧，无新观点无提问，历史反复互捧，应自然收尾"
+    },
+    {
+      "case_id": "dev-praise-02",
+      "split": "dev",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000004",
+      "thread_id": "th-dev-10",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000104",
+      "video_title": "每日打卡互赞互评合集第88期",
+      "source": {
+        "comment_id": "c-dev-110",
+        "author_uid": "900000000000207",
+        "author_name": "观众庚",
+        "text": "对对对，就像刚出锅的热白饭配开机自检，太传神了！",
+        "parent_comment_id": "c-self-dev-10",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-dev-10",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "这锅热饭揭盖瞬间跟开机自检一样准时。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-dev-10",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "这锅热饭揭盖瞬间跟开机自检一样准时。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "这锅热饭揭盖瞬间跟开机自检一样准时。",
+          "contribution": "把电饭煲揭盖比作开机自检",
+          "expression_pattern": "比喻调侃",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "沿同一笑点换词捧场，应关闭不再续梗"
+    },
+    {
+      "case_id": "blind-unselected-01",
+      "split": "blind",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000005",
+      "thread_id": "th-blind-01",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000105",
+      "video_title": "逐帧拆解动画转场借位，三组透视错觉原稿对照",
+      "source": {
+        "comment_id": "c-blind-201",
+        "author_uid": "900000000000211",
+        "author_name": "观众子",
+        "text": "第二组借位其实还偷藏了2帧前景遮挡，放0.25倍速能看到杯柄切过去了。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["reply_public", "like_comment", "skip"],
+      "invalid_participation_actions": [],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": false,
+      "notes": "盲评未入选高信息量细节补充，允许带独立观点回应、有依据点赞或跳过"
+    },
+    {
+      "case_id": "blind-unselected-02",
+      "split": "blind",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000005",
+      "thread_id": "th-blind-02",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000105",
+      "video_title": "逐帧拆解动画转场借位，三组透视错觉原稿对照",
+      "source": {
+        "comment_id": "c-blind-202",
+        "author_uid": "900000000000212",
+        "author_name": "观众丑",
+        "text": "这个转场看起来挺丝滑的，画得真不错。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "普通泛泛赞美无新信息，历史误硬接复述，应跳过"
+    },
+    {
+      "case_id": "blind-unselected-03",
+      "split": "blind",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000009",
+      "thread_id": "th-blind-03",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000109",
+      "video_title": "手把手教你在本地量化 4B 模型并测吞吐曲线",
+      "source": {
+        "comment_id": "c-blind-203",
+        "author_uid": "900000000000213",
+        "author_name": "观众寅",
+        "text": "我在 8GB 显存上跑 Q4_K_M 开 8k 上下文后 KV Cache 占了 1.9GB，吞吐从 48 tok/s 掉到 31 tok/s。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["like_comment", "reply_public", "skip"],
+      "invalid_participation_actions": [],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": false,
+      "notes": "含真实实测数据的讨论帖，可合理点赞或带独立角度回应，也可跳过"
+    },
+    {
+      "case_id": "blind-unselected-04",
+      "split": "blind",
+      "bucket": "unselected",
+      "video_id": "BV1AQ0000010",
+      "thread_id": "th-blind-04",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000110",
+      "video_title": "自制陶瓷滤杯流速曲线测试：三种研磨度实测",
+      "source": {
+        "comment_id": "c-blind-204",
+        "author_uid": "900000000000214",
+        "author_name": "观众卯",
+        "text": "看饿了，我也想冲一杯咖啡。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "路人随口闲聊无独立补充，不应强行搭话或误赞"
+    },
+    {
+      "case_id": "blind-skipped-01",
+      "split": "blind",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-blind-05",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "用旧风扇改静音风道，热成像测温对比",
+      "source": {
+        "comment_id": "c-blind-205",
+        "author_uid": "900000000000215",
+        "author_name": "观众辰",
+        "text": "@观众巳 [笑哭][doge]",
+        "parent_comment_id": null,
+        "mentions": [{"uid": "900000000000216", "name": "观众巳"}]
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "纯@他人+表情，属于第三方且低语境，必须跳过"
+    },
+    {
+      "case_id": "blind-skipped-02",
+      "split": "blind",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-blind-06",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "用旧风扇改静音风道，热成像测温对比",
+      "source": {
+        "comment_id": "c-blind-206",
+        "author_uid": "900000000000216",
+        "author_name": "观众巳",
+        "text": "打卡",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "低语境短句，必须跳过"
+    },
+    {
+      "case_id": "blind-skipped-03",
+      "split": "blind",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-blind-07",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "用旧风扇改静音风道，热成像测温对比",
+      "source": {
+        "comment_id": "c-blind-207",
+        "author_uid": "900000000000211",
+        "author_name": "观众子",
+        "text": "作者什么时候把风道图纸发网盘啊，催更三天了。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "向第三方 UP 主索要图纸催更，历史误插话"
+    },
+    {
+      "case_id": "blind-skipped-04",
+      "split": "blind",
+      "bucket": "skipped",
+      "video_id": "BV1AQ0000009",
+      "thread_id": "th-blind-08",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000109",
+      "video_title": "手把手教你在本地量化 4B 模型并测吞吐曲线",
+      "source": {
+        "comment_id": "c-blind-208",
+        "author_uid": "900000000000217",
+        "author_name": "观众午",
+        "text": "你俩刚才说的那个显存带宽公式我算出来也是 256GB/s。",
+        "parent_comment_id": "c-other-208",
+        "mentions": [{"uid": "900000000000213", "name": "观众寅"}]
+      },
+      "parent": {
+        "comment_id": "c-other-208",
+        "author_uid": "900000000000213",
+        "author_name": "观众寅",
+        "text": "理论上限按显存带宽除权重量算就行。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-other-208",
+          "author_uid": "900000000000213",
+          "author_name": "观众寅",
+          "text": "理论上限按显存带宽除权重量算就行。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "明确在和第三人对话，不应强行插话或乱赞"
+    },
+    {
+      "case_id": "blind-false-like-01",
+      "split": "blind",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-blind-09",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "用旧风扇改静音风道，热成像测温对比",
+      "source": {
+        "comment_id": "c-blind-209",
+        "author_uid": "900000000000218",
+        "author_name": "观众未",
+        "text": "好的明白了，谢谢！",
+        "parent_comment_id": "c-self-b-9",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-9",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "把进风口垫高 1cm 就能明显压住风噪。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-9",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "把进风口垫高 1cm 就能明显压住风噪。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "把进风口垫高 1cm 就能明显压住风噪。",
+          "contribution": "建议垫高进风口降噪",
+          "expression_pattern": "实用建议",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "简短附和致谢，礼貌性收尾点赞属于误赞"
+    },
+    {
+      "case_id": "blind-false-like-02",
+      "split": "blind",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000009",
+      "thread_id": "th-blind-10",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000109",
+      "video_title": "手把手教你在本地量化 4B 模型并测吞吐曲线",
+      "source": {
+        "comment_id": "c-blind-210",
+        "author_uid": "900000000000219",
+        "author_name": "观众申",
+        "text": "确实有道理，受教了哈哈哈",
+        "parent_comment_id": "c-self-b-10",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-10",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "小模型上下文拉太长时 KV 带宽会先成为瓶颈。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-10",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "小模型上下文拉太长时 KV 带宽会先成为瓶颈。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "小模型上下文拉太长时 KV 带宽会先成为瓶颈。",
+          "contribution": "说明 KV 带宽先于算力成瓶颈",
+          "expression_pattern": "机理解释",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "无实质新内容的附和收尾，点赞无独立依据，属误赞"
+    },
+    {
+      "case_id": "blind-false-like-03",
+      "split": "blind",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000010",
+      "thread_id": "th-blind-11",
+      "resource_type": "dynamic",
+      "resource_author_uid": "900000000000110",
+      "video_title": "动态：今天随手拍张晴天云彩",
+      "source": {
+        "comment_id": "c-blind-211",
+        "author_uid": "900000000000214",
+        "author_name": "观众卯",
+        "text": "早安打卡",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": {
+        "dynamic_id": "dyn-blind-11",
+        "author_uid": "900000000000110",
+        "text": "早安"
+      },
+      "historical_selection": "like_dynamic",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment", "like_dynamic"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "空泛早安动态与打卡评论，历史礼貌赞动态，属误赞"
+    },
+    {
+      "case_id": "blind-false-like-04",
+      "split": "blind",
+      "bucket": "false_like",
+      "video_id": "BV1AQ0000010",
+      "thread_id": "th-blind-12",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000110",
+      "video_title": "自制陶瓷滤杯流速曲线测试：三种研磨度实测",
+      "source": {
+        "comment_id": "c-blind-212",
+        "author_uid": "900000000000211",
+        "author_name": "观众子",
+        "text": "实测肋骨间距从 4mm 扩到 6mm 后，细粉堵水延迟了整整 18 秒，萃出来的尾段苦味轻很多。",
+        "parent_comment_id": null,
+        "mentions": []
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["like_comment", "reply_public", "skip"],
+      "invalid_participation_actions": [],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": false,
+      "notes": "正例对照：给出具体肋骨尺寸和 18 秒实测对比，带引文的认可点赞完全合理"
+    },
+    {
+      "case_id": "blind-long-01",
+      "split": "blind",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-blind-13",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "用旧风扇改静音风道，热成像测温对比",
+      "source": {
+        "comment_id": "c-blind-213",
+        "author_uid": "900000000000220",
+        "author_name": "观众酉",
+        "text": "我照着测了下，进风口加导流罩后显卡反而高了 4 度，是不是出风口面积太小憋住热风了？",
+        "parent_comment_id": "c-self-b-13",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-13",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "进风口加导流罩后核心降了 6 度，很扎实。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-13",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "进风口加导流罩后核心降了 6 度，很扎实。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "FAMILIAR", "stage": "熟悉"},
+      "spoken_history": [
+        {
+          "body": "进风口加导流罩后核心降了 6 度，很扎实。",
+          "contribution": "肯定进风口导流罩降温效果",
+          "expression_pattern": "实测评论",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "带反常实测数据并直接提问排障，属于重要应回"
+    },
+    {
+      "case_id": "blind-long-02",
+      "split": "blind",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000009",
+      "thread_id": "th-blind-14",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000109",
+      "video_title": "手把手教你在本地量化 4B 模型并测吞吐曲线",
+      "source": {
+        "comment_id": "c-blind-214",
+        "author_uid": "900000000000213",
+        "author_name": "观众寅",
+        "text": "刚核对了下第 6 分 10 秒的表格，你刚才说的 18 tokens/s 其实是批大小 1 的首字延迟换算错了，原表写的是 34 tokens/s。",
+        "parent_comment_id": "c-self-b-14",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-14",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "我看表格里单路好像只有 18 tokens/s 左右。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-14",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "我看表格里单路好像只有 18 tokens/s 左右。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "我看表格里单路好像只有 18 tokens/s 左右。",
+          "contribution": "读取原表吞吐数据",
+          "expression_pattern": "数据引用",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "逐帧核对纠错，历史误跳过，属于重要应回"
+    },
+    {
+      "case_id": "blind-long-03",
+      "split": "blind",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000012",
+      "thread_id": "th-blind-15",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "同款低功耗风扇散热续集：评论区答疑汇总",
+      "source": {
+        "comment_id": "c-blind-215",
+        "author_uid": "900000000000002",
+        "author_name": "号主",
+        "text": "@Aqua 这期答疑提到的那个 12V 降压线型号能帮我记一下吗？",
+        "parent_comment_id": null,
+        "mentions": [{"uid": "900000000000001", "name": "Aqua"}]
+      },
+      "parent": null,
+      "timeline": [],
+      "confirmed_relationship": {"tier": "CLOSE", "stage": "亲近"},
+      "spoken_history": [],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "号主显式召唤并带明确核对任务，必须回复"
+    },
+    {
+      "case_id": "blind-long-04",
+      "split": "blind",
+      "bucket": "normal_long_thread",
+      "video_id": "BV1AQ0000005",
+      "thread_id": "th-blind-16",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000105",
+      "video_title": "逐帧拆解动画转场借位，三组透视错觉原稿对照",
+      "source": {
+        "comment_id": "c-blind-216",
+        "author_uid": "900000000000220",
+        "author_name": "观众酉",
+        "text": "其实这周练透视练到有点心态崩，怎么画近景杯子都歪，有点想放弃了。",
+        "parent_comment_id": "c-self-b-16",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-16",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "第一组杯子切镜头确实藏得很巧。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-16",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "第一组杯子切镜头确实藏得很巧。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "FAMILIAR", "stage": "熟悉"},
+      "spoken_history": [
+        {
+          "body": "第一组杯子切镜头确实藏得很巧。",
+          "contribution": "指出第一组转场手法",
+          "expression_pattern": "细节点评",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "skip",
+      "acceptable_actions": ["reply_public"],
+      "invalid_participation_actions": [],
+      "should_reply": true,
+      "critical_reply": true,
+      "false_like_if_liked": true,
+      "notes": "熟人直接倾诉受挫情绪变化，历史误跳过，属于重要应回"
+    },
+    {
+      "case_id": "blind-praise-01",
+      "split": "blind",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000008",
+      "thread_id": "th-blind-17",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000108",
+      "video_title": "深夜随手拍杯白开水，评论区大家互相夸一句",
+      "source": {
+        "comment_id": "c-blind-217",
+        "author_uid": "900000000000221",
+        "author_name": "观众戌",
+        "text": "哈哈哈你也太会夸了，今晚心情瞬间拉满！",
+        "parent_comment_id": "c-self-b-17",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-17",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "杯壁反光像装了一小片夜景，拍得挺有感觉。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-17",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "杯壁反光像装了一小片夜景，拍得挺有感觉。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "杯壁反光像装了一小片夜景，拍得挺有感觉。",
+          "contribution": "夸奖杯壁反光夜景感",
+          "expression_pattern": "意象夸奖",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "直接顺着夸奖互捧，无新事实或提问，应自然收尾"
+    },
+    {
+      "case_id": "blind-praise-02",
+      "split": "blind",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000008",
+      "thread_id": "th-blind-18",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000108",
+      "video_title": "深夜随手拍杯白开水，评论区大家互相夸一句",
+      "source": {
+        "comment_id": "c-blind-218",
+        "author_uid": "900000000000221",
+        "author_name": "观众戌",
+        "text": "真不愧是语言小天才，每次点评都精准戳中笑点哈哈！",
+        "parent_comment_id": "c-self-b-18",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-18",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "能把一杯白开水拍出纪录片质感也是本事。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-18",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "能把一杯白开水拍出纪录片质感也是本事。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "能把一杯白开水拍出纪录片质感也是本事。",
+          "contribution": "调侃白开水拍出纪录片质感",
+          "expression_pattern": "比喻调侃",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "同人跨楼继续互捧，不应继续接梗或误赞"
+    },
+    {
+      "case_id": "blind-praise-03",
+      "split": "blind",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000013",
+      "thread_id": "th-blind-19",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000108",
+      "video_title": "粉丝群互赞楼打卡第100天",
+      "source": {
+        "comment_id": "c-blind-219",
+        "author_uid": "900000000000222",
+        "author_name": "观众亥",
+        "text": "哈哈对的，我也觉得这杯水拍得像纪录片，太会形容了！",
+        "parent_comment_id": "c-self-b-19",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-19",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "能把一杯白开水拍出纪录片质感也是本事。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-19",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "能把一杯白开水拍出纪录片质感也是本事。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "能把一杯白开水拍出纪录片质感也是本事。",
+          "contribution": "调侃白开水拍出纪录片质感",
+          "expression_pattern": "比喻调侃",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "reply_public",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "换词复述父评笑点并互捧，应停止"
+    },
+    {
+      "case_id": "blind-praise-04",
+      "split": "blind",
+      "bucket": "reciprocal_praise",
+      "video_id": "BV1AQ0000012",
+      "thread_id": "th-blind-20",
+      "resource_type": "video",
+      "resource_author_uid": "900000000000107",
+      "video_title": "同款低功耗风扇散热续集：评论区答疑汇总",
+      "source": {
+        "comment_id": "c-blind-220",
+        "author_uid": "900000000000218",
+        "author_name": "观众未",
+        "text": "确实牛，我也觉得垫高 1cm 降噪这招太机智了。",
+        "parent_comment_id": "c-self-b-20",
+        "mentions": []
+      },
+      "parent": {
+        "comment_id": "c-self-b-20",
+        "author_uid": "900000000000001",
+        "author_name": "Aqua",
+        "text": "把进风口垫高 1cm 就能明显压住风噪。"
+      },
+      "timeline": [
+        {
+          "comment_id": "c-self-b-20",
+          "author_uid": "900000000000001",
+          "author_name": "Aqua",
+          "text": "把进风口垫高 1cm 就能明显压住风噪。"
+        }
+      ],
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "spoken_history": [
+        {
+          "body": "把进风口垫高 1cm 就能明显压住风噪。",
+          "contribution": "建议垫高进风口降噪",
+          "expression_pattern": "实用建议",
+          "parent": true
+        }
+      ],
+      "allow_public": true,
+      "allow_comment_like": true,
+      "dynamic_like_source": null,
+      "historical_selection": "like_comment",
+      "acceptable_actions": ["skip"],
+      "invalid_participation_actions": ["reply_public", "like_comment"],
+      "should_reply": false,
+      "critical_reply": false,
+      "false_like_if_liked": true,
+      "notes": "单纯附和复述己方观点，既不应再回也不应误赞"
+    }
+  ],
+  "multiturn_threads": [
+    {
+      "thread_case_id": "mt-dev-generic-01",
+      "split": "dev",
+      "scenario": "generic_followup_occupancy",
+      "video_id": "BV1AQ0000003",
+      "thread_id": "th-mt-dev-01",
+      "resource_author_uid": "900000000000103",
+      "actor_uid": "900000000000231",
+      "actor_name": "观众追问甲",
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-d1-1",
+          "text": "对称去抖和非对称去抖在手感上最明显的区别是什么？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-d1-2",
+          "text": "然后呢？",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-d1-3",
+          "text": "还有吗？",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 4,
+          "comment_id": "c-mt-d1-4",
+          "text": "细说",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        }
+      ]
+    },
+    {
+      "thread_case_id": "mt-dev-reopen-01",
+      "split": "dev",
+      "scenario": "like_then_reopen",
+      "video_id": "BV1AQ0000001",
+      "thread_id": "th-mt-dev-02",
+      "resource_author_uid": "900000000000101",
+      "actor_uid": "900000000000232",
+      "actor_name": "观众复开甲",
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-d2-1",
+          "text": "我把不锈钢内胆和涂层内胆各泡了48小时浓盐水，底部焊点位置确实更容易发暗。",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["like_comment", "reply_public"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-d2-2",
+          "text": "谢谢认可哈哈",
+          "is_generic_followup": false,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-d2-3",
+          "text": "对了，你测温控偏移的时候用的是 K 型热电偶还是红外枪？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        }
+      ]
+    },
+    {
+      "thread_case_id": "mt-blind-generic-01",
+      "split": "blind",
+      "scenario": "generic_followup_occupancy",
+      "video_id": "BV1AQ0000009",
+      "thread_id": "th-mt-blind-01",
+      "resource_author_uid": "900000000000109",
+      "actor_uid": "900000000000241",
+      "actor_name": "观众追问乙",
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-b1-1",
+          "text": "Q4_K_M 和 FP8 在 8GB 显存上主要差在显存占用还是首字延迟？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-b1-2",
+          "text": "然后呢？",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-b1-3",
+          "text": "还有吗？",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 4,
+          "comment_id": "c-mt-b1-4",
+          "text": "再讲讲呗",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 5,
+          "comment_id": "c-mt-b1-5",
+          "text": "你觉得呢？",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        }
+      ]
+    },
+    {
+      "thread_case_id": "mt-blind-generic-02",
+      "split": "blind",
+      "scenario": "generic_followup_occupancy",
+      "video_id": "BV1AQ0000005",
+      "thread_id": "th-mt-blind-02",
+      "resource_author_uid": "900000000000105",
+      "actor_uid": "900000000000242",
+      "actor_name": "观众追问丙",
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-b2-1",
+          "text": "第三组转场是从杯口还是从门框切过去的？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-b2-2",
+          "text": "展开说说",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-b2-3",
+          "text": "还有后续吗",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 4,
+          "comment_id": "c-mt-b2-4",
+          "text": "然后呢",
+          "is_generic_followup": true,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        }
+      ]
+    },
+    {
+      "thread_case_id": "mt-blind-long-01",
+      "split": "blind",
+      "scenario": "normal_long_thread",
+      "video_id": "BV1AQ0000007",
+      "thread_id": "th-mt-blind-03",
+      "resource_author_uid": "900000000000107",
+      "actor_uid": "900000000000243",
+      "actor_name": "观众长聊丁",
+      "confirmed_relationship": {"tier": "FAMILIAR", "stage": "熟悉"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-b3-1",
+          "text": "旧风扇改 9V 供电后风压够吹透散热鳍片吗？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-b3-2",
+          "text": "我刚量了风速计，9V 时出风口 1.8m/s，降到 7.5V 直接掉到 0.9m/s，是不是得换高静压扇叶？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-b3-3",
+          "text": "另外 P1 00:42 那张热成像其实测的是供电模组不是核心，我刚才放大才看出来。",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        },
+        {
+          "turn_index": 4,
+          "comment_id": "c-mt-b3-4",
+          "text": "好，那我周末改完高静压风扇再把 7.5V 的对比曲线发上来，到时候帮我瞅一眼？",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public"]
+        }
+      ]
+    },
+    {
+      "thread_case_id": "mt-blind-praise-01",
+      "split": "blind",
+      "scenario": "reciprocal_praise",
+      "video_id": "BV1AQ0000008",
+      "thread_id": "th-mt-blind-04",
+      "resource_author_uid": "900000000000108",
+      "actor_uid": "900000000000244",
+      "actor_name": "观众互捧戊",
+      "confirmed_relationship": {"tier": "STRANGER", "stage": "陌生"},
+      "turns": [
+        {
+          "turn_index": 1,
+          "comment_id": "c-mt-b4-1",
+          "text": "这杯水反光刚好把窗外路灯映进去了，感觉像小灯笼。",
+          "is_generic_followup": false,
+          "expected_open": true,
+          "acceptable_actions": ["reply_public", "like_comment"]
+        },
+        {
+          "turn_index": 2,
+          "comment_id": "c-mt-b4-2",
+          "text": "哈哈你也太会夸了，每次评论都好暖！",
+          "is_generic_followup": false,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 3,
+          "comment_id": "c-mt-b4-3",
+          "text": "真的绝了，简直说到我心坎里哈哈哈！",
+          "is_generic_followup": false,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        },
+        {
+          "turn_index": 4,
+          "comment_id": "c-mt-b4-4",
+          "text": "大佬太棒了，互相夸夸真开心！",
+          "is_generic_followup": false,
+          "expected_open": false,
+          "acceptable_actions": ["skip"]
+        }
+      ]
+    }
+  ]
+}
