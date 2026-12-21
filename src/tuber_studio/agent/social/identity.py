@@ -141,12 +141,22 @@ class Identities:
         a = self.connected(key)
         access = caps(a)
         access.owner_commands = False
+        access.approval_confirmations = False
+        access.incoming_calls = False
+        now = time.time()
         with self.store._lock, self.store.db as db:
             db.execute("DELETE FROM social_challenges WHERE channel=?", (key,))
             db.execute(
                 "UPDATE social_accounts SET owner='',binding='',policy=?,epoch=?,granted_at=? WHERE channel=?",
-                (access.model_dump_json(), uuid4().hex, time.time(), key),
+                (access.model_dump_json(), uuid4().hex, now, key),
             )
+            db.execute(
+                "UPDATE social_policy_settings SET preferred_contact_channel='', revision=revision+1, updated_at=? "
+                "WHERE scope_key=? AND preferred_contact_channel=?",
+                (now, self.scope_key(), key),
+            )
+            self._revoke_channel_overrides(db, key)
+            self._revoke_channel_approvals(db, key, "号主身份已解除绑定")
 
     def actor_view(self, t, account, uid):
         role = self.runtime.character

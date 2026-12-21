@@ -252,9 +252,10 @@ class Decisions:
             voice = bool(m["voice"] and text and not meme_id and self.can_send_voice(t, a))
             draft = self.retain(t, a, mid, text, audit, voice=voice)
             self.mark(mid, "draft", "已生成待审回复")
+            effective_access, _ = self.effective_access(a)
             if (
                 automatic
-                and caps(a).mode == "auto"
+                and effective_access.mode == "auto"
                 and policy["epoch"] == self.runtime.operations.policy()["epoch"]
             ):
                 await self.send(
@@ -264,10 +265,11 @@ class Decisions:
                 )
 
     async def try_command(self, t, a, m):
+        effective_access, _ = self.effective_access(a)
         if (
             t["scope"] != "direct"
             or m["voice"]
-            or not caps(a).owner_commands
+            or not effective_access.owner_commands
             or a["owner"] != m["sender"]
             or t["peer"] != m["sender"]
             or m["quote"]
@@ -287,8 +289,10 @@ class Decisions:
 
         def verify():
             self.authorize(t, a)
+            fresh_access, _ = self.effective_access(self.connected(a["channel"]))
             if (
-                not self.runtime.tasks.identity.grant_current(scope)
+                not fresh_access.owner_commands
+                or not self.runtime.tasks.identity.grant_current(scope)
                 or not registry.is_enabled(plugin.meta.id)
                 or registry.get(plugin.meta.id) is not plugin
             ):
@@ -306,6 +310,11 @@ class Decisions:
         if not reply:
             return True
         audit = {"revision": self.guard_key(t, a), "owner_binding": a["binding"]}
+        if receipt_ref := result.result.get("receipt_ref"):
+            audit["delegation_receipt_ref"] = receipt_ref
+            audit["delegation_skill_id"] = plugin.meta.id
+        if tool_receipt := result.result.get("tool_receipt"):
+            audit["tool_receipt"] = tool_receipt
         draft = self.retain(t, a, m["id"], reply, audit)
         # This single private result belongs to the operator's explicit action grant.
         await self.send(t["id"], Send(text=reply, request_id=draft, draft_id=draft, reply_to=m["id"]))

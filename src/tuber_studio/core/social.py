@@ -49,6 +49,11 @@ class Login(StrictModel):
     reason: str = ""
 
 
+class SocialActionButton(StrictModel):
+    label: str = Field(min_length=1, max_length=64)
+    callback_data: str = Field(min_length=1, max_length=64)
+
+
 class Inbound(StrictModel):
     id: str = Field(min_length=1, max_length=256)
     scope: Scope
@@ -60,7 +65,9 @@ class Inbound(StrictModel):
     quote: str = Field(default="", max_length=256)
     forwarded: bool = False
     voice: bool = False
-    kind: Literal["message", "joined", "left", "revoked"] = "message"
+    kind: Literal["message", "joined", "left", "revoked", "callback"] = "message"
+    callback_data: str = Field(default="", max_length=256)
+    callback_query_id: str = Field(default="", max_length=256)
     # Existing typed message adapters vouch for the authenticated session scope.
     # A transport carrying mixed events must classify notices before this boundary.
     source_kind: InboundKind = Field(default_factory=lambda data: (
@@ -71,8 +78,17 @@ class Inbound(StrictModel):
 
     @model_validator(mode="after")
     def check_sender(self):
-        if self.kind != "message":
+        if self.kind in {"joined", "left", "revoked"}:
             self.source_kind = InboundKind.SYSTEM
+        elif self.kind == "callback":
+            if not self.callback_data:
+                raise ValueError("回调事件缺少动作载荷")
+            if self.source_kind in (InboundKind.USER, InboundKind.GROUP) and (
+                (self.source_kind == InboundKind.GROUP) != (self.scope == "group")
+            ):
+                raise ValueError("消息来源与会话类型不一致")
+            if self.scope == "direct" and self.sender != self.peer:
+                raise ValueError("私聊发送人不匹配")
         elif self.conversational and (self.source_kind == InboundKind.GROUP) != (self.scope == "group"):
             raise ValueError("消息来源与会话类型不一致")
         if self.kind == "message" and self.scope == "direct" and self.sender != self.peer:
@@ -81,7 +97,7 @@ class Inbound(StrictModel):
 
     @property
     def conversational(self) -> bool:
-        return self.source_kind in (InboundKind.USER, InboundKind.GROUP)
+        return self.kind == "message" and self.source_kind in (InboundKind.USER, InboundKind.GROUP)
 
 
 class Batch(StrictModel):
@@ -141,11 +157,14 @@ class Outbound(StrictModel):
     context: dict = Field(default_factory=dict)
     image: SocialImage | None = None
     voice: SocialVoice | None = None
+    buttons: list[list[SocialActionButton]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def voice_only(self):
-        if self.voice and (self.image or self.mention or self.quote or not self.text.strip()):
+        if self.voice and (self.image or self.mention or self.quote or self.buttons or not self.text.strip()):
             raise ValueError("语音只支持独立发送，需保留口播原文")
+        if self.buttons and (self.image or not self.text.strip()):
+            raise ValueError("交互按钮仅支持附带在正文消息上")
         return self
 
 
@@ -153,6 +172,102 @@ class Delivery(StrictModel):
     state: Literal["verified", "accepted", "uncertain", "rejected"]
     receipt: str = ""
     reason: str = ""
+
+
+class OwnerChannelPermissions(StrictModel):
+    chat: bool = False
+    proactive_chat: bool = False
+    group_chat: bool = False
+    delegation: bool = False
+    high_risk_confirmation: bool = False
+    media: bool = False
+    image_send: bool = False
+    gif_send: bool = False
+    voice_send: bool = False
+    voice_receive: bool = False
+    quote: bool = False
+    mentions: bool = False
+    mention_send: bool = False
+    inline_buttons: bool = False
+    incoming_calls: bool = False
+    realtime_call: bool = False
+
+
+class OwnerChannelGrant(StrictModel):
+    channel: str
+    platform: str
+    enabled: bool
+    connected: bool
+    account_id: str = ""
+    owner_uid: str = ""
+    binding: str = ""
+    epoch: str = ""
+    thread_id: str = ""
+    mode: Literal["manual", "draft", "auto"] = "manual"
+    capabilities: list[str] = Field(default_factory=list)
+    permissions: OwnerChannelPermissions = Field(default_factory=OwnerChannelPermissions)
+    override_active: bool = False
+    override_expires_at: float | None = None
+
+
+class OwnerAuthorizationView(StrictModel):
+    scope_key: str
+    account_id: str
+    character_id: str
+    character_version: str
+    preferred_contact_channel: str = ""
+    studio_incoming_calls: bool = False
+    emergency: bool = False
+    channels: list[OwnerChannelGrant] = Field(default_factory=list)
+
+
+class VerifiedDirectMessageEvent(StrictModel):
+    event_id: str
+    wire_id: str
+    channel: str
+    platform: str
+    account_id: str
+    scope_key: str
+    thread_id: str
+    owner_uid: str
+    binding: str
+    epoch: str
+    text: str
+    voice: bool = False
+    quoted: bool = False
+    forwarded: bool = False
+    at: float
+    is_approval_response: bool = False
+
+
+class ProactiveDeliveryRequest(StrictModel):
+    request_id: str = Field(min_length=1, max_length=256)
+    reason: str = Field(min_length=1, max_length=4000)
+    matter_id: str = Field(default="", max_length=256)
+    task_source: str = Field(default="", max_length=256)
+    channel: str = Field(default="", max_length=64)
+    origin_thread_id: str = Field(default="", max_length=256)
+    text: str = Field(default="", max_length=4000)
+    meme_id: str = Field(default="", max_length=256)
+    voice: bool = False
+    expires_at: float | None = Field(default=None, gt=0)
+    expected_binding: str = Field(default="", max_length=128)
+    expected_epoch: str = Field(default="", max_length=128)
+
+
+class ProactiveDeliveryReceipt(StrictModel):
+    request_id: str
+    channel: str
+    thread_id: str
+    message_id: str
+    state: Literal["verified", "accepted", "uncertain", "rejected"]
+    receipt: str = ""
+    reason: str = ""
+    binding: str = ""
+    epoch: str = ""
+    matter_id: str = ""
+    task_source: str = ""
+    at: float = 0.0
 
 
 class SocialChannel(ChannelPlugin, Protocol):
@@ -191,8 +306,16 @@ class SocialAdapter:
         )
 
     def accepts_content(self, message: Outbound) -> bool:
+        profile = self.social_profile()
+        if message.buttons:
+            if (
+                "inline_buttons" not in profile.capabilities
+                or message.image
+                or message.voice
+                or not message.text.strip()
+            ):
+                return False
         if message.voice:
-            profile = self.social_profile()
             return bool(
                 message.voice.content
                 and message.voice.codec == profile.voice_codec
@@ -215,6 +338,9 @@ class SocialAdapter:
 
     async def download_voice(self, session: dict, context: dict) -> VoiceInput:
         raise ValueError("渠道未提供语音读取")
+
+    async def answer_callback(self, session: dict, callback_query_id: str, text: str = "") -> None:
+        return None
 
     async def poll(self, session, cursor):
         return Batch(cursor=cursor)

@@ -91,12 +91,35 @@ class Accounts:
             "SELECT * FROM social_accounts WHERE scope_key=? AND state='connected'", (self.scope_key(),)
         )
 
+    def _policy_settings(self):
+        row = self.store.one(
+            "SELECT preferred_contact_channel, studio_incoming_calls, revision FROM social_policy_settings WHERE scope_key=?",
+            (self.scope_key(),),
+        )
+        if not row:
+            return {"preferred_contact_channel": "", "studio_incoming_calls": False, "revision": 0}
+        return {
+            "preferred_contact_channel": row["preferred_contact_channel"] or "",
+            "studio_incoming_calls": bool(row["studio_incoming_calls"]),
+            "revision": int(row["revision"] or 0),
+        }
+
     def policy(self):
-        return SocialPolicy(channels={a["channel"]: caps(a) for a in self.active_accounts()})
+        settings = self._policy_settings()
+        return SocialPolicy(
+            channels={a["channel"]: caps(a) for a in self.active_accounts()},
+            preferred_contact_channel=settings["preferred_contact_channel"],
+            studio_incoming_calls=settings["studio_incoming_calls"],
+        )
 
     def revision(self):
+        settings = self._policy_settings()
         return content_hash(
-            [self.scope_key(), self.store.all("SELECT channel,epoch FROM social_accounts ORDER BY channel")]
+            [
+                self.scope_key(),
+                settings["revision"],
+                self.store.all("SELECT channel,epoch FROM social_accounts ORDER BY channel"),
+            ]
         )
 
     def save_policy(self, update):
@@ -105,10 +128,20 @@ class Accounts:
         accounts = {a["channel"]: a for a in self.active_accounts()}
         if set(update.policy.channels) - accounts.keys():
             raise ValueError("请先登录要授权的账号")
+        preferred = (update.policy.preferred_contact_channel or "").strip()
+        if preferred:
+            if preferred not in accounts or not self.registry.is_enabled(preferred):
+                raise ValueError("首选联系渠道未连接或已停用")
+            pref_access = update.policy.channels.get(preferred, SocialAccess())
+            if not accounts[preferred]["owner"] or "direct" not in set(pref_access.capabilities):
+                raise ValueError("首选联系渠道须先核验号主并开启私聊能力")
         changes = []
+        revoke_approvals_for = []
+        revoke_overrides_for = []
         for key, row in accounts.items():
+            prev = caps(row)
             access = update.policy.channels.get(key, SocialAccess())
-            if access == caps(row):
+            if access == prev:
                 continue
             allowed = set(access.capabilities)
             if not allowed <= set(json.loads(row["caps"])):
@@ -117,11 +150,47 @@ class Accounts:
                 raise ValueError("渠道已停用")
             if access.owner_commands and ("direct" not in allowed or not row["owner"]):
                 raise ValueError("请先核验号主私聊身份")
+            if access.approval_confirmations and ("direct" not in allowed or not row["owner"]):
+                raise ValueError("开启外部确认前请先核验号主私聊身份")
+            if access.incoming_calls and ("direct" not in allowed or not row["owner"]):
+                raise ValueError("开启来电通知前请先核验号主私聊身份")
+            if access.proactive_media and (
+                "direct" not in allowed or not (allowed & {"image_direct", "gif_direct", "voice_direct"})
+            ):
+                raise ValueError("开启主动联系媒体前请先授权私聊及至少一项图片或语音能力")
+            if "direct" not in allowed:
+                revoke_overrides_for.append(key)
+                revoke_approvals_for.append(key)
+            elif not access.approval_confirmations and prev.approval_confirmations:
+                revoke_approvals_for.append(key)
             changes.append((access.model_dump_json(), uuid4().hex, time.time(), key))
+        prev_settings = self._policy_settings()
+        settings_changed = (
+            preferred != prev_settings["preferred_contact_channel"]
+            or bool(update.policy.studio_incoming_calls) != prev_settings["studio_incoming_calls"]
+        )
+        now = time.time()
         with self.store._lock, self.store.db as db:
-            db.executemany(
-                "UPDATE social_accounts SET policy=?,epoch=?,granted_at=? WHERE channel=?", changes
-            )
+            if changes:
+                db.executemany(
+                    "UPDATE social_accounts SET policy=?,epoch=?,granted_at=? WHERE channel=?", changes
+                )
+            if settings_changed:
+                db.execute(
+                    """INSERT INTO social_policy_settings
+                    (scope_key, preferred_contact_channel, studio_incoming_calls, revision, updated_at)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(scope_key) DO UPDATE SET
+                        preferred_contact_channel=excluded.preferred_contact_channel,
+                        studio_incoming_calls=excluded.studio_incoming_calls,
+                        revision=social_policy_settings.revision+1,
+                        updated_at=excluded.updated_at""",
+                    (self.scope_key(), preferred, int(bool(update.policy.studio_incoming_calls)), now),
+                )
+            for key in revoke_overrides_for:
+                self._revoke_channel_overrides(db, key)
+            for key in revoke_approvals_for:
+                self._revoke_channel_approvals(db, key, "渠道确认权限已变更")
         self.wake.set()
 
     def overview(self):
@@ -151,6 +220,8 @@ class Accounts:
             conversations=self.conversations(scope),
             character=self.runtime.character.get("name", ""),
             policy=self.policy(),
+            effective_policy=self.effective_policy(),
+            overrides=self.list_overrides(),
             revision=self.revision(),
         )
 
@@ -234,6 +305,13 @@ class Accounts:
                binding='',caps='[]',qr='',reason='身份授权已撤销',epoch=? WHERE channel=?""",
                 (uuid4().hex, key),
             )
+            db.execute(
+                "UPDATE social_policy_settings SET preferred_contact_channel='', revision=revision+1, updated_at=? "
+                "WHERE preferred_contact_channel=?",
+                (time.time(), key),
+            )
+            self._revoke_channel_overrides(db, key)
+            self._revoke_channel_approvals(db, key, "渠道授权已撤销")
             for t in self.store.all("SELECT * FROM social_threads WHERE channel=? AND person_id<>''", (key,)):
                 self.detach(db, t)
             db.execute("UPDATE social_threads SET revision=revision+1 WHERE channel=?", (key,))
