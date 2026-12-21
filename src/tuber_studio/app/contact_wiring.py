@@ -628,6 +628,35 @@ def _wire_contact_adapter_call_hooks(runtime: Any, call_manager: PrivateCallMana
     )
 
 
+def bind_voice_messages(runtime: Any, notify: Any) -> None:
+    """A voice receipt is issued only once audio and its Chat turn have been saved."""
+    from ..agent.chat.voice_messages import deliver_chat_voice_message
+
+    contacts = runtime.owner_contact
+
+    async def deliver(request: ContactRequestRecord, *, now: float) -> ContactDeliveryOutcome:
+        conversation = request.target_session_id
+        if request.related_commitment_id:
+            commitment = contacts.contact_store.get_commitment(request.related_commitment_id)
+            if not commitment:
+                return ContactDeliveryOutcome(status="cancelled", media_kind="voice", reason="约定已失效")
+            if commitment.origin_channel == "chat":
+                conversation = commitment.origin_session_id
+        result = await deliver_chat_voice_message(
+            runtime, request_id=request.id, text=request.summary, conversation_id=conversation,
+            contact_request_id=request.id, expected_owner_id=request.owner_id,
+            expected_account_id=request.account_id, expected_character_id=request.character_id,
+            expected_authority_epoch=request.expected_authority_epoch, expires_at=request.valid_until,
+            notify_delivery=notify, now=now,
+        )
+        return ContactDeliveryOutcome(
+            status=result["status"], media_kind="voice", external_message_id=result["external_message_id"],
+            provider_receipt=result["provider_receipt"], reason=result["diagnostic"],
+        )
+
+    contacts._default_bridge.chat_voice_delivery = deliver
+
+
 def wire_owner_contact_bridges(runtime: Any) -> None:
     """Connect C (OwnerContactService), D (SocialService), and F (PrivateCallManager) on a real Runtime."""
     _wire_verified_dm_subscriber(runtime)

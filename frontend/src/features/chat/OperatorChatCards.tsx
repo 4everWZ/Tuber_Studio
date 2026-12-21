@@ -1304,7 +1304,7 @@ export function OperatorChatCards({
       failed: "语音合成未完成",
       unavailable: "语音不可播放",
     };
-    const tone: StatusPillTone = status === "ready" ? "ok" : status === "failed" ? "warn" : "muted";
+    const tone: StatusPillTone = status === "ready" ? "good" : status === "failed" ? "amber" : "neutral";
     return (
       <div className="operator-chat-voice-message">
         <div className="operator-chat-card-meta">

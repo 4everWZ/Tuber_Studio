@@ -312,6 +312,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/chat/turns/{request_id}/voice-audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Voice Audio */
+        get: operations["voice_audio_api_v1_agent_chat_turns__request_id__voice_audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/digest/history": {
         parameters: {
             query?: never;
@@ -8016,6 +8033,11 @@ export interface components {
             local_date?: string | null;
             /** Local Time */
             local_time?: string | null;
+            /**
+             * Media
+             * @description 仅在对方明确指定提醒媒介（文字/语音/来电）时填写，默认留空。
+             */
+            media?: ("text" | "voice" | "call") | null;
             /** Quote */
             quote: string;
             /** Resource */
@@ -9291,14 +9313,36 @@ export interface components {
         /** FollowupGrant */
         FollowupGrant: {
             /**
+             * Authority Epoch
+             * @default
+             */
+            authority_epoch: string;
+            /**
              * Cadence
              * @enum {string}
              */
             cadence: "daily" | "weekly";
+            /** Commitment Id */
+            commitment_id?: string | null;
             /** Epoch */
             epoch: number;
             /** Local Time */
             local_time: string;
+            /**
+             * Origin Channel
+             * @default chat
+             */
+            origin_channel: string;
+            /**
+             * Origin Session Id
+             * @default
+             */
+            origin_session_id: string;
+            /**
+             * Owner Binding
+             * @default
+             */
+            owner_binding: string;
             /** Pages */
             pages?: string[];
             /** States */
@@ -9508,6 +9552,12 @@ export interface components {
          * @description Strict partial update payload for HeartbeatPolicy.
          */
         HeartbeatPolicyPatch: {
+            /** Commitment Followup Interval Seconds */
+            commitment_followup_interval_seconds?: number | null;
+            /** Commitment Max Reminders */
+            commitment_max_reminders?: number | null;
+            /** Contact Request Ttl Seconds */
+            contact_request_ttl_seconds?: number | null;
             /** Curiosity Max Queries Per Tick */
             curiosity_max_queries_per_tick?: number | null;
             /** Curiosity Research Enabled */
@@ -9516,6 +9566,10 @@ export interface components {
             daily_digest_enabled?: boolean | null;
             /** Daily Digest Time */
             daily_digest_time?: string | null;
+            /** Daily Share Backoff Base Seconds */
+            daily_share_backoff_base_seconds?: number | null;
+            /** Daily Share Fresh Max Attempts */
+            daily_share_fresh_max_attempts?: number | null;
             /** Enabled */
             enabled?: boolean | null;
             /** Event Cooldown Seconds */
@@ -9528,6 +9582,8 @@ export interface components {
             max_pulses_per_day?: number | null;
             /** Max Unreplied Pulses */
             max_unreplied_pulses?: number | null;
+            /** Proactive Contact Enabled */
+            proactive_contact_enabled?: boolean | null;
             /** Pulse Cooldown Seconds */
             pulse_cooldown_seconds?: number | null;
             /** Quiet Hours End */
@@ -10204,6 +10260,8 @@ export interface components {
             aliases?: {
                 [key: string]: string;
             };
+            /** Commitment Text */
+            commitment_text?: string | null;
             /**
              * Duration Seconds
              * @default 60
@@ -10218,6 +10276,21 @@ export interface components {
              * @default mock
              */
             platform: string;
+            /** Preference Reason */
+            preference_reason?: string | null;
+            /** Preferred Option */
+            preferred_option?: string | null;
+            /**
+             * Proposer
+             * @default operator
+             * @enum {string}
+             */
+            proposer: "operator" | "character" | "rundown" | "chat";
+            /**
+             * Require Commitment
+             * @default false
+             */
+            require_commitment: boolean;
             /**
              * Room Id
              * @default debug
@@ -15330,6 +15403,100 @@ export interface operations {
         };
     };
     stop_generation_api_v1_agent_chat_turns__request_id__stop_generation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    voice_audio_api_v1_agent_chat_turns__request_id__voice_audio_get: {
         parameters: {
             query?: never;
             header?: never;

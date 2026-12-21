@@ -22,8 +22,8 @@ from ...persona.home.models import (
 )
 from ...persona.memory.sharing import SharingOptions, SharingRequest
 from ...persona.world import WorldOverview
-from ..errors import error_response
 from ..contact_wiring import reconcile_private_calls
+from ..errors import error_response
 from .system import ERROR_RESPONSES
 
 

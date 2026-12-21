@@ -6,7 +6,6 @@ import time
 from uuid import uuid4
 
 import httpx
-import pytest
 
 from tests.support.fake_comment_assignment import Channel, bind_studio
 from tests.support.social_channels import Wire
@@ -15,10 +14,10 @@ from tuber_studio.agent.heartbeat.owner_contact import (
     get_cross_channel_owner_summary,
 )
 from tuber_studio.agent.heartbeat.policy import HEARTBEAT_POLICY_KEY, HeartbeatPolicy
-from tuber_studio.agent.social.models import SocialAccess, SocialPolicy, Update
+from tuber_studio.agent.social.models import SocialAccess, Update
 from tuber_studio.agent.voice import private_call
 from tuber_studio.agent.voice.guard import CallGuard, CallUse
-from tuber_studio.agent.voice.policy import CallInitiationRequest, PrivateCallPolicy
+from tuber_studio.agent.voice.policy import PrivateCallPolicy
 from tuber_studio.app import create_app
 from tuber_studio.core.control_plane import ControlBatch, ControlOp
 from tuber_studio.core.plugins import PluginMeta

@@ -66,6 +66,7 @@ class SocialRuntimeAdapter:
         self.runtime = runtime
         self.heartbeat = heartbeat
         self._clock = clock
+        self.chat_voice_delivery: Callable[..., Any] | None = None
         self._call_target_provider: Callable[[], ContactChannelTarget | None] | None = None
         self._call_dispatcher: Callable[[ContactRequestRecord, ContactChannelTarget], Any] | None = None
         self._call_rechecker: Callable[[ContactReceiptRecord, ContactChannelTarget | None], Any] | None = None
@@ -232,6 +233,13 @@ class SocialRuntimeAdapter:
             return raw if isinstance(raw, ContactDeliveryOutcome) else ContactDeliveryOutcome.model_validate(raw)
 
         if target.channel == "chat":
+            if "voice" in request.required_media:
+                if not self.chat_voice_delivery or request.required_media != ["voice"]:
+                    return ContactDeliveryOutcome(status="unavailable", media_kind="voice", reason="当前语音消息不可用")
+                return await self.chat_voice_delivery(request, now=self._now())
+            if request.required_media != ["text"]:
+                return ContactDeliveryOutcome(status="unavailable", media_kind=request.required_media[0],
+                                              reason="当前提醒无法提供指定的媒体")
             hb = self._heartbeat()
             if hb is None:
                 return ContactDeliveryOutcome(status="unavailable", reason="心跳对话通道未初始化")

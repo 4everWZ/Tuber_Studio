@@ -255,7 +255,6 @@ class OperatorChat:
             f"{title} {summary}",
             requested_media=requested if requested in {"text", "voice", "call"} else None,
             runtime=self.runtime,
-            now=now,
         )
         return register_owner_commitment(
             self.runtime,

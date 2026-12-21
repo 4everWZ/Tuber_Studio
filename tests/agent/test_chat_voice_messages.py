@@ -41,6 +41,42 @@ def _ts_taipei(year: int, month: int, day: int, hour: int, minute: int = 0) -> f
     return datetime(year, month, day, hour, minute, tzinfo=ZoneInfo("Asia/Taipei")).timestamp()
 
 
+async def test_owner_dispatch_routes_voice_once_and_rechecks_call_permission(settings, monkeypatch):
+    app = create_app(settings, adapter=ControlledPlatform())
+    runtime = app.state.runtime
+    contacts = runtime.owner_contact
+    runtime.heartbeat.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
+    spoken = []
+
+    async def synthesize(text, _voice):
+        spoken.append(text)
+        return _make_wav_bytes()
+
+    monkeypatch.setattr(runtime.voices, "private_speech", synthesize)
+    request = contacts.plan_contact_request(
+        kind="daily_share", share_source="experience", reason="看完了", summary="那段鼓点我又听了一遍。",
+        dedup_key="voice-once", required_media=["voice"],
+    )
+    result = await contacts.dispatch_request(request.id)
+    assert result.status == "delivered", result.unavailable_reason
+    await contacts.dispatch_request(request.id)
+    assert spoken == [request.summary]
+    receipts = contacts.contact_store.list_receipts(request_id=request.id)
+    assert len(receipts) == 1 and receipts[0].media_kind == "voice"
+    assert receipts[0].provider_receipt.startswith("chat_voice:")
+    assert runtime.store.one("SELECT status FROM chat_voice_messages WHERE id=?", (request.id,))["status"] == "ready"
+    runtime.private_call.update_policy({"incoming_enabled": True})
+    call = contacts.plan_contact_request(
+        kind="commitment_followup", reason="复盘", summary="一起复盘", dedup_key="revoked-call",
+        required_media=["call"],
+    )
+    assert call.target_channel == "studio"
+    runtime.private_call.update_policy({"incoming_enabled": False})
+    stopped = await contacts.dispatch_request(call.id)
+    assert stopped.status in {"unavailable", "cancelled", "rejected"}
+    assert not runtime.private_call.has_active_or_ringing()
+
+
 def test_chat_proactive_voice_message_synthesis_playback_and_auth(settings, monkeypatch):
     monkeypatch.setenv("TUBER_ADMIN_TOKEN", "secret-admin-token")
     app = create_app(settings, adapter=ControlledPlatform())

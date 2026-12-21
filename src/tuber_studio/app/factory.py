@@ -36,7 +36,7 @@ from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
 from ..persona.interaction import Interaction
 from .backup_rotation import BackupRotation
-from .contact_wiring import wire_owner_contact_bridges
+from .contact_wiring import bind_voice_messages, wire_owner_contact_bridges
 from .errors import install_error_handlers
 from .history_storage import HistoryStorage
 from .lifespan import build_lifespan
@@ -119,6 +119,7 @@ def register_all_routes(
         call_guards=call_guards,
     )
     app.state.operator_chat = operator_chat
+    bind_voice_messages(runtime, operator_chat.transport.notify_heartbeat_pulse)
     runtime.owner_transcript = OwnerTranscript(operator_chat.context)
     register_observation_routes(app, runtime, store, browsing, dynamics, auth.require_admin)
     register_control_routes(app, runtime, auth.require_admin)

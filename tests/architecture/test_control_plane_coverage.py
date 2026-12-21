@@ -16,6 +16,7 @@ from tuber_studio.agent.skills import StageOrPublishVideoArgs, VideoProductionPo
 from tuber_studio.agent.skills.remotion_patches import VideoPlanPatch, VideoPolicyPatch
 from tuber_studio.agent.skills.remotion_video import VideoScriptPlan
 from tuber_studio.agent.social.models import SocialAccess, SocialPolicy
+from tuber_studio.agent.voice.policy import PrivateCallPolicy
 from tuber_studio.core.control_plane import ControlDomain
 from tuber_studio.core.live_plugins import GiftCatalogConfig, LivePluginSessionConfig
 from tuber_studio.infra.media.cache import CachePolicy
@@ -75,7 +76,8 @@ def _registered_domain_coverages() -> tuple[DomainCoverageSpec, ...]:
         DomainCoverageSpec(
             domain="system",
             provider_factory=SystemControlProvider,
-            models=(HeartbeatPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy, SocialAccess, SocialPolicy, ReasoningPolicy),
+            models=(HeartbeatPolicy, PrivateCallPolicy, VideoProductionPolicy, CachePolicy, ReplayPolicy,
+                    SocialAccess, SocialPolicy, ReasoningPolicy),
         ),
         DomainCoverageSpec(
             domain="live",

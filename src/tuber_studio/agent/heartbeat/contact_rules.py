@@ -185,6 +185,10 @@ def resolve_route(
                 ),
             )
 
+    # An appointment on the workshop uses its dedicated dialer. An external
+    # preference stays pinned to that channel even when it cannot take calls.
+    if "call" in media and chosen == "chat" and "studio" in targets:
+        chosen = "studio"
     target = targets.get(chosen)
     declined, decl_reason = is_channel_declined(state, chosen, target, now)
     if declined:
