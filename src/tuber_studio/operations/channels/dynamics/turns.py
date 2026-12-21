@@ -21,7 +21,6 @@ from ....core.text import (
 from ....infra.platforms.bilibili.urls import COMMENT_ID, video_link_id
 from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.temporal import (
-    build_volatile_tail,
     format_relative_elapsed,
     format_volatile_clock,
 )
@@ -40,9 +39,11 @@ from ...kernel.feedback import coordinator_for
 from ...kernel.generation import generate_with_recovery
 from ...kernel.l2_bridge import (
     ContextNode,
+    ContextTree,
     append_branch_turn,
     build_base_node,
     create_context_tree,
+    fork_dynamic_post_branch,
     render_openai_messages,
 )
 from ...kernel.session import run_tool_session, should_use_native_turns
@@ -525,6 +526,99 @@ def check_story_generation(store, sources):
         raise ContinuationCheckpoint("角色虚构日常已关闭，依赖故事的生成可在重新开启后继续")
 
 
+def build_native_dynamic_input(
+    char: dict[str, Any],
+    *,
+    public_sources: list[dict[str, Any]],
+    current_time: str,
+    evaluation_account: str = "",
+    snapshot: dict[str, Any] | None = None,
+    recent_posts: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    related_posts: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    rhythm_context: dict[str, Any] | None = None,
+    activity_summary: str = "",
+    tz_name: str = "Asia/Taipei",
+    topic: str = "",
+    manual: bool = False,
+    editorial_intent: str = "",
+    deferred_ideas: list[Any] | None = None,
+    invitees: list[dict[str, Any]] | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    tier: Any = None,
+) -> tuple[ContextTree, ContextNode, list[dict[str, Any]]]:
+    """Build the production ContextTree, branch, and rendered OpenAI messages for a public dynamic."""
+    now = datetime.fromisoformat(current_time)
+    local_clock = format_volatile_clock(tz_name=tz_name, now=now)
+    base = build_base_node(
+        char,
+        channel="dynamic_post",
+        self_actor=snapshot,
+        operating_account=snapshot,
+        speaker=speaker,
+        actor_identity=actor_identity,
+        tier=tier,
+        memory_scope="public",
+        activity_state=activity_summary,
+    )
+    tree = create_context_tree(base)
+    parts: list[str] = []
+    if rhythm_context is not None and (
+        not manual or rhythm_context.get("delivered_24h") or rhythm_context.get("recent_style_counts")
+    ):
+        parts.append("角色近期确认送达 " + json.dumps(rhythm_context, ensure_ascii=False))
+    if recent_posts:
+        recent_lines: list[str] = []
+        for post in recent_posts[:5]:
+            age = format_relative_elapsed(post.get("published_at"), tz_name=tz_name, now=now) or "近期"
+            sids = [str(item) for item in (post.get("source_ids") or ()) if str(item)]
+            src_note = f" [来源: {', '.join(sids)}]" if sids else ""
+            recent_lines.append(f"- {age}{src_note}")
+        parts.append("近期已发布动态的时间和来源：\n" + "\n".join(recent_lines))
+    if related_posts:
+        history = [
+            {
+                "状态": "已分享" if post["status"] == "shared" else "有待发稿",
+                "距今": format_relative_elapsed(post.get("occurred_at"), tz_name=tz_name, now=now),
+                "来源ID": post.get("source_ids", []),
+                "来源链接": post.get("resources", []),
+            }
+            for post in related_posts
+        ]
+        parts.append("相关分享记录。待发稿还没确认发布。\n" + json.dumps(history, ensure_ascii=False))
+    if topic:
+        parts.append(f"本次指定分享主题：{topic}")
+    if editorial_intent:
+        parts.append(editorial_intent)
+    editorial = editorial_materials(public_sources)
+    source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name, "credits_separate": True}
+    source_text = (
+        "\n".join(
+            f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format)
+            for item in editorial["public_sources"]
+        )
+        if public_sources
+        else _format_dynamic_sources(public_sources, **source_format)
+    )
+    parts.append("可用公开经历与互动参考：\n" + source_text)
+    if editorial["source_credits"]:
+        parts.append("出处署名资料（按实际引用使用）：\n" + json.dumps(editorial["source_credits"], ensure_ascii=False))
+    if deferred_ideas:
+        parts.append("延期未发的灵感，结合当前材料重新考虑。\n" + json.dumps(deferred_ideas, ensure_ascii=False))
+    if invitees:
+        parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))
+    parts.append(_EDITORIAL_FOCUS)
+    if not topic and not editorial_intent:
+        parts.append(_EVERYDAY_TOPICS)
+    parts.append("当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。")
+    parts.append(
+        "采用公开互动、日历或收尾事件作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
+        "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
+    )
+    branch = fork_dynamic_post_branch(tree, prompt="\n\n".join(parts), local_clock=local_clock)
+    return tree, branch, render_openai_messages(tree, branch.node_id)
+
+
 async def evaluate_native_dynamic(
     service: Any,
     *,
@@ -547,6 +641,7 @@ async def evaluate_native_dynamic(
     editorial_intent: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Run native multi-turn dynamic post drafting supporting grounded & standalone posts."""
+    del unified_public  # Dynamic generation uses the canonical, source-bound public material pool.
     runtime = service.runtime
     snapshot = runtime_identity(runtime, char, evaluation_account or None)
     browsing = getattr(runtime, "browsing", None)
@@ -554,88 +649,45 @@ async def evaluate_native_dynamic(
         (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
         or "Asia/Taipei"
     )
-    activity_summary = "" if resume_binding else dynamic_activity_summary(
-        service, char["id"], evaluation_account, tz_name,
-    )
     now = datetime.fromisoformat(current_time)
-    local_clock = format_volatile_clock(tz_name=tz_name, now=now)
-    base = ContextNode(
-        node_id=f"base:dynamic_post:{uuid4().hex[:12]}",
-        channel="dynamic_post",
-        messages=tuple(resume_binding["packet"]),
-    ) if resume_binding else build_base_node(
-        char,
-        channel="dynamic_post",
-        self_actor=snapshot,
-        operating_account=snapshot,
-        memory_scope="public",
-        activity_state=activity_summary,
-    )
-    tree = create_context_tree(base)
-    del unified_public  # Dynamic generation uses the canonical, source-bound public material pool.
-    parts = []
-    if not manual:
-        parts.append("角色近期确认送达 " + json.dumps(editorial_context(service), ensure_ascii=False))
-    if recent_posts:
-        recent_lines: list[str] = []
-        for post in recent_posts[:5]:
-            age = format_relative_elapsed(post.get("published_at"), tz_name=tz_name, now=now) or "近期"
-            sids = [str(item) for item in (post.get("source_ids") or ()) if str(item)]
-            src_note = f" [来源: {', '.join(sids)}]" if sids else ""
-            recent_lines.append(f"- {age}{src_note}")
-        parts.append("近期已发布动态的时间和来源：\n" + "\n".join(recent_lines))
-    if related_posts:
-        history = [
-            {"状态": "已分享" if post["status"] == "shared" else "有待发稿",
-             "距今": format_relative_elapsed(post.get("occurred_at"), tz_name=tz_name, now=now),
-             "来源ID": post.get("source_ids", []),
-             "来源链接": post.get("resources", [])}
-            for post in related_posts
-        ]
-        parts.append("相关分享记录。待发稿还没确认发布。\n" + json.dumps(history, ensure_ascii=False))
-    if topic:
-        parts.append(f"本次指定分享主题：{topic}")
-    if editorial_intent:
-        parts.append(editorial_intent)
-    editorial = editorial_materials(public_sources)
-    source_format = {"self_uid": str(evaluation_account or ""), "tz_name": tz_name, "credits_separate": True}
-    source_text = (
-        "\n".join(f"[素材 ID {item['id']}] " + _format_dynamic_sources([item], **source_format)
-                  for item in editorial["public_sources"])
-        if public_sources else _format_dynamic_sources(public_sources, **source_format)
-    )
-    parts.append("可用公开经历与互动参考：\n" + source_text)
-    if editorial["source_credits"]:
-        parts.append("出处署名资料（按实际引用使用）：\n" + json.dumps(editorial["source_credits"], ensure_ascii=False))
-    if ideas := (task_context or {}).get("reconsideration", {}).get("ideas"):
-        parts.append("延期未发的灵感，结合当前材料重新考虑。\n" + json.dumps(ideas, ensure_ascii=False))
     invitees = invitation_options(service, public_sources, evaluation_account, char)
-    if invitees and not resume_binding:
-        parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))
-    parts.append(_EDITORIAL_FOCUS)
-    if not topic and not editorial_intent:
-        parts.append(_EVERYDAY_TOPICS)
-    parts.append(
-        "当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。"
-    )
-    parts.append(
-        "采用公开互动、日历或收尾事件作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
-        "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
-    )
-    branch = tree.add_node(
-        ContextNode(
-            node_id=f"branch:dynamic_post:{uuid4().hex[:12]}",
-            kind="branch",
-            parent_id=base.node_id,
-            scope="dynamic_post",
+    if resume_binding:
+        base = ContextNode(
+            node_id=f"base:dynamic_post:{uuid4().hex[:12]}",
             channel="dynamic_post",
-            title="公开动态分支",
+            messages=tuple(resume_binding["packet"]),
         )
-    )
-    if not resume_binding:
-        branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": "\n\n".join(parts)})
-        if tail := build_volatile_tail(local_clock=local_clock, include_rule_anchor=False):
-            branch = append_branch_turn(tree, branch.node_id, {"role": "user", "content": tail})
+        tree = create_context_tree(base)
+        branch = tree.add_node(
+            ContextNode(
+                node_id=f"branch:dynamic_post:{uuid4().hex[:12]}",
+                kind="branch",
+                parent_id=base.node_id,
+                scope="dynamic_post",
+                channel="dynamic_post",
+                title="公开动态分支",
+            )
+        )
+        rendered = render_openai_messages(tree, branch.node_id)
+    else:
+        activity_summary = dynamic_activity_summary(service, char["id"], evaluation_account, tz_name)
+        tree, branch, rendered = build_native_dynamic_input(
+            char,
+            public_sources=public_sources,
+            current_time=current_time,
+            evaluation_account=evaluation_account,
+            snapshot=snapshot,
+            recent_posts=recent_posts,
+            related_posts=related_posts,
+            rhythm_context=editorial_context(service),
+            activity_summary=activity_summary,
+            tz_name=tz_name,
+            topic=topic,
+            manual=manual,
+            editorial_intent=editorial_intent,
+            deferred_ideas=(task_context or {}).get("reconsideration", {}).get("ideas"),
+            invitees=invitees,
+        )
 
     recalled: dict[str, dict] = {}
     recalled_materials: dict[str, dict] = {}
@@ -724,7 +776,6 @@ async def evaluate_native_dynamic(
     )
 
     maximum = service.settings.data["omni"].get("operations_max_tokens", 8192)
-    rendered = render_openai_messages(tree, branch.node_id)
     binding = resume_binding or {
         "task": "generation.dynamics",
         "character": {"id": char["id"], "version": char["version"]},

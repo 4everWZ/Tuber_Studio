@@ -77,11 +77,20 @@ def _build_directive(
     resolved_speaker = speaker if speaker is not None else defaults.get("speaker")
     resolved_identity = actor_identity if actor_identity is not None else defaults.get("actor_identity")
     resolved_account = operating_account if operating_account is not None else defaults.get("operating_account")
-    resolved_tier = resolve_tier(
-        tier or defaults.get("tier"),
-        speaker=resolved_speaker,
-        extra_context=extra_context,
+    has_audience = bool(
+        tier is not None
+        or resolved_speaker is not None
+        or resolved_identity is not None
+        or (isinstance(extra_context, dict) and "relationship" in extra_context)
     )
+    if defaults.get("audience_free") and not has_audience:
+        resolved_tier: RelationshipTier | None = None
+    else:
+        resolved_tier = resolve_tier(
+            tier or defaults.get("tier"),
+            speaker=resolved_speaker,
+            extra_context=extra_context,
+        )
     act_parts = [
         part.strip()
         for part in (activity_state or defaults.get("activity_state") or "", activity_recency)
@@ -135,7 +144,7 @@ def build_base_node(
     title: str = "",
     scene: str | None = None,
     scene_mode: str | None = None,
-    tier: RelationshipTier = "STRANGER",
+    tier: RelationshipTier | None = None,
     task_intent: str | None = None,
     include_persona_shell: bool = True,
     compact: bool = False,
@@ -147,7 +156,20 @@ def build_base_node(
     card = operation_character(character) if channel not in {"live", "owner_chat", "operator_chat"} else character
     compiler = _compiler()
 
-    resolved_tier = resolve_tier(tier, speaker=speaker, extra_context=extra_context)
+    has_audience = bool(
+        tier is not None
+        or speaker is not None
+        or actor_identity is not None
+        or (isinstance(extra_context, dict) and "relationship" in extra_context)
+    )
+    chan_key = (channel or "").strip().lower()
+    is_broadcast_dynamic = (
+        chan_key in {"dynamic", "dynamic_post"}
+        or (not chan_key and (scene_mode or scene or "").strip().lower() == "dynamic")
+    ) and not has_audience
+    resolved_tier: RelationshipTier | None = (
+        None if is_broadcast_dynamic else resolve_tier(tier, speaker=speaker, extra_context=extra_context)
+    )
     resolved_scene = normalize_scene_mode(scene_mode or scene, default="chat") if (scene_mode or scene) else None
     layer0 = compiler.compile_core_identity(card)
     layer1 = compiler.compile_mounted_skills(
@@ -193,7 +215,9 @@ def build_base_node(
         branch_defaults["operating_account"] = deepcopy(operating_account or self_actor)
     if activity_state and str(activity_state).strip():
         branch_defaults["activity_state"] = str(activity_state).strip()
-    if resolved_tier != "STRANGER":
+    if resolved_tier is None:
+        branch_defaults["audience_free"] = True
+    elif resolved_tier != "STRANGER":
         branch_defaults["tier"] = resolved_tier
     if isinstance(card.get("lore"), Sequence) and card.get("lore"):
         branch_defaults["lore"] = deepcopy(list(card["lore"]))
@@ -707,6 +731,57 @@ def fork_dm_session_branch(
     )
 
 
+def fork_dynamic_post_branch(
+    tree: ContextTree,
+    *,
+    prompt: str = "",
+    parent_id: str | None = None,
+    branch_id: str | None = None,
+    title: str = "公开动态分支",
+    tier: RelationshipTier | None = None,
+    affect_projection: AffectProjection | None = None,
+    speaker: dict[str, Any] | None = None,
+    actor_identity: dict[str, Any] | None = None,
+    operating_account: dict[str, Any] | None = None,
+    local_clock: str = "",
+    activity_state: str = "",
+    activity_recency: str = "",
+    unreadable_media: bool = False,
+    extra_context: dict[str, Any] | None = None,
+) -> ContextNode:
+    """Fork a public dynamic post branch with Layer 2 directive (authorized public state + clock + lore)."""
+    sanitized_extra = sanitize_extra_context(extra_context)
+    directive = _build_directive(
+        tree=tree,
+        parent_id=parent_id,
+        tier=tier,
+        affect_projection=affect_projection,
+        speaker=speaker,
+        actor_identity=actor_identity,
+        operating_account=operating_account,
+        local_clock=local_clock,
+        activity_state=activity_state,
+        activity_recency=activity_recency,
+        unreadable_media=unreadable_media,
+        extra_context=sanitized_extra,
+        trigger_text=prompt,
+    )
+    messages: list[dict[str, Any]] = []
+    if directive:
+        messages.append({"role": "user", "content": directive})
+    if prompt:
+        messages.append({"role": "user", "content": prompt})
+    return _branch_node(
+        tree,
+        parent_id=parent_id,
+        branch_id=branch_id,
+        channel="dynamic_post",
+        scope="dynamic_post",
+        title=title,
+        messages=messages,
+    )
+
+
 def fork_owner_chat_branch(
     tree: ContextTree,
     *,
@@ -904,6 +979,7 @@ __all__ = [
     "estimate_tokens",
     "fork_comment_floor_branch",
     "fork_dm_session_branch",
+    "fork_dynamic_post_branch",
     "fork_owner_chat_branch",
     "fork_top_level_comment_branch",
     "format_video_base_text",

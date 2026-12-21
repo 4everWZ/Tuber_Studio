@@ -7,6 +7,7 @@ from collections import Counter
 
 from ....core.errors import SendLimitReached
 from ....core.expression import words
+from ....persona.interaction import Interaction
 from .dedup import check_quiet_gate
 
 
@@ -97,8 +98,20 @@ def rhythm(store, character_id, policy, *, account="", now=None, include_style=F
 
 
 def editorial_context(service):
-    state = rhythm(service.store, service._character()["id"], service.policy(), include_style=True)
-    return {k: state[k] for k in ("delivered_24h", "last_delivery", "delivered_hour", "source_kinds", "opening_reuse")}
+    char = service._character()
+    account = getattr(service, "_source_account", lambda: "")()
+    state = rhythm(service.store, char["id"], service.policy(), account=account, include_style=True)
+    result = {
+        k: state[k] for k in ("delivered_24h", "last_delivery", "delivered_hour", "source_kinds", "opening_reuse")
+    }
+    habits = (
+        Interaction(service.store).ledger.habits(account, char["id"])
+        if account and getattr(service.store, "db", None) is not None
+        else {}
+    )
+    if habits:
+        result["recent_style_counts"] = habits
+    return result
 
 
 def assert_quota(service, policy, *, autonomous=False):

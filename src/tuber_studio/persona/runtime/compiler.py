@@ -37,6 +37,13 @@ def _strip_raw_floats(text: str) -> str:
     return _FLOAT_TOKEN_RE.sub("", text).strip()
 
 
+def _is_broadcast_dynamic(resolved_scene: str, channel: str | None) -> bool:
+    """Return True for audience-less public dynamic posts (excluding targeted dynamic replies)."""
+    if resolved_scene != "dynamic":
+        return False
+    return _clean_line(channel or "").lower() != "dynamic_reply"
+
+
 def match_active_lore(
     character_or_lore: dict[str, Any] | Sequence[dict[str, Any]] | None,
     text: str,
@@ -137,19 +144,27 @@ class PersonaPromptCompiler:
 
         voice_raw = profile.get("speaking_style") or style.get("instructions") or ""
         voice_line = _truncate_clause(str(voice_raw), 95)
-        catchphrases = [
-            _clean_line(c) for c in (style.get("catchphrases") or ()) if _clean_line(c)
-        ][:3]
+        catchphrases: list[str] = []
+        seen_phrases: set[str] = set()
+        for raw_phrase in style.get("catchphrases") or ():
+            phrase = _clean_line(raw_phrase)
+            if phrase and phrase.casefold() not in seen_phrases:
+                seen_phrases.add(phrase.casefold())
+                catchphrases.append(phrase)
+                if len(catchphrases) >= 3:
+                    break
 
         header = f"角色：{name}" + (f"（别名：{'、'.join(aliases[:3])}）" if aliases else "")
         lines = [header]
         if identity_line:
             lines.append(f"定位：{identity_line}")
         if voice_line:
-            voice_suffix = f"（常用词：{'、'.join(catchphrases)}）" if catchphrases else ""
+            voice_lower = voice_line.casefold()
+            extra_catchphrases = [c for c in catchphrases if c.casefold() not in voice_lower]
+            voice_suffix = f"（可按语境偶用：{'、'.join(extra_catchphrases)}）" if extra_catchphrases else ""
             lines.append(f"声线：{voice_line}{voice_suffix}")
         elif catchphrases:
-            lines.append(f"声线：自然口语（常用词：{'、'.join(catchphrases)}）")
+            lines.append(f"声线：自然口语（可按语境偶用：{'、'.join(catchphrases)}）")
 
         lines.extend(
             [
@@ -165,10 +180,10 @@ class PersonaPromptCompiler:
         self,
         character: dict[str, Any],
         scene_key: str | None = None,
-        tier: RelationshipTier = "STRANGER",
+        tier: RelationshipTier | None = None,
         channel: str | None = None,
     ) -> str:
-        """Mount the matched scene, relationship skill and concise character stance."""
+        """Mount the matched scene, optional relationship skill, and concise character stance."""
         char_id = _clean_line(str(character.get("id") or "")) or None
         resolved_scene = resolve_scene_skill_name(scene_key, channel, self.rules)
         scene_md = load_skill_markdown(
@@ -177,11 +192,18 @@ class PersonaPromptCompiler:
             character_id=char_id,
             base_dir=self._skills_base_dir,
         )
-        tier_md = load_skill_markdown(
-            "tiers",
-            tier.lower(),
-            character_id=char_id,
-            base_dir=self._skills_base_dir,
+        effective_tier = tier
+        if effective_tier is None and not _is_broadcast_dynamic(resolved_scene, channel):
+            effective_tier = "STRANGER"
+        tier_md = (
+            load_skill_markdown(
+                "tiers",
+                effective_tier.lower(),
+                character_id=char_id,
+                base_dir=self._skills_base_dir,
+            )
+            if effective_tier is not None
+            else ""
         )
         blocks = [block for block in (scene_md, tier_md) if block]
         if stance := _clean_line((character.get("core") or {}).get("stance")):
@@ -191,7 +213,7 @@ class PersonaPromptCompiler:
     def compile_ephemeral_directive(
         self,
         *,
-        tier: RelationshipTier = "STRANGER",
+        tier: RelationshipTier | None = "STRANGER",
         affect_projection: AffectProjection | None = None,
         speaker: dict[str, Any] | None = None,
         actor_identity: dict[str, Any] | None = None,
@@ -202,9 +224,11 @@ class PersonaPromptCompiler:
         active_lore: Sequence[str] = (),
     ) -> str:
         """Layer 2 (~60-80 tokens): ephemeral per-turn runtime_directive with zero raw floats."""
-        tier_rule = self.rules.tiers[tier]
-        strategy = _strip_raw_floats(tier_rule.strategy_hint)
-        lines = [f"关系({tier_rule.label})：{strategy}"]
+        lines: list[str] = []
+        if tier is not None:
+            tier_rule = self.rules.tiers[tier]
+            strategy = _strip_raw_floats(tier_rule.strategy_hint)
+            lines.append(f"关系({tier_rule.label})：{strategy}")
 
         if affect_projection is not None:
             hint = _strip_raw_floats(_clean_line(affect_projection.tone_hint))
@@ -238,6 +262,8 @@ class PersonaPromptCompiler:
                 if lore_count >= 2:
                     break
 
+        if not lines:
+            return ""
         return "<runtime_directive>\n" + "\n".join(lines) + "\n</runtime_directive>"
 
     @staticmethod
@@ -280,7 +306,7 @@ class PersonaPromptCompiler:
         user_message: dict[str, Any] | str,
         *,
         scene_key: str | None = None,
-        tier: RelationshipTier = "STRANGER",
+        tier: RelationshipTier | None = None,
         channel: str | None = None,
         affect_projection: AffectProjection | None = None,
         speaker: dict[str, Any] | None = None,
@@ -292,8 +318,16 @@ class PersonaPromptCompiler:
         active_lore: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """Assemble cache-friendly messages with Layer 2 directive right before the latest user message."""
+        resolved_scene = resolve_scene_skill_name(scene_key, channel, self.rules)
+        effective_tier = tier
+        if effective_tier is None and (
+            speaker is not None
+            or actor_identity is not None
+            or not _is_broadcast_dynamic(resolved_scene, channel)
+        ):
+            effective_tier = "STRANGER"
         layer0 = self.compile_core_identity(character)
-        layer1 = self.compile_mounted_skills(character, scene_key=scene_key, tier=tier, channel=channel)
+        layer1 = self.compile_mounted_skills(character, scene_key=scene_key, tier=effective_tier, channel=channel)
         system_content = f"{layer0}\n\n{layer1}" if layer1 else layer0
 
         prior = self.strip_runtime_directives(history_messages)
@@ -303,7 +337,7 @@ class PersonaPromptCompiler:
             latest_text = c if isinstance(c, str) else ""
         resolved_lore = list(active_lore) if active_lore else match_active_lore(character, latest_text, limit=2)
         directive = self.compile_ephemeral_directive(
-            tier=tier,
+            tier=effective_tier,
             affect_projection=affect_projection,
             speaker=speaker,
             actor_identity=actor_identity,
@@ -318,12 +352,11 @@ class PersonaPromptCompiler:
             if isinstance(user_message, str)
             else deepcopy(user_message)
         )
-        return [
-            {"role": "system", "content": system_content},
-            *prior,
-            {"role": "system", "content": directive},
-            latest_msg,
-        ]
+        assembled: list[dict[str, Any]] = [{"role": "system", "content": system_content}, *prior]
+        if directive:
+            assembled.append({"role": "system", "content": directive})
+        assembled.append(latest_msg)
+        return assembled
 
     def compile_voice_instructions(
         self,
