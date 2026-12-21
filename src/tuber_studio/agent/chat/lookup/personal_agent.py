@@ -79,6 +79,10 @@ class Arrangement(StrictModel):
     sender_uid: str | None = Field(default=None, pattern=r"^[1-9]\d{0,19}$")
     resource: str | None = Field(default=None, max_length=32)
     root_id: str | None = Field(default=None, pattern=r"^[1-9]\d{0,19}$")
+    media: Literal["text", "voice", "call"] | None = Field(
+        default=None,
+        description="仅在对方明确指定提醒媒介（文字/语音/来电）时填写，默认留空。",
+    )
     after_reply: str | None = Field(default=None, min_length=1, max_length=400,
                                     description="仅在对方明确交代来信后的私有文本工作时，逐字摘录该交付要求。")
 

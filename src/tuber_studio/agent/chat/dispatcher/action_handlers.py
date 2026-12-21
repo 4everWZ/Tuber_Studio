@@ -53,6 +53,7 @@ from ..models import (
     VideoSelection,
 )
 from ..sse_events import calm_constraint_message
+from ..voice_messages import resolve_arrangement_required_media
 from . import control_handlers
 
 
@@ -536,8 +537,20 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
         brief = dispatcher.delegation(intent.brief, task_context)
         reads = await dispatcher.delegated_reads(brief, request_id, request)
         text = "已交办。" if call_origin else "行，交给我去弄，有结果直接跟你说。"
-        if due:
-            text = f"已预约 {intent.arrangement.local_date} {intent.arrangement.local_time}。"
+        required_media = ["text"]
+        now_ts = None
+        if due is not None:
+            now_ts = operator_facts.now(ctx.browsing).timestamp()
+            required_media, media_warning = resolve_arrangement_required_media(
+                request,
+                requested_media=getattr(intent.arrangement, "media", None),
+                runtime=runtime,
+                now=now_ts,
+            )
+            media_suffix = {"voice": "（语音提醒）", "call": "（来电提醒）"}.get(required_media[0], "")
+            text = f"已预约 {intent.arrangement.local_date} {intent.arrangement.local_time}{media_suffix}。"
+            if media_warning:
+                text = f"{text}{media_warning}"
         result = {"reply_text": text, "card": {"type": "agent_task", "data": {"id": request_id}}}
         runtime.tasks.create(
             request_id,
@@ -554,7 +567,6 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             hb = getattr(runtime, "heartbeat", None)
             hb_policy = hb.policy() if hb is not None and callable(getattr(hb, "policy", None)) else None
             if hb_policy is not None and bool(getattr(hb_policy, "proactive_contact_enabled", False)):
-                now_ts = operator_facts.now(ctx.browsing).timestamp()
                 raw_title = (brief or {}).get("objective") if isinstance(brief, dict) else ""
                 clean_title = sanitize_commitment_copy(raw_title or intent.arrangement.quote or request, max_len=80)
                 clean_summary = sanitize_commitment_copy(
@@ -581,6 +593,7 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                         expires_at=float(due) + ttl,
                         followup_interval_seconds=float(getattr(hb_policy, "commitment_followup_interval_seconds", 3600.0)),
                         max_reminders=int(getattr(hb_policy, "commitment_max_reminders", 3)),
+                        required_media=required_media,
                     ),
                     now=now_ts,
                 )

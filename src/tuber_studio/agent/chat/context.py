@@ -739,6 +739,9 @@ class ChatContext:
             memory = self.runtime.daily_memory
             scope = self.runtime.memory_organizer.scope()
             return result | {"card": card | {"data": {"groups": memory.summary(scope)}}}
+        if card["type"] == "voice_message":
+            from .voice_messages import project_voice_message_card
+            return result | {"card": card | {"data": project_voice_message_card(self, card["data"])}}
         if card["type"] == "video_activity" and "available" not in card["data"]:
             return result | {"card": card | {"data": self.video_activity(card["data"])}}
         if card["type"] in {"operation_events", "operation_event"}:

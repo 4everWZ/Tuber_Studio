@@ -1291,6 +1291,35 @@ export function OperatorChatCards({
     );
   }
 
+  if (type === "voice_message") {
+    const status = String(data.status || "unavailable");
+    const audioUrl = typeof data.audio_url === "string" ? data.audio_url : "";
+    const durationMs = typeof data.duration_ms === "number" ? data.duration_ms : 0;
+    const durationSec = durationMs > 0 ? `${Math.max(1, Math.round(durationMs / 1000))} 秒` : "";
+    const diagnostic = typeof data.diagnostic === "string" ? data.diagnostic : "";
+    const statusLabel: Record<string, string> = {
+      ready: "语音消息",
+      expired: "语音已过期",
+      revoked: "语音已撤权",
+      failed: "语音合成未完成",
+      unavailable: "语音不可播放",
+    };
+    const tone: StatusPillTone = status === "ready" ? "ok" : status === "failed" ? "warn" : "muted";
+    return (
+      <div className="operator-chat-voice-message">
+        <div className="operator-chat-card-meta">
+          <StatusPill tone={tone} label={statusLabel[status] || "语音消息"} />
+          {durationSec ? <small className="hint">{durationSec}</small> : null}
+        </div>
+        {status === "ready" && audioUrl ? (
+          <audio controls preload="none" src={studioPath(audioUrl)} />
+        ) : (
+          <p className="hint">{diagnostic || "这条语音当前不可播放。"}</p>
+        )}
+      </div>
+    );
+  }
+
   if (
     type === "control_receipt" ||
     type === "control_confirmation" ||
