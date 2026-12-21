@@ -31,6 +31,11 @@ from .models import (
     text_generation_slot,
 )
 from .transport import ChatTransport
+from .voice_messages import (
+    deliver_chat_voice_message,
+    read_chat_voice_audio,
+    resolve_arrangement_required_media,
+)
 
 __all__ = [
     "ChatContext",
@@ -216,6 +221,13 @@ class OperatorChat:
     def inspection_image(self, request_id):
         return self.dispatcher.inspection_image(request_id)
 
+    def voice_audio(self, request_id: str):
+        return read_chat_voice_audio(self.context, request_id)
+
+    async def deliver_voice_message(self, **kwargs):
+        kwargs.setdefault("notify_delivery", self.transport.notify_heartbeat_pulse)
+        return await deliver_chat_voice_message(self.runtime, **kwargs)
+
     def video_activity(self, period):
         return self.context.video_activity(period)
 
@@ -229,6 +241,7 @@ class OperatorChat:
         followup_interval_seconds: float | None = None,
         max_reminders: int | None = None,
         stop_condition: str = "owner_confirmed",
+        required_media: list[str] | None = None,
         origin_utterance_id: str = "",
         goal_id: str | None = None,
         task_id: str | None = None,
@@ -237,6 +250,13 @@ class OperatorChat:
     ):
         """Register a durable cross-channel commitment originating from the current Chat session."""
         char = self.runtime.character
+        requested = required_media[0] if required_media else None
+        bound_media, _ = resolve_arrangement_required_media(
+            f"{title} {summary}",
+            requested_media=requested if requested in {"text", "voice", "call"} else None,
+            runtime=self.runtime,
+            now=now,
+        )
         return register_owner_commitment(
             self.runtime,
             CommitmentCreate(
@@ -256,6 +276,7 @@ class OperatorChat:
                 followup_interval_seconds=followup_interval_seconds,
                 max_reminders=max_reminders,
                 stop_condition=stop_condition,
+                required_media=bound_media,
             ),
             now=now,
         )

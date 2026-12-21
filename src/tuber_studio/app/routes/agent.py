@@ -163,6 +163,15 @@ def register_agent_routes(
         return operator_chat.inspection_image(str(request_id))
 
     @app.get(
+        prefix + "/chat/turns/{request_id}/voice-audio",
+        dependencies=deps,
+        responses=ERROR_RESPONSES,
+        tags=["agent"],
+    )
+    async def voice_audio(request_id: str):
+        return operator_chat.voice_audio(request_id)
+
+    @app.get(
         prefix + "/chat/turns/{request_id}/artifact", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"]
     )
     async def cited_artifact(request_id: UUID):

@@ -42,6 +42,7 @@ from .models import (
 )
 from .owner_commands import owner_command
 from .sse_events import calm_constraint_message, emit_tool_activity
+from .voice_messages import revoke_chat_voice_messages
 
 logger = logging.getLogger("uvicorn.error").getChild("chat_transport")
 
@@ -839,6 +840,12 @@ class ChatTransport:
                     "INSERT OR REPLACE INTO kv VALUES (?,?)",
                     (f"operator_conversation:{ctx.private_owner}:{char['id']}", dump(conversation)),
                 )
+        revoke_chat_voice_messages(
+            ctx.store,
+            owner_id=ctx.private_owner,
+            character_id=char["id"],
+            reason="对话已清空",
+        )
         return {"ok": True, "conversation_id": conversation}
 
     async def stream(self, data):

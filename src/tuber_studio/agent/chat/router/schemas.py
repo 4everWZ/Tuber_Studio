@@ -60,6 +60,7 @@ _COMPACT_ARRANGEMENT_SCHEMA = {
         "sender_uid": {"type": "string", "pattern": r"^[1-9]\d{0,19}$"},
         "resource": {"type": "string", "maxLength": 32},
         "root_id": {"type": "string", "pattern": r"^[1-9]\d{0,19}$"},
+        "media": {"type": "string", "enum": ["text", "voice", "call"]},
         "after_reply": {"type": "string", "minLength": 1, "maxLength": 400},
     },
     "required": ["kind", "quote"],
