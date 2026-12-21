@@ -170,7 +170,10 @@ async def test_video_with_visual_evidence_can_be_shared_twice(service):
         "VALUES(?,?,?,?,'[]',?,'viewed')", ("900", char["id"], video, json.dumps(material), time.time()),
     )
     source, = service._sources()
-    assert source["participants"] == [PEOPLE[1]] and "12.5s · 画面" in source["text"]
+    assert (
+        source["participants"] == [PEOPLE[1]]
+        and "片段起点 00:12.5（第12.5秒起，非总时长） · 画面" in source["text"]
+    )
     for text in ("那道橙光好像给画面换了季节。", "过几天想起那道光落在窗台上，像给小小一间屋子开了场日出。"):
         service.runtime.operation_llm.output = json.dumps({
             "action": "post", "reason": "想分享一处观影细节", "source_ids": [source["id"]],
