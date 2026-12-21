@@ -455,8 +455,41 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
         return None
     if handled := operator_reply(items, target, account):
         return publisher._record_account_reply(row, handled)
+    # During an automatic send the draft is pending review. Explicitly
+    # approved sends can still join an existing discussion.
+    if row["status"] == "pending_review" and target.get("bvid") and not target.get("source_event"):
+        source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
+        character = store.character(row["character_id"], row["character_version"])
+        if source and comment_is_third_party(
+            comment_thread_context(source, items, target),
+            account,
+            character=character,
+        ):
+            reason = "当前楼回复指向第三方账号，保留草稿待审核"
+            store.execute(
+                "UPDATE browsing_intents SET auto_authorized=0,error=?,updated_at=? "
+                "WHERE id=? AND status='pending_review' AND text=?",
+                (reason, time.time(), identity, row["text"]),
+            )
+            raise ValueError(reason)
     if row["status"] == "pending_review" and target.get("interaction_id"):
         source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
+        if source is None and not items and verified.get("source"):
+            vsrc = verified["source"]
+            saved_src = (target.get("source_discussion") or {}).get("source") or {}
+            source = {
+                "comment_id": str(vsrc.get("comment_id") or target["parent"]),
+                "thread_id": str(target.get("root") or target["parent"]),
+                "platform_user_id": str(vsrc.get("author_uid") or target.get("recipient") or ""),
+                "display_name": vsrc.get("author_name") or vsrc.get("display_name") or target.get("recipient_name") or "",
+                "content": vsrc["text"],
+                **(
+                    {"parent_comment_id": vsrc["parent_comment_id"]}
+                    if "parent_comment_id" in vsrc
+                    else ({"parent_comment_id": saved_src["parent_comment_id"]} if saved_src.get("parent_comment_id") else {})
+                ),
+                **({"mentions": vsrc["mentions"]} if "mentions" in vsrc else {}),
+            }
         if source is None:
             reason = "原楼参与关系无法核验，保留草稿待审核"
         else:
@@ -474,23 +507,6 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
             store.execute("UPDATE browsing_intents SET auto_authorized=0,error=?,updated_at=? "
                           "WHERE id=? AND status='pending_review' AND text=?",
                           (reason, time.time(), identity, row["text"]))
-            raise ValueError(reason)
-    # During an automatic send the draft is pending review. Explicitly
-    # approved sends can still join an existing discussion.
-    if row["status"] == "pending_review" and target.get("bvid") and not target.get("source_event"):
-        source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
-        character = store.character(row["character_id"], row["character_version"])
-        if source and comment_is_third_party(
-            comment_thread_context(source, items, target),
-            account,
-            character=character,
-        ):
-            reason = "当前楼回复指向第三方账号，保留草稿待审核"
-            store.execute(
-                "UPDATE browsing_intents SET auto_authorized=0,error=?,updated_at=? "
-                "WHERE id=? AND status='pending_review' AND text=?",
-                (reason, time.time(), identity, row["text"]),
-            )
             raise ValueError(reason)
     name = verified["source"].get("author_name")
     if name and name != target.get("recipient_name"):

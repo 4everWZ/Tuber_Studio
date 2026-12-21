@@ -253,6 +253,24 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
             manual_approved=row["status"] in {"approved", "copied"},
         )
 
+    def _persisted_interaction_id(self, row, account, character_id):
+        meta = json.loads(row["answer_check"] or "{}").get("interaction") or {}
+        decision_id = meta.get("id")
+        if not decision_id or meta.get("action") != "reply":
+            return None
+        if meta.get("persisted") is False:
+            return None
+        if meta.get("persisted") is True:
+            return decision_id
+        return (
+            decision_id
+            if Interaction.bound_proposal(
+                self.store, decision_id, row["text"], account=account, character=character_id
+            )
+            is not None
+            else None
+        )
+
     async def _refresh_draft_identity(self, draft_id, automatic, epoch):
         """Refresh an automatic draft under the current account facts."""
         if not automatic:
@@ -279,7 +297,7 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
         event["comment_context"]["resource_author_uid"] = comment_thread(
             self.store, row["video_id"], row["thread_id"], account_id=account, character_id=character["id"],
         ).get("resource_author_uid")
-        previous_decision = (json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id")
+        previous_decision = self._persisted_interaction_id(row, account, character["id"])
         browsing = getattr(self.runtime, "browsing", None)
         materials = await self._attach_current_materials(browsing, source, event) if browsing else []
         scope = self.account_context_scope(row["video_id"], row["thread_id"], "bilibili", account_id=account)
@@ -569,7 +587,7 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                     return self.store.one("SELECT * FROM drafts WHERE id=?", (draft_id,))
                 validate_comment_material_sources(json.loads(row["answer_check"] or "{}").get("comment_materials", []),
                                                   thread["items"], row["platform_comment_id"])
-                if automatic and (interaction_id := (json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id")):
+                if automatic and (interaction_id := self._persisted_interaction_id(row, account_id, row["character_id"])):
                     source_row = next((value for value in thread["items"] if str(value["comment_id"]) == str(row["platform_comment_id"])), None)
                     if source_row is None:
                         raise ValueError("原楼参与关系无法核验，保留草稿待审核")
@@ -615,7 +633,7 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                 self._reserve_daily_video_reply(ticket, row, account_id)
                 reserve_expression(
                     self.store, ticket, account=account_id, character=character["id"], resource=row["video_id"],
-                    text=row["text"], decision=(json.loads(row["answer_check"] or "{}").get("interaction") or {}).get("id"),
+                    text=row["text"], decision=self._persisted_interaction_id(row, account_id, character["id"]),
                     automatic=automatic,
                 )
                 if submission:
