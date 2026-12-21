@@ -14,6 +14,7 @@ from ...kernel.feedback import FeedbackPublication, continuation_view, generatio
 from ..attachments import decision, image_choice, row_ref, uploads
 from ..attachments.usage import record_dynamic_image
 from .comment_card import comment_card
+from .editorial import classify_wait_kind, extract_editorial_intent
 from .materials import dynamic_model_material, ensure_reflections, recorded_source_links
 from .normalization import _content_hash as _content_hash
 from .rhythm import assert_quota, rhythm
@@ -302,7 +303,12 @@ class DynamicsRepositoryMixin:
             row["continuation"] = generation_view(
                 self.runtime, row.get("generation_continuation_id"), "dynamics", row["id"]
             )
-        return self._decode(row)
+        decoded = self._decode(row)
+        decoded["wait_kind"] = classify_wait_kind(decoded, decoded.get("continuation"))
+        decoded["editorial_intent"] = extract_editorial_intent(
+            self.store, decoded.get("generation_continuation_id"),
+        )
+        return decoded
 
     def latest_materials(self):
         char = self._character()

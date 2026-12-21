@@ -1,12 +1,60 @@
 """Dynamic material projections over durable, scoped operations records."""
 
 import json
+import math
 import re
 
 from ....core.models import content_hash
 from ....infra.platforms.bilibili.urls import comment_href, inline_video_ids, video_link_id
+from ....persona.context.subtitles import timestamp
 from ....persona.memory.fts_index import iter_verified_episodic_records
 from ....persona.memory.recall import MaterialFilter, model_material
+
+
+def _finite_seconds(value, *, positive=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    if not math.isfinite(num):
+        return None
+    if positive:
+        return num if num > 0 else None
+    return num if num >= 0 else None
+
+
+def _seconds_text(value: float) -> str:
+    rounded = round(value, 2)
+    return str(int(rounded)) if rounded.is_integer() else f"{rounded:g}"
+
+
+def _video_duration_seconds(metadata: dict) -> float | None:
+    if direct := _finite_seconds(metadata.get("duration"), positive=True):
+        return direct
+    parts = [part for part in (metadata.get("parts") or ()) if isinstance(part, dict)]
+    if not parts:
+        return None
+    durations = [_finite_seconds(part.get("duration"), positive=True) for part in parts]
+    if all(item is not None for item in durations):
+        return sum(durations)
+    return None
+
+
+def format_watch_duration(duration: float | None) -> str:
+    if duration is None:
+        return "视频总时长未记录"
+    return f"视频总时长 {timestamp(duration)}（{_seconds_text(duration)}秒）"
+
+
+def format_watch_segment_position(start, end=None) -> str:
+    start_val = _finite_seconds(start)
+    end_val = _finite_seconds(end)
+    if start_val is None:
+        return "片段起始位置未记录"
+    start_ts = timestamp(start_val)
+    start_sec = _seconds_text(start_val)
+    if end_val is not None and end_val > start_val:
+        return f"片段位置 {start_ts}-{timestamp(end_val)}（起始第{start_sec}秒）"
+    return f"片段起点 {start_ts}（第{start_sec}秒起，非总时长）"
 
 __all__ = [
     "MaterialFilter",
@@ -56,20 +104,35 @@ def public_reads(store, account, character, bound_ids, query=None):
         if query.terms and bvid not in bound_videos:
             segments.sort(key=lambda item: -sum(term in item[1]["text"].casefold() for term in query.terms))
         coordinates = []
+        total_duration = _video_duration_seconds(metadata)
         for part, segment in segments[:4]:
             visual = "画面 · " if part.get("visual") else ""
-            excerpts.append(f"CID {part['cid']} · {segment['start']}s · {visual}{segment['text'][:240]}")
+            position = format_watch_segment_position(segment.get("start"), segment.get("end"))
+            excerpts.append(f"CID {part['cid']} · {position} · {visual}{segment['text'][:240]}")
             if number := pages.get(str(part["cid"])):
-                coordinates.append({"part": number, "start": segment["start"],
-                                    "href": f"https://www.bilibili.com/video/{bvid}?p={number}&t={int(segment['start'])}"})
+                start_val = _finite_seconds(segment.get("start"))
+                end_val = _finite_seconds(segment.get("end"))
+                coord = {
+                    "part": number,
+                    "start": segment["start"],
+                    "href": f"https://www.bilibili.com/video/{bvid}?p={number}&t={int(start_val or 0)}",
+                }
+                if end_val is not None and start_val is not None and end_val > start_val:
+                    coord["end"] = segment["end"]
+                coordinates.append(coord)
         if not excerpts:
             continue
+        video_meta = {
+            "bvid": bvid, "title": metadata.get("title"), "owner": metadata.get("owner"),
+            "owner_uid": metadata.get("owner_uid"),
+        }
+        if total_duration is not None:
+            video_meta["duration_seconds"] = total_duration
         yield row["updated_at"], {
             "id": f"video:{bvid}", "type": "watched_video", "fictional": False,
             "read_state": "complete" if row["read_state"] == "complete" else "partial",
-            "text": metadata.get("title", "") + " · 已读片段\n" + "\n".join(excerpts),
-            "video": {"bvid": bvid, "title": metadata.get("title"), "owner": metadata.get("owner"),
-                      "owner_uid": metadata.get("owner_uid")},
+            "text": metadata.get("title", "") + " · 已读片段\n" + format_watch_duration(total_duration) + "\n" + "\n".join(excerpts),
+            "video": video_meta,
             "source_url": f"https://www.bilibili.com/video/{bvid}",
             "coordinates": coordinates, "observed_at": row["updated_at"], "material_version": content_hash(material),
             "participants": [{"uid": str(metadata["owner_uid"]), "name": metadata.get("owner", "")}]
