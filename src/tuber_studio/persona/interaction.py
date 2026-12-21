@@ -81,7 +81,7 @@ class PublicContributionReview(StrictModel):
 PUBLIC_CONTRIBUTION_REVIEW = (
     "以拟回复正文或点赞对象与原文证据为准，独立复核是否带来具体解答、新观点、笑点或有意义的进展。"
     "对照已送达的父评和对方原话：不要因概要复述原话而误杀有效解答，也不要放过复述、无依据断言、沿同一笑点换比喻或顺着父评互相捧场。"
-    "保留真实问题、纠错、共同经历和受挫倾诉等实质情绪变化，只判定是否值得发出原稿，不改稿。"
+    "被夸后的礼貌回夸、开心或顺带的通用叮嘱不构成新进展。保留真实问题、纠错、共同经历和受挫倾诉等实质情绪变化。只判定原稿，不改稿。"
 )
 
 
@@ -386,6 +386,16 @@ class Interaction:
             )
         ):
             return False
+        # Incoming direct replies can refer to a parent outside the local receipt window.
+        # A conflicting mood label alone neither proves distress nor authorizes a reply.
+        if (participation == "direct" and signal.acknowledgement is True
+                and signal.novelty is False and signal.emotion_changed
+                and not (substantive_question or correction or prior_pending)):
+            return bool(
+                signal.evidence.strip() and signal.contribution.strip()
+                and (not has_parent or source_shifts_from_parent(text, history))
+                and body_has_novel_substance(reply, text, history, measurements=measurements)
+            )
         emotion_changed = effective_emotion_changed(
             signal,
             resource=resource,
@@ -415,14 +425,6 @@ class Interaction:
             substantive_question=substantive_question,
             emotion_changed=emotion_changed,
         )
-        if followup == "close" and signal.emotion_changed:
-            # Acknowledging the parent and disclosing a setback can occur together.
-            # Allow one independent check only for a grounded shift with a real candidate.
-            return bool(
-                signal.evidence.strip() and signal.contribution.strip()
-                and source_shifts_from_parent(text, history)
-                and body_has_novel_substance(reply, text, history, measurements=measurements)
-            )
         if followup:
             return followup == "review" and independent
         if needs_contribution_review(

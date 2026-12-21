@@ -783,14 +783,15 @@ def test_closed_and_parent_direct_preserve_new_measurement_or_param_under_novelt
     assert _open_due_rows(store) == []
 
 
-async def test_pending_flag_on_non_targeted_question_cannot_skip_review(store):
+@pytest.mark.parametrize("ack", [True, None])
+async def test_pending_flag_on_non_targeted_question_cannot_skip_review(store, ack):
     service = Interaction(store)
     params = dict(
         channel="public", account="owner", character="role", thread="t", resource="video",
         participation="discussion", actor="viewer", event="1", proposed="reply",
         text="旧风扇改 9V 供电后风压够吹透散热鳍片吗？",
         reply="得看原额定电压和鳍片间距。密的话容易只吹表面，先看转速。",
-        signals=dict(question=True, pending=True, contribution="提问9V风压够不够", relevant=True),
+        signals=dict(question=True, pending=True, acknowledgement=ack, contribution="提问9V风压够不够", relevant=True),
     )
     checks = []
 
@@ -803,12 +804,13 @@ async def test_pending_flag_on_non_targeted_question_cannot_skip_review(store):
     assert service.decide(**params, review=review, defer=True).action == "reply"
 
 
-async def test_ambiguous_acknowledgement_with_disclosure_uses_review(store):
+@pytest.mark.parametrize("has_receipt", [True, False])
+async def test_ambiguous_acknowledgement_with_disclosure_uses_review(store, has_receipt):
     service = Interaction(store)
     params = dict(
         channel="public", account="owner", character="role", thread="t", resource="video",
         participation="direct", actor="viewer", event="1", proposed="reply",
-        history=[{"parent": True, "body": "这周速写进展怎么样？"}],
+        history=[{"parent": True, "body": "这周速写进展怎么样？"}] if has_receipt else [],
         text="对，其实这周练透视练到有点心态崩，怎么画近景杯子都歪，有点想放弃了。",
         reply="先放一会儿，回来只画杯口椭圆，歪了也不算输。",
         signals=dict(acknowledgement=True, emotion_changed=True, novelty=False, relevant=True,

@@ -176,7 +176,7 @@ def needs_contribution_review(
         return False
     if is_ack_text or is_ack_reply or echo:
         return False
-    if signal.acknowledgement is True and not independent:
+    if signal.acknowledgement is True and not independent and not (uninvited and question):
         return False
     if phatic_followup and not (question or correction or prior_pending):
         return False
