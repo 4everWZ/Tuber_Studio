@@ -27,8 +27,12 @@ def _stage_blocked_by_other(host: LiveSessionHost, self_id: str) -> bool:
     for pid, plugin in registry._plugins.items():
         if pid == self_id:
             continue
-        if "stage_activity" in plugin.manifest.exclusive_slots and plugin.has_blocking_task(host):
-            return True
+        if "stage_activity" in plugin.manifest.exclusive_slots:
+            try:
+                if plugin.has_blocking_task(host):
+                    return True
+            except Exception:
+                continue
     return False
 
 
@@ -118,7 +122,7 @@ class DrawAndGuessPlugin:
                         kind="draw_guess_won",
                         needs_llm_reply=True,
                         summary=f"{display_name} 猜中了谜底「{guess_res.get('word', '')}」",
-                        data=dict(guess_res),
+                        data={**dict(guess_res), "shared_experience": True},
                         fallback_text=guess_res.get("spoken_text"),
                         suppress_further_dispatch=True,
                     )
@@ -327,12 +331,15 @@ class TurtleSoupPlugin:
                                 "spoken_text": f"{ts_res['spoken_text']} 顺便给个提示：{hint_res['hint']}",
                             }
                 ts_key = "turtle_soup_solved" if ts_res.get("verdict") == "solved" else "turtle_soup_qa"
+                ts_data = dict(ts_res)
+                if ts_key == "turtle_soup_solved":
+                    ts_data["shared_experience"] = True
                 return PluginEventOutcome(
                     plugin_id=self.manifest.id,
                     kind=ts_key,
                     needs_llm_reply=True,
                     summary=f"海龟汤判定：{ts_res.get('verdict')}",
-                    data=dict(ts_res),
+                    data=ts_data,
                     fallback_text=ts_res.get("spoken_text"),
                     suppress_further_dispatch=True,
                 )

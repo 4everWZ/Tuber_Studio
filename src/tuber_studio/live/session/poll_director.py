@@ -16,7 +16,18 @@ MIN_PLAYABLE_REMAINING_SECONDS = 2.0
 MIN_PREPLAY_REMAINING_SECONDS = 1.0
 NEAR_DEADLINE_RATIO = 0.25
 MAX_COMMITMENT_HISTORY = 16
+MAX_VERIFIED_RECEIPTS = 64
 POLL_CUE_PLATFORM = "live_poll"
+VALID_FULFILLMENT_EVIDENCE_KINDS = frozenset(
+    {
+        "rundown_segment",
+        "plugin_execution",
+        "playback_receipt",
+        "challenge_completed",
+        "operator_manual",
+        "min_votes_fallback",
+    }
+)
 
 
 class ProgramTopic(StrictModel):
@@ -49,6 +60,8 @@ class ProgramCommitment(StrictModel):
     settled_at: float = Field(default_factory=time.time)
     fulfilled_at: float | None = None
     reason: str = Field(default="", max_length=160)
+    evidence_kind: str = Field(default="", max_length=48)
+    evidence_ref: str = Field(default="", max_length=160)
 
 
 def _match_option_to_goal(options: list[str], goal_texts: list[str]) -> tuple[str | None, str]:
@@ -83,12 +96,14 @@ class LivePollDirector:
         self.active_challenge: ProgramChallenge | None = None
         self.commitments: list[ProgramCommitment] = []
         self._poll_state: dict[str, dict[str, Any]] = {}
+        self._verified_receipts: dict[str, dict[str, Any]] = {}
 
     def reset(self) -> None:
         self.active_topic = None
         self.active_challenge = None
         self.commitments.clear()
         self._poll_state.clear()
+        self._verified_receipts.clear()
 
     def set_topic(self, topic: str, *, angle: str = "", proposed_by: str = "character") -> ProgramTopic:
         item = ProgramTopic(topic=topic.strip(), angle=angle.strip(), proposed_by=proposed_by)
@@ -239,13 +254,98 @@ class LivePollDirector:
             self.commitments = self.commitments[-MAX_COMMITMENT_HISTORY:]
         return commitment
 
+    def record_action_receipt(
+        self,
+        plugin_id: str,
+        action: str,
+        *,
+        ref_id: str | None = None,
+        label: str = "",
+        summary: str = "",
+        auto_fulfill: bool = True,
+    ) -> dict[str, Any]:
+        """Record a real executed plugin action receipt and fulfill any matching commitment."""
+        receipt_id = str(ref_id or f"plugin:{plugin_id}:{action}:{uuid4().hex[:8]}")[:160]
+        receipt = {
+            "receipt_id": receipt_id,
+            "kind": "plugin_execution",
+            "plugin_id": str(plugin_id),
+            "action": str(action),
+            "label": str(label or plugin_id),
+            "summary": str(summary or label or f"{plugin_id}.{action}"),
+            "at": time.time(),
+        }
+        self._verified_receipts[receipt_id] = receipt
+        if len(self._verified_receipts) > MAX_VERIFIED_RECEIPTS:
+            self._verified_receipts.pop(next(iter(self._verified_receipts)))
+
+        if auto_fulfill:
+            haystack = f"{plugin_id} {action} {label} {summary}".casefold()
+            for item in list(self.pending_commitments()):
+                opt = item.winning_option.strip().casefold()
+                opt_base = opt.split(" ", 1)[0]
+                if (opt and opt in haystack) or (len(opt_base) >= 2 and opt_base in haystack):
+                    self.fulfill_commitment(
+                        commitment_id=item.id,
+                        evidence_kind="plugin_execution",
+                        evidence_ref=receipt_id,
+                        note=f"已由插件 {label or plugin_id} 实际执行({action})兑现",
+                    )
+        return receipt
+
+    def record_playback_receipt(
+        self,
+        job_id: str,
+        *,
+        event_type: str = "song",
+        summary: str = "",
+        auto_fulfill: bool = True,
+    ) -> dict[str, Any]:
+        """Record an overlay-confirmed completed playback receipt."""
+        receipt_id = str(job_id).strip()[:160]
+        receipt = {
+            "receipt_id": receipt_id,
+            "kind": "playback_receipt",
+            "event_type": str(event_type),
+            "summary": str(summary or ""),
+            "at": time.time(),
+        }
+        self._verified_receipts[receipt_id] = receipt
+        if len(self._verified_receipts) > MAX_VERIFIED_RECEIPTS:
+            self._verified_receipts.pop(next(iter(self._verified_receipts)))
+        if auto_fulfill and summary:
+            haystack = f"{event_type} {summary}".casefold()
+            for item in list(self.pending_commitments()):
+                opt = item.winning_option.strip().casefold()
+                opt_base = opt.split(" ", 1)[0]
+                if (opt and opt in haystack) or (len(opt_base) >= 2 and opt_base in haystack):
+                    self.fulfill_commitment(
+                        commitment_id=item.id,
+                        evidence_kind="playback_receipt",
+                        evidence_ref=receipt_id,
+                        note=f"已由完整播完回执({summary})兑现",
+                    )
+        return receipt
+
+    def has_verified_receipt(self, ref_id: str, *, kind: str | None = None) -> bool:
+        rec = self._verified_receipts.get(str(ref_id or "").strip())
+        if rec is None:
+            return False
+        return kind is None or rec.get("kind") == kind
+
     def fulfill_commitment(
         self,
         *,
         commitment_id: str | None = None,
         poll_id: str | None = None,
+        evidence_kind: str = "",
+        evidence_ref: str = "",
         note: str = "",
     ) -> ProgramCommitment | None:
+        clean_kind = str(evidence_kind or "").strip()
+        clean_ref = str(evidence_ref or "").strip()[:160]
+        if clean_kind not in VALID_FULFILLMENT_EVIDENCE_KINDS or not clean_ref:
+            raise ValueError("兑现承诺必须绑定可核验的实际节目/插件结果或人工确认作用域")
         for idx in range(len(self.commitments) - 1, -1, -1):
             item = self.commitments[idx]
             if item.status != "pending":
@@ -258,7 +358,9 @@ class LivePollDirector:
                 update={
                     "status": "fulfilled",
                     "fulfilled_at": time.time(),
-                    "reason": note.strip() or item.reason or "已按结果履行",
+                    "reason": note.strip() or item.reason or f"已凭 {clean_kind} 兑现",
+                    "evidence_kind": clean_kind,
+                    "evidence_ref": clean_ref,
                 }
             )
             self.commitments[idx] = updated

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import time
@@ -25,6 +26,12 @@ from ...core.live_plugins import (
     RotationTrigger,
 )
 from ...core.plugins import PluginHealth, PluginHealthStatus, PluginMeta, PluginRegistry
+from .entry_sources import (
+    DEFAULT_ENTRY_UNAVAILABLE_REASON,
+    LiveEntryCapability,
+    LiveEntrySourcePlugin,
+    LiveEntryValidation,
+)
 from .validation import (
     LivePluginRegistryAdapter as LivePluginRegistryAdapter,
 )
@@ -61,6 +68,24 @@ class LivePluginRegistry:
         self._action_receipts: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._isolation = PluginRegistry("live")
         self._source_validators = PluginRegistry("live")
+        self._entry_sources = PluginRegistry("live")
+
+    def _call_sync_isolated(
+        self,
+        plugin_id: str,
+        fn: Callable[..., Any],
+        *args: Any,
+        default: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Run a synchronous plugin hook with single-plugin exception isolation."""
+        isolated = self._isolation.run_isolated(
+            plugin_id, fn, *args, timeout_seconds=None, mark_success=False, **kwargs
+        )
+        if not isolated.ok:
+            LOGGER.warning("Live plugin %s hook failed and isolated: %s", plugin_id, isolated.error)
+            return default
+        return isolated.result
 
     def register(self, plugin: LivePlugin, *, replace: bool = False) -> PluginManifest:
         """Register a LivePlugin instance after validating its PluginManifest."""
@@ -73,6 +98,10 @@ class LivePluginRegistry:
             self._source_validators.register(plugin, replace=replace)
         elif replace:
             self._source_validators.unregister(manifest.id)
+        if isinstance(plugin, LiveEntrySourcePlugin):
+            self._entry_sources.register(plugin, replace=replace)
+        elif replace:
+            self._entry_sources.unregister(manifest.id)
         return manifest
 
     def unregister(self, plugin_id: str) -> bool:
@@ -80,6 +109,7 @@ class LivePluginRegistry:
         removed = self._plugins.pop(plugin_id, None) is not None
         self._isolation.unregister(plugin_id)
         self._source_validators.unregister(plugin_id)
+        self._entry_sources.unregister(plugin_id)
         if removed:
             for slot, pid in list(self._runtime_active_slots.items()):
                 if pid == plugin_id:
@@ -109,6 +139,153 @@ class LivePluginRegistry:
                 return False
         return True
 
+    def _enabled_entry_adapters(self) -> list[tuple[str, LiveEntrySourcePlugin, LiveEntryCapability]]:
+        """Collect enabled LiveEntrySourcePlugin instances and their validated capabilities."""
+        enabled = set(self.config().enabled_plugins)
+        adapters: list[tuple[str, LiveEntrySourcePlugin, LiveEntryCapability]] = []
+        for pid, plugin in list(self._entry_sources._plugins.items()):
+            if pid not in enabled:
+                continue
+            isolated = self._entry_sources.run_isolated(
+                pid, plugin.entry_capability, timeout_seconds=None, mark_success=False
+            )
+            if not isolated.ok:
+                LOGGER.warning("Live entry adapter %s capability check failed and isolated: %s", pid, isolated.error)
+                continue
+            try:
+                cap = LiveEntryCapability.model_validate(isolated.result)
+            except Exception as exc:
+                self._entry_sources.record_health(
+                    pid, "degraded", reason=type(exc).__name__, last_error=f"{type(exc).__name__}: {exc}"
+                )
+                LOGGER.warning("Live entry adapter %s returned invalid capability: %s", pid, exc)
+                continue
+            adapters.append((pid, plugin, cap))
+        return adapters
+
+    def entry_capabilities(self) -> list[LiveEntryCapability]:
+        """Return validated room-entry capabilities declared by enabled adapters."""
+        return [cap for _, _, cap in self._enabled_entry_adapters()]
+
+    def entry_capability_for(self, platform: str) -> LiveEntryCapability:
+        """Resolve declared native room-entry capability for one platform (unavailable if absent)."""
+        clean = str(platform or "").strip()
+        if not clean:
+            return LiveEntryCapability(
+                platform="unknown",
+                native_entry_supported=False,
+                confirmed_sources=(),
+                requires_verified_account=True,
+                unavailable_reason=DEFAULT_ENTRY_UNAVAILABLE_REASON,
+            )
+        matching = [cap for _, _, cap in self._enabled_entry_adapters() if cap.platform == clean]
+        supported = [cap for cap in matching if cap.native_entry_supported]
+        if supported:
+            sources: list[str] = []
+            for cap in supported:
+                for src in cap.confirmed_sources:
+                    if src not in sources:
+                        sources.append(src)
+            return LiveEntryCapability(
+                platform=clean,
+                native_entry_supported=True,
+                confirmed_sources=tuple(sources),
+                requires_verified_account=any(cap.requires_verified_account for cap in supported),
+                unavailable_reason="",
+            )
+        if matching:
+            return matching[0].model_copy(deep=True)
+        return LiveEntryCapability(
+            platform=clean,
+            native_entry_supported=False,
+            confirmed_sources=(),
+            requires_verified_account=True,
+            unavailable_reason=DEFAULT_ENTRY_UNAVAILABLE_REASON,
+        )
+
+    def validate_entry_event(
+        self,
+        host: Any,
+        event: Any,
+        entry_meta: dict[str, Any],
+        *,
+        session_id: str,
+        verified_account_id: str | None = None,
+    ) -> LiveEntryValidation:
+        """Validate an incoming entry event via enabled, isolated LiveEntrySourcePlugin adapters."""
+        platform = str(
+            (event.get("platform") if isinstance(event, dict) else getattr(event, "platform", "")) or ""
+        ).strip()
+        if not platform:
+            return LiveEntryValidation(accepted=False, unavailable=True, reason=DEFAULT_ENTRY_UNAVAILABLE_REASON)
+
+        matching = [(pid, plugin, cap) for pid, plugin, cap in self._enabled_entry_adapters() if cap.platform == platform]
+        if not matching:
+            return LiveEntryValidation(accepted=False, unavailable=True, reason=DEFAULT_ENTRY_UNAVAILABLE_REASON)
+
+        supported = [(pid, plugin, cap) for pid, plugin, cap in matching if cap.native_entry_supported]
+        if not supported:
+            reason = matching[0][2].unavailable_reason or DEFAULT_ENTRY_UNAVAILABLE_REASON
+            return LiveEntryValidation(accepted=False, unavailable=True, reason=reason)
+
+        source = str(entry_meta.get("source") or "").strip()
+        candidate = next(((pid, plugin, cap) for pid, plugin, cap in supported if source and source in cap.confirmed_sources), None)
+        if candidate is None:
+            return LiveEntryValidation(
+                accepted=False,
+                unavailable=False,
+                reason="入场来源未在已注册适配器声明的已确认来源内，未知不认",
+            )
+
+        pid, plugin, cap = candidate
+        if cap.requires_verified_account and not str(verified_account_id or "").strip():
+            return LiveEntryValidation(
+                accepted=False,
+                unavailable=False,
+                reason="该平台入场事件缺少已核验账号绑定，不记为可信入场",
+            )
+
+        isolated = self._entry_sources.run_isolated(
+            pid,
+            plugin.validate_entry_event,
+            host,
+            event,
+            dict(entry_meta),
+            session_id=session_id,
+            verified_account_id=verified_account_id,
+            timeout_seconds=None,
+            mark_success=False,
+        )
+        if not isolated.ok:
+            LOGGER.warning("Live entry adapter %s validate_entry_event failed and isolated: %s", pid, isolated.error)
+            return LiveEntryValidation(
+                accepted=False,
+                unavailable=False,
+                reason="入场适配器校验异常，已隔离并拒绝",
+            )
+        try:
+            decision = LiveEntryValidation.model_validate(isolated.result)
+        except Exception as exc:
+            self._entry_sources.record_health(
+                pid, "degraded", reason=type(exc).__name__, last_error=f"{type(exc).__name__}: {exc}"
+            )
+            LOGGER.warning("Live entry adapter %s returned invalid validation result: %s", pid, exc)
+            return LiveEntryValidation(
+                accepted=False,
+                unavailable=False,
+                reason="入场适配器返回非法核验结果，已隔离并拒绝",
+            )
+        if not decision.accepted:
+            return decision
+        resolved_source = str(decision.source or source).strip()
+        if resolved_source not in cap.confirmed_sources:
+            return LiveEntryValidation(
+                accepted=False,
+                unavailable=False,
+                reason="入场适配器返回来源不在已声明来源集合内，已拒绝",
+            )
+        return decision.model_copy(update={"source": resolved_source, "unavailable": False})
+
     def list_manifests(self) -> list[PluginManifest]:
         return [PluginManifest.model_validate(plugin.manifest) for plugin in self._plugins.values()]
 
@@ -122,6 +299,7 @@ class LivePluginRegistry:
         enabled_set = set(cfg.enabled_plugins)
         isolation_health = {item.plugin_id: item for item in self._isolation.list_health()}
         validation_health = {item.plugin_id: item for item in self._source_validators.list_health()}
+        entry_health = {item.plugin_id: item for item in self._entry_sources.list_health()}
         now = time.time()
         snapshots: list[PluginHealth] = []
         for pid, plugin in self._plugins.items():
@@ -156,6 +334,9 @@ class LivePluginRegistry:
             source_health = validation_health.get(pid)
             if source_health is not None and source_health.status == "degraded":
                 status, reason, last_error = source_health.status, source_health.reason, source_health.last_error
+            adapter_health = entry_health.get(pid)
+            if adapter_health is not None and adapter_health.status in {"degraded", "error"}:
+                status, reason, last_error = adapter_health.status, adapter_health.reason, adapter_health.last_error
             snapshots.append(
                 PluginHealth(
                     plugin_id=pid,
@@ -333,18 +514,16 @@ class LivePluginRegistry:
         for pid, other in self._plugins.items():
             if pid == plugin_id or pid in candidates_to_deactivate:
                 continue
-            if slot in other.manifest.exclusive_slots:
-                try:
-                    if other.is_active(host):
-                        candidates_to_deactivate.append(pid)
-                except Exception:
-                    pass
+            if slot in other.manifest.exclusive_slots and self._call_sync_isolated(
+                pid, other.is_active, host, default=False
+            ):
+                candidates_to_deactivate.append(pid)
 
         for other_pid in candidates_to_deactivate:
             other = self._plugins.get(other_pid)
             if other is None:
                 continue
-            if other.has_blocking_task(host) and not force:
+            if self._call_sync_isolated(other_pid, other.has_blocking_task, host, default=False) and not force:
                 raise ValueError(
                     f"当前活跃插件 {other.manifest.name} 正在进行阻塞任务，请等待回合结束或强制切换"
                 )
@@ -353,7 +532,14 @@ class LivePluginRegistry:
         for other_pid in candidates_to_deactivate:
             other = self._plugins.get(other_pid)
             if other is not None:
-                await _maybe_await(other.on_deactivate(host, graceful=not force))
+                async def _deact(p=other):
+                    return await _maybe_await(p.on_deactivate(host, graceful=not force))
+
+                isolated_deact = await self._isolation.arun_isolated(
+                    other_pid, _deact, timeout_seconds=10.0, mark_success=False
+                )
+                if not isolated_deact.ok:
+                    LOGGER.warning("Live plugin %s on_deactivate failed and isolated: %s", other_pid, isolated_deact.error)
                 deactivated.append(other_pid)
 
         self._runtime_active_slots[slot] = plugin_id
@@ -364,7 +550,15 @@ class LivePluginRegistry:
             if self.store is not None:
                 self.store.set(self.STORE_KEY, base.model_copy(update={"active_slot_plugins": updated_slots}).model_dump())
 
-        activation_result = await _maybe_await(plugin.on_activate(host))
+        async def _act():
+            return await _maybe_await(plugin.on_activate(host))
+
+        isolated_act = await self._isolation.arun_isolated(
+            plugin_id, _act, timeout_seconds=15.0, mark_success=False
+        )
+        if not isolated_act.ok:
+            raise RuntimeError(f"插件 {plugin.manifest.name} 激活失败: {isolated_act.error}")
+        activation_result = isolated_act.result
         record_milestone = getattr(host, "record_milestone", None)
         if callable(record_milestone):
             record_milestone("plugin_switch", f"切换舞台插件为 {plugin.manifest.name}")
@@ -403,8 +597,41 @@ class LivePluginRegistry:
         if slots:
             return await self.switch_slot_plugin(host, slots[0], plugin_id, force=force)
 
-        result = await _maybe_await(plugin.on_activate(host))
-        return {"switched": False, "slot": None, "plugin_id": plugin_id, "result": result}
+        async def _act():
+            return await _maybe_await(plugin.on_activate(host))
+
+        isolated_act = await self._isolation.arun_isolated(
+            plugin_id, _act, timeout_seconds=15.0, mark_success=False
+        )
+        if not isolated_act.ok:
+            raise RuntimeError(f"插件 {plugin.manifest.name} 激活失败: {isolated_act.error}")
+        return {"switched": False, "slot": None, "plugin_id": plugin_id, "result": isolated_act.result}
+
+    async def deactivate_plugins(
+        self,
+        host: LiveSessionHost,
+        *,
+        graceful: bool = True,
+        blocking_only: bool = False,
+    ) -> list[str]:
+        """Deactivate active or blocking plugins with per-plugin fault isolation."""
+        deactivated: list[str] = []
+        for pid, plugin in list(self._plugins.items()):
+            predicate = plugin.has_blocking_task if blocking_only else plugin.is_active
+            if not self._call_sync_isolated(pid, predicate, host, default=False):
+                continue
+
+            async def _deact(p=plugin):
+                return await _maybe_await(p.on_deactivate(host, graceful=graceful))
+
+            isolated = await self._isolation.arun_isolated(
+                pid, _deact, timeout_seconds=10.0, mark_success=False
+            )
+            if not isolated.ok:
+                LOGGER.warning("Live plugin %s on_deactivate failed and isolated: %s", pid, isolated.error)
+                continue
+            deactivated.append(pid)
+        return deactivated
 
     async def maybe_rotate(
         self,
@@ -447,7 +674,9 @@ class LivePluginRegistry:
         current_pid = cfg.active_slot_plugins.get("stage_activity")
         if current_pid and current_pid != target_plugin_id:
             current_plugin = self.get(current_pid)
-            if current_plugin is not None and current_plugin.has_blocking_task(host):
+            if current_plugin is not None and self._call_sync_isolated(
+                current_pid, current_plugin.has_blocking_task, host, default=False
+            ):
                 return {"rotated": False, "deferred": True, "blocking_plugin_id": current_pid}
 
         res = await self.switch_slot_plugin(host, "stage_activity", target_plugin_id, force=False)
@@ -471,10 +700,7 @@ class LivePluginRegistry:
         for pid in enabled:
             plugin = self._plugins[pid]
             is_slot_holder = pid in cfg.active_slot_plugins.values()
-            try:
-                is_live = bool(plugin.is_active(host))
-            except Exception:
-                is_live = False
+            is_live = bool(self._call_sync_isolated(pid, plugin.is_active, host, default=False))
             if is_live or is_slot_holder:
                 active_priority.append(pid)
 
@@ -509,12 +735,8 @@ class LivePluginRegistry:
                 continue
             outcomes.append(outcome)
             for slot in plugin.manifest.exclusive_slots:
-                if slot != "none":
-                    try:
-                        if plugin.is_active(host):
-                            self._runtime_active_slots[slot] = pid
-                    except Exception:
-                        pass
+                if slot != "none" and self._call_sync_isolated(pid, plugin.is_active, host, default=False):
+                    self._runtime_active_slots[slot] = pid
             if outcome.suppress_further_dispatch:
                 break
         return outcomes
@@ -582,24 +804,41 @@ class LivePluginRegistry:
                 for other_pid, other in self._plugins.items():
                     if other_pid == plugin_id or slot not in other.manifest.exclusive_slots:
                         continue
-                    if other.has_blocking_task(host):
+                    if self._call_sync_isolated(other_pid, other.has_blocking_task, host, default=False):
                         raise ValueError(
                             f"当前活跃插件 {other.manifest.name} 正在占用槽位 {slot}，请先结束当前回合或切换插件"
                         )
 
         try:
-            result = await _maybe_await(plugin.execute_action(host, action, dict(params or {})))
+            result = await asyncio.wait_for(
+                _maybe_await(plugin.execute_action(host, action, dict(params or {}))),
+                timeout=15.0,
+            )
         except ValueError:
             raise
         except Exception as exc:
             self._isolation.record_health(
                 plugin_id,
                 "degraded",
-                reason=type(exc).__name__,
+                reason="timeout" if isinstance(exc, TimeoutError) else type(exc).__name__,
                 last_error=f"{type(exc).__name__}: {exc}",
             )
             raise
         payload = dict(result or {})
+        director = getattr(host, "poll_director", None)
+        if (
+            director is not None
+            and getattr(plugin, "emits_action_receipt", True)
+            and action not in stopping_actions
+            and hasattr(director, "record_action_receipt")
+        ):
+            receipt = director.record_action_receipt(
+                plugin_id,
+                action,
+                label=plugin.manifest.name,
+                summary=str(payload.get("summary") or payload.get("spoken_text") or plugin.manifest.name),
+            )
+            payload.setdefault("_receipt_id", receipt["receipt_id"])
         if request_id:
             if len(self._action_receipts) >= 256:
                 self._action_receipts.pop(next(iter(self._action_receipts)))
@@ -612,13 +851,9 @@ class LivePluginRegistry:
         cfg = self.config()
         candidates = set(cfg.enabled_plugins) | set(cfg.active_slot_plugins.values())
         for pid, plugin in self._plugins.items():
-            if pid not in candidates and not plugin.is_active(host):
+            if pid not in candidates and not self._call_sync_isolated(pid, plugin.is_active, host, default=False):
                 continue
-            try:
-                is_blocking = bool(plugin.has_blocking_task(host))
-            except Exception:
-                is_blocking = False
-            if is_blocking:
+            if self._call_sync_isolated(pid, plugin.has_blocking_task, host, default=False):
                 blocking.append(
                     {
                         "kind": "plugin",
@@ -640,12 +875,7 @@ class LivePluginRegistry:
             man = plugin.manifest
             if man.category not in {"game", "show"}:
                 continue
-            active = False
-            if host is not None:
-                try:
-                    active = bool(plugin.is_active(host))
-                except Exception:
-                    active = False
+            active = bool(self._call_sync_isolated(pid, plugin.is_active, host, default=False)) if host is not None else False
             items.append(
                 {
                     "id": man.id,
@@ -672,7 +902,7 @@ class LivePluginRegistry:
             if pid not in enabled_set:
                 continue
             man = plugin.manifest
-            active = bool(plugin.is_active(host)) if host is not None else False
+            active = bool(self._call_sync_isolated(pid, plugin.is_active, host, default=False)) if host is not None else False
             for spec in man.actions:
                 actions.append(
                     {
@@ -696,17 +926,7 @@ class LivePluginRegistry:
             plugin = self._plugins.get(pid)
             if plugin is None or not hasattr(plugin, "prompt_context"):
                 continue
-            try:
-                ctx = plugin.prompt_context(host, event)
-            except Exception as exc:
-                self._isolation.record_health(
-                    pid,
-                    "degraded",
-                    reason=type(exc).__name__,
-                    last_error=f"{type(exc).__name__}: {exc}",
-                )
-                LOGGER.warning("Live plugin %s prompt_context failed and isolated: %s", pid, exc)
-                continue
+            ctx = self._call_sync_isolated(pid, plugin.prompt_context, host, event, default=None)
             if ctx:
                 contexts.append({"plugin_id": pid, **ctx})
         return contexts

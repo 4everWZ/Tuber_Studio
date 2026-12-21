@@ -121,6 +121,36 @@ class LiveOptions(StrictModel):
         return value
 
 
+def _format_live_action_candidate(item: dict[str, Any]) -> str:
+    label = item.get("label") or item["action"]
+    params_schema = item.get("params_schema")
+    param_keys = (
+        list(params_schema.get("properties", {}).keys())[:6]
+        if isinstance(params_schema, dict) and isinstance(params_schema.get("properties"), dict)
+        else []
+    )
+    if param_keys:
+        return f"{item['plugin_id']}.{item['action']}({label}; params: {', '.join(param_keys)})"
+    return f"{item['plugin_id']}.{item['action']}({label})"
+
+
+def _prioritize_live_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _rank(item: dict[str, Any]) -> tuple[int, str, str]:
+        category = str(item.get("category") or "")
+        active = bool(item.get("plugin_active"))
+        if category == "capability":
+            tier = 0
+        elif active:
+            tier = 1
+        elif category == "show":
+            tier = 2
+        else:
+            tier = 3
+        return (tier, str(item.get("plugin_id") or ""), str(item.get("action") or ""))
+
+    return sorted(actions, key=_rank)
+
+
 class LiveLookup:
     def __init__(self):
         self.weather_cache = None
@@ -210,13 +240,11 @@ class LiveLookup:
                 intent_props["plugin_id"]["enum"] = plugin_ids
             if "action" in intent_props and action_names:
                 intent_props["action"]["enum"] = action_names
-            candidates = [
-                f"{item['plugin_id']}.{item['action']}({item.get('label') or item['action']})"
-                for item in filtered_actions[:16]
-            ]
+            prioritized = _prioritize_live_actions(filtered_actions)
+            candidates = [_format_live_action_candidate(item) for item in prioritized[:24]]
             instructions.append(
-                "仅在明确需要顺势触发已启用插件动作时，可在回复中附带可选 plugin_intent，"
-                "候选动作：" + "、".join(candidates) + "。"
+                "仅在明确需要顺势触发已启用插件动作时（包含当前尚未开启任何节目时发起首个话题、挑战或投票），"
+                "可在回复中附带可选 plugin_intent，候选动作：" + "、".join(candidates) + "。"
             )
         schema = _inline_json_schema_defs(schema)
         choices[0] = schema
