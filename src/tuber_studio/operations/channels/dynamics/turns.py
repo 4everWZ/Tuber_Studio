@@ -62,6 +62,8 @@ from .rhythm import editorial_context
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
 DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
+_DRAFT_DISPOSITIONS = frozenset({"post", "collect", "merge", "shelve"})
+_VALIDATED_ACTIONS = frozenset({"post", "wait", "collect", "merge", "shelve"})
 
 
 class DynamicSourceEvidence(StrictModel):
@@ -770,7 +772,25 @@ async def evaluate_native_dynamic(
         }
 
     def validate(payload: dict[str, Any]) -> dict[str, Any]:
-        if payload.get("action") in {"post", "wait"} and "content" in payload and "source_ids" in payload:
+        if "content" in payload and "source_ids" in payload and "terminal_arguments" not in payload:
+            action = payload.get("action")
+            if type(action) is not str or action not in _VALIDATED_ACTIONS:
+                raise ValueError("模型决定动作无效")
+            source_ids = payload.get("source_ids")
+            if not isinstance(source_ids, list) or any(not isinstance(item, str) for item in source_ids):
+                raise ValueError("模型来源列表无效")
+            if action != "post":
+                if (
+                    payload.get("content") != ""
+                    or payload.get("link_source_ids")
+                    or payload.get("mentions")
+                    or payload.get("invitations")
+                    or payload.get("points")
+                    or payload.get("illustration") not in (None, "none")
+                ):
+                    raise ValueError("非发布决定不得包含待发布正文或附加项")
+                if action in {"collect", "merge", "shelve"} and not source_ids:
+                    raise ValueError("请关联灵感的来源")
             return payload
         if payload.get("action") == "skip":
             return {
@@ -790,14 +810,21 @@ async def evaluate_native_dynamic(
         candidates.update({item["id"]: item for item in payload.get("read_materials", ())})
         review = payload.get("terminal_issue") or ""
         evidence = []
+        disposition = "post"
         if (arguments := payload.get("terminal_arguments")) is not None:
+            if not isinstance(arguments, dict):
+                raise ValueError("动态素材回执格式无效")
+            raw_disposition = arguments.get("disposition", "post")
+            if type(raw_disposition) is not str or raw_disposition not in _DRAFT_DISPOSITIONS:
+                raise ValueError("模型决定动作无效")
+            disposition = raw_disposition
             if not review:
                 try:
                     evidence = _verify_draft_sources(arguments, text, candidates)
                 except ValueError as error:
                     review = f"{error}，保留原文待审"
             source_ids = list(dict.fromkeys(item.source_id for item in evidence))
-            if topic:
+            if topic and disposition == "post":
                 source_ids.extend(key for key in candidates if key.startswith("operator-topic:") and key not in source_ids)
             review = review or unbound_source_review(text, candidates.values(), source_ids) or ""
             link_ids = default_link_source_ids(candidates.values(), source_ids)
@@ -806,11 +833,13 @@ async def evaluate_native_dynamic(
             source_ids, link_ids, illustration = _match_grounded_sources(text, list(candidates.values()), topic=topic)
             if any(_requires_binding(source) for source in candidates.values()):
                 review = "动态原稿没有结构化素材回执，保留原文待审"
-        if arguments and arguments.get("disposition", "post") != "post":
+        if disposition != "post":
+            if (arguments or {}).get("invitations"):
+                raise ValueError("非发布决定不得包含邀请对象")
             if review or not source_ids:
                 raise ValueError(review or "请关联灵感的来源")
             return {
-                "action": arguments["disposition"], "reason": text[:500], "content": "", "source_ids": source_ids,
+                "action": disposition, "reason": text[:500], "content": "", "source_ids": source_ids,
                 "points": [], "link_source_ids": [], "mentions": [], "illustration": "none",
                 "next_evaluation_seconds": default_interval, "read_sources": payload.get("read_sources", []),
             }

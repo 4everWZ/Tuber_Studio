@@ -170,7 +170,8 @@ class DynamicsDrafterMixin:
             )
             if data["action"] != "post":
                 self._save_decision(character, False, data | {"evaluation_account_id": account}, sources,
-                                    schedule=False, account_id=account, decide_image=False)
+                                    schedule=False, account_id=account, decide_image=False,
+                                    continuation_id=audit["id"] if audit else None)
                 return None
             source_ids = set(data["source_ids"])
             events = [source for source in sources if source["id"] in source_ids]
