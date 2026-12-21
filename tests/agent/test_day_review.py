@@ -1,4 +1,5 @@
 """Scope, privacy and recovery tests for an operating-day closeout."""
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from tuber_studio.agent import day_review
@@ -29,7 +30,8 @@ async def test_reflection_resume_and_revoke(store, monkeypatch):
 
     runtime = SimpleNamespace(
         world_state=SimpleNamespace(reviews=reviews), tasks=SimpleNamespace(identity=lambda: scope),
-        character=role, operations=SimpleNamespace(policy=lambda: {"emergency": False}),
+        character=role, operations=SimpleNamespace(policy=lambda: {"emergency": False}, accepting_work=True,
+                                   autonomous_window_open=lambda: True),
         home=SimpleNamespace(consider=consider),
     )
     monkeypatch.setattr(day_review, "generate_owner_command", generate)
@@ -69,6 +71,88 @@ async def test_reflection_resume_and_revoke(store, monkeypatch):
     worker.wake()
     await worker.worker
     assert not reviews.pending() and len(calls) == 4
+
+
+async def test_day_review_waits_for_window_and_resumes_only_unfinished_home(store, monkeypatch):
+    memory = SimpleNamespace(private_owner="studio", preference=lambda _: {"enabled": True, "revision": 1})
+    reviews = DayReviews(store, memory)
+    period = dict(account_id="100", character_id="oc", character_version=1,
+                  start_at=1704034800, end_at=1704038400, timezone="Asia/Taipei")
+    with store.db:
+        reviews.register(period)
+    role = {"id": "oc", "version": 1, "name": "示例"}
+    window = {"open": False}
+    operations = SimpleNamespace(policy=lambda: {"emergency": False}, accepting_work=False,
+                                 autonomous_window_open=lambda: window["open"])
+    calls = []
+
+    async def generate(*args, **kwargs):
+        kwargs["verify"]()
+        if args[2].get("activity"):
+            calls.append("review")
+            window["open"] = False
+        else:
+            calls.append("home")
+        return Reflection(thought="有一盏灯。", feeling="开心", next_idea="")
+
+    async def consider(character, model, *, verify):
+        await model("布置房间", {"item": "lamp"}, Reflection)
+        verify()
+
+    runtime = SimpleNamespace(world_state=SimpleNamespace(reviews=reviews),
+                              tasks=SimpleNamespace(identity=lambda: ("100", "oc", 1)),
+                              character=role, operations=operations,
+                              home=SimpleNamespace(consider=consider))
+    monkeypatch.setattr(day_review, "generate_owner_command", generate)
+    worker = day_review.DayReviewWorker(runtime, lambda row: {"pending_replies": 0})
+    worker.wake()
+    window["open"] = True
+    worker.wake()
+    assert worker.worker is None and not calls and reviews.pending()
+    operations.accepting_work = True
+    worker.wake()
+    await worker.worker
+    assert calls == ["review"] and not reviews.pending()
+    assert reviews.view("100", role)[0].status == "ready" and reviews.pending_home()
+    worker.wake()
+    assert worker.worker.done() and calls == ["review"]
+
+    # Recreating the worker after a service restart retains the pending home choice.
+    worker = day_review.DayReviewWorker(runtime, lambda row: {"pending_replies": 0})
+    window["open"] = True
+    worker.wake()
+    await worker.worker
+    worker.wake()
+    assert calls == ["review", "home"] and not reviews.pending_home()
+
+
+async def test_day_review_checks_window_again_after_generation_slot_wait(store):
+    memory = SimpleNamespace(private_owner="studio", preference=lambda _: {"enabled": True, "revision": 1})
+    reviews = DayReviews(store, memory)
+    with store.db:
+        reviews.register(dict(account_id="100", character_id="oc", character_version=1,
+                             start_at=1704034800, end_at=1704038400, timezone="Asia/Taipei"))
+    window = {"open": True}
+    operations = SimpleNamespace(policy=lambda: {"emergency": False}, accepting_work=True,
+                                 autonomous_window_open=lambda: window["open"])
+
+    @asynccontextmanager
+    async def generation_slot(_priority):
+        window["open"] = False
+        yield
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("closed window reached the model")
+
+    runtime = SimpleNamespace(world_state=SimpleNamespace(reviews=reviews),
+                              tasks=SimpleNamespace(identity=lambda: ("100", "oc", 1)),
+                              character={"id": "oc", "version": 1, "name": "示例"},
+                              operations=operations, offline_generation=generation_slot,
+                              operation_llm=SimpleNamespace(generate_json=unexpected))
+    worker = day_review.DayReviewWorker(runtime, lambda row: {"pending_replies": 0})
+    worker.wake()
+    await worker.worker
+    assert reviews.pending() and not reviews.pending_home()
 
 
 async def test_upgrades_need_authorized_public_evidence(store):
