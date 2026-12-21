@@ -179,6 +179,16 @@ class InspirationMixin:
                 sid = "video:" + sid.removeprefix("watch:")
             row = rows.get(sid)
             if not row and action == "shelve":
+                self.interests.apply(
+                    char["id"], owner, sid, InterestAction(
+                        action="save", expected_version=0, operation_id=f"dynamic:{decision_id}:seed",
+                    ), autonomous=True,
+                )
+                self.interests.apply(
+                    char["id"], owner, sid, InterestAction(
+                        action="shelve", expected_version=1, operation_id=f"dynamic:{decision_id}",
+                    ), autonomous=True,
+                )
                 continue
             self.interests.apply(
                 char["id"], owner, sid, InterestAction(

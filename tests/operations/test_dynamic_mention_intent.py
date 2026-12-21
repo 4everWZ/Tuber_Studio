@@ -75,6 +75,12 @@ async def test_native_event_invitation_survives_only_with_a_verified_binding(bro
     }
 
     async def respond(inputs, **options):
+        if any(t["name"] == "decide_dynamic_editorial" for t in options["tools"]):
+            return ResponseTurn("editorial", (FunctionCall("ed-1", "decide_dynamic_editorial", {
+                "decision": "draft", "reason": "聊聊修补后的小扇子尾巴",
+                "source_ids": [SOURCE_ID], "angle": "修补后的尾巴又能扇风了",
+                "opening_approach": "", "next_evaluation_seconds": 1800,
+            }),), "", {})
         prompts.append(json.dumps(inputs, ensure_ascii=False))
         tool = next(t for t in options["tools"] if t["name"] == "submit_dynamic_draft")
         assert ("invitations" in tool["parameters"]["properties"]) == (case != "stranger")
@@ -165,6 +171,12 @@ async def test_receipted_direct_exchange_can_enter_auto_queue_but_opt_out_stops_
     }
 
     async def respond(inputs, **options):
+        if any(t["name"] == "decide_dynamic_editorial" for t in options["tools"]):
+            return ResponseTurn("editorial", (FunctionCall("ed-1", "decide_dynamic_editorial", {
+                "decision": "draft", "reason": "接续修补尾巴的互动",
+                "source_ids": [source_id], "angle": "修补后的尾巴又能扇风了",
+                "opening_approach": "", "next_evaluation_seconds": 1800,
+            }),), "", {})
         return ResponseTurn("draft", (FunctionCall("draft-1", "submit_dynamic_draft", submission),), "", {})
 
     sends = []

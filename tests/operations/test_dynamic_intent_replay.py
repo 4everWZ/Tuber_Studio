@@ -285,13 +285,24 @@ async def test_native_dispositions_match_structured_validation_and_reject_forged
     )
     sid = f"video:{bvid}"
 
+    def _two_stage(draft_turn):
+        async def _create(_inputs, **options):
+            if any(tool["name"] == "decide_dynamic_editorial" for tool in options.get("tools") or ()):
+                return ResponseTurn("ed", (FunctionCall("c-ed", "decide_dynamic_editorial", {
+                    "decision": "draft", "reason": "聊聊铜铃冷水退火",
+                    "source_ids": [sid], "angle": "三次冷水退火的工艺细节",
+                    "opening_approach": "", "next_evaluation_seconds": 1800,
+                }),), "", {})
+            return draft_turn
+        return _create
+
     # 1. Forged disposition values MUST be rejected with zero posts and zero interest changes.
     for bad_disp in ("forged_publish", "delete", "wait", 123, ""):
         dynamics.store.set("dynamic_schedule", {"next_evaluation_at": 0, "backoff_until": None, "last_error": None})
         dynamics.runtime.operation_responses = SimpleNamespace(
-            create=lambda *_a, _d=bad_disp, **_kw: _async_return(ResponseTurn(
+            create=_two_stage(ResponseTurn(
                 "bad", (FunctionCall("c-bad", "submit_dynamic_draft", {
-                    "disposition": _d, "content": "三次冷水退火很有意思",
+                    "disposition": bad_disp, "content": "三次冷水退火很有意思",
                     "sources": [{"source_id": sid, "source_excerpt": excerpt, "caption_excerpt": "三次冷水退火"}],
                 }),), "", {},
             ))
@@ -311,8 +322,8 @@ async def test_native_dispositions_match_structured_validation_and_reject_forged
     ):
         dynamics.store.set("dynamic_schedule", {"next_evaluation_at": 0, "backoff_until": None, "last_error": None})
         dynamics.runtime.operation_responses = SimpleNamespace(
-            create=lambda *_a, _args=invalid_args, **_kw: _async_return(ResponseTurn(
-                "inv", (FunctionCall("c-inv", "submit_dynamic_draft", _args),), "", {},
+            create=_two_stage(ResponseTurn(
+                "inv", (FunctionCall("c-inv", "submit_dynamic_draft", _args := invalid_args),), "", {},
             ))
         )
         dec = await dynamics.evaluate(manual=False)
@@ -345,9 +356,9 @@ async def test_native_dispositions_match_structured_validation_and_reject_forged
     for idx, (disp, expected_state) in enumerate((("collect", "following"), ("merge", "following"), ("shelve", "shelved")), 1):
         dynamics.store.set("dynamic_schedule", {"next_evaluation_at": 0, "backoff_until": None, "last_error": None})
         dynamics.runtime.operation_responses = SimpleNamespace(
-            create=lambda *_a, _d=disp, **_kw: _async_return(ResponseTurn(
-                f"ok-{_d}", (FunctionCall(f"c-{_d}", "submit_dynamic_draft", {
-                    "disposition": _d, "content": f"关于三次冷水退火的{_d}笔记",
+            create=_two_stage(ResponseTurn(
+                f"ok-{disp}", (FunctionCall(f"c-{disp}", "submit_dynamic_draft", {
+                    "disposition": disp, "content": f"关于三次冷水退火的{disp}笔记",
                     "sources": [{"source_id": sid, "source_excerpt": excerpt, "caption_excerpt": "三次冷水退火"}],
                 }),), "", {},
             ))
@@ -395,7 +406,10 @@ async def test_closeout_wait_preserves_continuation_and_entry_point_and_readonly
     run = {"id": "run-skip-1", "account_id": account, "character_id": char["id"], "character_version": char["version"],
            "period_timezone": DEFAULT_WINDOW_TIMEZONE, "period_start_at": now - 1800, "period_end_at": now, "dynamic_retry_at": 0}
     dynamics.runtime.operation_responses = SimpleNamespace(
-        create=lambda *_a, **_kw: _async_return(ResponseTurn("sk", (FunctionCall("c-sk", "skip_reply", {"reason": "no_interest", "explanation": "收尾先跳过"}),), "", {}))
+        create=lambda *_a, **_kw: _async_return(ResponseTurn("sk", (FunctionCall("c-sk", "decide_dynamic_editorial", {
+            "decision": "wait", "reason": "收尾先跳过", "source_ids": [], "angle": "",
+            "opening_approach": "", "next_evaluation_seconds": 1800,
+        }),), "", {}))
     )
     assert await dynamics.prepare_schedule_closeout(run, public_period_brief(dynamics.store, run), char, guard=lambda: None) is None
 

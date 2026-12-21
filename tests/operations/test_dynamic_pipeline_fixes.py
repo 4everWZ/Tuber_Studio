@@ -346,9 +346,32 @@ async def test_native_dynamic_diagnose_reports_cot_leak_and_blocks_auto_publish(
         credentials_configured=True,
         display_account_id=lambda: "100",
     )
+    from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
+
+    async def fake_editorial_create(*_args, **_kwargs):
+        return ResponseTurn(
+            "ed-draft",
+            (
+                FunctionCall(
+                    "ed-1",
+                    "decide_dynamic_editorial",
+                    {
+                        "decision": "draft",
+                        "reason": "海边散步随想",
+                        "source_ids": [],
+                        "angle": "分享海边散步感受",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": 1800,
+                    },
+                ),
+            ),
+            "",
+            {},
+        )
+
     runtime = SimpleNamespace(
         operation_llm=SimpleNamespace(config={}),
-        operation_responses=SimpleNamespace(),
+        operation_responses=SimpleNamespace(create=fake_editorial_create),
         generation_lock=asyncio.Lock(),
     )
     dynamics = Dynamics(settings, store, runtime, SimpleNamespace(account=account), account=account)

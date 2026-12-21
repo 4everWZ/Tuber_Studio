@@ -57,9 +57,15 @@ async def test_native_draft_preserves_caption_and_binds_selected_comment_in_its_
     )
 
     async def respond(inputs, **options):
+        tools = {tool["name"]: tool for tool in options["tools"]}
+        if "decide_dynamic_editorial" in tools:
+            return ResponseTurn("editorial", (FunctionCall("ed-1", "decide_dynamic_editorial", {
+                "decision": "draft", "reason": "聊聊纸鲸尾巴修补的小插曲",
+                "source_ids": [source_id], "angle": "修补纸鲸尾巴像小扇子的细节",
+                "opening_approach": "", "next_evaluation_seconds": 1800,
+            }),), "", {})
         calls.append(options)
         prompt = json.dumps(inputs, ensure_ascii=False)
-        tools = {tool["name"]: tool for tool in options["tools"]}
         assert source_id in prompt and comment in prompt and "晾衣架太高了" in prompt
         assert options["tool_choice"] == "required"
         assert set(tools["submit_dynamic_draft"]["parameters"]["required"]) == {"content", "sources", "disposition"}

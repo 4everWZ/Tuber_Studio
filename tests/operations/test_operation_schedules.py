@@ -282,7 +282,15 @@ async def test_natural_closeout_publishes_one_dynamic_and_video_in_its_own_windo
             "description": "从一个盐水实验翻进评论区，顺手把周初看过的沉浮对比也串了起来。",
         }
 
-    async def draft_closeout(input, **_):
+    async def draft_closeout(input, **options):
+        tools = options.get("tools") or ()
+        if any(tool.get("name") == "decide_dynamic_editorial" for tool in tools):
+            return ResponseTurn("closeout-editorial", (FunctionCall("ed", "decide_dynamic_editorial", {
+                "decision": "draft", "reason": "把盐水实验和周初沉浮实验串在一起聊聊",
+                "source_ids": [f"watch:{video_id}", f"watch:{earlier_id}"],
+                "angle": "两次实验液面光影的呼应", "opening_approach": "direct_detail",
+                "next_evaluation_seconds": 1800,
+            }),), "", {})
         dynamic_inputs.append(input)
         draft = "刷到《盐水实验》时，我一下想起了《本周较早的沉浮实验》。液面上那点轻轻晃动的光让我看得舍不得走。"
         sources = [

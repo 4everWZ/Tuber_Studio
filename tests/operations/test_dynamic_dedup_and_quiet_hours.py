@@ -263,6 +263,30 @@ def test_recent_dynamic_provenance_without_caption_in_native_prompt(settings, st
             terminal_issue=None,
         )
 
+    from tuber_studio.infra.inference.responses_provider import FunctionCall, ResponseTurn
+
+    async def fake_editorial_create(*_args, **_kwargs):
+        return ResponseTurn(
+            "ed-draft",
+            (
+                FunctionCall(
+                    "ed-1",
+                    "decide_dynamic_editorial",
+                    {
+                        "decision": "draft",
+                        "reason": "测试起草阶段提示词",
+                        "source_ids": [],
+                        "angle": "分享当下观察",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": 1800,
+                    },
+                ),
+            ),
+            "",
+            {},
+        )
+
+    service.runtime.operation_responses = SimpleNamespace(create=fake_editorial_create)
     monkeypatch.setattr("tuber_studio.operations.channels.dynamics.turns.run_tool_session", fake_run_tool_session)
     asyncio.run(
         evaluate_native_dynamic(
