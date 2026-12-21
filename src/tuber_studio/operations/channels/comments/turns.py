@@ -239,6 +239,8 @@ async def generate_native_comment_reply(
         submitted = CommentReplySubmission.model_validate(res.terminal_arguments) if res.terminal_arguments else None
         return {"action": res.action, "text": res.text, "skip_reason": res.skip_reason, "tool_calls": res.tool_calls,
                 "read_segments": tool_session.read_segments,
+                "mentions": [item.model_dump() for item in submitted.mentions]
+                if submitted and "mentions" in submitted.model_fields_set else None,
                 "interaction": submitted.interaction.model_dump() if submitted else None}
 
     def validate_result(payload: dict[str, Any]) -> dict[str, Any]:
@@ -291,7 +293,9 @@ async def generate_native_comment_reply(
 
     text = result["text"]
     participants = mention_participants({"source": source, "timeline": timeline_comments})
-    detected = detect_plain_mentions(text, participants)
+    detected = result.get("mentions")
+    if detected is None:
+        detected = detect_plain_mentions(text, participants)
     mentions: list[dict[str, Any]] = []
     pending_mentions: list[dict[str, Any]] = []
     if detected:

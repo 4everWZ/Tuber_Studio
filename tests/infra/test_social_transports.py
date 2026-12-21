@@ -584,6 +584,14 @@ def test_builtin_channel_registrations_keep_qq_onebot_telegram_and_weixin_isolat
         profile = plugin.social_profile()
         assert profile.id == channel_id and profile.platform == channel_id
         assert "call" not in profile.capabilities
+        capabilities = registry.delivery_capabilities(channel_id)
+        assert capabilities.inbound_mentions == ("mentions" in profile.capabilities)
+        assert capabilities.structured_mentions == ("mention_send" in profile.capabilities)
+        assert capabilities.threaded_replies == ("quote" in profile.capabilities)
+        registry.set_enabled(channel_id, False)
+        disabled = registry.delivery_capabilities(channel_id)
+        assert not any((disabled.inbound_mentions, disabled.structured_mentions, disabled.threaded_replies))
+        registry.set_enabled(channel_id, True)
     assert "inline_buttons" in registry.get("telegram").social_profile().capabilities
     for non_button in ("qq", "qq_onebot", "weixin", "weixin_ilink"):
         assert "inline_buttons" not in registry.get(non_button).social_profile().capabilities
@@ -703,11 +711,59 @@ async def test_telegram_login_poll_webhook_buttons_and_media_send():
     assert sent_requests[-1][0] == "answerCallbackQuery"
 
 
+async def test_telegram_native_mentions_verify_uid_and_utf16_entity_boundaries():
+    sent = []
+    uid = "5002"
+    result_uid = uid
+    source = {"message_id": 12, "date": 1725442342, "chat": {"id": -10077, "type": "supergroup"},
+              "from": {"id": int(uid), "first_name": "鲸🐳"}, "text": "🐳 @aqua_bot 来看看",
+              "entities": [{"type": "mention", "offset": 3, "length": 9}]}
+
+    def handle(request):
+        if request.url.path.endswith("getUpdates"):
+            return httpx.Response(200, json={"ok": True, "result": [{"update_id": 101, "message": source}]})
+        assert request.url.path.endswith("sendMessage")
+        body = json.loads(request.content)
+        sent.append(body)
+        entity, = body["entities"]
+        assert entity == {"type": "text_link", "offset": 0, "length": 4, "url": f"tg://user?id={uid}"}
+        assert body["text"] == "@鲸🐳 收到" and body["reply_parameters"] == {"message_id": 12}
+        return httpx.Response(200, json={"ok": True, "result": {
+            "message_id": 888, "chat": {"id": -10077}, "text": body["text"], "reply_to_message": {"message_id": 12},
+            "entities": [{"type": "text_mention", "offset": 0, "length": 4, "user": {"id": int(result_uid)}}],
+        }})
+
+    channel = TelegramChannel(httpx.MockTransport(handle))
+    session = {"bot_id": "99001", "username": "aqua_bot", "bot_token": "test"}
+    event, = (await channel.poll(session, "")).events
+    assert event.mentioned and event.sender == uid
+    for entities in ([], [{"type": "text_mention", "offset": 3, "length": 9, "user": {"id": 99002}}]):
+        source["entities"] = entities
+        other, = (await channel.poll(session, "")).events
+        assert not other.mentioned
+    source["entities"] = [{"type": "text_mention", "offset": 3, "length": 9, "user": {"id": 99001}}]
+    native, = (await channel.poll(session, "")).events
+    assert native.mentioned
+    message = Outbound(id="reply", scope="group", peer=event.peer, text="收到", reply_to=event.id,
+                       quote=True, mention=uid, context=event.context)
+    guards = []
+    assert (await channel.send(session, message, lambda **kwargs: guards.append(1))).state == "verified"
+    result_uid = "5003"
+    ambiguous = await channel.send(session, message, lambda **kwargs: guards.append(1))
+    assert ambiguous.state == "uncertain" and ambiguous.receipt == "888"
+    wrong = message.model_copy(update={"mention": "5004"})
+    assert (await channel.send(session, wrong, pytest.fail)).state == "rejected"
+    assert len(sent) == len(guards) == 2
+
+
 async def test_qq_onebot_isolated_from_open_platform_and_verifies_hmac_and_capabilities():
     import hmac
 
     secret = "onebot-hmac-secret"
     sent = []
+    readback = {"message_id": 888, "sender": {"user_id": 10001}, "message_type": "group", "group_id": 90001,
+                "message": [{"type": "reply", "data": {"id": "55"}}, {"type": "at", "data": {"qq": "20002"}},
+                            {"type": "text", "data": {"text": "收到"}}]}
 
     def handle(request):
         assert request.url.host == "127.0.0.1" and request.url.port == 5700
@@ -720,7 +776,7 @@ async def test_qq_onebot_isolated_from_open_platform_and_verifies_hmac_and_capab
         if action in {"send_private_msg", "send_group_msg"}:
             return httpx.Response(200, json={"status": "ok", "data": {"message_id": 888}})
         if action == "get_msg":
-            return httpx.Response(200, json={"status": "ok", "data": {"message_id": 888, "sender": {"user_id": 10001}}})
+            return httpx.Response(200, json={"status": "ok", "data": readback})
         return httpx.Response(404, json={"status": "failed"})
 
     channel = QQOneBotChannel(httpx.MockTransport(handle))
@@ -778,6 +834,11 @@ async def test_qq_onebot_isolated_from_open_platform_and_verifies_hmac_and_capab
     assert sent[-1][0] == "send_group_msg"
     assert [seg["type"] for seg in sent[-1][1]["message"]] == ["reply", "at", "text"]
     assert (await channel.readback(session, msg, "888")).state == "verified"
+    readback["message"][1]["data"]["qq"] = "20003"
+    assert (await channel.readback(session, msg, "888")).state == "uncertain"
+    readback["message"][1]["data"]["qq"] = "20002"
+    readback["group_id"] = 90002
+    assert (await channel.readback(session, msg, "888")).state == "uncertain"
 
 
 @pytest.mark.parametrize("wecom_payload", [

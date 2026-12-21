@@ -554,6 +554,35 @@ async def test_real_reply_source_must_match_actor_and_own_original_comment(adapt
         await adapter.read_public_thread(event() | {"sender_uid": "8"})
 
 
+@pytest.mark.parametrize("mentioned_uid", ["9", "8", None])
+async def test_mention_notification_requires_native_current_account_uid_and_real_floor(adapter_factory, mentioned_uid):
+    source = comment(101, 7, 100, "@同名用户 你好")
+    if mentioned_uid:
+        source["content"]["members"] = [{"mid": mentioned_uid, "uname": "同名用户"}]
+
+    def handle(request):
+        if request.url.path == "/x/web-interface/nav":
+            return nav()
+        if request.url.path == "/x/v2/reply/reply":
+            return result({"root": comment(author=99), "replies": [source]})
+        assert request.url.path == "/x/web-interface/view"
+        return result(metadata())
+
+    adapter = await adapter_factory(handle)
+    notice = event("mention") | {"source_text": source["content"]["message"]}
+    if mentioned_uid != "9":
+        with pytest.raises(PlatformReadError, match="真实提及"):
+            await adapter.read_public_thread(notice)
+        return
+    thread = await adapter.read_public_thread(notice)
+    assert thread["target"]["root"] == "100" and thread["target"]["parent"] == "101"
+    assert thread["source"]["author_uid"] == "7"
+    assert thread["items"][1]["mentions"] == [{"uid": "9", "name": "同名用户"}]
+    source["oid"] = 999
+    with pytest.raises(PlatformReadError, match="原始楼关系无效"):
+        await adapter.read_public_thread(notice)
+
+
 async def test_reply_to_someone_else_is_not_treated_as_reply_to_bot(adapter_factory):
     def handle(request):
         if request.url.path == "/x/web-interface/nav":

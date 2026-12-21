@@ -98,6 +98,7 @@ class WeixinILinkChannel(SocialAdapter):
 
     def __init__(self, transport=None):
         self.http = SocialHTTP(transport)
+        self.declare_interactions()
 
     def social_profile(self) -> SocialProfile:
         return SocialProfile(

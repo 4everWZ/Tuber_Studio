@@ -11,7 +11,7 @@ from tuber_studio.infra.platforms.bilibili.client import PublishUncertain
 from tuber_studio.infra.platforms.bilibili.dynamics import publish_image, publish_text
 from tuber_studio.operations.channels.comments.timeline import observe_thread
 from tuber_studio.operations.channels.dynamics import publisher as dynamics_module
-from tuber_studio.operations.channels.mentions import bind_mentions
+from tuber_studio.operations.channels.mentions import bind_mentions, detect_plain_mentions
 
 TEXT = "🌊 和 @阿蓝 一起看日出，再叫上 @贝贝 。"
 PEOPLE = [{"uid": "71", "name": "阿蓝"}, {"uid": "72", "name": "贝贝"}]
@@ -107,6 +107,14 @@ async def test_same_name_requires_selection_and_new_target_requires_review(servi
     assert edited["status"] == "pending_review" and edited["review_key"] != reviewed["review_key"]
     with pytest.raises(ValueError, match="草稿已变化"):
         service.review(post_id, "approve", review_key=reviewed["review_key"])
+
+
+async def test_plain_mention_detection_does_not_pick_first_same_name():
+    people = PEOPLE + [{"uid": "81", "name": "阿蓝"}]
+    detected = detect_plain_mentions(TEXT, people)
+    bound, pending = await bind_mentions(object(), TEXT, detected, people)
+    assert [item["uid"] for item in bound] == ["72"]
+    assert [item["uid"] for item in pending[0]["candidates"]] == ["71", "81"]
 
 
 async def test_shared_update_history_includes_pending_confirmed_and_new_comment(service):

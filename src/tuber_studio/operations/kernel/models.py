@@ -422,11 +422,13 @@ class CommentTopic(StrictModel):
 class VideoCommentSubmission(StrictModel):
     content: str = Field(min_length=1, description="准备发出的完整评论正文")
     topic: CommentTopic
+    mentions: list[PublicMentionRequest] = Field(default_factory=list, description="真实 @ 时填写正文中的 label 与公开账号 UID 或准确昵称，其他情况留空")
 
 
 class CommentReplySubmission(StrictModel):
     content: str = Field(min_length=1, description="准备发送的楼内回复")
     interaction: InteractionSignals
+    mentions: list[PublicMentionRequest] = Field(default_factory=list, description="真实 @ 时填写正文中的 label 与公开账号 UID 或准确昵称，其他情况留空")
 
 
 COMMENT_INTERACTION_INSTRUCTION = (

@@ -95,6 +95,30 @@ def _extract_segments(raw_message, self_id: str) -> tuple[str, bool, str, bool, 
     return "", False, "", False, False
 
 
+def _structured_reply_matches(data, message, receipt):
+    """A read receipt must identify the chat and the actual native message segments."""
+    peer = data.get("group_id") if message.scope == "group" else data.get("target_id")
+    expected_type = "group" if message.scope == "group" else "private"
+    if (str(data.get("message_id") or "") != receipt or data.get("message_type") != expected_type
+            or str(peer or "") != message.peer):
+        return False
+    raw = data.get("message")
+    if isinstance(raw, list):
+        segments = [(item.get("type"), item.get("data") or {}) for item in raw if isinstance(item, dict)]
+    elif isinstance(raw, str):
+        segments = [(match.group(1), _parse_cq_params(match.group(2))) for match in _CQ_RE.finditer(raw)]
+    else:
+        return False
+    if any(kind not in {"at", "reply", "text"} or not isinstance(fields, dict) for kind, fields in segments):
+        return False
+    mentions = [str(fields.get("qq")) for kind, fields in segments if kind == "at"]
+    replies = [str(fields.get("id")) for kind, fields in segments if kind == "reply"]
+    text, _, _, forwarded, voice = _extract_segments(raw, message.mention)
+    return (not forwarded and not voice and text == message.text.strip()
+            and mentions == ([message.mention] if message.mention else [])
+            and replies == ([message.reply_to] if message.quote else []))
+
+
 def _decode_event(session: dict, payload: dict) -> Inbound | None:
     self_id = str(session.get("account_id") or "")
     post_type = payload.get("post_type")
@@ -174,6 +198,7 @@ class QQOneBotChannel(SocialAdapter):
 
     def __init__(self, transport=None):
         self.http = SocialHTTP(transport)
+        self.declare_interactions()
 
     def social_profile(self) -> SocialProfile:
         return SocialProfile(
@@ -328,6 +353,7 @@ class QQOneBotChannel(SocialAdapter):
             result.get("status") == "ok"
             and data
             and str(sender.get("user_id") or "") == str(session.get("account_id") or "")
+            and (not (message.mention or message.quote) or _structured_reply_matches(data, message, receipt))
         ):
             return Delivery(state="verified", receipt=receipt)
         return Delivery(state="uncertain", reason="OneBot 回查未确认该消息")

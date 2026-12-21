@@ -12,17 +12,30 @@ def _registry(browsing):
     return registry
 
 
-async def read_comment_source(browsing, bvid, floor=None):
+async def read_comment_source(browsing, bvid, floor=None, *, scope=None):
     """Bind a single public destination from the channel's scoped read."""
-    source = await _registry(browsing).public_source(VIDEO_COMMENT_CHANNEL, bvid, item_id=floor)
+    root = None
+    if floor and scope:
+        # A stored floor is just a lookup hint. The channel must read the actual
+        # resource and confirm the precise parent on that verified root again.
+        roots = browsing.store.all(
+            "SELECT DISTINCT root_id FROM browsing_comment_timeline WHERE "
+            "account_id=? AND character_id=? AND resource=? AND comment_id=?",
+            (*scope[:2], bvid, floor),
+        )
+        if len(roots) > 1:
+            raise ValueError("原评论有不同楼层记录，须重新核对")
+        if roots:
+            root = roots[0]["root_id"]
+    source = await _registry(browsing).public_source(VIDEO_COMMENT_CHANNEL, bvid, item_id=floor, root_id=root)
     if not COMMENT_ID.fullmatch(source.platform_id):
         raise ValueError("视频身份不一致")
     target = {
         "resource_type": "video", "type": 1, "oid": source.platform_id, "bvid": bvid,
-        "root": floor or "0", "parent": floor or "0",
+        "root": source.root_id or "0", "parent": floor or "0",
     }
     if floor:
-        if not COMMENT_ID.fullmatch(source.author_uid or "") or not source.text:
+        if not COMMENT_ID.fullmatch(source.root_id or "") or not COMMENT_ID.fullmatch(source.author_uid or "") or not source.text:
             raise ValueError("楼层内容或作者不明确")
         target.update(source_text=source.text, recipient=source.author_uid, recipient_name=source.author_name)
     return {"bvid": bvid, "aid": source.platform_id, "title": source.title}, target

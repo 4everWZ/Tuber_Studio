@@ -4,7 +4,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import Field, model_validator
 
-from .channel_plugins import ChannelPlugin, VisualChannelProfile
+from .channel_plugins import ChannelCapabilities, ChannelPlugin, VisualChannelProfile
 from .inbound import InboundKind
 from .models import MAX_MEME_BYTES, StrictModel
 from .plugins import PluginHealth, PluginMeta
@@ -290,6 +290,19 @@ class SocialAdapter:
 
     def social_profile(self) -> SocialProfile:
         raise NotImplementedError
+
+    def declare_interactions(self) -> None:
+        """Publish interaction capabilities from the same profile used for session grants."""
+        capabilities = set(self.social_profile().capabilities)
+        interactions = ChannelCapabilities(
+            inbound_mentions="mentions" in capabilities,
+            structured_mentions="mention_send" in capabilities,
+            threaded_replies="quote" in capabilities,
+            readback="readback" in capabilities,
+        )
+        self.meta = self.meta.model_copy(update={
+            "capabilities": list(dict.fromkeys(self.meta.capabilities + interactions.tags())),
+        })
 
     def visual_profile(self) -> VisualChannelProfile:
         profile = self.social_profile()

@@ -29,6 +29,7 @@ from ..social_http import SocialHTTP, TransportError, download_media, required
 _API = "https://api.telegram.org"
 _TOKEN_RE = re.compile(r"^[0-9]{4,20}:[A-Za-z0-9_-]{20,128}$")
 _CHAT_ID_RE = re.compile(r"^-?[0-9]{1,20}$")
+_USER_ID_RE = re.compile(r"^[1-9][0-9]{0,15}$")
 _SAFE_FILE_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,256}$")
 
 
@@ -36,6 +37,18 @@ def _display_name(user: dict) -> str:
     parts = [str(user.get("first_name") or "").strip(), str(user.get("last_name") or "").strip()]
     joined = " ".join(part for part in parts if part)
     return joined or str(user.get("username") or "").strip()
+
+
+def _entity_text(text: str, offset, length) -> str:
+    if not isinstance(text, str) or type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
+        return ""
+    raw = text.encode("utf-16-le")
+    if (offset + length) * 2 > len(raw):
+        return ""
+    try:
+        return raw[offset * 2:(offset + length) * 2].decode("utf-16-le")
+    except UnicodeDecodeError:
+        return ""
 
 
 def _is_group_mentioned(session: dict, msg: dict, text: str) -> bool:
@@ -48,15 +61,13 @@ def _is_group_mentioned(session: dict, msg: dict, text: str) -> bool:
         if not isinstance(entity, dict):
             continue
         kind = entity.get("type")
+        segment = _entity_text(text, entity.get("offset"), entity.get("length"))
+        if not segment:
+            continue
         if kind == "text_mention" and str((entity.get("user") or {}).get("id") or "") == bot_id and bot_id:
             return True
-        if kind == "mention" and bot_username:
-            offset = entity.get("offset")
-            length = entity.get("length")
-            if isinstance(offset, int) and isinstance(length, int) and offset >= 0 and length > 1:
-                segment = text[offset : offset + length].lower()
-                if segment == "@" + bot_username:
-                    return True
+        if kind == "mention" and bot_username and segment.lower() == "@" + bot_username:
+            return True
     return False
 
 
@@ -191,6 +202,8 @@ def _decode_message(session: dict, msg: dict) -> Inbound | None:
         "chat_id": peer_id,
         "message_id": str(msg_id),
         "bot_id": str(session.get("bot_id") or ""),
+        "sender_uid": sender_id,
+        "sender_name": _display_name(sender_obj or {}),
     }
     if is_voice and voice_obj:
         context["voice_source"] = {
@@ -233,6 +246,7 @@ class TelegramChannel(SocialAdapter):
 
     def __init__(self, transport=None):
         self.http = SocialHTTP(transport)
+        self.declare_interactions()
 
     def social_profile(self) -> SocialProfile:
         return SocialProfile(
@@ -393,6 +407,16 @@ class TelegramChannel(SocialAdapter):
         token = required(session, "bot_token")
         if message.quote and (not message.reply_to or not message.reply_to.isdigit()):
             return Delivery(state="rejected", reason="Telegram 引用缺少有效的原消息编号")
+        mention_label = ""
+        if message.mention:
+            context = message.context
+            if (message.scope != "group" or not _USER_ID_RE.fullmatch(message.mention)
+                    or not message.reply_to or context.get("message_id") != message.reply_to
+                    or context.get("chat_id") != message.peer or context.get("bot_id") != session.get("bot_id")
+                    or context.get("sender_uid") != message.mention):
+                return Delivery(state="rejected", reason="Telegram 提及缺少已核实的群消息发送人")
+            name = str(context.get("sender_name") or "").strip() or message.mention
+            mention_label = "@" + name
 
         try:
             if message.voice:
@@ -423,6 +447,12 @@ class TelegramChannel(SocialAdapter):
                 )
             else:
                 payload: dict = {"chat_id": message.peer, "text": message.text}
+                if mention_label:
+                    payload["text"] = mention_label + " " + message.text
+                    payload["entities"] = [{
+                        "type": "text_link", "offset": 0, "length": len(mention_label.encode("utf-16-le")) // 2,
+                        "url": f"tg://user?id={message.mention}",
+                    }]
                 if message.quote and message.reply_to:
                     payload["reply_parameters"] = {"message_id": int(message.reply_to)}
                 if message.buttons:
@@ -447,6 +477,19 @@ class TelegramChannel(SocialAdapter):
             return Delivery(state="uncertain", reason="Telegram 服务暂不可用，结果待核对")
         result = data.get("result") if isinstance(data.get("result"), dict) else None
         if status == 200 and data.get("ok") is True and result and result.get("message_id") is not None:
+            if mention_label:
+                verified = str((result.get("chat") or {}).get("id") or "") == message.peer and any(
+                    isinstance(entity, dict) and entity.get("type") == "text_mention"
+                    and str((entity.get("user") or {}).get("id") or "") == message.mention
+                    and entity.get("offset") == 0
+                    and _entity_text(result.get("text", ""), entity.get("offset"), entity.get("length")) == mention_label
+                    for entity in result.get("entities") or ()
+                )
+                verified = verified and result.get("text") == mention_label + " " + message.text
+                if message.quote:
+                    verified = verified and str((result.get("reply_to_message") or {}).get("message_id") or "") == message.reply_to
+                if not verified:
+                    return Delivery(state="uncertain", receipt=str(result["message_id"]), reason="Telegram 未核实原消息的真实提及")
             return Delivery(state="verified", receipt=str(result["message_id"]))
         if 400 <= status < 500 or data.get("ok") is False:
             return Delivery(state="rejected", reason=f"Telegram 拒绝发送（{data.get('error_code', status)}）")

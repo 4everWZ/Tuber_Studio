@@ -124,6 +124,10 @@ class BilibiliChannelPlugin(BuiltinChannelPlugin):
 class BilibiliDynamicChannel(BilibiliCampaigns, BilibiliChannelPlugin):
     """Dynamic channel with optional verified campaign routes."""
 
+    def __init__(self, profile):
+        super().__init__(profile)
+        self.meta.capabilities.extend(ChannelCapabilities(structured_mentions=True).tags())
+
 
 class BilibiliDMChannel(BilibiliChannelPlugin):
     def __init__(self, profile):
@@ -149,7 +153,8 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
         self._adapter_provider = adapter_provider
         self._read_provider = read_provider
         self.capabilities = ChannelCapabilities(
-            actions=("top_level", "reply_public"), structured_mentions=True, readback=True,
+            actions=("top_level", "reply_public"), inbound_mentions=True, structured_mentions=True,
+            threaded_replies=True, readback=True,
             public_identity=read_provider is not None, public_source=read_provider is not None,
         )
         self.meta.capabilities.extend(self.capabilities.tags())
@@ -181,8 +186,9 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
         person = await self._read(adapter, adapter.public_profile, uid)
         return ChannelIdentity(uid=str(person["uid"]), name=person["name"])
 
-    async def public_source(self, resource_id, *, item_id=None):
-        if not _BV.fullmatch(resource_id) or item_id is not None and not UID.fullmatch(item_id):
+    async def public_source(self, resource_id, *, item_id=None, root_id=None):
+        if (not _BV.fullmatch(resource_id) or item_id is not None and not UID.fullmatch(item_id)
+                or root_id is not None and (item_id is None or not UID.fullmatch(root_id))):
             raise ValueError("指定视频或楼层无效")
         adapter = self._adapter_provider()
         video = await self._read(adapter, adapter.video_metadata, resource_id)
@@ -193,14 +199,14 @@ class BilibiliCommentChannel(BilibiliChannelPlugin):
         if item_id is not None:
             target = {
                 "resource_type": "video", "type": 1, "oid": aid, "bvid": resource_id,
-                "root": item_id, "parent": item_id,
+                "root": root_id or item_id, "parent": item_id,
             }
             thread = await self._read(adapter, adapter.read_video_thread, target)
             source = thread["source"]
             if (str(source["comment_id"]) != item_id or not UID.fullmatch(str(source["author_uid"]))
                     or any(str(target[k]) != str(v) for k, v in (thread.get("target") or {}).items() if k in target)):
                 raise ValueError("原始楼层或作者不一致")
-            fields.update(item_id=item_id, author_uid=str(source["author_uid"]),
+            fields.update(item_id=item_id, root_id=target["root"], author_uid=str(source["author_uid"]),
                           author_name=source.get("author_name") or "", text=source["text"])
         return ChannelSource(**fields)
 

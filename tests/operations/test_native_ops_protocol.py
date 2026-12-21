@@ -920,6 +920,50 @@ async def test_native_floors_retrieve_only_matching_cached_excerpts(browsing, im
         await client.close()
 
 
+@pytest.mark.parametrize("imported", [False, True])
+async def test_native_comment_uses_explicit_uid_for_real_mention_in_both_entrypoints(browsing, imported):
+    from tuber_studio.operations.channels.comments.timeline import comment_thread_context
+
+    root = {"comment_id": "601", "thread_id": "601", "platform_user_id": "71", "display_name": "同名",
+            "content": "我在做实验"}
+    item = {"comment_id": "602", "thread_id": "601", "parent_comment_id": "601", "platform_user_id": "81",
+            "display_name": "同名", "content": "鸡蛋为什么浮起来？",
+            "mentions": [{"uid": "100", "name": "本账号"}]}
+    text = "@同名 你可以先比较清水和盐水的密度。"
+
+    def handle(request):
+        body = json.loads(request.content)
+        tool = next(tool for tool in body["tools"] if tool["name"] == "submit_comment_reply")
+        assert "mentions" in tool["parameters"]["properties"]
+        return _resp_calls("finish", [("answer", "submit_comment_reply", {
+            "content": text, "interaction": {}, "mentions": [{"label": "@同名", "account": "71"}],
+        })])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        row = await _prepared_row(browsing)
+        if imported:
+            browsing.comments.import_items(BV, [root, item])
+            record = browsing.store.one("SELECT * FROM comments WHERE video_id=? AND comment_id='602'", (BV,))
+            event = browsing.comments._comment_event(record)
+            reply, selection = await generate_native_comment_reply(
+                browsing.comments, record, browsing.runtime.character, event, {}, "100",
+            )
+            assert reply.spoken_text == text
+        else:
+            target = {"bvid": BV, "oid": "42", "root": "601", "parent": "602"}
+            decision = await browsing.decisions._response(
+                row, _sample_material(), comment_thread_context(item, [root, item], target),
+                {"11:0"}, "reply_public", {"lock_wait_seconds": 0},
+            )
+            assert decision.text == text
+            selection = decision._mention_selection
+        assert selection["mentions"] == [{"uid": "71", "name": "同名", "start": 0, "end": 3}]
+        assert not selection["pending_mentions"] and not browsing.adapter.sent
+    finally:
+        await client.close()
+
+
 @pytest.mark.parametrize("evidence", ["第2段盐水", "第3段盐水", "观众在问液体的种类", ""])
 async def test_native_read_tool_uses_same_range_as_the_reply_and_checks_the_claim(browsing, evidence):
     from tuber_studio.operations.channels.comments.timeline import comment_thread_context
