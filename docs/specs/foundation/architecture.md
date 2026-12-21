@@ -127,6 +127,8 @@ flowchart TD
 | `skill` | Agent 技能插件协议 | Agent 工具与技能包注册 |
 | `live` | `LivePlugin`（`core/live_plugins.py`） | `live/plugins/*` 直播游戏、互动节目与共存能力 |
 
+平台可通过 `PublicShareChannel.public_share_target` 和 `public_share_target` 能力标签提供公开分享对象。渠道必须声明操作、公开身份查询与回执核验。原生提及还需 `structured_mentions`。其他平台可声明独立分享动作，通过同一渠道预检、发送和核对协议处理。不得从私聊终端反推公开账号。各渠道的公开发现按渠道和资源标识隔离，保留原有 BV 冷却记录。参见[原生分享对照](../../../tests/infra/test_video_comment_channel.py)。
+
 **去耦合与隔离铁律：**
 
 - **编排器零直连：** `heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session` 等核心编排器仅依赖协议、Registry 或 Hub，禁止按平台/渠道/角色/基座模型/LoRA/模板/源 ID 硬编码分支或导入具体插件实现子模块。

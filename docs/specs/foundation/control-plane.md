@@ -2,6 +2,10 @@
 
 本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、确认／取消／撤销回滚机制以及防漂移架构守卫。
 
+每日自主运营窗口由 `operations` 域的 `browsing.autonomous_window` 统一管理，T1，仅持久生效。设置页与 Chat 共同读取是否启用、时区、开始及结束时间。关闭限制会放开全天时段，停用自主运营请关闭总开关。窗口不授予发布权限，开启窗口也不会清除急停。详见[运营指南](../../guides/operations.md)。
+
+允许在主评中主动提及号主是独立的 `browsing.public_owner_mentions_enabled`，T1，仅持久生效，默认关闭。它只允许选取公开提及对象，不能启动探索或改变自动发布、收件、私聊及来电权限。授权和送达的判定见[评论规范](../operations/comment-operations.md)。
+
 工坊来电策略由 `PrivateCallPolicy` 定义，`system.private_call.*` 在通用控制面只读。允许来电和渠道名单均为 T2，在专用入口设置。社交权限页与通话管理器同步工坊来电开关，来电前再次校验渠道、授权版本、时段和事项类型。预约只记录意图，接听不会打开摄像头或屏幕。
 
 ## 验收现状
