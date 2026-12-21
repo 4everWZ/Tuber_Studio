@@ -631,3 +631,109 @@ def test_ten_turn_phatic_variants_stay_silent_then_reopen_on_real_triggers(store
         signals={"emotion_changed": True},
     )
     assert r4.action == "reply" and r4.reopened and not r4.pending
+
+
+async def test_same_floor_parent_contribution_vs_first_goodwill_and_like_structure(store):
+    service = Interaction(store)
+    parent = [{"body": "抽到上签才显示错误的行数。", "contribution": "抽签查错误", "parent": True}]
+    base = dict(
+        channel="bilibili_comment", account="42", character="r",
+        resource="BV1DEV0001", allowed=("reply", "like"), defer=True,
+    )
+
+    # 1. First goodwill comment on own work (no prior parent or ledger turn): replies warmly without review.
+    first_own = dict(
+        **base, thread="BV1DEV0001/own-1", actor="viewer-1", event="e1",
+        participation="own", text="第一次刷到这期实验，步骤讲解特别清楚，配色也舒服",
+    )
+    assert not service.review_needed(**first_own, proposed="reply", reply="谢谢喜欢，后面几期也会按这个节奏做。")
+    assert service.decide(**first_own, reply="谢谢喜欢，后面几期也会按这个节奏做。").action == "reply"
+
+    # 2. Direct reply to our confirmed top-level parent (previous={} in ledger) without independent increment -> silence.
+    parent_turn = dict(
+        **base, thread="BV1DEV0001/top-1", actor="viewer-2", participation="direct", history=parent,
+    )
+    assert service.decide(
+        **parent_turn, event="p1", text="确实，说得太有道理了",
+        reply="我也这么觉得，主要是顺手。",
+    ).action == "silence"
+
+    # 3. Direct reply to our confirmed parent that reshuffles viewer fragments -> both review_needed and decide agree.
+    frag_text = "昨天深夜把温控模块、散热风道、供电排线和风扇转速全都重新校准了一遍才稳定下来"
+    frag_reply = "哦哦，供电排线、散热风道、温控模块、风扇转速确实多啊"
+    frag_signals = {"novelty": True, "contribution": "供电排线散热风道温控模块风扇转速"}
+    assert not service.review_needed(
+        **parent_turn, event="p2", text=frag_text, proposed="reply", reply=frag_reply, signals=frag_signals,
+    )
+    frag_out = service.decide(
+        **parent_turn, event="p2", text=frag_text, proposed="reply", reply=frag_reply, signals=frag_signals,
+    )
+    assert frag_out.action == "silence" and "复述" in frag_out.reason
+
+    # 4. Uncorroborated riff on our parent (missing acknowledgement & mismatched pattern) triggers semantic review.
+    riff_text = "哈哈全看今天手气如何，手黑就彻底没辙"
+    riff_reply = "那手黑的时候干脆先去洗把脸再重新编译。"
+    riff_signals = {
+        "novelty": True,
+        "contribution": "调侃手黑先洗脸再编译",
+        "evidence": "手气如何",
+        "expression_pattern": "另起比喻",
+    }
+    assert service.review_needed(
+        **parent_turn, event="p3", text=riff_text, proposed="reply", reply=riff_reply, signals=riff_signals,
+    )
+    review_calls = []
+
+    async def reject_riff(data):
+        review_calls.append(data)
+        return {"supported": False, "reason": "只是顺着父评继续接梗，没有新信息"}
+
+    review = await service.review_public_contribution(
+        reject_riff, **parent_turn, event="p3", text=riff_text, proposed="reply", reply=riff_reply, signals=riff_signals,
+    )
+    assert len(review_calls) == 1 and not review.supported
+    assert service.decide(
+        **parent_turn, event="p3", text=riff_text, proposed="reply", reply=riff_reply, signals=riff_signals, review=review,
+    ).action == "silence"
+
+    # External evidence not just copied from viewer text bypasses unnecessary review and replies.
+    ext_signals = {
+        "novelty": True,
+        "contribution": "指出P2视频日志已打印行号",
+        "evidence": "P2 01:05 日志显示了行号",
+    }
+    assert not service.review_needed(
+        **parent_turn, event="p4", text=riff_text, proposed="reply",
+        reply="其实 P2 那段完整日志里已经打出具体行号了。", signals=ext_signals,
+    )
+    assert service.decide(
+        **parent_turn, event="p4", text=riff_text, proposed="reply",
+        reply="其实 P2 那段完整日志里已经打出具体行号了。", signals=ext_signals,
+    ).action == "reply"
+
+    # 5. Like structural checks: tautological reason and uninvited non-novel/ack praise stay silent;
+    # first goodwill on own post and specific bystander detail remain allowed.
+    bystander = dict(
+        **base, thread="BV1DEV0001/disc-1", actor="viewer-3", participation="discussion",
+        text="这期画面真好看", preview=True,
+    )
+    assert service.decide(
+        **bystander, event="l1", proposed="like",
+        signals={"appreciation": "这期画面真好看", "appreciation_quote": "这期画面真好看"},
+    ).action == "silence"
+    assert service.decide(
+        **bystander, event="l2", proposed="like",
+        signals={"novelty": False, "appreciation": "夸赞了画面表现", "appreciation_quote": "画面真好看"},
+    ).action == "silence"
+    assert service.decide(
+        **bystander, event="l3", proposed="like",
+        signals={"acknowledgement": True, "appreciation": "认同画面观感", "appreciation_quote": "画面真好看"},
+    ).action == "silence"
+    assert service.decide(
+        **(first_own | {"thread": "BV1DEV0001/own-like", "event": "e1-like"}), preview=True, proposed="like",
+        signals={"appreciation": "认真肯定了实验讲解节奏", "appreciation_quote": "步骤讲解特别清楚"},
+    ).action == "like"
+    assert service.decide(
+        **(bystander | {"text": "把采样率设为16k后丢帧就消失了"}), event="l4", proposed="like",
+        signals={"novelty": True, "appreciation": "补充了消除丢帧的具体采样率", "appreciation_quote": "采样率设为16k"},
+    ).action == "like"
