@@ -253,7 +253,7 @@ class OperatorChat:
         requested = required_media[0] if required_media else None
         bound_media, _ = resolve_arrangement_required_media(
             f"{title} {summary}",
-            requested_media=requested if requested in {"text", "voice", "call"} else None,
+            requested_media=requested if requested in {"text", "voice", "call", "video_call"} else None,
             runtime=self.runtime,
         )
         return register_owner_commitment(

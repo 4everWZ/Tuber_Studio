@@ -13,7 +13,7 @@ from ...core.models import StrictModel
 
 ContactKind = Literal["daily_share", "commitment_followup", "task_report", "urgent_fault"]
 ShareSource = Literal["", "experience", "emotion", "missing_owner", "fresh_news"]
-ContactMediaKind = Literal["text", "meme", "voice", "call"]
+ContactMediaKind = Literal["text", "meme", "voice", "call", "video_call"]
 ContactRoutingMode = Literal["preferred", "origin_session", "urgent_broadcast", "explicit"]
 
 CommitmentStatus = Literal["active", "reminded", "completed", "cancelled", "expired", "paused"]

@@ -572,7 +572,7 @@ def _wire_contact_adapter_call_hooks(runtime: Any, call_manager: PrivateCallMana
             origin_session=request.task_origin.origin_session_id if request.task_origin else None,
             channel=target.channel,
             call_type=call_type_map.get(request.kind, "companion"),
-            requested_media=["audio"],
+            requested_media=["audio", "camera"] if "video_call" in request.required_media else ["audio"],
             topic=request.summary[:500],
         )
         now = float(owner_contact._clock()) if owner_contact is not None else time.time()

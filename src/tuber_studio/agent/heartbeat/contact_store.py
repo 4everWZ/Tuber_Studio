@@ -7,7 +7,7 @@ import sqlite3
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from typing import Any
+from typing import Any, get_args
 from uuid import uuid4
 
 from ...core.store import dump
@@ -15,6 +15,7 @@ from .contact_models import (
     CommitmentCreate,
     CommitmentRecord,
     CommitmentStatus,
+    ContactMediaKind,
     ContactReceiptRecord,
     ContactReceiptStatus,
     ContactRequestCreate,
@@ -233,7 +234,7 @@ class OwnerContactStore:
 
     @staticmethod
     def _decode_commitment(row: dict[str, Any]) -> CommitmentRecord:
-        media = [str(m) for m in _loads_list(row.get("required_media_json"), ["text"]) if m in {"text", "meme", "voice", "call"}]
+        media = [str(m) for m in _loads_list(row.get("required_media_json"), ["text"]) if m in get_args(ContactMediaKind)]
         return CommitmentRecord(
             id=str(row["id"]),
             account_id=str(row.get("account_id") or ""),
@@ -269,7 +270,7 @@ class OwnerContactStore:
     def _decode_request(row: dict[str, Any]) -> ContactRequestRecord:
         origin_raw = _loads_dict(row.get("task_origin_json"))
         task_origin = TaskOriginScope.model_validate(origin_raw) if origin_raw else None
-        media = [str(m) for m in _loads_list(row.get("required_media_json"), ["text"]) if m in {"text", "meme", "voice", "call"}]
+        media = [str(m) for m in _loads_list(row.get("required_media_json"), ["text"]) if m in get_args(ContactMediaKind)]
         return ContactRequestRecord(
             id=str(row["id"]),
             account_id=str(row.get("account_id") or ""),

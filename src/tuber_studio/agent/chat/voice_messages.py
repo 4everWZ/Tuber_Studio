@@ -22,7 +22,7 @@ from ..heartbeat.state import sanitize_pulse_text
 from ..voice.policy import STUDIO_CHANNEL
 
 VoiceMessageStatus = Literal["ready", "failed", "revoked", "expired"]
-ArrangementMedia = Literal["text", "voice", "call"]
+ArrangementMedia = Literal["text", "voice", "call", "video_call"]
 
 _VOICE_CUES = ("发语音", "用语音", "语音提醒", "语音告诉", "语音通知", "发条语音", "发个语音", "语音消息")
 
@@ -80,18 +80,18 @@ def resolve_arrangement_required_media(
     """Bind arrangement `required_media` strictly to the owner's explicit choice and call pre-auth."""
     cleaned = str(message or "").strip()
     chosen: ArrangementMedia = "text"
-    if requested_media in {"text", "voice", "call"}:
+    if requested_media in {"text", "voice", "call", "video_call"}:
         chosen = requested_media
     elif any(cue in cleaned for cue in _VOICE_CUES):
         chosen = "voice"
 
-    if chosen == "call":
+    if chosen in {"call", "video_call"}:
         if not is_call_preauthorized(runtime):
             return (
                 ["text"],
                 "未开启来电预授权，不能自动发起工坊来电；本次预约已改按文字提醒保存。",
             )
-        return ["call"], None
+        return [chosen], None
     return [chosen], None
 
 

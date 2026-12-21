@@ -42,6 +42,8 @@ def _ts_taipei(year: int, month: int, day: int, hour: int, minute: int = 0) -> f
 
 
 async def test_owner_dispatch_routes_voice_once_and_rechecks_call_permission(settings, monkeypatch):
+    settings.data["omni"]["base_url"] = "https://voice.example/v1"
+    settings.provider_keys = {"omni": "test-key"}
     app = create_app(settings, adapter=ControlledPlatform())
     runtime = app.state.runtime
     contacts = runtime.owner_contact
@@ -71,10 +73,22 @@ async def test_owner_dispatch_routes_voice_once_and_rechecks_call_permission(set
         required_media=["call"],
     )
     assert call.target_channel == "studio"
+    assert call.status == "planned", call.unavailable_reason
     runtime.private_call.update_policy({"incoming_enabled": False})
     stopped = await contacts.dispatch_request(call.id)
     assert stopped.status in {"unavailable", "cancelled", "rejected"}
     assert not runtime.private_call.has_active_or_ringing()
+    runtime.private_call.update_policy({"incoming_enabled": True})
+    video = contacts.plan_contact_request(
+        kind="commitment_followup", reason="约好的视频通话", summary="一起看回放", dedup_key="video-invitation",
+        required_media=["video_call"],
+    )
+    ringing = await contacts.dispatch_request(video.id)
+    assert ringing.status == "accepted", ringing.unavailable_reason
+    receipt, = contacts.contact_store.list_receipts(request_id=video.id)
+    invitation = runtime.private_call.get_call(receipt.external_message_id)
+    assert invitation["requested_media"] == ["audio", "camera"]
+    assert not invitation["active_media"]["camera"]["enabled"]
 
 
 def test_chat_proactive_voice_message_synthesis_playback_and_auth(settings, monkeypatch):

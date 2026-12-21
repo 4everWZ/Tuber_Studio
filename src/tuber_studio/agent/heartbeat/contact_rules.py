@@ -187,7 +187,7 @@ def resolve_route(
 
     # An appointment on the workshop uses its dedicated dialer. An external
     # preference stays pinned to that channel even when it cannot take calls.
-    if "call" in media and chosen == "chat" and "studio" in targets:
+    if {"call", "video_call"}.intersection(media) and chosen == "chat" and "studio" in targets:
         chosen = "studio"
     target = targets.get(chosen)
     declined, decl_reason = is_channel_declined(state, chosen, target, now)
@@ -220,7 +220,7 @@ def resolve_route(
             reason=(target.unavailable_reason if target and target.unavailable_reason else f"首选渠道 {chosen} 当前不可用或未获准主动联系"),
         )
 
-    if "call" in media and "call" not in target.capabilities:
+    if {"call", "video_call"}.intersection(media) and "call" not in target.capabilities:
         return RouteResolution(
             ok=False, routing_mode=routing_mode, channel=chosen,
             session_id=target.session_id, target=target,

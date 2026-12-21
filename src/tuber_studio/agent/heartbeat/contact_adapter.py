@@ -220,7 +220,7 @@ class SocialRuntimeAdapter:
         request: ContactRequestRecord,
         target: ContactChannelTarget,
     ) -> ContactDeliveryOutcome:
-        if target.channel == "studio" or "call" in request.required_media:
+        if target.channel == "studio" or {"call", "video_call"}.intersection(request.required_media):
             if not callable(self._call_dispatcher):
                 return ContactDeliveryOutcome(
                     status="unavailable",
