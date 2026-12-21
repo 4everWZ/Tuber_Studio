@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from ..core.models import StrictModel
 
@@ -31,6 +31,11 @@ class LivePoll(StrictModel):
     duration_seconds: float = Field(default=60, ge=1, le=600)
     aliases: dict[str, str] = Field(default_factory=dict)
     fallback_label: str | None = Field(default=None, max_length=80)
+    preferred_option: str | None = Field(default=None, max_length=40)
+    preference_reason: str | None = Field(default=None, max_length=160)
+    commitment_text: str | None = Field(default=None, max_length=160)
+    require_commitment: bool = False
+    proposer: Literal["operator", "character", "rundown", "chat"] = "operator"
 
     @field_validator("topic")
     @classmethod
@@ -48,6 +53,18 @@ class LivePoll(StrictModel):
         if len({value.casefold() for value in cleaned}) != len(cleaned):
             raise ValueError("投票选项不能重复")
         return cleaned
+
+    @model_validator(mode="after")
+    def validate_preferred_option(self):
+        if self.preferred_option is not None:
+            cleaned = self.preferred_option.strip()
+            if not cleaned:
+                self.preferred_option = None
+            elif cleaned not in self.options:
+                raise ValueError("偏好选项必须属于当前投票选项")
+            else:
+                self.preferred_option = cleaned
+        return self
 
 
 class ActivitySummary(StrictModel):
@@ -99,6 +116,16 @@ class LiveActivityFilter:
         }
         if request.fallback_label:
             public["fallback_label"] = request.fallback_label
+        if request.preferred_option:
+            public["preferred_option"] = request.preferred_option
+        if request.preference_reason:
+            public["preference_reason"] = request.preference_reason.strip()
+        if request.commitment_text:
+            public["commitment_text"] = request.commitment_text.strip()
+        if request.require_commitment:
+            public["require_commitment"] = True
+        if request.proposer != "operator":
+            public["proposer"] = request.proposer
         self.active_poll = {
             "public": public,
             "deadline": time.monotonic() + request.duration_seconds,
@@ -127,9 +154,19 @@ class LiveActivityFilter:
         for _, voted in poll["voters"].values():
             if voted in counts:
                 counts[voted] += 1
+        total = len(poll["voters"])
+        sorted_counts = sorted(counts.values(), reverse=True)
+        top_count = sorted_counts[0] if sorted_counts else 0
+        second_count = sorted_counts[1] if len(sorted_counts) > 1 else 0
+        leaders = [option for option, count in counts.items() if total and count == top_count]
+        leader = leaders[0] if len(leaders) == 1 else None
         return public | {
             "counts": counts,
-            "total_votes": len(poll["voters"]),
+            "total_votes": total,
+            "leaders": leaders,
+            "leader": leader,
+            "is_tied": total > 0 and len(leaders) > 1,
+            "margin": (top_count - second_count) if total > 0 else 0,
             "remaining_seconds": round(max(0.0, remaining), 1),
         }
 

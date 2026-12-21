@@ -7,6 +7,7 @@ from .builtin_capabilities import (
     SongPartyPlugin,
 )
 from .builtin_games import GameAdapterPlugin, build_game_plugins
+from .builtin_program import LiveProgramPlugin
 from .builtin_shows import DrawAndGuessPlugin, RoastRadioPlugin, TurtleSoupPlugin
 from .gift_catalog import GiftSemanticsService, extract_gift_fields
 from .registry import LivePluginRegistry
@@ -19,6 +20,7 @@ __all__ = [
     "GameAdapterPlugin",
     "GiftSemanticsService",
     "LivePluginRegistry",
+    "LiveProgramPlugin",
     "OvertimePlugin",
     "RoastRadioPlugin",
     "SongPartyPlugin",

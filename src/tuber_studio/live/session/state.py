@@ -43,6 +43,7 @@ from ..plugins import (
     DrawAndGuessPlugin,
     GiftSemanticsService,
     LivePluginRegistry,
+    LiveProgramPlugin,
     OvertimePlugin,
     RoastRadioPlugin,
     SongPartyPlugin,
@@ -54,8 +55,17 @@ from ..scene import LiveScene
 from .cognitive_brain import LiveCognitiveBrain
 from .cold_director import ColdRoomDirector
 from .duplex_arbiter import DuplexArbiter
+from .fine_settings import (
+    base_fine_settings,
+    effective_fine_settings,
+    load_fine_settings,
+    save_fine_settings,
+    validate_fine_settings_patch,
+)
 from .overrides import LiveOverrideLayer
 from .overtime_theater import OvertimeTheater
+from .poll_director import POLL_CUE_PLATFORM, LivePollDirector
+from .presence import LivePresenceLedger
 from .rundown import DrawAndGuessFineSettings, RundownManager, TurtleSoupFineSettings
 from .schedules import LiveSchedules
 from .voice_bridge import LiveOwnerVoiceBridge
@@ -150,6 +160,8 @@ class LiveSessionState:
         self.media_changed = asyncio.Event()
         self.online_songs = OnlineSongs(runtime)
         self.activity_filter = LiveActivityFilter()
+        self.presence = LivePresenceLedger()
+        self.poll_director = LivePollDirector()
         self.poll_timer = None
         self.recent_barrage = deque(maxlen=20)
         self.recent_activities = deque(maxlen=8)
@@ -187,6 +199,7 @@ class LiveSessionState:
             TurtleSoupPlugin(),
             RoastRadioPlugin(),
             AmbientChatPlugin(),
+            LiveProgramPlugin(),
             SongPartyPlugin(),
             OvertimePlugin(),
             ColdDirectorPlugin(),
@@ -212,9 +225,18 @@ class LiveSessionState:
         self.last_owner_seen_at = None
         self._runner_live_decisions = False
         self.interrupted_spoken = None
+        self.presence.reset(None)
+        self.poll_director.reset()
         self.cognitive_brain.invalidate()
         if hasattr(self, "arbiter"):
             self.arbiter.clear_pending()
+
+    def _memory_enabled(self, character: dict[str, Any] | None = None, account_id: str = "") -> bool:
+        dm = getattr(self.runtime, "daily_memory", None)
+        if dm is None or not hasattr(dm, "preference"):
+            return True
+        char = character or self.runtime.character
+        return bool(dm.preference((str(account_id or ""), char["id"], char.get("version", 1)))["enabled"])
 
     def consume_interrupted_spoken(self) -> str | None:
         """Return and clear single-shot interrupted partial spoken text after P0_INTERRUPT."""
@@ -397,6 +419,12 @@ class LiveSessionState:
         visual_scene = None
         if isinstance(scene, LiveScene) and self.session_id and scene.current(self.session_id):
             visual_scene = scene.state
+        room = (
+            (str(event.get("platform") or ""), str(event.get("room_id") or ""))
+            if isinstance(event, dict) and event.get("platform") and event.get("room_id")
+            else None
+        )
+        active_poll = self.activity_filter.public_poll()
         projected = {
             "session_id": self.session_id,
             "state": self.state,
@@ -406,12 +434,56 @@ class LiveSessionState:
             "music": music_snap,
             "schedule": schedule_snap,
             "room_context": room_ctx,
+            "room_presence": self.presence.room_summary(room=room),
+            "gift_leaderboard": self.presence.gift_leaderboard(limit=8, room=room),
+            "poll_state": self.poll_director.build_preference_context(self, active_poll) if active_poll else None,
             "plugin_contexts": plugin_contexts,
             "session_milestones": milestones,
             "visual_scene": visual_scene,
         }
         if isinstance(event, dict) and event.get("platform_user_id"):
             projected.update(self.runtime.world_state.live_context(self.runtime.character, self.session_id, event))
+        if (
+            isinstance(event, dict)
+            and event.get("platform") not in {HANDOFF_PLATFORM, POLL_CUE_PLATFORM, "game_delta", "live_interrupt"}
+            and (event.get("platform_user_id") or event.get("display_name"))
+        ):
+            account_id = str(meta.get("_live_account") or event.get("account_id") or "")
+            private_owner = getattr(getattr(self.runtime, "daily_memory", None), "private_owner", None)
+            mem_on = self._memory_enabled(self.runtime.character, account_id)
+            rel_view = (
+                self.runtime.relationships.live_view(
+                    self.session_id,
+                    self.runtime.character["id"],
+                    str(event.get("platform") or ""),
+                    event.get("platform_user_id"),
+                    account_id=account_id,
+                    private_owner=private_owner,
+                    memory_enabled=mem_on,
+                )
+                if event.get("platform_user_id")
+                else {}
+            )
+            impression = (
+                self.runtime.relationships.live_impression(
+                    self.runtime.character["id"],
+                    str(event.get("platform") or ""),
+                    event.get("platform_user_id"),
+                    account_id=account_id,
+                    private_owner=private_owner,
+                    memory_enabled=mem_on,
+                )
+                if event.get("platform_user_id")
+                else {}
+            )
+            projected["current_viewer"] = self.presence.viewer_snapshot(
+                str(event.get("platform") or ""),
+                str(event.get("room_id") or ""),
+                event.get("platform_user_id"),
+                display_name=str(event.get("display_name") or ""),
+                relationship_view=rel_view,
+                impression=impression,
+            )
         if self.game_livestream.is_active():
             game_snap = self.game_livestream.planner.get_snapshot(self.game_livestream.active_game_id)
             if (
@@ -532,6 +604,8 @@ class LiveSessionState:
                 (self.session_id, character["id"], character["version"], time.time(), ""),
             )
         self.store.set(ACTIVE_LIVE_SESSION_KEY, self.session_id)
+        self.presence.reset(self.session_id)
+        self.poll_director.reset()
         self.cognitive_brain.bind_scope(self.session_id, character, session_id=self.session_id)
         if resumed:
             receipts = self.store.all(
@@ -630,7 +704,7 @@ class LiveSessionState:
             self.state = "winding_down"
             if self.rundown.active and not self.rundown.paused:
                 self.rundown.pause()
-            if self.idle_unplayed():
+            if self.idle_unplayed() or self.poll_cue_unplayed():
                 await self.cancel_current("开始收尾下播")
             self._wind_down = {
                 "active": True,
@@ -686,8 +760,8 @@ class LiveSessionState:
                 self.state = "paused"
                 if self.rundown.active and not self.rundown.paused:
                     self.rundown.pause()
-                if self.idle_unplayed():
-                    await self.cancel_current("已暂停冷场任务")
+                if self.idle_unplayed() or self.poll_cue_unplayed():
+                    await self.cancel_current("已暂停冷场或投票插话任务")
         elif action == "resume":
             self.state = "live"
             self.runtime.error = None
@@ -825,92 +899,16 @@ class LiveSessionState:
         )
 
     def _load_fine_settings(self) -> None:
-        raw = self.store.get("live_fine_settings")
-        if not isinstance(raw, dict):
-            return
-        if isinstance(raw.get("cold_director"), dict):
-            try:
-                self.cold_director.configure(raw["cold_director"])
-            except ValueError:
-                pass
-        if isinstance(raw.get("overtime"), dict):
-            try:
-                self.overtime_theater.configure(raw["overtime"])
-            except ValueError:
-                pass
-        if isinstance(raw.get("draw_and_guess"), dict):
-            try:
-                self._draw_guess_fine = DrawAndGuessFineSettings.model_validate(
-                    self._draw_guess_fine | raw["draw_and_guess"]
-                ).model_dump()
-            except Exception:
-                pass
-        if isinstance(raw.get("turtle_soup"), dict):
-            try:
-                self._turtle_soup_fine = TurtleSoupFineSettings.model_validate(
-                    self._turtle_soup_fine | raw["turtle_soup"]
-                ).model_dump()
-            except Exception:
-                pass
+        load_fine_settings(self)
 
     def base_fine_settings(self) -> dict:
-        return {
-            "cold_director": self.cold_director.config(),
-            "overtime": self.overtime_theater.config(),
-            "draw_and_guess": dict(self._draw_guess_fine),
-            "turtle_soup": dict(self._turtle_soup_fine),
-        }
+        return base_fine_settings(self)
 
     def fine_settings(self) -> dict:
-        base = self.base_fine_settings()
-        fine_ov = self.overrides.effective_dict().get("fine_settings")
-        if not isinstance(fine_ov, dict) or not fine_ov:
-            return base
-        merged = merge_effective_dict(base, fine_ov)
-        try:
-            merged["draw_and_guess"] = DrawAndGuessFineSettings.model_validate(
-                merged["draw_and_guess"]
-            ).model_dump()
-            merged["turtle_soup"] = TurtleSoupFineSettings.model_validate(
-                merged["turtle_soup"]
-            ).model_dump()
-            return merged
-        except Exception:
-            return base
+        return effective_fine_settings(self)
 
     def validate_fine_settings_patch(self, patch: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(patch, dict):
-            raise ValueError("fine-settings 载荷须为对象")
-        merged = merge_effective_dict(self.fine_settings(), patch)
-        if "cold_director" in patch and patch["cold_director"] is not None:
-            ColdRoomDirector().configure(merged["cold_director"])
-        if "overtime" in patch and patch["overtime"] is not None:
-            OvertimeTheater().configure(merged["overtime"])
-        if "draw_and_guess" in patch and patch["draw_and_guess"] is not None:
-            DrawAndGuessFineSettings.model_validate(merged["draw_and_guess"])
-        if "turtle_soup" in patch and patch["turtle_soup"] is not None:
-            TurtleSoupFineSettings.model_validate(merged["turtle_soup"])
-        return merged
+        return validate_fine_settings_patch(self, patch)
 
     def save_fine_settings(self, patch: dict) -> dict:
-        if not isinstance(patch, dict):
-            raise ValueError("fine-settings 载荷须为对象")
-        if "cold_director" in patch and patch["cold_director"] is not None:
-            self.cold_director.configure(patch["cold_director"])
-        if "overtime" in patch and patch["overtime"] is not None:
-            self.overtime_theater.configure(patch["overtime"])
-        if "draw_and_guess" in patch and patch["draw_and_guess"] is not None:
-            if not isinstance(patch["draw_and_guess"], dict):
-                raise ValueError("draw_and_guess 配置必须为字典")
-            self._draw_guess_fine = DrawAndGuessFineSettings.model_validate(
-                self._draw_guess_fine | patch["draw_and_guess"]
-            ).model_dump()
-        if "turtle_soup" in patch and patch["turtle_soup"] is not None:
-            if not isinstance(patch["turtle_soup"], dict):
-                raise ValueError("turtle_soup 配置必须为字典")
-            self._turtle_soup_fine = TurtleSoupFineSettings.model_validate(
-                self._turtle_soup_fine | patch["turtle_soup"]
-            ).model_dump()
-        result = self.base_fine_settings()
-        self.store.set("live_fine_settings", result)
-        return self.fine_settings()
+        return save_fine_settings(self, patch)
