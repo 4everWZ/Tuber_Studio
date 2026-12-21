@@ -59,19 +59,20 @@ async def test_owner_identity_uses_current_binding_with_stale_chat_history(studi
     runtime, client = studio
     char = runtime.character
     runtime.store.replace_character(char | {"bilibili_owner": {"uid": "123", "name": "新号主"}})
+    stale_reply = "我住在旧灯塔的阁楼里。"
 
     async def generate(messages, schema, **options):
         if schema["title"] == "TurnRoute":
             return {"route": "chat", "action": "chat"}
         assert schema["title"] == "FrontDialogueReply"
         if messages[-1]["content"] == "你住在哪里？":
-            return {"reply_markdown": "我住在 Jetson 里。"}
+            return {"reply_markdown": stale_reply}
         directive = next(
             (m["content"] for m in reversed(messages) if "<runtime_directive>" in str(m.get("content") or "")),
             messages[-2]["content"] if len(messages) >= 2 else messages[0]["content"],
         )
-        assert "Jetson" not in messages[0]["content"]
-        assert "Jetson" not in directive
+        assert stale_reply not in messages[0]["content"]
+        assert stale_reply not in directive
         has_owner = "绑定账号所有者：新号主 (UID:123)" in directive
         return {"reply_markdown": "我的主人是新号主呀。" if has_owner else "我还没有绑定 B 站主人呀。"}
 
@@ -82,7 +83,7 @@ async def test_owner_identity_uses_current_binding_with_stale_chat_history(studi
         result = (await client.post("/api/v1/agent/chat", json=turn(text))).raise_for_status().json()
         assert result["reply_text"] == "我的主人是新号主呀。" and result["reply_format"] in {"plain", "markdown"}
     history = (await client.get("/api/v1/agent/chat/turns/" + old["request_id"])).raise_for_status().json()
-    assert history["reply_text"] == "我住在 Jetson 里。"
+    assert history["reply_text"] == stale_reply
     runtime.store.replace_character(char | {"bilibili_owner": None})
     result = (await client.post("/api/v1/agent/chat", json=turn("你的主人是谁？"))).raise_for_status().json()
     assert result["reply_text"] == "我还没有绑定 B 站主人呀。"

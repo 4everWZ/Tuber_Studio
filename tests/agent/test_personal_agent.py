@@ -42,8 +42,10 @@ async def turn(client, message, *, stream=False, **fields):
     response = (await client.post(CHAT + ("/stream" if stream else ""), json=request)).raise_for_status()
     if not stream:
         return response.json()
-    return next(json.loads(part.split("\ndata: ")[1]) for part in response.text.split("\n\n")
-                if part.startswith("event: done"))
+    frames = response.text.split("\n\n")
+    done = [part for part in frames if part.startswith("event: done\n")]
+    assert len(done) == 1, f"Expected one SSE completion event, got: {response.text}"
+    return json.loads(done[0].split("\ndata: ", 1)[1])
 
 
 async def test_identity_reads_project_only_the_selected_account_and_fields(studio, monkeypatch):
@@ -191,14 +193,16 @@ async def test_work_plan_uses_capabilities_and_current_request_instead_of_repeat
     calls = []
 
     async def model(messages, schema, *, on_content, **kwargs):
-        assert all(old_reply not in row["content"] for row in messages)
         if schema.get("title") == "FrontDialogueReply":
             calls.append("front")
             assert "reply_markdown" in schema["properties"]
             return {"reply_markdown": "聊会儿呀。"}
         assert schema["title"] == "TurnRoute"
         calls.append("route")
+        # Matching text from two distinct turns is retained as history, not used as the current request.
+        assert sum(row["role"] == "assistant" and row["content"] == old_reply for row in messages) == 2
         text = json.loads(messages[-1]["content"])["message"]
+        assert text in {"陪我说会儿话", "田里还有什么活？"}
         if text == "田里还有什么活？":
             assert "聊会儿呀。" in json.dumps(messages, ensure_ascii=False)
             return {"route": "instant_read", "action": "game_status"}

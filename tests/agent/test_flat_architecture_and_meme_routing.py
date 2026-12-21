@@ -109,6 +109,7 @@ def test_router_exposes_profile_enum_and_meme_gallery_status(settings):
     assert profile_schema["enum"] == [
         "meme_harvest",
         "video_production",
+        "article_creation",
         "media_inspection",
         "general_research",
     ]

@@ -50,7 +50,7 @@ async def test_text_chat_uses_chat_llm_only_and_never_calls_omni(tmp_path, monke
         if request.url.path == "/llm/v1/models":
             return httpx.Response(200, json={"data": [{"id": "llm-default", "max_model_len": 16384,
                                                      "reasoning_efforts": ["low", "medium", "high"]}]})
-        if request.url.path == "/llm/v1/chat/prompt_tokens":
+        if request.url.path in {"/llm/v1/chat/prompt_tokens", "/llm/v1/responses/prompt_tokens"}:
             return httpx.Response(200, json={"count": 24})
         if request.url.path == "/v1/chat/completions":
             raise AssertionError("Foreground text chat must NEVER call omni-default (/v1/chat/completions)")
