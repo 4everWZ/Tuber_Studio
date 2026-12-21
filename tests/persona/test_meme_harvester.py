@@ -439,6 +439,7 @@ async def test_channel_b_comment_piggybacking_hooks_and_queue_bound(settings, st
         adapter=Adapter(),
         visual_provider=VisualCap(),
         store=store,
+        interactions_changed=asyncio.Event(),
         runtime=SimpleNamespace(meme_harvester=harvester),
         _read=direct_read,
     )
@@ -473,6 +474,7 @@ async def test_channel_b_comment_piggybacking_hooks_and_queue_bound(settings, st
         {"resource_type": "video", "oid": "1", "bvid": "BV1xx411c7mD"},
         [source_row | {"comment_id": "9002", "thread_id": "9002", "created_at": "1", "attachments": [{"kind": "image", "url": "https://i1.hdslb.com/bfs/comment_b.png"}]}],
     )
+    assert browsing.interactions_changed.is_set()
     assert store.one("SELECT COUNT(*) AS n FROM meme_harvest_queue")["n"] == 0
 
     await harvester.update_config({"comment_harvest_enabled": True})
@@ -516,13 +518,18 @@ async def test_channel_b_comment_piggybacking_hooks_and_queue_bound(settings, st
     ]
 
     class FakeRepo:
-        def complete(self, *args, **kwargs):
-            pass
+        def check_owner(self, identity, owner, generation):
+            assert (identity, owner, generation) == ("t1", "o1", 1)
+
+        def complete(self, identity, owner, generation, status, *args, **kwargs):
+            assert status == "comments_checked", args
 
     fake_browsing = SimpleNamespace(
         store=store,
         runtime=SimpleNamespace(meme_harvester=harvester),
         repo=FakeRepo(),
+        interactions_changed=asyncio.Event(),
+        backlog_status=lambda *, persist: {"high_heads": 5, "total_heads": 0},
         _check_round=lambda row: None,
         video_comment_context=lambda row, bvid: asyncio.sleep(0, result={"items": called_items}),
         commit_comment_context=lambda ctx: None,
