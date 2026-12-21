@@ -675,10 +675,13 @@ class BrowsingRepository:
         return evidence_material(progress["material"] if progress else None, saved, bvid)
 
     def save_main_decision(self, row, bvid, decision):
+        saved = decision.model_dump() if hasattr(decision, "model_dump") else decision
+        if selection := getattr(decision, "_mention_selection", None):
+            saved = saved | {"_mention_selection": selection}
         self.store.execute(
             "UPDATE browsing_video_progress SET main_decision=?,updated_at=? WHERE account_id=? AND character_id=? AND bvid=?",
             (
-                dump(decision.model_dump() if hasattr(decision, "model_dump") else decision),
+                dump(saved),
                 time.time(),
                 row["account_id"],
                 row["character_id"],
