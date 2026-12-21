@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tests.support.fake_providers import responses_wire_call
 from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.infra.inference.responses_provider import ResponsesClient
 from tuber_studio.operations.channels.comments.timeline import observe_thread
@@ -40,11 +41,12 @@ async def gateway(browsing, monkeypatch):
             return httpx.Response(200, json={"count": 300})
         assert request.url.path.endswith("/responses")
         wire.generated.append(body)
+        scripted = wire.replies.pop(0)
         reply = {
             "id": f"turn-{len(wire.generated)}",
             "status": "completed",
             "usage": {"input_tokens": 300, "output_tokens": 35},
-            **wire.replies.pop(0),
+            **(scripted(body) if callable(scripted) else scripted),
         }
         if reply["status"] == "incomplete":
             reply["usage"]["output_tokens"] = body["max_output_tokens"]
@@ -190,7 +192,8 @@ async def test_mixed_terminal_response_preserves_draft_without_running_sibling_t
             opening_approach="daily_moment",
             next_evaluation_seconds=1800,
         )]},
-        {"output": [_call("search_web", query="纸船折法"), _draft(text)]},
+        lambda body: {"output": [responses_wire_call(body, "search_web", query="纸船折法"),
+                                 responses_wire_call(body, "submit_dynamic_draft", content=text, sources=[], invitations=[])]},
     ])
     decision = await service.evaluate()
     post = service._post(decision["post_id"])
@@ -218,13 +221,13 @@ async def test_capacity_resume_reuses_settled_tool_and_retries_only_incomplete_t
     caption = "我折了五只船，最大的那只偏偏最先沉底。"
     gateway.replies.extend(
         [
-            {"output": [_call("search_web", query="纸船折法")]},
-            {
+            lambda body: {"output": [responses_wire_call(body, "search_web", query="纸船折法")]},
+            lambda body: {
                 "status": "incomplete",
                 "incomplete_details": {"reason": "max_output_tokens"},
-                "output": [_draft("网关截断的半稿")],
+                "output": [responses_wire_call(body, "submit_dynamic_draft", content="网关截断的半稿", sources=[], invitations=[])],
             },
-            {"output": [_draft(caption)]},
+            lambda body: {"output": [responses_wire_call(body, "submit_dynamic_draft", content=caption, sources=[], invitations=[])]},
         ]
     )
     service = browsing.dynamics

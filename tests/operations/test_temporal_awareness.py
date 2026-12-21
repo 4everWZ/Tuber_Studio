@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from tests.support.fake_providers import responses_wire_actions, responses_wire_call
 from tests.support.operations_helpers import browsing as browsing  # noqa: F401
 from tuber_studio.infra.inference.responses_provider import ResponsesClient
 from tuber_studio.operations.channels.dynamics.turns import (
@@ -242,26 +243,21 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
         if path == "/v1/responses/prompt_tokens":
             return httpx.Response(200, json={"count": 64})
         assert path == "/v1/responses"
+        body = captured[-1][1]
+        if "decide_dynamic_editorial" in responses_wire_actions(body):
+            output = [responses_wire_call(body, "decide_dynamic_editorial", decision="draft",
+                reason="想聊刚才的灯塔日落", source_ids=["video:BV1fresh1234"], angle="灯塔日落的光线",
+                opening_approach="direct_detail", next_evaluation_seconds=1800)]
+        else:
+            output = [responses_wire_call(body, "submit_dynamic_draft", content="半个月没冒泡了，刚才刷到《海边灯塔延时摄影》的日落瞬间，心情一下敞亮了。",
+                disposition="post", sources=[{"source_id": "video:BV1fresh1234", "source_excerpt": "日落很美", "caption_excerpt": "日落瞬间"}])]
         return httpx.Response(
             200,
             json={
                 "id": "resp-temporal-1",
                 "model": "test-model",
                 "status": "completed",
-                "output": [
-                    {
-                        "id": "msg_t1",
-                        "type": "message",
-                        "role": "assistant",
-                        "status": "completed",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": "半个月没冒泡了，刚才刷到《海边灯塔延时摄影》的日落瞬间，心情一下敞亮了。",
-                            }
-                        ],
-                    }
-                ],
+                "output": output,
                 "usage": {"input_tokens": 10, "output_tokens": 15, "total_tokens": 25},
             },
         )
@@ -291,13 +287,15 @@ async def test_evaluate_native_dynamic_renders_source_ages_and_clock_without_pre
             current_time="2026-12-14T15:00:00+08:00",
         )
         assert decision["action"] == "post"
-        assert [path for path, _ in captured] == ["/v1/responses/prompt_tokens", "/v1/responses"]
+        assert [path for path, _ in captured] == ["/v1/responses/prompt_tokens", "/v1/responses"] * 2
         assert captured[0][1]["input"] == captured[1][1]["input"]
-        rendered_input = json.dumps(captured[1][1], ensure_ascii=False)
-        assert "15天前" in rendered_input
-        assert "观看素材 BV1fresh1234 · 刚刚" in rendered_input
-        assert "[当前时间]" in rendered_input
-        assert "[近期活跃时间线]" not in rendered_input
-        assert "上回发过的动态" not in rendered_input
+        assert captured[2][1]["input"] == captured[3][1]["input"]
+        for request in (captured[1][1], captured[3][1]):
+            rendered_input = json.dumps(request, ensure_ascii=False)
+            assert "15天前" in rendered_input
+            assert "观看素材 BV1fresh1234 · 刚刚" in rendered_input
+            assert "[当前时间]" in rendered_input
+            assert "[近期活跃时间线]" not in rendered_input
+            assert "上回发过的动态" not in rendered_input
     finally:
         await client.client.aclose()
