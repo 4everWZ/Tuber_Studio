@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from ...core.models import Event
 from ..replay.events import observe
+from .poll_director import POLL_CUE_PLATFORM
 
 LOGGER = logging.getLogger(__name__)
 
@@ -294,6 +295,43 @@ class DuplexArbiter:
         )
         await self.session._submit(event, internal=True)
 
+    async def _maybe_trigger_poll_interjection(self) -> None:
+        director = getattr(self.session, "poll_director", None)
+        if (
+            director is None
+            or self.session.state != "live"
+            or self.session.muted
+            or self.session.overlay is None
+        ):
+            return
+        cue = director.evaluate_poll_trigger(self.session)
+        if cue is None:
+            return
+        topic = str(cue.get("topic") or "直播间投票")
+        kind = str(cue.get("trigger_kind") or "vote_shift")
+        rem = cue.get("remaining_seconds", 0)
+        leader = cue.get("leader")
+        if cue.get("is_tied"):
+            status_desc = "目前平票"
+        elif leader:
+            status_desc = f"目前「{leader}」领先"
+        else:
+            status_desc = "目前暂无有效票数"
+        summary = f"投票「{topic}」({kind})：{status_desc}，剩余约{rem}秒。"
+        event = Event(
+            platform=POLL_CUE_PLATFORM,
+            room_id=self.session.session_id or "live",
+            event_id=f"poll_cue:{cue['poll_id']}:{kind}:{cue['seq']}",
+            display_name="投票实况",
+            type="chat",
+            text=_bounded_text(summary, limit=240),
+            metadata={
+                "_duplex_priority": "P2_NORMAL",
+                "_live_poll_cue": cue,
+            },
+        )
+        await self.session._submit(event, internal=True)
+
     async def _perception_loop(self) -> None:
         while self._running:
             try:
@@ -321,8 +359,11 @@ class DuplexArbiter:
                             event_id=signal.get("event_id"),
                             metadata=signal.get("metadata"),
                         )
+                    elif kind == "poll_update":
+                        await self._maybe_trigger_poll_interjection()
 
                 if self.session.state == "live":
+                    await self._maybe_trigger_poll_interjection()
                     if self.session.overtime_theater.active:
                         ot_cue = self.session.overtime_theater.tick()
                         if ot_cue and ot_cue.get("kind") == "window_ended":

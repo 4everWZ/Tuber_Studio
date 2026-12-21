@@ -13,6 +13,7 @@ from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_
 from ..media import inspect_wav
 from ..replay.events import observe
 from .interaction import confirm_audience_reply
+from .poll_director import POLL_CUE_PLATFORM
 from .source_validation import validate_event_sources
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES, TERMINAL
 
@@ -99,6 +100,14 @@ class LiveSessionHandoffMixin:
             reason = "节目素材的授权或来源无法核验"
             self.store.update_job(job_id, status="cancelled", error=reason)
             self.store.execute("UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, job["event_id"]))
+            return
+        poll_fresh, poll_stale_reason = self.poll_director.validate_poll_cue_freshness(self, event)
+        if not poll_fresh:
+            self.store.update_job(job_id, status="cancelled", error=poll_stale_reason)
+            self.store.execute(
+                "UPDATE events SET status='cancelled',reason=? WHERE id=?",
+                (poll_stale_reason, job["event_id"]),
+            )
             return
         self.runtime.validate_memory_delivery(memory_audit)
         token = secrets.token_urlsafe(24)
@@ -292,6 +301,24 @@ class LiveSessionHandoffMixin:
                         "live_outcome",
                         str(first_outcome.get("summary") or f"互动结果：{first_outcome.get('kind') or 'event'}"),
                     )
+                    if (
+                        first_outcome.get("kind") in {"draw_guess_won", "turtle_soup_solved"}
+                        and event.get("platform_user_id")
+                        and meta.get("_live_account")
+                    ):
+                        acct = str(meta.get("_live_account") or "")
+                        self.runtime.relationships.record_live_experience(
+                            job["session_id"],
+                            character["id"],
+                            event["platform"],
+                            event["platform_user_id"],
+                            source_id=f"live_exp:{job['session_id']}:{event['event_id']}",
+                            kind=str(first_outcome.get("kind")),
+                            summary=str(first_outcome.get("summary") or first_outcome.get("kind")),
+                            account_id=acct,
+                            private_owner=getattr(getattr(self.runtime, "daily_memory", None), "private_owner", None),
+                            memory_enabled=self._memory_enabled(character, acct),
+                        )
                 else:
                     for kind in LIVE_OUTCOMES:
                         if kind in meta:
@@ -335,7 +362,11 @@ class LiveSessionHandoffMixin:
                             fts.index_entry(**episode)
                     except Exception:
                         logging.getLogger(__name__).debug("Failed to index live_spoken_episode", exc_info=True)
-            if event["type"] == "chat" and event["platform"] not in {HANDOFF_PLATFORM, "voice_bridge", "game_delta"}:
+            if (
+                event["type"] == "chat"
+                and event["platform"] not in {HANDOFF_PLATFORM, "voice_bridge", "game_delta", POLL_CUE_PLATFORM, "live_interrupt"}
+                and not meta.get("_live_entry_welcome")
+            ):
                 self.observe_relationship(character, event)
             self.last_played = self.store.job(job["id"])
             self.last_activity = time.monotonic()

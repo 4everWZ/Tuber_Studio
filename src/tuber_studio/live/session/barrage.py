@@ -12,6 +12,8 @@ from ...core.models import LiveReply, LiveSkipDecision, Reply
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..activity_filter import ActivitySummary, LiveActivityFilter
 from ..replay.events import observe
+from .poll_director import POLL_CUE_PLATFORM
+from .presence import is_entry_activity_event
 from .state import HANDOFF_PLATFORM, LIVE_OUTCOMES
 
 
@@ -127,13 +129,35 @@ class LiveSessionBarrageMixin:
                 if not duplicate:
                     self.recent_activities.append(item)
                 return {"id": None, "status": "duplicate" if duplicate else "recorded", "reason": "活动摘要"}
+            is_entry, entry_meta = is_entry_activity_event(event)
+            if is_entry:
+                rec = self.presence.record_entry(event)
+                if rec["status"] != "recorded":
+                    return {"id": None, "status": rec["status"], "reason": rec["reason"]}
+                if not (entry_meta.get("allow_welcome") is True and self.state == "live" and not self.muted):
+                    return {"id": None, "status": "recorded", "reason": rec["reason"], "entry": rec["entry"]}
+                welcome_text = str(event.text or f"{event.display_name}进入了直播间").strip()[:200]
+                event = event.model_copy(
+                    update={
+                        "type": "chat",
+                        "text": welcome_text,
+                        "metadata": {
+                            **event.metadata,
+                            "_live_entry_welcome": True,
+                            "_trusted_entry": rec["entry"],
+                        },
+                    }
+                )
             filtered = (
                 None
-                if event.platform in {HANDOFF_PLATFORM, "live_interrupt", "game_delta"}
+                if event.platform in {HANDOFF_PLATFORM, "live_interrupt", "game_delta", POLL_CUE_PLATFORM}
+                or event.metadata.get("_live_entry_welcome")
                 else self.activity_filter.check_event(event)
             )
             if filtered:
                 status, reason = filtered
+                if reason == "已计票" and self.state == "live" and hasattr(self, "arbiter"):
+                    self.arbiter.push_perception({"kind": "poll_update"})
                 return {"id": None, "status": status, "reason": reason}
             if event.platform != HANDOFF_PLATFORM and (
                 event.metadata.get("_is_owner") or event.metadata.get("_actor_tier") == "bound_owner"
@@ -141,10 +165,12 @@ class LiveSessionBarrageMixin:
                 self.last_owner_seen_at = time.monotonic()
             if (
                 event.type == "chat"
-                and event.platform not in {HANDOFF_PLATFORM, "game_delta"}
+                and event.platform not in {HANDOFF_PLATFORM, "game_delta", POLL_CUE_PLATFORM}
+                and not event.metadata.get("_live_entry_welcome")
                 and (text := clean_barrage(event.text))
             ):
                 observe(self.runtime, "barrage", event, text)
+                self.presence.record_chat(event)
                 self.recent_barrage.append({
                     "platform": event.platform,
                     "room_id": event.room_id,
@@ -155,7 +181,11 @@ class LiveSessionBarrageMixin:
                     "at": event.timestamp.timestamp(),
                 })
             try:
-                if event.type in {"chat", "gift"} and event.platform != HANDOFF_PLATFORM:
+                if (
+                    event.type in {"chat", "gift"}
+                    and event.platform not in {HANDOFF_PLATFORM, POLL_CUE_PLATFORM, "game_delta"}
+                    and not event.metadata.get("_live_entry_welcome")
+                ):
                     if event.type == "chat":
                         event, rundown_early = await self._handle_rundown_command(event)
                         if rundown_early is not None:
@@ -223,19 +253,25 @@ class LiveSessionBarrageMixin:
                         gift_resolution = await self.gift_catalog.resolve_and_execute(
                             self, event, registry=self.plugin_registry
                         )
-                        self.recent_gifts.append(
-                            {
-                                "platform": event.platform,
-                                "room_id": event.room_id,
-                                "event_id": event.event_id,
-                                "display_name": event.display_name,
-                                "gift_name": gift_resolution.gift_name,
-                                "coins": gift_resolution.coins,
-                                "count": gift_resolution.count,
-                                "meaning": gift_resolution.meaning,
-                                "at": event.timestamp.timestamp(),
-                            }
-                        )
+                        if self.presence.record_gift(
+                            event,
+                            gift_name=gift_resolution.gift_name,
+                            coins=gift_resolution.coins,
+                            count=gift_resolution.count,
+                        ):
+                            self.recent_gifts.append(
+                                {
+                                    "platform": event.platform,
+                                    "room_id": event.room_id,
+                                    "event_id": event.event_id,
+                                    "display_name": event.display_name,
+                                    "gift_name": gift_resolution.gift_name,
+                                    "coins": gift_resolution.coins,
+                                    "count": gift_resolution.count,
+                                    "meaning": gift_resolution.meaning,
+                                    "at": event.timestamp.timestamp(),
+                                }
+                            )
                         outcomes = await self.plugin_registry.dispatch_event(
                             self, event, gift_resolution=gift_resolution
                         )
@@ -313,6 +349,11 @@ class LiveSessionBarrageMixin:
             return {"id": db_id, "status": "duplicate", "reason": "重复事件，不再入队"}
         if event.type == "disconnect" and self.state != "stopped":
             self.state, self.runtime.error = "degraded", reason
+            self.presence.on_disconnect()
+            if hasattr(self, "arbiter"):
+                self.arbiter.clear_pending()
+            if self.idle_unplayed() or self.poll_cue_unplayed():
+                await self.cancel_current("平台断线，取消未播任务")
             self.wake.set()
         if (
             event.type == "gift" and event.metadata.get("_live_account")
@@ -407,10 +448,14 @@ class LiveSessionBarrageMixin:
             [self.session_id, event["platform"], event["room_id"], event["event_id"]],
             separators=(",", ":"),
         )
+        account_id = event["metadata"].get("_live_account", "")
+        private_owner = getattr(getattr(self.runtime, "daily_memory", None), "private_owner", None)
         return self.runtime.relationships.observe_live(
             self.session_id, character["id"], event["platform"], event["platform_user_id"],
             event["display_name"], source, event["text"],
-            account_id=event["metadata"].get("_live_account", ""), support=support,
+            account_id=account_id, support=support,
+            private_owner=private_owner,
+            memory_enabled=self._memory_enabled(character, account_id),
         )
 
     async def generate_text_reply(
@@ -478,7 +523,8 @@ class LiveSessionBarrageMixin:
             self.rundown._vote_trigger_voters.add(uid)
             threshold = plan.chat_entry.vote_trigger_threshold
             if len(self.rundown._vote_trigger_voters) >= threshold:
-                vote_res = await self.rundown.open_game_vote()
+                self.poll_director.require_no_unfulfilled_commitment()
+                vote_res = await self.rundown.open_game_vote(proposer="chat")
                 updated = event.model_copy(
                     update={
                         "metadata": {
@@ -527,17 +573,27 @@ class LiveSessionBarrageMixin:
             raise ValueError("请先启动直播会话")
         self.expire_poll()
         activity = self.activity_filter.start_poll(request)
+        self.poll_director.register_poll(
+            activity,
+            preferred_option=request.preferred_option,
+            preference_reason=request.preference_reason,
+            commitment_text=request.commitment_text,
+            require_commitment=request.require_commitment,
+            proposer=request.proposer,
+        )
         self.recent_activities.append(activity)
         self.poll_timer = asyncio.get_running_loop().call_later(request.duration_seconds, self.finish_poll)
+        self.wake.set()
         return activity
 
-    def finish_poll(self):
+    def finish_poll(self, *, fulfilled: bool = False, reason: str = ""):
         if self.poll_timer:
             self.poll_timer.cancel()
             self.poll_timer = None
         result = self.activity_filter.end_poll()
         if result:
             self.recent_activities.append(result)
+            self.poll_director.on_poll_settled(result, fulfilled=fulfilled, reason=reason)
         return result
 
     def expire_poll(self):

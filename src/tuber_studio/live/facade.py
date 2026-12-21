@@ -785,6 +785,15 @@ class LiveFacade:
     def live_schedules_status(self) -> dict:
         return self._session.live_schedules.status()
 
+    def room_presence(self) -> dict:
+        return self._session.presence.room_summary()
+
+    def gift_leaderboard(self, *, limit: int = 10) -> dict:
+        return self._session.presence.gift_leaderboard(limit=limit)
+
+    def program_state(self) -> dict:
+        return self._session.poll_director.snapshot(self._session)
+
 
 def create_live_facade(session: LiveSession, *, stardew_device: StardewDevice | None = None) -> LiveFacade:
     return LiveFacade(session, stardew_device=stardew_device)

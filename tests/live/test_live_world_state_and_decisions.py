@@ -590,3 +590,355 @@ async def test_live_frame_injects_cognitive_brief_public_activity_and_single_sho
         ).split("：", 1)[1]
     )
     assert "interrupted_spoken" not in snap2
+
+
+async def test_trusted_entry_scoped_gift_leaderboard_same_name_and_disconnect_replay(
+    runtime, store, monkeypatch
+):
+    char_id = runtime.character["id"]
+    now = time.time() - 5 * 86400
+    for idx in range(1, 5):
+        runtime.relationships.observe_live(
+            f"prior-sess-{idx}",
+            char_id,
+            "bilibili",
+            "u-alice",
+            "同名水友",
+            f"prior-ev-{idx}",
+            f"又来啦，超喜欢第{idx}场！",
+            account_id="900",
+            now=now + idx * 86400,
+        )
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        return Reply(spoken_text="收到现场互动啦。", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+    await runtime.control("start")
+    overlay = _Overlay()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    # 1. Untrusted and anonymous entry events are rejected (never recorded as trusted entries)
+    untrusted_res = await runtime.live.submit(
+        Event(
+            event_id="ent-untrusted",
+            platform="bilibili",
+            room_id="r1",
+            platform_user_id="u-bob",
+            display_name="同名水友",
+            type="activity",
+            metadata={"entry": {"trusted": False, "source": "inferred"}},
+        ),
+        verified_account_id="900",
+    )
+    assert untrusted_res["status"] == "filtered"
+
+    anon_entry = await runtime.live.submit(
+        Event(
+            event_id="ent-anon",
+            platform="bilibili",
+            room_id="r1",
+            platform_user_id=None,
+            display_name="同名水友",
+            type="activity",
+            metadata={"entry": {"trusted": True, "source": "bilibili_entry"}},
+        ),
+        verified_account_id="900",
+    )
+    assert anon_entry["status"] == "filtered"
+
+    # 2. Trusted entry for regular non-gifting viewer u-alice ("同名水友")
+    entry_ev = Event(
+        event_id="ent-alice-1",
+        platform="bilibili",
+        room_id="r1",
+        platform_user_id="u-alice",
+        display_name="同名水友",
+        type="activity",
+        metadata={"entry": {"trusted": True, "source": "bilibili_entry"}},
+    )
+    entry_res = await runtime.live.submit(entry_ev, verified_account_id="900")
+    assert entry_res["status"] == "recorded"
+
+    # 3. First-time big gift from u-bob (same display_name, NO entry event) + anonymous gift
+    bob_gift = Event(
+        event_id="gift-bob-1",
+        platform="bilibili",
+        room_id="r1",
+        platform_user_id="u-bob",
+        display_name="同名水友",
+        type="gift",
+        text="深海礼炮",
+        metadata={"gift_name": "深海礼炮", "price": 1000, "num": 1, "paid_support": True},
+    )
+    bob_res = await runtime.live.submit(bob_gift, verified_account_id="900")
+    assert bob_res["status"] == "queued"
+
+    anon_gift = Event(
+        event_id="gift-anon-1",
+        platform="bilibili",
+        room_id="r1",
+        platform_user_id=None,
+        display_name="同名水友",
+        type="gift",
+        text="小星星",
+        metadata={"gift_name": "小星星", "price": 100, "num": 1},
+    )
+    anon_res = await runtime.live.submit(anon_gift, verified_account_id="900")
+    assert anon_res["status"] == "queued"
+
+    for jid in (bob_res["job_id"], anon_res["job_id"]):
+        play = await _wait_for(
+            lambda j=jid: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == j), None)
+        )
+        ack = {"job_id": play["job_id"], "playback_token": play["playback_token"]}
+        assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+        assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+    # Verify world_state separation: entry vs non-entry, gift rank vs familiarity/trust, same-name isolation
+    alice_state = runtime.live.project_world_state(
+        {
+            "platform": "bilibili",
+            "room_id": "r1",
+            "platform_user_id": "u-alice",
+            "display_name": "同名水友",
+            "metadata": {"_live_account": "900"},
+        }
+    )
+    bob_state = runtime.live.project_world_state(
+        {
+            "platform": "bilibili",
+            "room_id": "r1",
+            "platform_user_id": "u-bob",
+            "display_name": "同名水友",
+            "metadata": {"_live_account": "900"},
+        }
+    )
+    board = alice_state["gift_leaderboard"]
+    assert board["scope"] == "current_session_only"
+    assert board["is_platform_global_rank"] is False
+    assert board["total_coins"] == 1100
+    assert len(board["entries"]) == 2
+    assert board["entries"][0]["uid"] == "u-bob"
+    assert board["entries"][0]["total_coins"] == 1000
+    assert board["entries"][1]["anonymous"] is True
+
+    # Status tool exposes the same scoped session leaderboard
+    gifts_tool = runtime.live.room_status_snapshot("gifts")["gifts"]
+    assert gifts_tool["session_leaderboard"]["scope"] == "current_session_only"
+    assert gifts_tool["session_leaderboard"]["is_platform_global_rank"] is False
+
+    # Regular non-gifting viewer: trusted entry + familiar + 0 coins
+    av = alice_state["current_viewer"]
+    assert av["trusted_entry"] is True
+    assert av["can_claim_just_entered"] is True
+    assert av["session_gift_coins"] == 0
+    assert av["distinct_sessions_seen"] == 4
+    assert av["familiarity_band"] == "familiar"
+
+    # First-time big gifter: NO trusted entry + rank 1 + STRANGER + unfamiliar
+    bv = bob_state["current_viewer"]
+    assert bv["trusted_entry"] is False
+    assert bv["can_claim_just_entered"] is False
+    assert bv["session_gift_coins"] == 1000
+    assert bv["gift_rank_this_session"] == 1
+    assert bv["first_session_gift"] is True
+    assert bv["trust_tier"] == "STRANGER"
+    assert bv["familiarity_band"] == "unfamiliar"
+
+    # 4. Disconnect and replay: deduplicates entry + gift + chat; invalidates stale just-entered; normal chat resumes
+    disc = await runtime.live.submit(Event(event_id="disc-1", platform="bilibili", room_id="r1", type="disconnect"))
+    assert disc["status"] == "filtered"
+    assert runtime.live.state == "degraded"
+    await runtime.control("resume")
+
+    after_disc_alice = runtime.live.project_world_state(
+        {
+            "platform": "bilibili",
+            "room_id": "r1",
+            "platform_user_id": "u-alice",
+            "display_name": "同名水友",
+            "metadata": {"_live_account": "900"},
+        }
+    )
+    assert after_disc_alice["current_viewer"]["can_claim_just_entered"] is False
+
+    assert (await runtime.live.submit(entry_ev, verified_account_id="900"))["status"] == "duplicate"
+    assert (await runtime.live.submit(bob_gift, verified_account_id="900"))["status"] == "duplicate"
+    assert runtime.live.presence.gift_leaderboard(room=("bilibili", "r1"))["total_coins"] == 1100
+
+    # Normal barrage after reconnect is processed and completed
+    fresh_chat = await runtime.live.submit(
+        Event(
+            event_id="post-recon-chat-1",
+            platform="bilibili",
+            room_id="r1",
+            platform_user_id="u-alice",
+            display_name="同名水友",
+            text="重连之后还能正常聊吗？",
+        ),
+        verified_account_id="900",
+    )
+    assert fresh_chat["status"] == "queued"
+    play_fresh = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == fresh_chat["job_id"]), None)
+    )
+    ack_fresh = {"job_id": play_fresh["job_id"], "playback_token": play_fresh["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack_fresh | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack_fresh | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+    await runtime.control("stop")
+
+
+async def test_situational_entry_welcome_silence_zero_tts_and_only_ended_enters_history(
+    runtime, store, monkeypatch
+):
+    tts_calls = 0
+    orig_synth = runtime.voices.synthesize_live
+
+    async def counting_synth(*args, **kwargs):
+        nonlocal tts_calls
+        tts_calls += 1
+        return await orig_synth(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.voices, "synthesize_live", counting_synth)
+
+    decisions = iter([
+        {"skip": True, "reason": "保持安静不强行迎客"},
+        {"spoken_text": "这句还没播完就会被取消", "reply_to": ["ev-cancel-1"]},
+        {"spoken_text": "只有完整播完的这句才会写进历史", "reply_to": ["ev-done-1"]},
+    ])
+
+    async def fake_live_json(messages, schema, *, max_tokens):
+        return next(decisions)
+
+    runtime.llm.generate_live_json = fake_live_json
+
+    await runtime.control("start")
+    overlay = _Overlay()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    # 1. Trusted entry with allow_welcome=True -> model stays silent -> ZERO TTS, not in history
+    welcome_res = await runtime.live.submit(
+        Event(
+            event_id="ent-welcome-silent",
+            platform="bilibili",
+            room_id="r1",
+            platform_user_id="u-quiet",
+            display_name="潜水观众",
+            type="activity",
+            metadata={"entry": {"trusted": True, "source": "bilibili_entry", "allow_welcome": True}},
+        ),
+        verified_account_id="900",
+    )
+    assert welcome_res["status"] == "queued"
+    await _wait_for(lambda: not runtime.live.busy)
+    assert store.job(welcome_res["job_id"])["status"] == "skipped"
+    assert tts_calls == 0
+    assert runtime.live._completed_spoken_turns == 0
+
+    # 2. Started but cancelled before ended -> NOT written into grounded_memory / history
+    cancel_res = await runtime.live.submit(
+        Event(event_id="ev-cancel-1", platform="bilibili", room_id="r1", platform_user_id="u1", text="测试半途取消")
+    )
+    play_cancel = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == cancel_res["job_id"]), None)
+    )
+    ack_cancel = {"job_id": play_cancel["job_id"], "playback_token": play_cancel["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack_cancel | {"type": "started"})
+    await runtime.live.cancel_current("人工跳过未播完")
+    await _wait_for(lambda: not runtime.live.busy)
+    assert runtime.live._completed_spoken_turns == 0
+    assert not runtime.live.recall_session_history("还没播完")["turns"]
+
+    # 3. Completed (started + ended) -> enters history
+    done_res = await runtime.live.submit(
+        Event(event_id="ev-done-1", platform="bilibili", room_id="r1", platform_user_id="u2", text="测试完整播完")
+    )
+    play_done = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == done_res["job_id"]), None)
+    )
+    ack_done = {"job_id": play_done["job_id"], "playback_token": play_done["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack_done | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack_done | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+    assert runtime.live._completed_spoken_turns == 1
+    assert any(t["event_id"] == "ev-done-1" for t in runtime.live.recall_session_history("完整播完")["turns"])
+    await runtime.control("stop")
+
+
+async def test_plugin_failure_is_isolated_degrades_health_and_normal_barrage_continues(
+    runtime, monkeypatch
+):
+    class _BrokenLivePlugin:
+        manifest = PluginManifest(
+            id="broken_stage_helper",
+            name="故障辅助插件",
+            category="capability",
+            exclusive_slots=["none"],
+            can_rotate=False,
+            graceful_boundary="immediate",
+            default_enabled=True,
+        )
+
+        def status(self, host: LiveSessionHost) -> dict[str, Any]:
+            return {"ok": True}
+
+        def is_active(self, host: LiveSessionHost) -> bool:
+            return True
+
+        def has_blocking_task(self, host: LiveSessionHost) -> bool:
+            return False
+
+        async def on_activate(self, host: LiveSessionHost) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def on_deactivate(self, host: LiveSessionHost, *, graceful: bool = True) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def on_event(self, host: LiveSessionHost, event: Any, gift_resolution=None):
+            raise RuntimeError("on_event exploded")
+
+        async def on_tick(self, host: LiveSessionHost, *, now: float | None = None):
+            raise RuntimeError("on_tick exploded")
+
+        async def execute_action(self, host: LiveSessionHost, action: str, params=None):
+            raise RuntimeError("execute_action exploded")
+
+        def prompt_context(self, host: LiveSessionHost, event: Any = None):
+            raise RuntimeError("prompt_context exploded")
+
+    runtime.live.plugin_registry.register(_BrokenLivePlugin())
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        return Reply(spoken_text="插件故障不影响正常接话！", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+    await runtime.control("start")
+    overlay = _Overlay()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    # Tick + world_state projection isolate plugin exceptions without crashing
+    await runtime.live.plugin_registry.tick_plugins(runtime.live)
+    projected = runtime.live.project_world_state({"event_id": "probe", "text": "在吗"})
+    assert projected["session_id"] == runtime.live.session_id
+
+    # Normal barrage still queues, generates, plays, and completes cleanly
+    res = await runtime.live.submit(
+        Event(event_id="ev-after-boom", platform="bilibili", room_id="r1", platform_user_id="u9", text="正常弹幕测试")
+    )
+    assert res["status"] == "queued"
+    play = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == res["job_id"]), None)
+    )
+    assert play["text"] == "插件故障不影响正常接话！"
+    ack = {"job_id": play["job_id"], "playback_token": play["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+    health_map = {h.plugin_id: h for h in runtime.live.plugin_registry.health_snapshot(runtime.live)}
+    assert health_map["broken_stage_helper"].status == "degraded"
+    assert "RuntimeError" in (health_map["broken_stage_helper"].last_error or "")
+    await runtime.control("stop")

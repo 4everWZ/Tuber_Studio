@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import time
 from collections.abc import Callable
 from copy import deepcopy
@@ -23,24 +24,22 @@ from ...core.live_plugins import (
     PluginSlot,
     RotationTrigger,
 )
-from ...core.plugins import PluginDomain, PluginHealth, PluginHealthStatus, PluginMeta, PluginRegistry
+from ...core.plugins import PluginHealth, PluginHealthStatus, PluginMeta, PluginRegistry
+from .validation import (
+    LivePluginRegistryAdapter as LivePluginRegistryAdapter,
+)
+from .validation import (
+    runtime_exclusive_conflicts,
+    validate_plugin_configuration,
+)
+
+LOGGER = logging.getLogger(__name__)
 
 
 async def _maybe_await(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
     return value
-
-
-def _dedupe(items: list[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in items:
-        text = str(item).strip()
-        if text and text not in seen:
-            seen.add(text)
-            out.append(text)
-    return out
 
 
 class LivePluginRegistry:
@@ -60,6 +59,7 @@ class LivePluginRegistry:
         self._runtime_active_slots: dict[str, str] = {}
         self._last_rotation_at: float = time.monotonic()
         self._action_receipts: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._isolation = PluginRegistry("live")
         self._source_validators = PluginRegistry("live")
 
     def register(self, plugin: LivePlugin, *, replace: bool = False) -> PluginManifest:
@@ -68,6 +68,7 @@ class LivePluginRegistry:
         if manifest.id in self._plugins and not replace:
             raise ValueError(f"插件已注册: {manifest.id}")
         self._plugins[manifest.id] = plugin
+        self._isolation.register(plugin, replace=True)
         if isinstance(plugin, LiveSourceValidator):
             self._source_validators.register(plugin, replace=replace)
         elif replace:
@@ -77,6 +78,7 @@ class LivePluginRegistry:
     def unregister(self, plugin_id: str) -> bool:
         """Unregister a plugin by id; returns True if it existed."""
         removed = self._plugins.pop(plugin_id, None) is not None
+        self._isolation.unregister(plugin_id)
         self._source_validators.unregister(plugin_id)
         if removed:
             for slot, pid in list(self._runtime_active_slots.items()):
@@ -118,6 +120,7 @@ class LivePluginRegistry:
         """Return unified PluginHealth snapshots for all registered live plugins."""
         cfg = self.config()
         enabled_set = set(cfg.enabled_plugins)
+        isolation_health = {item.plugin_id: item for item in self._isolation.list_health()}
         validation_health = {item.plugin_id: item for item in self._source_validators.list_health()}
         now = time.time()
         snapshots: list[PluginHealth] = []
@@ -147,6 +150,9 @@ class LivePluginRegistry:
                     status = "error"
                     reason = type(exc).__name__
                     last_error = f"{type(exc).__name__}: {exc}"
+            runtime_health = isolation_health.get(pid)
+            if runtime_health is not None and runtime_health.status in {"degraded", "error"}:
+                status, reason, last_error = runtime_health.status, runtime_health.reason, runtime_health.last_error
             source_health = validation_health.get(pid)
             if source_health is not None and source_health.status == "degraded":
                 status, reason, last_error = source_health.status, source_health.reason, source_health.last_error
@@ -189,9 +195,10 @@ class LivePluginRegistry:
 
     def base_config(self) -> LivePluginSessionConfig:
         raw = self.store.get(self.STORE_KEY) if self.store is not None else None
-        defaults = self.default_config().model_dump()
+        default_cfg = self.default_config()
         if not isinstance(raw, dict) or not raw:
-            return LivePluginSessionConfig.model_validate(defaults)
+            return default_cfg
+        defaults = default_cfg.model_dump()
         merged = merge_effective_dict(defaults, raw)
         # Preserve explicit empty lists when operator saved them intentionally.
         if "enabled_plugins" in raw:
@@ -203,14 +210,17 @@ class LivePluginRegistry:
         try:
             return LivePluginSessionConfig.model_validate(merged)
         except Exception:
-            return LivePluginSessionConfig.model_validate(defaults)
+            return default_cfg
 
     def config(self) -> LivePluginSessionConfig:
         base = self.base_config()
         ov_root = self._override_provider() if self._override_provider else {}
         plugin_ov = ov_root.get("plugins") if isinstance(ov_root, dict) else None
+        has_override = isinstance(plugin_ov, dict) and bool(plugin_ov)
+        if not has_override and not self._runtime_active_slots:
+            return base
         merged = base.model_dump()
-        if isinstance(plugin_ov, dict) and plugin_ov:
+        if has_override:
             merged = merge_effective_dict(merged, plugin_ov)
             for list_key in ("enabled_plugins", "rotation_pool"):
                 if list_key in plugin_ov and isinstance(plugin_ov[list_key], list):
@@ -230,35 +240,7 @@ class LivePluginRegistry:
 
     def runtime_exclusive_conflicts(self, host: LiveSessionHost) -> list[MutexConflictItem]:
         """Layer-2 check: ensure at most one plugin per exclusive slot reports active at runtime."""
-        conflicts: list[MutexConflictItem] = []
-        active_by_slot: dict[str, list[str]] = {}
-        for pid, plugin in self._plugins.items():
-            try:
-                active = bool(plugin.is_active(host))
-            except Exception:
-                active = False
-            if not active:
-                continue
-            for slot in plugin.manifest.exclusive_slots:
-                if slot == "none":
-                    continue
-                active_by_slot.setdefault(slot, []).append(pid)
-
-        for slot, pids in active_by_slot.items():
-            if len(pids) > 1:
-                primary = pids[0]
-                for other in pids[1:]:
-                    conflicts.append(
-                        MutexConflictItem(
-                            layer="runtime",
-                            kind="exclusive_slot",
-                            plugin_id=primary,
-                            other_plugin_id=other,
-                            slot=slot,  # type: ignore[arg-type]
-                            reason=f"运行时互斥槽位 {slot} 同时存在多个活跃插件：{primary} 与 {other}",
-                        )
-                    )
-        return conflicts
+        return runtime_exclusive_conflicts(self._plugins, host)
 
     def validate_configuration(
         self,
@@ -267,190 +249,7 @@ class LivePluginRegistry:
         host: LiveSessionHost | None = None,
     ) -> MutexValidationResult:
         """Two-layer mutex validation: config-time constraints + runtime exclusive slot checks."""
-        model = (
-            cfg
-            if isinstance(cfg, LivePluginSessionConfig)
-            else LivePluginSessionConfig.model_validate(cfg)
-        )
-        enabled = _dedupe(list(model.enabled_plugins))
-        rotation_pool = _dedupe(list(model.rotation_pool))
-        active_slots = {str(k): str(v) for k, v in model.active_slot_plugins.items() if v}
-        normalized = model.model_copy(
-            update={
-                "enabled_plugins": enabled,
-                "rotation_pool": rotation_pool,
-                "active_slot_plugins": active_slots,
-            }
-        )
-
-        conflicts: list[MutexConflictItem] = []
-        warnings: list[str] = []
-        enabled_set = set(enabled)
-
-        # 1. Unknown plugins in enabled_plugins, rotation_pool, or active_slot_plugins
-        for pid in enabled:
-            if pid not in self._plugins:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="unknown_plugin",
-                        plugin_id=pid,
-                        reason=f"未知插件: {pid}",
-                    )
-                )
-        for pid in rotation_pool:
-            if pid not in self._plugins:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="unknown_plugin",
-                        plugin_id=pid,
-                        reason=f"轮播池包含未知插件: {pid}",
-                    )
-                )
-            elif pid not in enabled_set:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="missing_requirement",
-                        plugin_id=pid,
-                        reason=f"轮播池插件 {pid} 未在 enabled_plugins 中启用",
-                    )
-                )
-            else:
-                manifest = self._plugins[pid].manifest
-                if not manifest.can_rotate:
-                    conflicts.append(
-                        MutexConflictItem(
-                            layer="config",
-                            kind="slot_not_rotatable",
-                            plugin_id=pid,
-                            reason=f"插件 {manifest.name} 不支持轮播（can_rotate=false）",
-                        )
-                    )
-
-        known_enabled = [pid for pid in enabled if pid in self._plugins]
-
-        # 2. Missing requirements
-        for pid in known_enabled:
-            manifest = self._plugins[pid].manifest
-            for req in manifest.requires:
-                if req not in enabled_set:
-                    conflicts.append(
-                        MutexConflictItem(
-                            layer="config",
-                            kind="missing_requirement",
-                            plugin_id=pid,
-                            other_plugin_id=req,
-                            reason=f"插件 {manifest.name} 依赖前置插件 {req}",
-                        )
-                    )
-
-        # 3. Pairwise conflicts_with and config_mutex_groups
-        seen_pairs: set[tuple[str, str, str]] = set()
-        for idx, pid_a in enumerate(known_enabled):
-            man_a = self._plugins[pid_a].manifest
-            for pid_b in known_enabled[idx + 1 :]:
-                man_b = self._plugins[pid_b].manifest
-                if pid_b in man_a.conflicts_with or pid_a in man_b.conflicts_with:
-                    pair_key = ("conflicts_with", min(pid_a, pid_b), max(pid_a, pid_b))
-                    if pair_key not in seen_pairs:
-                        seen_pairs.add(pair_key)
-                        conflicts.append(
-                            MutexConflictItem(
-                                layer="config",
-                                kind="conflicts_with",
-                                plugin_id=pid_a,
-                                other_plugin_id=pid_b,
-                                reason=f"插件 {man_a.name} 与 {man_b.name} 配置互斥（conflicts_with）",
-                            )
-                        )
-                shared_groups = sorted(set(man_a.config_mutex_groups) & set(man_b.config_mutex_groups))
-                for group in shared_groups:
-                    conflicts.append(
-                        MutexConflictItem(
-                            layer="config",
-                            kind="mutex_group",
-                            plugin_id=pid_a,
-                            other_plugin_id=pid_b,
-                            mutex_group=group,
-                            reason=f"插件 {man_a.name} 与 {man_b.name} 同属互斥组 {group}",
-                        )
-                    )
-
-        # 4. Non-rotatable exclusive slot clash in enabled_plugins
-        slot_members: dict[str, list[str]] = {}
-        for pid in known_enabled:
-            for slot in self._plugins[pid].manifest.exclusive_slots:
-                if slot != "none":
-                    slot_members.setdefault(slot, []).append(pid)
-
-        for slot, members in slot_members.items():
-            if len(members) > 1:
-                non_rotatable = [pid for pid in members if not self._plugins[pid].manifest.can_rotate]
-                if non_rotatable:
-                    for pid in non_rotatable:
-                        others = [m for m in members if m != pid]
-                        conflicts.append(
-                            MutexConflictItem(
-                                layer="config",
-                                kind="slot_not_rotatable",
-                                plugin_id=pid,
-                                other_plugin_id=others[0],
-                                slot=slot,  # type: ignore[arg-type]
-                                reason=(
-                                    f"槽位 {slot} 中的插件 {self._plugins[pid].manifest.name} 不支持轮播，"
-                                    f"不能与 {others[0]} 同时启用"
-                                ),
-                            )
-                        )
-
-        # 5. active_slot_plugins coherence
-        for slot, pid in active_slots.items():
-            if pid not in self._plugins:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="unknown_plugin",
-                        plugin_id=pid,
-                        slot=slot if slot in {"stage_activity", "canvas_overlay", "audio_stage", "none"} else None,
-                        reason=f"槽位 {slot} 指定了未知插件 {pid}",
-                    )
-                )
-            elif pid not in enabled_set:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="missing_requirement",
-                        plugin_id=pid,
-                        slot=slot if slot in {"stage_activity", "canvas_overlay", "audio_stage", "none"} else None,
-                        reason=f"槽位 {slot} 的插件 {pid} 未启用",
-                    )
-                )
-            elif slot not in self._plugins[pid].manifest.exclusive_slots:
-                conflicts.append(
-                    MutexConflictItem(
-                        layer="config",
-                        kind="exclusive_slot",
-                        plugin_id=pid,
-                        slot=slot if slot in {"stage_activity", "canvas_overlay", "audio_stage", "none"} else None,
-                        reason=f"插件 {pid} 不支持挂载到槽位 {slot}",
-                    )
-                )
-
-        # 6. Layer 2: runtime exclusive_slots active conflict check
-        if host is not None:
-            conflicts.extend(self.runtime_exclusive_conflicts(host))
-
-        if model.rotation_enabled and len(rotation_pool) < 2:
-            warnings.append("轮播池少于 2 个插件，将保持当前插件运行")
-
-        return MutexValidationResult(
-            valid=len(conflicts) == 0,
-            conflicts=conflicts,
-            warnings=warnings,
-            normalized_config=normalized,
-        )
+        return validate_plugin_configuration(self._plugins, cfg, host=host)
 
     def save_config(
         self,
@@ -683,19 +482,39 @@ class LivePluginRegistry:
         outcomes: list[PluginEventOutcome] = []
         for pid in ordered_ids:
             plugin = self._plugins[pid]
-            raw = await _maybe_await(plugin.on_event(host, event, gift_resolution))
+
+            async def _invoke_event(p=plugin):
+                return await _maybe_await(p.on_event(host, event, gift_resolution))
+
+            isolated = await self._isolation.arun_isolated(
+                pid, _invoke_event, timeout_seconds=15.0, mark_success=False
+            )
+            if not isolated.ok:
+                LOGGER.warning("Live plugin %s on_event failed and isolated: %s", pid, isolated.error)
+                continue
+            raw = isolated.result
             if raw is None:
                 continue
-            outcome = (
-                raw
-                if isinstance(raw, PluginEventOutcome)
-                else PluginEventOutcome.model_validate(raw)
-            )
+            try:
+                outcome = (
+                    raw
+                    if isinstance(raw, PluginEventOutcome)
+                    else PluginEventOutcome.model_validate(raw)
+                )
+            except Exception as exc:
+                self._isolation.record_health(
+                    pid, "degraded", reason=type(exc).__name__, last_error=f"{type(exc).__name__}: {exc}"
+                )
+                LOGGER.warning("Live plugin %s returned invalid outcome: %s", pid, exc)
+                continue
             outcomes.append(outcome)
-            # Keep active slot tracking synchronized when an event activates a slot plugin.
             for slot in plugin.manifest.exclusive_slots:
-                if slot != "none" and plugin.is_active(host):
-                    self._runtime_active_slots[slot] = pid
+                if slot != "none":
+                    try:
+                        if plugin.is_active(host):
+                            self._runtime_active_slots[slot] = pid
+                    except Exception:
+                        pass
             if outcome.suppress_further_dispatch:
                 break
         return outcomes
@@ -713,9 +532,18 @@ class LivePluginRegistry:
             plugin = self._plugins.get(pid)
             if plugin is None or not hasattr(plugin, "on_tick"):
                 continue
-            res = await _maybe_await(plugin.on_tick(host, now=now))
-            if res:
-                results.append({"plugin_id": pid, **dict(res)})
+
+            async def _invoke_tick(p=plugin):
+                return await _maybe_await(p.on_tick(host, now=now))
+
+            isolated = await self._isolation.arun_isolated(
+                pid, _invoke_tick, timeout_seconds=10.0, mark_success=False
+            )
+            if not isolated.ok:
+                LOGGER.warning("Live plugin %s on_tick failed and isolated: %s", pid, isolated.error)
+                continue
+            if isolated.result:
+                results.append({"plugin_id": pid, **dict(isolated.result)})
         if cfg.rotation_enabled and cfg.rotation_trigger == "duration":
             rot = await self.maybe_rotate(host, trigger="duration", now=now)
             if rot:
@@ -759,7 +587,18 @@ class LivePluginRegistry:
                             f"当前活跃插件 {other.manifest.name} 正在占用槽位 {slot}，请先结束当前回合或切换插件"
                         )
 
-        result = await _maybe_await(plugin.execute_action(host, action, dict(params or {})))
+        try:
+            result = await _maybe_await(plugin.execute_action(host, action, dict(params or {})))
+        except ValueError:
+            raise
+        except Exception as exc:
+            self._isolation.record_health(
+                plugin_id,
+                "degraded",
+                reason=type(exc).__name__,
+                last_error=f"{type(exc).__name__}: {exc}",
+            )
+            raise
         payload = dict(result or {})
         if request_id:
             if len(self._action_receipts) >= 256:
@@ -857,75 +696,17 @@ class LivePluginRegistry:
             plugin = self._plugins.get(pid)
             if plugin is None or not hasattr(plugin, "prompt_context"):
                 continue
-            ctx = plugin.prompt_context(host, event)
+            try:
+                ctx = plugin.prompt_context(host, event)
+            except Exception as exc:
+                self._isolation.record_health(
+                    pid,
+                    "degraded",
+                    reason=type(exc).__name__,
+                    last_error=f"{type(exc).__name__}: {exc}",
+                )
+                LOGGER.warning("Live plugin %s prompt_context failed and isolated: %s", pid, exc)
+                continue
             if ctx:
                 contexts.append({"plugin_id": pid, **ctx})
         return contexts
-
-
-class LivePluginRegistryAdapter:
-    """Adapter exposing LivePluginRegistry through the unified PluginHub interface."""
-
-    domain: PluginDomain = "live"
-
-    def __init__(
-        self,
-        registry: LivePluginRegistry,
-        *,
-        host_provider: Callable[[], LiveSessionHost | None] | None = None,
-    ) -> None:
-        self.registry = registry
-        self._host_provider = host_provider
-
-    def list_meta(self) -> list[PluginMeta]:
-        return self.registry.list_plugin_meta()
-
-    def list_health(self) -> list[PluginHealth]:
-        host = self._host_provider() if self._host_provider is not None else None
-        return self.registry.health_snapshot(host=host)
-
-    def is_enabled(self, plugin_id: str) -> bool:
-        return plugin_id in set(self.registry.config().enabled_plugins)
-
-    def set_enabled(self, plugin_id: str, enabled: bool) -> bool:
-        if self.registry.get(plugin_id) is None:
-            raise ValueError(f"未知插件: {plugin_id}")
-        base = self.registry.base_config()
-        flag = bool(enabled)
-        enabled_list = list(base.enabled_plugins)
-        rotation_pool = list(base.rotation_pool)
-        active_slots = dict(base.active_slot_plugins)
-        if flag:
-            if plugin_id not in enabled_list:
-                enabled_list.append(plugin_id)
-        else:
-            enabled_list = [pid for pid in enabled_list if pid != plugin_id]
-            rotation_pool = [pid for pid in rotation_pool if pid != plugin_id]
-            active_slots = {slot: pid for slot, pid in active_slots.items() if pid != plugin_id}
-            for slot, pid in list(self.registry._runtime_active_slots.items()):
-                if pid == plugin_id:
-                    self.registry._runtime_active_slots.pop(slot, None)
-        self.registry.save_config(
-            base.model_copy(
-                update={
-                    "enabled_plugins": enabled_list,
-                    "rotation_pool": rotation_pool,
-                    "active_slot_plugins": active_slots,
-                }
-            )
-        )
-        return flag
-
-    def get_config(self, plugin_id: str) -> dict[str, Any]:
-        return deepcopy(self.registry.config().plugin_settings.get(plugin_id, {}))
-
-    def set_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
-        if self.registry.get(plugin_id) is None:
-            raise ValueError(f"未知插件: {plugin_id}")
-        if not isinstance(config, dict):
-            raise ValueError("Plugin config must be a dict")
-        base = self.registry.base_config()
-        settings = dict(base.plugin_settings)
-        settings[plugin_id] = deepcopy(config)
-        self.registry.save_config(base.model_copy(update={"plugin_settings": settings}))
-        return deepcopy(config)

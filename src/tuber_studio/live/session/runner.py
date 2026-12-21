@@ -15,6 +15,7 @@ from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
 from ..replay.events import observe
 from .interaction import audience_reply
+from .poll_director import POLL_CUE_PLATFORM
 from .source_validation import validate_event_sources
 from .state import (
     ACTIVE_LIVE_SESSION_KEY,
@@ -172,6 +173,15 @@ class LiveSessionRunnerMixin:
         return bool(
             job and job["status"] not in TERMINAL | {"playing"}
             and self.store.event(job["event_id"])["payload"]["type"] == "idle"
+        )
+
+    def poll_cue_unplayed(self):
+        job = self.store.job(self.current_id) if self.current_id else None
+        if not job or job["status"] in TERMINAL | {"playing"}:
+            return False
+        payload = self.store.event(job["event_id"])["payload"]
+        return payload.get("platform") == POLL_CUE_PLATFORM or bool(
+            (payload.get("metadata") or {}).get("_live_poll_cue")
         )
 
     def pick(self):
@@ -332,6 +342,8 @@ class LiveSessionRunnerMixin:
         self._wind_down = None
         self.online_songs.choices.clear()
         self.reset_poll()
+        self.presence.reset(None)
+        self.poll_director.reset()
         if self.overtime_theater.active:
             self.overtime_theater.stop()
         if self.rundown.active:
@@ -368,6 +380,14 @@ class LiveSessionRunnerMixin:
                 reason = "节目素材的授权或来源无法核验"
                 self.store.update_job(job_id, status="cancelled", error=reason)
                 self.store.execute("UPDATE events SET status='cancelled',reason=? WHERE id=?", (reason, row["id"]))
+                return
+            poll_fresh, poll_stale_reason = self.poll_director.validate_poll_cue_freshness(self, event)
+            if not poll_fresh:
+                self.store.update_job(job_id, status="cancelled", error=poll_stale_reason)
+                self.store.execute(
+                    "UPDATE events SET status='cancelled',reason=? WHERE id=?",
+                    (poll_stale_reason, row["id"]),
+                )
                 return
             if event.get("platform") == PRIVATE_LIVE_VOICE_PLATFORM:
                 reason = "历史导播记录仅供来源审计"
@@ -522,6 +542,20 @@ class LiveSessionRunnerMixin:
                             await self._execute_live_plugin_intent(intent)
                         if event["type"] == "farewell":
                             self._last_farewell_text = reply.spoken_text
+                        poll_fresh, poll_stale_reason = self.poll_director.validate_poll_cue_freshness(self, event)
+                        if not poll_fresh:
+                            self.store.update_job(
+                                job_id,
+                                status="cancelled",
+                                error=poll_stale_reason,
+                                llm_ms=self.timings["llm_ms"],
+                                answer_check=answer_check,
+                            )
+                            self.store.execute(
+                                "UPDATE events SET status='cancelled',reason=? WHERE id=?",
+                                (poll_stale_reason, row["id"]),
+                            )
+                            return
                     self.store.update_job(
                         job_id,
                         status="synthesizing",

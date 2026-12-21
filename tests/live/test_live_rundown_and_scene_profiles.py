@@ -456,3 +456,277 @@ def test_rundown_custom_times_adjust_and_overrides(settings):
         client.post("/api/v1/live/mock-event", json={"text": "#继续聊", "platform_user_id": "v-custom-3"}).raise_for_status()
         after_barrage = client.get("/api/v1/live/rundown").raise_for_status().json()
         assert after_barrage["state"]["remaining_seconds"] >= 15 * 60 + 45
+
+
+@pytest.mark.asyncio
+async def test_autonomous_program_poll_preference_last_second_flip_and_commitment_guard(
+    runtime, store, monkeypatch
+):
+    import asyncio
+
+    from tuber_studio.core.models import LivePluginIntent, LiveReply, Reply
+    from tuber_studio.live.session.cognitive_brain import CognitiveBrief
+    from tuber_studio.live.session.poll_director import POLL_CUE_PLATFORM
+
+    async def _wait_for(predicate, *, timeout: float = 3.0):
+        async with asyncio.timeout(timeout):
+            while not (val := predicate()):
+                await asyncio.sleep(0.01)
+            return val
+
+    await runtime.control("start")
+    overlay = _OverlayRecorder()
+    owner = await runtime.live.attach_overlay(overlay)
+
+    # Set session goal to drive poll preference naturally (character-agnostic)
+    runtime.live.cognitive_brain.brief = CognitiveBrief(
+        revision=1,
+        updated_at=time.time(),
+        active_goal="今晚想和大家一起玩你画我猜",
+        plan_steps=["先热聊再开你画我猜"],
+        emotional_stance="cheerful",
+    )
+
+    # 1. Character proposes topic, challenge, and poll within program boundaries via plugin_intent
+    intents = iter([
+        LiveReply(
+            spoken_text="我们来聊聊深夜宵夜话题吧。",
+            reply_to=["ev-init-topic"],
+            plugin_intent=LivePluginIntent(
+                plugin_id="live_program",
+                action="propose_topic",
+                params={"topic": "深夜宵夜聊什么", "angle": "甜口还是咸口"},
+            ),
+        ),
+        LiveReply(
+            spoken_text="顺手开个十分钟连胜小挑战！",
+            reply_to=["ev-init-challenge"],
+            plugin_intent=LivePluginIntent(
+                plugin_id="live_program",
+                action="propose_challenge",
+                params={"title": "三轮快猜挑战", "goal": "连续猜中三题", "target_count": 3},
+            ),
+        ),
+        LiveReply(
+            spoken_text="大家来投票决定下个环节玩什么吧！",
+            reply_to=["ev-init-poll"],
+            plugin_intent=LivePluginIntent(
+                plugin_id="live_program",
+                action="propose_poll",
+                params={
+                    "topic": "下个环节玩什么",
+                    "options": ["你画我猜 2.0", "灵魂海龟汤"],
+                    "duration_seconds": 30,
+                    "commitment_text": "按投票结果立刻兑现",
+                },
+            ),
+        ),
+    ])
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        return next(intents)
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+
+    for idx, (eid, text) in enumerate((
+        ("ev-init-topic", "今晚聊啥呀"),
+        ("ev-init-challenge", "来点小挑战吗"),
+        ("ev-init-poll", "咱们投票选一下吧"),
+    ), start=1):
+        res = await runtime.live.submit(Event(event_id=eid, platform="bilibili", room_id="r1", platform_user_id=f"u-init-{idx}", text=text))
+        assert res["status"] == "queued", res
+        play = await _wait_for(
+            lambda j=res["job_id"]: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == j), None)
+        )
+        ack = {"job_id": play["job_id"], "playback_token": play["playback_token"]}
+        assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+        assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+        await _wait_for(lambda: not runtime.live.busy)
+
+    assert runtime.live.poll_director.active_topic is not None
+    assert runtime.live.poll_director.active_topic.topic == "深夜宵夜聊什么"
+    assert runtime.live.poll_director.active_challenge is not None
+    assert runtime.live.activity_filter.is_poll_active() is True
+
+    # Preference comes from active_goal ("你画我猜")
+    poll_pub = runtime.live.activity_filter.public_poll()
+    assert poll_pub is not None
+    pref = runtime.live.poll_director.build_preference_context(runtime.live, poll_pub)
+    assert pref["preferred_option"] == "你画我猜 2.0"
+
+    # 2. Cast votes: 你画我猜 leads 2-1, then test near-deadline triggers AT MOST ONCE (never every second)
+    await runtime.live.submit(Event(event_id="v1", platform="bilibili", room_id="r1", platform_user_id="v1", text="1"))
+    await runtime.live.submit(Event(event_id="v2", platform="bilibili", room_id="r1", platform_user_id="v2", text="1"))
+    await runtime.live.submit(Event(event_id="v3", platform="bilibili", room_id="r1", platform_user_id="v3", text="2"))
+
+    # Move deadline to 7s remaining so near-deadline window fires cleanly
+    runtime.live.activity_filter.active_poll["deadline"] = time.monotonic() + 7.0
+    runtime.live.poll_director._poll_state[poll_pub["id"]]["last_trigger_at"] = 0.0
+    runtime.live.poll_director._poll_state[poll_pub["id"]]["near_deadline_triggered"] = False
+    runtime.live.poll_director._poll_state[poll_pub["id"]]["last_total_votes"] = 3
+    runtime.live.poll_director._poll_state[poll_pub["id"]]["last_leader"] = "你画我猜 2.0"
+
+    triggers = []
+    base_m = time.monotonic()
+    for sec in range(10):
+        cue = runtime.live.poll_director.evaluate_poll_trigger(runtime.live, now_mono=base_m + sec)
+        if cue is not None:
+            triggers.append(cue)
+    assert len(triggers) == 1
+    assert triggers[0]["trigger_kind"] == "near_deadline"
+    assert triggers[0]["leader"] == "你画我猜 2.0"
+
+    # 3. Last-second flip before playback discards stale commentary with ZERO play and ZERO history
+    started_gen = asyncio.Event()
+    release_gen = asyncio.Event()
+
+    async def slow_poll_generate(messages, character, event_id, source_text=None):
+        if event_id.startswith("poll_cue:"):
+            started_gen.set()
+            await release_gen.wait()
+            return Reply(spoken_text="看来你画我猜稳赢啦！", reply_to=[event_id])
+        return Reply(spoken_text="哇刚才最后几秒真的翻盘了！", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", slow_poll_generate)
+
+    cue_ev = Event(
+        platform=POLL_CUE_PLATFORM,
+        room_id="r1",
+        event_id=f"poll_cue:{poll_pub['id']}:near_deadline:1",
+        display_name="投票实况",
+        type="chat",
+        text="投票临近截止，你画我猜领先",
+        metadata={"_live_poll_cue": triggers[0]},
+    )
+    cue_res = await runtime.live._submit(cue_ev, internal=True)
+    await asyncio.wait_for(started_gen.wait(), timeout=2.0)
+
+    # Last-second comeback: 2 new voters vote "2" -> 灵魂海龟汤 flips to lead 3-2!
+    await runtime.live.submit(Event(event_id="v4", platform="bilibili", room_id="r1", platform_user_id="v4", text="2"))
+    await runtime.live.submit(Event(event_id="v5", platform="bilibili", room_id="r1", platform_user_id="v5", text="2"))
+    release_gen.set()
+    await _wait_for(lambda: store.job(cue_res["job_id"])["status"] == "cancelled")
+
+    assert "翻盘" in (store.job(cue_res["job_id"])["error"] or "")
+    assert not any(m.get("type") == "play" and m.get("job_id") == cue_res["job_id"] for m in overlay.messages)
+    assert not runtime.live.recall_session_history("稳赢")["turns"]
+
+    # 4. Normal barrage during active poll is still processed cleanly
+    chat_res = await runtime.live.submit(
+        Event(event_id="normal-during-poll", platform="bilibili", room_id="r1", platform_user_id="u8", text="刚刚是不是翻盘了哈哈")
+    )
+    assert chat_res["status"] == "queued"
+    play_chat = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == chat_res["job_id"]), None)
+    )
+    ack_chat = {"job_id": play_chat["job_id"], "playback_token": play_chat["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack_chat | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack_chat | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+    # 5. Settlement uses real counts (3-2 for 灵魂海龟汤), and unfulfilled commitment blocks re-voting
+    settled = runtime.live.finish_poll()
+    assert settled["counts"] == {"你画我猜 2.0": 2, "灵魂海龟汤": 3}
+    assert settled["winner"] == "灵魂海龟汤"
+    assert len(runtime.live.poll_director.pending_commitments()) == 1
+
+    with pytest.raises(ValueError, match="尚未履行"):
+        await runtime.live.plugin_registry.execute_plugin_action(
+            runtime.live,
+            "live_program",
+            "propose_poll",
+            {"topic": "重投一次", "options": ["A", "B"], "duration_seconds": 30},
+        )
+    with pytest.raises(ValueError, match="尚未履行"):
+        await runtime.live.rundown.open_game_vote()
+
+    # After fulfilling commitment, new poll is allowed again
+    fulfilled = await runtime.live.plugin_registry.execute_plugin_action(
+        runtime.live, "live_program", "fulfill_commitment", {"note": "已开海龟汤兑现"}
+    )
+    assert fulfilled["fulfilled"] is True
+    assert runtime.live.poll_director.pending_commitments() == []
+    await runtime.control("stop")
+
+
+@pytest.mark.asyncio
+async def test_rundown_pause_wind_down_and_voted_show_plugin_failure(runtime, store, monkeypatch):
+    import asyncio
+
+    from tuber_studio.core.models import Reply
+
+    async def _wait_for(predicate, *, timeout: float = 3.0):
+        async with asyncio.timeout(timeout):
+            while not (val := predicate()):
+                await asyncio.sleep(0.01)
+            return val
+
+    async def fake_generate(messages, character, event_id, source_text=None):
+        return Reply(spoken_text="恢复后正常回复观众！", reply_to=[event_id])
+
+    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+
+    overlay = _OverlayRecorder()
+    owner = await runtime.live.attach_overlay(overlay)
+    await runtime.control("start")
+    t0 = time.time()
+    await runtime.live.rundown.start(now=t0)
+    await runtime.live.rundown.open_game_vote(now=t0 + 10.0)
+    await runtime.live.submit(Event(event_id="rv-1", platform="bilibili", room_id="r1", platform_user_id="v1", text="你画我猜"))
+
+    # 1. Pause blocks poll triggers and TTS; queued normal chat waits until resume
+    await runtime.control("pause")
+    assert runtime.live.rundown.paused is True
+    assert runtime.live.poll_director.evaluate_poll_trigger(runtime.live) is None
+    paused_chat = await runtime.live.submit(
+        Event(event_id="paused-chat-1", platform="bilibili", room_id="r1", platform_user_id="u1", text="暂停期间的正常弹幕")
+    )
+    assert paused_chat["status"] == "queued"
+    await asyncio.sleep(0.1)
+    assert not any(m.get("type") == "play" and m.get("job_id") == paused_chat["job_id"] for m in overlay.messages)
+
+    await runtime.control("resume")
+    assert runtime.live.rundown.paused is False
+    play_resumed = await _wait_for(
+        lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] == paused_chat["job_id"]), None)
+    )
+    ack = {"job_id": play_resumed["job_id"], "playback_token": play_resumed["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+    await _wait_for(lambda: not runtime.live.busy)
+
+    # 2. Voted show plugin failure is isolated, degrades plugin health, and keeps commitment pending
+    async def broken_draw_start(*args, **kwargs):
+        raise RuntimeError("draw canvas exploded")
+
+    monkeypatch.setattr(runtime.live.draw_and_guess, "start_round_llm", broken_draw_start)
+    settled = await runtime.live.rundown.settle_vote(now=t0 + 20.0)
+    assert settled["chosen_kind"] == "draw_and_guess"
+    assert "RuntimeError" in settled["show_launch_error"]
+    health_map = {h.plugin_id: h for h in runtime.live.plugin_registry.health_snapshot(runtime.live)}
+    assert health_map["draw_and_guess"].status == "degraded"
+    assert len(runtime.live.poll_director.pending_commitments()) == 1
+
+    # Clear commitment so we can test winding_down gate cleanly
+    runtime.live.poll_director.fulfill_commitment(note="人工确认已补救")
+
+    # 3. Winding down blocks new polls, challenges, and #投票选游戏, then completes to stopped
+    await runtime.control("wind_down")
+    assert runtime.live.state == "winding_down"
+    with pytest.raises(ValueError, match="收尾下播"):
+        await runtime.live.plugin_registry.execute_plugin_action(
+            runtime.live, "live_program", "propose_poll", {"topic": "收尾投票", "options": ["甲", "乙"]}
+        )
+    wd_barrage = await runtime.live.submit(
+        Event(event_id="wd-vote-cmd", platform="bilibili", room_id="r1", platform_user_id="u2", text="#投票选游戏")
+    )
+    assert wd_barrage["status"] == "filtered"
+
+    # Acknowledge farewell to complete wind-down cleanly
+    farewell_play = await _wait_for(lambda: next((m for m in overlay.messages if m["type"] == "play" and m["job_id"] != play_resumed["job_id"]), None))
+    ack_fw = {"job_id": farewell_play["job_id"], "playback_token": farewell_play["playback_token"]}
+    assert await runtime.live.acknowledge(owner, ack_fw | {"type": "started"})
+    assert await runtime.live.acknowledge(owner, ack_fw | {"type": "ended"})
+    await _wait_for(lambda: runtime.live.state == "stopped")
+    assert runtime.live.presence.session_id is None
+    assert runtime.live.poll_director.pending_commitments() == []
