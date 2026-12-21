@@ -17,14 +17,10 @@ import { callUse, guardCall } from "./guardCall";
 import { PortraitPlayback, type PortraitUiState } from "./PortraitPlayback";
 import { endsPlayback, playbackBoundary, PrivatePlayback, type CallPlaybackController, type RealtimeAudioEvent } from "./PrivatePlayback";
 import type { TranscriptRecord, TranscriptReviewConfig } from "./TranscriptReviewPanel";
+import { useCallVisualSharing } from "./useCallVisualSharing";
 import { useCallWork } from "./useCallWork";
-import {
-  VisualCoordinator,
-  type SilentVisualMode,
-  type VisualCoordinatorSnapshot,
-  type VisualSourceKind,
-} from "./visualCoordinator";
-import { classifyMediaError, VisualMediaCaptureManager } from "./visualMediaCapture";
+import type { VisualCoordinator } from "./visualCoordinator";
+import type { VisualMediaCaptureManager } from "./visualMediaCapture";
 
 interface ActiveCallState {
   abort: AbortController;
@@ -116,8 +112,6 @@ async function fetchVoiceReference(signal: AbortSignal): Promise<{ data: string;
   return { data, sha256 };
 }
 
-const INITIAL_VISUAL_SNAPSHOT: VisualCoordinatorSnapshot = new VisualCoordinator().snapshot();
-
 export function usePrivateCallSession({
   active,
   characterKey,
@@ -141,10 +135,6 @@ export function usePrivateCallSession({
   const [statusText, setStatusText] = useState("尚未开始通话");
   const [muted, setMuted] = useState(false);
   const [showMute, setShowMute] = useState(false);
-  const [silentVisualMode, setSilentVisualModeState] = useState<SilentVisualMode>("proactive");
-  const [visualState, setVisualState] = useState<VisualCoordinatorSnapshot>(INITIAL_VISUAL_SNAPSHOT);
-  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
-  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
 
   const [avatarProfilesOffered, setAvatarProfilesOffered] = useState(false);
   const [avatarSelection, setAvatarSelection] = useState<unknown>(null);
@@ -167,8 +157,6 @@ export function usePrivateCallSession({
   latestTurnRef.current = latestTurnRequestId;
   const selectedProfileRef = useRef(selectedProfile);
   selectedProfileRef.current = selectedProfile;
-  const silentVisualModeRef = useRef(silentVisualMode);
-  silentVisualModeRef.current = silentVisualMode;
   const avatarSelectionRef = useRef(avatarSelection);
   avatarSelectionRef.current = avatarSelection;
   const avatarRevisionRef = useRef(0);
@@ -176,6 +164,7 @@ export function usePrivateCallSession({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
 
   const callWork = useCallWork();
+  const visualSharing = useCallVisualSharing<ActiveCallState>({ currentRef, topic });
 
   const checkAvailability = useCallback(async (signal: AbortSignal) => {
     try {
@@ -210,12 +199,10 @@ export function usePrivateCallSession({
       setReviewConfig(null);
       setPortraitActive(false);
       setPortraitUi(INITIAL_PORTRAIT_UI);
-      setCameraStream(null);
-      setScreenStream(null);
 
       call.visualCapture.stopAll();
       const visualCleared = call.visual.stopAll(cause);
-      setVisualState(call.visual.snapshot());
+      visualSharing.resetVisualUi(call.visual.snapshot());
 
       if (call.callId) {
         const endingCallId = call.callId;
@@ -239,7 +226,9 @@ export function usePrivateCallSession({
       call.source?.disconnect();
       call.stream?.getTracks().forEach((track) => track.stop());
       call.playback?.clear();
-      call.send(visualCleared.clearEvent as unknown as Record<string, unknown>);
+      if (visualCleared.clearEvent) {
+        call.send(visualCleared.clearEvent as unknown as Record<string, unknown>);
+      }
       call.send({ type: "session.close" });
       if (call.socket) {
         call.socket.onmessage = null;
@@ -333,48 +322,6 @@ export function usePrivateCallSession({
     setTranscriptRecords((prev) => [...prev, { id, text, origin }]);
   }, []);
 
-  const syncMediaToServer = useCallback(
-    async (
-      call: ActiveCallState,
-      source: VisualSourceKind,
-      patch: {
-        enabled: boolean;
-        state: "off" | "requesting" | "live" | "stopped" | "denied" | "disconnected" | "error";
-        source_id?: string | null;
-        label?: string;
-        reason?: string;
-      }
-    ) => {
-      if (currentRef.current !== call || call.ephemeral || call.invalidated) return;
-      try {
-        if (!call.callId) {
-          const created = await apiPost<
-            "/api/v1/agent/private-call/calls",
-            PrivateCallRecord,
-            { temporary: boolean; topic?: string }
-          >("/api/v1/agent/private-call/calls", {
-            signal: call.abort.signal,
-            body: { temporary: false, ...(topic.trim() ? { topic: topic.trim() } : {}) },
-          });
-          if (currentRef.current !== call) return;
-          call.callId = created.call_id;
-        }
-        await apiPost<
-          "/api/v1/agent/private-call/calls/{call_id}/media",
-          PrivateCallRecord,
-          typeof patch & { source: VisualSourceKind }
-        >("/api/v1/agent/private-call/calls/{call_id}/media", {
-          pathParams: { call_id: call.callId },
-          signal: call.abort.signal,
-          body: { source, ...patch },
-        });
-      } catch {
-        // Media tracking sync is best-effort and must not disrupt an active voice call.
-      }
-    },
-    [topic]
-  );
-
   const begin = useCallback(
     async (
       previous: { scope: string; muted: boolean; turn?: string; callId?: string | null } | null = null,
@@ -382,14 +329,14 @@ export function usePrivateCallSession({
     ): Promise<void> => {
       if (!activeRef.current || currentRef.current) return;
 
-      const visual = new VisualCoordinator();
-      visual.setSilentMode(silentVisualModeRef.current);
+      let callRef!: ActiveCallState;
+      const { visual, visualCapture } = visualSharing.createCoordinatorAndCapture(() => callRef);
 
       const call: ActiveCallState = {
         abort: new AbortController(),
         utterances: new FinalUtterances(),
         visual,
-        visualCapture: null as unknown as VisualMediaCaptureManager,
+        visualCapture,
         ephemeral: false,
         scope: "",
         callId: incoming?.callId ?? previous?.callId ?? null,
@@ -410,42 +357,10 @@ export function usePrivateCallSession({
           }
         },
       };
-
-      call.visualCapture = new VisualMediaCaptureManager({
-        onFrame(frame) {
-          if (currentRef.current !== call || !call.ready) return;
-          call.visual.enqueueFrame({
-            ...frame,
-            nowMs: Date.now(),
-          });
-          setVisualState(call.visual.snapshot());
-        },
-        onTrackEnded(source, reason) {
-          if (currentRef.current !== call) return;
-          const stopped = call.visual.stopSource(source, reason);
-          setVisualState(call.visual.snapshot());
-          call.send(stopped.clearEvent as unknown as Record<string, unknown>);
-          if (stopped.cancelInFlight) {
-            call.audioGeneration += 1;
-            call.playback?.clear();
-            call.send({ type: "response.cancel" });
-            call.send({ type: "output_audio_buffer.clear" });
-          }
-          void syncMediaToServer(call, source, {
-            enabled: false,
-            state: reason === "device_disconnected" ? "disconnected" : "stopped",
-            reason,
-          });
-        },
-        onStreamChange(source, stream) {
-          if (currentRef.current !== call) return;
-          if (source === "camera") setCameraStream(stream);
-          else setScreenStream(stream);
-        },
-      });
+      callRef = call;
 
       currentRef.current = call;
-      setVisualState(call.visual.snapshot());
+      visualSharing.setVisualState(call.visual.snapshot());
       setInCall(true);
       setCallReady(false);
       setStatusText("正在读取音色…");
@@ -760,7 +675,8 @@ export function usePrivateCallSession({
                 capabilities?: {
                   implementation_level?: string;
                   chunk_period_ms?: number;
-                  supports_video_clear?: boolean;
+                  supports_video_frames?: boolean;
+                  supports_video_source_switch?: boolean;
                   gateway_input_transcription?: {
                     mode?: string;
                     receipt?: string;
@@ -778,6 +694,7 @@ export function usePrivateCallSession({
                 event.error?.type === "invalid_request_error" &&
                 event.error.code === "response_not_active"
               ) {
+                call.visual.acceptServerEvent(event);
                 call.playback?.diagnose?.("response_error", "realtime_error_event", event.error.code);
                 return;
               }
@@ -806,7 +723,7 @@ export function usePrivateCallSession({
               call.ready = true;
               setCallReady(true);
               call.visual.setServerCapabilities(caps);
-              setVisualState(call.visual.snapshot());
+              visualSharing.setVisualState(call.visual.snapshot());
 
               const asr = caps.gateway_input_transcription;
               if (
@@ -840,6 +757,11 @@ export function usePrivateCallSession({
               if (!visualVerdict.allow) {
                 if (visualVerdict.staleResponseId) {
                   call.playback?.rejectResponse?.(visualVerdict.staleResponseId);
+                }
+                if (visualVerdict.shouldCancel) {
+                  call.audioGeneration += 1;
+                  call.send({ type: "response.cancel" });
+                  call.send({ type: "output_audio_buffer.clear" });
                 }
                 return;
               }
@@ -898,127 +820,8 @@ export function usePrivateCallSession({
         );
       }
     },
-    [addTranscript, callWork, continueTurn, finish, syncMediaToServer, temporary, topic]
+    [addTranscript, callWork, continueTurn, finish, temporary, topic, visualSharing]
   );
-
-  const startVisualSource = useCallback(
-    async (source: VisualSourceKind, mode: "start" | "switch" = "start") => {
-      const call = currentRef.current;
-      if (!call?.ready || call.invalidated) return;
-      call.visual.beginRequest(source);
-      setVisualState(call.visual.snapshot());
-      try {
-        const started =
-          source === "camera"
-            ? await call.visualCapture.startCamera()
-            : mode === "switch"
-              ? await call.visualCapture.switchScreen()
-              : await call.visualCapture.startScreen();
-        if (currentRef.current !== call || call.invalidated) {
-          call.visualCapture.stop(source);
-          return;
-        }
-        const activated = call.visual.activateSource(source, started.sourceId, started.label);
-        setVisualState(call.visual.snapshot());
-        if (activated.clearEvent) {
-          call.send(activated.clearEvent as unknown as Record<string, unknown>);
-        }
-        if (activated.cancelInFlight) {
-          call.audioGeneration += 1;
-          call.playback?.clear();
-          call.send({ type: "response.cancel" });
-          call.send({ type: "output_audio_buffer.clear" });
-        }
-        void syncMediaToServer(call, source, {
-          enabled: true,
-          state: "live",
-          source_id: started.sourceId,
-          label: started.label,
-          reason: mode === "switch" ? "owner_switched" : "owner_started",
-        });
-      } catch (error) {
-        if (currentRef.current !== call) return;
-        const classified = classifyMediaError(error, source);
-        // When switching an already-live screen share and the user cancels the picker,
-        // keep the existing live screen share intact rather than terminating it.
-        if (mode === "switch" && call.visualCapture.getStream(source)) {
-          const currentSlot = call.visual.snapshot()[source];
-          if (currentSlot.enabled && currentSlot.sourceId) {
-            call.visual.activateSource(source, currentSlot.sourceId, currentSlot.label);
-            setVisualState(call.visual.snapshot());
-            return;
-          }
-        }
-        const failed = call.visual.failSource(source, classified.status, classified.message);
-        setVisualState(call.visual.snapshot());
-        call.send(failed.clearEvent as unknown as Record<string, unknown>);
-        void syncMediaToServer(call, source, {
-          enabled: false,
-          state: classified.status,
-          reason: classified.message,
-        });
-      }
-    },
-    [syncMediaToServer]
-  );
-
-  const stopVisualSource = useCallback(
-    (source: VisualSourceKind, reason = "owner_stopped") => {
-      const call = currentRef.current;
-      if (!call) return;
-      call.visualCapture.stop(source);
-      const stopped = call.visual.stopSource(source, reason);
-      setVisualState(call.visual.snapshot());
-      call.send(stopped.clearEvent as unknown as Record<string, unknown>);
-      if (stopped.cancelInFlight) {
-        call.audioGeneration += 1;
-        call.playback?.clear();
-        call.send({ type: "response.cancel" });
-        call.send({ type: "output_audio_buffer.clear" });
-      }
-      void syncMediaToServer(call, source, {
-        enabled: false,
-        state: "stopped",
-        reason,
-      });
-    },
-    [syncMediaToServer]
-  );
-
-  const toggleCamera = useCallback(() => {
-    const call = currentRef.current;
-    if (!call?.ready) return;
-    if (call.visual.snapshot().camera.enabled) {
-      stopVisualSource("camera", "owner_stopped");
-    } else {
-      void startVisualSource("camera", "start");
-    }
-  }, [startVisualSource, stopVisualSource]);
-
-  const toggleScreen = useCallback(() => {
-    const call = currentRef.current;
-    if (!call?.ready) return;
-    if (call.visual.snapshot().screen.enabled) {
-      stopVisualSource("screen", "owner_stopped");
-    } else {
-      void startVisualSource("screen", "start");
-    }
-  }, [startVisualSource, stopVisualSource]);
-
-  const switchScreen = useCallback(() => {
-    const call = currentRef.current;
-    if (!call?.ready) return;
-    void startVisualSource("screen", "switch");
-  }, [startVisualSource]);
-
-  const setSilentVisualMode = useCallback((mode: SilentVisualMode) => {
-    setSilentVisualModeState(mode);
-    const call = currentRef.current;
-    if (call) {
-      call.visual.setSilentMode(mode);
-      setVisualState(call.visual.snapshot());
-    }
-  }, []);
 
   const answerIncomingCall = useCallback(
     (record: PrivateCallRecord) => {
@@ -1175,14 +978,14 @@ export function usePrivateCallSession({
     statusText,
     muted,
     showMute,
-    silentVisualMode,
-    setSilentVisualMode,
-    visualState,
-    cameraStream,
-    screenStream,
-    toggleCamera,
-    toggleScreen,
-    switchScreen,
+    silentVisualMode: visualSharing.silentVisualMode,
+    setSilentVisualMode: visualSharing.setSilentVisualMode,
+    visualState: visualSharing.visualState,
+    cameraStream: visualSharing.cameraStream,
+    screenStream: visualSharing.screenStream,
+    toggleCamera: visualSharing.toggleCamera,
+    toggleScreen: visualSharing.toggleScreen,
+    switchScreen: visualSharing.switchScreen,
     answerIncomingCall,
     avatarProfilesOffered,
     selectedProfile,

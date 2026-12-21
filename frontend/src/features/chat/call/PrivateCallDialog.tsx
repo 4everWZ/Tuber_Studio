@@ -61,6 +61,9 @@ const VISUAL_STATUS_LABELS: Record<string, string> = {
 };
 
 function describeVisualStatus(state: VisualCoordinatorSnapshot): string {
+  if (!state.visualSharingSupported) {
+    return "当前语音网关不支持安全画面清理，已禁用摄像头与屏幕共享，语音通话可正常使用。";
+  }
   const parts: string[] = [];
   if (state.camera.status !== "off") {
     const label = state.camera.label ? `（${state.camera.label}）` : "";
@@ -385,7 +388,7 @@ export function PrivateCallDialog({
               id="private-call-camera-toggle"
               type="button"
               aria-pressed={visualState.camera.enabled}
-              disabled={visualState.camera.status === "requesting"}
+              disabled={!visualState.visualSharingSupported || visualState.camera.status === "requesting"}
               onClick={onToggleCamera}
             >
               {visualState.camera.enabled ? "停止摄像头" : "开启摄像头"}
@@ -394,7 +397,7 @@ export function PrivateCallDialog({
               id="private-call-screen-toggle"
               type="button"
               aria-pressed={visualState.screen.enabled}
-              disabled={visualState.screen.status === "requesting"}
+              disabled={!visualState.visualSharingSupported || visualState.screen.status === "requesting"}
               onClick={onToggleScreen}
             >
               {visualState.screen.enabled ? "停止共享屏幕" : "共享屏幕"}
@@ -403,7 +406,7 @@ export function PrivateCallDialog({
               <button
                 id="private-call-screen-switch"
                 type="button"
-                disabled={visualState.screen.status === "requesting"}
+                disabled={!visualState.visualSharingSupported || visualState.screen.status === "requesting"}
                 onClick={onSwitchScreen}
               >
                 切换共享窗口
@@ -421,6 +424,7 @@ export function PrivateCallDialog({
             <input
               id="private-call-silent-visual-mode"
               type="checkbox"
+              disabled={!visualState.visualSharingSupported}
               checked={silentVisualMode === "proactive"}
               onChange={(event) =>
                 onSilentVisualModeChange?.(event.target.checked ? "proactive" : "quiet")

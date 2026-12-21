@@ -5,7 +5,6 @@ async page => {
   }
   const fixtureOrigin = "http://127.0.0.1:18966";
 
-  // Inject synthetic microphone + distinct recognizable camera/screen streams
   await page.addInitScript(() => {
     window.__visualTest = {
       audioTracks: [],
@@ -68,7 +67,7 @@ async page => {
       const context = new NativeContext();
       const tone = context.createOscillator();
       const gain = context.createGain();
-      gain.gain.value = 0.002; // Quiet ambient mic (non-zero PCM, below VAD speaking threshold)
+      gain.gain.value = 0.002;
       const dest = context.createMediaStreamDestination();
       tone.connect(gain);
       gain.connect(dest);
@@ -104,7 +103,30 @@ async page => {
     throw Error(`Timed out waiting for ${label}; last observations=${JSON.stringify(last)}`);
   };
 
-  // 1. Enable incoming calls via policy API, then test Reject, Missed (TTL), and Answer (audio-only!)
+  // 0. Legacy gateway compatibility: when supports_video_frames/supports_video_source_switch are absent,
+  //    unsafe visual sharing MUST be disabled while voice call & Pet remain usable.
+  await page.request.post(`${fixtureOrigin}/mode/legacy`, { failOnStatusCode: true });
+  await page.getByRole("button", { name: "私有语音通话" }).click();
+  await page.locator("#private-call-temporary").check();
+  await page.getByRole("button", { name: "开始通话" }).click();
+  await page.getByText(/麦克风已开启/).waitFor();
+  await page.locator("#private-call-dialog #chat-pet").waitFor();
+  if (!await page.locator("#private-call-camera-toggle").isDisabled() ||
+      !await page.locator("#private-call-screen-toggle").isDisabled()) {
+    throw Error("Legacy gateway did not disable unsafe camera/screen sharing buttons");
+  }
+  await page.locator("#private-call-visual-status").filter({ hasText: /不支持安全画面清理/ }).waitFor();
+  await page.getByRole("button", { name: "挂断" }).click();
+  await page.locator("#private-call-dialog").waitFor({ state: "hidden" });
+  const legacyObs = await obs();
+  if (legacyObs.received_frames.length !== 0 || legacyObs.protocol_violations.length !== 0) {
+    throw Error("Legacy gateway received video frames or protocol violations: " + JSON.stringify(legacyObs));
+  }
+
+  // Switch fixture back to modern gateway mode for full visual sharing acceptance
+  await page.request.post(`${fixtureOrigin}/mode/modern`, { failOnStatusCode: true });
+
+  // 1. Enable incoming calls via policy API, test Reject and Answer (audio-only!) across routes
   const policyRes = await page.request.put(`${base}/api/v1/agent/private-call/policy`, {
     data: {
       incoming_enabled: true,
@@ -120,7 +142,6 @@ async page => {
   });
   const policyJson = await policyRes.json();
 
-  // Navigate to #settings to prove incoming call banner surfaces across routes
   await page.locator('#workspace-sidebar a[data-page][href="#settings"]').click();
   await page.waitForFunction(() => location.hash === "#settings");
 
@@ -160,7 +181,6 @@ async page => {
   await page.getByText(/麦克风已开启/).waitFor();
   await page.locator("#private-call-dialog #chat-pet").waitFor();
 
-  // Verify camera & screen are OFF upon answering (zero <video> elements inside call dialog!)
   if (await page.locator("#private-call-dialog video").count() !== 0) {
     throw Error("Answering an incoming call auto-enabled video!");
   }
@@ -169,84 +189,82 @@ async page => {
     throw Error("Backend reported visual source enabled right after answer");
   }
 
-  // 2. Quiet mode first: disable proactive silent visual triggers during camera/screen setup
+  // 2. Quiet mode first during camera/screen setup
   await page.locator("#private-call-silent-visual-mode").uncheck();
 
-  // Enable Camera ONLY -> verify RED frame decoded by fixture & backend media state synced
+  // Enable Camera ONLY -> verify RED frame decoded with stable camera video_source
   await page.locator("#private-call-camera-toggle").click();
   await page.locator('#private-call-dialog video[data-visual-source="camera"]').waitFor();
   await waitForObs(
-    data => data.received_frames.some(f => f.source === "camera" && f.color === "red"),
+    data => data.received_frames.some(f => f.color === "red" && String(f.video_source || "").includes("camera=")),
     "camera red frame"
   );
 
-  const stateCamOnly = await (await page.request.get(`${base}/api/v1/agent/private-call/calls/${activeCallId}`)).json();
-  if (stateCamOnly.active_media.active_visual_source !== "camera") {
-    throw Error("Expected active_visual_source=camera, got " + stateCamOnly.active_media.active_visual_source);
-  }
-
-  // 3. Enable Screen Share simultaneously -> verify BOTH previews visible & BLUE screen frame decoded
+  // 3. Enable Screen Share simultaneously -> BOTH camera (red) & screen (blue) share ONE stable combined video_source!
   await page.locator("#private-call-screen-toggle").click();
   await page.locator('#private-call-dialog video[data-visual-source="screen"]').waitFor();
   if (await page.locator("#private-call-dialog video").count() !== 2) {
     throw Error("Expected both camera and screen previews active simultaneously");
   }
-  await waitForObs(
-    data => data.received_frames.some(
-      f => f.source === "screen" && f.color === "blue" && Array.isArray(f.active_sources) && f.active_sources.length === 2
-    ),
-    "simultaneous screen blue frame"
+  const obsBoth = await waitForObs(
+    data => {
+      const combined = data.received_frames.filter(
+        f => String(f.video_source || "").includes("camera=") && String(f.video_source || "").includes("screen=")
+      );
+      return combined.some(f => f.color === "blue") && combined.some(f => f.color === "red");
+    },
+    "simultaneous red + blue frames sharing combined video_source"
   );
-
-  const stateBoth = await (await page.request.get(`${base}/api/v1/agent/private-call/calls/${activeCallId}`)).json();
-  if (stateBoth.active_media.active_visual_source !== "both") {
-    throw Error("Expected active_visual_source=both, got " + stateBoth.active_media.active_visual_source);
+  const combinedKeys = new Set(
+    obsBoth.received_frames
+      .filter(f => String(f.video_source || "").includes("camera=") && String(f.video_source || "").includes("screen="))
+      .map(f => f.video_source)
+  );
+  if (combinedKeys.size !== 1) {
+    throw Error("Alternating camera and screen frames changed video_source: " + JSON.stringify([...combinedKeys]));
+  }
+  if (obsBoth.source_switches.length !== 0) {
+    throw Error("Alternating camera and screen caused unexpected source_switches: " + JSON.stringify(obsBoth.source_switches));
   }
 
-  // 4. Switch shared window (Window A Blue -> Window B Green)
+  // 4. Switch shared window (Window A Blue -> Window B Green) -> immediate empty-audio clear + new video_source
+  const clearsBeforeSwitch = obsBoth.clear_events.length;
   await page.evaluate(() => { window.__visualTest.screenMode = "green"; });
   await page.locator("#private-call-screen-switch").click();
   await page.waitForFunction(() => window.__visualTest.screenTracks[0].readyState === "ended");
   const obsAfterSwitch = await waitForObs(
-    data => data.received_frames.some(f => f.source === "screen" && f.color === "green") &&
-      data.clear_events.some(e => e.via === "explicit_clear" && e.reason === "screen_switched"),
-    "switched screen green frame and clear event"
+    data => data.received_frames.some(f => f.color === "green") &&
+      data.clear_events.length > clearsBeforeSwitch &&
+      data.clear_events.some(e => e.via === "empty_audio_clear"),
+    "switched screen green frame and empty-audio clear"
   );
   if (obsAfterSwitch.visual_triggers.length !== 0) {
     throw Error("Quiet mode unexpectedly fired proactive visual response.create");
   }
-  const greenFrame = [...obsAfterSwitch.received_frames].reverse().find(f => f.color === "green");
-  const epochBeforeStop = greenFrame.visual_epoch;
+  const greenKey = [...obsAfterSwitch.received_frames].reverse().find(f => f.color === "green").video_source;
+  if (combinedKeys.has(greenKey)) {
+    throw Error("Window switch reused the previous combined video_source");
+  }
 
-  // 5. Silent visual interaction: turn proactive mode ON -> mutate Screen B to AMBER -> triggers response + live subtitle
+  // 5. Silent visual interaction: proactive ON -> mutate Screen B to AMBER -> plain response.create + live subtitle
   await page.locator("#private-call-silent-visual-mode").check();
   await page.evaluate(() => {
-    const activeScreenTrack = window.__visualTest.screenTracks.at(-1);
-    activeScreenTrack.__setColor("amber");
+    window.__visualTest.screenTracks.at(-1).__setColor("amber");
   });
   const obsAfterProactive = await waitForObs(
     data => data.received_frames.some(f => f.color === "amber") && data.visual_triggers.length === 1,
     "proactive amber visual trigger"
   );
-  if (obsAfterProactive.visual_triggers.length !== 1) {
-    throw Error("Silent visual change did not trigger response.create");
-  }
   await page.locator("#private-call-live-subtitle").waitFor({ timeout: 8000 });
   const subtitleText = await page.locator("#private-call-live-subtitle").textContent();
 
-  // 6. Interrupt active playback via real user voice barge-in -> subtitle clears immediately & cancel sent
+  // 6. Voice barge-in -> clears subtitle immediately & sends response.cancel + output_audio_buffer.clear
   await page.evaluate(() => window.__visualTest.setMicSpeaking(true));
   await page.locator("#private-call-live-subtitle").waitFor({ state: "detached", timeout: 5000 });
   await page.evaluate(() => window.__visualTest.setMicSpeaking(false));
-  const obsAfterInterrupt = await waitForObs(
-    data => data.interrupts.includes("response.cancel"),
-    "voice barge-in response.cancel"
-  );
-  if (!obsAfterInterrupt.interrupts.includes("response.cancel")) {
-    throw Error("Voice barge-in did not send response.cancel");
-  }
+  await waitForObs(data => data.interrupts.includes("response.cancel"), "voice barge-in response.cancel");
 
-  // 7. Re-verify quiet mode suppresses proactive trigger on subsequent change
+  // 7. Quiet mode suppresses proactive triggers on further changes
   await page.locator("#private-call-silent-visual-mode").uncheck();
   const triggerCountQuiet = (await obs()).visual_triggers.length;
   await page.evaluate(() => {
@@ -257,7 +275,8 @@ async page => {
     throw Error("Quiet mode unexpectedly fired proactive visual response.create");
   }
 
-  // 8. Browser native "Stop sharing" -> screen track ends, camera + voice + Pet stay alive
+  // 8. Browser native "Stop sharing" -> screen track ends, empty-audio clear sent, camera & voice & Pet stay alive
+  const clearsBeforeStopScreen = (await obs()).clear_events.length;
   await page.evaluate(() => {
     const track = window.__visualTest.screenTracks.at(-1);
     track.stop();
@@ -267,8 +286,13 @@ async page => {
   if (await page.locator('#private-call-dialog video[data-visual-source="camera"]').count() !== 1) {
     throw Error("Browser stop sharing inadvertently stopped camera");
   }
+  await waitForObs(
+    data => data.clear_events.length > clearsBeforeStopScreen,
+    "empty-audio clear after browser stop sharing"
+  );
 
-  // 9. Camera device disconnected -> camera track ends, voice + Pet stay alive
+  // 9. Camera device disconnect -> camera track ends, empty-audio clear sent, voice & Pet stay alive
+  const clearsBeforeCamDisconnect = (await obs()).clear_events.length;
   await page.evaluate(() => {
     const track = window.__visualTest.cameraTracks.at(-1);
     track.stop();
@@ -276,19 +300,23 @@ async page => {
   });
   await page.locator('#private-call-dialog video[data-visual-source="camera"]').waitFor({ state: "detached" });
   await page.locator("#private-call-visual-status").filter({ hasText: /画面已停止/ }).waitFor();
+  await waitForObs(
+    data => data.clear_events.length > clearsBeforeCamDisconnect && data.last_cached_frame === null,
+    "empty-audio clear after camera disconnect"
+  );
 
   // 10. Camera permission denied -> clear message, call & voice stay alive
   await page.evaluate(() => { window.__visualTest.denyNextCamera = true; });
   await page.locator("#private-call-camera-toggle").click();
   await page.locator("#private-call-visual-status").filter({ hasText: /未获权限/ }).waitFor();
-  if (!await page.evaluate(() => window.__visualTest.audioTracks[0].readyState === "live")) {
+  if (!await page.evaluate(() => window.__visualTest.audioTracks.at(-1).readyState === "live")) {
     throw Error("Camera permission denial broke active microphone stream");
   }
 
-  // 11. Post-stop stale frame protection:
-  //     a) Verify server cached frame is cleared (None) and NO new frames arrive after stop
-  //     b) Stimulate a late response tagged with the OLD visual_epoch -> MUST be dropped before playback!
-  //     c) Stimulate a post-stop user question -> server confirms last_cached_frame === null
+  // 11. Post-stop stale-frame & late-response-ID verification:
+  //     a) Zero new frames sent after stop, server cached frame is null
+  //     b) Late audio/transcript chunks for the cancelled visual response_id are DROPPED before playback
+  //     c) Post-stop user question confirms last_cached_frame === null and plays cleanly
   const framesAtStop = (await obs()).received_frames.length;
   await page.waitForTimeout(1600);
   const obsPostStop = await obs();
@@ -299,17 +327,17 @@ async page => {
     throw Error("Server cached frame was not cleared after stopping all visual sources");
   }
 
+  const playedBeforeStale = obsPostStop.played_by_response[obsPostStop.last_visual_response_id] || 0;
   const staleStim = await (await page.request.post(`${fixtureOrigin}/stimulus/late_stale_visual`, {
-    data: { visual_epoch: epochBeforeStop },
     failOnStatusCode: true,
   })).json();
   await page.waitForTimeout(800);
   const obsAfterStale = await obs();
-  if (obsAfterStale.played_by_response[staleStim.response_id]) {
-    throw Error("Stale visual response from old visual_epoch was played!");
+  if ((obsAfterStale.played_by_response[staleStim.response_id] || 0) > playedBeforeStale) {
+    throw Error("Late audio for cancelled visual response_id was played!");
   }
   if (await page.locator("#private-call-live-subtitle").count() !== 0) {
-    throw Error("Stale visual response rendered a subtitle!");
+    throw Error("Late subtitle for cancelled visual response_id rendered!");
   }
 
   const postStopQ = await (await page.request.post(`${fixtureOrigin}/stimulus/post_stop_question`, {
@@ -320,7 +348,7 @@ async page => {
   }
   await page.locator("#private-call-live-subtitle").filter({ hasText: "现在没有看到共享画面。" }).waitFor({ timeout: 6000 });
 
-  // 12. Hangup -> releases all tracks, closes AudioContext, updates backend state to ended
+  // 12. Hangup -> releases all tracks, closes AudioContext, persists ended state across reload
   await page.getByRole("button", { name: "挂断" }).click();
   await page.waitForFunction(() =>
     window.__visualTest.audioTracks.every(t => t.readyState === "ended") &&
@@ -329,7 +357,6 @@ async page => {
     window.__visualTest.callContexts.every(c => c.state === "closed")
   );
 
-  // Wait for best-effort end call sync and reload page to verify persistence
   await page.waitForTimeout(400);
   await page.reload();
   await page.getByRole("button", { name: "私有语音通话" }).waitFor();
@@ -339,17 +366,23 @@ async page => {
   }
 
   const finalObs = await obs();
+  if (finalObs.protocol_violations.length !== 0) {
+    throw Error("Protocol violations detected: " + JSON.stringify(finalObs.protocol_violations));
+  }
   return {
     ok: true,
     call_id: activeCallId,
     rejected_call_id: req1.call.call_id,
+    legacy_gateway_blocked_sharing: true,
+    combined_video_source_stable: combinedKeys.size === 1 && obsBoth.source_switches.length === 0,
     decoded_colors: [...new Set(finalObs.received_frames.map(f => f.color))],
     received_frame_count: finalObs.received_frames.length,
     clear_events_count: finalObs.clear_events.length,
     visual_triggers_count: finalObs.visual_triggers.length,
     interrupts: finalObs.interrupts,
+    protocol_violations: finalObs.protocol_violations,
     proactive_subtitle: subtitleText,
-    stale_response_dropped: !finalObs.played_by_response[staleStim.response_id],
+    stale_response_dropped: (obsAfterStale.played_by_response[staleStim.response_id] || 0) === playedBeforeStale,
     post_stop_cached_frame: postStopQ.cached_frame,
     final_call_state: finalCall.state,
   };
