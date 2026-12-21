@@ -324,6 +324,7 @@ def status(svc):
         "character_version": character_version,
         "policy": control | pub_limits,
         "settings": svc.policy(),
+        "autonomous_window": svc.operations.autonomous_window_status(),
         "effective_settings": svc.effective(),
         "permissions": svc.permissions(),
         "base": {
@@ -419,7 +420,7 @@ async def configure(svc, data, *, scope: ControlScope | None = None):
                 if value != current_base.get(key):
                     t2_persistent[key] = value
                 continue
-            if key in {"trusted_uids", "social_graph_sync_enabled"}:
+            if key in {"trusted_uids", "social_graph_sync_enabled", "autonomous_window"}:
                 if scope == "session":
                     raise ValueError(f"{key} 仅支持持久设置，不支持临时覆盖")
                 if value != current_base.get(key):
@@ -461,6 +462,7 @@ async def configure(svc, data, *, scope: ControlScope | None = None):
     svc.interactions_changed.set()
     svc.notification_schedule.set()
     svc.sends.changed.set()
+    svc.schedules.notify_admission_change()
     return svc.status()
 
 
@@ -637,7 +639,7 @@ async def _probe_inputs(svc, *, for_automation):
         for name in sorted(required)
         if not callable(getattr(svc.adapter, name, None))
     )
-    if video and svc.account and not svc.blockers:
+    if video and svc.account and not svc.blockers and (not for_automation or svc.operations.autonomous_window_open()):
         try:
             await svc.probe_discovery(config)
         except ValueError as error:
@@ -787,12 +789,14 @@ async def set_enabled(svc, enabled, *, guard=None):
 
 async def stop(svc, *, emergency=False):
     """Gracefully drain or emergency-halt active Discovery and Inbox operations."""
+    svc.store.set("operation_stop_requested", True)
     if emergency or svc.closed:
         await svc._abort_operations(emergency=emergency)
     elif not svc.operations.draining:
         svc.control_generation += 1
         if svc.operations.policy()["enabled"] and not svc.operations.starting:
             svc.operations.draining = True
+            svc.schedules.on_manual_stop(emergency=emergency)
             svc.event_changed.set()
             svc.sends.changed.set()
             admitted = tuple(task for identity, task in svc.active.items() if not svc.repo.round(identity)["preview"])
@@ -891,13 +895,22 @@ async def abort_operations(svc, *, emergency=False):
 
 
 async def open_service(svc):
-    """Recover persisted state, enforce cold-start standby, and launch runners."""
+    """Recover persisted state and resume only the same authorized account and character."""
     svc.closed = False
     svc.started_at = time.time()
     svc.repo.recover()
-    saved_policy = svc.store.get("operations_policy", {})
-    if saved_policy.get("enabled"):
-        svc.store.set("operations_policy", saved_policy | {"enabled": False})
+    saved_policy = svc.operations.policy()
+    if saved_policy["enabled"] and not saved_policy["emergency"]:
+        try:
+            await svc.preflight(for_automation=True)
+            binding = (str(saved_policy["account_id"]), saved_policy["character_id"], saved_policy["character_version"])
+            current = (str(svc.account), svc.runtime.character["id"], svc.runtime.character["version"])
+            if svc.blockers or binding != current:
+                raise ValueError("保存的运营账号或角色授权未通过核验")
+            await svc.messages.resume_pending()
+        except Exception as error:
+            svc.operations.configure({"enabled": False})
+            svc.last_error = public_error(error)
     for record in svc.store.all("SELECT key FROM kv WHERE key LIKE 'browsing_discovery_pending:%'"):
         svc.store.set(record["key"], False)
     svc.operations.claims.cleanup_stale()
@@ -913,6 +926,7 @@ async def open_service(svc):
 async def close_service(svc):
     """Stop all background runners cleanly and release evidence resources."""
     svc.closed = True
+    svc.operations.draining = True
     if svc.drain_task is not None:
         svc.drain_task.cancel()
     await svc.schedules.close()
@@ -920,12 +934,12 @@ async def close_service(svc):
     await svc.inbox_runner.stop()
     await svc.sends.close()
     svc.loop = svc.poller = svc.interaction_worker = None
-    await svc.stop()
     await svc.evidence.close()
     for task in list(svc.active.values()):
         task.cancel()
     if svc.active:
         await asyncio.gather(*svc.active.values(), return_exceptions=True)
+    svc.operations.draining = False
     svc.operations.claims.cleanup_stale()
     svc.changed.set()
     svc.interactions_changed.set()

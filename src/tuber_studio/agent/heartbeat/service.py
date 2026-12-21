@@ -536,6 +536,13 @@ class HeartbeatService:
             char = self._current_character()
             char_id = str(char.get("id") or "")
             account_id = str(snap.get("account_id") or "")
+            operations = getattr(self.runtime, "operations", None)
+            if callable(getattr(operations, "autonomous_window_open", None)) and (
+                not operations.accepting_work or not operations.autonomous_window_open(now=now)
+            ):
+                contacts = await self.owner_contact.tick_owner_contacts(now=now, account_id=account_id, character_id=char_id)
+                return {"ok": True, "tick_at": now, "emitted": 0, "suppressed": [], "pulse": None,
+                        "rate_limited": "autonomous_window_closed", "owner_contact": contacts}
             result = await self._execute_tick_body(
                 policy=policy, now=now, snap=snap, char=char, char_id=char_id,
                 account_id=account_id, force_brief=force_brief, bypass_cooldown=bypass_cooldown,

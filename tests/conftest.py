@@ -60,6 +60,8 @@ def settings(tmp_path, monkeypatch):
 def store(settings):
     seeds = json.loads((ROOT / "config/characters.json").read_text(encoding="utf-8"))
     value = Store(settings.runtime / "test.sqlite3", seeds, migrations=STARTUP_MIGRATIONS)
+    # Workflow fixtures have unrestricted hours; window-specific tests use real daily bounds.
+    value.set("browsing_policy", {"autonomous_window": {"enabled": False}})
     yield value
     value.close()
 

@@ -186,7 +186,9 @@ class OperationCloseouts:
 
     def _due(self, row, now):
         video_at = self._video_ready_at(row)
-        return self._dynamic_due(row, now) or (video_at is not None and now >= video_at)
+        window_open = self.service.operations.autonomous_window_open(now=now)
+        video_allowed = window_open or row["video_requested"] or row["video_status"] in {"submitted", "publish_uncertain"}
+        return (window_open and self._dynamic_due(row, now)) or (video_allowed and video_at is not None and now >= video_at)
 
     def next_delay(self, now):
         if self._worker and not self._worker.done() or self.service.operations.draining:
@@ -194,10 +196,11 @@ class OperationCloseouts:
         if self.service.operations.policy()["emergency"]:
             return None
         times = []
+        window_open = self.service.operations.autonomous_window_open(now=now)
         for row in self._pending():
-            if row["dynamic_status"] == "pending":
+            if window_open and row["dynamic_status"] == "pending":
                 times.append(row["dynamic_retry_at"])
-            if (video_at := self._video_ready_at(row)) is not None:
+            if (window_open or row["video_requested"] or row["video_status"] in {"submitted", "publish_uncertain"}) and (video_at := self._video_ready_at(row)) is not None:
                 times.append(video_at)
         return max(0.0, min(times) - now) if times else None
 
@@ -206,6 +209,13 @@ class OperationCloseouts:
             return
         if self.service.operations.policy()["emergency"]:
             return
+        if not self.service.operations.autonomous_window_open(now=now):
+            # A scheduled public closeout cannot acquire new autonomous work after cutoff.
+            # Keep any created draft accessible for review and do not retry yesterday's closeout.
+            for row in self._pending():
+                if row["dynamic_status"] == "pending" and self._dynamic_due(row, now):
+                    self._save(row["id"], dynamic_status="review" if row["dynamic_id"] else "skipped",
+                               dynamic_retry_at=0, dynamic_error="每日自主运营窗口已经结束")
         rows = [row for row in self._pending() if self._due(row, now)]
         if rows:
             self._worker = asyncio.create_task(self._run(rows, now))
@@ -229,6 +239,8 @@ class OperationCloseouts:
         ):
             raise ValueError("收尾任务的账号或角色版本已变化")
         if writing:
+            if not self.service.operations.autonomous_window_open():
+                raise ValueError("每日自主运营窗口结束，收尾草稿保留审核")
             self.service.operations.assert_review_writable(account)
         return char
 
@@ -257,7 +269,7 @@ class OperationCloseouts:
 
         for row in rows:
             config = OperationCloseoutConfig.model_validate_json(row["config"])
-            if self._dynamic_due(row, clock()):
+            if self.service.operations.autonomous_window_open(now=clock()) and self._dynamic_due(row, clock()):
                 await self._dynamic(row, config, clock)
             if row["video_status"] in _VIDEO_WAITING:
                 await self._video(self._row(row["id"]), config, clock)
@@ -299,7 +311,8 @@ class OperationCloseouts:
                 self._save(row["id"], dynamic_status="skipped", dynamic_error=None, dynamic_retry_at=0)
                 return
             self._save(row["id"], dynamic_id=draft["id"])
-            if config.dynamic_mode == "automatic" and draft["status"] in {"pending_review", "approved"}:
+            if (config.dynamic_mode == "automatic" and self.service.operations.autonomous_window_open(now=clock())
+                    and draft["status"] in {"pending_review", "approved"}):
                 draft = await dynamics.publish_schedule_closeout(draft, lambda: self._guard(row, writing=True))
             state = {"published": "published", "publish_uncertain": "uncertain", "publish_failed": "failed",
                      "rejected": "rejected"}.get(draft["status"], "review")
@@ -351,6 +364,8 @@ class OperationCloseouts:
             return
 
         manual = bool(row["video_requested"])
+        if not manual and not self.service.operations.autonomous_window_open(now=clock()):
+            return
         if not manual and clock() >= row["video_end_at"]:
             self._save(row["id"], video_status="window_missed", video_error="制作与自动投稿时段已结束")
             return

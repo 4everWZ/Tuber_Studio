@@ -367,6 +367,11 @@ class OwnerContactService:
         character_id: str | None = None, owner_id: str | None = None, now: float | None = None,
     ) -> tuple[bool, str]:
         current = float(self._clock()) if now is None else float(now)
+        operations = getattr(self.runtime, "operations", None)
+        if callable(getattr(operations, "autonomous_window_open", None)) and (
+            not operations.accepting_work or not operations.autonomous_window_open(now=current)
+        ):
+            return False, "autonomous_window_closed"
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         tz = self._business_tz()
         bounds = day_bounds(tz, datetime.fromtimestamp(current, ZoneInfo(tz)).date())
@@ -461,6 +466,10 @@ class OwnerContactService:
         ops = getattr(self.runtime, "operations", None)
         if ops is not None and callable(getattr(ops, "policy", None)) and ops.policy().get("emergency") and req.kind != "urgent_fault":
             return PreSendCheck(allowed=False, status="unavailable", reason="紧急停止中，暂不发起主动联系")
+        if req.kind in {"daily_share", "urgent_fault"} and callable(getattr(ops, "autonomous_window_open", None)) and (
+            not ops.accepting_work or not ops.autonomous_window_open(now=current)
+        ):
+            return PreSendCheck(allowed=False, status="cancelled", reason="自主运营窗口关闭，取消旧主动联系")
         if self.store.get("browsing_review_session", {}).get("state") in {"starting", "running"}:
             return PreSendCheck(allowed=False, status="unavailable", reason="验收期间不对外发起主动联系")
 

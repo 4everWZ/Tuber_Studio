@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 
-from ....core.identity import runtime_identity
+from ....core.identity import runtime_identity, owner_uids
 from ....core.models import content_hash
 from ....infra.inference.providers import public_error
 from .models import ConversationWindow, MessageInputChanged
@@ -34,6 +34,7 @@ class DirectMessagesWindowingMixin:
                           MIN(received_at) OVER (PARTITION BY platform,platform_user_id) AS waiting_since,
                           ROW_NUMBER() OVER (PARTITION BY platform,platform_user_id ORDER BY sequence DESC,sent_at DESC,id DESC) AS rank
                    FROM dm_user_inbox i WHERE account_id=? AND character_id=? AND sent_at>=?
+                   AND (? OR platform_user_id IN (SELECT value FROM json_each(?)))
                    AND NOT EXISTS (SELECT 1 FROM dm_incoming_settlements s WHERE s.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_draft_coverage k WHERE k.incoming_id=i.id)
                    AND NOT EXISTS (SELECT 1 FROM dm_drafts own WHERE own.account_id=i.account_id
@@ -52,6 +53,8 @@ class DirectMessagesWindowingMixin:
                 account_id,
                 self.runtime.character["id"],
                 cutoff,
+                self.operations.autonomous_window_open(),
+                json.dumps(owner_uids(self.runtime.character)),
                 account_id,
                 self.runtime.character["id"],
                 self.runtime.character["version"],
@@ -358,13 +361,15 @@ class DirectMessagesWindowingMixin:
         while True:
             _, _, identity, automatic = await self.queue.get()
             managed = automatic
+            owner = False
             try:
-                queued = self.store.one("SELECT resume_pending,trigger_source FROM dm_drafts WHERE id=?", (identity,))
+                queued = self.store.one("SELECT resume_pending,trigger_source,source_kind,platform_user_id FROM dm_drafts WHERE id=?", (identity,))
                 managed = automatic or bool(queued and (
                     queued["resume_pending"] or json.loads(queued["trigger_source"] or "{}").get("continuous")
                 ))
                 if managed:
-                    async with self.operations.automatic_work() as admitted:
+                    owner = bool(queued and queued["source_kind"] == "message" and queued["platform_user_id"] in owner_uids(self.runtime.character))
+                    async with self.operations.automatic_work(owner=owner) as admitted:
                         if admitted:
                             await self._generate(identity, automatic)
                         else:
@@ -381,7 +386,8 @@ class DirectMessagesWindowingMixin:
                 if not self.closed:
                     try:
                         retained = self.store.one("SELECT status,resume_pending,next_attempt_at FROM dm_drafts WHERE id=?", (identity,))
-                        can_resume = not managed or self.operations.accepting_work and self._processing_authorized()
+                        can_resume = not managed or (self.operations.accepting_work and self._processing_authorized()
+                            and (owner or self.operations.autonomous_window_open()))
                         if (can_resume and retained and retained["status"] == "queued"
                                 and retained["resume_pending"] and retained["next_attempt_at"] <= time.time()):
                             self._schedule(identity, automatic)

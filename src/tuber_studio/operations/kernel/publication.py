@@ -340,6 +340,7 @@ class IntentPublisher(IntentCreationMixin):
                 account_id=account,
                 character=character,
                 epoch=row["epoch"] if automatic else None,
+                recipient=row["target"].get("recipient"),
             )
 
         segments = [segment for material in materials for segment in self.browsing._segments(material)]
@@ -741,6 +742,7 @@ class IntentPublisher(IntentCreationMixin):
                     account_id=account,
                     character=character,
                     epoch=row["epoch"] if automatic else None,
+                    recipient=row["target"].get("recipient") if channel == "comments" else None,
                 )
                 for key in row["material_keys"]:
                     self.browsing.evidence.load(key, allow_expired=True)

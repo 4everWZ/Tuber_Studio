@@ -7,7 +7,8 @@ from contextlib import nullcontext
 
 import httpx
 
-from ....core.identity import runtime_identity
+from ....core.identity import owner_uids, runtime_identity
+from ....core.activity import ActivityYield
 from ....core.meter import GenerationMeter, budgeted_json, count_json_tokens
 from ....core.models import OperationReply, content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text
@@ -360,6 +361,12 @@ class DirectMessagesDrafterMixin:
                         return await self._generate_owned(identity, automatic)
                 finally:
                     operation_ready_at.reset(ready)
+        except ActivityYield:
+            self.store.execute(
+                "UPDATE dm_drafts SET status='queued',resume_pending=1,next_attempt_at=0 WHERE id=? AND status IN ('queued','generating')",
+                (identity,),
+            )
+            return
         except MessageInputChanged:
             return
         except asyncio.CancelledError:
@@ -500,6 +507,11 @@ class DirectMessagesDrafterMixin:
             "direct" if draft["source_kind"] == "message" and managed else "background"
         ):
             if managed and self.operations.draining:
+                self.store.execute("UPDATE dm_drafts SET resume_pending=1 WHERE id=?", (identity,))
+                return
+            if managed and not self.operations.autonomous_window_open() and not (
+                draft["source_kind"] == "message" and draft["platform_user_id"] in owner_uids(self.runtime.character)
+            ):
                 self.store.execute("UPDATE dm_drafts SET resume_pending=1 WHERE id=?", (identity,))
                 return
             if draft.get("resume_pending") and not self._processing_authorized():
@@ -844,10 +856,18 @@ class DirectMessagesDrafterMixin:
             ):
                 raise ValueError("私信生成期间账号或角色已变化")
 
+        def request_guard():
+            guard()
+            trigger = json.loads(draft.get("trigger_source") or "{}")
+            if (draft.get("resume_pending") or trigger.get("continuous")) and not self.operations.autonomous_window_open() and not (
+                draft["source_kind"] == "message" and draft["platform_user_id"] in owner_uids(character)
+            ):
+                raise ActivityYield("每日自主运营窗口结束，私信生成进度已保留")
+
         async def count_tokens(messages):
             return await count_json_tokens(self.runtime.operation_llm, messages, schema, max_tokens=maximum)
 
-        with model_request_guard(guard):
+        with model_request_guard(request_guard):
             messages = await self.runtime.operation_context.prepare(
                 scope, character, event, relationship, "direct_message", output_tokens=maximum,
                 daily_memory_enabled=projection.enabled, evidence=None if projection.enabled else {},

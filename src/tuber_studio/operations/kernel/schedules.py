@@ -35,6 +35,7 @@ class OperationSchedules:
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._stopping_from_schedule = False
+        self._window_open = None
         self.register_review = None
         self.review_ready = None
         self.store.db.executescript(
@@ -110,6 +111,10 @@ class OperationSchedules:
         now = time.time() if now is None else float(now)
         rows = self.store.all("SELECT * FROM operation_schedules WHERE enabled=1")
         nearest = self.closeouts.next_delay(now)
+        transition = self.service.operations.autonomous_window_status(now=now)["next_transition_at"]
+        if transition is not None:
+            seconds = max(0.0, transition - now)
+            nearest = seconds if nearest is None else min(nearest, seconds)
         for row in rows:
             candidates: list[float] = []
             if row["kind"] in {"duration", "once_window"}:
@@ -246,6 +251,10 @@ class OperationSchedules:
         sends = getattr(self.service, "sends", None)
         if sends is not None and getattr(sends, "changed", None) is not None:
             sends.changed.set()
+        for channel in ("messages", "dynamics"):
+            service = getattr(self.service, channel, None)
+            if service is not None and getattr(service, "changed", None) is not None:
+                service.changed.set()
 
     def _build_schedule_patch(
         self,
@@ -640,6 +649,10 @@ class OperationSchedules:
     async def tick(self, *, now: float | None = None) -> dict:
         """Advance expired and due schedules against wall-clock `now`."""
         now = time.time() if now is None else float(now)
+        window_open = self.service.operations.autonomous_window_open(now=now)
+        if self._window_open != window_open:
+            self._window_open = window_open
+            self.notify_admission_change()
         expired_ids: list[str] = []
         ended_rows: list[dict] = []
         due_rows: list[tuple[dict, str, float, float]] = []

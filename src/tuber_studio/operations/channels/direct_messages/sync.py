@@ -166,7 +166,7 @@ class DirectMessagesSyncMixin:
             if self.operations.accepting_work and policy["enabled"] and policy["auto_poll"] and time.monotonic() >= poll_at:
                 poll_at = time.monotonic() + policy["poll_interval_seconds"]
                 try:
-                    async with self.operations.automatic_work() as admitted:
+                    async with self.operations.automatic_work(receiving=True) as admitted:
                         if admitted:
                             await self.sync(automatic=True)
                 except Exception as error:

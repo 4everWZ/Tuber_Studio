@@ -8,6 +8,7 @@ from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from ...core.models import InteractionSignals, PublicMentionRequest, StrictModel, tool_function
 from ...core.text import validate_operation_text
+from .autonomous_window import AutonomousWindow
 
 PENDING_IMAGE_STATES = ("queued", "deciding", "submitting", "running")
 
@@ -108,6 +109,7 @@ class BrowsingPolicy(StrictModel):
     max_replies_per_video: int = Field(default=2, ge=0)
     daily_watch_limit: int = Field(default=0, ge=0)
     business_timezone: str = "Asia/Taipei"
+    autonomous_window: AutonomousWindow = Field(default_factory=AutonomousWindow)
     auto_downgrade_on_error: bool = True
     mentions_enabled: bool = False
     mention_reply_enabled: bool = False
