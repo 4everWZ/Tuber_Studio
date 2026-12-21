@@ -981,7 +981,7 @@ def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double
             "proactive_contact_enabled": True,
         })
         hb.owner_contact.register_channel_bridge(bridge)
-        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+        bridge.preferred = "qq"
 
         # 1. Production tick with hot_topic routes ONLY to preferred QQ (0 Chat on_pulse -> zero double-send).
         snap1 = _make_snapshot(hot_topics=[{"bvid": "BV1prod1", "title": "测试视频话题一", "tags": ["测试"], "popular": False, "summary": "挺有趣的体验"}])
@@ -1025,7 +1025,7 @@ def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double
 
         # 5. Switch preferred back to Chat (with default adapter) -> single Chat on_pulse, zero double-send.
         hb.owner_contact.register_channel_bridge(None)
-        hb.owner_contact.set_preferred_channel("chat", now=clock_now[0])
+        bridge.preferred = "chat"
         brief_reply[0] = "切回工坊聊聊这个新话题。"
         clock_now[0] += 180
         snap4 = _make_snapshot(hot_topics=[{"bvid": "BV1prod4", "title": "测试视频话题四", "tags": ["测试"], "popular": True}])
@@ -1035,7 +1035,7 @@ def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double
 
         # 6. Disabled (proactive_contact_enabled=False): preserves legacy direct Chat on_pulse even if preferred=qq.
         hb.owner_contact.register_channel_bridge(bridge)
-        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+        bridge.preferred = "qq"
         hb.configure({"proactive_contact_enabled": False, "max_unreplied_pulses": 0})
         clock_now[0] += 180
         snap5 = _make_snapshot(hot_topics=[{"bvid": "BV1prod5", "title": "测试视频话题五", "tags": ["测试"], "popular": True}])
@@ -1076,7 +1076,7 @@ def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default
         runtime.heartbeat = hb
         runtime.owner_contact = hb.owner_contact
         hb.owner_contact.register_channel_bridge(bridge)
-        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+        bridge.preferred = "qq"
 
         # 1. With proactive_contact_enabled=False, real Chat arrangement creates task ONLY (0 commitments).
         hb.configure({"proactive_contact_enabled": False, "quiet_hours_start": "", "quiet_hours_end": ""})
