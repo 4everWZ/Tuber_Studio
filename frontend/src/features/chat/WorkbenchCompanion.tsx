@@ -10,8 +10,10 @@ import { isCompletedChatDelivery } from "./chatDelivery";
 import { CompanionContext, type ChatEventListener, type CompanionContextValue } from "./CompanionContext";
 import { LocalPetPackage, type LocalPetPackageState } from "./LocalPetPackage";
 import type { PetFrame } from "./LocalPetCanvas";
+import { IncomingCallBanner } from "./call/IncomingCallBanner";
 import { PrivateCallSurface } from "./call/PrivateCallSurface";
 import { PRIVATE_SPEECH_RMS_THRESHOLD } from "./call/PrivatePlayback";
+import { useIncomingCalls } from "./call/useIncomingCalls";
 import { usePrivateCallSession } from "./call/usePrivateCallSession";
 import { usePetWardrobe } from "./usePetWardrobe";
 import { useWorkbenchChatEvents } from "./useWorkbenchChatEvents";
@@ -187,12 +189,27 @@ export function WorkbenchCompanion({ children, chatVisible, routeKey = "", accou
   const notifyChatChanged = useCallback(() => {
     document.dispatchEvent(new Event("operator-chat-changed"));
   }, []);
+  const characterKey = JSON.stringify([owner, character?.character_id, character?.character_version]);
   const call = usePrivateCallSession({
     active: Boolean(character),
-    characterKey: JSON.stringify([owner, character?.character_id, character?.character_version]),
+    characterKey,
     latestTurnRequestId: character ? identity?.latestTurnRequestId : undefined,
     onChatChanged: notifyChatChanged,
   });
+  const incoming = useIncomingCalls({
+    active: Boolean(character),
+    characterKey,
+    onUnauthorized,
+  });
+  const handleAcceptIncoming = useCallback(async (record: { call_id: string }) => {
+    const answered = await incoming.acceptRinging(record.call_id);
+    if (answered) {
+      call.answerIncomingCall(answered);
+    }
+  }, [call, incoming]);
+  const handleRejectIncoming = useCallback((record: { call_id: string }) => {
+    void incoming.rejectRinging(record.call_id);
+  }, [incoming]);
   const setChatActivity = useCallback<CompanionContextValue["setChatActivity"]>((activity) => {
     chatActivity.current = activity;
   }, []);
@@ -237,6 +254,17 @@ export function WorkbenchCompanion({ children, chatVisible, routeKey = "", accou
           <button type="button" onClick={call.openDialog}>私有语音通话</button>
         )}
       </aside>
+      {incoming.ringing && !call.inCall && (
+        <IncomingCallBanner
+          call={incoming.ringing}
+          characterName={call.availability?.character || status?.character?.name || undefined}
+          remainingSeconds={incoming.remainingSeconds}
+          busyAction={incoming.busyAction}
+          errorText={incoming.errorText}
+          onAccept={(record) => void handleAcceptIncoming(record)}
+          onReject={handleRejectIncoming}
+        />
+      )}
       <PrivateCallSurface callSession={call} setPetSlotEl={setAudioSlot} />
       {createPortal(
         character?.character_id === DAFEIYU_PET_CHARACTER_ID ? (

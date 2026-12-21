@@ -421,6 +421,7 @@ export interface PrivateCallTicket {
   socket: string;
   ticket: string;
   call_scope: string;
+  call_id?: string | null;
   character: string;
   voice: {
     id: string;
@@ -443,6 +444,66 @@ export interface PrivateCallTicket {
     fallback?: string | null;
   } | null;
   instructions: string;
+}
+
+export interface PrivateCallMediaSlot {
+  enabled: boolean;
+  state: "off" | "requesting" | "live" | "stopped" | "denied" | "disconnected" | "error";
+  source_id?: string | null;
+  label: string;
+  epoch: number;
+  updated_at: number;
+  reason: string;
+}
+
+export interface PrivateCallActiveMedia {
+  audio: boolean;
+  camera: PrivateCallMediaSlot;
+  screen: PrivateCallMediaSlot;
+  active_visual_source?: "camera" | "screen" | "both" | null;
+}
+
+export interface PrivateCallReceipts {
+  accepted_at: number;
+  delivered_at?: number | null;
+  responded_at?: number | null;
+  response?: string | null;
+  ended_at?: number | null;
+  end_reason?: string | null;
+  matter_completed_at?: number | null;
+  matter_outcome?: string | null;
+}
+
+export interface PrivateCallRecord {
+  call_id: string;
+  request_id: string;
+  account_id: string;
+  character_id: string;
+  auth_version: string;
+  channel: string;
+  call_type: string;
+  direction: "incoming" | "outgoing";
+  state: "ringing" | "active" | "rejected" | "missed" | "ended" | "cancelled";
+  reason: string;
+  topic: string;
+  related_item?: Record<string, unknown> | null;
+  preferred_session?: string | null;
+  origin_session?: string | null;
+  requested_media: Array<"audio" | "camera" | "screen">;
+  active_media: PrivateCallActiveMedia;
+  media_epoch: number;
+  receipts: PrivateCallReceipts;
+  expires_at?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PrivateCallSnapshot {
+  ringing: PrivateCallRecord | null;
+  active: PrivateCallRecord | null;
+  recent: PrivateCallRecord[];
+  policy: components["schemas"]["PrivateCallPolicy"];
+  auth_version: string;
 }
 
 export interface PrivateCallWorkTask {

@@ -10,6 +10,76 @@ import {
   type TranscriptReviewConfig,
 } from "./TranscriptReviewPanel";
 import { CALL_WORK_STATUS_LABELS } from "./useCallWork";
+import type { SilentVisualMode, VisualCoordinatorSnapshot } from "./visualCoordinator";
+
+function VisualStreamPreview({
+  source,
+  label,
+  stream,
+}: {
+  source: "camera" | "screen";
+  label: string;
+  stream: MediaStream;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    void el.play().catch(() => {});
+    return () => {
+      el.pause();
+      el.srcObject = null;
+    };
+  }, [stream]);
+  return (
+    <figure style={{ margin: 0 }}>
+      <video
+        ref={ref}
+        data-visual-source={source}
+        muted
+        playsInline
+        autoPlay
+        width={180}
+        aria-label={source === "camera" ? `摄像头预览：${label}` : `屏幕共享预览：${label}`}
+      />
+      <figcaption style={{ fontSize: "0.78rem" }}>
+        {source === "camera" ? "摄像头" : "屏幕共享"} · {label}
+      </figcaption>
+    </figure>
+  );
+}
+
+const VISUAL_STATUS_LABELS: Record<string, string> = {
+  off: "未开启",
+  requesting: "等待授权…",
+  live: "采集中",
+  stopped: "已停止",
+  denied: "未获权限",
+  disconnected: "设备已断开",
+  error: "采集异常",
+};
+
+function describeVisualStatus(state: VisualCoordinatorSnapshot): string {
+  const parts: string[] = [];
+  if (state.camera.status !== "off") {
+    const label = state.camera.label ? `（${state.camera.label}）` : "";
+    const detail = state.camera.lastError ? ` · ${state.camera.lastError}` : "";
+    parts.push(`摄像头：${VISUAL_STATUS_LABELS[state.camera.status] ?? state.camera.status}${label}${detail}`);
+  }
+  if (state.screen.status !== "off") {
+    const label = state.screen.label ? `（${state.screen.label}）` : "";
+    const detail = state.screen.lastError ? ` · ${state.screen.lastError}` : "";
+    parts.push(`屏幕共享：${VISUAL_STATUS_LABELS[state.screen.status] ?? state.screen.status}${label}${detail}`);
+  }
+  if (!parts.length) {
+    return "摄像头与屏幕共享默认关闭，需由你手动开启。";
+  }
+  if (!state.hasLiveVisual) {
+    return `${parts.join("；")}。画面已停止，不会继续发送旧画面。`;
+  }
+  return parts.join("；");
+}
 
 // The call controls stay mounted across routes. Only a delivered answer needs
 // the Markdown renderer shared with the chat page.
@@ -32,6 +102,7 @@ export interface PrivateCallDialogProps {
   temporary: boolean;
   onTemporaryChange: (checked: boolean) => void;
   spoken?: string[];
+  liveSubtitle?: string;
   receiptError?: boolean;
   canContinue?: boolean;
   continuing?: boolean;
@@ -46,6 +117,14 @@ export interface PrivateCallDialogProps {
   statusText: string;
   muted: boolean;
   showMute: boolean;
+  silentVisualMode?: SilentVisualMode;
+  onSilentVisualModeChange?: (mode: SilentVisualMode) => void;
+  visualState?: VisualCoordinatorSnapshot;
+  cameraStream?: MediaStream | null;
+  screenStream?: MediaStream | null;
+  onToggleCamera?: () => void;
+  onToggleScreen?: () => void;
+  onSwitchScreen?: () => void;
   avatarProfilesOffered: boolean;
   selectedProfile: string;
   onSelectedProfileChange: (profile: string) => void;
@@ -80,6 +159,7 @@ export function PrivateCallDialog({
   temporary,
   onTemporaryChange,
   spoken = [],
+  liveSubtitle = "",
   receiptError,
   canContinue,
   continuing,
@@ -94,6 +174,14 @@ export function PrivateCallDialog({
   statusText,
   muted,
   showMute,
+  silentVisualMode = "proactive",
+  onSilentVisualModeChange,
+  visualState,
+  cameraStream = null,
+  screenStream = null,
+  onToggleCamera,
+  onToggleScreen,
+  onSwitchScreen,
   avatarProfilesOffered,
   selectedProfile,
   onSelectedProfileChange,
@@ -283,6 +371,89 @@ export function PrivateCallDialog({
       <p id="private-call-state" role="status">
         {statusText}
       </p>
+
+      {inCall && liveSubtitle && (
+        <p id="private-call-live-subtitle" role="status" aria-live="polite">
+          {liveSubtitle}
+        </p>
+      )}
+
+      {inCall && callReady && visualState && (
+        <section id="private-call-visual-controls" aria-label="通话画面来源">
+          <div className="actions">
+            <button
+              id="private-call-camera-toggle"
+              type="button"
+              aria-pressed={visualState.camera.enabled}
+              disabled={visualState.camera.status === "requesting"}
+              onClick={onToggleCamera}
+            >
+              {visualState.camera.enabled ? "停止摄像头" : "开启摄像头"}
+            </button>
+            <button
+              id="private-call-screen-toggle"
+              type="button"
+              aria-pressed={visualState.screen.enabled}
+              disabled={visualState.screen.status === "requesting"}
+              onClick={onToggleScreen}
+            >
+              {visualState.screen.enabled ? "停止共享屏幕" : "共享屏幕"}
+            </button>
+            {visualState.screen.enabled && (
+              <button
+                id="private-call-screen-switch"
+                type="button"
+                disabled={visualState.screen.status === "requesting"}
+                onClick={onSwitchScreen}
+              >
+                切换共享窗口
+              </button>
+            )}
+            <button
+              id="private-call-interrupt"
+              type="button"
+              onClick={onInterruptAnswer}
+            >
+              打断当前播报
+            </button>
+          </div>
+          <label className="check-field">
+            <input
+              id="private-call-silent-visual-mode"
+              type="checkbox"
+              checked={silentVisualMode === "proactive"}
+              onChange={(event) =>
+                onSilentVisualModeChange?.(event.target.checked ? "proactive" : "quiet")
+              }
+            />
+            <span>静默时画面明显变化主动开口（取消则保持安静）</span>
+          </label>
+          <p id="private-call-visual-status" role="status">
+            {describeVisualStatus(visualState)}
+          </p>
+          {(cameraStream || screenStream) && (
+            <div
+              id="private-call-visual-previews"
+              style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBlock: "0.35rem" }}
+            >
+              {cameraStream && (
+                <VisualStreamPreview
+                  source="camera"
+                  label={visualState.camera.label || "默认摄像头"}
+                  stream={cameraStream}
+                />
+              )}
+              {screenStream && (
+                <VisualStreamPreview
+                  source="screen"
+                  label={visualState.screen.label || "共享屏幕"}
+                  stream={screenStream}
+                />
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {inCall && !callEphemeral && spoken.length > 0 && (
         <details id="private-call-spoken">
