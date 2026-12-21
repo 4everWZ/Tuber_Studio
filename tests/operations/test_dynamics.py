@@ -48,6 +48,51 @@ class Model:
             )
         if self.hook:
             await self.hook()
+        if "decision" in (schema.get("properties") or {}):
+            if self.output is not None:
+                parsed = json.loads(self.output)
+                if not isinstance(parsed, dict):
+                    return parsed
+                if "decision" in parsed:
+                    return parsed
+                action = parsed.get("action")
+                if action == "post":
+                    return {
+                        "decision": "draft",
+                        "reason": parsed.get("reason") or "分享公开内容",
+                        "source_ids": list(parsed.get("source_ids") or ()),
+                        "angle": parsed.get("reason") or "分享本次想法",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": parsed.get("next_evaluation_seconds", 1800),
+                    }
+                if action in {"wait", "collect", "merge", "shelve"}:
+                    return {
+                        "decision": action,
+                        "reason": parsed.get("reason") or "这次先不发",
+                        "source_ids": list(parsed.get("source_ids") or ()) if action != "wait" else [],
+                        "angle": "",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": parsed.get("next_evaluation_seconds", 1800),
+                    }
+                return parsed
+            if not payload["public_sources"]:
+                return {
+                    "decision": "wait",
+                    "reason": "这次先不发",
+                    "source_ids": [],
+                    "angle": "",
+                    "opening_approach": "",
+                    "next_evaluation_seconds": 1800,
+                }
+            source = next(iter(payload["public_sources"]), {})
+            return {
+                "decision": "draft",
+                "reason": "和大家分享公开的虚构故事",
+                "source_ids": [source["id"]],
+                "angle": "分享公开的虚构故事",
+                "opening_approach": "",
+                "next_evaluation_seconds": 1800,
+            }
         if self.output is None and not payload["public_sources"]:
             return {"action": "wait", "reason": "这次先不发", "content": "", "source_ids": [],
                     "next_evaluation_seconds": 1800}
@@ -438,7 +483,7 @@ async def test_automatic_dynamic_identity_refresh_preserves_automatic_authorizat
         for packet in service.runtime.operation_llm.calls
         if "task" not in json.loads(packet[1]["content"])
     ]
-    assert len(decisions) == 2  # Initial generation and the necessary identity-bound replacement.
+    assert len(decisions) == 3  # Editorial gate + initial draft + identity-bound replacement.
     assert "新名字" in decisions[-1][0]["content"]
 
 
@@ -516,7 +561,7 @@ async def test_autonomous_dynamic_publishes_a_thought_or_story_after_drafting(se
     assert post["sources"] == [] and post["comment_card"] is None
     assert post["status"] == "published"
     assert [text for _, text in service.sent] == [caption]
-    assert len(service.runtime.operation_llm.calls) == 1
+    assert len(service.runtime.operation_llm.calls) == 2
 
 
 @pytest.mark.parametrize(("manual", "with_public"), [(False, False), (True, False), (False, True)])
@@ -674,7 +719,7 @@ async def test_automatic_dynamic_publishes_caption_and_bound_thread_image(servic
     assert decision["status"] == "published"
     assert len(sent) == 1 and sent[0].startswith(caption) and "#reply323449273328" in sent[0]
     requests = [json.loads(call[1]["content"]) for call in service.runtime.operation_llm.calls]
-    assert len([request for request in requests if "character" in request]) == 1
+    assert len([request for request in requests if "character" in request]) == 2
     assert all("sentences" not in request for request in requests)
 
 
@@ -1220,7 +1265,7 @@ async def test_rejected_draft_does_not_remove_its_source_from_the_next_evaluatio
     await service.set_policy({"enabled": True, "auto_publish": False})
     due(service)
     assert (await service.evaluate())["action"] == "post"
-    assert len(service.runtime.operation_llm.calls) == count + 1 and service.sent == []
+    assert len(service.runtime.operation_llm.calls) == count + 2 and service.sent == []
     assert service._post(decision["post_id"])["status"] == "rejected"
 
 

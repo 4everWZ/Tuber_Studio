@@ -180,14 +180,25 @@ async def test_mixed_terminal_response_preserves_draft_without_running_sibling_t
     monkeypatch.setattr(OperationToolSession, "execute", lambda *_: pytest.fail("unexpected sibling tool"))
     monkeypatch.setattr(browsing.sends, "enqueue", lambda *_: pytest.fail("unexpected automatic send"))
     text = "小纸船在水面转了三圈，又回到了起点。"
-    gateway.replies.append({"output": [_call("search_web", query="纸船折法"), _draft(text)]})
+    gateway.replies.extend([
+        {"output": [_choose(
+            "decide_dynamic_editorial",
+            decision="draft",
+            reason="想写小纸船打转的瞬间",
+            source_ids=[],
+            angle="小纸船在水面转圈回到起点",
+            opening_approach="daily_moment",
+            next_evaluation_seconds=1800,
+        )]},
+        {"output": [_call("search_web", query="纸船折法"), _draft(text)]},
+    ])
     decision = await service.evaluate()
     post = service._post(decision["post_id"])
     assert post["status"] == "pending_review" and post["content"] == text
     assert "终稿提交与其他工具同轮返回" in post["error"]
-    (request,) = gateway.generated
-    assert request["parallel_tool_calls"] is False
-    assert request in gateway.measured
+    stage1, request = gateway.generated
+    assert stage1["parallel_tool_calls"] is False and request["parallel_tool_calls"] is False
+    assert stage1 in gateway.measured and request in gateway.measured
 
 
 async def test_capacity_resume_reuses_settled_tool_and_retries_only_incomplete_turn(

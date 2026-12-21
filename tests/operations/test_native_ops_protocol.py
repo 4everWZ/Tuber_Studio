@@ -675,7 +675,27 @@ async def test_dynamics_dual_track_grounded_and_standalone_native_posts(browsing
     captured = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured.append(json.loads(request.content))
+        body = json.loads(request.content)
+        captured.append(body)
+        if any(
+            tool.get("name") == "choose_action"
+            and "decide_dynamic_editorial" in json.dumps(tool, ensure_ascii=False)
+            for tool in (body.get("tools") or ())
+        ):
+            return httpx.Response(200, json={
+                "id": "ed-1", "status": "completed",
+                "output": [{
+                    "type": "function_call", "call_id": "call-ed", "name": "choose_action",
+                    "arguments": json.dumps({"action": {"name": "decide_dynamic_editorial", "arguments": {
+                        "decision": "draft",
+                        "reason": "聊聊刚才的随想" if mode["standalone"] else "聊聊盐水实验细节",
+                        "source_ids": [] if mode["standalone"] else ["src-1"],
+                        "angle": "安静看着水波发呆" if mode["standalone"] else "盐水实验细节",
+                        "opening_approach": "", "next_evaluation_seconds": 1800,
+                    }}}, ensure_ascii=False),
+                }],
+                "usage": {"input_tokens": 80, "output_tokens": 24, "total_tokens": 104},
+            })
         if mode["standalone"]:
             return _resp_msg("dyn_2", "今天安静看着水波发呆了一会儿，原来放空也蛮舒服的。")
         return _resp_msg("dyn_1", f"刚才和 @盐水实验室 聊完《盐水实验》才注意到细节，视频在这里 https://www.bilibili.com/video/{BV}")
@@ -808,6 +828,23 @@ async def test_native_dynamic_preserves_rejected_planning_output_for_review(brow
     calls = []
 
     def handler(request):
+        body = json.loads(request.content)
+        if any(
+            tool.get("name") == "choose_action"
+            and "decide_dynamic_editorial" in json.dumps(tool, ensure_ascii=False)
+            for tool in (body.get("tools") or ())
+        ):
+            return httpx.Response(200, json={
+                "id": "ed-leak", "status": "completed",
+                "output": [{
+                    "type": "function_call", "call_id": "call-ed", "name": "choose_action",
+                    "arguments": json.dumps({"action": {"name": "decide_dynamic_editorial", "arguments": {
+                        "decision": "draft", "reason": "聊聊插件市场", "source_ids": [],
+                        "angle": "聊聊插件市场讨论", "opening_approach": "", "next_evaluation_seconds": 1800,
+                    }}}, ensure_ascii=False),
+                }],
+                "usage": {"input_tokens": 60, "output_tokens": 20, "total_tokens": 80},
+            })
         calls.append(request.url.path)
         return _resp_msg("dynamic-leak", leaked)
 

@@ -74,7 +74,6 @@ from .materials import (
 from .mention_intent import bind_invitations, invitation_options
 from .rhythm import editorial_context
 
-_DEFAULT_RUN_TOOL_SESSION = run_tool_session
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
 DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
@@ -717,14 +716,13 @@ async def evaluate_native_dynamic(
         editorial_plan = None
         stage2_tree, stage2_branch_id = tree, branch.node_id
         stage2_checkpoint = saved_native
-        if run_editorial_gate and run_tool_session is _DEFAULT_RUN_TOOL_SESSION:
+        if run_editorial_gate:
             gate = await run_native_editorial_gate(
                 runtime,
                 tree,
                 branch.node_id,
                 tool_session,
                 public_sources=public_sources,
-                draft_tool_def=draft_tool(),
                 maximum=maximum,
                 default_interval=default_interval,
                 native_checkpoint=saved_native,
@@ -734,9 +732,7 @@ async def evaluate_native_dynamic(
             )
             if gate["status"] == "stop":
                 return gate["payload"]
-            if gate["status"] == "compat_direct":
-                stage2_checkpoint = {"rounds": [gate["seed_round"]]}
-            elif gate.get("editorial") is not None:
+            if gate.get("editorial") is not None:
                 editorial_plan = gate["editorial"]
                 stage2_tree, stage2_branch, _ = build_native_dynamic_input(
                     char,

@@ -126,7 +126,25 @@ async def test_standalone_topic_reconsidered_without_reusing_draft_or_withdrawn_
 
     async def respond(inputs, **kwargs):
         packets.append(inputs)
-        return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "还没想好"}),), "", {})
+        return ResponseTurn(
+            "wait",
+            (
+                FunctionCall(
+                    "ed-wait",
+                    "decide_dynamic_editorial",
+                    {
+                        "decision": "wait",
+                        "reason": "还没想好",
+                        "source_ids": [],
+                        "angle": "",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": 1800,
+                    },
+                ),
+            ),
+            "",
+            {},
+        )
 
     if native:
         service.runtime.operation_responses = SimpleNamespace(create=respond)
@@ -152,7 +170,25 @@ async def test_resume_reconsiders_only_the_original_packet(service):
         packets.append(inputs)
         if len(packets) == 1:
             raise httpx.ConnectError("simulated interruption")
-        return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "等一等"}),), "", {})
+        return ResponseTurn(
+            "wait",
+            (
+                FunctionCall(
+                    "ed-wait",
+                    "decide_dynamic_editorial",
+                    {
+                        "decision": "wait",
+                        "reason": "等一等",
+                        "source_ids": [],
+                        "angle": "",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": 1800,
+                    },
+                ),
+            ),
+            "",
+            {},
+        )
 
     service.runtime.operation_responses = SimpleNamespace(create=respond)
     original = await service.evaluate()
