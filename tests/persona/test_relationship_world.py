@@ -174,3 +174,72 @@ async def test_live_topic_admission_decay_room_isolation_and_no_last_viewer_pena
         assert not rel.live_topic_cue(*scope, account_id="a", now=later)
     finally:
         await runtime.control("stop")
+
+
+def test_cross_session_ordinary_familiarity_no_spam_fading_experiences_and_privacy(store, monkeypatch):
+    rel = Relationships(store)
+    char = store.character()["id"]
+    now = 2_000_000.0
+    monkeypatch.setattr(relationships.time, "time", lambda: now)
+
+    # 1. Same-session spam does NOT equal multiple encounters or pollute account_relations/users
+    for idx in range(20):
+        now += 5
+        rel.observe_live("sess-1", char, "bilibili", "regular-1", "同名水友", f"ev-s1-{idx}", f"今天好开心呀第{idx}句", account_id="900")
+    imp_s1 = rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now)
+    assert imp_s1["distinct_sessions"] == 1
+    assert imp_s1["effective_familiarity"] == 0.0
+    assert rel.live_view("sess-1", char, "bilibili", "regular-1", account_id="900", now=now)["tier"] == "STRANGER"
+    assert not store.all("SELECT * FROM account_relations")
+    assert not store.all("SELECT * FROM users")
+
+    # 2. Distinct sessions build genuine familiarity without any gifts
+    for sess_idx in range(2, 6):
+        rel.clear_live()
+        now += 86400
+        rel.observe_live(
+            f"sess-{sess_idx}", char, "bilibili", "regular-1", "同名水友",
+            f"ev-s{sess_idx}", f"又来看播啦，超喜欢今天这期第{sess_idx}场！", account_id="900",
+        )
+    imp_regular = rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now)
+    assert imp_regular["distinct_sessions"] == 5
+    assert imp_regular["effective_familiarity"] >= 0.45
+    assert imp_regular["band"] == "familiar"
+    assert rel.live_view("sess-5", char, "bilibili", "regular-1", account_id="900", now=now)["tier"] == "ACQUAINTANCE"
+    world_reg = rel.world_view(char, "bilibili", "regular-1", account_id="900", channel="live", now=now)
+    assert world_reg["tier"] == "ACQUAINTANCE"
+    assert any("熟悉" in cue for cue in world_reg["cues"])
+
+    # 3. Same display_name with a different UID stays completely isolated
+    assert rel.live_impression(char, "bilibili", "other-same-name", account_id="900", now=now) == {}
+    assert rel.live_view("sess-5", char, "bilibili", "other-same-name", account_id="900", now=now)["tier"] == "STRANGER"
+
+    # 4. Verifiable meaningful shared experience survives long-absence fading
+    rel.record_live_experience(
+        "sess-5", char, "bilibili", "regular-1",
+        source_id="live_exp:sess-5:win-1", kind="draw_guess_won",
+        summary="同名水友 猜中了谜底「珊瑚灯塔」", account_id="900", now=now,
+    )
+    long_later = now + 95 * 86400
+    imp_faded = rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=long_later)
+    assert imp_faded["faded"] is True
+    assert imp_faded["effective_familiarity"] < 0.12
+    assert imp_faded["band"] == "faded"
+    assert any("珊瑚灯塔" in exp["summary"] for exp in imp_faded["shared_experiences"])
+
+    # 5. Unbind / different account isolates impressions immediately
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="other-acct", now=now) == {}
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="", now=now) == {}
+
+    # 6. Memory switch OFF hides impressions and stops new accumulation
+    store.set(f"memory_preference:900:{char}", {"enabled": False, "revision": 1})
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now) == {}
+    rel.observe_live("sess-6", char, "bilibili", "regular-1", "同名水友", "ev-s6", "记忆关着的时候聊一句", account_id="900")
+    store.set(f"memory_preference:900:{char}", {"enabled": True, "revision": 2})
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now)["distinct_sessions"] == 5
+
+    # 7. Viewer opt-out / forget erases impression and shared experiences permanently
+    rel.apply_audience_opt_out("900", char, "bilibili", "regular-1", enabled=False, source_id="forget-cmd")
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now) == {}
+    rel.apply_audience_opt_out("900", char, "bilibili", "regular-1", enabled=True, source_id="remember-cmd")
+    assert rel.live_impression(char, "bilibili", "regular-1", account_id="900", now=now) == {}
