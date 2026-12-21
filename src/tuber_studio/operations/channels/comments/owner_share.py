@@ -2,8 +2,8 @@
 
 from ....core.channel_plugins import VIDEO_COMMENT_CHANNEL
 from ....core.identity import owner_uids
-from .delivery import read_comment_identity
 from ..mentions import bind_mentions, detect_plain_mentions
+from .delivery import read_comment_identity
 
 
 def _target(browsing, character):

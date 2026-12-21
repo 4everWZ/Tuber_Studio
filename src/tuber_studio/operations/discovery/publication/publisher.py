@@ -20,11 +20,11 @@ from ...channels.attachments.attachments import (
 from ...channels.attachments.usage import record_comment_image
 from ...channels.comments.delivery import submit_delegated_comment
 from ...channels.comments.interaction import dislike_permitted, like_permitted
-from ...channels.comments.owner_share import validate_owner_share, verify_owner_share
 from ...channels.comments.materials import (
     model_comment_materials,
     validate_comment_material_sources,
 )
+from ...channels.comments.owner_share import validate_owner_share, verify_owner_share
 from ...channels.comments.timeline import (
     comment_source,
     comment_thread_context,
