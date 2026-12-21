@@ -474,11 +474,17 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
             raise ValueError(reason)
     if row["status"] == "pending_review" and target.get("interaction_id"):
         source = next((item for item in items if str(item["comment_id"]) == str(target["parent"])), None)
-        if (
-            source is None and not items and verified.get("source")
-            and not target.get("source_event")
-            and not hasattr(publisher.browsing.adapter, "read_video_thread")
-        ):
+        # A notification can return the exact source separately with no surrounding
+        # discussion. Require its fresh target and author/text checks, never a cached body.
+        observed = verified.get("target") or {}
+        exact_notification = (
+            target.get("source_event")
+            and str(verified["source"].get("comment_id")) == str(target["parent"])
+            and str(observed.get("parent")) == str(target["parent"])
+            and str(observed.get("root")) == str(target.get("root"))
+        )
+        direct_read = not target.get("source_event") and not hasattr(publisher.browsing.adapter, "read_video_thread")
+        if source is None and not items and verified.get("source") and (exact_notification or direct_read):
             vsrc = verified["source"]
             saved_src = (target.get("source_discussion") or {}).get("source") or {}
             source = {
