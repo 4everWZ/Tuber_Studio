@@ -283,7 +283,9 @@ function Snapshot() {
   );
 }
 
-export function WorldStatePanel({ scopeKey, homeScope }: { scopeKey: string; homeScope: string }) {
+export function WorldStatePanel({ scopeKey, homeScope, scopeReady }: {
+  scopeKey: string; homeScope: string; scopeReady: boolean;
+}) {
   const [open, setOpen] = useState(() => window.location.hash === "#world-state");
   const [version, reload] = useState(0);
   useEffect(() => {
@@ -309,7 +311,9 @@ export function WorldStatePanel({ scopeKey, homeScope }: { scopeKey: string; hom
         {open ? <button type="button" className="win-btn" onClick={() => reload(version + 1)}>刷新记录</button>
           : <span className="hint">人物关系、记忆授权与系统体验</span>}
       </div>
-      {open && <Snapshot key={scopeKey + "/" + version} />}
+      {open && (scopeReady
+        ? <Snapshot key={scopeKey + "/" + version} />
+        : <p role="status">正在读取角色和记忆设置…</p>)}
     </section>
     </>
   );

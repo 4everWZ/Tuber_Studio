@@ -8035,9 +8035,9 @@ export interface components {
             local_time?: string | null;
             /**
              * Media
-             * @description 仅在对方明确指定提醒媒介（文字/语音/来电）时填写，默认留空。
+             * @description 仅在对方明确指定提醒媒介（文字/语音消息/语音来电/视频来电）时填写，默认留空。
              */
-            media?: ("text" | "voice" | "call") | null;
+            media?: ("text" | "voice" | "call" | "video_call") | null;
             /** Quote */
             quote: string;
             /** Resource */
