@@ -350,6 +350,7 @@ class ResponseEngine:
                 video_actions=data.get("video_actions", False),
                 allow_public=data.get("allow_public", True),
                 allow_comment_like=data.get("allow_comment_like", False),
+                allow_comment_dislike=data.get("allow_comment_dislike", False),
                 dynamic_ref=response_input.dynamic_ref,
                 allow_comments=data.get("allow_comments", True),
                 allow_visual=allow_visual,
@@ -681,6 +682,7 @@ class ResponseEngine:
         comment_materials = context.pop("_comment_materials", [])
         allow_public = context.pop("_allow_public", True)
         allow_comment_like = context.pop("_allow_comment_like", False)
+        allow_comment_dislike = context.pop("_allow_comment_dislike", False)
         dynamic_source = context.pop("_dynamic_like_source", None)
         if kind != "top_level":
             target_bvid = (context.get("target") or {}).get("bvid")
@@ -705,6 +707,11 @@ class ResponseEngine:
             permitted = self._channel("like_permitted")
             if allow_comment_like and not permitted(self.browsing.runtime, row["account_id"]):
                 allow_comment_like = False
+            dislike_check = self.channels.get("dislike_permitted")
+            if allow_comment_dislike and not (
+                dislike_check and dislike_check(self.browsing.runtime, row["account_id"], adapter=self.browsing.adapter)
+            ):
+                allow_comment_dislike = False
             if dynamic_source and not permitted(self.browsing.runtime, row["account_id"], dynamic=True):
                 dynamic_source = None
             facts = {"thread": context}
@@ -721,10 +728,10 @@ class ResponseEngine:
                 allow_public = False
             turn = self._channel("public_turn")(
                 self.browsing.store, row, addressed, allow_public=allow_public,
-                allow_like=allow_comment_like, dynamic=dynamic_source,
+                allow_like=allow_comment_like, allow_dislike=allow_comment_dislike, dynamic=dynamic_source,
             )
             context["interaction"] = public_interaction_context(turn[0], turn[1])
-            if not (allow_public or allow_comment_like or dynamic_source):
+            if not (allow_public or allow_comment_like or allow_comment_dislike or dynamic_source):
                 reason = ("对方在与别人交谈，暂不插话" if turn[1]["participation"] == "third_party"
                           else "当前无获准的互动动作")
                 return ResponseDecision(action="skip", reason="no_interest", explanation=reason)
@@ -760,8 +767,9 @@ class ResponseEngine:
                 if material else {}
             ),
             "coverage": material["coverage"] if material and not comment_reply else "public_text",
-            **({"allow_public": allow_public, "allow_comment_like": allow_comment_like}
-               if allow_comment_like or not allow_public else {}),
+            **({"allow_public": allow_public, "allow_comment_like": allow_comment_like,
+                **({"allow_comment_dislike": allow_comment_dislike} if allow_comment_dislike else {})}
+               if allow_comment_like or allow_comment_dislike or not allow_public else {}),
             **({"video_actions": True, "allow_visual": self.browsing.evidence.has_visual_provider()
                 and not material.get("visual_source_ids")} if video_actions else {}),
             **(
@@ -826,7 +834,7 @@ class ResponseEngine:
 
             return await self._channel("apply_public_turn")(turn, response, reviewer=reviewer)
 
-        if self._use_native_multiturn() and not (allow_comment_like or dynamic_source):
+        if self._use_native_multiturn() and not (allow_comment_like or allow_comment_dislike or dynamic_source):
             if comment_reply:
                 context["video_context"] = comment_video_context(material, context)
             bound = self._response_actor_data(row, data)
@@ -857,6 +865,7 @@ class ResponseEngine:
                 else ""
             )
             + (" 想认可当前评论内容本身时选like_comment，填interaction.appreciation及appreciation_quote，正文留空；无需礼貌性收尾点赞。" if allow_comment_like else "")
+            + (" 认为当前评论存在明确错误或误导需点踩时选dislike_comment，填interaction.disapproval及disapproval_quote，正文留空。" if allow_comment_dislike else "")
             + (" 想认可原动态内容本身时选like_dynamic，引用原动态的appreciation_quote并说明appreciation，正文留空；无需礼貌性收尾点赞。" if dynamic_source else "")
             + (
                 " grouped_comments是同一用户对同一对象的连续来评。若一并公开回答，"

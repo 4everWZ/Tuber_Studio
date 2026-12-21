@@ -182,6 +182,8 @@ export interface AutomationPolicySettings {
   reply_auto_publish?: boolean;
   comment_like_enabled?: boolean;
   comment_like_auto_publish?: boolean;
+  comment_dislike_enabled?: boolean;
+  comment_dislike_auto_publish?: boolean;
   video_like_enabled?: boolean;
   video_like_auto_publish?: boolean;
   dynamic_like_enabled?: boolean;

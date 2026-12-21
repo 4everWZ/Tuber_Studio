@@ -22,7 +22,7 @@ from ...persona.context.temporal import (
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
-from .comment_evidence import require_comment_evidence, viewing_issue
+from .comment_evidence import material_evidence_segments, require_comment_evidence, viewing_issue
 from .comment_topics import TOPIC_INSTRUCTION
 from .control import canonical_intent
 from .generation import generate_with_recovery, hold_comment_body
@@ -634,7 +634,10 @@ async def run_native_browsing_response(
             raise ValueError("本次未开放公开留言，可调用 skip_reply")
         read_segments = payload.get("read_segments") or []
         if comment_reply and turn.action == "speak":
-            require_comment_evidence(payload.get("interaction"), context, context.get("video_context") or {}, read_segments)
+            require_comment_evidence(
+                payload.get("interaction"), context, context.get("video_context") or {},
+                [*read_segments, *material_evidence_segments(comment_materials)],
+            )
         return turn.model_dump() | {
             "topic": payload.get("topic"), "interaction": payload.get("interaction"), "read_segments": read_segments,
         }

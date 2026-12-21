@@ -7,7 +7,7 @@ from uuid import uuid4
 from ...core.identity import runtime_identity
 from ...core.store import dump
 from ...core.text import comment_body_issue
-from ...persona.interaction import public_appreciation
+from ...persona.interaction import public_appreciation, public_disapproval
 from .comment_topics import plan_topic
 from .control import canonical_intent
 from .draft_governance import register_draft
@@ -56,6 +56,10 @@ class IntentCreationMixin:
             like_basis_verified = bool(public_appreciation(response.interaction, target.get("source_text") or ""))
             if like_basis_verified:
                 target["like_basis"] = response.interaction.model_dump(include={"appreciation", "appreciation_quote"})
+        elif kind == "comment_dislike":
+            like_basis_verified = bool(public_disapproval(response.interaction, target.get("source_text") or ""))
+            if like_basis_verified:
+                target["dislike_basis"] = response.interaction.model_dump(include={"disapproval", "disapproval_quote"})
         target.update(getattr(response, "_mention_selection", {}))
         if response._memory_audit:
             self.browsing.runtime.validate_memory_delivery(response._memory_audit)
@@ -92,6 +96,8 @@ class IntentCreationMixin:
         source_key = (
             self._comment_like_key(target)
             if kind == "comment_like"
+            else self._comment_dislike_key(target)
+            if kind == "comment_dislike"
             else self._dynamic_like_key(target["dynamic_id"])
             if kind == "dynamic_like"
             else canonical_intent("bilibili", resource, source, row["character_id"])
@@ -168,7 +174,7 @@ class IntentCreationMixin:
                     row["epoch"],
                     int(auto),
                     "private_handoff" if kind == "private_handoff" else "pending_review",
-                    "" if kind == "private_handoff" else response.text.strip(),
+                    "" if kind in {"private_handoff", "comment_like", "comment_dislike", "dynamic_like"} else response.text.strip(),
                     response.explanation.strip() or response.reason,
                     dump(target),
                     dump(sorted(evidence_ids)),

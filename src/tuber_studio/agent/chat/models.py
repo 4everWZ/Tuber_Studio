@@ -132,14 +132,14 @@ _WORKBENCH_TOOL_CONTEXT = (
 _POLICY_FIELDS = {
     "browsing": {
         "discovery_enabled", "top_level_enabled", "reply_enabled",
-        "comment_like_enabled", "video_like_enabled", "video_fav_enabled", "video_coin_enabled",
+        "comment_like_enabled", "comment_dislike_enabled", "video_like_enabled", "video_fav_enabled", "video_coin_enabled",
     },
     "messages": {"enabled", "auto_poll", "allow_comment_handoff"},
     "dynamics": {"enabled"},
 }
 _T2_OPERATION_POLICY_FIELDS = {
     "browsing": {
-        "top_level_auto_publish", "reply_auto_publish", "comment_like_auto_publish",
+        "top_level_auto_publish", "reply_auto_publish", "comment_like_auto_publish", "comment_dislike_auto_publish",
         "video_like_auto_publish", "dynamic_like_auto_publish", "video_fav_auto_publish",
         "video_coin_auto_publish",
     },

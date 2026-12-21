@@ -7,7 +7,7 @@ import styles from "./SocialPage.module.css";
 
 type RecordView = components["schemas"]["InteractionRecord"];
 const labels: Record<RecordView["action"], string> = {
-  reply: "接话", meme: "只发表情", reply_meme: "图文回应", like: "点赞", silence: "自然收尾",
+  reply: "接话", meme: "只发表情", reply_meme: "图文回应", like: "点赞", dislike: "点踩", silence: "自然收尾",
 };
 
 export function InteractionHistory({ overview }: { overview: SocialOverview }) {

@@ -20,6 +20,7 @@ from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.comment_evidence import (
     comment_material,
     comment_video_context,
+    material_evidence_segments,
     require_comment_evidence,
     viewing_issue,
 )
@@ -243,7 +244,10 @@ async def generate_native_comment_reply(
     def validate_result(payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("action") == "skip":
             return payload
-        require_comment_evidence(payload.get("interaction"), thread, video_context, payload.get("read_segments") or ())
+        require_comment_evidence(
+            payload.get("interaction"), thread, video_context,
+            [*(payload.get("read_segments") or ()), *material_evidence_segments(materials)],
+        )
         cleaned = validate_comment_body(sanitize_spoken_text(payload.get("text") or ""))
         return payload | {"text": cleaned}
 

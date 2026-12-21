@@ -48,6 +48,8 @@ DISCOVERY_SETTING_FIELDS = frozenset(
         "reply_auto_publish",
         "comment_like_enabled",
         "comment_like_auto_publish",
+        "comment_dislike_enabled",
+        "comment_dislike_auto_publish",
         "video_like_enabled",
         "video_like_auto_publish",
         "dynamic_like_enabled",

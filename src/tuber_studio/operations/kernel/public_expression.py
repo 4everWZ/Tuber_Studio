@@ -55,8 +55,10 @@ def public_history(store, account, character, resource, *, across_resources=Fals
                 json_extract(receipt,'$.comment_id')) AS receipt_id
             FROM browsing_intents WHERE account_id=? AND character_id=?
             AND status='published' AND kind IN ('top_level','reply_public')
-            AND COALESCE(NULLIF(json_extract(target,'$.bvid'),''),'dynamic:'||coalesce(
-                json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')))=?
+            AND COALESCE(NULLIF(json_extract(target,'$.bvid'),''),
+                CASE WHEN json_extract(target,'$.resource_type')='article' OR json_extract(target,'$.type')=12
+                THEN 'article:'||coalesce(json_extract(target,'$.article_id'),json_extract(target,'$.oid'))
+                ELSE 'dynamic:'||coalesce(json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')) END)=?
             AND json_valid(receipt) AND COALESCE(json_extract(receipt,'$.rpid'),
                 json_extract(receipt,'$.comment_id')) IS NOT NULL ORDER BY updated_at DESC""",
                 params,
@@ -67,8 +69,10 @@ def public_history(store, account, character, resource, *, across_resources=Fals
                 """SELECT text AS body,1 AS cross_resource FROM browsing_intents WHERE account_id=? AND character_id=?
                 AND status='published' AND kind IN ('top_level','reply_public') AND json_valid(receipt)
                 AND COALESCE(json_extract(receipt,'$.rpid'),json_extract(receipt,'$.comment_id')) IS NOT NULL
-                AND COALESCE(NULLIF(json_extract(target,'$.bvid'),''),'dynamic:'||coalesce(
-                json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')))<>?
+                AND COALESCE(NULLIF(json_extract(target,'$.bvid'),''),
+                CASE WHEN json_extract(target,'$.resource_type')='article' OR json_extract(target,'$.type')=12
+                THEN 'article:'||coalesce(json_extract(target,'$.article_id'),json_extract(target,'$.oid'))
+                ELSE 'dynamic:'||coalesce(json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')) END)<>?
                 ORDER BY updated_at DESC LIMIT 64""", params))
     if {"drafts", "comments"} <= tables and "account_id" in {
         col[1] for col in store.db.execute("PRAGMA table_info(drafts)")

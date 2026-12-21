@@ -10,6 +10,7 @@ from ...core.store import dump
 from ...core.turns import operation_lane, operation_ready_at
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
+from ..channels.comments.interaction import dislike_permitted
 from ..channels.comments.materials import prepare_comment_materials
 from ..channels.comments.scanner import category, low_context_skip_reason
 from ..channels.comments.timeline import (
@@ -440,6 +441,10 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         settle_aliases(browsing, event_row, row, target, source)
         return None
     like_enabled = config.get("comment_like_enabled", False)
+    dislike_enabled = bool(
+        config.get("comment_dislike_enabled", False)
+        and dislike_permitted(browsing.runtime, row["account_id"], adapter=browsing.adapter)
+    )
     reply_enabled = config["reply_enabled"] and not third_party
     like_intent = browsing.publication.comment_like_intent(row, target) if like_enabled else None
     if like_intent:
@@ -463,18 +468,24 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         )
     ) if reply_enabled else None
     can_like = like_enabled and not source_row.get("liked_by_self")
+    can_dislike = dislike_enabled and not source_row.get("disliked_by_self")
     like_admission = None
     # This response can produce one action, so a reply slot also covers the
-    # account quota for a possible like.
-    if can_like and (not reply_enabled or admission or not browsing.comment_admission.requires_slot(row, "reply_public")):
-        like_admission = slots.enter_context(browsing.comment_admission.slot(row, "comment_like", direct=is_direct))
+    # account quota for a possible like or dislike.
+    if (can_like or can_dislike) and (
+        not reply_enabled or admission or not browsing.comment_admission.requires_slot(row, "reply_public")
+    ):
+        like_admission = slots.enter_context(
+            browsing.comment_admission.slot(row, "comment_like" if can_like else "comment_dislike", direct=is_direct)
+        )
     reply_limited = bool(
         target.get("bvid")
         and reply_enabled
         and browsing.comment_admission.review_reply_limit_reached(row, target["bvid"])
     )
-    allow_public = reply_enabled and not admission and not (like_enabled and reply_limited)
+    allow_public = reply_enabled and not admission and not ((like_enabled or dislike_enabled) and reply_limited)
     allow_like = can_like and not like_admission
+    allow_dislike = can_dislike and not like_admission
     dynamic = thread.get("dynamic_source")
     if not (
         config.get("dynamic_like_enabled")
@@ -486,7 +497,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     ):
         dynamic = None
     blocked = min(
-        (error for error in (admission, like_admission if can_like else None) if error),
+        (error for error in (admission, like_admission if (can_like or can_dislike) else None) if error),
         key=lambda error: error.next_at,
         default=None,
     )
@@ -497,7 +508,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     if event_row["kind"] == "own_comment":
         thread["resource_author_uid"] = str(row["account_id"])
     reply = browsing.decisions.invited_private_response(row, thread)
-    if reply is None and blocked and not (allow_public or allow_like or dynamic):
+    if reply is None and blocked and not (allow_public or allow_like or allow_dislike or dynamic):
         raise blocked
     material, keys = None, []
     allowed = {"public:" + str(source["comment_id"])}
@@ -547,13 +558,16 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             and allow_public
             or previous.action == "like_comment"
             and allow_like
+            or previous.action == "dislike_comment"
+            and allow_dislike
             or previous.action == "skip"
-            and not (allow_like or dynamic)
+            and not (allow_like or allow_dislike or dynamic)
         ):
             reply = previous
     can_send = (
         (allow_public and config["reply_auto_publish"])
         or (allow_like and config.get("comment_like_auto_publish"))
+        or (allow_dislike and config.get("comment_dislike_auto_publish"))
         or (dynamic and config.get("dynamic_like_auto_publish"))
     )
     if reply is None and allow_public and not can_send and not browsing.review_capacity("comments", row):
@@ -568,8 +582,9 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     if reply is None:
         thread["_allow_public"] = allow_public
         thread["_allow_comment_like"] = allow_like
+        thread["_allow_comment_dislike"] = allow_dislike
         thread["_dynamic_like_source"] = dynamic
-        if allow_public or allow_like or dynamic:
+        if allow_public or allow_like or allow_dislike or dynamic:
             attachments = await prepare_comment_materials(browsing, target, source_row, row=row)
             if attachments:
                 thread["_comment_materials"] = attachments
@@ -594,7 +609,11 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             )
         if reply.action != "skip" or allow_public:
             browsing.decisions.comment_progress.save(row, resource, source, reply)
-    if reply.action == "reply_public" and not allow_public or reply.action == "like_comment" and not allow_like:
+    if (
+        reply.action == "reply_public" and not allow_public
+        or reply.action == "like_comment" and not allow_like
+        or reply.action == "dislike_comment" and not allow_dislike
+    ):
         raise ValueError("回应动作未获当前任务授权")
     if blocked and reply.action in {"skip", "wait"}:
         raise blocked
@@ -651,7 +670,11 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             created_at=event_row.get("timestamp", ""),
         )
     else:
-        kind = {"like_comment": "comment_like", "like_dynamic": "dynamic_like"}.get(reply.action, "reply_public")
+        kind = {
+            "like_comment": "comment_like",
+            "dislike_comment": "comment_dislike",
+            "like_dynamic": "dynamic_like",
+        }.get(reply.action, "reply_public")
         if kind == "dynamic_like":
             if not dynamic or reply.evidence_ids != ["dynamic:" + dynamic["dynamic_id"]]:
                 raise ValueError("原动态来源已变化")

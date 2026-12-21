@@ -9445,7 +9445,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "reply" | "like" | "meme" | "reply_meme" | "silence";
+            action: "reply" | "like" | "dislike" | "meme" | "reply_meme" | "silence";
             /** At */
             at: number;
             /** Channel */
@@ -12384,6 +12384,11 @@ export interface components {
              * @default false
              */
             supports_comment_card: boolean;
+            /**
+             * Supports Dislike
+             * @default false
+             */
+            supports_dislike: boolean;
             /**
              * Supports Evidence Plus Reaction
              * @default false

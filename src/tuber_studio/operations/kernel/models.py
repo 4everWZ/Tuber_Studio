@@ -85,6 +85,8 @@ class BrowsingPolicy(StrictModel):
     reply_auto_publish: bool = False
     comment_like_enabled: bool = False
     comment_like_auto_publish: bool = False
+    comment_dislike_enabled: bool = False
+    comment_dislike_auto_publish: bool = False
     video_like_enabled: bool = False
     video_like_auto_publish: bool = False
     dynamic_like_enabled: bool = False
@@ -426,14 +428,15 @@ class CommentReplySubmission(StrictModel):
 
 
 COMMENT_INTERACTION_INSTRUCTION = (
-    "interaction 用 question 标明对方是否提问，novelty 表示有无新意，contribution 摘出正文相对原评新增的观点或笑点，"
-    "emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
+    "interaction 用 question 标明对方是否提出实质问题（空泛追问如「你觉得呢？」标 false），"
+    "correction 标明对方是否对具体事实/步骤/数值提出纠错（即使不带问号），novelty 表示有无新意，"
+    "contribution 摘出正文相对原评新增的观点或笑点，emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
     "evidence 可选填原评或实际读到的片段中的连续原句、已提供的来源 ID；"
     "没有精确引用就留空，概述和观点填 contribution。"
 )
 COMMENT_REPLY_OBJECTIVE = (
-    "按楼层指向决定是否参与。回答问题、有独立补充或熟人之间有新变化时用 submit_comment_reply。"
-    "仅附和、转述或无需回应时用 skip_reply。"
+    "按楼层指向决定是否参与。回答实质问题、回应具体纠错、有独立笑点/补充或熟人情绪变化时用 submit_comment_reply，"
+    "自然收尾不强行补反问。仅互捧、换词追问、复述或无关内容时用 skip_reply。"
 )
 
 
@@ -462,6 +465,7 @@ class ResponseDecision(StrictModel):
     action: Literal[
         "reply_public",
         "like_comment",
+        "dislike_comment",
         "like_dynamic",
         "handoff_private",
         "skip",
@@ -573,6 +577,7 @@ def response_schema(
     video_actions=False,
     allow_public=True,
     allow_comment_like=False,
+    allow_comment_dislike=False,
     dynamic_ref=None,
     allow_comments=True,
     allow_visual=True,
@@ -588,6 +593,8 @@ def response_schema(
     }
     if allow_comment_like:
         reasons["like_comment"] = ["specific_detail", "light_interaction"]
+    if allow_comment_dislike:
+        reasons["dislike_comment"] = ["specific_detail", "light_interaction"]
     if dynamic_ref:
         reasons["like_dynamic"] = ["specific_detail", "light_interaction"]
     if video_actions:
