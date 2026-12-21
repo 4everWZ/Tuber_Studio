@@ -362,6 +362,11 @@ def _build_browsing_tree(
             "不复述全片或分点总结，不编造未在片中出现的细节。"
         )
         objectives.append("发主评请用 submit_video_comment。" + TOPIC_INSTRUCTION)
+        if share_target := bound.get("public_share_target"):
+            objectives.append(
+                "若此片有具体趣味值得让号主看到，可以自主决定是否真实提及这位公开账号："
+                + dump(share_target) + "。" + engine._channel("mention_instruction")
+            )
         if history := bound.get("topic_history"):
             objectives.append("本视频的主评记录（最近的在前）：" + dump(history))
     else:
@@ -612,7 +617,7 @@ async def run_native_browsing_response(
     if profile_revision is not None:
         binding["profile_revision"] = profile_revision
     if kind == "top_level":
-        binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence")))
+        binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence"), data.get("public_share_target")))
     if comment_reply:
         binding["video_context"] = content_hash(context.get("video_context"))
     if memory_audit:
@@ -798,9 +803,14 @@ async def run_native_browsing_response(
         bind_mentions = engine._channel("bind_mentions")
         participants = mention_participants(context, bound.get("video_source"))
         selection = turn_payload.get("mentions") if isinstance(turn_payload, dict) else None
-        if selection is None:
+        if kind == "top_level":
+            decision._mention_selection = await engine._channel("bind_video_mentions")(
+                engine.browsing, row, character, resource, decision.text.strip(), selection,
+                participants, data.get("public_share_target"),
+            )
+        elif selection is None:
             selection = engine._channel("detect_plain_mentions")(decision.text, participants)
-        if selection:
+        if kind != "top_level" and selection:
             mentions, pending = await bind_mentions(
                 engine.browsing.adapter,
                 decision.text.strip(),

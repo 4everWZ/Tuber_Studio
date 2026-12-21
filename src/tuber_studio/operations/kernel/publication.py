@@ -650,6 +650,8 @@ class IntentPublisher(IntentCreationMixin):
             payload = comment_payload(row, self.browsing.runtime, "browsing")
             if row["target"].get("pending_mentions"):
                 raise ValueError("请先选择这条评论要 @ 的账号")
+            if row["kind"] in _COMMENT_KINDS:
+                await self._channel("verify_owner_share")(self.browsing, row, character, automatic=automatic)
             image = (
                 comment_image(
                     self.browsing.comments.memes,
@@ -686,6 +688,8 @@ class IntentPublisher(IntentCreationMixin):
 
             def authorize():
                 check_like(for_write=True)
+                if row["kind"] in _COMMENT_KINDS:
+                    self._channel("validate_owner_share")(self.browsing, row, character, automatic=automatic)
                 if image:
                     if upload_id is None:
                         verify_topic_copy(self.browsing, row)
