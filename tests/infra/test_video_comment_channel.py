@@ -269,3 +269,52 @@ def test_public_share_target_is_opt_in_primary_only_and_plugin_isolated(monkeypa
     assert registry.public_share_target(channel, role) is None
     assert role["bilibili_owner"]["uid"] == "75"
     assert registry.private_actors(role) == (("bilibili", "75"), ("bilibili", "95"))
+
+
+async def test_native_share_plugin_can_address_owner_without_comment_markup_or_private_chat():
+    from tuber_studio.core.channel_plugins import ChannelCapabilities, ChannelIdentity, ChannelResult
+    from tuber_studio.core.plugins import PluginMeta
+
+    calls = []
+
+    class NativeChannel:
+        meta = PluginMeta(
+            id="native_gallery", name="Gallery", domain="channel",
+            capabilities=["public_share_target", *ChannelCapabilities(
+                actions=("share",), public_identity=True, readback=True,
+            ).tags()],
+        )
+
+        def public_share_target(self, character):
+            return ChannelIdentity(uid=character["gallery_id"], name="青")
+
+        async def public_identity(self, uid):
+            return ChannelIdentity(uid=uid, name="青")
+
+        async def preflight(self, target, text):
+            assert target == {"action": "share", "resource_id": "42", "recipient": "gallery-person"}
+            return ChannelResult(status="ready")
+
+        async def submit(self, target, text, *, before_send):
+            before_send()
+            calls.append((target["recipient"], text))
+            return ChannelResult(status="accepted", receipt={"id": "ack"})
+
+        async def reconcile(self, target, *, author_uid, text, started_at, receipt):
+            assert receipt == {"id": "ack"}
+            return ChannelResult(status="verified", receipt=receipt, verification={"resource": target["resource_id"]})
+
+    registry = ChannelPluginRegistry()
+    plugin = NativeChannel()
+    channel = plugin.meta.id
+    registry.register(plugin)
+    role = {"gallery_id": "gallery-person"}
+    person = registry.public_share_target(channel, role)
+    assert person == await registry.public_identity(channel, "gallery-person")
+    assert not registry.private_actors(role)
+    target = {"action": "share", "resource_id": "42", "recipient": person.uid}
+    assert (await registry.preflight(channel, target | {"mentions": [MENTION]}, "")).status == "unsupported"
+    response = await registry.submit(channel, target, "", before_send=lambda: calls.append("allowed"))
+    assert calls == ["allowed", ("gallery-person", "")]
+    readback = await registry.reconcile(channel, target, author_uid="me", text="", started_at=1, receipt=response.receipt)
+    assert readback.status == "verified" and readback.verification == {"resource": "42"}
