@@ -33,13 +33,13 @@ export interface BlockedT2Item {
 }
 
 export interface ControlCardState {
-  type: "control_receipt" | "control_confirmation" | "control_t2_blocked";
+  type: "control_receipt" | "control_confirmation" | "control_t2_blocked" | "control_t2_confirmation";
   data: Record<string, unknown>;
 }
 
 export interface ControlBatchCardProps {
   requestId: string;
-  type: "control_receipt" | "control_confirmation" | "control_t2_blocked";
+  type: "control_receipt" | "control_confirmation" | "control_t2_blocked" | "control_t2_confirmation";
   initial: Record<string, unknown>;
   onUpdated?: () => void;
 }
@@ -337,6 +337,8 @@ export function ControlBatchCard({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [isError, setIsError] = useState(false);
+  const [t2StepTwo, setT2StepTwo] = useState(false);
+  const [t2AckChecked, setT2AckChecked] = useState(false);
 
   const initialKey = JSON.stringify([
     requestId,
@@ -616,6 +618,155 @@ export function ControlBatchCard({
         <p className="hint" role={isError ? "alert" : "status"} style={{ margin: 0 }}>
           {cancelMessage}
         </p>
+      </div>
+    );
+  }
+
+  if (activeCard.type === "control_t2_confirmation") {
+    const approvalId = typeof data.approval_id === "string" ? data.approval_id : "";
+    const status = typeof data.status === "string" ? data.status : "pending";
+    const target = typeof data.target === "string" ? data.target : "";
+    const title = typeof data.title === "string" && data.title ? data.title : target;
+    const beforeVal = Boolean(data.before);
+    const afterVal = Boolean(data.after);
+    const previewVersion = typeof data.preview_version === "string" ? data.preview_version : "";
+    const expiresAt = typeof data.expires_at === "number" && data.expires_at > 0 ? data.expires_at : null;
+    const confirmToken = typeof data.second_confirm_token === "string" ? data.second_confirm_token : "";
+    const expiryLabel = expiresAt
+      ? new Date(expiresAt * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : "";
+
+    async function handleT2Confirm() {
+      if (busy || !approvalId || !t2AckChecked) return;
+      setBusy(true);
+      setNote("");
+      setIsError(false);
+      try {
+        let token = confirmToken;
+        if (!token) {
+          const challenged = await apiRequest<Record<string, unknown>>(
+            `/api/v1/control/t2-approvals/${encodeURIComponent(approvalId)}/challenge`,
+            { method: "POST" }
+          );
+          token = typeof challenged.second_confirm_token === "string" ? challenged.second_confirm_token : "";
+        }
+        const updated = await apiRequest<Record<string, unknown>>(
+          `/api/v1/control/t2-approvals/${encodeURIComponent(approvalId)}/confirm`,
+          {
+            method: "POST",
+            body: {
+              preview_version: previewVersion,
+              expected_value: afterVal,
+              confirm_token: token,
+            },
+          }
+        );
+        setOverrideCard({ type: "control_t2_confirmation", data: updated });
+        setNote("高风险 T2 变更已完成二次确认并生效。");
+        dispatchControlSync({ domains: ["operations"], action: "applied", scope: "persistent" });
+        dispatchAutomationSync({ refresh: true });
+        onUpdated?.();
+      } catch (err) {
+        setIsError(true);
+        setNote(calmChatMessage(errorMessage(err)));
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function handleT2Cancel() {
+      if (busy || !approvalId) return;
+      setBusy(true);
+      setNote("");
+      setIsError(false);
+      try {
+        const updated = await apiRequest<Record<string, unknown>>(
+          `/api/v1/control/t2-approvals/${encodeURIComponent(approvalId)}/cancel`,
+          { method: "POST" }
+        );
+        setOverrideCard({ type: "control_t2_confirmation", data: updated });
+        setNote("已取消本次高风险 T2 变更。");
+        dispatchControlSync({ domains: ["operations"], action: "cancelled", scope: "persistent" });
+        onUpdated?.();
+      } catch (err) {
+        setIsError(true);
+        setNote(calmChatMessage(errorMessage(err)));
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    const statusBadge =
+      status === "applied"
+        ? "已二次确认生效"
+        : status === "cancelled"
+          ? "已取消"
+          : status === "expired"
+            ? "已过期"
+            : status === "stale"
+              ? "已失效"
+              : "待二次确认";
+
+    return (
+      <div data-control-card="control_t2_confirmation" style={{ display: "grid", gap: "0.65rem" }}>
+        <div className="chat-card-header">
+          <h2>高风险开关二次确认</h2>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+            <StatusPill label="风险 T2 · 永久设置" tone="amber" />
+            <StatusPill label={statusBadge} tone={status === "applied" ? "good" : "neutral"} />
+          </div>
+        </div>
+        <p style={{ margin: 0 }}>
+          <strong>{title}</strong>（<code>operations.{target}</code>）：
+          {beforeVal ? "开启" : "关闭"} → {afterVal ? "开启" : "关闭"}
+        </p>
+        <p className="hint" style={{ margin: 0 }}>
+          {[expiryLabel && `短时效至 ${expiryLabel}`, previewVersion && `预览版本 ${previewVersion.slice(0, 12)}`].filter(Boolean).join(" · ")}
+        </p>
+        {status === "pending" && (
+          <>
+            {!t2StepTwo ? (
+              <div className="actions">
+                <button type="button" className="primary" disabled={busy} onClick={() => setT2StepTwo(true)}>
+                  进入高危二次确认
+                </button>
+                <button type="button" disabled={busy} onClick={() => void handleT2Cancel()}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: "0.45rem" }}>
+                <label style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={t2AckChecked}
+                    disabled={busy}
+                    onChange={(event) => setT2AckChecked(event.target.checked)}
+                  />
+                  <span>我已核对目标与风险，确认一次性执行此 T2 永久变更</span>
+                </label>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !t2AckChecked}
+                    onClick={() => void handleT2Confirm()}
+                  >
+                    {busy ? "正在执行…" : "确认执行高风险变更"}
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => void handleT2Cancel()}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        {note && (
+          <p className="hint" role={isError ? "alert" : "status"} style={{ margin: 0 }}>
+            {note}
+          </p>
+        )}
       </div>
     );
   }

@@ -1294,7 +1294,8 @@ export function OperatorChatCards({
   if (
     type === "control_receipt" ||
     type === "control_confirmation" ||
-    type === "control_t2_blocked"
+    type === "control_t2_blocked" ||
+    type === "control_t2_confirmation"
   ) {
     return (
       <ControlBatchCard

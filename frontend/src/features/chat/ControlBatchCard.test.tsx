@@ -428,4 +428,80 @@ describe("ControlBatchCard", () => {
     expect(text).toContain("持续 45 分钟");
     expect(text).toContain("网关正常 (15 ms)");
   });
+
+  it("renders control_t2_confirmation capsule and requires explicit two-step confirmation", async () => {
+    const confirmedBodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/v1/control/t2-approvals/apv-t2-1/challenge" && init?.method === "POST") {
+          return Response.json({
+            approval_id: "apv-t2-1",
+            preview_version: "pv1234567890abcdef",
+            after: true,
+            second_confirm_token: "T2-FRESH-CHALLENGE",
+          });
+        }
+        if (url === "/api/v1/control/t2-approvals/apv-t2-1/confirm" && init?.method === "POST") {
+          confirmedBodies.push(JSON.parse(String(init.body)));
+          return Response.json({
+            approval_id: "apv-t2-1",
+            status: "applied",
+            domain: "operations",
+            target: "browsing.top_level_auto_publish",
+            title: "主评自动发布",
+            risk_tier: "T2",
+            scope: "persistent",
+            before: false,
+            after: true,
+            preview_version: "pv1234567890abcdef",
+            expires_at: Math.floor(Date.now() / 1000) + 180,
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    render(
+      <ControlBatchCard
+        requestId="req-t2-1"
+        type="control_t2_confirmation"
+        initial={{
+          approval_id: "apv-t2-1",
+          status: "pending",
+          domain: "operations",
+          target: "browsing.top_level_auto_publish",
+          title: "主评自动发布",
+          risk_tier: "T2",
+          scope: "persistent",
+          before: false,
+          after: true,
+          preview_version: "pv1234567890abcdef",
+          expires_at: Math.floor(Date.now() / 1000) + 180,
+          second_confirm_token: "",
+        }}
+      />
+    );
+
+    expect(screen.getByText("高风险开关二次确认")).toBeInTheDocument();
+    expect(screen.getByText("风险 T2 · 永久设置")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认执行高风险变更" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "进入高危二次确认" }));
+    const confirmBtn = screen.getByRole("button", { name: "确认执行高风险变更" });
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /我已核对目标与风险/ }));
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    expect(await screen.findByText("已二次确认生效")).toBeInTheDocument();
+    expect(confirmedBodies).toEqual([
+      {
+        preview_version: "pv1234567890abcdef",
+        expected_value: true,
+        confirm_token: "T2-FRESH-CHALLENGE",
+      },
+    ]);
+  });
 });

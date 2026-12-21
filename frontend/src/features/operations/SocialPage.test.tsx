@@ -389,6 +389,12 @@ describe("social plugin workspace", () => {
       if (input.endsWith("/api/v1/control/approvals")) {
         return Response.json({ approvals });
       }
+      if (input.endsWith("/api/v1/control/t2-approvals")) {
+        return Response.json({
+          allowed_targets: [{ domain: "operations", target: "messages.auto_send", title: "私信自动发送", risk_tier: "T2", scope: "persistent", current: false }],
+          approvals: [],
+        });
+      }
       if (input.includes("/approvals/req-1/dispatch")) {
         dispatched.push(String(init?.body));
         return Response.json({
@@ -420,7 +426,7 @@ describe("social plugin workspace", () => {
     }));
     render(<SocialPage route={parseHashRoute("#social/accounts")} />);
     const perms = within(await screen.findByRole("region", { name: "渠道权限" }));
-    expect(perms.getByRole("checkbox", { name: /外部审批确认/ })).toBeChecked();
+    expect(perms.getByRole("checkbox", { name: /外部高危确认/ })).toBeChecked();
     expect(perms.getByRole("checkbox", { name: /允许主动联系发送图片与语音媒体/ })).not.toBeChecked();
     expect(perms.getByRole("checkbox", { name: /允许工坊主动来电/ })).not.toBeChecked();
 

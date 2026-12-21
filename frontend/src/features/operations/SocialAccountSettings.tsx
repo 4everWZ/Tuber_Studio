@@ -203,7 +203,7 @@ export function SocialAccountSettings({ account, overview, busy, mutate }: {
             <input type="checkbox" checked={access.owner_commands} disabled={busy || ((!account.owner_uid || !hasDirect) && !access.owner_commands)} onChange={(event) => setAccess({ ...access, owner_commands: event.target.checked })} /> 允许号主私聊委派并回传结果（单次授权，独立于普通自动回复）
           </label>
           <label className={styles.line} style={{ display: "flex" }}>
-            <input type="checkbox" checked={access.approval_confirmations} disabled={busy || ((!account.owner_uid || !hasDirect) && !access.approval_confirmations)} onChange={(event) => setAccess({ ...access, approval_confirmations: event.target.checked })} /> 允许号主在本渠道确认待批控制操作（外部审批确认，不含 T2）
+            <input type="checkbox" checked={access.approval_confirmations} disabled={busy || ((!account.owner_uid || !hasDirect) && !access.approval_confirmations)} onChange={(event) => setAccess({ ...access, approval_confirmations: event.target.checked })} /> 允许号主在本渠道进行外部高危确认（含 T1 及受限 T2 自动发布/私信自动发送开关；不含登录、凭据、换绑、清库或修改自身授权）
           </label>
           <label className={styles.line} style={{ display: "flex" }}>
             <input type="checkbox" checked={access.proactive_media} disabled={busy || ((!hasDirect || !hasDirectMedia) && !access.proactive_media)} onChange={(event) => setAccess({ ...access, proactive_media: event.target.checked })} /> 允许主动联系发送图片与语音媒体

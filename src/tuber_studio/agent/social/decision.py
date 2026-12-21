@@ -306,6 +306,8 @@ class Decisions:
             self.mark(m["id"], "command", "执行结果待核对，未重试")
             return True
         verify()
+        if result.result.get("already_dispatched"):
+            return True
         reply = result.result["reply_text"].strip()
         if not reply:
             return True

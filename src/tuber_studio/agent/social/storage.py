@@ -67,6 +67,7 @@ def install(store):
             ON social_permission_overrides(scope_key, channel, revoked_at, expires_at);
         CREATE TABLE IF NOT EXISTS social_approval_grants(
             id TEXT PRIMARY KEY,
+            grant_kind TEXT NOT NULL DEFAULT 't1',
             request_id TEXT NOT NULL,
             scope_key TEXT NOT NULL,
             channel TEXT NOT NULL,
@@ -79,6 +80,7 @@ def install(store):
             optimistic_scope_hash TEXT NOT NULL,
             scope TEXT NOT NULL,
             selected_op_ids_json TEXT NOT NULL,
+            expected_value INTEGER,
             approve_code_hash TEXT NOT NULL DEFAULT '',
             cancel_code_hash TEXT NOT NULL DEFAULT '',
             approve_token_hash TEXT NOT NULL DEFAULT '',
@@ -132,6 +134,11 @@ def install(store):
         for column in ("voice", "duration_ms"):
             if column not in columns:
                 store.db.execute(f"ALTER TABLE social_messages ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        approval_cols = {row[1] for row in store.db.execute("PRAGMA table_info(social_approval_grants)")}
+        if "grant_kind" not in approval_cols:
+            store.db.execute("ALTER TABLE social_approval_grants ADD COLUMN grant_kind TEXT NOT NULL DEFAULT 't1'")
+        if "expected_value" not in approval_cols:
+            store.db.execute("ALTER TABLE social_approval_grants ADD COLUMN expected_value INTEGER")
         store.db.execute(
             "UPDATE social_messages SET context='' WHERE voice=1 AND direction='in' AND text='' AND state='blocked' AND context<>''"
         )

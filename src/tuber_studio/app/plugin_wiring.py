@@ -8,6 +8,7 @@ from typing import Any
 
 from ..agent.control.owner_command import OwnerSettingCommand
 from ..agent.control.resources import ResourceService
+from ..agent.control.t2_command import HighRiskSwitchCommand
 from ..agent.control.updates import ControlUpdates
 from ..agent.observations.campaigns import CampaignObservations
 from ..agent.observations.registry import (
@@ -259,6 +260,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         ))
     hub.get_registry("skill").register(VideoCommentCommand(runtime))
     hub.get_registry("skill").register(OwnerSettingCommand(runtime))
+    hub.get_registry("skill").register(HighRiskSwitchCommand(runtime))
     if getattr(store, "db", None) is not None:
         hub.get_registry("resource").register(CharacterResource(runtime))
         register_builtin_home(runtime, hub)

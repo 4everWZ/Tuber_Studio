@@ -489,7 +489,7 @@ def _exercise_bidirectional_permissions(origin, token, channel_plugin):
             page.get_by_role("link", name="连接与权限", exact=True).click()
             expect(permissions).to_contain_text("已验证 · owner-browser")
             permissions.get_by_role("checkbox", name="允许号主私聊委派", exact=False).check()
-            permissions.get_by_role("checkbox", name="外部审批确认", exact=False).check()
+            permissions.get_by_role("checkbox", name="外部高危确认", exact=False).check()
             permissions.get_by_role("checkbox", name="允许主动联系发送图片与语音媒体", exact=False).check()
             permissions.get_by_role("checkbox", name="允许向已验证号主发送渠道来电通知", exact=False).check()
             permissions.get_by_label("首选联系渠道").select_option(channel_plugin.meta.id)
@@ -501,7 +501,7 @@ def _exercise_bidirectional_permissions(origin, token, channel_plugin):
             workspace = page.get_by_role("region", name="社交会话", exact=True)
             workspace.get_by_role("button", name=channel_plugin.meta.name, exact=False).click()
             permissions = workspace.get_by_role("region", name="渠道权限")
-            expect(permissions.get_by_role("checkbox", name="外部审批确认", exact=False)).to_be_checked()
+            expect(permissions.get_by_role("checkbox", name="外部高危确认", exact=False)).to_be_checked()
             expect(permissions.get_by_role("checkbox", name="允许工坊主动来电", exact=False)).to_be_checked()
             expect(permissions.get_by_label("首选联系渠道")).to_have_value(channel_plugin.meta.id)
 
@@ -544,7 +544,7 @@ def _exercise_bidirectional_permissions(origin, token, channel_plugin):
             workspace = page.get_by_role("region", name="社交会话", exact=True)
             workspace.get_by_role("button", name=channel_plugin.meta.name, exact=False).click()
             permissions = workspace.get_by_role("region", name="渠道权限")
-            expect(permissions.get_by_role("checkbox", name="外部审批确认", exact=False)).not_to_be_checked()
+            expect(permissions.get_by_role("checkbox", name="外部高危确认", exact=False)).not_to_be_checked()
             expect(permissions.get_by_label("首选联系渠道")).to_have_value("")
         finally:
             browser.close()

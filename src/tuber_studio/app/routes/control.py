@@ -12,7 +12,11 @@ from pydantic import Field
 from ...agent.control.engine import ControlConflictError
 from ...agent.control.reasoning import control_specs as reasoning
 from ...agent.control.service import ControlService
-from ...core.control_plane import ControlBatch
+from ...core.control_plane import (
+    ControlBatch,
+    T2ApprovalConfirmRequest,
+    T2ApprovalCreateRequest,
+)
 from ...core.models import StrictModel
 from .system import ERROR_RESPONSES
 
@@ -96,7 +100,7 @@ def register_control_routes(app, runtime, require_admin) -> None:
         social = getattr(runtime, "social", None)
         if social is not None and callable(getattr(social, "list_approval_dispatches", None)):
             try:
-                for dispatch in social.list_approval_dispatches():
+                for dispatch in social.list_approval_dispatches(grant_kind="t1"):
                     dispatches_by_req.setdefault(dispatch.request_id, []).append(dispatch.model_dump(mode="json"))
             except ValueError:
                 pass
@@ -116,12 +120,92 @@ def register_control_routes(app, runtime, require_admin) -> None:
             try:
                 dispatches = [
                     item.model_dump(mode="json")
-                    for item in social.list_approval_dispatches(request_id=str(request_id))
+                    for item in social.list_approval_dispatches(request_id=str(request_id), grant_kind="t1")
                 ]
             except ValueError:
                 pass
         summary["external_dispatches"] = dispatches
         return summary
+
+    @app.get(prefix + "/t2-approvals", **rk)
+    async def list_t2_control_approvals(limit: int = Query(default=30, ge=1, le=100)):
+        approvals = [item.model_dump(mode="json") for item in controls.t2.list(limit=limit)]
+        dispatches_by_id: dict[str, list[dict]] = {}
+        social = getattr(runtime, "social", None)
+        if social is not None and callable(getattr(social, "list_approval_dispatches", None)):
+            try:
+                for dispatch in social.list_approval_dispatches(grant_kind="t2"):
+                    dispatches_by_id.setdefault(dispatch.request_id, []).append(dispatch.model_dump(mode="json"))
+            except ValueError:
+                pass
+        for item in approvals:
+            item["external_dispatches"] = dispatches_by_id.get(item["approval_id"], [])
+        return {
+            "allowed_targets": controls.t2.allowed_specs(),
+            "approvals": approvals,
+        }
+
+    @app.post(prefix + "/t2-approvals", **rk)
+    async def create_t2_control_approval(body: T2ApprovalCreateRequest):
+        try:
+            summary = await controls.t2.stage(
+                domain=body.domain,
+                target=body.target,
+                value=body.value,
+                ttl_seconds=body.ttl_seconds,
+                reason=body.reason,
+                origin_source="studio_api",
+                include_confirm_token=True,
+            )
+            return summary.model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.get(prefix + "/t2-approvals/{approval_id}", **rk)
+    async def get_t2_control_approval(approval_id: str):
+        try:
+            summary = controls.t2.get(approval_id).model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+        social = getattr(runtime, "social", None)
+        dispatches = []
+        if social is not None and callable(getattr(social, "list_approval_dispatches", None)):
+            try:
+                dispatches = [
+                    item.model_dump(mode="json")
+                    for item in social.list_approval_dispatches(request_id=approval_id, grant_kind="t2")
+                ]
+            except ValueError:
+                pass
+        summary["external_dispatches"] = dispatches
+        return summary
+
+    @app.post(prefix + "/t2-approvals/{approval_id}/challenge", **rk)
+    async def challenge_t2_control_approval(approval_id: str):
+        try:
+            return (await controls.t2.issue_studio_challenge(approval_id)).model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.post(prefix + "/t2-approvals/{approval_id}/confirm", **rk)
+    async def confirm_t2_control_approval(approval_id: str, body: T2ApprovalConfirmRequest):
+        try:
+            summary = await controls.t2.confirm(
+                approval_id,
+                preview_version=body.preview_version,
+                expected_value=body.expected_value,
+                confirm_token=body.confirm_token,
+            )
+            return summary.model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+
+    @app.post(prefix + "/t2-approvals/{approval_id}/cancel", **rk)
+    async def cancel_t2_control_approval(approval_id: str):
+        try:
+            return (await controls.t2.cancel(approval_id)).model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
 
     @app.post(prefix + "/previews/{request_id}", **rk)
     async def stage_control_preview(request_id: UUID, batch: ControlBatch):

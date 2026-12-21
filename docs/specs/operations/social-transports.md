@@ -118,7 +118,7 @@ const bridge = await attachWechaty(bot, {
 | 读取已核验号主、原会话与分离授权视图（供跨日联系与工坊来电查询） | `GET /api/v1/operations/social/owner-authorization` |
 | 更新授权（含首选联系渠道、工坊来电、互动模式、私聊委派、外部确认、主动媒体、渠道来电） | `PUT /policy`，带上当前 `revision` 和完整 `policy`，遗漏已连接渠道会收回其权限。版本冲突返回 409，刷新后核对 |
 | 管理有时效的临时授权覆盖 | `POST /overrides`、`DELETE /overrides/{override_id}`、`DELETE /overrides`（到期、撤权、重启清理与换号失效） |
-| 查询或向已授权外部渠道派发待批控制确认 | `GET /approvals`、`POST /approvals/{request_id}/dispatch` |
+| 查询或向已授权外部渠道派发待批控制确认（T1 / 受限 T2） | `GET /approvals`、`POST /approvals/{request_id}/dispatch`、`POST /t2-approvals/{approval_id}/dispatch` |
 | 连接、断开、收件、打开指定会话 | `POST /channels/{channel}/login`、`/logout`、`/sync`、`/open`，后面三项沿用相同渠道前缀 |
 | 核验与撤回号主 | `POST /conversations/{key}/challenge`、`DELETE /channels/{channel}/owner` |
 | 会话详情与联系人关联 | `GET /conversations/{key}`，对该路径下的 `/link` 使用 POST 关联、DELETE 解除 |
@@ -129,7 +129,7 @@ const bridge = await attachWechaty(bot, {
 
 接入由渠道插件报告能力。授权取账号已核实能力与号主勾选项的交集。普通来信可手动处理、自动起草或自动回复。自动处理同时受运营总开关、紧急停止和互动时段约束。主动联系判断可选择沉默或生成待审稿。未知回执不自动重发，进程中断时正在发送的消息也转入待核对。
 
-号主从工坊生成的一次性口令只在指定账号的目标私聊中有效，五分钟内用本人原话核验。另开「号主私聊委派」后才能路由到已启用的号主技能（含 QQ 委派 B 站评论并 `@我`，按绑定 B 站 UID 核实对象，待核对状态不报成功，与长期自动发布权限分离）；另开「外部审批确认」后才能通过 Telegram 交互按钮或 QQ/微信回复确认码确认或取消统一控制面的待批 T1 预览。明确委派按单次授权处理，结果返回原私聊。低风险设置经过控制面预览和提交（含 `system.social.preferred_contact_channel` 持久或临时覆盖）。群消息、引用、转发和普通联系人均不具备指令或确认权限。登录、凭据、自动发布与修改权限仍在工作台办理。`SocialService` 同时提供 `owner_authorization()`、`resolve_owner_session()`、`check_owner_action()`、`subscribe_verified_dm()` 与 `deliver_proactive()` / `recheck_delivery()` 供跨日联系与来电模块复用 `owner_endpoints`。联系人关联和记忆授权详见[记忆规范](../foundation/memory.md)。
+号主从工坊生成的一次性口令只在指定账号的目标私聊中有效，五分钟内用本人原话核验。另开「号主私聊委派」后才能路由到已启用的号主技能（含 QQ 委派 B 站评论并 `@我`，按绑定 B 站 UID 核实对象，待核对状态不报成功，与长期自动发布权限分离）；在设置页另行显式开启「外部高危确认」后，该渠道才能接收并确认统一控制面的待批 T1 预览（Telegram `apv/cnl` 按钮或 QQ/微信 `CONFIRM/CANCEL` 确认码）以及专用受限 T2 通道的已注册运营自动发布/私信自动发送开关二次确认（Telegram `t2a/t2c` 按钮或 QQ/微信 `T2CONFIRM/T2CANCEL` 确认码）。从外部私聊提出受限 T2 申请须同时具备「普通委派」与「外部高危确认」两项独立权限，且仅创建短时效预览并绑定原会话、操作值、预览版本、账号角色版本与权限 epoch，拒绝普通 T1 混用、默认未授权渠道、群聊、语音、转发、引用、过期、换绑、预览后改值与重复请求。明确委派按单次授权处理，结果返回原私聊。低风险设置经过控制面预览和提交（含 `system.social.preferred_contact_channel` 持久或临时覆盖）。登录、凭据、换绑、清库及修改渠道自身授权均禁止经外部确认，仍在工作台专页办理。`SocialService` 同时提供 `owner_authorization()`、`resolve_owner_session()`、`check_owner_action()`、`subscribe_verified_dm()` 与 `deliver_proactive()` / `recheck_delivery()` 供跨日联系与来电模块复用 `owner_endpoints`。联系人关联和记忆授权详见[记忆规范](../foundation/memory.md)。
 
 社交判断按当前授权的会话加载时间线。每个来源保留发言人、时间、引用与回复对应关系，角色端按来源返回话题关联和未答状态。同群话题可以交错，跨日引用仍回到获准的原消息。明确引用的内容与当前来信一起保留，其他历史和获准的联系人摘录按[完整请求预算](../foundation/context-and-compaction.md)处理。本人已送达但依赖私有授权或故事的消息仅保留位置，不回填正文。决策与提交前复验来源版本，撤权、删改或切换账号后须重新判断。模型窗口不写回社交原文或收件目标。
 

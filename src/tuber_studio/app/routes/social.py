@@ -73,9 +73,9 @@ def register_social_routes(app, runtime, require_admin):
             return runtime.social.overview()
 
     @router.get("/approvals")
-    async def social_approval_dispatches(request_id: str = "") -> list[ExternalApprovalDispatch]:
+    async def social_approval_dispatches(request_id: str = "", grant_kind: str = "") -> list[ExternalApprovalDispatch]:
         with _checked():
-            return runtime.social.list_approval_dispatches(request_id=request_id)
+            return runtime.social.list_approval_dispatches(request_id=request_id, grant_kind=grant_kind)
 
     @router.post("/approvals/{request_id}/dispatch", dependencies=control_dependencies([], runtime, "system"))
     async def social_dispatch_approval(
@@ -84,6 +84,15 @@ def register_social_routes(app, runtime, require_admin):
         with _checked():
             return await runtime.social.dispatch_approval(
                 request_id, channel=body.channel, ttl_seconds=body.ttl_seconds
+            )
+
+    @router.post("/t2-approvals/{approval_id}/dispatch", dependencies=control_dependencies([], runtime, "system"))
+    async def social_dispatch_t2_approval(
+        approval_id: str, body: ExternalApprovalDispatchRequest
+    ) -> ExternalApprovalDispatch:
+        with _checked():
+            return await runtime.social.dispatch_t2_approval(
+                approval_id, channel=body.channel, ttl_seconds=min(body.ttl_seconds, 300)
             )
 
     @router.post("/channels/{channel}/login")
