@@ -18,7 +18,7 @@ class Outbox:
         if decision := json.loads(audit or "{}").get("interaction"):
             Interaction(self.store).confirm(decision)
 
-    def authorize(self, t, a, *, automatic=False, epoch=None):
+    def authorize(self, t, a, *, automatic=False, epoch=None, owner_contact=False):
         self.current(a)
         fresh, _ = self.conversation(t["id"])
         if self.guard_key(t, a) != self.guard_key(fresh, a):
@@ -31,6 +31,7 @@ class Outbox:
         self.runtime.operations.assert_allowed(
             automatic=automatic,
             channel="messages",
+            verified_owner_contact=bool(owner_contact and fresh["scope"] == "direct" and a["owner"] == fresh["peer"]),
             account_id=self.scope()[0],
             character=self.runtime.character,
             epoch=epoch,
@@ -200,7 +201,12 @@ class Outbox:
             draft = self.check_draft(t, a, body) if body.draft_id else None
             self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)
             epoch = self.runtime.operations.policy()["epoch"] if automatic else None
-            self.authorize(t, a, automatic=automatic, epoch=epoch)
+            owner_contact = bool(a["owner"] and (
+                (m and m["sender"] == a["owner"])
+                or owner_grant or owner_approval_dispatch
+                or (proactive_grant and (proactive_meta or {}).get("task_source") in {"commitment_followup", "task_report"})
+            ))
+            self.authorize(t, a, automatic=automatic, epoch=epoch, owner_contact=owner_contact)
             mid = uuid4().hex
             character_id = self.runtime.character["id"]
             plugin = self.registry.get(a["channel"])
@@ -218,7 +224,7 @@ class Outbox:
                     raise
             packet = self.outbound(t, a, mid, body, m, voice=voice, buttons=buttons)
             if target:
-                self.authorize(t, a, automatic=automatic, epoch=epoch)
+                self.authorize(t, a, automatic=automatic, epoch=epoch, owner_contact=owner_contact)
                 self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)
                 self.verify_voice(t, a, packet, target)
                 if draft:
@@ -269,7 +275,7 @@ class Outbox:
                     or self.registry.get(a["channel"]) is not plugin
                 ):
                     raise ValueError("提交目标已变化")
-                self.authorize(t, a, automatic=automatic, epoch=epoch)
+                self.authorize(t, a, automatic=automatic, epoch=epoch, owner_contact=owner_contact)
                 if draft:
                     self.check_draft(t, a, body)
                 self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)

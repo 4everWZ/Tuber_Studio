@@ -7,7 +7,6 @@ from tuber_studio.core.control_plane import ControlOp
 from tuber_studio.operations.control_specs import OperationsControlProvider
 from tuber_studio.operations.kernel.autonomous_window import AutonomousWindow
 from tuber_studio.operations.kernel.control import OperationsControl
-from tests.support.operations_helpers import browsing
 
 
 def timestamp(hour, minute=0, day=22):
@@ -20,6 +19,10 @@ def test_daily_window_inclusive_start_and_exclusive_end():
         assert window.status(now=timestamp(hour, minute))["open"] is expected
     assert window.status(now=timestamp(21))["next_transition_at"] == timestamp(19, day=23)
     assert window.status(now=timestamp(19))["next_transition_at"] == timestamp(21)
+    assert window.admits_draft(timestamp(19), now=timestamp(20))
+    assert not window.admits_draft(timestamp(20), now=timestamp(21))
+    assert not window.admits_draft(timestamp(20), now=timestamp(19, day=23))
+    assert not window.admits_draft(timestamp(21, 1), now=timestamp(19, day=23))
     overnight = AutonomousWindow(start="23:00", end="02:00")
     assert overnight.status(now=timestamp(1))["open"]
     assert not overnight.status(now=timestamp(2))["open"]

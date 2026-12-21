@@ -30,6 +30,13 @@ class AutonomousWindow(StrictModel):
             raise ValueError("运营窗口起止时间不得相同")
         return self
 
+    def admits_draft(self, created_at: float, *, now: float) -> bool:
+        """A quota retry may not carry an unreviewed publication across a night."""
+        if not self.enabled:
+            return True
+        _, start, _, _, _ = daily_window_bounds(now, self.start, self.end, self.timezone)
+        return start is not None and start <= created_at <= now
+
     def status(self, *, now=None):
         now = time.time() if now is None else now
         key, _, end_at, next_start, _ = daily_window_bounds(now, self.start, self.end, self.timezone)

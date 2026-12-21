@@ -87,6 +87,7 @@ def social_studio(settings):
 async def social_ready(studio, monkeypatch):
     app, adapter = studio
     state = app.state
+    state.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
     await state.runtime.open()
     bind_studio(state, adapter, monkeypatch)
     s = state.runtime.social

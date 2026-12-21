@@ -11,9 +11,9 @@ from pydantic import Field
 from ...core.errors import SendLimitReached
 from ...core.identity import owner_uids, resolve_actor_identity
 from ...core.models import StrictModel
+from .autonomous_window import AutonomousWindow
 from .claims import OperationClaims
 from .models import BrowsingPolicy
-from .autonomous_window import AutonomousWindow
 from .overrides import OperationOverrideLayer, is_operation_t2_key
 from .quotas import BrowsingQuotas
 from .revisions import OperationRevisions
@@ -192,9 +192,12 @@ class OperationsControl:
         policy = self.policy()
         return not (self.starting or self.draining or policy["emergency"]) and policy["enabled"]
 
-    def autonomous_window_status(self, *, now=None):
+    def autonomous_window(self):
         configured = (self.store.get("browsing_policy") or {}).get("autonomous_window", {})
-        return AutonomousWindow.model_validate(configured).status(now=now)
+        return AutonomousWindow.model_validate(configured)
+
+    def autonomous_window_status(self, *, now=None):
+        return self.autonomous_window().status(now=now)
 
     def autonomous_window_open(self, *, now=None):
         return self.autonomous_window_status(now=now)["open"]
@@ -366,10 +369,12 @@ class OperationsControl:
         if review.get("state") in {"starting", "running"} and str(account_id) == review.get("account_id"):
             raise ValueError("当前为验收模式，草稿已保存，等待审核")
 
-    def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None, recipient=None):
+    def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None, recipient=None,
+                       verified_owner_contact=False):
         self.assert_review_writable(account_id)
         if automatic and not self.autonomous_window_open() and not (
-            channel in {"comments", "messages"} and str(recipient or "") in owner_uids(character)
+            (channel == "messages" and verified_owner_contact)
+            or (channel in {"comments", "messages"} and str(recipient or "") in owner_uids(character))
         ):
             raise ValueError("当前不在每日自主运营窗口，保留草稿")
         if automatic and self.agenda:
