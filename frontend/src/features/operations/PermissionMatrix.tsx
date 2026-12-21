@@ -178,6 +178,16 @@ export function PermissionMatrix({
           允许后台刷视频
         </label>
 
+        <label className="check-field">
+          <input
+            type="checkbox"
+            checked={settings?.public_owner_mentions_enabled === true}
+            onChange={(event) => void applyChange({ public_owner_mentions_enabled: event.target.checked })}
+          />{" "}
+          发现有趣视频时，允许在主评里 @ 我
+        </label>
+        <p className="hint">只提及角色绑定的主账号。是否发出仍按视频评论权限处理。私聊分享单独设置。</p>
+
         <div className={styles.matrixActionGrid}>
           {MATRIX_ACTIONS.map((action) => {
             const isEnabled = Boolean(settings?.[action.enabledKey]);

@@ -178,6 +178,7 @@ export interface AutomationPolicySettings {
   mention_reply_enabled?: boolean;
   replies_enabled?: boolean;
   top_level_enabled?: boolean;
+  public_owner_mentions_enabled?: boolean;
   top_level_auto_publish?: boolean;
   reply_enabled?: boolean;
   reply_auto_publish?: boolean;

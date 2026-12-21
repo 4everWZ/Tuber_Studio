@@ -95,3 +95,18 @@ async def test_cutoff_blocks_background_collection_and_cold_start(runtime, monke
     assert not scheduled
     schedule_runtime_post_turn(runtime, channel="owner_chat", authorized=lambda: True, **data)
     assert len(scheduled) == 1
+
+
+async def test_public_sharing_is_persistent_and_does_not_grant_publication(browsing):
+    provider = OperationsControlProvider()
+    key = "browsing.public_owner_mentions_enabled"
+    op = ControlOp(domain="operations", target=key, value=True)
+    assert provider.read_value(browsing, key) is False
+    before = browsing.base_policy()
+    await provider.apply_op(browsing, op, scope="persistent")
+    assert browsing.status()["settings"]["public_owner_mentions_enabled"] is True
+    assert browsing.base_policy() == before | {"public_owner_mentions_enabled": True}
+    with pytest.raises(ValueError):
+        await provider.apply_op(browsing, op, scope="session")
+    await browsing.configure({"public_owner_mentions_enabled": False}, scope="persistent")
+    assert provider.read_value(browsing, key) is False

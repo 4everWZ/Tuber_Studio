@@ -248,3 +248,24 @@ async def test_unknown_picture_comment_requires_unique_original_on_a_covered_int
             assert unresolved.status == "uncertain" and not unresolved.receipt, override
         assert views == ["503", "503"]
     await adapter.close()
+
+
+def test_public_share_target_is_opt_in_primary_only_and_plugin_isolated(monkeypatch):
+    registry = ChannelPluginRegistry()
+    register_builtin_channel_plugins(registry, adapter_provider=lambda: None, read_provider=lambda: None)
+    channel = VIDEO_COMMENT_CHANNEL
+    role = {"bilibili_owner": {"uid": "75", "name": "珊瑚", "alt_uids": ["95"]}}
+    assert registry.public_share_target(channel, role).model_dump() == {"uid": "75", "name": "珊瑚"}
+    assert registry.public_share_target(channel, {"bilibili_owner": {"name": "珊瑚", "alt_uids": ["95"]}}) is None
+    assert registry.public_share_target("unregistered", role) is None
+    assert registry_for(None).public_share_target(channel, role) is None
+    plugin = registry.get(channel)
+
+    def broken(card):
+        card.clear()
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(plugin, "public_share_target", broken)
+    assert registry.public_share_target(channel, role) is None
+    assert role["bilibili_owner"]["uid"] == "75"
+    assert registry.private_actors(role) == (("bilibili", "75"), ("bilibili", "95"))

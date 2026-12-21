@@ -70,9 +70,24 @@ def check_window(origin, token):
                 expect(save_button).to_be_enabled()
                 check_form(expected)
 
+            def toggle_public_share(enabled):
+                toggle = editor.get_by_label("发现有趣视频时，允许在主评里 @ 我", exact=True)
+                expect(toggle).to_be_enabled()
+                assert toggle.is_checked() != enabled
+                with editor.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PUT") as result:
+                    toggle.click()
+                assert result.value.ok, result.value.text()
+                updated = result.value.json()
+                assert updated["settings"]["public_owner_mentions_enabled"] is enabled
+                expect(toggle).to_be_checked(checked=enabled)
+                assert not updated["settings"]["top_level_auto_publish"] and not updated["policy"]["enabled"]
+                editor.reload()
+                expect(toggle).to_be_enabled()
+                expect(toggle).to_be_checked(checked=enabled)
+
             def query_chat(expected):
                 chat.goto(origin + "/#chat")
-                chat.locator("#operator-chat-input").fill("请从所有领域查询每日自主运营窗口的永久设置")
+                chat.locator("#operator-chat-input").fill("请从所有领域查询每日自主运营窗口和公开提及号主的永久设置")
                 with chat.expect_response(lambda res: res.url.endswith(CHAT + "/stream") and res.request.method == "POST") as reply:
                     chat.locator("#operator-chat-send").click()
                 assert reply.value.ok, reply.value.text()
@@ -86,6 +101,7 @@ def check_window(origin, token):
                 assert receipt["action"] == "read"
                 assert set(receipt["group"].split(",")) == set(DOMAINS)
                 assert receipt["values"]["browsing.autonomous_window"] == expected
+                assert receipt["values"]["browsing.public_owner_mentions_enabled"] is (expected == CHANGED)
                 expect(chat.get_by_text(received["reply_text"], exact=True).last).to_be_visible()
                 chat.goto(origin + "/#automation-settings")
                 expect(save_button).to_be_enabled()
@@ -93,8 +109,10 @@ def check_window(origin, token):
 
             check_form(DEFAULT)
             save(CHANGED)
+            toggle_public_share(True)
             query_chat(CHANGED)
             save(DEFAULT)
+            toggle_public_share(False)
             query_chat(DEFAULT)
             editor.goto("about:blank")
         finally:
