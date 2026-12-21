@@ -7,7 +7,6 @@ A decision never means delivery and cannot settle a platform action or a promise
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from pydantic import Field
 
@@ -21,140 +20,32 @@ from ..core.expression import (
 from ..core.interaction import Outcome
 from ..core.models import InteractionSignals, StrictModel
 from .interaction_ledger import DecisionLedger, _key, bound_public_proposal, public_proposal
+from .interaction_questions import (
+    _QUESTION,
+    _accepts_declared_pending,
+    _ack,
+    _clauses,
+    _is_substantive_question,
+    _normalized,
+    _text_question_kind,
+)
 from .memory.relationships import is_familiar
 from .public_contribution import (
+    body_has_novel_substance,
     build_review_payload,
     effective_contribution_for_fragments,
     effective_emotion_changed,
     has_external_evidence,
     needs_contribution_review,
     public_like_block_reason,
+    source_shifts_from_parent,
 )
 
-
-def _normalized(text):
-    return re.sub(r"[\s\W_]+", "", unicodedata.normalize("NFKC", text or "").casefold())
-
-
-# Conservative fallbacks for endpoints without structured semantic input.
-# Never use partial matches to veto a sentence containing additional information.
-_ACK = re.compile(
-    r"(?>嗯+|噢+|哦+|啊+|好+[的吧哒呀嘞]?|行吧?|对[啊呀的]?|是[啊呀的]|确实|没错|同意|"
-    r"有道理|我也是|懂了|收到|知道了|明白了|谢+你?|多谢|不客气|辛苦了|再见|拜拜|晚安|"
-    r"哈{2,}|笑死我了|ok(?:ay)?|yes|yep|thanks?|agreed|exactly)+"
-)
-_QUESTION = re.compile(r"[?？]|(?:吗|么|呢|嘛|如何|怎么回事|为什么|怎么样|多少|谁|在哪)[。！!…\s]*$")
-_CLAUSE_SPLIT = re.compile(r"(?<=[，,。！？!?;；\n…~～])")
-_CONCRETE_INFO = re.compile(
-    r"\d|第[一二三四五六七八九十两百千万]|"
-    r"(?:为什么|为何|怎么[做算弄办回事实现选用解决处理写画装调改查测分]|怎样|如何|在哪|哪里|哪儿|哪个|哪些|哪种|谁|多久|多少|几点|还是)"
-)
-_PHATIC_QUESTION_CLAUSE = re.compile(
-    r"^(?:那|所以|不过|可是|但是|话说|其实|顺便)?(?:"
-    r"(?:你|您|大家|咱|咱们)?(?:"
-    r"觉得(?:呢|怎么样|如何|对吗|对不对|行吗|可以吗|好不好|是不是|好吗)|"
-    r"怎么(?:看|想|说|样)(?:呢|呀|啊)?|"
-    r"说(?:呢|是吧|对吧|是不是|对不对|对吗|是吗|行不行|好不好)|"
-    r"(?:同不同意|同意吗|认同吗|赞同吗)|"
-    r"是(?:不是|吧|吗|这样吧|这个理吧|不是这个理)|"
-    r"对(?:不对|吧|吗)|"
-    r"行(?:不行|吗)|可以吗|好不好|好吗|怎么样|如何|真的吗|真的假的|不会吧|然后呢"
-    r")|"
-    r"(?:还有|还能|能不?能|可以)(?:再)?(?:有|来|整|编|讲|说|给|换|续)?(?:"
-    r"一?[个句段波次发番]|更[\u4e00-\u9fff]{1,2}的?|别的|其他|其它|类似的?|新[的梗]?"
-    r"){0,2}(?:吗|么|呢|不|嘛)?|"
-    r"(?:也?太|真|好|挺|超)[\u4e00-\u9fff]{1,3}了(?:吧|吗|呢)"
-    r")(?:呀|啊|呢|吧|嘛)*$"
-)
 _CORRECTION_TEXT = re.compile(
     r"(?:写反|说反|记反|搞反|弄反|看反|写错|说错|记错|算错|标错|弄错|搞错|看错)了?|"
     r"其实(?:是|应该)|实际(?:上是|为)|应该(?:先|是)|不是.{1,16}(?:而是|是)"
 )
 _WARY_TIERS = frozenset({"HOSTILE", "WARY"})
-
-
-def _ack(text: str) -> bool:
-    normalized = _normalized(text)
-    return bool(_ACK.fullmatch(normalized)) or (
-        not normalized and bool(text.strip()) and any(unicodedata.category(ch) == "So" for ch in text)
-    )
-
-
-def _clauses(text: str) -> list[str]:
-    parts = [part.strip() for part in _CLAUSE_SPLIT.split(text or "") if part.strip()]
-    return parts or ([text.strip()] if (text or "").strip() else [])
-
-
-def _is_phatic_question_clause(clause: str, *, context_text: str = "") -> bool:
-    if _CONCRETE_INFO.search(clause):
-        return False
-    norm = _normalized(clause)
-    if not norm:
-        return False
-    if _PHATIC_QUESTION_CLAUSE.fullmatch(norm):
-        return True
-    ctx_norm = _normalized(context_text)
-    if ctx_norm and len(norm) <= 16:
-        for length in (4, 3, 2):
-            for i in range(len(norm) - length + 1):
-                span = norm[i : i + length]
-                if span in ctx_norm and span not in {"还有", "还能", "可以", "觉得", "怎么", "不是", "不对"}:
-                    candidate = norm[:i] + norm[i + length :]
-                    if candidate and _PHATIC_QUESTION_CLAUSE.fullmatch(candidate):
-                        return True
-    return False
-
-
-def _text_question_kind(text: str, *, history=()) -> str:
-    """Classify text questions as 'substantive', 'phatic', or 'none' by clause semantics and context."""
-    clauses = _clauses(text)
-    question_clauses = [clause for clause in clauses if _QUESTION.search(clause)]
-    if not question_clauses:
-        return "none"
-    non_question_clauses = [clause for clause in clauses if not _QUESTION.search(clause)]
-    parent = next((h for h in (history or ()) if isinstance(h, dict) and h.get("parent")), None)
-    context_text = " ".join(
-        [*non_question_clauses, str(parent.get("body") or "") if parent else ""]
-    )
-    if any(not _is_phatic_question_clause(clause, context_text=context_text) for clause in question_clauses):
-        return "substantive"
-    if any(_CONCRETE_INFO.search(clause) for clause in non_question_clauses):
-        return "substantive"
-    return "phatic"
-
-
-def _is_substantive_question(
-    text: str,
-    signal: InteractionSignals,
-    *,
-    has_exchange: bool,
-    previously_closed: bool = False,
-    correction: bool = False,
-    prior_pending: bool = False,
-    history=(),
-) -> bool:
-    """Single source of truth for substantive inquiry across continuation, review and decide."""
-    if signal.question is False:
-        return False
-    kind = _text_question_kind(text, history=history)
-    if kind == "phatic":
-        if has_exchange and not prior_pending and not correction and not signal.emotion_changed:
-            return False
-        if signal.question is None:
-            return False
-    if signal.question is True:
-        if (
-            previously_closed
-            and signal.novelty is False
-            and not (prior_pending or correction or signal.emotion_changed)
-        ):
-            return False
-        return True
-    if kind != "substantive":
-        return False
-    if previously_closed and signal.novelty is False and not (prior_pending or correction or signal.emotion_changed):
-        return False
-    return True
 
 
 def _is_wary(relationship) -> bool:
@@ -208,7 +99,7 @@ def _continuation(
     """A confirmed parent distinguishes reciprocal riffing from a fresh contribution elsewhere."""
     parent = next((h for h in history if isinstance(h, dict) and h.get("parent")), None)
     effective_emotion = signal.emotion_changed if emotion_changed is None else bool(emotion_changed)
-    if (not parent or pending or signal.pending or signal.resolved or correction or substantive_question
+    if (not parent or pending or signal.resolved or correction or substantive_question
             or effective_emotion or is_familiar(relationship)):
         return ""
     pattern = _normalized(signal.expression_pattern)
@@ -410,7 +301,7 @@ class Interaction:
         text = turn["text"]
         phatic_followup = _text_question_kind(text, history=history) == "phatic"
         correction = _is_correction(signal, text, addressed=addressed)
-        prior_pending = bool(context["pending"] or signal.pending)
+        prior_pending = bool(context["pending"])
         substantive_question = _is_substantive_question(
             text,
             signal,
@@ -419,6 +310,8 @@ class Interaction:
             correction=correction,
             prior_pending=prior_pending,
             history=history,
+            public=True,
+            has_thread_exchange=bool(previous or has_parent),
         )
         if proposed == "like":
             if turn.get("reaction_text") is not None:
@@ -504,9 +397,8 @@ class Interaction:
             prior_pending=prior_pending,
         )
         if (
-            signal.pending
-            or signal.resolved
-            or context["pending"]
+            signal.resolved
+            or prior_pending
             or (correction and (addressed or signal.evidence.strip()))
             or (emotion_changed and familiar)
             or (addressed and substantive_question)
@@ -522,6 +414,14 @@ class Interaction:
             substantive_question=substantive_question,
             emotion_changed=emotion_changed,
         )
+        if followup == "close" and signal.emotion_changed:
+            # Acknowledging the parent and disclosing a setback can occur together.
+            # Allow one independent check only for a grounded shift with a real candidate.
+            return bool(
+                signal.evidence.strip() and signal.contribution.strip()
+                and source_shifts_from_parent(text, history)
+                and body_has_novel_substance(reply, text, history, measurements=measurements)
+            )
         if followup:
             return followup == "review" and independent
         if needs_contribution_review(
@@ -641,18 +541,21 @@ class Interaction:
         with self.ledger.transaction(write=persist):
             if persist and self.ledger.exists(identity):
                 return Outcome(id=identity, action="silence", reason="同一来源已处理", duplicate=True)
+            public = bool(resource)
             topic = _key(_normalized(signal.topic)) if signal.topic.strip() else ""
             previous = self.ledger.last(pair, excluding=exclude_decision)
             last = self.ledger.last(pair, topic, excluding=exclude_decision) if topic and topic != previous.get("topic") else previous
             topic = topic or last.get("topic") or _key(pair)
             prior = self.ledger.has_pending(pair, topic, excluding=exclude_decision)
+            prior_pending = bool(prior or pending)
             if participation:
                 addressed = participation in ("direct", "own")
             uninvited = participation in ("discussion", "unknown")
             speech = proposed in ("reply", "reply_meme")
             previously_closed = previous.get("action") in ("silence", "like", "dislike", "meme")
             has_parent = any(isinstance(h, dict) and h.get("parent") for h in history)
-            has_exchange = bool(previous or has_parent or history)
+            has_thread_exchange = bool(previous or has_parent)
+            has_exchange = bool(has_thread_exchange or history)
             phatic_followup = _text_question_kind(text, history=history) == "phatic"
             correction = _is_correction(signal, text, addressed=addressed)
             familiar = is_familiar(relationship)
@@ -686,8 +589,10 @@ class Interaction:
                 has_exchange=has_exchange,
                 previously_closed=previously_closed,
                 correction=correction,
-                prior_pending=bool(prior or pending or signal.pending),
+                prior_pending=prior_pending,
                 history=history,
+                public=public,
+                has_thread_exchange=has_thread_exchange,
             )
             emotion_changed = effective_emotion_changed(
                 signal,
@@ -697,11 +602,11 @@ class Interaction:
                 independent=effective_independent,
                 question=question,
                 correction=correction,
-                prior_pending=bool(prior or pending or signal.pending),
+                prior_pending=prior_pending,
                 verified_review=verified_contribution,
             )
             rephrased_followup = bool(
-                not (prior or pending or signal.pending or correction or emotion_changed or question)
+                not (prior_pending or correction or emotion_changed or question)
                 and (
                     (phatic_followup and has_exchange and not effective_independent)
                     or (previously_closed and signal.novelty is False and not effective_independent)
@@ -714,9 +619,23 @@ class Interaction:
             )
             fresh = question or correction or emotion_changed or signal.novelty is True or verified_contribution
             resolved_by_silence = proposed == "silence" and signal.resolved and not signal.pending and not pending
-            outstanding = bool(
-                pending or signal.pending or (prior and not resolved_by_silence and (defer or not signal.resolved))
+            prior_outstanding = bool(
+                pending or (prior and not resolved_by_silence and (defer or not signal.resolved))
             )
+            declared_pending = _accepts_declared_pending(
+                signal,
+                public=public,
+                addressed=addressed,
+                previously_closed=previously_closed,
+                fresh=fresh,
+                independent=effective_independent,
+                correction=correction,
+                phatic_followup=phatic_followup,
+                ack=ack,
+                emotion_changed=emotion_changed,
+                desire=desire,
+            )
+            outstanding = bool(prior_outstanding or declared_pending)
             reason = "有新的问题、纠错或变化" if fresh else "结合当前关系和话题继续"
             choice = proposed
             target_text = text if reaction_text is None else reaction_text
@@ -746,7 +665,7 @@ class Interaction:
                     text,
                     history,
                     relationship,
-                    outstanding or prior,
+                    prior_outstanding,
                     correction=correction,
                     substantive_question=question,
                     emotion_changed=emotion_changed,
@@ -870,8 +789,13 @@ class Interaction:
             # no answer stays visible on later turns. Bare follow-ups in closed exchanges do
             # not fabricate pending obligations. Only an explicit resolution clears prior obligations.
             answers = choice in ("reply", "reply_meme")
+            accepted_pending = (
+                bool(declared_pending and (answers or proposed == "silence"))
+                if public
+                else bool(signal.pending)
+            )
             due = bool(
-                signal.pending
+                accepted_pending
                 or (
                     question
                     and addressed
@@ -880,12 +804,14 @@ class Interaction:
                 )
             )
             settles = 0
-            if answers and not signal.pending:
+            if answers and not accepted_pending:
                 settles = 2 if signal.resolved else 1
             elif resolved_by_silence:
                 settles = 2
             waiting = bool(
-                outstanding or due or (prior and not settles and (defer or not signal.resolved))
+                prior_outstanding
+                or due
+                or (prior and not settles and (defer or not signal.resolved))
             )
             result = Outcome(
                 id=identity,
@@ -911,7 +837,7 @@ class Interaction:
                     settles,
                     reply if resource and answers else "",
                     signal.model_copy(
-                        update={"question": question, "correction": correction, "pending": bool(outstanding or signal.pending)}
+                        update={"question": question, "correction": correction, "pending": accepted_pending}
                     ),
                 )
                 if (not defer and settles) or resolved_by_silence:
