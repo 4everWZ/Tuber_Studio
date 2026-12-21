@@ -202,20 +202,22 @@ def _continuation(signal, text, history, relationship, pending, *, correction=Fa
 
 
 def public_appreciation(signals, target_text):
-    """An explicit reason and an exact quotation of the item being liked."""
+    """An explicit, non-tautological reason and an exact quotation of the item being liked."""
     signal = InteractionSignals.model_validate(signals or {})
+    reason = signal.appreciation.strip()
     quote = signal.appreciation_quote.strip()
-    if signal.appreciation.strip() and quote and quote in target_text:
-        return signal.appreciation.strip()
+    if reason and quote and quote in target_text and _normalized(reason) != _normalized(quote):
+        return reason
     return ""
 
 
 def public_disapproval(signals, target_text):
-    """An explicit reason and an exact quotation of the item being disliked."""
+    """An explicit, non-tautological reason and an exact quotation of the item being disliked."""
     signal = InteractionSignals.model_validate(signals or {})
+    reason = signal.disapproval.strip()
     quote = signal.disapproval_quote.strip()
-    if signal.disapproval.strip() and quote and quote in target_text:
-        return signal.disapproval.strip()
+    if reason and quote and quote in target_text and _normalized(reason) != _normalized(quote):
+        return reason
     return ""
 
 
@@ -337,7 +339,8 @@ class Interaction:
         history = turn.get("history", ())
         pair = _key(turn["channel"], turn["account"], turn["character"], turn["thread"], turn["actor"])
         previous = self.ledger.last(pair)
-        has_exchange = bool(previous or any(isinstance(h, dict) and h.get("parent") for h in history) or history)
+        has_parent = any(isinstance(h, dict) and h.get("parent") for h in history)
+        has_exchange = bool(previous or has_parent or history)
         correction = _is_correction(signal, turn["text"], addressed=context["addressed"])
         substantive_question = _is_substantive_question(
             turn["text"],
@@ -358,14 +361,21 @@ class Interaction:
                                  substantive_question=substantive_question)
         if followup:
             return followup == "review"
+        if same_point(reply, turn["text"]) or reuses_fragments(reply, turn["text"], contribution=signal.contribution):
+            return False  # The ordinary policy already has sufficient evidence to decline.
         overlap = ambiguous_overlap(reply, turn["text"], signal.contribution) or any(
             isinstance(old, dict) and ambiguous_overlap(reply, old.get("body", ""), signal.contribution)
             for old in history
         )
-        if not overlap and not (context["previously_closed"] and not signal.evidence):
+        quote = _normalized(signal.evidence)
+        uncorroborated_parent_reply = (
+            has_parent
+            and not signal.emotion_changed
+            and not is_familiar(turn.get("relationship"))
+            and (not quote or quote in _normalized(turn["text"]))
+        )
+        if not overlap and not uncorroborated_parent_reply and not (context["previously_closed"] and not signal.evidence):
             return False
-        if same_point(reply, turn["text"]) or reuses_fragments(reply, turn["text"], contribution=signal.contribution):
-            return False  # The ordinary policy already has sufficient evidence to decline.
         return True
 
     async def review_public_contribution(self, reviewer, *, proposed, reply, signals=None, **turn):
@@ -511,6 +521,14 @@ class Interaction:
                 )
             ):
                 choice, reason = "silence", "顺着父评附和或泛泛反问无需额外点赞"
+            elif (
+                proposed == "like"
+                and resource
+                and uninvited
+                and not (question or correction or signal.emotion_changed)
+                and (signal.novelty is False or signal.acknowledgement is True)
+            ):
+                choice, reason = "silence", "普通讨论中的附和或无新意内容无需额外点赞"
             elif proposed == "like" and resource and participation and _ack(target_text) and not fresh:
                 choice, reason = "silence", "简短附和无需额外点赞"
             elif (proposed == "dislike" and resource and participation
@@ -538,7 +556,9 @@ class Interaction:
             ):
                 choice, reason = "silence", "结合既往摩擦且话题已收尾，本次保持沉默"
             elif (
-                speech and uninvited and not (prior or pending or correction)
+                speech
+                and (uninvited or (has_parent and not (question or signal.emotion_changed or familiar)))
+                and not (prior or pending or correction)
                 and reuses_fragments(
                     reply, text, measurements=measurements,
                     contribution=signal.contribution if not familiar else "",
@@ -578,7 +598,7 @@ class Interaction:
                 choice, reason = "silence", "相互附和没有推进话题"
             elif (
                 speech and resource and addressed and not (question or correction or outstanding or signal.emotion_changed)
-                and (echo or (previous and not independent))
+                and (echo or ((previous or has_parent) and not independent))
             ):
                 # A new topic label alone cannot reopen a closed exchange. Initial direct
                 # contact and real questions can still be answered without annotations.

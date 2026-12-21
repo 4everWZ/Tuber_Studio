@@ -299,3 +299,33 @@ async def test_apply_public_turn_prefixed_phatic_vs_concrete_question_under_conf
     )
     assert res_q.action == "reply_public" and res_q._interaction_id
     assert t_q[0].context(**t_q[1])["pending"]
+    t_q[0].confirm(res_q._interaction_id, public_body=res_q.text)
+    assert not t_q[0].context(**t_q[1])["pending"]
+
+    # 4. Reply to confirmed parent where model self-claims novelty without matching expression_pattern
+    # still routes through the independent semantic reviewer before publishing.
+    riff_calls = []
+
+    async def semantic_reviewer(data):
+        riff_calls.append(data)
+        assert data["public_context"]["spoken_points"][0]["parent"] is True
+        return {"supported": False, "reason": "沿用父评抽签梗继续发挥，未新增观点"}
+
+    t_riff = make_turn("402", "哈哈确实全看手气，今天手黑就寄了")
+    res_riff = await apply_public_turn(
+        t_riff,
+        ResponseDecision(
+            action="reply_public",
+            reason="light_interaction",
+            text="那手黑的时候干脆先洗把脸再编译。",
+            interaction=InteractionSignals(
+                novelty=True,
+                contribution="调侃手黑先洗脸再编译",
+                evidence="全看手气",
+                expression_pattern="另起比喻",
+            ),
+        ),
+        reviewer=semantic_reviewer,
+    )
+    assert len(riff_calls) == 1
+    assert res_riff.action == "skip" and "未新增观点" in res_riff.explanation
