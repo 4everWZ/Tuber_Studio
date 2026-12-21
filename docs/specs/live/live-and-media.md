@@ -52,6 +52,10 @@ UC-02：礼物经统一礼物语义目录（`GiftSemanticsService`）按规则�
 4. **角色无关（Character-agnostic）直播身份边界与号主优先调度：**
    - 直播引擎与交互插件禁止硬编码任何单一角色名称、口癖或别名纠偏脚本；统一根据当前启用角色卡（`name`、`display_name`、`aliases`、性格与规则）结合直播间上下文由模型自然判断是否在回应自己并按人设接话。
    - 接入统一 6 级身份识别（`resolve_actor_identity`），在 `LiveSessionRunnerMixin.pick()` 中优先调度来自 `bound_owner` 的排队弹幕，其余观众保持礼物与普通弹幕交替及冷却防饿死。
+5. **直播现场存在账本、跨场熟悉感与自主节目边界（`live/session/{presence,poll_director}.py`、`live/plugins/builtin_program.py`、`persona/memory/live_encounters.py`）：**
+   - **可信入场与本场礼物榜（`LivePresenceLedger`）：** 仅接受带稳定 `platform_user_id` 且来源可信的入场活动事件（按 `(platform, room_id, event_id)` 去重），无可靠入场事件时 `trusted_entry=false` 且禁止声称刚进场；断线后使旧入场的刚进场时效失效并保留来源去重防重放。本场礼物榜明确标明 `scope="current_session_only"`、`is_platform_global_rank=false` 及起止时间，不冒充平台总榜，匿名与同名观众按稳定标识隔离，礼物金额与熟悉度、信任度分开呈现。
+   - **跨场普通熟悉感与淡忘（`LiveEncounterStore`）：** 已核验账号下的普通观众按不同场次（`session_id`）逐步累积熟悉感，同场刷屏只计一次相遇；长期未见后日常熟悉感按宽限期与半衰期自然淡化，但保留已核实的公开共同经历（如猜谜获胜、海龟汤破案等）。严格遵守记忆开关、账号解绑与观众遗忘指令；公开欢迎、调侃或保持安静均走情境决策（静默返回 `skip` 零 TTS），不编造往事、不固定索礼。
+   - **自主节目提案、投票偏好与承诺守卫（`LivePollDirector`、`LiveProgramPlugin`）：** 注册内置 `live_program` 能力插件，允许角色在节目边界内通过 `LiveReply.plugin_intent` 提出投票、挑战、话题或节目单选游投票。投票偏好取自本场目标与角色当下处境；票数变化、翻盘或临近截止按冷却与上限触发一次判断，不逐秒调用模型；生成后与送播前复核剩余时间与局势，过期或翻盘口播直接取消丢弃且不入历史。投票结算以实际计票为准，承诺未履行前禁止通过重投作废。`LivePluginRegistry` 对 `on_event`、`on_tick`、`prompt_context` 与动作执行做单插件隔离，异常降级为 `degraded` 而不影响其他插件或正常弹幕。
 
 ### 不变式
 
