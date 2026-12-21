@@ -241,8 +241,8 @@ def test_isolated_blind_export_masking_and_cli_without_word_frequency_verdict(tm
     # CLI end-to-end with --mask-responses produces privacy-clean qualitative comparison only
     fake_replies = {
         case["id"]: {
-            "slot_a": f"本鱼觉得这事挺清楚，Aqua 看完不乱猜。",
-            "slot_b": f"先看实测数据再说，没见源码不替人瞎猜。",
+            "slot_a": "本鱼觉得这事挺清楚，Aqua 看完不乱猜。",
+            "slot_b": "先看实测数据再说，没见源码不替人瞎猜。",
         }
         for case in blind_inputs["cases"]
     }
