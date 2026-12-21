@@ -12,21 +12,26 @@ async def test_agent_chooses_comments_without_a_main_reply_or_interest_classific
     browsing.bilibili_account.credentials = {"sessdata": "test", "csrf": "test"}
     await browsing.configure({"reply_enabled": True, "recent_sample_limit": 0})
 
+    item = {
+        "comment_id": "601",
+        "thread_id": "601",
+        "platform_user_id": "300",
+        "display_name": "邻居",
+        "content": "鸡蛋浮起来需要多少盐？",
+    }
+
     async def fetch(video, max_pages=1):
-        return {
-            "items": [
-                {
-                    "comment_id": "601",
-                    "thread_id": "601",
-                    "platform_user_id": "300",
-                    "display_name": "邻居",
-                    "content": "鸡蛋浮起来需要多少盐？",
-                }
-            ]
-        }
+        return {"items": [item]}
 
     async def read_reply(target):
-        return {"author_uid": "300", "text": "鸡蛋浮起来需要多少盐？"}
+        return {"author_uid": "300", "text": item["content"]}
+
+    async def read_thread(target):
+        return {
+            "target": target,
+            "source": {"comment_id": "601", "author_uid": "300", "text": item["content"]},
+            "items": [item],
+        }
 
     original = browsing.runtime.operation_llm.generate_json
     actions = []
@@ -51,6 +56,7 @@ async def test_agent_chooses_comments_without_a_main_reply_or_interest_classific
 
     browsing.adapter.fetch = fetch
     browsing.adapter.read_video_reply = read_reply
+    browsing.adapter.read_video_thread = read_thread
     browsing.runtime.operation_llm.generate_json = choose
     await browsing._current_account()
     row = await finished(browsing, automatic=True, video_only=True)

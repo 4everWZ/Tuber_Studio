@@ -84,21 +84,26 @@ async def test_repeated_main_reply_stays_reviewable_without_parking_the_batch(br
     assert saved["video_preference"] and saved["preference_reason"]
     assert browsing.repo.batches.get(completed)["state"] == "completed"
 
+    item = {
+        "comment_id": "601",
+        "thread_id": "601",
+        "platform_user_id": "300",
+        "display_name": "邻居",
+        "content": "鸡蛋浮起来需要多少盐？",
+    }
+
     async def comments(video, max_pages=1):
-        return {
-            "items": [
-                {
-                    "comment_id": "601",
-                    "thread_id": "601",
-                    "platform_user_id": "300",
-                    "display_name": "邻居",
-                    "content": "鸡蛋浮起来需要多少盐？",
-                }
-            ]
-        }
+        return {"items": [item]}
 
     async def source(target):
-        return {"author_uid": "300", "text": "鸡蛋浮起来需要多少盐？"}
+        return {"author_uid": "300", "text": item["content"]}
+
+    async def read_thread(target):
+        return {
+            "target": target,
+            "source": {"comment_id": "601", "author_uid": "300", "text": item["content"]},
+            "items": [item],
+        }
 
     original = browsing.runtime.operation_llm.generate_json
 
@@ -110,6 +115,7 @@ async def test_repeated_main_reply_stays_reviewable_without_parking_the_batch(br
 
     monkeypatch.setattr(browsing.adapter, "fetch", comments)
     monkeypatch.setattr(browsing.adapter, "read_video_reply", source, raising=False)
+    monkeypatch.setattr(browsing.adapter, "read_video_thread", read_thread, raising=False)
     monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", different_response)
     await browsing.configure({"reply_enabled": True})
     revisit = await finished(browsing, automatic=True, video_only=True)

@@ -659,14 +659,24 @@ def comment(identity="601", root="601"):
 
 
 def attach_comment_source(browsing_service, monkeypatch):
+    item = comment()
+
     async def fetch(video, max_pages=1):
-        return {"items": [comment()]}
+        return {"items": [item]}
 
     async def read_reply(target):
-        return {"author_uid": "300", "text": comment()["content"]}
+        return {"author_uid": "300", "text": item["content"]}
+
+    async def read_thread(target):
+        return {
+            "target": target,
+            "source": {"comment_id": item["comment_id"], "author_uid": item["platform_user_id"], "text": item["content"]},
+            "items": [item],
+        }
 
     monkeypatch.setattr(browsing_service.adapter, "fetch", fetch)
     monkeypatch.setattr(browsing_service.adapter, "read_video_reply", read_reply, raising=False)
+    monkeypatch.setattr(browsing_service.adapter, "read_video_thread", read_thread, raising=False)
 
 
 def forbid_video_content(browsing_service, monkeypatch):

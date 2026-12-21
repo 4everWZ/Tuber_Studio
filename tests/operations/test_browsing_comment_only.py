@@ -41,14 +41,24 @@ def comment(identity="601", root="601"):
 
 
 def attach_comment_source(browsing, monkeypatch):
+    item = comment()
+
     async def fetch(video, max_pages=1):
-        return {"items": [comment()]}
+        return {"items": [item]}
 
     async def read_reply(target):
-        return {"author_uid": "300", "text": comment()["content"]}
+        return {"author_uid": "300", "text": item["content"]}
+
+    async def read_thread(target):
+        return {
+            "target": target,
+            "source": {"comment_id": item["comment_id"], "author_uid": item["platform_user_id"], "text": item["content"]},
+            "items": [item],
+        }
 
     monkeypatch.setattr(browsing.adapter, "fetch", fetch)
     monkeypatch.setattr(browsing.adapter, "read_video_reply", read_reply, raising=False)
+    monkeypatch.setattr(browsing.adapter, "read_video_thread", read_thread, raising=False)
 
 
 def forbid_video_content(browsing, monkeypatch):
@@ -249,6 +259,17 @@ async def test_due_comment_wait_reconsiders_same_source(browsing, monkeypatch, k
     if kind == "comment_visit":
         await finish_comment_round(browsing)
     else:
+        original_thread = browsing.adapter.read_public_thread
+
+        async def read_public_thread(event):
+            result = await original_thread(event)
+            return result | {"items": [
+                {"comment_id": "501", "thread_id": "501", "platform_user_id": "100", "content": "这组实验有意思。"},
+                {"comment_id": "502", "thread_id": "501", "platform_user_id": "300", "parent_comment_id": "501",
+                 "content": result["source"]["text"]},
+            ]}
+
+        monkeypatch.setattr(browsing.adapter, "read_public_thread", read_public_thread)
         browsing.store.execute(
             "INSERT INTO browsing_events VALUES('notice','100','reply','502',1,'received',?,NULL,1)",
             (json.dumps({"resource_type": "video", "oid": "42", "root": "501", "comment_id": "502"}),),

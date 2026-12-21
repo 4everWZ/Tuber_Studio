@@ -120,6 +120,17 @@ async def test_handoff_source_changed_at_send_is_retained_without_send(browsing,
     assert draft["status"] == "pending_review" and draft["text"]
     assert draft["platform_user_id"] == "300"
     assert not transport.sent and not browsing.adapter.sent
+    queued = browsing.store.one(
+        "SELECT blocked,error FROM operation_send_items WHERE channel='messages' AND source_id=?",
+        (str(draft["id"]),),
+    )
+    assert queued and queued["blocked"] == "review" and queued["error"]
+    assert not browsing.sends.ready_heads(browsing.operation_scope(), time.time())
+    fault = browsing.store.one(
+        "SELECT stage,state,occurrences FROM delivery_faults WHERE channel='messages' AND source_id=? AND closed_at IS NULL",
+        (str(draft["id"]),),
+    )
+    assert fault == {"stage": "prepare", "state": "blocked", "occurrences": 1}
 
 
 async def test_verified_notification_handoff_does_not_require_video_evidence(browsing, monkeypatch):
@@ -206,6 +217,17 @@ async def test_source_is_checked_again_at_private_send_after_generation(browsing
     assert checks == 1 and draft["text"]
     assert draft["status"] == "pending_review"
     assert not transport.sent and not browsing.adapter.sent
+    queued = browsing.store.one(
+        "SELECT blocked,error FROM operation_send_items WHERE channel='messages' AND source_id=?",
+        (str(draft["id"]),),
+    )
+    assert queued and queued["blocked"] == "review" and queued["error"]
+    assert not browsing.sends.ready_heads(browsing.operation_scope(), time.time())
+    fault = browsing.store.one(
+        "SELECT stage,state,occurrences FROM delivery_faults WHERE channel='messages' AND source_id=? AND closed_at IS NULL",
+        (str(draft["id"]),),
+    )
+    assert fault == {"stage": "prepare", "state": "blocked", "occurrences": 1}
 
 
 async def test_send_rechecks_real_mention_uid_even_when_nickname_and_text_match(browsing, monkeypatch):
