@@ -217,8 +217,7 @@ async def test_recent_activity_does_not_reintroduce_consumed_video_material(brow
     assert decision["action"] == "wait" and not decision["post_id"]
     assert len(packet) == 1 and (title in packet[0]) == manual
     assert "最近完整观看" not in packet[0]
-    if not native:
-        assert "最近直播" in packet[0]
+    assert "最近直播" in packet[0]
 
 
 @pytest.mark.parametrize("native", [True, False])
@@ -603,3 +602,160 @@ def test_cooldown_tracks_every_selected_comment_not_just_displayed_links(service
     assert guard_auto_dynamic(service.store, data, **scope, sources=pool)["action"] == "wait"
     follow_up = {**data, "source_ids": [replies[1]["id"], replies[2]["id"]]}
     assert guard_auto_dynamic(service.store, follow_up, **scope, sources=pool) == follow_up
+
+
+async def test_native_dynamic_uses_authorized_public_state_and_delivered_habits_without_private_leaks(browsing):
+    from tuber_studio.persona.interaction import Interaction
+
+    dynamics = browsing.dynamics
+    account = "100"
+    dynamics.account.display_account_id = lambda: account
+    dynamics.account.credentials = {"sessdata": "test", "csrf": "test"}
+    char = dynamics._character()
+    dynamics.operations.configure({"enabled": True}, account_id=account, character=char)
+    now = time.time()
+
+    with dynamics.store.db:
+        dynamics.store.db.execute(
+            "INSERT INTO always_on_goals(id,character_id,account_id,title,domain,status,created_at,updated_at) "
+            "VALUES('priv-goal',?,?, '号主私有秘密企划', 'private', 'active', ?, ?)",
+            (char["id"], account, now - 60, now - 60),
+        )
+        dynamics.store.db.execute(
+            "INSERT INTO game_milestones(account_id,character_id,game_id,milestone_key,scope,summary,status,occurred_at,created_at,updated_at) "
+            "VALUES(?,?, '星露谷', 'gm-pub', 'public', '春天种好了第一批防风草', 'confirmed', ?, ?, ?)",
+            (account, char["id"], now - 120, now - 120, now - 120),
+        )
+        dynamics.store.db.execute(
+            "INSERT INTO game_milestones(account_id,character_id,game_id,milestone_key,scope,summary,status,occurred_at,created_at,updated_at) "
+            "VALUES(?,?, '星露谷', 'gm-priv', 'owner', '号主私密游戏进度', 'confirmed', ?, ?, ?)",
+            (account, char["id"], now - 30, now - 30, now - 30),
+        )
+        dynamics.store.db.execute(
+            "INSERT INTO sessions(id,character_id,character_version,started_at,summary) VALUES(?,?,?,?,?)",
+            ("pub-live-1", char["id"], char["version"], now - 1800, "晚间公开直播"),
+        )
+        # Confirmed delivered public dynamics (prose must not leak; opening_reuse count should be passed).
+        for remote, caption in (
+            ("701", "刚刷到一个深海纪录片，镜头太稳了。"),
+            ("702", "刚刷到一个手工木雕，细节惊艳。"),
+        ):
+            dynamics.store.db.execute(
+                "INSERT INTO dynamic_posts(character_id,character_version,account_id,content,status,receipt,published_at,created_at) "
+                "VALUES(?,?,?,?,'published',?,?,?)",
+                (char["id"], char["version"], account, caption, dump({"dynamic_id": remote}), now - 300, now - 300),
+            )
+        # Unpublished draft must never leak into prompt or counts.
+        dynamics.store.db.execute(
+            "INSERT INTO dynamic_posts(character_id,character_version,account_id,content,status,created_at) "
+            "VALUES(?,?,?,'绝密未发布草稿内容','pending_review',?)",
+            (char["id"], char["version"], account, now - 30),
+        )
+
+    interaction = Interaction(dynamics.store)
+    public_outcome = interaction.decide(
+        channel="comments",
+        account=account,
+        character=char["id"],
+        thread="t1",
+        actor="viewer1",
+        event="ev-pub-1",
+        text="这刀工怎么样？",
+        reply="就像尺子量过一样整齐。",
+        resource="BV00TEST1234",
+        defer=True,
+    )
+    interaction.confirm(public_outcome.id, public_body="就像尺子量过一样整齐。")
+    private_outcome = interaction.decide(
+        channel="dm",
+        account=account,
+        character=char["id"],
+        thread="dm-owner",
+        actor="owner",
+        event="ev-priv-1",
+        text="私密日程提醒",
+        reply="就像昨天私聊说好的暗号一样？",
+        defer=True,
+    )
+    interaction.confirm(private_outcome.id)  # Private DM never passes public_body.
+
+    captured: list[list[dict]] = []
+
+    async def respond(inputs, **_):
+        captured.append(inputs)
+        return _skip()
+
+    dynamics.runtime.operation_responses = SimpleNamespace(create=respond)
+    await dynamics.set_policy({"enabled": True, "min_post_interval_seconds": 0, "max_posts_per_day": 0})
+    decision = await dynamics.evaluate(manual=False)
+    assert decision["action"] == "wait"
+    assert len(captured) == 1
+    packet = json.dumps(captured[0], ensure_ascii=False)
+    system_text = captured[0][0]["content"]
+
+    # Structure checks: no duplicate catchphrase promotion, no stranger Q&A skill, no isomorphic exemplars.
+    assert "常用词" not in system_text
+    assert "关系阶段技能" not in system_text
+    assert "初次见面" not in system_text
+    assert "刚刷到个" not in system_text
+    assert "关系(陌生)" not in packet
+
+    # Authorized public state & delivered aggregate habits are present.
+    assert "最近直播" in packet
+    assert "星露谷" in packet
+    assert '\\"opening_reuse\\": {\\"sample\\": 2, \\"repeated\\": 1}' in packet
+    assert '\\"recent_style_counts\\":' in packet
+    assert '\\"analogy\\": 1' in packet
+    assert '\\"question_ending\\": 0' in packet
+
+    # Privacy checks: zero owner goals, owner milestones, unpublished drafts, private DM prose, or old dynamic/reply prose.
+    for secret in (
+        "号主私有秘密企划",
+        "号主私密游戏进度",
+        "绝密未发布草稿内容",
+        "私密日程提醒",
+        "暗号",
+        "深海纪录片",
+        "手工木雕",
+        "尺子量过",
+    ):
+        assert secret not in packet
+
+
+def test_sanitized_comparison_input_builder_supports_aqua_and_custom_oc():
+    from evaluations.operations.dynamic_prompt_inputs import build_comparison_packets, load_character_card
+
+    aqua_packets = build_comparison_packets(load_character_card())
+    assert set(aqua_packets) == {"video_and_comment", "standalone_thought", "targeted_audience", "legacy_structured"}
+
+    broadcast_msgs = aqua_packets["video_and_comment"]["openai_messages"]
+    assert "常用词" not in broadcast_msgs[0]["content"]
+    assert "关系阶段技能" not in broadcast_msgs[0]["content"]
+    assert "刚刷到个" not in broadcast_msgs[0]["content"]
+    assert "关系(陌生)" not in broadcast_msgs[1]["content"]
+    assert "最近直播" in broadcast_msgs[1]["content"]
+    assert "opening_reuse" in broadcast_msgs[2]["content"]
+    assert "recent_style_counts" in broadcast_msgs[2]["content"]
+    assert len(aqua_packets["video_and_comment"]["responses_input"]) == len(broadcast_msgs)
+
+    targeted_msgs = aqua_packets["targeted_audience"]["openai_messages"]
+    assert "关系阶段技能：熟悉" in targeted_msgs[0]["content"]
+    assert "关系(熟悉)" in targeted_msgs[1]["content"]
+
+    custom_oc = {
+        "id": "oc-lantern",
+        "version": 1,
+        "name": "灯灯",
+        "self_description": "我是港口值夜班的灯塔守望员灯灯。",
+        "speaking_style": "轻快随口，偶尔带一句「灯灯」，爱观察海风与船影。",
+        "core": {"identity": "港口灯塔守望员", "stance": "守住真实观察，不瞎编海况。"},
+        "style": {"instructions": "轻快随口", "catchphrases": ["灯灯", "亮灯啦"]},
+        "rules": [],
+        "lore": [],
+    }
+    oc_packets = build_comparison_packets(custom_oc)
+    oc_sys = oc_packets["standalone_thought"]["openai_messages"][0]["content"]
+    assert "灯灯" in oc_sys and "Aqua" not in oc_sys
+    assert "常用词" not in oc_sys
+    assert "可按语境偶用：亮灯啦" in oc_sys
+    assert "关系阶段技能" not in oc_sys

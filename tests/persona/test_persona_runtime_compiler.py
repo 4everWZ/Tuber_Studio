@@ -80,6 +80,11 @@ def test_layer0_core_identity_static_compact_and_agnostic() -> None:
     assert "Aqua" in layer0
     assert "大肥鱼" not in layer0
     assert "大肥鱼" in aqua["core"]["stance"]
+    assert "常用词" not in layer0
+    voice_line = next(line for line in layer0.splitlines() if line.startswith("声线："))
+    assert voice_line.count("本鱼") == 1
+    assert voice_line.count("本鲸") == 1
+    assert voice_line.count("Aqua") == 1
     # Zero dynamic variables, clocks, speakers, blacklist, or defensive boilerplate.
     for forbidden in ("local_clock", "UID", "白饭已经揭盖", "讨白饭", "认知主权", "苦情剧本"):
         assert forbidden not in layer0
@@ -90,9 +95,9 @@ def test_layer0_core_identity_static_compact_and_agnostic() -> None:
         "name": "星璃",
         "aliases": ["小星"],
         "self_description": "我是天文台实习观测员星璃，温和好奇，喜欢用星空打比方。",
-        "speaking_style": "语气清澈从容，常用「我」或「星璃」，不端架子。",
+        "speaking_style": "语气清澈从容，偶尔带一句「星璃」，不端架子。",
         "core": {"identity": "天文台实习观测员"},
-        "style": {"instructions": "清澈从容", "catchphrases": ["星璃"], "min_chars": 1, "max_chars": 120},
+        "style": {"instructions": "清澈从容", "catchphrases": ["星璃", "收工啦"], "min_chars": 1, "max_chars": 120},
         "rules": [],
         "lore": [],
         "voice_profile": "neutral_reference",
@@ -101,6 +106,23 @@ def test_layer0_core_identity_static_compact_and_agnostic() -> None:
     assert _approx_tokens(oc_layer0) < 300
     assert "星璃" in oc_layer0
     assert "Aqua" not in oc_layer0 and "大肥鱼" not in oc_layer0
+    assert "常用词" not in oc_layer0
+    oc_voice = next(line for line in oc_layer0.splitlines() if line.startswith("声线："))
+    assert oc_voice.count("星璃") == 1
+    assert "可按语境偶用：收工啦" in oc_voice
+
+    phrase_only_oc = {
+        "id": "oc-miao",
+        "name": "橘团",
+        "core": {"identity": "阳台晒太阳的小猫"},
+        "style": {"catchphrases": ["喵呜", "喵呜"]},
+        "rules": [],
+        "lore": [],
+    }
+    phrase_only_layer0 = compiler.compile_core_identity(phrase_only_oc)
+    assert "常用词" not in phrase_only_layer0
+    assert "可按语境偶用：喵呜" in phrase_only_layer0
+    assert phrase_only_layer0.count("喵呜") == 1
 
 
 def test_layer1_mounted_skills_and_per_character_override(tmp_path: Path) -> None:
@@ -276,3 +298,57 @@ def test_match_active_lore_and_layer2_branch_injection() -> None:
     assert PersonaPromptCompiler.strip_runtime_directives(triggered_branch.messages) == [
         m for m in triggered_branch.messages if "<runtime_directive>" not in str(m.get("content") or "")
     ]
+
+
+def test_dynamic_skill_has_no_isomorphic_exemplars_and_skips_stranger_qa_without_audience() -> None:
+    from tuber_studio.persona.self_model import build_self_model_system_message
+
+    compiler = PersonaPromptCompiler()
+    aqua = _load_aqua_card()
+
+    dynamic_md = (ROOT / "config" / "persona_runtime" / "skills" / "scenes" / "dynamic.md").read_text(encoding="utf-8")
+    for boilerplate in ("示例：", "问：", "答：", "刚刷到个", "刷到个"):
+        assert boilerplate not in dynamic_md
+    assert "起因和后续" in dynamic_md
+    assert "固定开头和结构" in dynamic_md
+
+    # Audience-less public dynamic does not mount stranger Q&A tier skill or stranger directive.
+    for channel in ("dynamic", "dynamic_post"):
+        mounted = compiler.compile_mounted_skills(aqua, channel=channel)
+        assert "公开动态" in mounted
+        assert "关系阶段技能" not in mounted
+        assert "初次见面" not in mounted
+        assert aqua["core"]["stance"] in mounted
+
+        compiled = compiler.compile_messages(
+            aqua,
+            [],
+            "想随手记一条动态",
+            channel=channel,
+            local_clock="16:30",
+            activity_state="近期直播：昨天，已播 6 轮",
+        )
+        assert "关系阶段技能" not in compiled[0]["content"]
+        assert "关系(陌生)" not in compiled[-2]["content"]
+        assert "16:30" in compiled[-2]["content"]
+        assert "近期直播" in compiled[-2]["content"]
+
+        self_msg = build_self_model_system_message(aqua, channel=channel)
+        assert "公开动态" in self_msg["content"]
+        assert "关系阶段技能" not in self_msg["content"]
+
+    # Targeted audience keeps relationship skill and directive expression.
+    targeted_dynamic = compiler.compile_mounted_skills(aqua, channel="dynamic_post", tier="FAMILIAR")
+    assert "公开动态" in targeted_dynamic
+    assert "关系阶段技能：熟悉" in targeted_dynamic
+
+    targeted_reply = compiler.compile_mounted_skills(aqua, channel="dynamic_reply")
+    assert "公开动态" in targeted_reply
+    assert "关系阶段技能：陌生" in targeted_reply
+
+    targeted_self_msg = build_self_model_system_message(
+        aqua,
+        channel="dynamic_post",
+        speaker={"name": "老友", "relationship": {"tier": "FAMILIAR"}},
+    )
+    assert "关系阶段技能：熟悉" in targeted_self_msg["content"]

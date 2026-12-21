@@ -11,7 +11,7 @@ from ..core.identity import bilibili_owner_context, owner_address_label
 from ..core.models import resident_character_profile
 from ..core.text import operation_character
 from .runtime.compiler import PersonaPromptCompiler
-from .runtime.models import RelationshipTier, normalize_scene_mode
+from .runtime.models import TIER_ORDER, RelationshipTier, normalize_scene_mode
 from .runtime.rules_loader import load_fsm_rules
 
 _CORE_BOUNDARIES: tuple[str, ...] = (
@@ -272,18 +272,31 @@ def build_self_model_system_message(
     compact: bool = False,
     extra_boundaries: Sequence[str] = (),
     extra_context: dict[str, Any] | None = None,
-    tier: RelationshipTier = "STRANGER",
+    tier: RelationshipTier | None = None,
 ) -> dict[str, str]:
     """Build a static Layer 0 (+ matched Layer 1 Skill) system message via PersonaPromptCompiler."""
-    del self_actor, operating_account, speaker, actor_identity, situation, include_persona_shell, compact, extra_boundaries, extra_context
+    del self_actor, operating_account, situation, include_persona_shell, compact, extra_boundaries
     card = operation_character(character) if channel not in {"live", "owner_chat", "operator_chat"} else character
     compiler = _compiler()
     layer0 = compiler.compile_core_identity(card)
     resolved_scene = normalize_scene_mode(scene_mode or scene, default="chat") if (scene_mode or scene) else None
+    resolved_tier = tier
+    if resolved_tier is None:
+        for source in (
+            speaker.get("relationship") if isinstance(speaker, dict) else None,
+            extra_context.get("relationship") if isinstance(extra_context, dict) else None,
+        ):
+            if isinstance(source, dict):
+                raw_tier = str(source.get("tier") or "").strip().upper()
+                if raw_tier in TIER_ORDER:
+                    resolved_tier = raw_tier  # type: ignore[assignment]
+                    break
+        if resolved_tier is None and (speaker is not None or actor_identity is not None):
+            resolved_tier = "STRANGER"
     layer1 = compiler.compile_mounted_skills(
         card,
         scene_key=resolved_scene,
-        tier=tier,
+        tier=resolved_tier,
         channel=channel,
     )
     parts = [layer0]

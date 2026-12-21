@@ -13,6 +13,7 @@ from tuber_studio.persona.context.tree import (
     create_context_tree,
     fork_comment_floor_branch,
     fork_dm_session_branch,
+    fork_dynamic_post_branch,
     fork_owner_chat_branch,
     fork_top_level_comment_branch,
     render_openai_messages,
@@ -323,3 +324,50 @@ def test_owner_chat_branch_isolation():
     ]
     assert msgs[3]["role"] == "user" and "<runtime_directive>" in msgs[3]["content"]
     assert msgs[4] == {"role": "user", "content": "帮我查查昨天那条评论。"}
+
+
+def test_dynamic_post_context_tree_skips_stranger_tier_and_injects_public_activity():
+    card = _real_aqua_card()
+    activity = "[近期真实活动状态（下午）]\n- 最近直播：2小时前，已播 4 轮"
+    base = build_base_node(
+        card,
+        channel="dynamic_post",
+        memory_scope="public",
+        activity_state=activity,
+    )
+    # Static base omits stranger Q&A tier and keeps volatile activity/clock out of Layer 0/1.
+    assert "公开动态" in base.messages[0]["content"]
+    assert "关系阶段技能" not in base.messages[0]["content"]
+    assert "常用词" not in base.messages[0]["content"]
+    assert "近期真实活动状态" not in base.messages[0]["content"]
+
+    tree = create_context_tree(base)
+    branch = fork_dynamic_post_branch(
+        tree,
+        prompt="分享一个刚看到的套壳矩阵穿帮细节。",
+        local_clock="[当前时间] 2026年12月21日 16:30 星期一（Asia/Taipei）",
+    )
+    msgs = render_openai_messages(tree, branch.node_id)
+    assert msgs[0] == base.messages[0]
+    assert "<runtime_directive>" in msgs[1]["content"]
+    assert "关系(陌生)" not in msgs[1]["content"]
+    assert "最近直播：2小时前，已播 4 轮" in msgs[1]["content"]
+    assert "16:30" in msgs[1]["content"]
+    assert "背景观点：" in msgs[1]["content"]
+    assert msgs[2]["content"] == "分享一个刚看到的套壳矩阵穿帮细节。"
+
+    # Targeted dynamic audience still carries relationship skill and directive.
+    targeted_base = build_base_node(
+        card,
+        channel="dynamic_post",
+        speaker={"name": "熟人", "relationship": {"tier": "FAMILIAR"}},
+        memory_scope="public",
+    )
+    assert "关系阶段技能：熟悉" in targeted_base.messages[0]["content"]
+    targeted_tree = create_context_tree(targeted_base)
+    targeted_branch = fork_dynamic_post_branch(targeted_tree, prompt="给熟人报个平安。")
+    targeted_msgs = render_openai_messages(targeted_tree, targeted_branch.node_id)
+    assert "关系(熟悉)" in targeted_msgs[1]["content"]
+
+    reply_base = build_base_node(card, channel="dynamic_reply", memory_scope="public")
+    assert "关系阶段技能：陌生" in reply_base.messages[0]["content"]
