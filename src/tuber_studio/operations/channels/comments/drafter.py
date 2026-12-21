@@ -8,7 +8,12 @@ from ....core.identity import runtime_identity
 from ....core.store import dump
 from ....infra.platforms.bilibili.account import cached_account_actor
 from ....persona.memory.relationship_world import interaction_view
-from ...kernel.comment_evidence import comment_video_context, material_evidence_segments, require_comment_evidence, viewing_issue
+from ...kernel.comment_evidence import (
+    comment_video_context,
+    material_evidence_segments,
+    require_comment_evidence,
+    viewing_issue,
+)
 from ...kernel.control import canonical_intent
 from ...kernel.draft_governance import register_draft
 from ...kernel.inputs import bind_response_actors, public_interaction_context

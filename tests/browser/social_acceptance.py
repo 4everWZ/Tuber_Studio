@@ -436,8 +436,9 @@ def test_social_browser(settings, monkeypatch):
 
 
 def _exercise_bidirectional_permissions(origin, token, channel_plugin):
-    import httpx
     from uuid import uuid4
+
+    import httpx
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="msedge", args=["--disable-background-networking"])

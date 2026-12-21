@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC
 
 import httpx
 import pytest
@@ -687,11 +688,10 @@ async def test_unified_approvals_telegram_buttons_qq_codes_concurrency_expiry_an
     import time as _time
 
     from tuber_studio.agent.chat.control_cards import _confirmation_card_data, project_control_turn
-    from tuber_studio.agent.control.engine import ControlConflictError
     from tuber_studio.agent.social.models import SocialAccess, Update
     from tuber_studio.core.control_plane import ControlBatch, ControlOp
-    from tuber_studio.core.social import Inbound, Login, SocialAdapter, SocialProfile, Webhook
     from tuber_studio.core.plugins import PluginMeta
+    from tuber_studio.core.social import Inbound, Login, SocialAdapter, SocialProfile
 
     state, s, wire, _ = ready
 
@@ -845,10 +845,13 @@ async def test_unified_approvals_telegram_buttons_qq_codes_concurrency_expiry_an
 
 async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_and_reports_real_status(ready, monkeypatch):
     import time as _time
+
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     from tuber_studio.agent.social.models import SocialAccess, Update
     from tuber_studio.core.errors import PublishUncertain
-    from tuber_studio.infra.platforms.qq import QQChannel, webhook as qq_webhook
+    from tuber_studio.infra.platforms.qq import QQChannel
+    from tuber_studio.infra.platforms.qq import webhook as qq_webhook
 
     state, s, _, bili_adapter = ready
     qq_secret = "qq-sim-secret-1234"
@@ -878,7 +881,7 @@ async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_
         }, raw
 
     def qq_c2c(msg_id, text):
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         return {
             "op": 0,
@@ -887,7 +890,7 @@ async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_
                 "id": msg_id,
                 "author": {"user_openid": "qq-owner-openid"},
                 "content": text,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "message_type": 0,
                 "message_scene": {"ext": [f"msg_idx={msg_id}"]},
             },
@@ -929,7 +932,7 @@ async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_
     # 2. Uncertain Bilibili submission MUST report待核对 in QQ, never claiming success!
     bili_adapter.failure = PublishUncertain("timeout")
     bili_adapter.confirmed = False
-    order_uncertain = f"去 https://www.bilibili.com/video/BV1xx411c7mD/#reply42 下回复「稍后核对」 @我"
+    order_uncertain = "去 https://www.bilibili.com/video/BV1xx411c7mD/#reply42 下回复「稍后核对」 @我"
     await s.callback("qq", *sign_qq(qq_c2c("m-order-2", order_uncertain)))
     mid2 = s.store.one("SELECT id FROM social_messages WHERE thread=? AND wire_id='m-order-2'", (qq_thread,))["id"]
     await s.process(mid2)
@@ -937,4 +940,3 @@ async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_
     reply_uncertain = qq_sent[-1][1]["content"]
     assert "待核对" in reply_uncertain
     assert "已收到平台回执" not in reply_uncertain and "成功" not in reply_uncertain
-

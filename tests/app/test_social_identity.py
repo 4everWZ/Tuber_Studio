@@ -503,4 +503,3 @@ async def test_owner_authorization_overrides_and_unified_approval_http_endpoints
     assert detail["status"] == "applied"
     assert detail["resolved_by"]["channel"] == "alpha"
     assert detail["external_dispatches"][0]["state"] == "consumed"
-

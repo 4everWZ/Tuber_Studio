@@ -805,4 +805,3 @@ async def test_ilink_strictly_blocks_proactive_group_quote_mention_buttons_and_v
     assert (await channel.send(_WX, Outbound(id="3", scope="direct", peer="scanner", text="hi", reply_to="1", quote=True, context={"message_id": "1", "user_id": "scanner", "bot_id": "bot", "context_token": "tok"}), pytest.fail)).state == "rejected"
     # Buttons
     assert (await channel.send(_WX, Outbound(id="4", scope="direct", peer="scanner", text="hi", reply_to="1", buttons=[[SocialActionButton(label="ok", callback_data="apv:1:2")]], context={"message_id": "1", "user_id": "scanner", "bot_id": "bot", "context_token": "tok"}), pytest.fail)).state == "rejected"
-

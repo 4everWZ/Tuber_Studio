@@ -75,8 +75,8 @@ async def test_public_turn_and_revalidation_for_ab_correction_article_and_dislik
     from tuber_studio.operations.channels.comments.scanner import low_context_skip_reason
     from tuber_studio.operations.channels.comments.timeline import resource_key
     from tuber_studio.operations.kernel.comment_evidence import (
-        material_evidence_segments,
         matches_comment_evidence,
+        material_evidence_segments,
     )
     from tuber_studio.operations.kernel.inputs import ResponseDecisionInput
     from tuber_studio.operations.kernel.models import ResponseDecision
