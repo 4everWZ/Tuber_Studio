@@ -17,6 +17,7 @@ from ...core.models import content_hash
 from .audit import ControlAuditStore
 from .engine import ControlConflictError, ControlPlaneEngine
 from .registry import ControlRegistry, _runtime_identity_tuple
+from .t2_approvals import T2ApprovalService
 from .updates import ControlUpdates
 
 DEFAULT_PREVIEW_TTL_SECONDS = 900.0
@@ -30,6 +31,7 @@ class ControlService:
         self.engine = ControlPlaneEngine(self.registry, self.audit)
         self.updates = ControlUpdates.for_runtime(runtime)
         self.lock = asyncio.Lock()
+        self.t2 = T2ApprovalService(self)
 
     @classmethod
     def for_runtime(cls, runtime):

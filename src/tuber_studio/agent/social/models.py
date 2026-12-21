@@ -61,6 +61,7 @@ class ExternalApprovalDispatchRequest(StrictModel):
 
 class ExternalApprovalDispatch(StrictModel):
     grant_id: str
+    grant_kind: Literal["t1", "t2"] = "t1"
     request_id: str
     channel: str
     thread_id: str

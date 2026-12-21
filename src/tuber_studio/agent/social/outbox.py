@@ -49,14 +49,15 @@ class Outbox:
             raise ValueError("原消息不适用于此会话或其授权已变化")
         return m
 
-    def check_original(self, t, a, m, draft):
+    def check_original(self, t, a, m, draft, *, owner_approval_dispatch=False):
         if not m:
             return
         fresh = self.source(t, a, m["id"])
         if any(fresh[k] != m[k] for k in ("state", "wire_id", "sender", "context", "text")):
             raise ValueError("原消息已变化，请刷新")
         if fresh["state"] == "command" and not (
-            draft and json.loads(draft["audit"] or "{}").get("owner_binding") == a["binding"]
+            owner_approval_dispatch
+            or (draft and json.loads(draft["audit"] or "{}").get("owner_binding") == a["binding"])
         ):
             raise ValueError("请使用已核验的委派回执")
 
@@ -194,7 +195,7 @@ class Outbox:
             ):
                 raise ValueError("已有提交，请核对原回执")
             draft = self.check_draft(t, a, body) if body.draft_id else None
-            self.check_original(t, a, m, draft)
+            self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)
             epoch = self.runtime.operations.policy()["epoch"] if automatic else None
             self.authorize(t, a, automatic=automatic, epoch=epoch)
             mid = uuid4().hex
@@ -215,7 +216,7 @@ class Outbox:
             packet = self.outbound(t, a, mid, body, m, voice=voice, buttons=buttons)
             if target:
                 self.authorize(t, a, automatic=automatic, epoch=epoch)
-                self.check_original(t, a, m, draft)
+                self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)
                 self.verify_voice(t, a, packet, target)
                 if draft:
                     self.check_draft(t, a, body)
@@ -268,7 +269,7 @@ class Outbox:
                 self.authorize(t, a, automatic=automatic, epoch=epoch)
                 if draft:
                     self.check_draft(t, a, body)
-                self.check_original(t, a, m, draft)
+                self.check_original(t, a, m, draft, owner_approval_dispatch=owner_approval_dispatch)
                 self.verify_voice(t, a, packet, target)
                 if packet.image != self.image_for_send(t, a, body):
                     raise ValueError("待发图片已变化")

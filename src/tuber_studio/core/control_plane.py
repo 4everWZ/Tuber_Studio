@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, StrictBool, TypeAdapter
 
 from .models import StrictModel, content_hash
 
@@ -122,6 +122,66 @@ class ControlPlanPreview(StrictModel):
     diffs: list[ControlDiffItem] = Field(default_factory=list)
     blocked_t2_ops: list[BlockedT2Item] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+RESTRICTED_T2_OPERATION_TARGETS: frozenset[str] = frozenset(
+    {
+        "browsing.top_level_auto_publish",
+        "browsing.reply_auto_publish",
+        "browsing.comment_like_auto_publish",
+        "browsing.video_like_auto_publish",
+        "browsing.video_fav_auto_publish",
+        "browsing.video_coin_auto_publish",
+        "browsing.dynamic_like_auto_publish",
+        "dynamics.auto_publish",
+        "messages.auto_send",
+    }
+)
+
+
+class T2ApprovalCreateRequest(StrictModel):
+    """Explicit owner request to stage a dedicated restricted T2 auto-publish/auto-send switch change."""
+
+    domain: Literal["operations"] = "operations"
+    target: str = Field(min_length=1, max_length=160)
+    value: StrictBool
+    ttl_seconds: int = Field(default=180, ge=30, le=300)
+    reason: str = Field(default="", max_length=300)
+
+
+class T2ApprovalConfirmRequest(StrictModel):
+    """Explicit one-time second confirmation payload for Studio T2 approval execution."""
+
+    preview_version: str = Field(min_length=1, max_length=128)
+    expected_value: StrictBool
+    confirm_token: str = Field(min_length=1, max_length=128)
+
+
+class T2ApprovalSummary(StrictModel):
+    """Canonical high-risk T2 confirmation view shared by Studio capsule, API, and external channels."""
+
+    approval_id: str = Field(min_length=1, max_length=80)
+    request_id: str = Field(min_length=1, max_length=160)
+    status: Literal["pending", "applied", "cancelled", "expired", "stale"]
+    domain: Literal["operations"] = "operations"
+    target: str = Field(min_length=1, max_length=160)
+    title: str = Field(default="", max_length=120)
+    risk_tier: Literal["T2"] = "T2"
+    scope: Literal["persistent"] = "persistent"
+    before: bool
+    after: bool
+    preview_version: str = Field(min_length=1, max_length=128)
+    state_hash: str = Field(min_length=1, max_length=128)
+    origin_source: str = Field(min_length=1, max_length=120)
+    origin_channel: str = Field(default="", max_length=64)
+    origin_thread_id: str = Field(default="", max_length=256)
+    reason: str = Field(default="", max_length=300)
+    created_at: float = 0.0
+    expires_at: float = 0.0
+    second_confirm_token: str = Field(default="", max_length=128)
+    audit_batch_id: str = Field(default="", max_length=80)
+    resolved_by: dict[str, Any] | None = None
+    resolution_reason: str = Field(default="", max_length=300)
 
 
 class ControlApprovalSummary(StrictModel):
