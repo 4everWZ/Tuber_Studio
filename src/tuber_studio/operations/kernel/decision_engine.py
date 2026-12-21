@@ -17,7 +17,12 @@ from ...persona.context.message_builder import SYSTEM_RULES
 from ...persona.memory.projection import automatic_public_memory
 from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
-from .comment_evidence import cited_video_segments, comment_material, comment_video_context
+from .comment_evidence import (
+    cited_video_segments,
+    comment_material,
+    comment_video_context,
+    contribution_review_materials,
+)
 from .comment_topics import TOPIC_INSTRUCTION, topic_history
 from .control import social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
@@ -579,7 +584,15 @@ class ResponseEngine:
         result = response_input.resolve(value) if response_input is not None else value
         if schema is ResponseDecision:
             self.browsing.runtime.validate_memory_delivery(memory_audit)
-            if result.action == "reply_public" and result.mentions:
+            if result.action == "reply_public" and data.get("kind") == "top_level":
+                participants = self._channel("mention_participants")({}, data.get("video_source"))
+                resource = (data.get("video_source") or {}).get("bvid") or ""
+                result._mention_selection = await self._channel("bind_video_mentions")(
+                    self.browsing, row, character, resource, result.text.strip(),
+                    [item.model_dump() for item in result.mentions] if "mentions" in result.model_fields_set else None,
+                    participants, data.get("public_share_target"),
+                )
+            elif result.action == "reply_public" and result.mentions:
                 mention_participants = self._channel("mention_participants")
                 bind_mentions = self._channel("bind_mentions")
                 participants = mention_participants(data.get("thread") or {}, data.get("video_source"))
@@ -783,6 +796,13 @@ class ResponseEngine:
         }
         if kind == "top_level" and material:
             data["topic_history"] = topic_history(self.browsing, row, material["metadata"]["bvid"])
+            if data.get("allow_public", allow_public):
+                character = self.browsing.store.character(row["character_id"], row["character_version"])
+                candidate = self._channel("owner_share_candidate")(
+                    self.browsing, row, character, material["metadata"].get("bvid", ""),
+                )
+                if candidate:
+                    data["public_share_target"] = candidate
         if dynamic_source:
             reference = "dynamic:" + dynamic_source["dynamic_id"]
             data["dynamic_evidence"] = reference
@@ -832,7 +852,15 @@ class ResponseEngine:
                     with GenerationMeter(self.browsing.repo, row["id"]):
                         return await self._channel("generate_contribution_review")(self.browsing.runtime, packet)
 
-            return await self._channel("apply_public_turn")(turn, response, reviewer=reviewer)
+            # The reviewer must know what was actually read, including a literal
+            # empty set when the only evidence is the incoming comment.
+            observed = list(context.get("video_context", {}).get("segments", ()))
+            if material:
+                observed.extend(cited_video_segments(material, response.evidence_ids))
+            sources = contribution_review_materials(observed, comment_materials)
+            service, params, dynamic = turn
+            return await self._channel("apply_public_turn")((service, params | {"source_materials": sources}, dynamic),
+                                                            response, reviewer=reviewer)
 
         if self._use_native_multiturn() and not (allow_comment_like or allow_comment_dislike or dynamic_source):
             if comment_reply:
@@ -894,6 +922,8 @@ class ResponseEngine:
 
         if kind == "top_level":
             instruction += TOPIC_INSTRUCTION
+            if data.get("public_share_target"):
+                instruction += " 如果此片有具体趣味值得让号主看到，可以自主决定是否真实提及 public_share_target；单独发表或不发表也可以。"
         elif comment_reply:
             instruction += (
                 COMMENT_INTERACTION_INSTRUCTION

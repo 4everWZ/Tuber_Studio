@@ -196,7 +196,7 @@ class Inbox:
 
     def pending(self):
         rows = self.store.all(
-            """SELECT m.id,m.thread,t.channel,m.voice,m.text,m.sender,t.scope,a.owner,
+            """SELECT m.id,m.thread,t.channel,m.voice,m.text,m.sender,t.scope,t.peer,a.owner,
             (m.voice AND m.text='') AS needs_transcription
             FROM social_messages m
             JOIN social_threads t ON t.id=m.thread JOIN social_accounts a USING(channel,account_id,scope_key)
@@ -210,7 +210,8 @@ class Inbox:
             access = effective.get(row["channel"])
             if not access:
                 continue
-            is_owner_dm = bool(not row["voice"] and row["scope"] == "direct" and row["owner"] and row["sender"] == row["owner"])
+            bound_owner = bool(row["scope"] == "direct" and row["owner"] and row["sender"] == row["peer"] == row["owner"])
+            is_owner_dm = bool(bound_owner and not row["voice"])
             is_owner_turn = bool(
                 is_owner_dm and (
                     access.owner_commands
@@ -225,6 +226,7 @@ class Inbox:
                     "channel": row["channel"],
                     "needs_transcription": row["needs_transcription"],
                     "is_owner_turn": is_owner_turn,
+                    "bound_owner": bound_owner,
                 })
         return result
 
@@ -320,7 +322,10 @@ class Inbox:
         )
         if policy["emergency"]:
             return
+        window = self.runtime.operations.autonomous_window_open()
         for row in self.pending():
+            if not window and not row["bound_owner"]:
+                continue
             key = "reply:" + row["channel"]
             if not available and not row["is_owner_turn"] and not row["needs_transcription"]:
                 continue

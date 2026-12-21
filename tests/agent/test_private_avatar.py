@@ -19,6 +19,8 @@ def test_voice_only_even_with_accepted_legacy_profiles_and_avatar_enabled(settin
     issued = []
 
     async def send(client, request, **kwargs):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         assert request.url.path == "/v1/browser-tickets"
         assert json.loads(request.content) == {"path": "/v1/realtime"}
         issued.append(request.url.path)

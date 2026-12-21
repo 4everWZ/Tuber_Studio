@@ -54,6 +54,8 @@ async def test_saved_omni_serves_reference_preview_and_live(runtime, store, monk
     calls = []
 
     def gateway(request):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "omni-default"}]})
         assert str(request.url) == "https://speech.example/v1/audio/speech"

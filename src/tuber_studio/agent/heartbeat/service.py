@@ -229,6 +229,7 @@ class HeartbeatService:
         topic: str,
         *,
         bvid: str | None = None,
+        resource_key: str | None = None,
         bypass_cooldown: bool = False,
         character_id: str | None = None,
         account_id: str | None = None,
@@ -240,11 +241,11 @@ class HeartbeatService:
         now = float(self._clock())
         cid = str(character_id if character_id is not None else (self._current_character().get("id") or ""))
         aid = str(account_id if account_id is not None else ((self._last_snapshot or {}).get("account_id") or ""))
-        dedup_suffix = bvid or content_hash(cleaned_query)[:12]
+        dedup_suffix = resource_key or bvid or content_hash(cleaned_query)[:12]
         dedup_key = f"curiosity:{dedup_suffix}"
         policy = self.policy()
         if (
-            bvid
+            (resource_key or bvid)
             and not bypass_cooldown
             and policy.hot_topic_dedup_seconds > 0
             and self.state_store.is_dedup_active(cid, aid, dedup_key, now=now)
@@ -536,6 +537,13 @@ class HeartbeatService:
             char = self._current_character()
             char_id = str(char.get("id") or "")
             account_id = str(snap.get("account_id") or "")
+            operations = getattr(self.runtime, "operations", None)
+            if callable(getattr(operations, "autonomous_window_open", None)) and (
+                not operations.accepting_work or not operations.autonomous_window_open(now=now)
+            ):
+                contacts = await self.owner_contact.tick_owner_contacts(now=now, account_id=account_id, character_id=char_id)
+                return {"ok": True, "tick_at": now, "emitted": 0, "suppressed": [], "pulse": None,
+                        "rate_limited": "autonomous_window_closed", "owner_contact": contacts}
             result = await self._execute_tick_body(
                 policy=policy, now=now, snap=snap, char=char, char_id=char_id,
                 account_id=account_id, force_brief=force_brief, bypass_cooldown=bypass_cooldown,
@@ -554,10 +562,22 @@ class HeartbeatService:
             result["owner_contact"] = oc_result
             if routed_candidate is not None:
                 apply_routed_daily_share_outcome(self.store, self.owner_contact, result, oc_result)
-            _, self._last_dreaming_at = await run_always_on_maintenance(
-                self.runtime, self.store, char_id=char_id, account_id=account_id,
-                now=now, last_dreaming_at=self._last_dreaming_at,
-            )
+            from ...core.turns import model_request_guard
+
+            def allowed():
+                window = getattr(operations, "autonomous_window_open", None)
+                return not callable(window) or (operations.accepting_work and window(now=self._clock()))
+
+            def check_background():
+                if not allowed():
+                    raise ValueError("自主维护时段已结束")
+
+            if allowed():
+                with model_request_guard(check_background):
+                    _, self._last_dreaming_at = await run_always_on_maintenance(
+                        self.runtime, self.store, char_id=char_id, account_id=account_id,
+                        now=now, last_dreaming_at=self._last_dreaming_at,
+                    )
             return result
 
     async def _execute_tick_body(
@@ -720,6 +740,7 @@ class HeartbeatService:
                     research = await self.research_topic(
                         query,
                         bvid=hot.payload.get("bvid"),
+                        resource_key=hot.dedup_key.removeprefix("hot_topic:"),
                         bypass_cooldown=bypass_cooldown,
                         character_id=char_id,
                         account_id=account_id,
@@ -728,7 +749,7 @@ class HeartbeatService:
                         suppressions.append({
                             "at": now,
                             "reason": "persisted_dedup",
-                            "dedup_key": f"curiosity:{hot.payload.get('bvid') or ''}",
+                            "dedup_key": f"curiosity:{hot.dedup_key.removeprefix('hot_topic:')}",
                             "kind": "curiosity_research",
                             "detail": query,
                         })

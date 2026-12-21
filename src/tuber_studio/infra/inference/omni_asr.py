@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from ...core.validation import endpoint
-from .http_api import inference_transport
+from .http_api import inference_transport, prepare_media_service
 
 MAX_ASR_UPLOAD_BYTES = 25 * 1024 * 1024
 
@@ -79,6 +79,7 @@ class OmniAsrClient:
         if language:
             data["language"] = language
         try:
+            await prepare_media_service(self._client, "asr")
             response = await self._client.post(
                 "audio/transcriptions",
                 files={"file": (filename, audio_bytes, mime_type)},

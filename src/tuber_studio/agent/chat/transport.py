@@ -14,6 +14,7 @@ from ...core.identity import operating_account_facts, owner_address_label
 from ...core.sse import encode_event
 from ...core.store import dump
 from ...infra.inference.reasoning import DEFAULT_EFFORT, current_efforts, effort_scope
+from ...persona.memory.activity_gaps import owner_conversation_key
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from ..control.updates import ControlUpdates
 from ..heartbeat.owner_contact import VerifiedOwnerUtterance, ingest_verified_owner_utterance
@@ -838,7 +839,7 @@ class ChatTransport:
                 db.execute("DELETE FROM operator_chat_turns WHERE " + owner_turns, scope)
                 db.execute(
                     "INSERT OR REPLACE INTO kv VALUES (?,?)",
-                    (f"operator_conversation:{ctx.private_owner}:{char['id']}", dump(conversation)),
+                    (owner_conversation_key(ctx.private_owner, char["id"]), dump(conversation)),
                 )
         revoke_chat_voice_messages(
             ctx.store,

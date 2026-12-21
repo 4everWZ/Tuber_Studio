@@ -48,6 +48,12 @@ class PublicThreads:
             "bvid": target.get("bvid"),
         }
 
+    def _scoped_comment(self, item, target):
+        if ("oid" in item and _identifier(item["oid"]) != target["oid"]
+                or "type" in item and (type(item["type"]) is not int or item["type"] != target["type"])):
+            raise ValueError("评论所属资源不一致")
+        return self._comment(item, thread_id=target["root"])
+
     async def _thread_items(self, target, *, resume=None, checkpoint=None):
         root_id = target["root"]
         items, head, page = {}, None, 1
@@ -60,8 +66,8 @@ class PublicThreads:
             if not isinstance(replies, list):
                 raise PlatformReadError("invalid", "原始楼回复结构无效")
             try:
-                normalized = ([self._comment(root, thread_id=root_id)] if root else []) + [
-                    self._comment(item, thread_id=root_id) for item in replies
+                normalized = ([self._scoped_comment(root, target)] if root else []) + [
+                    self._scoped_comment(item, target) for item in replies
                 ]
             except (ValueError, TypeError, KeyError, AttributeError):
                 raise PlatformReadError("invalid", "原始楼关系无效") from None
@@ -103,8 +109,8 @@ class PublicThreads:
         if not isinstance(replies, list) or not isinstance(info, dict):
             raise PlatformReadError("invalid", "评论楼分页结构无效")
         try:
-            items = ([self._comment(root, thread_id=root_id)] if root else []) + [
-                self._comment(reply, thread_id=root_id) for reply in replies
+            items = ([self._scoped_comment(root, scoped)] if root else []) + [
+                self._scoped_comment(reply, scoped) for reply in replies
             ]
         except (ValueError, TypeError, KeyError, AttributeError):
             raise PlatformReadError("invalid", "评论楼关系无效") from None
@@ -155,11 +161,13 @@ class PublicThreads:
             raise PlatformReadError("invalid", "通知原文已变化，需要重新核验")
         if source["platform_user_id"] == account:
             raise PlatformReadError("permission", "不处理当前账号自己的评论")
+        if event["kind"] == "mention" and not any(item["uid"] == account for item in source["mentions"]):
+            raise PlatformReadError("permission", "原评论未核实对当前账号的真实提及")
         if event["kind"] == "reply":
             original_id = source["parent_comment_id"]
             original = next((row for row in items if row["comment_id"] == original_id), None)
             if original_id:
-                if (not original or original["platform_user_id"] != account
+                if (not source["parent_verified"] or not original or original["platform_user_id"] != account
                         or event.get("target_id") not in (None, original_id)):
                     raise PlatformReadError("permission", "收到回复未关联当前账号的真实评论")
             elif not (

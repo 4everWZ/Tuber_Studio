@@ -720,6 +720,9 @@ def test_preview_request_survives_completion_and_policy_edits(store):
 
 def test_chat_persists_private_turns_and_resolves_real_task_cards(settings, monkeypatch):
     app = create_app(settings)
+    # A public holiday is independent of the private records removed in this test.
+    registry = app.state.runtime.plugins.get_registry("observation")
+    monkeypatch.setattr(registry, "calendar", lambda *_: [])
     runtime, store = app.state.runtime, app.state.store
     writes = []
     packets = []

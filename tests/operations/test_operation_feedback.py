@@ -241,7 +241,7 @@ async def test_platform_revision_diagnostic_is_manual_only_but_clean_revision_ke
     service, identity, posted, requests = await prepared_service(settings, store, runtime, revision_text=revised)
     service.operations.configure({"enabled": True, "max_per_hour": 0, "max_per_day": 0, "recipient_cooldown_seconds": 0},
         account_id="100", character=runtime.character)
-    store.set("browsing_policy", BrowsingPolicy(reply_enabled=True, reply_auto_publish=True,
+    store.set("browsing_policy", BrowsingPolicy(autonomous_window={"enabled": False}, reply_enabled=True, reply_auto_publish=True,
         max_per_hour=0, max_per_day=0, recipient_cooldown_seconds=0).model_dump())
     store.execute("UPDATE drafts SET status='pending_review',account_id='100' WHERE id=?", (identity,))
     try:
@@ -659,7 +659,7 @@ async def test_other_channels_revise_real_business_rejection_under_same_intent(
                 "action": "post",
                 "reason": "接着聊公开故事",
                 "content": "原来的动态正文",
-                "source_ids": [sources[0]["id"]],
+                "source_ids": [next(s["id"] for s in sources if s["type"] == "published_reply")],
                 "next_evaluation_seconds": 1800,
             },
             sources,

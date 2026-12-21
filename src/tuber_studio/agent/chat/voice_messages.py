@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from ...core.store import dump
+from ...persona.memory.activity_gaps import owner_conversation_key
 from ..heartbeat.state import sanitize_pulse_text
 from ..voice.policy import STUDIO_CHANNEL
 
@@ -137,7 +138,7 @@ def _resolve_scope(runtime: Any) -> tuple[str, str, str, int, str, str]:
         account_id = str(history_scope(browsing)[0] or "")
     elif (acct := getattr(runtime, "account", None)) is not None and callable(getattr(acct, "display_account_id", None)):
         account_id = str(acct.display_account_id() or "")
-    conversation_id = str(store.get(f"operator_conversation:{owner_id}:{char_id}", char_id))
+    conversation_id = str(store.get(owner_conversation_key(owner_id, char_id), char_id))
     return owner_id, account_id, char_id, char_version, conversation_id, epoch
 
 

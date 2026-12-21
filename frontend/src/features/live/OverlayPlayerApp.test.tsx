@@ -826,11 +826,17 @@ describe("Live2DAvatarCanvas", () => {
     const fallbackImg = container.querySelector("[data-oc-avatar]") as HTMLImageElement | null;
     expect(fallbackImg).not.toBeNull();
     expect(fallbackImg?.getAttribute("src")).toBe("/media/oc/whale/mature/idle.png");
-    await waitFor(() => expect(onWarning).toHaveBeenCalled());
-    expect(context).toHaveBeenCalled();
-    context.mockRestore();
-    expect(container.querySelector("[data-oc-avatar]")).toBe(fallbackImg);
-    expect(container.querySelector("[data-oc-3d-avatar]")).toBeNull();
+    try {
+      // Warning delivery can precede React committing the removal of the failed canvas.
+      await waitFor(() => {
+        expect(onWarning).toHaveBeenCalled();
+        expect(container.querySelector("[data-oc-3d-avatar]")).toBeNull();
+      });
+      expect(context).toHaveBeenCalled();
+      expect(container.querySelector("[data-oc-avatar]")).toBe(fallbackImg);
+    } finally {
+      context.mockRestore();
+    }
   });
 
   it("keeps OcAvatarStage on idle without firing onWarning when transient blink frame errors", () => {

@@ -347,7 +347,7 @@ class _ModelCard:
             if time.monotonic() < self.expires:
                 return
             try:
-                card = await inference_model_card(client, model)
+                card = await inference_model_card(client, model, for_generation=True)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in {404, 405, 501}:
                     raise

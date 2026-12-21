@@ -2,6 +2,8 @@
 
 角色工作室的图库接受 PNG、JPEG、WebP 和 GIF。可多选文件导入，各文件独立登记，重试不会重收已处理的文件。批量填写的标签、画面描述和署名应用到本批，之后可逐张修改标签与描述，原图与来源保持绑定。
 
+核查尾鳍、服饰等造型细节时，先查该形态选中服装的 `reference_source`、`reference_sha256`、适配器与实际权重。服装专用垫图优先，清除专用垫图可恢复默认来源。上传单张 PNG 或 JPEG 不超过 4 MiB，原图超限先等比缩小。对照固定种子与场景，区分仅垫图、仅适配器和联合输入。上传通过与出图成功都不能证明结构正确。原图、结果图和模型留在本地。
+
 配图规划由 `VisualDirector`（`persona/assets/visual_director.py`）与 `VisualChannelProfile`（`core/channel_plugins.py`）协同执行分层决策：Tier 1 真实证据（`comment_card` / `screenshot` / `video_frame`）→ Tier 2 FTS5 语用图库搜索与 `meme_usage_log` 冷却匹配 → Tier 3 情境生图。`VisualPlan` 强制约束不得出现 2 张及以上 `reaction` 或混用 `illustration` 与 `reaction`；`instant_only` 渠道阻断同步生图，`fast_preferred` 渠道依据 `deferred_generation_allowed` 决定延迟排队或退回文字/弱图库候选；`bilibili_dynamic` 支持 `1+1`（`comment_card` + 1 张图库 `reaction`）有序发送。
 
 视频一级评论、私信、动态、每日日报插画与自动制片素材通过 `runtime.operation_images` 排队。业务域从实际草稿构造 `tuber_studio.operation_images.ImageScope(account_id, character_id, channel, source_id)`（使用关键字参数，也接受同字段字典）。渠道取 `comment`、`direct_message`、`dynamic`、`daily_digest`、`video_asset`。账号、角色、来源以及私信收件人由渠道记录确定，发送者的文字仅作为材料。图片权限独立于 Avatar 和 Pets 的演出设置。

@@ -70,6 +70,8 @@ async def test_heartbeat_liveness_stall_watchdog_edge_triggers_and_recovers(sett
     clock_now = [_ts_taipei(2026, 12, 14, 14, 0)]
     app = create_app(settings, adapter=ControlledPlatform())
     runtime = app.state.runtime
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
     hb = HeartbeatService(runtime, runtime.store, clock=lambda: clock_now[0])
     hb.configure({
         "pulse_cooldown_seconds": 0.0,
@@ -111,6 +113,8 @@ async def test_heartbeat_daily_digest_aggregates_yesterday_and_stat_deltas_idemp
     app = create_app(settings, adapter=ControlledPlatform())
     runtime = app.state.runtime
     store = runtime.store
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="900", character=runtime.character)
     char_id = store.character()["id"]
 
     # Seed yesterday (2026-12-13) deliveries + 24h account_stat_snapshots.

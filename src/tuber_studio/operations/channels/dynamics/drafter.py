@@ -24,7 +24,7 @@ from ..mentions import (
     retained_mentions,
 )
 from .dedup import filter_auto_dynamic_sources, guard_auto_dynamic, recent_consumed_source_ids
-from .editorial import editorial_summary, evaluate_structured_dynamic
+from .editorial import editorial_alignment_review, editorial_summary, evaluate_structured_dynamic
 from .evaluator import dynamic_decision_messages
 from .materials import default_link_source_ids
 from .mention_intent import draft_mention_selection, retained_selection, validate_dynamic_mentions
@@ -116,7 +116,7 @@ class DynamicsDrafterMixin:
             and all(unchanged(source) for source in originals + dependencies)
         )
 
-    async def prepare_schedule_closeout(self, run, brief, character, *, guard):
+    async def prepare_schedule_closeout(self, run, brief, character, *, guard, request_guard=None):
         source_id = f"operations-closeout:{run['id']}"
         async with self.evaluation_lock:
             existing = self.store.one(
@@ -168,6 +168,7 @@ class DynamicsDrafterMixin:
                         related_posts=related_posts,
                         public_sources=sources, unified_public=[], current_time=current_time,
                         evaluation_id=evaluation_id, history_allowed=False, guard=guard,
+                        tool_guard=request_guard or guard,
                         resume_binding=binding,
                         editorial_intent=closeout_note,
                     )
@@ -185,6 +186,7 @@ class DynamicsDrafterMixin:
                         manual=False,
                         default_interval=self.policy()["evaluate_interval_seconds"],
                         guard=guard,
+                        request_guard=request_guard or guard,
                         evaluation_id=evaluation_id,
                         task_context={"sources": sources, "current_time": current_time},
                         resume_binding=binding,
@@ -198,6 +200,8 @@ class DynamicsDrafterMixin:
             guard()
             if data["action"] == "post" and not data.get("source_review"):
                 if review := unbound_source_review(data["content"], sources, data["source_ids"]):
+                    data["source_review"] = review
+                elif review := editorial_alignment_review(data, sources):
                     data["source_review"] = review
             data = guard_auto_dynamic(
                 self.store, data, account_id=account, character_id=character["id"], sources=sources,

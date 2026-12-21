@@ -10,6 +10,7 @@ from ...core.store import dump
 from ...core.turns import model_request_guard
 from ...persona.assets.meme_selection import curation_intent
 from ...persona.interaction import Interaction
+from ...persona.memory.activity_gaps import long_gap
 from ...persona.self_model import build_self_model_system_message
 from .accounts import caps
 from .history import dialogue, history_before, prepare_decision
@@ -108,6 +109,14 @@ class Decisions:
             history, _, _ = history_before(self, t, a, stamp["before"])
             if content_hash(history) != stamp["revision"]:
                 raise ValueError("会话原文或送达记录已变化，请重新生成")
+        if recency := audit.get("contact_recency"):
+            preference = self.runtime.daily_memory.preference(recency["memory_scope"])
+            if not preference["enabled"] or preference["revision"] != recency["memory_revision"] or (
+                self.runtime.relationships.profile_revision(
+                    *recency["memory_scope"][:2], a["platform"], recency["sender"],
+                ) != recency["profile_revision"]
+            ):
+                raise ValueError("联系记录授权已变化，请重新生成")
         self.runtime.world_state.validate_story(audit)
         if audit.get("owner_binding") and audit["owner_binding"] != a["binding"]:
             raise ValueError("号主身份已变化")
@@ -132,6 +141,17 @@ class Decisions:
             "quoted": bool(m["quote"]),
             "forwarded": bool(m["forwarded"]),
         }
+        memory_scope = [self.scope()[0], character["id"], character["version"]]
+        preference = self.runtime.daily_memory.preference(memory_scope)
+        if payload["relationship"] and preference["enabled"]:
+            previous = max((item["at"] for item in recent if item["direction"] == "in" and item["sender"] == m["sender"]
+                            and 0 < item["at"] < m["at"]), default=None)
+            if elapsed := long_gap(previous, now=m["at"], timezone=self.runtime.world_state.timezone()):
+                payload["contact_recency"] = f"在此会话中，上次收到对方发言为{elapsed}。"
+                audit["contact_recency"] = {"memory_scope": memory_scope, "memory_revision": preference["revision"],
+                    "sender": m["sender"], "profile_revision": self.runtime.relationships.profile_revision(
+                        *memory_scope[:2], a["platform"], m["sender"],
+                    )}
         if owner and not m["forwarded"] and not m["quote"]:
             shared = self.runtime.private_sharing.project_message(
                 character,

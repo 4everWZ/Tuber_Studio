@@ -29,6 +29,8 @@ def gateway(settings, monkeypatch):
     state = {"audio": wav_bytes(b"\x01\x00")}
 
     def render(request):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         assert str(request.url) == base + "/audio/speech"
         assert request.headers["authorization"] == "Bearer test-omni-key"
         body = json.loads(request.content)
@@ -175,6 +177,8 @@ async def test_read_aloud_keeps_title_closing_punctuation_in_the_preceding_reque
     requested = []
 
     def speech(request):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404)
         part = json.loads(request.content)["input"]
         requested.append(part)
         if not spoken_words(part):

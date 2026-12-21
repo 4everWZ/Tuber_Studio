@@ -314,7 +314,21 @@ class VideoDecisionMixin:
                                   or history and main_decision.get("action") == "reply_public"):
                 main_decision = None
             if main_decision:
-                direct_response = ResponseDecision.model_validate(main_decision)
+                saved = dict(main_decision)
+                selection = saved.pop("_mention_selection", None)
+                direct_response = ResponseDecision.model_validate(saved)
+                if selection is not None:
+                    direct_response._mention_selection = selection
+                elif direct_response.action == "reply_public" and "@" in direct_response.text:
+                    # Older checkpoints did not preserve bound mentions. Resolve
+                    # the text for review without granting new public owner authority.
+                    metadata = material["metadata"]
+                    character = self.browsing.store.character(row["character_id"], row["character_version"])
+                    participants = self._channel("mention_participants")({}, metadata)
+                    direct_response._mention_selection = await self._channel("bind_video_mentions")(
+                        self.browsing, row, character, metadata["bvid"], direct_response.text.strip(),
+                        [item.model_dump() for item in direct_response.mentions] or None, participants, None,
+                    )
             previous = (
                 self.browsing.store.one(
                     "SELECT t.payload FROM browsing_tasks t JOIN browsing_rounds r ON r.id=t.round_id "
@@ -478,7 +492,7 @@ class VideoDecisionMixin:
                 )
                 payload["response_decision"] = response.model_dump()
                 payload["reason"] = decision_explanation(response, material)
-                self.browsing.repo.save_main_decision(row, bvid, response.model_dump())
+                self.browsing.repo.save_main_decision(row, bvid, response)
                 if response.action == "reply_public":
                     target = {"type": 1, "oid": aid, "bvid": bvid, "root": "0", "parent": "0"}
                     intent = self.browsing.publication._intent(

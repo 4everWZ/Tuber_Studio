@@ -154,11 +154,10 @@ def detect_plain_mentions(text, participants):
         name = str(person.get("name") or "").strip()
         if not name or name in seen:
             continue
-        match = re.search(rf"@{re.escape(name)}(?=\s|$|[，。！？、])", text)
-        if not match:
-            continue
         seen.add(name)
-        uid = str(person.get("uid") or person.get("account") or "").strip()
-        matches.append((match.start(), {"label": f"@{name}", "account": uid or name}))
+        for match in re.finditer(rf"@{re.escape(name)}(?=\s|$|[，。！？、；：,.!?;:])", text):
+            # A display name is a lookup key, never a unique identity. The binder
+            # retains ambiguous names for review and respects explicit UID selections.
+            matches.append((match.start(), {"label": f"@{name}", "account": name}))
     matches.sort(key=lambda entry: entry[0])
     return [item for _, item in matches]

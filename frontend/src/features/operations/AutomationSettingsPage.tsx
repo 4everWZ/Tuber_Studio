@@ -57,6 +57,7 @@ export function AutomationSettingsPage() {
   );
   const [businessTimezone, setBusinessTimezone] = useState("Asia/Taipei");
   const [frameSampling, setFrameSampling] = useState("baseline");
+  const [autonomousWindow, setAutonomousWindow] = useState({ enabled: true, start: "19:00", end: "21:00", timezone: "Asia/Taipei" });
   const [roundDirty, setRoundDirty] = useState(false);
   const [roundSaving, setRoundSaving] = useState(false);
   const [roundNote, setRoundNote] = useState("");
@@ -164,6 +165,7 @@ export function AutomationSettingsPage() {
     setRoundValues(next);
     setBusinessTimezone(settings.business_timezone || "Asia/Taipei");
     setFrameSampling(settings.frame_sampling || "baseline");
+    if (settings.autonomous_window) setAutonomousWindow(settings.autonomous_window);
   }, [
     control.status?.settings,
     control.status?.policy?.max_per_hour,
@@ -223,6 +225,7 @@ export function AutomationSettingsPage() {
     }
     payload.business_timezone = businessTimezone.trim() || "Asia/Taipei";
     payload.frame_sampling = frameSampling;
+    payload.autonomous_window = autonomousWindow;
 
     setRoundSaving(true);
     setRoundNote("正在保存轮次参数…");
@@ -367,6 +370,32 @@ export function AutomationSettingsPage() {
         <h2 className="win-group-title">共享轮次参数</h2>
         <p className="hint">自主运营与只读预览共用这些设置。</p>
         <form id="op-round-settings" onSubmit={handleSaveRoundSettings}>
+          <fieldset className={styles.settingsFormGroup} disabled={roundSaving}>
+            <legend>每日自主运营窗口</legend>
+            {status?.autonomous_window?.enabled && <p role="status">{status.autonomous_window.open ? "窗口内" : "窗口外"} · {status.autonomous_window.start}–{status.autonomous_window.end} ({status.autonomous_window.timezone})</p>}
+            {status?.text_lease && <p>本工坊文字推理保活 · {{
+              idle: "未申请",
+              starting: "正在启动",
+              ready: "已就绪",
+              unsupported: "网关未开启按需启停",
+              unavailable: "申请失败，等待重试",
+            }[status.text_lease]}</p>}
+            <p className="hint">窗外保留来信与回执，继续处理获准的号主互动与到期约定。未提交的自主稿留待复核。工坊结束保活后，其他应用仍可使用推理服务。</p>
+            <label><input type="checkbox" checked={autonomousWindow.enabled} onChange={(e) => {
+              setAutonomousWindow({ ...autonomousWindow, enabled: e.target.checked }); setRoundDirty(true);
+            }} /> 启用每日运营窗口</label>
+            <div className={styles.settingsGrid3}>
+              <label>开始时间<input type="time" required value={autonomousWindow.start} onChange={(e) => {
+                setAutonomousWindow({ ...autonomousWindow, start: e.target.value }); setRoundDirty(true);
+              }} /></label>
+              <label>结束时间<input type="time" required value={autonomousWindow.end} onChange={(e) => {
+                setAutonomousWindow({ ...autonomousWindow, end: e.target.value }); setRoundDirty(true);
+              }} /></label>
+              <label>窗口时区<input required value={autonomousWindow.timezone} onChange={(e) => {
+                setAutonomousWindow({ ...autonomousWindow, timezone: e.target.value }); setRoundDirty(true);
+              }} /></label>
+            </div>
+          </fieldset>
           <fieldset className={styles.settingsFormGroup} disabled={roundSaving}>
             <legend>观看与回复数量</legend>
             <p className="hint">各项填 0 表示该项不限额。是否发出由各渠道的权限设置决定。</p>

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
-import wave
 from datetime import date as date_cls
 from datetime import datetime
 from uuid import uuid4
@@ -12,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+from tests.support.audio import make_wav_bytes
 from tests.support.operations_helpers import ControlledPlatform
 from tuber_studio.agent.chat.lookup import operator_facts
 from tuber_studio.agent.chat.lookup.personal_agent import Arrangement
@@ -24,17 +23,6 @@ from tuber_studio.agent.chat.voice_messages import (
 )
 from tuber_studio.agent.heartbeat.service import HeartbeatService
 from tuber_studio.app.factory import create_app
-
-
-def _make_wav_bytes(duration_ms: int = 800, sample_rate: int = 16000) -> bytes:
-    buf = io.BytesIO()
-    nframes = int(sample_rate * (duration_ms / 1000.0))
-    with wave.open(buf, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(sample_rate)
-        wav.writeframes(b"\x01\x00" * nframes)
-    return buf.getvalue()
 
 
 def _ts_taipei(year: int, month: int, day: int, hour: int, minute: int = 0) -> float:
@@ -52,7 +40,7 @@ async def test_owner_dispatch_routes_voice_once_and_rechecks_call_permission(set
 
     async def synthesize(text, _voice):
         spoken.append(text)
-        return _make_wav_bytes()
+        return make_wav_bytes()
 
     monkeypatch.setattr(runtime.voices, "private_speech", synthesize)
     request = contacts.plan_contact_request(
@@ -95,7 +83,7 @@ def test_chat_proactive_voice_message_synthesis_playback_and_auth(settings, monk
     monkeypatch.setenv("TUBER_ADMIN_TOKEN", "secret-admin-token")
     app = create_app(settings, adapter=ControlledPlatform())
     runtime = app.state.runtime
-    wav_sample = _make_wav_bytes(800)
+    wav_sample = make_wav_bytes(800)
     tts_calls: list[str] = []
 
     async def fake_private_speech(text: str, _voice: dict) -> bytes:
@@ -172,7 +160,7 @@ def test_chat_voice_message_scope_isolation_revocation_and_expiry(settings, monk
     app = create_app(settings, adapter=ControlledPlatform())
     runtime = app.state.runtime
     chat = app.state.operator_chat
-    wav_sample = _make_wav_bytes(600)
+    wav_sample = make_wav_bytes(600)
 
     async def fake_private_speech(_text: str, _voice: dict) -> bytes:
         return wav_sample

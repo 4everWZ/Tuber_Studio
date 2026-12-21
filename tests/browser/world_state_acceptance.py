@@ -86,6 +86,8 @@ def test_world_state_browser(settings, monkeypatch):
 
         monkeypatch.setattr(day_review, "generate_owner_command", reflect)
         now = time.time()
+        window = {"open": False}
+        monkeypatch.setattr(runtime.operations, "autonomous_window_open", lambda **_: window["open"], raising=False)
         runtime.store.execute(
             "INSERT INTO operation_schedules(id,kind,status,start_at,end_at,account_id,character_id,"
             "character_version,created_at,updated_at,stop_on_end) "
@@ -93,8 +95,15 @@ def test_world_state_browser(settings, monkeypatch):
             (now - 3600, now, adapter.account, cid, runtime.character["version"], now - 3600, now),
         )
         await runtime.browsing.schedules.tick(now=now)
-        await runtime.day_review.worker
+        assert not calls and runtime.world_state.reviews.pending()
+        runtime.operations.configure({"enabled": True}, account_id=adapter.account, character=runtime.character)
         await runtime.browsing.schedules.tick(now=now + 1)
+        assert not calls and runtime.world_state.reviews.pending()
+        window["open"] = True
+        await runtime.browsing.schedules.tick(now=now + 2)
+        await runtime.day_review.worker
+        runtime.operations.configure({"enabled": False})
+        await runtime.browsing.schedules.tick(now=now + 3)
         assert len(calls) == 1 and calls[0]["activity"]["pending_replies"] == 0
         trials = install_trials(runtime, monkeypatch)
         await render_trial(runtime, "first")

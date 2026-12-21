@@ -119,13 +119,15 @@ flowchart TD
 | `replay_media` | `ReplayMediaPlugin` | 录播媒体实测、压缩及截取。与高光候选协议一起定义在 core/replay.py。 |
 | `highlight_selector` | `HighlightSelector` | 根据公开时轴提议选段。live/replay 校验实际覆盖区间、维护来源与保存结果。 |
 | `activity` | `ActivityPlugin`（核心协议在 core/activity.py） | 探索、互动、直播、制片和高光切片分别报告可用性、资源、最短时间和恢复点。由 app/plugin_wiring.py 注册，调度器按能力调度。 |
-| `channel` | `ChannelPlugin`、`VisualChannelProfile`、可选 `SocialChannel` | B 站、QQ 开放平台、QQ OneBot、Telegram、独立微信号及微信 iLink 在 `app/plugin_wiring.py` 注册。社交协议在 `core/social.py`，插件执行收发与回查，`agent/social/` 统一管理授权、会话和回执。 |
+| `channel` | `ChannelPlugin`、`VisualChannelProfile`、`ChannelCapabilities`、可选 `SocialChannel` | B 站、QQ 开放平台、QQ OneBot、Telegram、独立微信号及微信 iLink 在 `app/plugin_wiring.py` 注册。原生提及接收、真实提及发送、关联回复分别声明，具体账号和位置仍按授权和实际连接能力裁剪。社交协议在 `core/social.py`，插件执行收发与回查，`agent/social/` 统一管理授权、会话和回执。 |
 | `observation` | `ObservationSourcePlugin`（`core/observations.py`） | `agent/observations/*` 常驻与异步观察源 |
 | `meme_source` | Pull / Push 素材源协议 | `persona/assets/harvester/sources/*` 与外部推入来源 |
 | `image_backend` | `ImageBackendPlugin` | `infra/media/image_backends/*`（如 `omni_gateway`） |
 | `video_template` / `video_media_slot` / `video_audio_pack` | 视频模板、媒体槽位与音轨包协议 | `agent/skills/video_plugins/showcase/*` 与 `remotion-studio/src/templates/` |
 | `skill` | Agent 技能插件协议 | Agent 工具与技能包注册 |
 | `live` | `LivePlugin`（`core/live_plugins.py`） | `live/plugins/*` 直播游戏、互动节目与共存能力 |
+
+平台可通过 `PublicShareChannel.public_share_target` 和 `public_share_target` 能力标签提供公开分享对象。渠道必须声明操作、公开身份查询与回执核验。原生提及还需 `structured_mentions`。其他平台可声明独立分享动作，通过同一渠道预检、发送和核对协议处理。不得从私聊终端反推公开账号。各渠道的公开发现按渠道和资源标识隔离，保留原有 BV 冷却记录。参见[原生分享对照](../../../tests/infra/test_video_comment_channel.py)。
 
 **去耦合与隔离铁律：**
 

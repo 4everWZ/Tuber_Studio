@@ -18,6 +18,58 @@ from tuber_studio.operations.kernel.models import ResponseDecision
 from tuber_studio.persona.interaction import Interaction, PublicContributionReview
 
 
+async def test_same_floor_prior_questions_are_visible_and_repeated_request_gets_one_review(store):
+    character = store.character()["id"]
+    body = "先看铭牌再决定供电，原标额定电压是多少？鳍片密度和噪音也有影响。"
+    _seed_confirmed_parent(store, account="42", character=character, bvid="BV1fish00001", rpid="81", body=body)
+    _seed_confirmed_parent(store, account="42", character=character, bvid="BV1fish00001", rpid="82",
+                           body="另一个电源的输出电流是多少？")
+    store.execute("UPDATE browsing_intents SET target=json_set(target,'$.root','90') WHERE json_extract(receipt,'$.rpid')='81'")
+    store.execute("UPDATE browsing_intents SET target=json_set(target,'$.root','99') WHERE json_extract(receipt,'$.rpid')='82'")
+    from tuber_studio.operations.kernel.public_expression import public_history
+
+    history = public_history(store, "42", character, "BV1fish00001", root_id="90", parent_id="81")
+    turn = dict(channel="video_comment", account="42", character=character, actor="viewer", thread="BV1fish00001/90",
+                event="new", text="把鳍片密封后漏风少了一些。", resource="BV1fish00001", history=history,
+                participation="direct", allowed=("reply",))
+    service = Interaction(store)
+    assert service.context(**turn)["recent_own_questions"] == ["原标额定电压是多少？"]
+    candidate = "还是按铭牌来，原标额定电压是多少？"
+    signals = {"relevant": True, "novelty": True, "contribution": "确认风扇额定电压"}
+    calls = []
+
+    async def review(packet):
+        calls.append(packet)
+        return {"supported": False, "reason": "重复询问上一轮的问题"}
+
+    result = await service.review_public_contribution(review, **turn, proposed="reply", reply=candidate, signals=signals)
+    assert len(calls) == 1
+    assert calls[0]["public_context"]["recent_own_questions"] == ["原标额定电压是多少？"]
+    assert service.decide(**turn, proposed="reply", reply=candidate, signals=signals, review=result).action == "silence"
+    assert not service.review_needed(**(turn | {"event": "other", "thread": "other-floor", "history": []}), proposed="reply",
+                                     reply=candidate, signals=signals)
+
+
+async def test_unseen_material_correction_review_includes_actual_source_availability(store):
+    service = Interaction(store)
+    turn = dict(channel="video_comment", account="42", character=store.character()["id"], actor="viewer", thread="floor",
+                event="new-fact", text="热成像看反了，黑色部分才可能是反射。", resource="BV1fish00001",
+                participation="direct", allowed=("reply",), source_materials={"video_segments": [], "attachments": []})
+    reply = "我放大核查图片确认核心区域正好被盖板挡住，之前的判断需要改。"
+    signals = {"correction": True, "relevant": True, "novelty": True, "contribution": "核心区域被盖板挡住"}
+    packets = []
+
+    async def review(packet):
+        packets.append(packet)
+        return {"supported": False, "reason": "本轮只有观众描述，无法确认画面"}
+
+    result = await service.review_public_contribution(review, **turn, proposed="reply", reply=reply, signals=signals)
+    assert packets[0]["available_source_materials"] == {"video_segments": [], "attachments": []}
+    assert not result.supported
+    assert service.decide(**{key: value for key, value in turn.items() if key != "source_materials"},
+                          proposed="reply", reply=reply, signals=signals, review=result).action == "silence"
+
+
 def _seed_confirmed_parent(store, *, account: str, character: str, bvid: str, rpid: str, body: str,
                            contribution: str = "", pattern: str = "") -> None:
     from tuber_studio.core.models import content_hash

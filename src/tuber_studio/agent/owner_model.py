@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from ..core.identity import without_model_identity
 from ..core.meter import budgeted_call
 from ..core.store import dump
+from ..core.turns import model_request_guard
 
 
 def chat_model_provider(runtime):
@@ -23,21 +24,26 @@ def text_generation_slot(runtime):
 
 
 async def generate_owner_command(
-    runtime, instruction, content, model, *, max_tokens=512, schema=None, background=False
+    runtime, instruction, content, model, *, max_tokens=512, schema=None, background=False, verify=None
 ):
     messages = [{"role": "system", "content": instruction}, {"role": "user", "content": dump(content)}]
     try:
         slot = runtime.offline_generation("background") if background else text_generation_slot(runtime)
-        async with slot, asyncio.timeout(90):
-            with without_model_identity():
-                provider = runtime.operation_llm if background else chat_model_provider(runtime)
-                generate = getattr(provider, "generate_operator_json", provider.generate_json)
-                value = await budgeted_call(
-                    provider,
-                    lambda: generate(messages, schema or model.model_json_schema(), max_tokens=max_tokens),
-                    messages,
-                    max_tokens=max_tokens,
-                )
+        with model_request_guard(verify):
+            if verify:
+                verify()
+            async with slot, asyncio.timeout(90):
+                if verify:
+                    verify()
+                with without_model_identity():
+                    provider = runtime.operation_llm if background else chat_model_provider(runtime)
+                    generate = getattr(provider, "generate_operator_json", provider.generate_json)
+                    value = await budgeted_call(
+                        provider,
+                        lambda: generate(messages, schema or model.model_json_schema(), max_tokens=max_tokens),
+                        messages,
+                        max_tokens=max_tokens,
+                    )
         return model.model_validate(value)
     except (ValueError, TimeoutError, httpx.HTTPError) as error:
         raise HTTPException(503, "模型暂时无法理解这条消息，可重试或使用快捷操作。") from error

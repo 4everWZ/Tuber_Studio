@@ -11,6 +11,7 @@ from pydantic import Field
 from ...core.errors import SendLimitReached
 from ...core.identity import owner_uids, resolve_actor_identity
 from ...core.models import StrictModel
+from .autonomous_window import AutonomousWindow
 from .claims import OperationClaims
 from .models import BrowsingPolicy
 from .overrides import OperationOverrideLayer, is_operation_t2_key
@@ -175,29 +176,39 @@ class OperationsControl:
             store.db.execute(
                 "UPDATE operation_write_retries SET status='uncertain',error='发送中重启，等待核对状态' WHERE status='sending'"
             )
-            # Cold start: Force autonomous operations into standby (enabled=False).
-            # Requires explicit manual activation by the user clicking "开启自主运营" in UI.
             policy = store.get("operations_policy", {})
-            if policy.get("enabled"):
+            review = store.get("browsing_review_session", {})
+            if policy.get("enabled") and (store.get("operation_stop_requested", False) or
+                    review.get("state") in {"starting", "running", "paused"}):
                 store.set("operation_send_resume_epoch", self.policy()["epoch"])
                 policy["enabled"] = False
                 store.set("operations_policy", policy)
-            review = store.get("browsing_review_session", {})
             if review.get("state") in {"starting", "running"}:
                 store.set("browsing_review_session", review | {"state": "paused", "paused_at": time.time()})
         migrate_operations_pipeline_v2(store)
 
     @property
     def accepting_work(self):
-        return not (self.starting or self.draining) and self.policy()["enabled"]
+        policy = self.policy()
+        return not (self.starting or self.draining or policy["emergency"]) and policy["enabled"]
+
+    def autonomous_window(self):
+        configured = (self.store.get("browsing_policy") or {}).get("autonomous_window", {})
+        return AutonomousWindow.model_validate(configured)
+
+    def autonomous_window_status(self, *, now=None):
+        return self.autonomous_window().status(now=now)
+
+    def autonomous_window_open(self, *, now=None):
+        return self.autonomous_window_status(now=now)["open"]
 
     @property
     def admitted_work(self):
         return tuple(self._admitted)
 
     @asynccontextmanager
-    async def automatic_work(self):
-        if not self.accepting_work:
+    async def automatic_work(self, *, receiving=False, owner=False, reconciliation=False):
+        if not self.accepting_work or not (receiving or owner or reconciliation or self.autonomous_window_open()):
             yield False
             return
         done = asyncio.get_running_loop().create_future()
@@ -303,6 +314,8 @@ class OperationsControl:
             self.store.db.execute(
                 "INSERT OR REPLACE INTO kv VALUES('operations_binding',?)", (json.dumps(binding),)
             )
+            if patch.get("enabled") is True:
+                self.store.db.execute("INSERT OR REPLACE INTO kv VALUES('operation_stop_requested','false')")
             if limits := {key: value[key] for key in ("max_per_hour", "max_per_day") if key in patch}:
                 self.store.db.execute("INSERT OR REPLACE INTO kv VALUES('operation_explicit_account_limits',?)",
                                       (json.dumps(self.base_account_limits() | limits),))
@@ -328,6 +341,8 @@ class OperationsControl:
         return base | ov_limits
 
     def permits(self, capability):
+        if capability == "exploration" and not self.autonomous_window_open():
+            return False
         return not self.agenda or self.agenda.permits(capability)
 
     def effective(self, channel, base):
@@ -337,7 +352,7 @@ class OperationsControl:
             for key in AUTOMATIC_SWITCHES.get(channel, ()):
                 if key in result:
                     result[key] = False
-        elif self.agenda:
+        else:
             if channel == "browsing" and not self.permits("exploration"):
                 result["discovery_enabled"] = False
             if not self.permits("interaction"):
@@ -354,8 +369,27 @@ class OperationsControl:
         if review.get("state") in {"starting", "running"} and str(account_id) == review.get("account_id"):
             raise ValueError("当前为验收模式，草稿已保存，等待审核")
 
-    def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None):
+    def assert_scheduled_video_allowed(self, *, account_id, character):
+        """Read-only admission shared by video readiness and the scheduled write transaction."""
         self.assert_review_writable(account_id)
+        policy = self.policy()
+        if policy["emergency"] or self.draining:
+            raise ValueError("运营已急停或正在收尾，保留待发视频")
+        if not self.autonomous_window_open():
+            raise ValueError("当前不在每日自主运营窗口，保留待发视频")
+        current = self.store.character()
+        if (character["id"], character["version"]) != (current["id"], current["version"]):
+            raise ValueError("定时视频的角色版本已变化")
+        return policy
+
+    def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None, recipient=None,
+                       verified_owner_contact=False):
+        self.assert_review_writable(account_id)
+        if automatic and not self.autonomous_window_open() and not (
+            (channel == "messages" and verified_owner_contact)
+            or (channel in {"comments", "messages"} and str(recipient or "") in owner_uids(character))
+        ):
+            raise ValueError("当前不在每日自主运营窗口，保留草稿")
         if automatic and self.agenda:
             # Both discovery and direct interaction can produce public comments.
             permitted = self.permits("exploration") if channel == "dynamics" else self.permits("interaction")
@@ -466,18 +500,13 @@ class OperationsControl:
             db.execute("BEGIN IMMEDIATE")
             if scheduled_guard is None:
                 policy = self.assert_allowed(
-                    automatic=automatic, channel=channel, account_id=account_id, character=character, epoch=epoch
+                    automatic=automatic, channel=channel, account_id=account_id, character=character, epoch=epoch,
+                    recipient=recipient,
                 )
             else:
                 if channel != "video_publish" or not automatic or epoch is not None or revision_ticket is not None:
                     raise ValueError("定时授权仅用于许可窗口内的首次视频投稿")
-                self.assert_review_writable(account_id)
-                policy = self.policy()
-                current = self.store.character()
-                if policy["emergency"] or self.draining:
-                    raise ValueError("运营已急停或正在收尾，保留待发视频")
-                if (character["id"], character["version"]) != (current["id"], current["version"]):
-                    raise ValueError("定时视频的角色版本已变化")
+                policy = self.assert_scheduled_video_allowed(account_id=account_id, character=character)
                 scheduled_guard()
             previous = None
             # An unresolved turn blocks later sends to that inbox, including other entry points.

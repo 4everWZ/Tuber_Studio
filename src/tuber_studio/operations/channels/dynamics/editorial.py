@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any, Literal
 
 from pydantic import Field, ValidationError
@@ -11,10 +12,12 @@ from ....core.identity import identity_messages
 from ....core.meter import budgeted_json
 from ....core.models import StrictModel, content_hash, tool_function
 from ....core.text import operation_character, operation_output_diagnostics
+from ....core.turns import model_request_guard
 from ....persona.characters.front_persona import expressive_persona
 from ...kernel.feedback import coordinator_for
 from ...kernel.generation import generate_with_recovery
 from ...kernel.session import _call_single_turn, _normalize_calls
+from .dedup import _source_keys
 from .mention_intent import invitation_options
 from .rhythm import editorial_context
 
@@ -69,6 +72,23 @@ _EDITORIAL_FOCUS = (
     "素材用来支持这个想法，来源和署名资料由工坊保存。确实需要交代当事人或出处时再在正文提及。"
 )
 _EVERYDAY_TOPICS = "兴趣、创作、日常观察、角色小故事、心情或一句随想都能独立成稿，不必从视频或评论说起。"
+
+
+def editorial_alignment_review(decision, sources):
+    """A draft about a wholly unrelated source no longer has its original editorial decision."""
+    plan = decision.get("editorial_decision") or {}
+    if decision.get("action") != "post" or plan.get("decision") != "draft":
+        return None
+    materials = {source["id"]: source for source in sources}
+
+    def keys(identifiers):
+        return set().union(*(_source_keys(materials.get(identity, identity)) for identity in identifiers))
+
+    planned = keys(plan.get("source_ids", ()))
+    selected = keys(decision.get("source_ids", ()))
+    if (planned or selected) and not planned.intersection(selected):
+        return "终稿选题已离开原意愿判断的来源，保留原稿待审核"
+    return None
 
 
 def _source_author(src: dict[str, Any]) -> tuple[str, str]:
@@ -481,6 +501,7 @@ async def evaluate_structured_dynamic(
     manual: bool = False,
     default_interval: int = 1800,
     guard: Any = None,
+    request_guard: Any = None,
     evaluation_id: str,
     task_context: dict[str, Any],
     resume_binding: dict[str, Any] | None = None,
@@ -551,21 +572,27 @@ async def evaluate_structured_dynamic(
     coordinator = coordinator_for(service.runtime, service.runtime.store, service.runtime.operations)
 
     async def invoke_model(packet, schema):
-        return await budgeted_json(service.runtime.operation_llm, packet, schema, max_tokens=maximum)
+        validate_request = request_guard or guard
+        if validate_request:
+            validate_request()
+        with model_request_guard(validate_request) if validate_request else nullcontext():
+            return await budgeted_json(service.runtime.operation_llm, packet, schema, max_tokens=maximum)
 
     async def invoke(packet, *, web_fetch=None):
         row = coordinator.find("generation.dynamics", evaluation_id)
         editorial_plan = load_editorial_checkpoint(service.store, row["id"]) if row else None
 
         if run_editorial_gate and not isinstance(editorial_plan, dict):
-            if guard is not None:
-                guard()
-            raw_intent = await budgeted_json(
-                service.runtime.operation_llm,
-                intent_messages,
-                editorial_intent_schema(public_sources),
-                max_tokens=min(int(maximum), EDITORIAL_INTENT_MAX_TOKENS),
-            )
+            validate_request = request_guard or guard
+            if validate_request:
+                validate_request()
+            with model_request_guard(validate_request) if validate_request else nullcontext():
+                raw_intent = await budgeted_json(
+                    service.runtime.operation_llm,
+                    intent_messages,
+                    editorial_intent_schema(public_sources),
+                    max_tokens=min(int(maximum), EDITORIAL_INTENT_MAX_TOKENS),
+                )
             editorial_plan = validate_editorial_intent(
                 raw_intent, public_sources, default_interval=default_interval,
             )

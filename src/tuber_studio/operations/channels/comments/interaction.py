@@ -77,7 +77,7 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic, allow_
         channel="bilibili_dynamic" if str(resource).startswith("dynamic:") else VIDEO_COMMENT_CHANNEL,
         account=account, resource=str(resource or ""),
         history=public_history(store, account, row["character_id"], resource, across_resources=role == "discussion",
-                               parent_id=parent_id),
+                               parent_id=parent_id, root_id=root),
         character=row["character_id"], actor=actor, thread=f"{resource}/{root}",
         event=str(event or ""), text=source.get("text") or "",
         relationship=thread.get("confirmed_relationship"),
@@ -179,6 +179,7 @@ async def apply_public_turn(turn, response, *, reviewer=None):
     review = await service.review_public_contribution(
         reviewer, **params, proposed=action, reply=response.text, signals=response.interaction,
     ) if reviewer else None
+    params = {key: value for key, value in params.items() if key != "source_materials"}
     result = service.decide(**params, proposed=action, reply=response.text, signals=response.interaction,
                             defer=True, review=review)
     if result.action == "reply" and not params["preview"]:

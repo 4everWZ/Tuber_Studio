@@ -66,7 +66,7 @@ class InboxRunner:
         if not browsing.account:
             return float(delay)
         try:
-            async with browsing.operations.automatic_work() as admitted:
+            async with browsing.operations.automatic_work(receiving=True) as admitted:
                 if admitted:
                     character = browsing.runtime.character
                     scope = {
@@ -75,7 +75,7 @@ class InboxRunner:
                         "character_id": character["id"],
                         "character_version": character["version"],
                         "epoch": browsing.operations.policy()["epoch"],
-                        "config": browsing.effective(),
+                        "config": browsing.effective() | {"interaction_only": True},
                     }
 
                     def verify_poll_scope():

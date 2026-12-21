@@ -337,6 +337,7 @@ class MemeHarvester(HarvestQueue):
             title, emotions, labels = labels_from_manifest_entry(manifest_entry, animated=animated)
             confidence, ai_tagged = 1.0, 0
         else:
+            self._check_background()
             result, error = await classify_meme_with_vlm(
                 self.visual_provider, content, context_hint=context_hint, runtime=self.runtime, tag_mode=tag_mode,
                 source_title=source_title, source_tags=source_tags, source_description=source_description, animated=animated,
@@ -477,6 +478,16 @@ class MemeHarvester(HarvestQueue):
             raw_url, headers=headers, max_bytes=max_bytes, http_client_factory=self._http_client_factory
         )
 
+    def _background_allowed(self) -> bool:
+        if asyncio.current_task() is not self._worker:
+            return True
+        operations = getattr(self.runtime, "operations", None)
+        return operations is None or (operations.accepting_work and operations.autonomous_window_open())
+
+    def _check_background(self):
+        if not self._background_allowed():
+            raise ValueError("已结束本轮自主采集，保存进度")
+
     async def _sync_via_plugin(self, sub: dict) -> dict:
         sub_id = sub["source_id"]
         plugin = source_plugin(self.source_registry, "subscription:" + sub["target_kind"])
@@ -488,6 +499,8 @@ class MemeHarvester(HarvestQueue):
         evidence = SourceEvidence(plugin_id=plugin.meta.id, auth_revision=sub["auth_revision"])
         results, errors = [], []
         for cand in pulled.items:
+            if not self._background_allowed():
+                return counts(results) | {"source_id": sub_id, "status": "paused"}
             self._verify_source(evidence, sub_id)
             try:
                 content = cand.extra.get("content_bytes")
@@ -603,6 +616,8 @@ class MemeHarvester(HarvestQueue):
         results = []
         for row in rows:
             sub = self._format_source_row(row)
+            if not self._background_allowed():
+                break
             if only_due and sub["last_synced_at"] is not None and now - sub["last_synced_at"] < sub["sync_interval_hours"] * 3600:
                 continue
             try:
@@ -856,6 +871,10 @@ class MemeHarvester(HarvestQueue):
             if self._closed:
                 break
             try:
-                await self.sync_all(only_due=True)
+                if self._background_allowed():
+                    from ....core.turns import model_request_guard
+
+                    with model_request_guard(self._check_background):
+                        await self.sync_all(only_due=True)
             except Exception:
                 pass

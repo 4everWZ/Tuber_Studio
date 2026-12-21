@@ -7,12 +7,22 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 from tests.support.operations_helpers import BV, ControlledPlatform
 from tuber_studio.agent.heartbeat import HeartbeatService, is_in_quiet_hours
 from tuber_studio.app import create_app
 from tuber_studio.core.store import dump
 from tuber_studio.operations.facade import heartbeat_pulse_snapshot
+
+
+def _active_app(settings):
+    """Exercise pulse policy independently from the daily admission tests."""
+    app = create_app(settings, adapter=ControlledPlatform())
+    runtime = app.state.runtime
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="100", character=runtime.character)
+    return app
 
 
 def _ts_taipei(year: int, month: int, day: int, hour: int, minute: int) -> float:
@@ -79,7 +89,7 @@ def _make_snapshot(
 def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 14, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -92,6 +102,9 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
         async def fake_fetch(url: str):
             return {"url": url, "title": "本地 AI 吐槽实测", "excerpt": "关于本地 Jetson 视频吐槽的公开实测资料。"}
 
+        async def choose_share(messages, character):
+            return "本地跑模型的实测，竟然有专门的文档。"
+
         hot = [{"bvid": BV, "title": "本地 Jetson 视频吐槽实测", "tags": ["Jetson"], "popular": True}]
         snap = _make_snapshot(hot_topics=hot)
 
@@ -99,6 +112,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
             runtime,
             store,
             clock=lambda: clock_now[0],
+            brief_generator=choose_share,
             web_search_fn=fake_search,
             web_fetch_fn=fake_fetch,
         )
@@ -115,6 +129,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
             runtime,
             store,
             clock=lambda: clock_now[0],
+            brief_generator=choose_share,
             web_search_fn=fake_search,
             web_fetch_fn=fake_fetch,
         )
@@ -137,7 +152,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
 def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurrence(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 14, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         browsing = runtime.browsing
@@ -167,6 +182,10 @@ def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurren
                 "recipient,automatic,epoch,status,started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 ("tok_uncertain_1", "", char_id, 1, "intent_1", "comments", "BV1xx", 1, 1, "uncertain", 3000.0),
             )
+
+            store.db.execute("UPDATE dm_drafts SET account_id='100' WHERE id IN (101,102)")
+            store.db.execute("UPDATE dynamic_posts SET account_id='100' WHERE id=201")
+            store.db.execute("UPDATE account_writes SET account_id='100' WHERE token='tok_uncertain_1'")
 
         real_snap = heartbeat_pulse_snapshot(browsing, store=store)
         assert real_snap["inbox"]["dm_pending_ids"] == ["101"]
@@ -243,7 +262,7 @@ def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurren
 def test_heartbeat_v2_unread_cap_urgent_bypass_and_owner_reply_reset(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 15, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         char = store.character()
@@ -340,7 +359,7 @@ def test_heartbeat_v2_quiet_hours_wraparound_urgent_bypass_and_empty_disable(set
 
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 23, 30)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -394,7 +413,7 @@ def test_heartbeat_v2_quiet_hours_wraparound_urgent_bypass_and_empty_disable(set
 
 def test_heartbeat_v2_zero_unlimited_and_http_policy_routes(settings):
     async def scenario():
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         headers = {"Authorization": "Bearer " + settings.admin_token}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
             initial = (await client.get("/api/v1/system/heartbeat", headers=headers)).raise_for_status().json()
@@ -458,7 +477,7 @@ def test_heartbeat_v2_account_auth_fault_resolves_when_logged_in(settings):
         from tuber_studio.agent.heartbeat.state import collect_urgent_faults
 
         clock_now = [_ts_taipei(2026, 11, 25, 16, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         char = store.character()
@@ -575,7 +594,7 @@ def test_owner_contact_cross_day_backoff_fresh_news_media_receipts_and_policy_ap
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         headers = {"Authorization": "Bearer " + settings.admin_token}
@@ -697,7 +716,7 @@ def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         chat = app.state.operator_chat
@@ -807,6 +826,71 @@ def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_
     asyncio.run(scenario())
 
 
+def test_recovery_holds_stale_indefinite_reminders_and_settles_original_receipts_only(settings):
+    async def scenario():
+        from tuber_studio.agent.heartbeat.owner_contact import VerifiedOwnerUtterance
+
+        current = _ts_taipei(2026, 11, 25, 11, 0)
+        app = _active_app(settings)
+        runtime = app.state.runtime
+        bridge = _FakeContactBridge({
+            "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-v1", "authority_epoch": "ep-1",
+                   "available": True, "preferred": True},
+        }, preferred="qq")
+        hb = HeartbeatService(runtime, runtime.store, clock=lambda: current)
+        runtime.heartbeat = hb
+        contact = runtime.owner_contact = hb.owner_contact
+        hb.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
+        contact.register_channel_bridge(bridge)
+        stale = contact.create_commitment({"title": "一起看回放", "summary": "打开原回放", "due_at": current}, now=current)
+        finite = contact.create_commitment({"title": "旧会议", "summary": "参加会议", "due_at": current,
+                                             "expires_at": current + 3600}, now=current)
+        delivered = contact.create_commitment({"title": "确认周报", "summary": "提交周报", "due_at": current}, now=current)
+        uncertain = contact.create_commitment({"title": "看体检报告", "summary": "确认体检结果", "due_at": current}, now=current)
+        contact.confirm_commitment(delivered.id, VerifiedOwnerUtterance(
+            utterance_id="already-done", channel="qq", text="周报已完成", at=current,
+        ))
+        original = contact.plan_contact_request(
+            kind="commitment_followup", reason="之前的提醒", summary="看体检报告", dedup_key="uncertain-old",
+            related_commitment_id=uncertain.id, now=current,
+        )
+        bridge.next_outcome["qq"] = "uncertain"
+        assert (await contact.dispatch_request(original.id, now=current)).status == "uncertain"
+        current += 2 * 86400
+        recovered = await contact.tick_owner_contacts(now=current)
+        assert set(recovered["reassessment_needed"]) == {stale.id, uncertain.id}
+        assert recovered["expired_commitments"] == [finite.id] and recovered["dispatched"] == []
+        assert contact.get_commitment(delivered.id).status == "completed"
+        assert contact.get_commitment(stale.id).status == "paused"
+        checked = contact.get_commitment(uncertain.id)
+        assert checked.status == "paused" and checked.reminder_count == 1
+        assert contact.contact_store.get_request(original.id).status == "delivered"
+        assert len(bridge.sent["qq"]) == 1 and len(bridge.rechecks) == 1
+        old_world = runtime.world_state.owner_context(runtime.character, stale.account_id)
+        assert "需要重新确定的旧约定：一起看回放" in old_world.text_context()
+        assert "旧约定：旧会议" not in old_world.text_context() and "旧约定：确认周报" not in old_world.text_context()
+        runtime.validate_memory_delivery(old_world.audit)
+
+        # Only an explicit verified reschedule reopens the stale commitment.
+        snoozed = contact.record_verified_owner_utterance(VerifiedOwnerUtterance(
+            utterance_id="reschedule", channel="qq", session_id="qq-dm-1", owner_binding="qq-v1",
+            text="重新约一小时后看回放", at=current, confirmation_action="snooze",
+            referenced_commitment_ids=[stale.id], snooze_until=current + 3600,
+        ))
+        assert snoozed.snoozed_commitment_ids == [stale.id]
+        assert not contact.get_commitment(stale.id).metadata.get("followup_reassessment")
+        with pytest.raises(ValueError, match="约定已重新安排"):
+            runtime.validate_memory_delivery(old_world.audit)
+        bridge.next_outcome["qq"] = "delivered"
+        current += 3600
+        assert len((await contact.tick_owner_contacts(now=current))["dispatched"]) == 1
+        assert len(bridge.sent["qq"]) == 2
+        await runtime.close()
+        runtime.store.close()
+
+    asyncio.run(scenario())
+
+
 def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presend_cancel(settings):
     async def scenario():
         from tuber_studio.agent.heartbeat.owner_contact import (
@@ -816,7 +900,7 @@ def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presen
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 11, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -934,7 +1018,7 @@ def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -1058,7 +1142,7 @@ def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default
 
         now_dt = datetime(2026, 11, 25, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
         clock_now = [now_dt.timestamp()]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         chat = app.state.operator_chat
@@ -1141,3 +1225,33 @@ def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default
         assert len(bridge.sent.get("qq", [])) == 2, "must stop after bounded max_reminders"
 
     asyncio.run(scenario())
+
+
+async def test_discovery_share_is_public_origin_scoped_and_needs_private_decision(store):
+    from tuber_studio.agent.heartbeat.proactive_routing import compose_owner_brief
+    from tuber_studio.agent.heartbeat.state import HeartbeatStateStore, evaluate_snapshot
+
+    history = HeartbeatStateStore(store)
+    material = {"title": "灯光", "summary": "停顿一拍", "resource_id": "42", "scope": "public"}
+    topics = [material | {"channel_id": name} for name in ("gallery", "lecture")]
+    topics.append(material | {"scope": "private", "channel_id": "chat"})
+    topics.append({"resource_id": "42", "channel_id": "unknown", "popular": True})
+    scope = dict(character_id="role", account_id="actor", now=100.0, bypass_cooldown=False)
+
+    def candidates():
+        return evaluate_snapshot(history, _make_snapshot(hot_topics=topics), {}, **scope)["hot_events"]
+
+    first, second = candidates()
+    assert first.dedup_key != second.dedup_key
+    assert first.title == "灯光" and first.summary == "停顿一拍" and not first.payload["url"]
+    history.record_dedup("role", "actor", first.dedup_key, kind="hot_topic", ttl_seconds=60, now=100)
+    assert [e.payload["channel_id"] for e in candidates()] == ["lecture"]
+    seen = []
+
+    async def choose(messages, char):
+        seen.append(messages[-1]["content"])
+        return "静默"
+
+    assert not await compose_owner_brief(None, store.character(), [first], [], allow_silence=True, brief_generator=choose)
+    assert "discovered" in seen[0] and "刚刷到" not in seen[0]
+    assert not await compose_owner_brief(None, store.character(), [first], [], allow_silence=True)

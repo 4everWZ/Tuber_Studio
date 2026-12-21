@@ -293,7 +293,7 @@ async def browsing(settings, store, runtime):
     previous = runtime.operation_llm
     runtime.operation_llm = ControlledModel()
     settings.data["omni"]["model"] = "omni-default"
-    service.store.set("browsing_policy", BrowsingPolicy(top_level_enabled=True).model_dump())
+    service.store.set("browsing_policy", BrowsingPolicy(top_level_enabled=True, autonomous_window={"enabled": False}).model_dump())
     service.operations.configure({"min_comment_interval_seconds": 0, "min_reaction_interval_seconds": 0})
     yield service
     await service.close()
@@ -1449,6 +1449,7 @@ async def test_autonomous_like_and_favorite_auto_publish(browsing):
             video_like_auto_publish=True,
             video_fav_enabled=True,
             video_fav_auto_publish=True,
+            autonomous_window={"enabled": False},
         ).model_dump(),
     )
     row = await browsing.run(automatic=True)

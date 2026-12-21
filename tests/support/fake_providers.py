@@ -776,3 +776,26 @@ class DynamicModel:
     async def count_tokens(self, messages):
         self.count_calls.append(messages)
         return len(messages[0]["content"]) // 2 + 1
+
+
+def responses_wire_actions(request):
+    """Expose domain action names from both direct tools and the single-action wire schema."""
+    names = set()
+    for tool in request["tools"]:
+        if tool["name"] == "choose_action":
+            choices = tool["parameters"]["properties"]["action"]["anyOf"]
+            names.update(choice["properties"]["name"]["enum"][0] for choice in choices)
+        else:
+            names.add(tool["name"])
+    return names
+
+
+def responses_wire_call(request, name, **arguments):
+    """Return a response in the action schema actually supplied with this mock request."""
+    assert name in responses_wire_actions(request)
+    identity = f"call-{name}"
+    if any(tool["name"] == "choose_action" for tool in request["tools"]):
+        arguments = {"action": {"name": name, "arguments": arguments}}
+        name = "choose_action"
+    return {"type": "function_call", "call_id": identity, "name": name,
+            "arguments": json.dumps(arguments, ensure_ascii=False)}

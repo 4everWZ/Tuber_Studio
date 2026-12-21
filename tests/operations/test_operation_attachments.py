@@ -75,6 +75,11 @@ async def test_autonomous_video_comment_and_video_dynamic_use_scoped_material(
     assert {s["id"] for s in comment["context"]["evidence"]} <= set(main["evidence"])
     await browsing.bilibili_account.account_id()
     model = Model()
+    video = next(source for source in browsing.dynamics._sources() if source["type"] == "watched_video")
+    model.output = json.dumps({
+        "action": "post", "reason": "有具体视频细节", "content": "加盐后鸡蛋浮起来了。",
+        "source_ids": [video["id"]], "link_source_ids": [], "illustration": "none", "next_evaluation_seconds": 1800,
+    })
     monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", model.generate_json)
     monkeypatch.setattr(browsing.runtime.operation_llm, "count_tokens", model.count_tokens)
     browsing.operations.configure({"enabled": True}, account_id="100", character=browsing.runtime.character)

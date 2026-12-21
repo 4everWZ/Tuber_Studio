@@ -214,6 +214,7 @@ async def refresh_intent_identity(publisher, identity, automatic):
             account_id=account,
             character=character,
             epoch=row["epoch"] if automatic else None,
+            recipient=row["target"].get("recipient"),
         )
 
     async def invoke(packet):

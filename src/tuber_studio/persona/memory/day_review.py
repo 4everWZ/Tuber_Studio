@@ -29,11 +29,13 @@ class DayReviews:
                 account_id TEXT NOT NULL,character_id TEXT NOT NULL,day TEXT NOT NULL,
                 version INTEGER NOT NULL,zone TEXT NOT NULL,started_at REAL NOT NULL,ended_at REAL NOT NULL,
                 owner_id TEXT NOT NULL,grant_revision INTEGER NOT NULL,status TEXT NOT NULL,
-                entry TEXT,pending_replies INTEGER NOT NULL DEFAULT 0,
+                entry TEXT,pending_replies INTEGER NOT NULL DEFAULT 0,home_pending INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account_id,character_id,day));
             CREATE INDEX IF NOT EXISTS persona_day_reviews_pending ON persona_day_reviews(ended_at)
                 WHERE status='pending';
         """)
+        if "home_pending" not in {row[1] for row in store.db.execute("PRAGMA table_info(persona_day_reviews)")}:
+            store.execute("ALTER TABLE persona_day_reviews ADD COLUMN home_pending INTEGER NOT NULL DEFAULT 0")
 
     def register(self, period):
         """Called in the same transaction that closes a real schedule window."""
@@ -60,18 +62,28 @@ class DayReviews:
     def pending(self):
         return self.store.all("SELECT * FROM persona_day_reviews WHERE status='pending' ORDER BY ended_at")
 
+    def pending_home(self):
+        return self.store.all("SELECT * FROM persona_day_reviews WHERE home_pending=1 ORDER BY ended_at")
+
     def verify(self, row):
         pref = self.memory.preference((row["account_id"], row["character_id"], row["version"]))
         if (not pref["enabled"] or row["grant_revision"] != pref["revision"]
                 or row["owner_id"] != self.memory.private_owner):
             raise PermissionError("私人回顾授权已变更")
 
-    def settle(self, row, status, entry=None, pending=0):
+    def settle(self, row, status, entry=None, pending=0, *, home_pending=False):
         return self.store.execute(
-            "UPDATE persona_day_reviews SET status=?,entry=?,pending_replies=? "
+            "UPDATE persona_day_reviews SET status=?,entry=?,pending_replies=?,home_pending=? "
             "WHERE account_id=? AND character_id=? AND day=? AND ended_at=? AND status='pending'",
-            (status, entry.model_dump_json() if entry else None, pending, row["account_id"],
+            (status, entry.model_dump_json() if entry else None, pending, int(home_pending), row["account_id"],
              row["character_id"], row["day"], row["ended_at"]),
+        ).rowcount
+
+    def settle_home(self, row):
+        return self.store.execute(
+            "UPDATE persona_day_reviews SET home_pending=0 WHERE account_id=? AND character_id=? AND day=? "
+            "AND ended_at=? AND home_pending=1",
+            (row["account_id"], row["character_id"], row["day"], row["ended_at"]),
         ).rowcount
 
     def view(self, account, character):

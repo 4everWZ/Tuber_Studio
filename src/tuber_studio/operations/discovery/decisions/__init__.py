@@ -8,9 +8,15 @@ from ...channels.comments.interaction import (
     public_turn,
 )
 from ...channels.comments.materials import model_comment_materials
+from ...channels.comments.owner_share import bind_video_mentions, owner_share_candidate
 from ...channels.comments.timeline import comment_thread_context, confirmed_bot_comment_ids, resource_key
 from ...channels.direct_messages.outreach import confirmed_invitation
-from ...channels.mentions import MENTION_INSTRUCTION, bind_mentions, mention_participants
+from ...channels.mentions import (
+    MENTION_INSTRUCTION,
+    bind_mentions,
+    detect_plain_mentions,
+    mention_participants,
+)
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.generation import generate_with_recovery
 from .comment_decision import CommentDecisionMixin
@@ -30,6 +36,9 @@ DECISION_CHANNELS = {
     "confirmed_invitation": confirmed_invitation,
     "model_comment_materials": model_comment_materials,
     "bind_mentions": bind_mentions,
+    "bind_video_mentions": bind_video_mentions,
+    "owner_share_candidate": owner_share_candidate,
+    "detect_plain_mentions": detect_plain_mentions,
     "mention_participants": mention_participants,
     "mention_instruction": MENTION_INSTRUCTION,
 }

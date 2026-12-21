@@ -209,6 +209,17 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         validators[target] = adapter
 
     # Lifecycle & Schedule Actions
+    add_model(
+        "browsing.public_owner_mentions_enabled", "发现分享时公开提及号主", BrowsingPolicy,
+        "public_owner_mentions_enabled",
+        description="允许在自主视频主评中选择原生 @ 绑定的主账号，仍按主评权限审核或发布，与私聊分享独立",
+        risk_tier="T1", allowed_scopes=_PERSISTENT_ONLY,
+    )
+    add_model(
+        "browsing.autonomous_window", "每日自主运营窗口", BrowsingPolicy, "autonomous_window",
+        description="每日按时区开启自主运营，窗外仅收集消息、核对回执及处理绑定号主互动",
+        risk_tier="T1", allowed_scopes=_PERSISTENT_ONLY,
+    )
     specs.append(
         _custom_spec(
             "automation.start",

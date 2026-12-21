@@ -134,6 +134,34 @@ async def test_draft_and_explicit_reply_do_not_change_primary_account(studio):
     assert adapter.sent[1][0]["mentions"][0]["uid"] == "20"
 
 
+async def test_assignment_revalidates_known_descendant_and_replies_in_the_original_floor(studio, monkeypatch):
+    state, adapter = studio
+    character = state.runtime.character["id"]
+    state.store.execute(
+        "INSERT INTO browsing_comment_timeline(account_id,character_id,resource,root_id,comment_id) VALUES(?,?,?,?,?)",
+        (adapter.account, character, BV, "40", "42"),
+    )
+    state.store.execute(
+        "INSERT INTO browsing_comment_timeline(account_id,character_id,resource,root_id,comment_id) VALUES(?,?,?,?,?)",
+        ("999", character, BV, "99", "42"),
+    )
+    scoped = []
+    read = adapter.read_video_thread
+
+    async def check(target):
+        scoped.append((target["root"], target["parent"]))
+        return await read(target)
+
+    monkeypatch.setattr(adapter, "read_video_thread", check)
+    data = order(resource=f"https://www.bilibili.com/video/{BV}/#reply42")
+    result = await state.operator_chat.send(data)
+    assert result["tool_receipt"]["mention_verified"]
+    assert scoped and set(scoped) == {("40", "42")}
+    assert adapter.sent[0][0]["root"] == "40" and adapter.sent[0][0]["parent"] == "42"
+    assert (await state.operator_chat.send(data))["tool_receipt"] == result["tool_receipt"]
+    assert len(adapter.sent) == 1
+
+
 async def test_public_writer_only_receives_public_material(studio, monkeypatch):
     state, adapter = studio
 

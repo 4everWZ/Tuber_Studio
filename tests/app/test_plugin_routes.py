@@ -209,7 +209,7 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
     all_resp = client.get("/api/v1/system/plugins").raise_for_status().json()
     assert set(all_resp["domains"]) == expected_domains
     channel_ids = {item["id"] for item in all_resp["plugins"] if item["domain"] == "channel"}
-    assert channel_ids == set(BUILTIN_VISUAL_CHANNEL_PROFILES) | {"qq", "weixin", "weixin_ilink"}
+    assert channel_ids == set(BUILTIN_VISUAL_CHANNEL_PROFILES) | {"qq", "qq_onebot", "telegram", "weixin", "weixin_ilink"}
     live_ids = {item["id"] for item in all_resp["plugins"] if item["domain"] == "live"}
     assert {"ambient_chat", "draw_and_guess", "turtle_soup", "roast_radio"} <= live_ids
     activity_ids = {item["id"] for item in all_resp["plugins"] if item["domain"] == "activity"}

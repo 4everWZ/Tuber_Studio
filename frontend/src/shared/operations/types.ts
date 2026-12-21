@@ -171,12 +171,14 @@ export interface OperationClaim {
 }
 
 export interface AutomationPolicySettings {
+  autonomous_window?: { enabled: boolean; start: string; end: string; timezone: string };
   discovery_enabled?: boolean;
   inbox_enabled?: boolean;
   mentions_enabled?: boolean;
   mention_reply_enabled?: boolean;
   replies_enabled?: boolean;
   top_level_enabled?: boolean;
+  public_owner_mentions_enabled?: boolean;
   top_level_auto_publish?: boolean;
   reply_enabled?: boolean;
   reply_auto_publish?: boolean;
@@ -285,6 +287,8 @@ export interface ScheduleOverrideField {
 }
 
 export interface AutomationStatus extends OperationCapabilityStatus {
+  text_lease?: "idle" | "starting" | "ready" | "unsupported" | "unavailable";
+  autonomous_window?: { enabled: boolean; open: boolean; start: string; end: string; timezone: string; next_transition_at: number | null };
   schedule_overrides?: ScheduleOverrideField[];
   status_sequence?: number;
   started_at?: number;

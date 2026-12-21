@@ -8,6 +8,7 @@ from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from ...core.models import InteractionSignals, PublicMentionRequest, StrictModel, tool_function
 from ...core.text import validate_operation_text
+from .autonomous_window import AutonomousWindow
 
 PENDING_IMAGE_STATES = ("queued", "deciding", "submitting", "running")
 
@@ -80,6 +81,7 @@ class BrowsingPolicy(StrictModel):
     discovery_enabled: bool = False
     inbox_enabled: bool = False
     top_level_enabled: bool = False
+    public_owner_mentions_enabled: bool = False
     top_level_auto_publish: bool = False
     reply_enabled: bool = False
     reply_auto_publish: bool = False
@@ -108,6 +110,7 @@ class BrowsingPolicy(StrictModel):
     max_replies_per_video: int = Field(default=2, ge=0)
     daily_watch_limit: int = Field(default=0, ge=0)
     business_timezone: str = "Asia/Taipei"
+    autonomous_window: AutonomousWindow = Field(default_factory=AutonomousWindow)
     auto_downgrade_on_error: bool = True
     mentions_enabled: bool = False
     mention_reply_enabled: bool = False
@@ -420,11 +423,13 @@ class CommentTopic(StrictModel):
 class VideoCommentSubmission(StrictModel):
     content: str = Field(min_length=1, description="准备发出的完整评论正文")
     topic: CommentTopic
+    mentions: list[PublicMentionRequest] = Field(default_factory=list, description="真实 @ 时填写正文中的 label 与公开账号 UID 或准确昵称，其他情况留空")
 
 
 class CommentReplySubmission(StrictModel):
     content: str = Field(min_length=1, description="准备发送的楼内回复")
     interaction: InteractionSignals
+    mentions: list[PublicMentionRequest] = Field(default_factory=list, description="真实 @ 时填写正文中的 label 与公开账号 UID 或准确昵称，其他情况留空")
 
 
 COMMENT_INTERACTION_INSTRUCTION = (

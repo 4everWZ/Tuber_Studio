@@ -222,6 +222,8 @@ async def test_group_uses_authenticated_transcription_only_after_grant(voices, m
     monkeypatch.setattr(runtime.settings, "provider_key", lambda _: "example-key")
 
     def handler(req):
+        if req.url.path.endswith("/lifecycle"):
+            return httpx.Response(200, json={"enabled": False})
         assert str(req.url) == "https://gateway.example/v1/audio/transcriptions"
         assert req.headers["authorization"] == "Bearer example-key"
         assert b"message.wav" in req.content and b"audio/wav" in req.content and b"RIFF" in req.content
@@ -255,3 +257,28 @@ async def test_group_uses_authenticated_transcription_only_after_grant(voices, m
 def test_reject_the_whole_recording_over_one_minute():
     with pytest.raises(ValueError, match="超长"):
         for_transcription(_wav(b"\x01\x00" * (24_000 * 61)))
+
+
+async def test_window_blocks_unbound_transcription_but_allows_verified_direct_owner(voices, monkeypatch):
+    runtime, s, wire = voices
+    runtime.operations.configure({"enabled": True}, account_id=s.scope()[0], character=runtime.character)
+    monkeypatch.setattr(runtime.operations, "permits", lambda capability: True)
+    monkeypatch.setattr(runtime.operations, "autonomous_window_open", lambda **kwargs: False)
+    set_access(s, mode="auto", capabilities=CAPS)
+    s.decide = AsyncMock(return_value=Decision(action="reply", text="周六下午可以！"))
+    key, mid = receive(s, audio())
+    s.tick()
+    assert "reply:wire" not in s.work and not wire.download_voice.called
+    assert s.message(mid)["state"] == "received"
+    receive(s, direct("proof", s.challenge(key).code))
+    assert s.connected("wire")["owner"] == "visitor"
+    receive(s, audio("owner-message"))
+    for _ in range(4):
+        s.tick()
+        if "reply:wire" not in s.work:
+            break
+        await s.work["reply:wire"]
+        if wire.calls:
+            break
+    assert wire.download_voice.await_count == 1
+    assert len(wire.calls) == 1 and wire.calls[0].voice

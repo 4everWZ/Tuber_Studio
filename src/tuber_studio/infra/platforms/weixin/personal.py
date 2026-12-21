@@ -57,6 +57,7 @@ class WeixinChannel(SocialAdapter):
     def __init__(self, transport=None, *, socket: str | None = None):
         self.http = SocialHTTP(transport)
         self.managed = ManagedWechaty(socket) if socket else None
+        self.declare_interactions()
 
     def social_profile(self) -> SocialProfile:
         return SocialProfile(

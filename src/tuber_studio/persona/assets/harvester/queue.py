@@ -221,6 +221,8 @@ class HarvestQueue:
             )
             outcomes = []
             for row in rows:
+                if not self._background_allowed():
+                    break
                 qid = row["queue_id"]
                 try:
                     result = await self._retry(row)

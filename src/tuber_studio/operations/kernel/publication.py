@@ -13,6 +13,7 @@ from ...core.text import comment_body_issue, validate_comment_body, validate_ope
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import PublishUncertain
 from ...persona.interaction import Interaction
+from . import send_rejections
 from . import sends as _sends
 from .comment_topics import verify_topic_copy
 from .context import read_round
@@ -340,6 +341,7 @@ class IntentPublisher(IntentCreationMixin):
                 account_id=account,
                 character=character,
                 epoch=row["epoch"] if automatic else None,
+                recipient=row["target"].get("recipient"),
             )
 
         segments = [segment for material in materials for segment in self.browsing._segments(material)]
@@ -640,14 +642,16 @@ class IntentPublisher(IntentCreationMixin):
                     return short_circuit
                 check_like(for_write=True)
             except Exception as error:
-                if _sends.is_unavailable_read_error(error):
-                    _sends.mark_intent_source_unavailable(self.browsing.store, identity, public_error(error))
+                if send_rejections.is_unavailable_read_error(error):
+                    send_rejections.mark_intent_source_unavailable(self.browsing.store, identity, public_error(error))
                 raise
             actual_binding = self._publication_binding(row, character, [item["metadata"] for item in materials])
             require_comment_attachment("browsing", row, row_ref(row))
             payload = comment_payload(row, self.browsing.runtime, "browsing")
             if row["target"].get("pending_mentions"):
                 raise ValueError("请先选择这条评论要 @ 的账号")
+            if row["kind"] in _COMMENT_KINDS:
+                await self._channel("verify_owner_share")(self.browsing, row, character, automatic=automatic)
             image = (
                 comment_image(
                     self.browsing.comments.memes,
@@ -670,7 +674,7 @@ class IntentPublisher(IntentCreationMixin):
                             (att_reason, time.time(), identity),
                         )
                         raise ValueError(att_reason)
-                    row = _sends.degrade_intent_text_only(self.browsing.store, row, reason=att_reason)
+                    row = send_rejections.degrade_intent_text_only(self.browsing.store, row, reason=att_reason)
                     payload = comment_payload(row, self.browsing.runtime, "browsing")
                     image, body_hash = None, None
             if (
@@ -684,6 +688,8 @@ class IntentPublisher(IntentCreationMixin):
 
             def authorize():
                 check_like(for_write=True)
+                if row["kind"] in _COMMENT_KINDS:
+                    self._channel("validate_owner_share")(self.browsing, row, character, automatic=automatic)
                 if image:
                     if upload_id is None:
                         verify_topic_copy(self.browsing, row)
@@ -741,6 +747,7 @@ class IntentPublisher(IntentCreationMixin):
                     account_id=account,
                     character=character,
                     epoch=row["epoch"] if automatic else None,
+                    recipient=row["target"].get("recipient") if channel == "comments" else None,
                 )
                 for key in row["material_keys"]:
                     self.browsing.evidence.load(key, allow_expired=True)
@@ -885,7 +892,7 @@ class IntentPublisher(IntentCreationMixin):
                             (public_error(error), time.time(), identity),
                         )
                     elif isinstance(error, PlatformRejected):
-                        if _sends.settle_browsing_rejection(
+                        if send_rejections.settle_browsing_rejection(
                             self.browsing, row, error, automatic=automatic, is_like=is_like, had_image=bool(image)
                         ) == "retry_text_only":
                             error._retry_text_only = True

@@ -141,7 +141,7 @@ def fallback_aqua_brief(char: dict[str, Any], events: list[HeartbeatEvent]) -> s
         parts.append(f"{owner}，顺便跟你说一声：{attention[0].summary}")
     elif hot:
         top = hot[0]
-        parts.append(f"{owner}，我刚刷到「{top.payload.get('title', top.title)}」，感觉还挺有意思的。")
+        parts.append(top.summary or top.title)
     else:
         parts.append(f"{owner}，顺便提一下，{events[0].summary}")
     if research:
@@ -211,8 +211,8 @@ async def compose_owner_brief(
         )
     elif has_hot:
         task_intent = (
-            f"用 Aqua 自然口语给{owner}发 1-2 句轻松分享，聊聊刚刷到的视频话题或顺手查到的公开资料；"
-            "只写已给材料里的事实，不编造链接、不用「心跳巡检」「刚完成一轮巡检」这类机械套话、不输出 JSON。"
+            f"从公开材料里选一个你现在想和{owner}聊的细节。区分发现、看过和查证过的内容，"
+            "只根据已有证据自然表达，不编造链接。"
         )
     else:
         task_intent = (
@@ -231,7 +231,11 @@ async def compose_owner_brief(
     )
     prompt_payload = {
         "owner_address": owner,
-        "events": [{"kind": e.kind, "severity": e.severity, "title": e.title, "summary": e.summary} for e in events[:4]],
+        "events": [
+            {"kind": e.kind, "severity": e.severity, "title": e.title, "summary": e.summary}
+            | ({"source_kind": e.payload.get("source_kind", "discovered")} if e.kind == "hot_topic" else {})
+            for e in events[:4]
+        ],
         "verified_sources": [
             {"title": s.get("title", ""), "url": s.get("url", ""), "excerpt": s.get("excerpt", "")[:160]}
             for s in research_sources[:2]
@@ -275,4 +279,7 @@ async def compose_owner_brief(
         except Exception:
             pass
 
+    # A private share needs an actual decision. Keep the factual fallback on the operator panel.
+    if allow_silence and not has_urgent and has_hot:
+        return ""
     return fallback_aqua_brief(char, events)

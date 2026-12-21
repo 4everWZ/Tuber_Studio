@@ -67,7 +67,8 @@ async def real_protocol(settings, runtime, *, failure=None, first_large=False):
             return httpx.Response(500, json={"error": "not installed"})
         if callable(failure):
             failure()
-        content = (
+        review = body.get("response_format", {}).get("json_schema", {}).get("schema", {}).get("title")
+        content = json.dumps({"supported": True, "reason": "回答有原楼依据"}) if review == "PublicContributionReview" else (
             "丢弃的prefill输出"
             if body["max_tokens"] == 1
             else (
@@ -214,7 +215,8 @@ async def test_auto_rebuild_excludes_current_comment_and_uses_generation_prefill
     requests, _, _ = await real_protocol(settings, runtime)
     await service._process_comment(rows[1], runtime.character, False)
     calls = [body for path, body in requests if path == "/v1/chat/completions"]
-    assert len(calls) == 1 and calls[0]["max_tokens"] != 1
+    assert len(calls) == 2 and all(call["max_tokens"] != 1 for call in calls)
+    assert calls[1]["response_format"]["json_schema"]["schema"]["title"] == "PublicContributionReview"
     content = json.dumps(calls[0]["messages"], ensure_ascii=False)
     assert "现在补充的问题如何解释？" in content
     assert "text_ref" not in content

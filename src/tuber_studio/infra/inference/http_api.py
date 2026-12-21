@@ -4,10 +4,12 @@ import asyncio
 import ipaddress
 import json
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
 from ...core.errors import ContextWindowExceeded
+from ...core.turns import check_model_request
 from ...core.validation import _TAILSCALE_NETWORKS, endpoint
 
 
@@ -102,6 +104,8 @@ async def check_response_status(response):
 
 
 async def response_bytes(client, method, path, *, payload=None, timeout=None, limit=2_000_000):
+    if method == "POST" and path.endswith("/prompt_tokens"):
+        check_model_request()
     options = {"json": payload} if payload is not None else {}
     if timeout is not None:
         options["timeout"] = timeout
@@ -121,8 +125,50 @@ async def response_json(client, method, path, *, payload=None, timeout=None):
     return data
 
 
-async def inference_model_card(client, model):
-    data = await response_json(client, "GET", "models", timeout=5)
+class ColdService(ValueError):
+    """Authenticated discovery found an intentionally idle or starting service."""
+
+
+async def prepare_media_service(client, resource):
+    """Separate startup time from the inference or short-lived browser ticket deadline."""
+    response = await client.get("lifecycle", timeout=5)
+    if response.status_code in (404, 405, 501):
+        return
+    response.raise_for_status()
+    try:
+        body = response.json()
+    except ValueError:
+        return  # legacy gateway serving a landing page for unknown routes
+    if isinstance(body, dict) and body.get("enabled") is True:
+        await prepare_cold_service(client, resource)
+
+
+async def prepare_cold_service(client, resource):
+    """A short lease only bridges discovery to the first real request."""
+    check_model_request()
+    result = await response_json(
+        client, "POST", "lifecycle/leases",
+        payload={"client_id": "prepare-" + uuid4().hex, "resources": [resource], "ttl_seconds": 5},
+        timeout=httpx.Timeout(915, connect=5),
+    )
+    if not result.get("enabled"):
+        raise ValueError("推理服务未开启按需启动")
+
+
+async def inference_model_card(client, model, *, for_generation=False):
+    try:
+        data = await response_json(client, "GET", "models", timeout=5)
+    except httpx.HTTPStatusError as error:
+        response = error.response
+        if not (response.status_code == 503
+                and response.headers.get("X-Omni-Lifecycle") in {"cold", "starting"}):
+            raise
+        if not for_generation:
+            state = response.headers["X-Omni-Lifecycle"]
+            raise ColdService("推理服务正在启动" if state == "starting" else "推理服务已休眠，使用时自动启动") from None
+        path = client.base_url.path.rstrip("/")
+        await prepare_cold_service(client, "llm" if path.endswith("/llm/v1") else "omni")
+        data = await response_json(client, "GET", "models", timeout=5)
     rows = data.get("data")
     for row in rows if isinstance(rows, list) else ():
         if isinstance(row, dict) and row.get("id") == model:

@@ -362,6 +362,11 @@ def _build_browsing_tree(
             "不复述全片或分点总结，不编造未在片中出现的细节。"
         )
         objectives.append("发主评请用 submit_video_comment。" + TOPIC_INSTRUCTION)
+        if share_target := bound.get("public_share_target"):
+            objectives.append(
+                "若此片有具体趣味值得让号主看到，可以自主决定是否真实提及这位公开账号："
+                + dump(share_target) + "。" + engine._channel("mention_instruction")
+            )
         if history := bound.get("topic_history"):
             objectives.append("本视频的主评记录（最近的在前）：" + dump(history))
     else:
@@ -578,9 +583,12 @@ async def run_native_browsing_response(
                               if kind == "top_level" and res.terminal_arguments is not None else None)
                 reply = (CommentReplySubmission.model_validate(res.terminal_arguments)
                          if comment_reply and res.terminal_arguments is not None else None)
+                selected = submission or reply
                 return {
                     "topic": submission.topic.model_dump() if submission else None,
                     "interaction": reply.interaction.model_dump() if reply else None,
+                    "mentions": [item.model_dump() for item in selected.mentions]
+                    if selected and "mentions" in selected.model_fields_set else None,
                     "action": res.action,
                     "text": res.text,
                     "skip_reason": res.skip_reason,
@@ -609,7 +617,7 @@ async def run_native_browsing_response(
     if profile_revision is not None:
         binding["profile_revision"] = profile_revision
     if kind == "top_level":
-        binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence")))
+        binding["topic_context"] = content_hash((data.get("topic_history"), data.get("evidence"), data.get("public_share_target")))
     if comment_reply:
         binding["video_context"] = content_hash(context.get("video_context"))
     if memory_audit:
@@ -640,6 +648,7 @@ async def run_native_browsing_response(
             )
         return turn.model_dump() | {
             "topic": payload.get("topic"), "interaction": payload.get("interaction"), "read_segments": read_segments,
+            "mentions": payload.get("mentions"),
         }
 
     spoken_kind = "top_level" if kind == "top_level" else "reply_public"
@@ -789,28 +798,23 @@ async def run_native_browsing_response(
             video_preference=vpref,
             preference_reason=vreason,
         )
-        # Resolve explicit @mentions mentioned in plain text against real floor participants
+        # Resolve plain-text @mentions against real floor participants.
         mention_participants = engine._channel("mention_participants")
         bind_mentions = engine._channel("bind_mentions")
         participants = mention_participants(context, bound.get("video_source"))
-        matches = []
-        seen_names: set[str] = set()
-        for p in participants:
-            name = str(p.get("name") or "").strip()
-            if not name or name in seen_names:
-                continue
-            pos = decision.text.find(f"@{name}")
-            if pos >= 0:
-                seen_names.add(name)
-                uid = str(p.get("uid") or "").strip()
-                matches.append((pos, {"label": f"@{name}", "account": uid or name}))
-        matches.sort(key=lambda entry: entry[0])
-        detected_mentions = [item for _, item in matches]
-        if detected_mentions:
+        selection = turn_payload.get("mentions") if isinstance(turn_payload, dict) else None
+        if kind == "top_level":
+            decision._mention_selection = await engine._channel("bind_video_mentions")(
+                engine.browsing, row, character, resource, decision.text.strip(), selection,
+                participants, data.get("public_share_target"),
+            )
+        elif selection is None:
+            selection = engine._channel("detect_plain_mentions")(decision.text, participants)
+        if kind != "top_level" and selection:
             mentions, pending = await bind_mentions(
                 engine.browsing.adapter,
                 decision.text.strip(),
-                detected_mentions,
+                selection,
                 participants,
             )
             decision._mention_selection = {"mentions": mentions, "pending_mentions": pending}

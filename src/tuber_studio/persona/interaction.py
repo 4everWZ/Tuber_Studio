@@ -37,7 +37,9 @@ from .public_contribution import (
     effective_emotion_changed,
     has_external_evidence,
     needs_contribution_review,
+    prior_own_questions,
     public_like_block_reason,
+    repeated_outgoing_questions,
     source_shifts_from_parent,
 )
 
@@ -81,7 +83,9 @@ class PublicContributionReview(StrictModel):
 PUBLIC_CONTRIBUTION_REVIEW = (
     "以拟回复正文或点赞对象与原文证据为准，独立复核是否带来具体解答、新观点、笑点或有意义的进展。"
     "对照已送达的父评和对方原话：不要因概要复述原话而误杀有效解答，也不要放过复述、无依据断言、沿同一笑点换比喻或顺着父评互相捧场。"
-    "被夸后的礼貌回夸、开心或顺带的通用叮嘱不构成新进展。保留真实问题、纠错、共同经历和受挫倾诉等实质情绪变化。只判定原稿，不改稿。"
+    "被夸后的礼貌回夸、开心或顺带的通用叮嘱不构成新进展。对照本楼已问的问题，看本次是否补充了实际进展，"
+    "仍缺关键参数时可继续讨论。从实际已读材料区分亲自观看、对方转述与有条件的推测。"
+    "保留真实问题、纠错、共同经历和受挫倾诉等实质情绪变化。只判定原稿，不改稿。"
 )
 
 
@@ -198,8 +202,10 @@ class Interaction:
         relation = relationship or {}
         state = world or {}
         habits = self.ledger.habits(account, character)
+        questions = prior_own_questions(history) if resource else []
         return {
             **({"recent_style_counts": habits} if habits else {}),
+            **({"recent_own_questions": questions} if questions else {}),
             "addressed": bool(addressed),
             "participation": participation or ("direct" if addressed else "unknown"),
             **(
@@ -358,6 +364,12 @@ class Interaction:
         measurements = reported_measurements(reply, signal)
         if repeated_expression(reply, signal, history):
             return False
+        if repeated_outgoing_questions(reply, history):
+            return True
+        material = turn.get("source_materials")
+        if (material is not None and correction and not material.get("video_segments") and not material.get("attachments")
+                and body_has_novel_substance(reply, text, history, measurements=measurements)):
+            return True
         echo = not correction and same_point(reply, text, measurements=measurements)
         addition = bool(
             signal.contribution.strip()
@@ -498,6 +510,7 @@ class Interaction:
             text=turn["text"],
             public_context=self.context(**turn, exclude_decision=exclude_decision),
             reaction_text=turn.get("reaction_text"),
+            source_materials=turn.get("source_materials"),
         )
         try:
             result = PublicContributionReview.model_validate(await reviewer(data))

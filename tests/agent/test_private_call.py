@@ -357,6 +357,8 @@ def test_ticket_is_admin_only_fixed_upstream_and_contains_no_service_credential(
     issued = []
 
     async def issue(client, request, **kwargs):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         issued.append(request)
         assert not client.follow_redirects
         return httpx.Response(200, request=request, json={"ticket": "a" * 32, "expires_in": 30, "secret": key.read_text()})
@@ -435,6 +437,8 @@ def test_private_signing_follows_only_the_current_credential_and_secure_browser_
 @pytest.mark.parametrize("data", [{"ticket": "app-credential-do-not-echo"}, {}, {"ticket": 5}])
 async def test_bad_upstream_replies_fail_closed(data, monkeypatch):
     async def issue(client, request, **kwargs):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         return httpx.Response(200, request=request, json=data)
     monkeypatch.setattr(httpx.AsyncClient, "send", issue)
     with pytest.raises(ValueError):
@@ -512,6 +516,13 @@ def test_incoming_call_lifecycle_policy_bridges_and_media_state(settings, monkey
         assert denied_default["denied_by"] == "authorization_policy"
         assert denied_default["reason"] == "incoming_calls_disabled"
 
+        import time
+
+        # Exercise HTTP capability checks at a fixed local noon, independent of test runner timezone.
+        from types import SimpleNamespace
+
+        day_ts = datetime(2026, 6, 2, 4, 0, tzinfo=UTC).timestamp()
+        monkeypatch.setattr("tuber_studio.agent.voice.calls.time", SimpleNamespace(time=lambda: day_ts))
         # 2. Enable incoming calls via policy endpoint with quiet hours 23:00-08:00 Asia/Shanghai
         updated = browser.put(
             prefix + "/policy",
@@ -564,7 +575,7 @@ def test_incoming_call_lifecycle_policy_bridges_and_media_state(settings, monkey
 
         # 5. Quiet hours check via manager (01:00 Asia/Shanghai == 17:00 UTC previous day)
         quiet_ts = datetime(2026, 6, 1, 17, 0, tzinfo=UTC).timestamp()
-        day_ts = datetime(2026, 6, 2, 4, 0, tzinfo=UTC).timestamp()  # 12:00 Asia/Shanghai
+        monkeypatch.setattr("tuber_studio.agent.voice.calls.time", time)
         from tuber_studio.agent.voice.policy import CallInitiationRequest
 
         quiet_denied = runtime.private_call.initiate_incoming(

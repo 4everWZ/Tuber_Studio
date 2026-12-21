@@ -5,7 +5,7 @@ import json
 import time
 
 from ....core.errors import PlatformRejected, SendLimitReached, UnknownPublication
-from ....core.identity import runtime_identity
+from ....core.identity import owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....core.text import validate_operation_text
 from ....infra.platforms.bilibili.client import PublishUncertain
@@ -166,8 +166,11 @@ class DirectMessages(
         scope = "account_id=?" if not self.injected else "account_id IN (?, '')"
         rows = self.store.all(
             "SELECT * FROM dm_actionable_drafts WHERE status='queued' AND resume_pending=1 AND next_attempt_at<=? "
-            f"AND character_id=? AND character_version=? AND {scope} ORDER BY (source_kind<>'message'),created_at,id LIMIT 3",
-            (time.time(), self.runtime.character["id"], self.runtime.character["version"], str(account_id)),
+            f"AND character_id=? AND character_version=? AND {scope} "
+            "AND (? OR (source_kind='message' AND platform_user_id IN (SELECT value FROM json_each(?)))) "
+            "ORDER BY (source_kind<>'message'),created_at,id LIMIT 3",
+            (time.time(), self.runtime.character["id"], self.runtime.character["version"], str(account_id),
+             self.operations.autonomous_window_open(), json.dumps(owner_uids(self.runtime.character))),
         )
         for row in rows:
             if self.queue.qsize() >= 2 or self.queue.full():
@@ -272,7 +275,8 @@ class DirectMessages(
             ):
                 raise ValueError("私信授权已停止")
             self.operations.assert_allowed(
-                automatic=automatic, channel="messages", account_id=account, character=character, epoch=epoch
+                automatic=automatic, channel="messages", account_id=account, character=character, epoch=epoch,
+                recipient=row["platform_user_id"],
             )
 
         def encode(value):
@@ -771,6 +775,7 @@ class DirectMessages(
                         account_id=account_id,
                         character=character,
                         epoch=authorization_epoch,
+                        recipient=row["platform_user_id"],
                     )
                     intent = canonical_intent(
                         row["platform"],

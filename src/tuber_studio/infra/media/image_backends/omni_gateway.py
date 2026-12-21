@@ -107,8 +107,10 @@ class OmniGatewayImageBackend:
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
         sync_client_factory: Callable[[], httpx.Client] | None = None,
         cache_ttl_seconds: float = 30.0,
+        prepare_resource: Callable | None = None,
     ) -> None:
         self.settings = settings
+        self._prepare_resource = prepare_resource
         self._client_factory = client_factory
         self._sync_client_factory = sync_client_factory
         self._cache_ttl_seconds = max(0.0, float(cache_ttl_seconds))
@@ -180,6 +182,21 @@ class OmniGatewayImageBackend:
         if (time.monotonic() - self._cached_at) < self._cache_ttl_seconds:
             return self._cached_caps
         return None
+
+    async def generation_capabilities(self) -> ImageCapabilities:
+        """Never silently drop an adapter because a dormant worker has no snapshot."""
+        if self.last_probe_status == "ok" and (cached := self._fresh_cached_caps()) is not None:
+            return cached
+        async with self._async_client(timeout_seconds=5.0) as client:
+            response = await client.get("images/capabilities")
+            if response.status_code == 503 and response.headers.get("X-Omni-Lifecycle") in {"cold", "starting"}:
+                if not self._prepare_resource:
+                    response.raise_for_status()
+                await self._prepare_resource(client, "images")
+                response = await client.get("images/capabilities")
+            if response.status_code != 404:
+                response.raise_for_status()
+            return self._remember_caps(self._record_probe_result(response))
 
     async def acapabilities(self, *, force_refresh: bool = False) -> ImageCapabilities:
         """Asynchronously query `/v1/images/capabilities` with 404/offline fallback."""

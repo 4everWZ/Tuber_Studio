@@ -309,6 +309,8 @@ async def test_video_tempo_preserves_raw_omni_cache_and_tone(runtime):
     raw = _build_dry_run_wav_bytes("一段用于测试语速和音高的台词")
 
     def speech(request):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         assert request.url.path.endswith("/audio/speech")
         text = json.loads(request.content)["input"]
         calls.append(text)

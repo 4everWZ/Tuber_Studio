@@ -209,7 +209,7 @@ async def _execute(browsing, scope, order, model, grant):
            "character_version": version, "epoch": policy["epoch"], "preview": True}
     await browsing._current_account(account)
     try:
-        video, target = await read_comment_source(browsing, order.bvid, order.floor)
+        video, target = await read_comment_source(browsing, order.bvid, order.floor, scope=scope)
     except (ValueError, httpx.HTTPError):
         return _retain(order.literal, "没能核实原视频或指定楼层")
     target["delegation_id"] = grant.assignment
