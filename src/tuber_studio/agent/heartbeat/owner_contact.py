@@ -210,12 +210,14 @@ def get_cross_channel_owner_summary(
     account_id: str | None = None,
     character_id: str | None = None,
     owner_id: str | None = None,
+    target_channel: str = "",
     limit: int = 8,
 ) -> dict[str, Any]:
-    """Bridge entry point returning only approved commitment summaries and task progress."""
+    """Bridge entry point returning only approved memory summaries, contact state, commitments, and task progress."""
     return get_owner_contact_service(runtime).shared_cross_channel_context(
         account_id=account_id,
         character_id=character_id,
         owner_id=owner_id,
+        target_channel=target_channel,
         limit=limit,
     )

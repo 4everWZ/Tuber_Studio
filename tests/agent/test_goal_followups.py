@@ -314,7 +314,6 @@ async def test_goal_followup_routes_task_report_to_origin_session_and_respects_r
     dummy_rt = _DummyRuntime(store, tasks)
     bridge = _Bridge()
     contact = OwnerContactService(dummy_rt, store, channel_bridge=bridge)
-    contact.set_preferred_channel("qq")
     tasks.owner_contact = contact
 
     identity = root(tasks)

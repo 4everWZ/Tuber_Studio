@@ -70,7 +70,6 @@ class HeartbeatPolicyPatch(StrictModel):
     daily_digest_enabled: bool | None = None
     daily_digest_time: str | None = None
     proactive_contact_enabled: bool | None = None
-    preferred_contact_channel: str | None = Field(default=None, max_length=64)
     daily_share_backoff_base_seconds: float | None = Field(default=None, ge=0.0, le=604800.0)
     daily_share_fresh_max_attempts: int | None = Field(default=None, ge=0, le=20)
     commitment_followup_interval_seconds: float | None = Field(default=None, ge=60.0, le=604800.0)
@@ -83,13 +82,6 @@ class HeartbeatPolicyPatch(StrictModel):
         if value is None:
             return None
         return validate_hhmm(value)
-
-    @field_validator("preferred_contact_channel")
-    @classmethod
-    def _clean_preferred_channel(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return str(value).strip()
 
 
 def register_system_routes(app, settings, runtime, comments, dynamics, auth, login_attempts: dict | None = None) -> None:

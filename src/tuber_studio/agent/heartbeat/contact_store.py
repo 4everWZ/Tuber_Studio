@@ -108,7 +108,6 @@ class OwnerContactStore:
                     last_owner_reply_at REAL,
                     last_owner_reply_channel TEXT NOT NULL DEFAULT '',
                     last_owner_reply_id TEXT NOT NULL DEFAULT '',
-                    preferred_channel TEXT NOT NULL DEFAULT '',
                     declined_channels_json TEXT NOT NULL DEFAULT '{}',
                     updated_at REAL NOT NULL DEFAULT 0.0
                 );
@@ -228,7 +227,6 @@ class OwnerContactStore:
             last_owner_reply_at=float(row["last_owner_reply_at"]) if row.get("last_owner_reply_at") is not None else None,
             last_owner_reply_channel=str(row.get("last_owner_reply_channel") or ""),
             last_owner_reply_id=str(row.get("last_owner_reply_id") or ""),
-            preferred_channel=str(row.get("preferred_channel") or ""),
             declined_channels=declined,
             updated_at=float(row.get("updated_at") or 0.0),
         )
@@ -344,8 +342,8 @@ class OwnerContactStore:
                     scope_key, account_id, character_id, owner_id,
                     unreplied_daily_shares, fresh_share_attempts_since_reply, daily_willingness,
                     last_daily_share_at, last_owner_reply_at, last_owner_reply_channel, last_owner_reply_id,
-                    preferred_channel, declined_channels_json, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    declined_channels_json, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     key,
@@ -359,7 +357,6 @@ class OwnerContactStore:
                     updated.last_owner_reply_at,
                     updated.last_owner_reply_channel,
                     updated.last_owner_reply_id,
-                    updated.preferred_channel,
                     dump(declined_payload),
                     current,
                 ),

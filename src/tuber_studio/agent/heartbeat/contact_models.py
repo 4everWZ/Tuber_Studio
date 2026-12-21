@@ -71,6 +71,7 @@ class VerifiedOwnerUtterance(StrictModel):
     is_direct_owner: bool = True
     quoted: bool = False
     forwarded: bool = False
+    is_approval_response: bool = False
     referenced_commitment_ids: list[str] = Field(default_factory=list, max_length=20)
     confirmation_action: UtteranceConfirmationAction = "none"
     snooze_until: float | None = Field(default=None, ge=0.0)
@@ -119,7 +120,10 @@ class DeclinedChannelRecord(StrictModel):
 
 
 class OwnerContactState(StrictModel):
-    """Persisted per-owner contact willingness, backoff, preferred channel, and declined state."""
+    """Persisted per-owner contact willingness, backoff, and declined state.
+
+    Preferred channel authority lives solely in `social.policy` and its temporary overrides.
+    """
 
     account_id: str = Field(default="", max_length=100)
     character_id: str = Field(default="", max_length=100)
@@ -131,7 +135,6 @@ class OwnerContactState(StrictModel):
     last_owner_reply_at: float | None = None
     last_owner_reply_channel: str = Field(default="", max_length=64)
     last_owner_reply_id: str = Field(default="", max_length=160)
-    preferred_channel: str = Field(default="", max_length=64)
     declined_channels: dict[str, DeclinedChannelRecord] = Field(default_factory=dict)
     updated_at: float = Field(default_factory=time.time)
 

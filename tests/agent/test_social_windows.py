@@ -172,8 +172,8 @@ async def test_social_owner_contact_qq_wechat_recheck_unbind_and_summary_isolati
     now = [10_000.0]
     runtime.heartbeat._clock = lambda: now[0]
     runtime.owner_contact._clock = lambda: now[0]
-    runtime.heartbeat.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
-    runtime.owner_contact.set_preferred_channel("qq", now=now[0])
+    runtime.heartbeat.configure({"quiet_hours_start": "", "quiet_hours_end": "", "surface_to_chat": False})
+    service.configure_policy({"preferred_contact_channel": "qq"}, scope="persistent")
 
     # Create commitment via Chat; private raw text is NOT placed into approved cross-channel summary.
     comm = state.operator_chat.register_commitment(
