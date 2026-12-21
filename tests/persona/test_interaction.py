@@ -430,7 +430,13 @@ def test_replay_anonymized_comment_decision_cases(store):
             )
             if body := step.get("confirm_public_body"):
                 service.confirm(out.id, public_body=body)
-                history.append({"body": body, "parent": True})
+                step_signals = step.get("signals") or {}
+                history.append({
+                    "body": body,
+                    "parent": True,
+                    **({"expression_pattern": step_signals["expression_pattern"]} if step_signals.get("expression_pattern") else {}),
+                    **({"contribution": step_signals["contribution"]} if step_signals.get("contribution") else {}),
+                })
         turn = case["turn"]
         result = service.decide(
             **scope, event=turn["event"], text=turn["text"],
@@ -446,3 +452,182 @@ def test_replay_anonymized_comment_decision_cases(store):
             assert ctx["pending"] == exp["next_context_pending"], case["id"]
         if "next_context_previously_closed" in exp:
             assert ctx["previously_closed"] == exp["next_context_previously_closed"], case["id"]
+
+
+def test_confirmed_parent_prefixed_phatic_followups_never_pending_like_or_riff(store):
+    service = Interaction(store)
+    parent = [{
+        "body": "抽到上签才显示错误的行数。",
+        "contribution": "抽签查错误",
+        "evidence": "上签",
+        "expression_pattern": "顺势调侃",
+        "parent": True,
+    }]
+    base = dict(
+        channel="bilibili_comment", account="42", character="r",
+        resource="BV1PARENT01", participation="direct",
+        allowed=("reply", "like"), history=parent, defer=True,
+    )
+    phatic_cases = [
+        ("t1", "说得太对了，你觉得呢？", "说得太对了"),
+        ("t2", "说得太对了，你觉得呢", "说得太对了"),
+        ("t3", "哈哈，这比喻太形象了！还有更妙的吗？", "这比喻太形象了"),
+        ("t4", "哈哈，这比喻太形象了！还有更妙的比喻吗？", "这比喻太形象了"),
+    ]
+    for tid, text, quote in phatic_cases:
+        thread = f"BV1PARENT01/{tid}"
+        # Default with no semantic signals: silence must NOT create a pending obligation.
+        sil = service.decide(**base, thread=thread, actor="5", event="sil", text=text, proposed="silence", reply="")
+        assert sil.action == "silence" and not sil.pending and not sil.reopened
+        assert not service.context(**base, thread=thread, actor="5")["pending"]
+
+        # Default with no semantic signals: replying or liking pure reciprocal praise is blocked.
+        rep_none = service.decide(
+            **base, thread=thread, actor="5", event="rep-none", text=text,
+            proposed="reply", reply="那下签直接给你朗诵一首诗。", preview=True,
+        )
+        assert rep_none.action == "silence" and not rep_none.pending
+        lik_bare = service.decide(
+            **base, thread=thread, actor="5", event="lik-bare", text=text,
+            proposed="like", reply="",
+            signals={"appreciation": "对方表示赞同", "appreciation_quote": quote},
+            preview=True,
+        )
+        assert lik_bare.action == "silence" and not lik_bare.pending
+
+        # Riffing signals with acknowledgement=True, novelty=True, parent pattern, quote from text,
+        # and appreciation="对方表示赞同": neither reply nor like passes, and no semantic review is wasted.
+        riff_signals = {
+            "acknowledgement": True,
+            "novelty": True,
+            "evidence": quote,
+            "contribution": "换个比喻",
+            "expression_pattern": "顺势调侃",
+            "appreciation": "对方表示赞同",
+            "appreciation_quote": quote,
+        }
+        assert not service.review_needed(
+            **base, thread=thread, actor="5", event="riff", text=text,
+            proposed="reply", reply="下签先给你背一首五言绝句。", signals=riff_signals,
+        )
+        rep_riff = service.decide(
+            **base, thread=thread, actor="5", event="riff-rep", text=text,
+            proposed="reply", reply="下签先给你背一首五言绝句。", signals=riff_signals,
+        )
+        assert rep_riff.action == "silence" and not rep_riff.pending
+        lik_riff = service.decide(
+            **base, thread=thread, actor="5", event="riff-lik", text=text,
+            proposed="like", reply="", signals=riff_signals,
+        )
+        assert lik_riff.action == "silence" and not lik_riff.pending
+        assert not service.context(**base, thread=thread, actor="5")["pending"]
+
+    # Genuine concrete question (without '?' and with/without praise prefix) MUST still pend and reply.
+    for qid, q_text in (
+        ("q1", "第2分34秒的隐藏判定在旧版也有吗"),
+        ("q2", "哈哈，这比喻太形象了！第2分34秒的隐藏判定在旧版也有吗"),
+    ):
+        q_thread = f"BV1PARENT01/{qid}"
+        q_sil = service.decide(**base, thread=q_thread, actor="5", event="q-sil", text=q_text, proposed="silence", reply="", preview=True)
+        assert q_sil.action == "silence" and q_sil.pending
+        q_rep = service.decide(
+            **base, thread=q_thread, actor="5", event="q-rep", text=q_text,
+            proposed="reply", reply="旧版也有，只是判定窗口比新版短几帧。",
+        )
+        assert q_rep.action == "reply" and q_rep.pending
+        assert service.context(**base, thread=q_thread, actor="5")["pending"]
+        service.confirm(q_rep.id, public_body="旧版也有，只是判定窗口比新版短几帧。")
+        assert not service.context(**base, thread=q_thread, actor="5")["pending"]
+
+
+def test_ten_turn_phatic_variants_stay_silent_then_reopen_on_real_triggers(store):
+    from tuber_studio.persona.memory.relationships import Relationships
+
+    relationships = Relationships(store)
+    service = Interaction(store)
+    parent = [{
+        "body": "抽到上签才显示错误的行数。",
+        "contribution": "抽签查错误",
+        "evidence": "上签",
+        "expression_pattern": "顺势调侃",
+        "parent": True,
+    }]
+    variants = [
+        ("v1", "说得太对了，你觉得呢？", "silence", "", None),
+        ("v2", "说得太对了，你觉得呢", "reply", "我也觉得这签挺灵。", {
+            "acknowledgement": True, "novelty": True, "evidence": "说得太对了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+        ("v3", "哈哈，这比喻太形象了！还有更妙的吗？", "like", "", {
+            "acknowledgement": True, "novelty": True, "evidence": "这比喻太形象了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+            "appreciation": "对方表示赞同", "appreciation_quote": "这比喻太形象了",
+        }),
+        ("v4", "讲得真准，你说是不是？", "silence", "", None),
+        ("v5", "笑死我了太贴切了，还能再来一个吗？", "reply", "下次抽到中签只提示文件名。", {
+            "acknowledgement": True, "novelty": True, "evidence": "太贴切了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+        ("v6", "完全同意！你怎么看呢？", "like", "", {
+            "appreciation": "对方表示赞同", "appreciation_quote": "完全同意",
+        }),
+        ("v7", "这脑洞太绝了！还有更绝的脑洞吗？", "silence", "", None),
+        ("v8", "确实有道理，对不对？", "reply", "没错没错。", None),
+        ("v9", "太形象了吧？", "silence", "", None),
+        ("v10", "哈哈哈太真实了，还有别的吗？", "reply", "还有下下签直接关机。", {
+            "acknowledgement": True, "novelty": True, "evidence": "太真实了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+    ]
+
+    def run_ten_silent_turns(thread_id, actor_id):
+        relationships.observe("r", "bilibili", actor_id, "观众", f"obs-{thread_id}", "写得挺清楚", account_id="42")
+        before_rel = relationships.state_for("r", "bilibili", actor_id, account_id="42").model_dump()
+        scope = dict(
+            channel="bilibili_comment", account="42", character="r",
+            resource="BV1TEN00001", thread=thread_id, actor=actor_id,
+            participation="direct", allowed=("reply", "like"), history=parent, defer=True,
+        )
+        for ev, text, proposed, reply, signals in variants:
+            out = service.decide(**scope, event=ev, text=text, proposed=proposed, reply=reply, signals=signals)
+            assert out.action == "silence", (thread_id, ev, out)
+            assert not out.pending and not out.reopened, (thread_id, ev, out)
+        ctx = service.context(**scope)
+        assert not ctx["pending"] and ctx["previously_closed"] and ctx["prior_silence_count"] == 8
+        assert relationships.state_for("r", "bilibili", actor_id, account_id="42").model_dump() == before_rel
+        return scope
+
+    # 1. Reopen on concrete question without '?'
+    s1 = run_ten_silent_turns("BV1TEN00001/reopen-q", "u1")
+    r1 = service.decide(
+        **s1, event="reopen", text="第2分34秒的隐藏判定在旧版也有吗",
+        proposed="reply", reply="旧版也有，只是触发帧窗更短。",
+    )
+    assert r1.action == "reply" and r1.reopened and r1.pending
+
+    # 2. Reopen on unpunctuated concrete correction
+    s2 = run_ten_silent_turns("BV1TEN00001/reopen-corr", "u2")
+    r2 = service.decide(
+        **s2, event="reopen", text="第三步写反了，应该先断开电源再拆排线",
+        proposed="reply", reply="确实写反了，第三步必须先断开电源再拆排线。",
+        signals={"novelty": True, "contribution": "纠正第三步应先断电再拆排线", "evidence": "先断开电源再拆排线"},
+    )
+    assert r2.action == "reply" and r2.reopened and not r2.pending
+
+    # 3. Reopen on unpunctuated substantive content
+    s3 = run_ten_silent_turns("BV1TEN00001/reopen-sub", "u3")
+    r3 = service.decide(
+        **s3, event="reopen", text="我刚实测把采样率降到16k后延迟少了一半，丢帧也消失了",
+        proposed="reply", reply="16k 确实能把缓冲延迟压下来，丢帧消失说明瓶颈在带宽。",
+        signals={"novelty": True, "contribution": "实测16k采样率降延迟并消除丢帧", "evidence": "采样率降到16k"},
+    )
+    assert r3.action == "reply" and r3.reopened and not r3.pending
+
+    # 4. Reopen on normal emotion change (even with praise prefix)
+    s4 = run_ten_silent_turns("BV1TEN00001/reopen-emo", "u4")
+    r4 = service.decide(
+        **s4, event="reopen", text="说得对，不过今天加班到凌晨整个人都有点崩了",
+        proposed="reply", reply="先歇口气别硬撑，明天再慢慢调。",
+        signals={"emotion_changed": True},
+    )
+    assert r4.action == "reply" and r4.reopened and not r4.pending

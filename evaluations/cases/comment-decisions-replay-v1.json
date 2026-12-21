@@ -369,6 +369,109 @@
         "reopened": false,
         "next_context_pending": false
       }
+    },
+    {
+      "id": "prefixed-phatic-praise-no-signals-silence-no-pending",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6001",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "说得太对了，你觉得呢？",
+        "proposed": "silence",
+        "reply": ""
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "prefixed-phatic-encore-riff-and-like-blocked",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6002",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "allowed": ["reply", "like"],
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "哈哈，这比喻太形象了！还有更妙的吗？",
+        "proposed": "like",
+        "reply": "",
+        "signals": {
+          "acknowledgement": true,
+          "novelty": true,
+          "evidence": "这比喻太形象了",
+          "contribution": "换个比喻",
+          "expression_pattern": "顺势调侃",
+          "appreciation": "对方表示赞同",
+          "appreciation_quote": "这比喻太形象了"
+        }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "concrete-question-without-mark-still-pends-and-replies",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6003",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "第2分34秒的隐藏判定在旧版也有吗",
+        "proposed": "reply",
+        "reply": "旧版也有，只是判定窗口更短。"
+      },
+      "expected": {
+        "action": "reply",
+        "pending": true,
+        "reopened": false,
+        "next_context_pending": true
+      }
     }
   ]
 }

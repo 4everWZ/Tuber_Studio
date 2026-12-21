@@ -217,3 +217,85 @@ async def test_public_turn_and_revalidation_for_ab_correction_article_and_dislik
     revalidate_public_reply(
         rt_reval, store, row, corr_thread, decision=decided._interaction_id, text=decided.text,
     )
+
+
+async def test_apply_public_turn_prefixed_phatic_vs_concrete_question_under_confirmed_parent(store):
+    from tuber_studio.core.models import InteractionSignals, content_hash
+    from tuber_studio.operations.channels.comments.interaction import apply_public_turn
+    from tuber_studio.operations.kernel.models import ResponseDecision
+
+    store.execute("CREATE TABLE IF NOT EXISTS browsing_intents(account_id,character_id,text,target,status,kind,receipt,updated_at)")
+    store.execute("CREATE TABLE IF NOT EXISTS operation_write_attempts(token,resolved_status,started_at,account_id,character_id)")
+    store.execute("CREATE TABLE IF NOT EXISTS public_expression_claims(token,scope,body,contribution,evidence,expression_pattern)")
+    store.execute(
+        "INSERT INTO browsing_intents VALUES('42','r',?,?,'published','reply_public',?,12)",
+        ("抽到上签才显示错误的行数。", json.dumps({"bvid": "BV1LEAD0001"}), '{"rpid":21}'),
+    )
+    store.execute("INSERT INTO operation_write_attempts VALUES('lead-p','published',12,'42','r')")
+    store.execute(
+        "INSERT INTO public_expression_claims VALUES('lead-p',?,?,?,?,?)",
+        (content_hash(["42", "r", "BV1LEAD0001"]), "抽到上签才显示错误的行数。", "抽签查错误", "上签", "顺势调侃"),
+    )
+
+    def make_turn(cid, text, *, preview=False):
+        return public_turn(
+            store,
+            {"account_id": "42", "character_id": "r", "preview": preview},
+            {
+                "source": {"comment_id": cid, "parent_comment_id": "21", "author_uid": "5", "text": text},
+                "parent": {"comment_id": "21", "author_uid": "42", "text": "抽到上签才显示错误的行数。"},
+                "target": {"bvid": "BV1LEAD0001", "root": "11", "parent": cid},
+                "addressing": {"is_reply_to_self": True},
+            },
+            allow_public=True,
+            allow_like=True,
+            dynamic=False,
+        )
+
+    for idx, (text, quote) in enumerate((
+        ("说得太对了，你觉得呢？", "说得太对了"),
+        ("说得太对了，你觉得呢", "说得太对了"),
+        ("哈哈，这比喻太形象了！还有更妙的吗？", "这比喻太形象了"),
+    ), start=1):
+        # 1. Default skip (no signals) must not leave pending=True.
+        t_skip = make_turn(f"3{idx}1", text)
+        res_skip = await apply_public_turn(t_skip, ResponseDecision(action="skip", reason="no_interest", explanation="收尾"))
+        assert res_skip.action == "skip"
+        assert not t_skip[0].context(**t_skip[1])["pending"]
+
+        # 2. Riffing signals: neither reply_public nor like_comment passes, and reviewer is not invoked.
+        signals = InteractionSignals(
+            acknowledgement=True, novelty=True, evidence=quote,
+            contribution="换个比喻", expression_pattern="顺势调侃",
+            appreciation="对方表示赞同", appreciation_quote=quote,
+        )
+        reviewer_calls = []
+
+        async def reviewer(data):
+            reviewer_calls.append(data)
+            return {"supported": True, "reason": "should not be called"}
+
+        t_rep = make_turn(f"3{idx}2", text)
+        res_rep = await apply_public_turn(
+            t_rep,
+            ResponseDecision(action="reply_public", reason="light_interaction", text="下签直接给你唱一段。", interaction=signals),
+            reviewer=reviewer,
+        )
+        assert res_rep.action == "skip" and not reviewer_calls
+        t_lik = make_turn(f"3{idx}3", text)
+        res_lik = await apply_public_turn(
+            t_lik,
+            ResponseDecision(action="like_comment", reason="light_interaction", text="", interaction=signals),
+            reviewer=reviewer,
+        )
+        assert res_lik.action == "skip"
+        assert not t_lik[0].context(**t_lik[1])["pending"]
+
+    # 3. Genuine concrete question without '?' still passes and keeps pending until delivered.
+    t_q = make_turn("401", "第2分34秒的隐藏判定在旧版也有吗")
+    res_q = await apply_public_turn(
+        t_q,
+        ResponseDecision(action="reply_public", reason="specific_detail", text="旧版也有，只是判定帧窗更窄。"),
+    )
+    assert res_q.action == "reply_public" and res_q._interaction_id
+    assert t_q[0].context(**t_q[1])["pending"]
