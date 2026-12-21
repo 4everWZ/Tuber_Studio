@@ -4,7 +4,7 @@ from typing import Literal
 
 from .models import StrictModel
 
-Action = Literal["reply", "like", "meme", "reply_meme", "silence"]
+Action = Literal["reply", "like", "dislike", "meme", "reply_meme", "silence"]
 
 
 class Outcome(StrictModel):

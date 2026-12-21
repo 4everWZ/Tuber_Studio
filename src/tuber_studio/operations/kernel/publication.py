@@ -25,7 +25,14 @@ from .public_expression import reserve_expression
 from .quotas import send_coin_with_quota
 from .sends import current_send
 
-_ENGAGEMENT_CHANNELS = {"video_like": "video_likes", "video_fav": "video_favorites", "video_coin": "video_coins", "comment_like": "comment_likes", "dynamic_like": "dynamic_likes"}
+_ENGAGEMENT_CHANNELS = {
+    "video_like": "video_likes",
+    "video_fav": "video_favorites",
+    "video_coin": "video_coins",
+    "comment_like": "comment_likes",
+    "comment_dislike": "comment_dislikes",
+    "dynamic_like": "dynamic_likes",
+}
 _ENGAGEMENT_KINDS = _ENGAGEMENT_CHANNELS.keys()
 
 
@@ -65,6 +72,11 @@ class IntentPublisher(IntentCreationMixin):
         resource_type = target.get("resource_type") or ("video" if target.get("bvid") else "dynamic")
         return canonical_intent("bilibili", f"{resource_type}:{target['oid']}", target["parent"], "comment_like")
 
+    @staticmethod
+    def _comment_dislike_key(target):
+        resource_type = target.get("resource_type") or ("video" if target.get("bvid") else "dynamic")
+        return canonical_intent("bilibili", f"{resource_type}:{target['oid']}", target["parent"], "comment_dislike")
+
     def comment_like_intent(self, row, target):
         return self.browsing.repo.decode(
             self.browsing.store.one(
@@ -72,6 +84,16 @@ class IntentPublisher(IntentCreationMixin):
                 "AND (status NOT IN ('pending_review','approved','rejected') OR character_id=?) "
                 "ORDER BY created_at LIMIT 1",
                 (row["account_id"], self._comment_like_key(target), row["character_id"]),
+            )
+        )
+
+    def comment_dislike_intent(self, row, target):
+        return self.browsing.repo.decode(
+            self.browsing.store.one(
+                "SELECT * FROM browsing_intents WHERE account_id=? AND source_key=? AND kind='comment_dislike' "
+                "AND (status NOT IN ('pending_review','approved','rejected') OR character_id=?) "
+                "ORDER BY created_at LIMIT 1",
+                (row["account_id"], self._comment_dislike_key(target), row["character_id"]),
             )
         )
 
@@ -151,7 +173,7 @@ class IntentPublisher(IntentCreationMixin):
             raise ValueError("正文须为字符串")
         supplied_text = text is not None
         text = row["text"] if text is None else text
-        if row["kind"] in {"comment_like", "dynamic_like"}:
+        if row["kind"] in {"comment_like", "comment_dislike", "dynamic_like"}:
             text = ""
         elif action != "reject" or supplied_text:
             text = validate_operation_text(text)
@@ -253,6 +275,7 @@ class IntentPublisher(IntentCreationMixin):
             "top_level": ("top_level_enabled", "top_level_auto_publish"),
             "reply_public": ("reply_enabled", "reply_auto_publish"),
             "comment_like": ("comment_like_enabled", "comment_like_auto_publish"),
+            "comment_dislike": ("comment_dislike_enabled", "comment_dislike_auto_publish"),
             "dynamic_like": ("dynamic_like_enabled", "dynamic_like_auto_publish"),
             "video_like": ("video_like_enabled", "video_like_auto_publish"),
             "video_fav": ("video_fav_enabled", "video_fav_auto_publish"),
@@ -560,22 +583,38 @@ class IntentPublisher(IntentCreationMixin):
             if automatic and not row["auto_authorized"]:
                 raise ValueError("该候选不能自动发送")
             is_like = row["kind"] == "comment_like"
+            is_dislike = row["kind"] == "comment_dislike"
             is_dynamic_like = row["kind"] == "dynamic_like"
             channel = _ENGAGEMENT_CHANNELS.get(row["kind"], "comments")
             def check_like(*, for_write=False):
+                if (is_like or is_dislike or is_dynamic_like) and row["text"].strip():
+                    raise ValueError("单赞或单踩不得携带正文")
                 if is_like and not self.browsing.effective().get("comment_like_enabled"):
                     raise ValueError("评论点赞授权已关闭")
+                if is_dislike and not self.browsing.effective().get("comment_dislike_enabled"):
+                    raise ValueError("评论点踩授权已关闭")
                 if is_dynamic_like and not self.browsing.effective().get("dynamic_like_enabled"):
                     raise ValueError("动态点赞授权已关闭")
                 if (is_like or is_dynamic_like) and not self._channel("like_permitted")(
                     self.browsing.runtime, row["account_id"], dynamic=is_dynamic_like,
                 ):
                     raise ValueError("当前账号或位置未开放点赞")
+                if is_dislike:
+                    dislike_check = self.channels.get("dislike_permitted")
+                    if not (dislike_check and dislike_check(
+                        self.browsing.runtime, row["account_id"], adapter=self.browsing.adapter,
+                    )):
+                        raise ValueError("当前账号或平台未核实评论点踩能力与回执，已禁用点踩")
                 if for_write and automatic and (is_like or is_dynamic_like):
                     from ...persona.interaction import public_appreciation
 
                     if not public_appreciation(row["target"].get("like_basis"), row["target"].get("source_text") or ""):
                         raise ValueError("点赞缺少独立、可定位的认可依据，保留候选待审核")
+                if for_write and automatic and is_dislike:
+                    from ...persona.interaction import public_disapproval
+
+                    if not public_disapproval(row["target"].get("dislike_basis"), row["target"].get("source_text") or ""):
+                        raise ValueError("点踩缺少独立、可定位的反对依据，保留候选待审核")
 
             check_like()
             if row["kind"] in _COMMENT_KINDS:
@@ -692,6 +731,8 @@ class IntentPublisher(IntentCreationMixin):
                     raise ValueError("自动回应授权已停止")
                 if is_like and not self.browsing.effective().get("comment_like_enabled"):
                     raise ValueError("评论点赞授权已关闭")
+                if is_dislike and not self.browsing.effective().get("comment_dislike_enabled"):
+                    raise ValueError("评论点踩授权已关闭")
                 if is_dynamic_like and not self.browsing.effective().get("dynamic_like_enabled"):
                     raise ValueError("动态点赞授权已关闭")
                 self.browsing.operations.assert_allowed(
@@ -771,6 +812,8 @@ class IntentPublisher(IntentCreationMixin):
                     )
                 if is_like:
                     receipt = await self.browsing.adapter.like_comment(row["target"], before_send=before_send)
+                elif is_dislike:
+                    receipt = await self.browsing.adapter.dislike_comment(row["target"], before_send=before_send)
                 elif is_dynamic_like:
                     receipt = await self.browsing.adapter.like_dynamic(row["target"], before_send=before_send)
                 elif row["kind"] == "video_like":

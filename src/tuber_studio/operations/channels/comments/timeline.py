@@ -214,6 +214,9 @@ def _table(store, table):
 def resource_key(target):
     if VIDEO_ID.fullmatch(str(target.get("bvid"))):
         return target["bvid"]
+    if target.get("resource_type") == "article" or target.get("type") == 12:
+        if identifier := _id(target.get("article_id") or target.get("oid")):
+            return "article:" + identifier
     if target.get("resource_type") == "dynamic" or target.get("type") in (11, 17):
         if identifier := _id(target.get("dynamic_id") or target.get("oid")):
             return "dynamic:" + identifier

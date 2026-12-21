@@ -231,3 +231,72 @@ async def test_chat_reset_and_plugin_disable_preserve_confirmed_history(settings
             )
     finally:
         store.close()
+
+
+def test_same_source_processed_once_concurrently_and_undelivered_drafts_excluded(settings, store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tuber_studio.core.store import Store
+
+    path = settings.runtime / "test.sqlite3"
+    character = store.character()
+    scope = dict(
+        channel="bilibili_comment", account="acct", character=character["id"],
+        resource="article:778899", thread="article:778899/900", actor="peer-1",
+        participation="direct", defer=True,
+    )
+    other = Store(path, [])
+    gate = Barrier(2)
+    services = [Interaction(store), Interaction(other)]
+
+    def decide_once(index):
+        svc = services[index]
+        gate.wait(timeout=10)
+        return svc.decide(
+            **scope, event="same-comment-id", text="专栏里的数据单位是毫秒吗？",
+            reply="原文写的是毫秒。", signals={"question": True},
+        )
+
+    try:
+        with ThreadPoolExecutor(2) as executor:
+            outcomes = list(executor.map(decide_once, [0, 1]))
+        assert sorted(o.duplicate for o in outcomes) == [False, True]
+        assert sorted(o.action for o in outcomes) == ["reply", "silence"]
+    finally:
+        other.close()
+
+    # Reopen across restart: same source still reports duplicate, and undelivered draft never enters history.
+    reopened = Store(path, [])
+    try:
+        again = Interaction(reopened).decide(
+            **scope, event="same-comment-id", text="专栏里的数据单位是毫秒吗？",
+            reply="原文写的是毫秒。", signals={"question": True},
+        )
+        assert again.duplicate and again.action == "silence"
+        assert Interaction(reopened).context(**scope)["pending"]  # Unconfirmed draft leaves question pending.
+        reopened.execute(
+            "CREATE TABLE IF NOT EXISTS browsing_intents(account_id,character_id,text,target,status,kind,receipt,updated_at)"
+        )
+        for status, receipt in (
+            ("pending_review", None),
+            ("rejected", None),
+            ("publish_uncertain", '{"rpid": 11}'),
+            ("published", None),
+        ):
+            reopened.execute(
+                "INSERT INTO browsing_intents VALUES(?,?,?,?,?,?,?,10)",
+                ("acct", character["id"], "未送达草稿正文", '{"resource_type":"article","type":12,"oid":"778899"}',
+                 status, "reply_public", receipt),
+            )
+        assert not public_history(reopened, "acct", character["id"], "article:778899")
+        # Once a real published receipt arrives for the article comment, it enters history.
+        reopened.execute(
+            "INSERT INTO browsing_intents VALUES(?,?,?,?,?,?,?,20)",
+            ("acct", character["id"], "原文写的是毫秒。", '{"resource_type":"article","type":12,"oid":"778899"}',
+             "published", "reply_public", '{"rpid": 22}'),
+        )
+        history = public_history(reopened, "acct", character["id"], "article:778899")
+        assert [row["body"] for row in history] == ["原文写的是毫秒。"]
+    finally:
+        reopened.close()

@@ -19,7 +19,7 @@ from ...persona.context.subtitles import (
     validate_time,
 )
 from .caption_corrections import corrected_caption
-from .comment_evidence import require_comment_evidence, viewing_issue
+from .comment_evidence import material_evidence_segments, require_comment_evidence, viewing_issue
 from .generation import hold_comment_body
 from .models import MAX_DECISION_REASON_CHARACTERS, ContentDecision, ResponseDecision
 
@@ -619,6 +619,7 @@ class ResponseDecisionInput:
         self.recipient_name = source.get("author_name") or ""
         self.allow_public = data.get("allow_public", True)
         self.allow_comment_like = data.get("allow_comment_like", False)
+        self.allow_comment_dislike, self.comment_materials = data.get("allow_comment_dislike", False), data.get("comment_materials") or ()
         self.dynamic_ref = data.get("dynamic_evidence") if data.get("dynamic_evidence") in canonical else None
         group = {"public:" + str(item["comment_id"]) for item in thread.get("grouped_comments", [])}
         self.grouped_comment_refs = frozenset(cid for cid in canonical if cid in group)
@@ -670,7 +671,7 @@ class ResponseDecisionInput:
             return []
         if action == "like_dynamic":
             return [self.dynamic_ref] if self.dynamic_ref else []
-        if action in {"like_comment", "handoff_private"}:
+        if action in {"like_comment", "dislike_comment", "handoff_private"}:
             return [self.anchor_alias] if self.anchor_alias else []
         ordered = []
         if self.anchor_alias:
@@ -703,18 +704,18 @@ class ResponseDecisionInput:
         if value.action == "reply_public" and not self.allow_public:
             raise ValueError("当前任务未提供公开回复")
         if value.action == "reply_public" and self.comment_reply:
-            require_comment_evidence(value.interaction, {"source": self.source}, self.video_context)
+            require_comment_evidence(value.interaction, {"source": self.source}, self.video_context, material_evidence_segments(self.comment_materials))
         if value.action == "like_comment" and (not self.allow_comment_like or not self.anchor_alias or value.text):
             raise ValueError("点赞只接受本次已核验的目标评论")
+        if value.action == "dislike_comment" and (not self.allow_comment_dislike or not self.anchor_alias or value.text):
+            raise ValueError("点踩只接受本次已核验的目标评论且不发送正文")
         if value.action == "like_dynamic" and (not self.dynamic_ref or value.text):
             raise ValueError("动态点赞须引用本次已读的原动态")
         if value.covered_comments and not (self.action_allows_covered(value.action) and self.grouped_comment_refs):
             raise ValueError("当前动作不接受连续来评覆盖")
         return value
 
-    @staticmethod
-    def action_allows_covered(action):
-        return action == "reply_public"
+    action_allows_covered = staticmethod(lambda action: action == "reply_public")
 
     def diagnose(self, value):
         """Keep a defective body editable without admitting it to automatic send."""

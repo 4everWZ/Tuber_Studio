@@ -41,6 +41,7 @@ class VisualChannelProfile(StrictModel):
     supports_image_with_text: bool = True
     supports_native_emoji: bool = False
     supports_like: bool = False
+    supports_dislike: bool = False
     default_aspect_ratio: AspectRatio = "1:1"
 
     def allows_image(self, mime: str, *, with_text: bool, size: int = 0) -> bool:

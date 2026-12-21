@@ -804,7 +804,7 @@ export function OperationsWorkbench({
                     ) : null}
                     <blockquote className="quoted-text">
                       {String(
-                        ["comment_like", "dynamic_like"].includes(selectedIntent.kind)
+                        ["comment_like", "comment_dislike", "dynamic_like"].includes(selectedIntent.kind)
                           ? target.source_text || ""
                           : selectedIntent.text || ""
                       )}

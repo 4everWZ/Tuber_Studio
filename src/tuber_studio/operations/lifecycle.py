@@ -146,6 +146,7 @@ def has_interactions(svc, config=None):
             "replies_enabled",
             "reply_enabled",
             "comment_like_enabled",
+            "comment_dislike_enabled",
             "dynamic_like_enabled",
         )
     )
@@ -172,6 +173,7 @@ def permissions(svc):
         "top_level": mode(config["top_level_enabled"], config["top_level_auto_publish"]),
         "replies": mode(config["reply_enabled"], config["reply_auto_publish"]),
         "comment_like": mode(config["comment_like_enabled"], config["comment_like_auto_publish"]),
+        "comment_dislike": mode(config["comment_dislike_enabled"], config["comment_dislike_auto_publish"]),
         "dynamic_like": mode(config["dynamic_like_enabled"], config["dynamic_like_auto_publish"]),
         "private_messages": mode(messages.enabled, messages.auto_send),
         "private_poll": messages.enabled and messages.auto_poll,
@@ -618,12 +620,14 @@ async def _probe_inputs(svc, *, for_automation):
         required.update(("discover", "video_metadata", "subtitles"))
         if config["top_level_enabled"] and config["top_level_auto_publish"]:
             required.add("publish_top_level")
-    if config["reply_enabled"] or config["comment_like_enabled"]:
+    if config["reply_enabled"] or config["comment_like_enabled"] or config["comment_dislike_enabled"]:
         required.update(("read_public_thread", "fetch"))
         if config["reply_auto_publish"]:
             required.add("publish_resource_reply")
         if config["comment_like_enabled"]:
             required.add("like_comment")
+        if config["comment_dislike_enabled"]:
+            required.add("dislike_comment")
     if config["mentions_enabled"] or config["replies_enabled"]:
         required.update(("notifications", "read_public_thread"))
     if config["dynamic_like_enabled"]:

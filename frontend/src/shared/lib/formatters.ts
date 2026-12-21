@@ -159,6 +159,8 @@ export function humanizeKind(kind: string | null | undefined): HumanizedKind {
       return { label: "👍 视频点赞", icon: "👍", type: "video_like" };
     case "comment_like":
       return { label: "👍 评论点赞", icon: "👍", type: "comment_like" };
+    case "comment_dislike":
+      return { label: "👎 评论点踩", icon: "👎", type: "comment_dislike" };
     case "dynamic_like":
       return { label: "👍 动态点赞", icon: "👍", type: "dynamic_like" };
     case "video_fav":

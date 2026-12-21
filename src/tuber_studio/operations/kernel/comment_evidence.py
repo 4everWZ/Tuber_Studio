@@ -92,6 +92,22 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
     return context
 
 
+def material_evidence_segments(materials):
+    """Extract verified text spans from read comment attachments (articles and sampled images)."""
+    segments = []
+    for item in materials or ():
+        if not isinstance(item, dict) or item.get("status") != "read":
+            continue
+        if title := str(item.get("title") or "").strip():
+            segments.append({"text": title})
+        if text := str(item.get("text") or "").strip():
+            segments.append({"text": text})
+        for frame in item.get("frames") or ():
+            if isinstance(frame, dict) and (caption := str(frame.get("text") or "").strip()):
+                segments.append({"text": caption})
+    return segments
+
+
 def matches_comment_evidence(value, thread, video_context, extra=()):
     """Only an observed comment, excerpt or successful video tool result can supply an anchor."""
     value = str(value or "").strip()

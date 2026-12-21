@@ -203,3 +203,431 @@ def test_only_proven_answers_settle_and_late_receipt_preserves_newer_commitment(
     assert store.one("SELECT due FROM interaction_decisions WHERE id=?", (new.id,))["due"]
     s.confirm(turn("actual", resolved=True).id)
     assert not s.context(**who)["pending"]
+
+
+def test_closed_thread_ab_bare_followup_vs_unpunctuated_correction_and_revisit(store):
+    service = Interaction(store)
+    base = dict(
+        channel="bilibili_comment", account="acct", character="fish",
+        resource="BV1DEMO00001", participation="direct", defer=True,
+    )
+    history = [{"body": "一般先拆排线再断电就好。", "parent": True}]
+
+    def setup_closed(thread):
+        first = service.decide(
+            **base, thread=thread, actor="uid-1", event="c1",
+            text="第三步先拆排线再断电对吗？", reply="一般先拆排线再断电就好。",
+        )
+        service.confirm(first.id, public_body="一般先拆排线再断电就好。")
+        closed = service.decide(
+            **base, thread=thread, actor="uid-1", event="c2",
+            text="懂了谢谢", reply="不客气", signals={"acknowledgement": True},
+        )
+        assert closed.action == "silence" and not closed.pending
+
+    # Branch A1: model proposes silence on bare 「你觉得呢？」 -> stays closed, no pending task on next revisit.
+    setup_closed("BV1DEMO00001/100")
+    before_a = service.context(**base, thread="BV1DEMO00001/100", actor="uid-1", history=history)
+    assert before_a["previously_closed"] and not before_a["pending"]
+    a_silence = service.decide(
+        **base, thread="BV1DEMO00001/100", actor="uid-1", event="c3",
+        text="你觉得呢？", proposed="silence", reply="", history=history,
+    )
+    assert a_silence.action == "silence" and not a_silence.pending and not a_silence.reopened
+    revisit_a = service.context(**base, thread="BV1DEMO00001/100", actor="uid-1", history=history)
+    assert not revisit_a["pending"] and revisit_a["previously_closed"]
+    assert revisit_a["prior_silence_count"] == 2
+
+    # Branch A2: model proposes reply on bare 「你觉得呢？」 (even marking question=True) -> silenced, no pending.
+    setup_closed("BV1DEMO00001/101")
+    a_reply = service.decide(
+        **base, thread="BV1DEMO00001/101", actor="uid-1", event="c3",
+        text="你觉得呢？", proposed="reply", reply="我也觉得差不多吧。",
+        signals={"question": True}, history=history,
+    )
+    assert a_reply.action == "silence" and not a_reply.pending and not a_reply.reopened
+    assert not service.context(**base, thread="BV1DEMO00001/101", actor="uid-1", history=history)["pending"]
+
+    # Branch B: concrete correction without question mark in the same closed topic -> reopens cleanly!
+    setup_closed("BV1DEMO00001/102")
+    corr_text = "第三步写反了，应该先断开电源再拆排线，不然容易短路"
+    corr_reply = "确实写反了，第三步应该先断开电源再拆排线，带电拔排线容易短路。"
+    corr_signals = {
+        "novelty": True,
+        "contribution": "纠正第三步顺序应先断开电源再拆排线",
+        "evidence": "先断开电源再拆排线",
+    }
+    assert not service.review_needed(
+        **base, thread="BV1DEMO00001/102", actor="uid-1", event="c3",
+        text=corr_text, proposed="reply", reply=corr_reply, signals=corr_signals, history=history,
+    )
+    b_corr = service.decide(
+        **base, thread="BV1DEMO00001/102", actor="uid-1", event="c3",
+        text=corr_text, proposed="reply", reply=corr_reply, signals=corr_signals, history=history,
+    )
+    assert b_corr.action == "reply" and b_corr.reopened and not b_corr.pending
+
+
+def test_reopen_triggers_silence_persistence_and_relationship_stability(store):
+    from tuber_studio.persona.memory.relationships import Relationships
+
+    relationships = Relationships(store)
+    service = Interaction(store)
+    relationships.observe("fish", "bilibili", "uid-peer", "观众甲", "src-0", "讲得很清楚，谢谢分享", account_id="acct")
+    before_rel = relationships.state_for("fish", "bilibili", "uid-peer", account_id="acct").model_dump()
+
+    scope = dict(
+        channel="bilibili_comment", account="acct", character="fish",
+        resource="BV1DEMO00002", thread="BV1DEMO00002/200", actor="uid-peer",
+        participation="direct", defer=True,
+    )
+    # Valuable long conversation without fixed turn cap.
+    for i in range(12):
+        turn = service.decide(
+            **scope, event=f"long-{i}", text=f"第{i}步的采样率设为{100 + i}Hz行吗？",
+            reply=f"第{i}步用{100 + i}Hz足够覆盖信号。",
+            signals={"question": True, "novelty": True, "contribution": f"确认第{i}步采样率{100 + i}Hz"},
+        )
+        assert turn.action == "reply"
+        service.confirm(turn.id, public_body=f"第{i}步用{100 + i}Hz足够覆盖信号。")
+
+    # Mutual praise, rephrased follow-up, and irrelevant content all stay silent without deducting relationship.
+    assert service.decide(**scope, event="praise", text="太棒了说得太对了", reply="你也很厉害呀",
+                          signals={"acknowledgement": True}).action == "silence"
+    assert service.decide(**scope, event="rephrase", text="那换个说法，你还是觉得够用吗？", reply="够用的。",
+                          signals={"question": True, "novelty": False}).action == "silence"
+    assert service.decide(**scope, event="offtopic", text="顺便问下今天股价涨了吗？", reply="不清楚。",
+                          signals={"relevant": False}).action == "silence"
+    assert not service.context(**scope)["pending"]
+    after_rel = relationships.state_for("fish", "bilibili", "uid-peer", account_id="acct").model_dump()
+    assert after_rel == before_rel  # Silence never deducts relationship.
+
+    # Independent punchline reopens the closed exchange.
+    punchline = service.decide(
+        **scope, event="joke", text="结果通电才发现侧板风扇全装反了，风直吹桌子底下",
+        reply="这下直接给桌底配了台抽油烟机。",
+        signals={"novelty": True, "contribution": "反装风扇像桌底抽油烟机", "evidence": "侧板风扇全装反了"},
+    )
+    assert punchline.action == "reply" and punchline.reopened
+
+    # User-resolved silence clears prior pending obligation even under defer=True.
+    pending_turn = service.decide(
+        **scope, event="ask-wait", text="明天帮我再核对一下新版参数", reply="收到，等新版出来我核对。",
+        signals={"pending": True},
+    )
+    service.confirm(pending_turn.id, public_body="收到，等新版出来我核对。")
+    assert service.context(**scope)["pending"]
+    resolved = service.decide(
+        **scope, event="self-resolved", text="不用啦我自己核对完了", proposed="silence",
+        reply="", signals={"resolved": True},
+    )
+    assert resolved.action == "silence" and not resolved.pending
+    assert not service.context(**scope)["pending"]
+
+
+def test_past_interactions_same_nickname_different_uid_and_multi_floor_isolation(store):
+    service = Interaction(store)
+    base = dict(channel="bilibili_comment", account="acct", character="fish", resource="BV1DEMO00003")
+
+    # Same nickname/style on a different UID never inherits familiarity or pending state.
+    familiar_turn = service.decide(
+        **base, thread="BV1DEMO00003/1", actor="uid-familiar", event="f1",
+        participation="discussion", text="又碰见那只橘猫了", reply="想起上次咱们找它的事了。",
+        relationship={"tier": "FAMILIAR", "stage": "熟悉", "cues": ["你们目前的关系是熟悉。"]},
+        signals={"relevant": True, "novelty": False, "emotion_changed": True, "contribution": "共同经历"},
+    )
+    assert familiar_turn.action == "reply"
+    impostor_same_style = service.decide(
+        **base, thread="BV1DEMO00003/1", actor="uid-stranger-same-nick", event="f2",
+        participation="discussion", text="又碰见那只橘猫了", reply="想起上次咱们找它的事了。",
+        relationship={"tier": "STRANGER", "stage": "陌生"},
+        signals={"relevant": True, "novelty": False, "emotion_changed": True, "contribution": "共同经历"},
+    )
+    assert impostor_same_style.action == "silence"
+
+    # Wary past interactions reduce uninvited willingness, without blocking a concrete correction.
+    wary_rel = {"tier": "WARY", "stage": "戒备", "cues": ["你们有些摩擦，还有点别扭。"]}
+    ctx = service.context(**base, thread="BV1DEMO00003/2", actor="uid-wary", relationship=wary_rel)
+    assert ctx["relationship_tier"] == "WARY" and ctx["relationship_cues"]
+    assert service.decide(
+        **base, thread="BV1DEMO00003/2", actor="uid-wary", event="w1",
+        participation="discussion", text="这期背景音乐有点吵", reply="后半段鼓点确实偏大。",
+        relationship=wary_rel, signals={"novelty": True, "relevant": True, "contribution": "指出后半段鼓点偏大"},
+    ).action == "silence"
+    assert service.decide(
+        **base, thread="BV1DEMO00003/2", actor="uid-wary", event="w2",
+        participation="discussion", text="这里的公式写反了，应该是分母减一", reply="确实分母要减一，这里写反了。",
+        relationship=wary_rel,
+        signals={"novelty": True, "correction": True, "relevant": True, "contribution": "纠正分母减一", "evidence": "分母减一"},
+    ).action == "reply"
+
+    # Same actor across two floors keeps floor-level pending/closed states isolated.
+    floor1 = service.decide(
+        **base, thread="BV1DEMO00003/floor-1", actor="uid-multi", event="m1",
+        participation="direct", text="等会儿告诉我结论？", reply="好，测完告诉你。",
+        signals={"pending": True}, defer=True,
+    )
+    assert floor1.pending
+    assert service.context(**base, thread="BV1DEMO00003/floor-1", actor="uid-multi")["pending"]
+    assert not service.context(**base, thread="BV1DEMO00003/floor-2", actor="uid-multi")["pending"]
+    floor2_close = service.decide(
+        **base, thread="BV1DEMO00003/floor-2", actor="uid-multi", event="m2",
+        participation="direct", text="嗯嗯", reply="好的", signals={"acknowledgement": True}, defer=True,
+    )
+    assert floor2_close.action == "silence" and not floor2_close.pending
+    assert service.context(**base, thread="BV1DEMO00003/floor-1", actor="uid-multi")["pending"]
+
+
+def test_single_dislike_checks_capability_basis_and_never_falls_back(store):
+    service = Interaction(store)
+    turn = dict(
+        channel="verified_comment", account="acct", character="fish",
+        resource="BV1DEMO00004", thread="BV1DEMO00004/400", actor="uid-x",
+        participation="discussion", text="把电池正负极短接就能快速激活", preview=True,
+    )
+    basis = {"disapproval": "短接电池正负极存在明显安全风险", "disapproval_quote": "正负极短接"}
+    # Disallowed by account/channel capability -> silence (never falls back to reply or like).
+    denied = service.decide(**turn, event="d1", proposed="dislike", allowed=("reply", "like"), signals=basis)
+    assert denied.action == "silence" and "未授权" in denied.reason
+    # Allowed, but missing verifiable quote -> silence.
+    no_quote = service.decide(
+        **turn, event="d2", proposed="dislike", allowed=("reply", "dislike"),
+        signals={"disapproval": "危险操作", "disapproval_quote": "原文里没有这句话"},
+    )
+    assert no_quote.action == "silence" and "点踩依据" in no_quote.reason
+    # Allowed, bare ack -> silence.
+    bare = service.decide(
+        **(turn | {"text": "嗯嗯"}), event="d3", proposed="dislike", allowed=("dislike",),
+        signals={"disapproval": "不喜欢", "disapproval_quote": "嗯嗯"},
+    )
+    assert bare.action == "silence"
+    # Allowed with exact quote -> dislike with explicit reason.
+    ok = service.decide(**turn, event="d4", proposed="dislike", allowed=("reply", "like", "dislike"), signals=basis)
+    assert ok.action == "dislike" and ok.reason == basis["disapproval"]
+
+
+def test_replay_anonymized_comment_decision_cases(store):
+    import json
+    from pathlib import Path
+
+    fixture = Path(__file__).resolve().parents[2] / "evaluations/cases/comment-decisions-replay-v1.json"
+    payload = json.loads(fixture.read_text("utf8"))
+    assert payload["cases"] and payload["platform_gaps"]
+    service = Interaction(store)
+    for case in payload["cases"]:
+        scope = dict(
+            channel=case["channel"], account="replay-acct", character="replay-role",
+            resource=case["resource"], thread=case["thread"], actor=case["actor"],
+            participation=case["participation"], relationship=case.get("relationship"),
+            allowed=tuple(case.get("allowed", ["reply"])), defer=True,
+        )
+        history = []
+        for step in case["setup"]:
+            out = service.decide(
+                **scope, event=step["event"], text=step["text"],
+                proposed=step.get("proposed", "reply"), reply=step.get("reply", ""),
+                signals=step.get("signals"), history=history,
+            )
+            if body := step.get("confirm_public_body"):
+                service.confirm(out.id, public_body=body)
+                step_signals = step.get("signals") or {}
+                history.append({
+                    "body": body,
+                    "parent": True,
+                    **({"expression_pattern": step_signals["expression_pattern"]} if step_signals.get("expression_pattern") else {}),
+                    **({"contribution": step_signals["contribution"]} if step_signals.get("contribution") else {}),
+                })
+        turn = case["turn"]
+        result = service.decide(
+            **scope, event=turn["event"], text=turn["text"],
+            proposed=turn.get("proposed", "reply"), reply=turn.get("reply", ""),
+            signals=turn.get("signals"), history=history,
+        )
+        exp = case["expected"]
+        assert result.action == exp["action"], case["id"]
+        assert result.pending == exp["pending"], case["id"]
+        assert result.reopened == exp["reopened"], case["id"]
+        ctx = service.context(**scope, history=history)
+        if "next_context_pending" in exp:
+            assert ctx["pending"] == exp["next_context_pending"], case["id"]
+        if "next_context_previously_closed" in exp:
+            assert ctx["previously_closed"] == exp["next_context_previously_closed"], case["id"]
+
+
+def test_confirmed_parent_prefixed_phatic_followups_never_pending_like_or_riff(store):
+    service = Interaction(store)
+    parent = [{
+        "body": "抽到上签才显示错误的行数。",
+        "contribution": "抽签查错误",
+        "evidence": "上签",
+        "expression_pattern": "顺势调侃",
+        "parent": True,
+    }]
+    base = dict(
+        channel="bilibili_comment", account="42", character="r",
+        resource="BV1PARENT01", participation="direct",
+        allowed=("reply", "like"), history=parent, defer=True,
+    )
+    phatic_cases = [
+        ("t1", "说得太对了，你觉得呢？", "说得太对了"),
+        ("t2", "说得太对了，你觉得呢", "说得太对了"),
+        ("t3", "哈哈，这比喻太形象了！还有更妙的吗？", "这比喻太形象了"),
+        ("t4", "哈哈，这比喻太形象了！还有更妙的比喻吗？", "这比喻太形象了"),
+    ]
+    for tid, text, quote in phatic_cases:
+        thread = f"BV1PARENT01/{tid}"
+        # Default with no semantic signals: silence must NOT create a pending obligation.
+        sil = service.decide(**base, thread=thread, actor="5", event="sil", text=text, proposed="silence", reply="")
+        assert sil.action == "silence" and not sil.pending and not sil.reopened
+        assert not service.context(**base, thread=thread, actor="5")["pending"]
+
+        # Default with no semantic signals: replying or liking pure reciprocal praise is blocked.
+        rep_none = service.decide(
+            **base, thread=thread, actor="5", event="rep-none", text=text,
+            proposed="reply", reply="那下签直接给你朗诵一首诗。", preview=True,
+        )
+        assert rep_none.action == "silence" and not rep_none.pending
+        lik_bare = service.decide(
+            **base, thread=thread, actor="5", event="lik-bare", text=text,
+            proposed="like", reply="",
+            signals={"appreciation": "对方表示赞同", "appreciation_quote": quote},
+            preview=True,
+        )
+        assert lik_bare.action == "silence" and not lik_bare.pending
+
+        # Riffing signals with acknowledgement=True, novelty=True, parent pattern, quote from text,
+        # and appreciation="对方表示赞同": neither reply nor like passes, and no semantic review is wasted.
+        riff_signals = {
+            "acknowledgement": True,
+            "novelty": True,
+            "evidence": quote,
+            "contribution": "换个比喻",
+            "expression_pattern": "顺势调侃",
+            "appreciation": "对方表示赞同",
+            "appreciation_quote": quote,
+        }
+        assert not service.review_needed(
+            **base, thread=thread, actor="5", event="riff", text=text,
+            proposed="reply", reply="下签先给你背一首五言绝句。", signals=riff_signals,
+        )
+        rep_riff = service.decide(
+            **base, thread=thread, actor="5", event="riff-rep", text=text,
+            proposed="reply", reply="下签先给你背一首五言绝句。", signals=riff_signals,
+        )
+        assert rep_riff.action == "silence" and not rep_riff.pending
+        lik_riff = service.decide(
+            **base, thread=thread, actor="5", event="riff-lik", text=text,
+            proposed="like", reply="", signals=riff_signals,
+        )
+        assert lik_riff.action == "silence" and not lik_riff.pending
+        assert not service.context(**base, thread=thread, actor="5")["pending"]
+
+    # Genuine concrete question (without '?' and with/without praise prefix) MUST still pend and reply.
+    for qid, q_text in (
+        ("q1", "第2分34秒的隐藏判定在旧版也有吗"),
+        ("q2", "哈哈，这比喻太形象了！第2分34秒的隐藏判定在旧版也有吗"),
+    ):
+        q_thread = f"BV1PARENT01/{qid}"
+        q_sil = service.decide(**base, thread=q_thread, actor="5", event="q-sil", text=q_text, proposed="silence", reply="", preview=True)
+        assert q_sil.action == "silence" and q_sil.pending
+        q_rep = service.decide(
+            **base, thread=q_thread, actor="5", event="q-rep", text=q_text,
+            proposed="reply", reply="旧版也有，只是判定窗口比新版短几帧。",
+        )
+        assert q_rep.action == "reply" and q_rep.pending
+        assert service.context(**base, thread=q_thread, actor="5")["pending"]
+        service.confirm(q_rep.id, public_body="旧版也有，只是判定窗口比新版短几帧。")
+        assert not service.context(**base, thread=q_thread, actor="5")["pending"]
+
+
+def test_ten_turn_phatic_variants_stay_silent_then_reopen_on_real_triggers(store):
+    from tuber_studio.persona.memory.relationships import Relationships
+
+    relationships = Relationships(store)
+    service = Interaction(store)
+    parent = [{
+        "body": "抽到上签才显示错误的行数。",
+        "contribution": "抽签查错误",
+        "evidence": "上签",
+        "expression_pattern": "顺势调侃",
+        "parent": True,
+    }]
+    variants = [
+        ("v1", "说得太对了，你觉得呢？", "silence", "", None),
+        ("v2", "说得太对了，你觉得呢", "reply", "我也觉得这签挺灵。", {
+            "acknowledgement": True, "novelty": True, "evidence": "说得太对了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+        ("v3", "哈哈，这比喻太形象了！还有更妙的吗？", "like", "", {
+            "acknowledgement": True, "novelty": True, "evidence": "这比喻太形象了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+            "appreciation": "对方表示赞同", "appreciation_quote": "这比喻太形象了",
+        }),
+        ("v4", "讲得真准，你说是不是？", "silence", "", None),
+        ("v5", "笑死我了太贴切了，还能再来一个吗？", "reply", "下次抽到中签只提示文件名。", {
+            "acknowledgement": True, "novelty": True, "evidence": "太贴切了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+        ("v6", "完全同意！你怎么看呢？", "like", "", {
+            "appreciation": "对方表示赞同", "appreciation_quote": "完全同意",
+        }),
+        ("v7", "这脑洞太绝了！还有更绝的脑洞吗？", "silence", "", None),
+        ("v8", "确实有道理，对不对？", "reply", "没错没错。", None),
+        ("v9", "太形象了吧？", "silence", "", None),
+        ("v10", "哈哈哈太真实了，还有别的吗？", "reply", "还有下下签直接关机。", {
+            "acknowledgement": True, "novelty": True, "evidence": "太真实了",
+            "contribution": "换个比喻", "expression_pattern": "顺势调侃",
+        }),
+    ]
+
+    def run_ten_silent_turns(thread_id, actor_id):
+        relationships.observe("r", "bilibili", actor_id, "观众", f"obs-{thread_id}", "写得挺清楚", account_id="42")
+        before_rel = relationships.state_for("r", "bilibili", actor_id, account_id="42").model_dump()
+        scope = dict(
+            channel="bilibili_comment", account="42", character="r",
+            resource="BV1TEN00001", thread=thread_id, actor=actor_id,
+            participation="direct", allowed=("reply", "like"), history=parent, defer=True,
+        )
+        for ev, text, proposed, reply, signals in variants:
+            out = service.decide(**scope, event=ev, text=text, proposed=proposed, reply=reply, signals=signals)
+            assert out.action == "silence", (thread_id, ev, out)
+            assert not out.pending and not out.reopened, (thread_id, ev, out)
+        ctx = service.context(**scope)
+        assert not ctx["pending"] and ctx["previously_closed"] and ctx["prior_silence_count"] == 8
+        assert relationships.state_for("r", "bilibili", actor_id, account_id="42").model_dump() == before_rel
+        return scope
+
+    # 1. Reopen on concrete question without '?'
+    s1 = run_ten_silent_turns("BV1TEN00001/reopen-q", "u1")
+    r1 = service.decide(
+        **s1, event="reopen", text="第2分34秒的隐藏判定在旧版也有吗",
+        proposed="reply", reply="旧版也有，只是触发帧窗更短。",
+    )
+    assert r1.action == "reply" and r1.reopened and r1.pending
+
+    # 2. Reopen on unpunctuated concrete correction
+    s2 = run_ten_silent_turns("BV1TEN00001/reopen-corr", "u2")
+    r2 = service.decide(
+        **s2, event="reopen", text="第三步写反了，应该先断开电源再拆排线",
+        proposed="reply", reply="确实写反了，第三步必须先断开电源再拆排线。",
+        signals={"novelty": True, "contribution": "纠正第三步应先断电再拆排线", "evidence": "先断开电源再拆排线"},
+    )
+    assert r2.action == "reply" and r2.reopened and not r2.pending
+
+    # 3. Reopen on unpunctuated substantive content
+    s3 = run_ten_silent_turns("BV1TEN00001/reopen-sub", "u3")
+    r3 = service.decide(
+        **s3, event="reopen", text="我刚实测把采样率降到16k后延迟少了一半，丢帧也消失了",
+        proposed="reply", reply="16k 确实能把缓冲延迟压下来，丢帧消失说明瓶颈在带宽。",
+        signals={"novelty": True, "contribution": "实测16k采样率降延迟并消除丢帧", "evidence": "采样率降到16k"},
+    )
+    assert r3.action == "reply" and r3.reopened and not r3.pending
+
+    # 4. Reopen on normal emotion change (even with praise prefix)
+    s4 = run_ten_silent_turns("BV1TEN00001/reopen-emo", "u4")
+    r4 = service.decide(
+        **s4, event="reopen", text="说得对，不过今天加班到凌晨整个人都有点崩了",
+        proposed="reply", reply="先歇口气别硬撑，明天再慢慢调。",
+        signals={"emotion_changed": True},
+    )
+    assert r4.action == "reply" and r4.reopened and not r4.pending

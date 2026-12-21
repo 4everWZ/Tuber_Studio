@@ -356,6 +356,26 @@ def like_observation(target) -> dict:
     }
 
 
+def disliked_target(thread, target) -> bool:
+    """Return True if the verified comment thread shows target comment disliked by current account."""
+    return any(
+        str(item["comment_id"]) == str(target["parent"]) and item.get("disliked_by_self") is True
+        for item in thread.get("items", [])
+    )
+
+
+def dislike_observation(target) -> dict:
+    """Build synthetic receipt payload for an observed already-disliked comment."""
+    return {
+        "platform": "bilibili",
+        "action": "comment_dislike",
+        "oid": str(target["oid"]),
+        "resource_type": target.get("resource_type", "video"),
+        "rpid": str(target["parent"]),
+        "observed": True,
+    }
+
+
 def record_account_reply(publisher, row, handled):
     """Mark an intent as `operator_replied` when the account has already replied externally."""
     comment_source = publisher._channel("comment_source")
@@ -375,6 +395,7 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
     identity = row["id"]
     kind = row["kind"]
     is_like = kind == "comment_like"
+    is_dislike = kind == "comment_dislike"
     if kind == "dynamic_like":
         if observed := await publisher._verify_dynamic_like(row["target"]):
             publisher.browsing.store.execute(
@@ -411,6 +432,18 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
     if is_like:
         if publisher._liked_target(verified, target):
             receipt = publisher._like_observation(target)
+            publisher.browsing.store.execute(
+                "UPDATE browsing_intents SET status='published',receipt=?,visibility='visible',"
+                "error=NULL,updated_at=? WHERE id=?",
+                (dump(receipt), time.time(), identity),
+            )
+            return publisher.browsing.repo.decode(
+                publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
+            )
+        return None
+    if is_dislike:
+        if disliked_target(verified, target):
+            receipt = dislike_observation(target)
             publisher.browsing.store.execute(
                 "UPDATE browsing_intents SET status='published',receipt=?,visibility='visible',"
                 "error=NULL,updated_at=? WHERE id=?",

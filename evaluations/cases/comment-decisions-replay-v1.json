@@ -1,0 +1,477 @@
+{
+  "schema_version": "comment-decisions-replay-v1",
+  "description": "Anonymized, zero-PII public comment interaction replay suite for Line B verification. All accounts, actors, resources, and threads are synthetic identifiers.",
+  "platform_gaps": [
+    {
+      "capability": "bilibili_comment_dislike",
+      "status": "disabled",
+      "reason": "Bilibili comment dislike endpoint, authorization semantics, and readback receipt are unverified in this repo; VisualChannelProfile.supports_dislike defaults to False and BilibiliBrowsingAdapter exposes no dislike_comment write."
+    }
+  ],
+  "cases": [
+    {
+      "id": "closed-bare-followup-silence-proposal",
+      "category": "closed_thread_ab",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00001",
+      "thread": "BV1SYNTH00001/1001",
+      "actor": "actor-alpha",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "第三步先拆排线再断电对吗？",
+          "proposed": "reply",
+          "reply": "一般先拆排线再断电就好。",
+          "confirm_public_body": "一般先拆排线再断电就好。"
+        },
+        {
+          "event": "e2",
+          "text": "懂了谢谢",
+          "proposed": "reply",
+          "reply": "不客气",
+          "signals": { "acknowledgement": true }
+        }
+      ],
+      "turn": {
+        "event": "e3",
+        "text": "你觉得呢？",
+        "proposed": "silence",
+        "reply": ""
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false,
+        "next_context_previously_closed": true
+      }
+    },
+    {
+      "id": "closed-bare-followup-reply-blocked",
+      "category": "closed_thread_ab",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00001",
+      "thread": "BV1SYNTH00001/1002",
+      "actor": "actor-alpha",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "第三步先拆排线再断电对吗？",
+          "proposed": "reply",
+          "reply": "一般先拆排线再断电就好。",
+          "confirm_public_body": "一般先拆排线再断电就好。"
+        },
+        {
+          "event": "e2",
+          "text": "懂了谢谢",
+          "proposed": "reply",
+          "reply": "不客气",
+          "signals": { "acknowledgement": true }
+        }
+      ],
+      "turn": {
+        "event": "e3",
+        "text": "你觉得呢？",
+        "proposed": "reply",
+        "reply": "我觉得也差不多吧。",
+        "signals": { "question": true }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "closed-unpunctuated-concrete-correction-reopens",
+      "category": "closed_thread_ab",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00001",
+      "thread": "BV1SYNTH00001/1003",
+      "actor": "actor-alpha",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "第三步先拆排线再断电对吗？",
+          "proposed": "reply",
+          "reply": "一般先拆排线再断电就好。",
+          "confirm_public_body": "一般先拆排线再断电就好。"
+        },
+        {
+          "event": "e2",
+          "text": "懂了谢谢",
+          "proposed": "reply",
+          "reply": "不客气",
+          "signals": { "acknowledgement": true }
+        }
+      ],
+      "turn": {
+        "event": "e3",
+        "text": "第三步写反了，应该先断开电源再拆排线，不然容易短路",
+        "proposed": "reply",
+        "reply": "确实写反了，第三步应该先断开电源再拆排线，带电拔排线容易短路。",
+        "signals": {
+          "novelty": true,
+          "correction": true,
+          "contribution": "纠正第三步顺序应先断开电源再拆排线",
+          "evidence": "先断开电源再拆排线"
+        }
+      },
+      "expected": {
+        "action": "reply",
+        "pending": false,
+        "reopened": true
+      }
+    },
+    {
+      "id": "closed-independent-punchline-reopens",
+      "category": "reopen_triggers",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00002",
+      "thread": "BV1SYNTH00002/2001",
+      "actor": "actor-beta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "新机箱装好了",
+          "proposed": "reply",
+          "reply": "走线理顺了看着就舒服。",
+          "confirm_public_body": "走线理顺了看着就舒服。"
+        },
+        {
+          "event": "e2",
+          "text": "确实",
+          "proposed": "reply",
+          "reply": "嗯嗯",
+          "signals": { "acknowledgement": true }
+        }
+      ],
+      "turn": {
+        "event": "e3",
+        "text": "结果通电才发现侧板风扇全装反了，风往桌子底下直吹",
+        "proposed": "reply",
+        "reply": "这下直接给桌底配了一台专属抽油烟机。",
+        "signals": {
+          "novelty": true,
+          "contribution": "把反装侧板风扇调侃成桌底抽油烟机",
+          "evidence": "侧板风扇全装反了"
+        }
+      },
+      "expected": {
+        "action": "reply",
+        "pending": false,
+        "reopened": true
+      }
+    },
+    {
+      "id": "closed-rephrased-followup-stays-silent",
+      "category": "silence_triggers",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00002",
+      "thread": "BV1SYNTH00002/2002",
+      "actor": "actor-beta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这个风道设计怎么样？",
+          "proposed": "reply",
+          "reply": "前进后出比较稳。",
+          "confirm_public_body": "前进后出比较稳。"
+        },
+        {
+          "event": "e2",
+          "text": "好呀",
+          "proposed": "reply",
+          "reply": "嗯嗯",
+          "signals": { "acknowledgement": true }
+        }
+      ],
+      "turn": {
+        "event": "e3",
+        "text": "那换个说法，你到底觉得前进后出稳不稳呀？",
+        "proposed": "reply",
+        "reply": "还是前进后出稳。",
+        "signals": { "question": true, "novelty": false }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "third-party-dialogue-blocked-even-with-correction",
+      "category": "participants",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00003",
+      "thread": "BV1SYNTH00003/3001",
+      "actor": "actor-gamma",
+      "participation": "third_party",
+      "setup": [],
+      "turn": {
+        "event": "e1",
+        "text": "你那步电压算错了，应该是 12V 不是 5V",
+        "proposed": "reply",
+        "reply": "确实是 12V。",
+        "signals": {
+          "novelty": true,
+          "correction": true,
+          "contribution": "纠正电压为 12V",
+          "evidence": "应该是 12V"
+        }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false
+      }
+    },
+    {
+      "id": "bystander-wary-relationship-low-willingness",
+      "category": "relationship_willingness",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00003",
+      "thread": "BV1SYNTH00003/3002",
+      "actor": "actor-wary",
+      "participation": "discussion",
+      "relationship": { "tier": "WARY", "stage": "戒备" },
+      "setup": [],
+      "turn": {
+        "event": "e1",
+        "text": "这期背景音乐有点吵",
+        "proposed": "reply",
+        "reply": "后半段鼓点确实偏大声。",
+        "signals": {
+          "novelty": true,
+          "relevant": true,
+          "contribution": "指出后半段鼓点偏大"
+        }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false
+      }
+    },
+    {
+      "id": "single-like-requires-verifiable-quote",
+      "category": "reactions",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00004",
+      "thread": "BV1SYNTH00004/4001",
+      "actor": "actor-delta",
+      "participation": "discussion",
+      "allowed": ["reply", "like"],
+      "setup": [],
+      "turn": {
+        "event": "e1",
+        "text": "作者把每一步的采样间隔和误差范围都公开了",
+        "proposed": "like",
+        "reply": "",
+        "signals": {
+          "appreciation": "补充了可复现的采样间隔和误差说明",
+          "appreciation_quote": "采样间隔和误差范围"
+        }
+      },
+      "expected": {
+        "action": "like",
+        "pending": false,
+        "reopened": false
+      }
+    },
+    {
+      "id": "single-dislike-unauthorized-stays-silent",
+      "category": "reactions",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00004",
+      "thread": "BV1SYNTH00004/4002",
+      "actor": "actor-delta",
+      "participation": "discussion",
+      "allowed": ["reply", "like"],
+      "setup": [],
+      "turn": {
+        "event": "e1",
+        "text": "把电池正负极短接就能快速激活",
+        "proposed": "dislike",
+        "reply": "",
+        "signals": {
+          "disapproval": "短接电池正负极存在明显安全风险",
+          "disapproval_quote": "正负极短接"
+        }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false
+      }
+    },
+    {
+      "id": "single-dislike-authorized-with-exact-quote",
+      "category": "reactions",
+      "channel": "verified_plugin_comment",
+      "resource": "BV1SYNTH00004",
+      "thread": "BV1SYNTH00004/4003",
+      "actor": "actor-delta",
+      "participation": "discussion",
+      "allowed": ["reply", "like", "dislike"],
+      "setup": [],
+      "turn": {
+        "event": "e1",
+        "text": "把电池正负极短接就能快速激活",
+        "proposed": "dislike",
+        "reply": "",
+        "signals": {
+          "disapproval": "短接电池正负极存在明显安全风险",
+          "disapproval_quote": "正负极短接"
+        }
+      },
+      "expected": {
+        "action": "dislike",
+        "pending": false,
+        "reopened": false
+      }
+    },
+    {
+      "id": "dynamic-comment-article-material-context",
+      "category": "channels",
+      "channel": "bilibili_dynamic",
+      "resource": "dynamic:900100",
+      "thread": "dynamic:900100/5001",
+      "actor": "actor-epsilon",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "专栏里的表格更新了吗？",
+          "proposed": "reply",
+          "reply": "表格还在核对中。",
+          "signals": { "pending": true },
+          "confirm_public_body": "表格还在核对中。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "没事了我已经看到更新后的新版表格了，不用再回了",
+        "proposed": "silence",
+        "reply": "",
+        "signals": { "resolved": true }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "prefixed-phatic-praise-no-signals-silence-no-pending",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6001",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "说得太对了，你觉得呢？",
+        "proposed": "silence",
+        "reply": ""
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "prefixed-phatic-encore-riff-and-like-blocked",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6002",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "allowed": ["reply", "like"],
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "哈哈，这比喻太形象了！还有更妙的吗？",
+        "proposed": "like",
+        "reply": "",
+        "signals": {
+          "acknowledgement": true,
+          "novelty": true,
+          "evidence": "这比喻太形象了",
+          "contribution": "换个比喻",
+          "expression_pattern": "顺势调侃",
+          "appreciation": "对方表示赞同",
+          "appreciation_quote": "这比喻太形象了"
+        }
+      },
+      "expected": {
+        "action": "silence",
+        "pending": false,
+        "reopened": false,
+        "next_context_pending": false
+      }
+    },
+    {
+      "id": "concrete-question-without-mark-still-pends-and-replies",
+      "category": "confirmed_parent_phatic",
+      "channel": "bilibili_comment",
+      "resource": "BV1SYNTH00005",
+      "thread": "BV1SYNTH00005/6003",
+      "actor": "actor-zeta",
+      "participation": "direct",
+      "setup": [
+        {
+          "event": "e1",
+          "text": "这报错怎么查？",
+          "proposed": "reply",
+          "reply": "抽到上签才显示错误的行数。",
+          "signals": { "expression_pattern": "顺势调侃", "contribution": "抽签查错误" },
+          "confirm_public_body": "抽到上签才显示错误的行数。"
+        }
+      ],
+      "turn": {
+        "event": "e2",
+        "text": "第2分34秒的隐藏判定在旧版也有吗",
+        "proposed": "reply",
+        "reply": "旧版也有，只是判定窗口更短。"
+      },
+      "expected": {
+        "action": "reply",
+        "pending": true,
+        "reopened": false,
+        "next_context_pending": true
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 from ...channels.comments.interaction import (
     apply_public_turn,
+    dislike_permitted,
     generate_contribution_review,
     like_permitted,
     public_turn,
@@ -22,6 +23,7 @@ DECISION_CHANNELS = {
     "apply_public_turn": apply_public_turn,
     "generate_contribution_review": generate_contribution_review,
     "like_permitted": like_permitted,
+    "dislike_permitted": dislike_permitted,
     "resource_key": resource_key,
     "comment_thread_context": comment_thread_context,
     "confirmed_bot_comment_ids": confirmed_bot_comment_ids,

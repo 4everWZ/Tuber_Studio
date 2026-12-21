@@ -28,6 +28,17 @@ def like_permitted(runtime, account, *, dynamic=False):
     return bool(account and profile and profile.supports_like)
 
 
+def dislike_permitted(runtime, account, *, adapter=None, dynamic=False):
+    """Require verified channel support plus a concrete adapter dislike action; never fabricate."""
+    if dynamic or not account:
+        return False
+    profile = public_profile(runtime, account, "reply")
+    if not (profile and profile.supports_dislike):
+        return False
+    resolved = adapter if adapter is not None else getattr(getattr(runtime, "browsing", None), "adapter", None)
+    return bool(resolved and callable(getattr(resolved, "dislike_comment", None)))
+
+
 def participation(thread, account):
     """Use platform participants only. A visible comment is not a direct invitation."""
     address = thread.get("addressing") or {}
@@ -48,7 +59,7 @@ def participation(thread, account):
     return "own" if str(thread.get("resource_author_uid") or "") == account else "discussion"
 
 
-def public_turn(store, row, thread, *, allow_public, allow_like, dynamic):
+def public_turn(store, row, thread, *, allow_public, allow_like, dynamic, allow_dislike=False):
     source = thread.get("source") or {}
     target = thread.get("target") or {}
     resource = resource_key(target) or target.get("bvid") or target.get("oid")
@@ -71,7 +82,9 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic):
         event=str(event or ""), text=source.get("text") or "",
         relationship=thread.get("confirmed_relationship"),
         participation=role, addressed=role in {"direct", "own"},
-        allowed=(("reply",) if allow_public else ()) + (("like",) if allow_like else ()),
+        allowed=(("reply",) if allow_public else ())
+        + (("like",) if allow_like else ())
+        + (("dislike",) if allow_dislike else ()),
         preview=bool(row.get("preview") or not actor or not resource or not row.get("account_id")),
     )
     service = Interaction(store)
@@ -135,13 +148,24 @@ async def generate_contribution_review(runtime, data):
 
 
 async def apply_public_turn(turn, response, *, reviewer=None):
-    if response.action not in {"skip", "reply_public", "like_comment", "like_dynamic"}:
+    if response.action not in {"skip", "reply_public", "like_comment", "like_dynamic", "dislike_comment"}:
         return response
     service, params, dynamic = turn
+    if response.action in {"like_comment", "like_dynamic", "dislike_comment"} and response.text.strip():
+        closed = ResponseDecision(action="skip", reason="no_interest", explanation="单赞或单踩不能携带正文")
+        closed._comment_materials = response._comment_materials
+        closed._generation_id = response._generation_id
+        closed._generation_identity = response._generation_identity
+        closed._memory_audit = response._memory_audit
+        return closed
     if response.action == "like_dynamic":
         params = params | {"allowed": ("like",) if dynamic else (), "channel": "bilibili_dynamic",
                            "reaction_text": dynamic["text"] if dynamic else ""}
-    action = {"skip": "silence", "reply_public": "reply"}.get(response.action, "like")
+    action = {
+        "skip": "silence",
+        "reply_public": "reply",
+        "dislike_comment": "dislike",
+    }.get(response.action, "like")
     review = await service.review_public_contribution(
         reviewer, **params, proposed=action, reply=response.text, signals=response.interaction,
     ) if reviewer else None
@@ -156,6 +180,7 @@ async def apply_public_turn(turn, response, *, reviewer=None):
         closed._generation_identity = response._generation_identity
         closed._memory_audit = response._memory_audit
         return closed
-    if result.action == "like":
+    if result.action in {"like", "dislike"}:
         response.explanation = result.reason
+        response.text = ""
     return response

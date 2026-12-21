@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from ..core.interaction import InteractionRecord
 from ..core.models import InteractionSignals, content_hash
 
-_PUBLIC_FIELDS = {"contribution", "evidence", "expression_pattern", "novelty", "question", "pending", "resolved",
-                  "emotion_changed", "relevant", "desire", "acknowledgement", "topic"}
+_PUBLIC_FIELDS = {"contribution", "evidence", "expression_pattern", "novelty", "correction", "question", "pending",
+                  "resolved", "emotion_changed", "relevant", "desire", "acknowledgement", "topic"}
 
 
 def _key(*parts):
@@ -126,6 +126,22 @@ class DecisionLedger:
             )
             is not None
         )
+
+    def silence_streak(self, pair, *, excluding=""):
+        if self.store is None:
+            return 0
+        rows = self.store.all(
+            "SELECT action FROM interaction_decisions WHERE pair=? AND id<>? "
+            "ORDER BY at DESC,rowid DESC LIMIT 8",
+            (pair, excluding),
+        )
+        count = 0
+        for row in rows:
+            if row["action"] == "silence":
+                count += 1
+            else:
+                break
+        return count
 
     def confirm(self, identity, public_body=""):
         """Close only the matching turn or a resolved topic, never later work."""
