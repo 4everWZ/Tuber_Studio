@@ -402,6 +402,7 @@ class Interaction:
             or (correction and (addressed or signal.evidence.strip()))
             or (emotion_changed and familiar)
             or (addressed and substantive_question)
+            or (addressed and signal.pending and independent and not signal.acknowledgement)
         ):
             return False
         followup = _continuation(
@@ -665,7 +666,7 @@ class Interaction:
                     text,
                     history,
                     relationship,
-                    prior_outstanding,
+                    outstanding,
                     correction=correction,
                     substantive_question=question,
                     emotion_changed=emotion_changed,
@@ -677,6 +678,13 @@ class Interaction:
                 reason = "还有待跟进的事项，本次先听" if outstanding else "本次自然收尾"
             elif proposed not in set(allowed):
                 choice, reason = "silence", "当前账号或位置未授权该动作"
+            elif (
+                resource and participation == "direct" and (speech or proposed == "like")
+                and signal.acknowledgement is True and signal.novelty is False
+                and not (effective_independent or prior_pending or question or correction)
+            ):
+                # A verified direct response need not have a locally confirmed parent receipt.
+                choice, reason = "silence", "只有礼貌回应，无需继续附和或点赞"
             elif followup == "close" and (speech or proposed in ("like", "dislike")):
                 choice, reason = "silence", "已回应过同一表达，当前只是顺着对方继续附和"
             elif (proposed == "like" and resource and participation

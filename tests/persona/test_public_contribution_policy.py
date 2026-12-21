@@ -538,3 +538,16 @@ def test_review_not_invoked_indiscriminately_for_clear_independent_replies(store
         reply="确实应该先断开电源再拆排线，避免带电短路。",
         signals={"correction": True, "novelty": True, "contribution": "纠正应先断电再拆排线", "evidence": "先断电再拆排线"},
     )
+
+
+@pytest.mark.parametrize("action", ["reply", "like"])
+def test_direct_reciprocal_praise_cannot_reopen_without_local_parent_receipt(store, action):
+    result = Interaction(store).decide(
+        channel="public", account="owner", character="role", thread="t", event="thanks",
+        resource="video", participation="direct", actor="viewer", proposed=action, history=[],
+        allowed=("reply", "like"), text="哈哈哈你也太会夸了，今晚心情瞬间拉满！",
+        reply="夸准了就好，今晚心情拉满。" if action == "reply" else "",
+        signals={"novelty": False, "acknowledgement": True, "resolved": True, "emotion_changed": True,
+                 "appreciation": "心情变好了", "appreciation_quote": "心情瞬间拉满"},
+    )
+    assert result.action == "silence" and not result.pending
