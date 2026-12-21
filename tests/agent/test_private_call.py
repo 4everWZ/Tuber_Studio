@@ -526,7 +526,7 @@ def test_incoming_call_lifecycle_policy_bridges_and_media_state(settings, monkey
                 allow_urgent_during_quiet_hours=True,
             ).model_dump(),
         ).raise_for_status().json()
-        auth_version = updated["auth_version"]
+        assert updated["auth_version"]
 
         # 3. External channel without native call capability MUST NOT dial, send join links, or fallback
         no_cap = browser.post(

@@ -12,6 +12,7 @@ import secrets
 from tuber_studio.core.inbound import InboundKind
 from tuber_studio.core.plugins import PluginMeta
 from tuber_studio.core.social import (
+    BeforeSend,
     Delivery,
     Inbound,
     Login,
