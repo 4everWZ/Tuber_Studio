@@ -22,6 +22,7 @@ class CallUse(MemoryUse):
     playback_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{32}$")
     topic_source: TopicSource | None = None
     world_stamp: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    call_id: str | None = Field(default=None, pattern=r"^call_[a-f0-9]{16}$")
 
 
 def check_call_use(runtime, use, handoff=None):
@@ -33,6 +34,13 @@ def check_call_use(runtime, use, handoff=None):
         _, _, _, current = call_world(runtime, runtime.character, runtime.tasks.scope()[0])
         if current != use.world_stamp:
             raise MemoryChanged("通话引用的关系、记忆或经历已变化，请重新连接")
+    if use.call_id:
+        manager = getattr(runtime, "private_call", None)
+        if manager is not None:
+            try:
+                manager.verify_active_call(use.call_id)
+            except Exception as exc:
+                raise MemoryChanged("通话状态或授权已变化，请重新连接") from exc
     if source := use.topic_source:
         if handoff is None or history_preference(runtime)["history_revision"] != source.history_revision:
             raise MemoryChanged("私聊话题已失效")

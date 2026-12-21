@@ -439,3 +439,272 @@ async def test_bad_upstream_replies_fail_closed(data, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "send", issue)
     with pytest.raises(ValueError):
         await private_call.mint_ticket("https://voice.example", "app-credential-do-not-echo")
+
+
+def test_private_call_control_specs_cover_all_policy_fields_and_risk_tiers():
+    from tuber_studio.agent.voice.control_specs import PRIVATE_CALL_CONTROL_SPECS
+    from tuber_studio.agent.voice.policy import PrivateCallPolicy
+
+    by_binding = {spec.model_binding: spec for spec in PRIVATE_CALL_CONTROL_SPECS}
+    assert set(by_binding) == {f"PrivateCallPolicy.{name}" for name in PrivateCallPolicy.model_fields}
+    for field_name in ("incoming_enabled", "allowed_channels"):
+        spec = by_binding[f"PrivateCallPolicy.{field_name}"]
+        assert spec.risk_tier == "T2" and spec.allowed_scopes == ["persistent"] and spec.settings_href
+    for field_name in ("allowed_types", "allow_urgent_during_quiet_hours"):
+        assert by_binding[f"PrivateCallPolicy.{field_name}"].risk_tier == "T1"
+    for field_name in ("quiet_hours_start", "quiet_hours_end", "quiet_hours_timezone", "paused"):
+        assert by_binding[f"PrivateCallPolicy.{field_name}"].risk_tier == "T0"
+
+
+def test_incoming_call_lifecycle_policy_bridges_and_media_state(settings, monkeypatch):
+    from datetime import UTC, datetime
+
+    from tuber_studio.agent.voice.guard import CallGuard, CallUse
+    from tuber_studio.agent.voice.policy import ContactDecision, PrivateCallPolicy
+    from tuber_studio.core.plugins import PluginHealth, PluginMeta
+    from tuber_studio.core.social import SocialAdapter, SocialProfile
+
+    settings.data["omni"]["base_url"] = "https://voice.example/v1"
+    settings.provider_keys = {"omni": "test-key"}
+
+    async def mint(*_args):
+        return "a" * 32
+
+    monkeypatch.setattr(private_call, "mint_ticket", mint)
+    app = create_app(settings)
+    runtime = app.state.runtime
+    auth = {"Authorization": "Bearer " + settings.admin_token}
+    prefix = "/api/v1/agent/private-call"
+
+    class TextOnlyChannel(SocialAdapter):
+        meta = PluginMeta(id="ext_text_only", domain="channel", name="TextOnly", capabilities=["text"])
+
+        def social_profile(self):
+            return SocialProfile(
+                id="ext_text_only", name="TextOnly", platform="mock", description="No native call",
+                capabilities=["direct"],
+            )
+
+    class NativeVoiceChannel(SocialAdapter):
+        meta = PluginMeta(id="ext_native_call", domain="channel", name="NativeCall", capabilities=["native_voice_call"])
+
+        def social_profile(self):
+            return SocialProfile(
+                id="ext_native_call", name="NativeCall", platform="mock", description="Supports native call",
+                capabilities=["direct", "native_voice_call"],
+            )
+
+        def health(self):
+            return PluginHealth(plugin_id="ext_native_call", domain="channel", enabled=True, status="ready")
+
+    channel_reg = runtime.plugins.get_registry("channel")
+    channel_reg.register(TextOnlyChannel())
+    channel_reg.register(NativeVoiceChannel())
+
+    with TestClient(app) as browser:
+        # 1. Fail-closed by default when incoming_enabled is False
+        denied_default = browser.post(
+            prefix + "/incoming",
+            headers=auth,
+            json={"request_id": "req-disabled", "reason": "想聊聊"},
+        ).raise_for_status().json()
+        assert denied_default["accepted"] is False
+        assert denied_default["denied_by"] == "authorization_policy"
+        assert denied_default["reason"] == "incoming_calls_disabled"
+
+        # 2. Enable incoming calls via policy endpoint with quiet hours 23:00-08:00 Asia/Shanghai
+        updated = browser.put(
+            prefix + "/policy",
+            headers=auth,
+            json=PrivateCallPolicy(
+                incoming_enabled=True,
+                allowed_channels=["studio", "ext_text_only", "ext_native_call"],
+                allowed_types=["companion", "appointment", "urgent"],
+                quiet_hours_start="23:00",
+                quiet_hours_end="08:00",
+                quiet_hours_timezone="Asia/Shanghai",
+                allow_urgent_during_quiet_hours=True,
+            ).model_dump(),
+        ).raise_for_status().json()
+        auth_version = updated["auth_version"]
+
+        # 3. External channel without native call capability MUST NOT dial, send join links, or fallback
+        no_cap = browser.post(
+            prefix + "/incoming",
+            headers=auth,
+            json={
+                "request_id": "req-ext-missing",
+                "reason": "外渠来电",
+                "channel": "ext_text_only",
+                "call_type": "companion",
+            },
+        ).raise_for_status().json()
+        assert no_cap["accepted"] is False
+        assert no_cap["denied_by"] == "capability_missing"
+        assert no_cap["fallback_prohibited"] is True
+        assert no_cap["join_link_sent"] is False
+        assert no_cap["capability"]["mode"] == "unsupported"
+
+        # 4. External channel WITH native_voice_call succeeds and starts without camera
+        native_ok = browser.post(
+            prefix + "/incoming",
+            headers=auth,
+            json={
+                "request_id": "req-ext-native",
+                "reason": "原生外渠来电",
+                "channel": "ext_native_call",
+                "call_type": "companion",
+                "requested_media": ["audio", "camera"],
+            },
+        ).raise_for_status().json()
+        assert native_ok["accepted"] is True
+        assert native_ok["capability"]["mode"] == "native_channel"
+        assert native_ok["call"]["active_media"]["camera"]["enabled"] is False
+        browser.post(f"{prefix}/calls/{native_ok['call']['call_id']}/reject", headers=auth).raise_for_status()
+
+        # 5. Quiet hours check via manager (01:00 Asia/Shanghai == 17:00 UTC previous day)
+        quiet_ts = datetime(2026, 6, 1, 17, 0, tzinfo=UTC).timestamp()
+        day_ts = datetime(2026, 6, 2, 4, 0, tzinfo=UTC).timestamp()  # 12:00 Asia/Shanghai
+        from tuber_studio.agent.voice.policy import CallInitiationRequest
+
+        quiet_denied = runtime.private_call.initiate_incoming(
+            CallInitiationRequest(request_id="req-quiet", reason="深夜闲聊", call_type="companion"),
+            now=quiet_ts,
+        )
+        assert quiet_denied.accepted is False and quiet_denied.authorization.quiet_hours_blocked is True
+
+        # Urgent allowed during quiet hours when configured
+        urgent_ok = runtime.private_call.initiate_incoming(
+            CallInitiationRequest(request_id="req-urgent", reason="紧急提醒", call_type="urgent"),
+            now=quiet_ts,
+        )
+        assert urgent_ok.accepted is True
+        runtime.private_call.reject_call(urgent_ok.call["call_id"], now=quiet_ts + 1)
+
+        # 6. C contact policy rejection bridge
+        class DenyContactPolicy:
+            def evaluate_call_contact(self, *, account_id, character_id, request, now):
+                return ContactDecision(allowed=False, reason="cooldown_active", contact_state="cooldown")
+
+        original_contact = runtime.private_call.contact_policy
+        runtime.private_call.bind_contact_policy(DenyContactPolicy())
+        c_denied = runtime.private_call.initiate_incoming(
+            CallInitiationRequest(request_id="req-c-denied", reason="再次联系"),
+            now=day_ts,
+        )
+        assert c_denied.accepted is False and c_denied.denied_by == "contact_policy"
+        runtime.private_call.bind_contact_policy(original_contact)
+
+        # 7. Missed call on TTL expiry
+        missed_req = runtime.private_call.initiate_incoming(
+            CallInitiationRequest(request_id="req-miss", reason="约定时间到了", ttl_seconds=15),
+            now=day_ts,
+        )
+        assert missed_req.accepted is True and missed_req.call["state"] == "ringing"
+        # Duplicate request_id is idempotent
+        dup = runtime.private_call.initiate_incoming(
+            CallInitiationRequest(request_id="req-miss", reason="约定时间到了", ttl_seconds=15),
+            now=day_ts + 2,
+        )
+        assert dup.accepted is True and dup.duplicate is True and dup.call["call_id"] == missed_req.call["call_id"]
+        missed_view = runtime.private_call.get_call(missed_req.call["call_id"], now=day_ts + 20)
+        assert missed_view["state"] == "missed"
+        assert missed_view["receipts"]["response"] == "missed"
+
+        # 8. Approved incoming call -> Answer (camera & screen MUST stay OFF) -> Media toggles -> Ticket & Guard -> Revoke
+        no_quiet = browser.put(
+            prefix + "/policy",
+            headers=auth,
+            json=PrivateCallPolicy(
+                incoming_enabled=True,
+                allowed_channels=["studio", "ext_text_only", "ext_native_call"],
+                allowed_types=["companion", "appointment", "urgent"],
+                quiet_hours_start="",
+                quiet_hours_end="",
+                quiet_hours_timezone="Asia/Shanghai",
+                allow_urgent_during_quiet_hours=True,
+            ).model_dump(),
+        ).raise_for_status().json()
+        live_auth_version = no_quiet["auth_version"]
+
+        incoming = browser.post(
+            prefix + "/incoming",
+            headers=auth,
+            json={
+                "request_id": "req-full",
+                "reason": "一起看下界面",
+                "call_type": "appointment",
+                "requested_media": ["audio", "camera", "screen"],
+                "related_item": {"id": "appt-9", "summary": "复核工作台"},
+                "preferred_session": "sess-owner-1",
+                "auth_version": live_auth_version,
+            },
+        ).raise_for_status().json()
+        assert incoming["accepted"] is True
+        call_id = incoming["call"]["call_id"]
+        assert incoming["call"]["active_media"]["camera"]["enabled"] is False
+        assert incoming["call"]["active_media"]["screen"]["enabled"] is False
+
+        answered = browser.post(f"{prefix}/calls/{call_id}/answer", headers=auth).raise_for_status().json()
+        assert answered["state"] == "active"
+        assert answered["receipts"]["response"] == "answered"
+        assert answered["active_media"]["camera"]["enabled"] is False
+        assert answered["active_media"]["screen"]["enabled"] is False
+
+        # Ticket bound to active call_id & CallGuard validates it
+        ticket = browser.post(
+            prefix + "/ticket",
+            headers=auth,
+            json={"temporary": False, "call_id": call_id},
+        ).raise_for_status().json()
+        assert ticket["call_id"] == call_id
+        assert ticket["call_use"]["call_id"] == call_id
+        guard = CallGuard(runtime, CallUse.model_validate(ticket["call_use"]))
+        assert guard.state() == "valid"
+
+        # Camera ON, then Screen ON simultaneously, then Screen switch, then Screen stop
+        cam_on = browser.post(
+            f"{prefix}/calls/{call_id}/media",
+            headers=auth,
+            json={"source": "camera", "enabled": True, "state": "live", "source_id": "cam-1", "label": "Webcam"},
+        ).raise_for_status().json()
+        assert cam_on["media_epoch"] == 1
+        assert cam_on["active_media"]["active_visual_source"] == "camera"
+
+        both_on = browser.post(
+            f"{prefix}/calls/{call_id}/media",
+            headers=auth,
+            json={"source": "screen", "enabled": True, "state": "live", "source_id": "scr-1", "label": "Editor"},
+        ).raise_for_status().json()
+        assert both_on["media_epoch"] == 2
+        assert both_on["active_media"]["active_visual_source"] == "both"
+
+        scr_stop = browser.post(
+            f"{prefix}/calls/{call_id}/media",
+            headers=auth,
+            json={"source": "screen", "enabled": False, "state": "stopped", "reason": "browser_stopped"},
+        ).raise_for_status().json()
+        assert scr_stop["media_epoch"] == 3
+        assert scr_stop["active_media"]["active_visual_source"] == "camera"
+        assert scr_stop["active_media"]["screen"]["enabled"] is False
+
+        # Matter completion recorded independently of call end
+        matter = browser.post(
+            f"{prefix}/calls/{call_id}/matter",
+            headers=auth,
+            json={"outcome": "已一起确认并记录修订项"},
+        ).raise_for_status().json()
+        assert matter["receipts"]["matter_completed_at"] is not None
+        assert matter["receipts"]["matter_outcome"] == "已一起确认并记录修订项"
+
+        # Pausing/revoking authorization immediately invalidates active call, resets media, and trips CallGuard
+        browser.put(
+            prefix + "/policy",
+            headers=auth,
+            json=PrivateCallPolicy(incoming_enabled=True, paused=True).model_dump(),
+        ).raise_for_status()
+        cancelled = browser.get(f"{prefix}/calls/{call_id}", headers=auth).raise_for_status().json()
+        assert cancelled["state"] == "cancelled"
+        assert cancelled["active_media"]["active_visual_source"] is None
+        assert cancelled["active_media"]["camera"]["enabled"] is False
+        assert guard.state() == "changed"
