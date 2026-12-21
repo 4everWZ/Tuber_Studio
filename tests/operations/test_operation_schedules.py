@@ -73,6 +73,38 @@ async def test_duration_schedule_activates_and_auto_stops_without_touching_publi
     assert items[0]["enabled"] is False
 
 
+async def test_day_review_wakes_on_admission_edge_after_schedule_closes(browsing, monkeypatch):
+    await _prepare_ready(browsing)
+    now = 1_764_200_000.0
+    window = {"open": True}
+    monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **_: window["open"], raising=False)
+    pending = []
+    wakes = []
+    browsing.schedules.register_review = lambda period: pending.append(period["id"])
+    browsing.schedules.review_ready = lambda: wakes.append(list(pending))
+    first = await browsing.schedules.create({"kind": "duration", "duration_minutes": 10}, now=now)
+    assert first["status"] == "active"
+    await browsing.schedules.tick(now=now + 1)
+    assert wakes == [[]]
+
+    # A restrictive operating window closes before the running schedule ends.
+    window["open"] = False
+    await browsing.schedules.tick(now=now + 600)
+    assert pending == [first["id"]] and wakes == [[]]
+    assert not browsing.operations.accepting_work
+    window["open"] = True
+    await browsing.schedules.tick(now=now + 610)
+    assert wakes == [[]]
+
+    # The next authorized run reopens admission and wakes the stored review once.
+    second = await browsing.schedules.create({"kind": "duration", "duration_minutes": 10}, now=now + 620)
+    assert second["status"] == "active"
+    await browsing.schedules.tick(now=now + 621)
+    assert wakes == [[], pending]
+    await browsing.schedules.tick(now=now + 630)
+    assert wakes == [[], pending]
+
+
 async def test_once_window_starts_at_boundary_and_stops_at_end(browsing):
     await _prepare_ready(browsing)
     zone = ZoneInfo("Asia/Taipei")
