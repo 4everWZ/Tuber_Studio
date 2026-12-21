@@ -124,6 +124,7 @@ class Runtime:
         # so Layer 1 Saved Memories stay distilled and legacy tables are queried via Layer 2 recall.
         self.memory_organizer = MemoryOrganizer(self)
         self.heartbeat = HeartbeatService(self, store)
+        self.owner_contact = self.heartbeat.owner_contact
         self.remotion_skill = RemotionVideoSkill(self, store)
         self.live = LiveSession(
             self,

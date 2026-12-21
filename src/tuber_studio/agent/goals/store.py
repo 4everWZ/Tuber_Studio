@@ -598,6 +598,49 @@ class AlwaysOnGoalStore:
                     "needs_approval": goal.status == "waiting_approval",
                     "approval_summary": approval_summary,
                     "last_error": sanitize_goal_text(goal.last_error, max_len=140),
+                    "origin_channel": str(goal.metadata.get("origin_channel") or "chat"),
+                    "commitment_id": goal.metadata.get("commitment_id"),
                 }
             )
         return projections
+
+    @staticmethod
+    def goal_task_origin(goal: AlwaysOnGoal, *, owner_id: str = "") -> dict[str, Any]:
+        """Extract a cross-channel safe task-origin scope dict from a persisted Always-On goal."""
+        meta = goal.metadata if isinstance(goal.metadata, dict) else {}
+        return {
+            "goal_id": goal.id,
+            "task_id": str(goal.checkpoint.state.get("task_id") or meta.get("task_id") or ""),
+            "account_id": goal.account_id,
+            "character_id": goal.character_id,
+            "owner_id": str(owner_id or meta.get("owner_id") or ""),
+            "origin_channel": str(meta.get("origin_channel") or "chat"),
+            "origin_session_id": str(meta.get("origin_session_id") or ""),
+            "owner_binding": str(meta.get("owner_binding") or ""),
+            "authority_epoch": str(meta.get("authority_epoch") or ""),
+            "approved_summary": sanitize_goal_text(goal.title, max_len=240) or goal.title[:240],
+            "progress_status": goal.status,
+        }
+
+    def list_goals_by_commitment(
+        self,
+        commitment_id: str,
+        *,
+        account_id: str | None = None,
+        character_id: str | None = None,
+        limit: int = 20,
+    ) -> list[AlwaysOnGoal]:
+        """Find persisted goals linked to a specific owner commitment ID."""
+        clauses = ["json_extract(metadata_json, '$.commitment_id') = ?"]
+        args: list[Any] = [str(commitment_id)]
+        if account_id is not None:
+            clauses.append("account_id=?")
+            args.append(account_id)
+        if character_id is not None:
+            clauses.append("character_id=?")
+            args.append(character_id)
+        rows = self._query_all(
+            f"SELECT * FROM always_on_goals WHERE {' AND '.join(clauses)} ORDER BY created_at ASC LIMIT ?",
+            (*args, max(1, min(int(limit), 100))),
+        )
+        return [self._decode_goal(row) for row in rows]

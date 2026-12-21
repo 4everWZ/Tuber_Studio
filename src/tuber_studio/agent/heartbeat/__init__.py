@@ -1,18 +1,62 @@
-"""Unified always-on agent heartbeat, event bus, and proactive owner pulse service."""
+"""Unified always-on agent heartbeat, event bus, proactive owner pulse, and cross-channel contact service."""
 
 from .bus import AgentEventBus, BusEmissionResult, HeartbeatEvent, HeartbeatEventKind, HeartbeatSeverity
-from .service import HeartbeatPolicy, HeartbeatService, sanitize_pulse_text
+from .owner_contact import (
+    ChannelBridgeProtocol,
+    CommitmentCreate,
+    CommitmentRecord,
+    ContactChannelTarget,
+    ContactDeliveryOutcome,
+    ContactReceiptRecord,
+    ContactRequestRecord,
+    OwnerContactService,
+    OwnerContactState,
+    OwnerUtteranceResult,
+    TaskOriginScope,
+    VerifiedOwnerUtterance,
+    get_cross_channel_owner_summary,
+    get_owner_contact_service,
+    ingest_verified_owner_utterance,
+    record_channel_declined,
+    record_channel_delivery_receipt,
+    register_owner_commitment,
+    report_task_to_owner,
+    resolve_owner_contact_route,
+)
+from .policy import HEARTBEAT_POLICY_KEY, HeartbeatPolicy
+from .service import HeartbeatService, sanitize_pulse_text
 from .state import HeartbeatStateStore, is_in_quiet_hours
 
 __all__ = [
     "AgentEventBus",
     "BusEmissionResult",
+    "ChannelBridgeProtocol",
+    "CommitmentCreate",
+    "CommitmentRecord",
+    "ContactChannelTarget",
+    "ContactDeliveryOutcome",
+    "ContactReceiptRecord",
+    "ContactRequestRecord",
+    "HEARTBEAT_POLICY_KEY",
     "HeartbeatEvent",
     "HeartbeatEventKind",
     "HeartbeatPolicy",
     "HeartbeatSeverity",
     "HeartbeatService",
     "HeartbeatStateStore",
+    "OwnerContactService",
+    "OwnerContactState",
+    "OwnerUtteranceResult",
+    "TaskOriginScope",
+    "VerifiedOwnerUtterance",
+    "get_cross_channel_owner_summary",
+    "get_owner_contact_service",
+    "ingest_verified_owner_utterance",
     "is_in_quiet_hours",
+    "record_channel_declined",
+    "record_channel_delivery_receipt",
+    "register_owner_commitment",
+    "report_task_to_owner",
+    "resolve_owner_contact_route",
     "sanitize_pulse_text",
 ]

@@ -16,6 +16,7 @@ from ...core.store import dump
 from ...infra.inference.reasoning import DEFAULT_EFFORT, current_efforts, effort_scope
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from ..control.updates import ControlUpdates
+from ..heartbeat.owner_contact import VerifiedOwnerUtterance, ingest_verified_owner_utterance
 from ..memory_organizer.owner_memory import private_rows
 from ..tasks.delivery import DelegationError
 from ..tasks.history import history_preference, reason_reply, select_reason_lines
@@ -97,6 +98,48 @@ class ChatTransport:
         event = {"request_id": pulse_id, "pulse_id": pulse_id, "kind": kind}
         for queue in list(self._subscribers):
             queue.put_nowait(event)
+
+    def _notify_owner_contact_utterance(
+        self,
+        *,
+        request_id: str,
+        account: str,
+        char: dict,
+        conversation: str,
+        text: str,
+    ) -> None:
+        runtime = self.ctx.runtime
+        if getattr(runtime, "owner_contact", None) is None and getattr(runtime, "heartbeat", None) is None:
+            return
+        tasks = getattr(runtime, "tasks", None)
+        epoch = ""
+        if tasks is not None and callable(getattr(tasks, "scope", None)):
+            try:
+                scope = tasks.scope()
+                if scope:
+                    epoch = str(scope[-1])
+            except Exception:
+                epoch = ""
+        try:
+            ingest_verified_owner_utterance(
+                runtime,
+                VerifiedOwnerUtterance(
+                    utterance_id=request_id,
+                    account_id=account,
+                    character_id=str(char.get("id") or ""),
+                    owner_id=str(self.ctx.private_owner or ""),
+                    channel="chat",
+                    session_id=str(conversation or ""),
+                    text=str(text or ""),
+                    at=time.time(),
+                    owner_binding="chat_admin",
+                    authority_epoch=epoch,
+                    verified=True,
+                    is_direct_owner=True,
+                ),
+            )
+        except Exception:
+            logger.debug("Owner contact utterance sync skipped", exc_info=True)
 
     def history(self, limit, before):
         ctx = self.ctx
@@ -406,6 +449,10 @@ class ChatTransport:
                             database, command, request_id, data.message, ChatIntent(action="chat"),
                             char, display_name, submission, call_origin,
                         )
+                    self._notify_owner_contact_utterance(
+                        request_id=request_id, account=account, char=char,
+                        conversation=pending.conversation, text=data.message,
+                    )
                     return ctx.visible(command)
 
             uses_model_card = getattr(chat_model_provider(runtime), "uses_model_card", False)
@@ -741,6 +788,11 @@ class ChatTransport:
             if not recorded:
                 with ctx.store.db as database:
                     persist_turn(database, result)
+            if not call_origin and str(data.message or "").strip():
+                self._notify_owner_contact_utterance(
+                    request_id=request_id, account=account, char=char,
+                    conversation=pending.conversation, text=data.message,
+                )
             if owner_scope and intent.action == "chat" and not intent._identity_reply:
                 reply_text = str(result.get("reply_text") or "").strip()
 

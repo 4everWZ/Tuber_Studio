@@ -3,6 +3,11 @@
 from contextlib import asynccontextmanager
 
 from ...core.identity import without_model_identity
+from ..heartbeat.owner_contact import (
+    CommitmentCreate,
+    get_cross_channel_owner_summary,
+    register_owner_commitment,
+)
 from ..owner_model import generate_owner_command
 from . import dispatcher as capability_dispatcher
 from . import router as turn_router
@@ -213,3 +218,55 @@ class OperatorChat:
 
     def video_activity(self, period):
         return self.context.video_activity(period)
+
+    def register_commitment(
+        self,
+        *,
+        title: str,
+        summary: str = "",
+        due_at: float | None = None,
+        expires_at: float | None = None,
+        followup_interval_seconds: float | None = None,
+        max_reminders: int | None = None,
+        stop_condition: str = "owner_confirmed",
+        origin_utterance_id: str = "",
+        goal_id: str | None = None,
+        task_id: str | None = None,
+        dedup_key: str | None = None,
+        now: float | None = None,
+    ):
+        """Register a durable cross-channel commitment originating from the current Chat session."""
+        char = self.runtime.character
+        return register_owner_commitment(
+            self.runtime,
+            CommitmentCreate(
+                account_id=self.context.account(),
+                character_id=str(char.get("id") or ""),
+                owner_id=str(self.context.private_owner or ""),
+                title=title,
+                summary=summary or title,
+                origin_channel="chat",
+                origin_session_id=str(self.context.conversation(char) or ""),
+                origin_utterance_id=origin_utterance_id,
+                goal_id=goal_id,
+                task_id=task_id,
+                dedup_key=dedup_key,
+                due_at=due_at,
+                expires_at=expires_at,
+                followup_interval_seconds=followup_interval_seconds,
+                max_reminders=max_reminders,
+                stop_condition=stop_condition,
+            ),
+            now=now,
+        )
+
+    def owner_contact_summary(self, *, limit: int = 8):
+        """Return cross-channel approved commitment and task progress summary for the active owner."""
+        char = self.runtime.character
+        return get_cross_channel_owner_summary(
+            self.runtime,
+            account_id=self.context.account(),
+            character_id=str(char.get("id") or ""),
+            owner_id=str(self.context.private_owner or ""),
+            limit=limit,
+        )

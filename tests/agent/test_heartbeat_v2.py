@@ -515,3 +515,414 @@ def test_heartbeat_v2_account_auth_fault_resolves_when_logged_in(settings):
         assert '"hidden": true' in row["result"].lower()
 
     asyncio.run(scenario())
+
+
+class _FakeContactBridge:
+    """Controllable D/F channel bridge for deterministic cross-channel owner contact tests."""
+
+    def __init__(self, targets: dict[str, dict], *, preferred: str = "") -> None:
+        self.targets = targets
+        self.preferred = preferred
+        self.sent: dict[str, list] = {}
+        self.rechecks: list[str] = []
+        self.next_outcome: dict[str, str] = {}
+        self.recheck_outcome: dict[str, str] = {}
+
+    def query_owner_targets(self, *, account_id: str, character_id: str, owner_id: str):
+        from tuber_studio.agent.heartbeat.owner_contact import ContactChannelTarget
+
+        del account_id, character_id, owner_id
+        return [ContactChannelTarget.model_validate({"channel": ch} | cfg) for ch, cfg in self.targets.items()]
+
+    def preferred_channel(self, *, account_id: str, character_id: str, owner_id: str) -> str | None:
+        del account_id, character_id, owner_id
+        return self.preferred or None
+
+    async def dispatch_contact(self, request, target):
+        from tuber_studio.agent.heartbeat.owner_contact import ContactDeliveryOutcome
+
+        self.sent.setdefault(target.channel, []).append(request)
+        status = self.next_outcome.get(target.channel, "delivered")
+        return ContactDeliveryOutcome(
+            status=status,  # type: ignore[arg-type]
+            external_message_id=f"{target.channel}-msg-{len(self.sent[target.channel])}",
+            provider_receipt=f"rcpt-{target.channel}-{len(self.sent[target.channel])}" if status in {"delivered", "verified"} else "",
+            media_kind=request.required_media[0] if request.required_media else "text",
+            reason="timeout" if status == "uncertain" else ("declined" if status == "declined" else ""),
+        )
+
+    async def recheck_receipt(self, receipt, target):
+        from tuber_studio.agent.heartbeat.owner_contact import ContactDeliveryOutcome
+
+        del target
+        self.rechecks.append(receipt.external_message_id)
+        status = self.recheck_outcome.get(receipt.channel, "verified")
+        return ContactDeliveryOutcome(
+            status=status,  # type: ignore[arg-type]
+            external_message_id=receipt.external_message_id,
+            provider_receipt=f"rechecked-{receipt.external_message_id}" if status in {"verified", "delivered"} else "",
+            media_kind=receipt.media_kind,
+        )
+
+
+def test_owner_contact_cross_day_backoff_fresh_news_media_receipts_and_policy_api(settings):
+    async def scenario():
+        from tuber_studio.agent.control import ControlRegistry
+        from tuber_studio.agent.heartbeat.owner_contact import (
+            VerifiedOwnerUtterance,
+            ingest_verified_owner_utterance,
+            record_channel_delivery_receipt,
+        )
+
+        clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+        headers = {"Authorization": "Bearer " + settings.admin_token}
+
+        # Verify new policy fields are declared in Control Plane and editable via HTTP /api/v1/system/heartbeat.
+        registry = ControlRegistry()
+        sys_snap = registry.provider("system").read_snapshot(runtime)
+        assert sys_snap["system.heartbeat.proactive_contact_enabled"] is True
+        assert sys_snap["system.heartbeat.daily_share_fresh_max_attempts"] == 1
+        assert sys_snap["system.heartbeat.commitment_max_reminders"] == 3
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
+            upd = (
+                await client.put(
+                    "/api/v1/system/heartbeat",
+                    headers=headers,
+                    json={
+                        "quiet_hours_start": "",
+                        "quiet_hours_end": "",
+                        "pulse_cooldown_seconds": 60,
+                        "max_pulses_per_day": 0,
+                        "max_unreplied_pulses": 1,
+                        "daily_share_backoff_base_seconds": 3600,
+                        "daily_share_fresh_max_attempts": 1,
+                        "commitment_max_reminders": 0,
+                    },
+                )
+            ).raise_for_status().json()
+            assert upd["policy"]["daily_share_backoff_base_seconds"] == 3600.0
+            assert upd["policy"]["commitment_max_reminders"] == 0
+
+        bridge = _FakeContactBridge({"chat": {"platform": "chat", "owner_binding": "chat_admin", "available": True}})
+        hb1 = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb1
+        runtime.owner_contact = hb1.owner_contact
+        hb1.owner_contact.register_channel_bridge(bridge)
+
+        # Day 1 10:00: ordinary daily share (experience) succeeds.
+        r1 = await hb1.owner_contact.send_daily_share(
+            share_source="experience", reason="分享见闻", summary="刚看完一个很有意思的视频", dedup_key="ds-1",
+        )
+        assert r1["ok"] is True
+        req1 = r1["request"]
+        assert req1.accepted_at is not None and req1.delivered_at is not None
+        assert req1.owner_replied_at is None and req1.completed_at is None
+
+        # Attach separate meme + voice receipts to the SAME contact occasion without duplicating requests.
+        rc_meme = record_channel_delivery_receipt(
+            runtime, req1.id, channel="chat", media_kind="meme", status="delivered", external_message_id="m-1", now=clock_now[0],
+        )
+        rc_voice = record_channel_delivery_receipt(
+            runtime, req1.id, channel="chat", media_kind="voice", status="accepted", external_message_id="v-1", now=clock_now[0],
+        )
+        receipts = hb1.owner_contact.contact_store.list_receipts(request_id=req1.id)
+        assert [r.media_kind for r in receipts] == ["text", "meme", "voice"]
+        assert rc_meme.delivered_at is not None and rc_voice.accepted_at is not None and rc_voice.delivered_at is None
+        assert len(hb1.owner_contact.contact_store.list_requests(kind="daily_share")) == 1
+
+        # Cross-day + restart: Day 2 10:00 -> unreplied count MUST NOT reset at midnight!
+        clock_now[0] = _ts_taipei(2026, 11, 26, 10, 0)
+        hb2 = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb2
+        runtime.owner_contact = hb2.owner_contact
+        hb2.owner_contact.register_channel_bridge(bridge)
+        st_day2 = hb2.owner_contact.state()
+        assert st_day2.unreplied_daily_shares == 1 and st_day2.daily_willingness == 0.5
+
+        # Ordinary emotion/missing_owner share is blocked by unreplied cap across days.
+        r2_blocked = await hb2.owner_contact.send_daily_share(
+            share_source="missing_owner", reason="想念号主", summary="好久没聊啦", dedup_key="ds-2",
+        )
+        assert r2_blocked["ok"] is False and r2_blocked["gated"] == "unreplied_cap"
+
+        # Fresh news gets its 1 finite breakthrough attempt after backoff.
+        r2_fresh = await hb2.owner_contact.send_daily_share(
+            share_source="fresh_news", reason="新鲜事", summary="刚刚出了个大新闻", dedup_key="ds-fresh-1",
+        )
+        assert r2_fresh["ok"] is True
+        assert hb2.owner_contact.state().unreplied_daily_shares == 2
+        assert hb2.owner_contact.state().fresh_share_attempts_since_reply == 1
+
+        # Second fresh news (even 2 days later) is exhausted until owner replies!
+        clock_now[0] = _ts_taipei(2026, 11, 28, 10, 0)
+        r3_fresh = await hb2.owner_contact.send_daily_share(
+            share_source="fresh_news", reason="又一个新鲜事", summary="另一个新闻", dedup_key="ds-fresh-2",
+        )
+        assert r3_fresh["ok"] is False and r3_fresh["gated"] == "fresh_share_exhausted"
+
+        # Ordinary verified reply restores daily willingness & unblocks daily sharing.
+        reply_res = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="chat-reply-1", channel="chat", session_id="conv-1",
+                text="刚忙完回来啦", at=clock_now[0] + 60, owner_binding="chat_admin",
+            ),
+        )
+        assert reply_res.accepted and reply_res.daily_willingness_restored
+        assert hb2.owner_contact.state().unreplied_daily_shares == 0
+        assert hb2.owner_contact.state().daily_willingness == 1.0
+        reloaded_req1 = hb2.owner_contact.contact_store.get_request(req1.id)
+        assert reloaded_req1 is not None and reloaded_req1.owner_replied_at == clock_now[0] + 60
+        assert reloaded_req1.completed_at is None
+
+        clock_now[0] += 180
+        r4 = await hb2.owner_contact.send_daily_share(
+            share_source="emotion", reason="开心分享", summary="看到你回来太好了", dedup_key="ds-4",
+        )
+        assert r4["ok"] is True
+
+    asyncio.run(scenario())
+
+
+def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_and_restart(settings):
+    async def scenario():
+        from tuber_studio.agent.heartbeat.owner_contact import (
+            VerifiedOwnerUtterance,
+            get_cross_channel_owner_summary,
+            ingest_verified_owner_utterance,
+        )
+
+        clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+        chat = app.state.operator_chat
+
+        bridge = _FakeContactBridge(
+            {
+                "chat": {"platform": "chat", "session_id": "chat-main", "owner_binding": "chat_admin", "available": True},
+                "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-bind-1", "authority_epoch": "ep-1", "available": True, "preferred": True},
+                "wechat": {"platform": "wechat", "session_id": "wx-dm-1", "owner_binding": "wx-bind-1", "authority_epoch": "ep-wx", "available": True},
+                "bili_dm": {"platform": "bilibili", "session_id": "bili-dm-1", "owner_binding": "bili-bind-1", "authority_epoch": "ep-bili", "available": True},
+            },
+            preferred="qq",
+        )
+
+        hb1 = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb1
+        runtime.owner_contact = hb1.owner_contact
+        hb1.configure({"quiet_hours_start": "", "quiet_hours_end": "", "commitment_followup_interval_seconds": 3600})
+        hb1.owner_contact.register_channel_bridge(bridge)
+
+        # 1. Chat creates commitment (due in 2 hours).
+        comm = chat.register_commitment(
+            title="提交周报",
+            summary="下午整理并提交本周进度周报",
+            due_at=clock_now[0] + 7200,
+            expires_at=clock_now[0] + 48 * 3600,
+            followup_interval_seconds=3600,
+            max_reminders=5,
+            origin_utterance_id="chat-turn-001",
+            now=clock_now[0],
+        )
+        assert comm.origin_channel == "chat" and comm.status == "active"
+
+        # Switch preferred proactive channel to QQ.
+        hb1.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+
+        # 2. Advance clock to due time -> Heartbeat sends reminder #1 ONLY via QQ.
+        clock_now[0] += 7200
+        tick1 = await hb1.tick(snapshot=_make_snapshot())
+        assert len(tick1["owner_contact"]["dispatched"]) == 1
+        assert len(bridge.sent.get("qq", [])) == 1
+        assert len(bridge.sent.get("chat", [])) == 0
+        assert len(bridge.sent.get("wechat", [])) == 0
+        assert hb1.owner_contact.get_commitment(comm.id).reminder_count == 1
+
+        # 3. Simulate restart (fresh HeartbeatService + OwnerContactService on same SQLite DB).
+        clock_now[0] += 1800
+        hb2 = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb2
+        runtime.owner_contact = hb2.owner_contact
+        hb2.owner_contact.register_channel_bridge(bridge)
+
+        # Unverified or forwarded message on WeChat is rejected.
+        bad = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="wx-fwd-1", channel="wechat", session_id="wx-dm-1",
+                text="提交周报完成了", at=clock_now[0], owner_binding="wx-bind-1", forwarded=True,
+            ),
+        )
+        assert not bad.accepted
+
+        # 4. WeChat casual chat restores daily contact willingness, does NOT complete commitment!
+        wx_chat = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="wx-casual-1", channel="wechat", session_id="wx-dm-1",
+                text="中午吃的拉面挺好吃的", at=clock_now[0], owner_binding="wx-bind-1",
+            ),
+        )
+        assert wx_chat.accepted and wx_chat.daily_willingness_restored
+        assert wx_chat.confirmed_commitment_ids == []
+        assert hb2.owner_contact.get_commitment(comm.id).status == "reminded"
+
+        # 5. Next follow-up time arrives -> QQ sends reminder #2.
+        clock_now[0] += 2400
+        await hb2.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 2
+        assert len(bridge.sent.get("wechat", [])) == 0
+        assert len(bridge.sent.get("bili_dm", [])) == 0
+        assert hb2.owner_contact.get_commitment(comm.id).reminder_count == 2
+        assert len(get_cross_channel_owner_summary(runtime)["commitments"]) == 1
+
+        # 6. Confirmation on ANOTHER bound DM (bili_dm) explicitly naming the commitment completes it!
+        clock_now[0] += 300
+        confirm = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="bili-confirm-1", channel="bili_dm", session_id="bili-dm-1",
+                text="提交周报已经完成了，不用提醒啦", at=clock_now[0], owner_binding="bili-bind-1",
+            ),
+        )
+        assert confirm.accepted and confirm.confirmed_commitment_ids == [comm.id]
+        done_comm = hb2.owner_contact.get_commitment(comm.id)
+        assert done_comm.status == "completed"
+        assert done_comm.confirmed_channel == "bili_dm"
+        assert done_comm.confirmed_by_utterance_id == "bili-confirm-1"
+        assert get_cross_channel_owner_summary(runtime)["commitments"] == []
+
+        # 7. Advance clock past next follow-up -> 0 further sends across all channels.
+        clock_now[0] += 7200
+        await hb2.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 2
+        assert len(bridge.sent.get("wechat", [])) == 0
+        assert len(bridge.sent.get("bili_dm", [])) == 0
+        assert len(bridge.sent.get("chat", [])) == 0
+
+    asyncio.run(scenario())
+
+
+def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presend_cancel(settings):
+    async def scenario():
+        from tuber_studio.agent.heartbeat.owner_contact import (
+            VerifiedOwnerUtterance,
+            ingest_verified_owner_utterance,
+            record_channel_declined,
+        )
+
+        clock_now = [_ts_taipei(2026, 11, 25, 11, 0)]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+
+        bridge = _FakeContactBridge(
+            {
+                "chat": {"platform": "chat", "session_id": "chat-main", "owner_binding": "chat_admin", "available": True},
+                "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-v1", "authority_epoch": "ep-1", "available": True, "preferred": True},
+            },
+            preferred="qq",
+        )
+        hb = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb
+        runtime.owner_contact = hb.owner_contact
+        hb.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
+        hb.owner_contact.register_channel_bridge(bridge)
+        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+
+        # 1. Two parallel commitments: ambiguous confirmation must NOT guess completion.
+        c_a = hb.owner_contact.create_commitment(
+            {"title": "交周报", "summary": "提交周报", "due_at": clock_now[0], "followup_interval_seconds": 3600},
+            now=clock_now[0],
+        )
+        c_b = hb.owner_contact.create_commitment(
+            {"title": "看体检报告", "summary": "确认体检报告结果", "due_at": clock_now[0], "followup_interval_seconds": 3600},
+            now=clock_now[0],
+        )
+        amb = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="u-amb", channel="qq", session_id="qq-dm-1",
+                text="搞定了", at=clock_now[0] + 10, owner_binding="qq-v1",
+            ),
+        )
+        assert amb.confirmed_commitment_ids == []
+        assert set(amb.ambiguous_commitment_ids) == {c_a.id, c_b.id}
+        assert hb.owner_contact.get_commitment(c_a.id).status == "active"
+        assert hb.owner_contact.get_commitment(c_b.id).status == "active"
+
+        # Explicitly confirming c_a closes ONLY c_a; c_b stays active.
+        only_a = ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="u-only-a", channel="qq", session_id="qq-dm-1",
+                text="交周报完成了", at=clock_now[0] + 20, owner_binding="qq-v1",
+            ),
+        )
+        assert only_a.confirmed_commitment_ids == [c_a.id]
+        assert hb.owner_contact.get_commitment(c_a.id).status == "completed"
+        assert hb.owner_contact.get_commitment(c_b.id).status == "active"
+
+        # 2. Pre-send cancellation: plan request then cancel before dispatch -> 0 sends!
+        req_cancel = hb.owner_contact.plan_contact_request(
+            kind="commitment_followup", reason="临时取消测试", summary="提醒看体检报告",
+            dedup_key="cancel-test-1", related_commitment_id=c_b.id, now=clock_now[0] + 30,
+        )
+        hb.owner_contact.cancel_request(req_cancel.id, reason="号主临时取消", now=clock_now[0] + 35)
+        res_cancel = await hb.owner_contact.dispatch_request(req_cancel.id, now=clock_now[0] + 40)
+        assert res_cancel.status == "cancelled"
+        assert len(bridge.sent.get("qq", [])) == 0
+
+        # 3. Rebind between plan and dispatch -> pre-send check cancels stale request with 0 sends!
+        req_rebind = hb.owner_contact.plan_contact_request(
+            kind="commitment_followup", reason="换绑前规划", summary="提醒看体检报告",
+            dedup_key="rebind-test-1", related_commitment_id=c_b.id, now=clock_now[0] + 50,
+        )
+        bridge.targets["qq"]["owner_binding"] = "qq-v2"
+        res_rebind = await hb.owner_contact.dispatch_request(req_rebind.id, now=clock_now[0] + 60)
+        assert res_rebind.status == "cancelled" and "换绑" in (res_rebind.unavailable_reason or "")
+        assert len(bridge.sent.get("qq", [])) == 0
+
+        # 4. Uncertain receipt -> next tick MUST recheck original receipt first, NEVER duplicate-send!
+        bridge.next_outcome["qq"] = "uncertain"
+        bridge.recheck_outcome["qq"] = "uncertain"
+        clock_now[0] += 100
+        await hb.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 1
+        assert hb.owner_contact.get_commitment(c_b.id).reminder_count == 0
+        assert hb.owner_contact.status_summary()["uncertain_requests"] == 1
+
+        # Next tick while recheck still uncertain: calls recheck, does NOT send a 2nd message!
+        clock_now[0] += 60
+        await hb.tick(snapshot=_make_snapshot())
+        assert len(bridge.rechecks) == 1
+        assert len(bridge.sent.get("qq", [])) == 1
+
+        # Next tick when recheck verifies delivery: settles to delivered, advances reminder_count to 1, still 1 send!
+        bridge.recheck_outcome["qq"] = "verified"
+        clock_now[0] += 60
+        tick_rechecked = await hb.tick(snapshot=_make_snapshot())
+        assert len(tick_rechecked["owner_contact"]["rechecked"]) == 1
+        assert len(bridge.sent.get("qq", [])) == 1
+        assert hb.owner_contact.get_commitment(c_b.id).reminder_count == 1
+        assert hb.owner_contact.status_summary()["uncertain_requests"] == 0
+
+        # 5. Declined channel -> blocks preferred QQ without leaking to Chat, persists across restart.
+        record_channel_declined(runtime, "qq", reason="号主拒接QQ提醒", now=clock_now[0])
+        hb_restarted = HeartbeatService(runtime, store, clock=lambda: clock_now[0] + 4000)
+        runtime.heartbeat = hb_restarted
+        runtime.owner_contact = hb_restarted.owner_contact
+        hb_restarted.owner_contact.register_channel_bridge(bridge)
+        clock_now[0] += 4000
+        bridge.next_outcome["qq"] = "delivered"
+        tick_decl = await hb_restarted.tick(snapshot=_make_snapshot())
+        assert any(item["status"] == "declined" for item in tick_decl["owner_contact"]["dispatched"])
+        assert len(bridge.sent.get("qq", [])) == 1
+        assert len(bridge.sent.get("chat", [])) == 0
+
+    asyncio.run(scenario())

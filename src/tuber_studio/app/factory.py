@@ -222,6 +222,7 @@ def create_app(
     browsing.schedules.review_ready = runtime.day_review.wake
     runtime.visual_provider = visual
     runtime.tasks = create_task_runtime(runtime, store, browsing)
+    runtime.tasks.owner_contact = runtime.owner_contact
     runtime.backup_rotation = BackupRotation(runtime.store, runtime.plugins.get_registry("backup_store"))
     runtime.history_storage = HistoryStorage(
         runtime.store, runtime.settings.runtime / "studio.sqlite3", runtime.plugins.get_registry("history_storage"),
