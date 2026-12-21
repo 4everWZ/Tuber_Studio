@@ -21,8 +21,13 @@ from ...operations import facade as ops_facade
 from ..skills.control_specs import ARTICLE_SUBMISSION_SPEC, VIDEO_SUBMISSION_SPEC
 from ..social.control_specs import SOCIAL_OWNER_ACTIONS
 from .reasoning import control_specs as reasoning
-from .system_policies import POLICIES as _POLICIES
-from .system_policies import policy_snapshot as _policy_snapshot
+from .system_policies import (
+    POLICIES as _POLICIES,
+    apply_policy_field as _apply_policy_field,
+    clear_system_overrides as _clear_system_overrides,
+    policy_snapshot as _policy_snapshot,
+    system_active_overrides as _system_active_overrides,
+)
 
 try:
     from ...persona.control_specs import active_persona_overrides as _active_persona_overrides
@@ -863,27 +868,24 @@ class SystemControlProvider:
         return list(ops)
 
     def read_snapshot(self, runtime: Any, *, scope: ControlScope = "persistent") -> dict[str, Any]:
-        del scope
         return {
             "system.health": _health_summary(runtime),
             "system.plugins": _sanitized_plugins_summary(runtime),
             **reasoning.snapshot(runtime),
-            **_policy_snapshot(runtime),
+            **_policy_snapshot(runtime, scope=scope),
         }
 
     def scope_snapshot(self, runtime: Any, *, scope: ControlScope = "persistent") -> dict[str, Any]:
         """Configuration drift excludes transient health counters and connection probes."""
-        del scope
         plugins = _sanitized_plugins_summary(runtime)
         return {
             **reasoning.snapshot(runtime),
-            **_policy_snapshot(runtime),
+            **_policy_snapshot(runtime, scope=scope),
             "plugins": [(item["domain"], item["id"], item["version"]) for item in plugins["plugins"]],
             "enabled": [(item["domain"], item["plugin_id"], item["enabled"]) for item in plugins["health"]],
         }
 
     def read_value(self, runtime: Any, target: str, *, scope: ControlScope = "persistent") -> Any:
-        del scope
         spec = _SPEC_BY_TARGET.get(target)
         if spec is None:
             raise ValueError(f"未知系统控制项：{target}")
@@ -894,7 +896,7 @@ class SystemControlProvider:
         if spec in reasoning.REASONING_CONTROL_SPECS:
             return reasoning.snapshot(runtime)[target]
         if spec.risk_tier != "T2" and (spec.read_only or any(spec in specs for specs in _POLICIES.values())):
-            return _policy_snapshot(runtime).get(target)
+            return _policy_snapshot(runtime, scope=scope).get(target)
         if target == "system.plugin_toggle":
             summary = _sanitized_plugins_summary(runtime)
             return {
@@ -972,17 +974,14 @@ class SystemControlProvider:
                 if scope not in spec.allowed_scopes:
                     raise ValueError(f"「{spec.title}」不支持作用域 {scope}")
                 field = spec.model_binding.split(".", 1)[1]
-                updated = getattr(runtime, service_name).configure_policy({field: op.value})
-                return getattr(updated, field)
+                return _apply_policy_field(runtime, service_name, field, op.value, scope=scope)
         raise ValueError(f"「{spec.title}」为只读系统状态，不可修改")
 
     async def clear_overrides(self, runtime: Any) -> dict[str, Any]:
-        del runtime
-        return {"active": False, "count": 0, "overrides": {}}
+        return _clear_system_overrides(runtime)
 
     def active_overrides(self, runtime: Any) -> dict[str, Any]:
-        del runtime
-        return {"active": False, "count": 0, "overrides": {}}
+        return _system_active_overrides(runtime)
 
     def internal_only_fields(self) -> dict[str, str]:
         return {}

@@ -4,8 +4,9 @@ import asyncio
 import time
 from uuid import uuid4
 
-from ...core.social import Batch, SessionExpired, Webhook
+from ...core.social import Batch, SessionExpired, VerifiedDirectMessageEvent, Webhook
 from .accounts import caps
+from .approvals import is_approval_code_text
 from .identity import has_owner_challenge
 from .threads import inbound_reason
 
@@ -23,7 +24,13 @@ class Inbox:
                 )
                 self.current(a)
                 if 200 <= reply.status < 300:
-                    self.ingest(a, reply.events)
+                    callbacks = [ev for ev in reply.events if ev.kind == "callback"]
+                    regular = [ev for ev in reply.events if ev.kind != "callback"]
+                    if regular:
+                        self.ingest(a, regular)
+                    for cb in callbacks:
+                        fresh = self.connected(key)
+                        await self.handle_approval_callback(fresh, cb)
                 return reply
             except SessionExpired:
                 self.current(a)
@@ -42,7 +49,12 @@ class Inbox:
                     key, "poll", session, self.secrets.read(a["cursor"], ""), model=Batch
                 )
                 self.current(a)
-                self.ingest(a, result.events, result.cursor, session)
+                callbacks = [ev for ev in result.events if ev.kind == "callback"]
+                regular = [ev for ev in result.events if ev.kind != "callback"]
+                self.ingest(a, regular, result.cursor, session)
+                for cb in callbacks:
+                    fresh = self.connected(key)
+                    await self.handle_approval_callback(fresh, cb)
             except SessionExpired:
                 self.current(a)
                 self.revoke(key)
@@ -60,8 +72,11 @@ class Inbox:
             self.revoke(channel)
             return
         observations = []
+        verified_dms = []
         with self.store._lock, self.store.db as db:
             for e in events:
+                if e.kind == "callback":
+                    continue
                 if e.kind == "message" and e.sender == a["account_id"]:
                     continue
                 t = self.find_or_create(db, a, e.scope, e.peer)
@@ -84,10 +99,14 @@ class Inbox:
                     if e.kind == "left" and e.scope == "direct" and e.peer == a["owner"]:
                         access = caps(a)
                         access.owner_commands = False
+                        access.approval_confirmations = False
+                        access.incoming_calls = False
                         db.execute(
                             "UPDATE social_accounts SET owner='',binding='',epoch=?,policy=? WHERE channel=?",
                             (uuid4().hex, access.model_dump_json(), channel),
                         )
+                        self._revoke_channel_overrides(db, channel)
+                        self._revoke_channel_approvals(db, channel, "号主已离开私聊")
                 elif e.conversational and not reason and not e.voice and has_owner_challenge(e.text):
                     ok = self.prove(db, t, a, e)
                     state, reason, text = (
@@ -98,6 +117,7 @@ class Inbox:
                 if e.conversational and not reason and e.name and e.scope == "direct":
                     db.execute("UPDATE social_threads SET name=? WHERE id=?", (e.name, t["id"]))
                 mid = uuid4().hex
+                event_at = e.at or time.time()
                 db.execute(
                     """INSERT INTO social_messages(id,thread,direction,wire_id,sender,name,text,at,
                    mentioned,forwarded,quote,state,reason,context,grant,voice,source_kind)
@@ -109,7 +129,7 @@ class Inbox:
                         e.sender,
                         e.name if e.conversational else "",
                         text,
-                        e.at or time.time(),
+                        event_at,
                         e.mentioned,
                         e.forwarded,
                         e.quote,
@@ -123,6 +143,33 @@ class Inbox:
                 )
                 if state == "received" and not e.voice:
                     observations.append((e, mid))
+                    if (
+                        e.scope == "direct"
+                        and a["owner"]
+                        and a["binding"]
+                        and e.sender == a["owner"]
+                        and t["peer"] == a["owner"]
+                    ):
+                        verified_dms.append(
+                            VerifiedDirectMessageEvent(
+                                event_id=mid,
+                                wire_id=e.id,
+                                channel=channel,
+                                platform=a["platform"],
+                                account_id=a["account_id"],
+                                scope_key=a["scope_key"],
+                                thread_id=t["id"],
+                                owner_uid=a["owner"],
+                                binding=a["binding"],
+                                epoch=a["epoch"],
+                                text=text,
+                                voice=False,
+                                quoted=bool(e.quote),
+                                forwarded=bool(e.forwarded),
+                                at=event_at,
+                                is_approval_response=is_approval_code_text(text),
+                            )
+                        )
                 a = self.account(channel)
             db.execute(
                 "UPDATE social_accounts SET last_sync=?,reason='' WHERE channel=?", (time.time(), channel)
@@ -134,6 +181,10 @@ class Inbox:
                 )
         for e, mid in observations:
             self.observe_incoming(a, mid, e.scope, e.sender, e.name, e.text)
+        owners = self.owner_endpoints(self.runtime.character)
+        for dm_event in verified_dms:
+            if owners.get((dm_event.platform, dm_event.owner_uid)) == dm_event.binding:
+                self._emit_verified_dm(dm_event)
         self.wake.set()
 
     def observe_incoming(self, a, mid, scope, sender, name, text):
@@ -144,18 +195,38 @@ class Inbox:
         )
 
     def pending(self):
-        return self.store.all(
-            """SELECT m.id,m.thread,t.channel,
-            (m.voice AND m.text='') AS needs_transcription,
-            (NOT m.voice AND json_extract(a.policy,'$.owner_commands') AND t.scope='direct' AND m.sender=a.owner) AS is_owner_turn
+        rows = self.store.all(
+            """SELECT m.id,m.thread,t.channel,m.voice,m.text,m.sender,t.scope,a.owner,
+            (m.voice AND m.text='') AS needs_transcription
             FROM social_messages m
             JOIN social_threads t ON t.id=m.thread JOIN social_accounts a USING(channel,account_id,scope_key)
             WHERE m.state='received' AND m.direction='in' AND a.state='connected' AND a.scope_key=?
-            AND ((m.voice AND m.text='') OR json_extract(a.policy,'$.mode') IN ('auto','draft') OR
-                (NOT m.voice AND json_extract(a.policy,'$.owner_commands') AND t.scope='direct' AND m.sender=a.owner))
             ORDER BY m.rowid""",
             (self.scope_key(),),
         )
+        effective = self.effective_policy().channels
+        result = []
+        for row in rows:
+            access = effective.get(row["channel"])
+            if not access:
+                continue
+            is_owner_dm = bool(not row["voice"] and row["scope"] == "direct" and row["owner"] and row["sender"] == row["owner"])
+            is_owner_turn = bool(
+                is_owner_dm and (
+                    access.owner_commands
+                    or (access.approval_confirmations and is_approval_code_text(row["text"]))
+                    or is_approval_code_text(row["text"])
+                )
+            )
+            if row["needs_transcription"] or access.mode in ("auto", "draft") or is_owner_turn:
+                result.append({
+                    "id": row["id"],
+                    "thread": row["thread"],
+                    "channel": row["channel"],
+                    "needs_transcription": row["needs_transcription"],
+                    "is_owner_turn": is_owner_turn,
+                })
+        return result
 
     async def process(self, mid, *, transcription_only=False):
         m = self.message(mid)
@@ -168,18 +239,22 @@ class Inbox:
             if self.guard_key(t, a) != m["grant"]:
                 self.mark(mid, "blocked", "身份或会话权限已变化")
                 return
+            if not m["voice"] and is_approval_code_text(m["text"]):
+                if await self.try_approval_code(t, a, m):
+                    return
             if m["at"] < a["granted_at"]:
                 self.mark(mid, "manual", "授权前的历史消息，未自动处理")
                 return
+            effective_access, _ = self.effective_access(a)
             if m["voice"] and not m["text"]:
                 await self.transcribe_incoming(t, a, m)
                 m = self.message(mid)
-                if transcription_only and caps(a).mode != "manual":
+                if transcription_only and effective_access.mode != "manual":
                     self.mark(mid, "received")
                     return
             if not m["voice"] and await self.try_command(t, a, m):
                 return
-            if caps(a).mode == "manual":
+            if effective_access.mode == "manual":
                 self.mark(mid, "manual", "等待手动处理")
                 return
             try:

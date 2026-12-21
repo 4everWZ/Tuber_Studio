@@ -23,8 +23,9 @@
 
 控制目录、临时覆盖查询及清理、控制批次确认、撤销、更新通知均可独立注册与运行，无需初始化 Chat、对话会话或转录表。获验证身份的社交号主命令和 Chat 通过同一个运行时服务校验并执行可写 T0 控制。工作台领域接口继续使用所属域的模型和服务，成功写入后由控制更新流通知其他入口回读，未通过校验及只读查询不产生配置更新。
 
-- `POST /api/v1/control/previews/{request_id}` 使用 `ControlBatch` 生成并持久化预览；`POST .../confirm` 选择执行项，可切换预览明确允许的 `persistent` 与 `session` 作用域。两个作用域分别记录乐观并发快照。确认前复核号主授权代次与角色、账号；重复确认同一选项返回原回执。
-- `POST .../refresh` 刷新当前授权范围内的预览，`POST .../cancel` 作废预览。旧版未持有独立授权绑定的未执行预览须重新提出。已执行及取消状态持久保存，普通 Chat 记录读取这些状态，即使经另一入口完成也能显示最终结果。
+- `POST /api/v1/control/previews/{request_id}` 使用 `ControlBatch` 生成并持久化预览（含 `expires_at` 时效与 `preview_version` 预览版本）；`GET /api/v1/control/approvals` 与 `GET /api/v1/control/approvals/{request_id}` 返回与工坊 Chat 确认胶囊及外部渠道（Telegram 按钮、QQ/微信确认码）一致的操作、目标、风险、时效、作用域和派发状态；`POST .../confirm` 选择执行项，可切换预览明确允许的 `persistent` 与 `session` 作用域。两个作用域分别记录乐观并发快照。确认前复核号主授权代次、时效、预览版本、角色与账号；并发双击、过期按钮、转发/引用确认码及群聊均不能执行，重复确认不产生二次写入。外部授权渠道仅可确认非 T2 的待批预览，T2 保持工作台专用入口。
+- `POST .../refresh` 刷新当前授权范围内的预览并更新 `preview_version` 与时效（使旧按钮/旧确认码失效），`POST .../cancel` 作废预览。旧版未持有独立授权绑定的未执行预览须重新提出。已执行、过期及取消状态持久保存，普通 Chat 记录读取这些状态，即使经另一入口（含已授权外部渠道）完成也能显示最终结果。
+- `system.social.preferred_contact_channel` 为可写 T0 字段，支持 `persistent` 与 `session` 作用域；系统域临时覆盖统一接入 `SocialService` 的有时效覆盖表，并经 `GET /api/v1/control/overrides` 与 `DELETE /api/v1/control/overrides/system` 读写与清理。
 - 会话覆盖的撤销绑定原授权代次、覆盖创建时间及排班编号；原场次结束后即使新场次恰好使用相同设置，也不能沿用旧撤销授权。持久设置仍按当前账号、角色与已执行字段的实际值核验漂移。
 - 工作台控制流与原 Chat 回执流分开，控制流恢复连接时刷新设置。旧 Chat 事件流仍供兼容读取，客户端对同一控制更新只通过一个 SSE 入口刷新。
 

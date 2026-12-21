@@ -69,7 +69,10 @@ class ControlAuditStore:
             self.db.execute("ALTER TABLE control_audit ADD COLUMN context_json TEXT")
         existing = {row[1] for row in self.db.execute("PRAGMA table_info(control_pending_previews)")}
         for name, definition in (
-            ("binding_json", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'pending'"), ("resolution_json", "TEXT"),
+            ("binding_json", "TEXT"),
+            ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("resolution_json", "TEXT"),
+            ("expires_at", "REAL"),
         ):
             if name not in existing:
                 self.db.execute(f"ALTER TABLE control_pending_previews ADD COLUMN {name} {definition}")
@@ -193,14 +196,29 @@ class ControlAuditStore:
         ).fetchall()
         return [_decode_row(row) for row in rows]
 
-    def save_pending_preview(self, request_id: str, batch_payload: dict[str, Any], *, binding: dict | None = None) -> None:
+    def save_pending_preview(
+        self,
+        request_id: str,
+        batch_payload: dict[str, Any],
+        *,
+        binding: dict | None = None,
+        expires_at: float | None = None,
+    ) -> None:
         """Persist a compiled T1 batch pending confirmation keyed by request_id."""
         with self.db:
             self.db.execute(
-                "INSERT INTO control_pending_previews(request_id,batch_json,created_at,binding_json) VALUES(?,?,?,?) "
-                "ON CONFLICT(request_id) DO UPDATE SET batch_json=excluded.batch_json,binding_json=excluded.binding_json "
+                "INSERT INTO control_pending_previews(request_id,batch_json,created_at,binding_json,expires_at) "
+                "VALUES(?,?,?,?,?) "
+                "ON CONFLICT(request_id) DO UPDATE SET batch_json=excluded.batch_json,"
+                "binding_json=excluded.binding_json,expires_at=excluded.expires_at "
                 "WHERE control_pending_previews.status='pending'",
-                (str(request_id), dump(batch_payload), time.time(), dump(binding) if binding is not None else None),
+                (
+                    str(request_id),
+                    dump(batch_payload),
+                    time.time(),
+                    dump(binding) if binding is not None else None,
+                    float(expires_at) if expires_at is not None else None,
+                ),
             )
 
     def get_pending_preview(self, request_id: str) -> dict[str, Any] | None:
@@ -216,11 +234,32 @@ class ControlAuditStore:
         if row is None:
             return None
         return {
+            "request_id": row["request_id"],
             "batch": json.loads(row["batch_json"]),
             "binding": json.loads(row["binding_json"]) if row["binding_json"] else None,
             "status": row["status"],
             "resolution": json.loads(row["resolution_json"]) if row["resolution_json"] else None,
+            "created_at": float(row["created_at"]),
+            "expires_at": float(row["expires_at"]) if row["expires_at"] is not None else None,
         }
+
+    def list_preview_records(self, *, limit: int = 30) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM control_pending_previews ORDER BY created_at DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [
+            {
+                "request_id": row["request_id"],
+                "batch": json.loads(row["batch_json"]),
+                "binding": json.loads(row["binding_json"]) if row["binding_json"] else None,
+                "status": row["status"],
+                "resolution": json.loads(row["resolution_json"]) if row["resolution_json"] else None,
+                "created_at": float(row["created_at"]),
+                "expires_at": float(row["expires_at"]) if row["expires_at"] is not None else None,
+            }
+            for row in rows
+        ]
 
     def resolve_preview(self, request_id: str, status: str, resolution: dict | None = None) -> None:
         with self.db:

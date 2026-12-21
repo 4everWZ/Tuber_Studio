@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 
-from ...core.social import SessionExpired, VoiceInput
+from ...core.social import SessionExpired, VerifiedDirectMessageEvent, VoiceInput
 from ...infra.inference.omni_asr import OmniAsrClient
 from ...infra.media.social_voice import encode_voice, for_transcription
 from .accounts import caps
@@ -125,3 +125,31 @@ class VoiceMessages:
         ).rowcount:
             raise ValueError("语音收件状态已变化")
         self.observe_incoming(a, m["id"], t["scope"], m["sender"], m["name"], transcript)
+        if (
+            t["scope"] == "direct"
+            and a["owner"]
+            and a["binding"]
+            and m["sender"] == a["owner"]
+            and t["peer"] == a["owner"]
+            and self.owner_endpoints(self.runtime.character).get((a["platform"], a["owner"])) == a["binding"]
+        ):
+            self._emit_verified_dm(
+                VerifiedDirectMessageEvent(
+                    event_id=m["id"],
+                    wire_id=m["wire_id"],
+                    channel=a["channel"],
+                    platform=a["platform"],
+                    account_id=a["account_id"],
+                    scope_key=a["scope_key"],
+                    thread_id=t["id"],
+                    owner_uid=a["owner"],
+                    binding=a["binding"],
+                    epoch=a["epoch"],
+                    text=transcript,
+                    voice=True,
+                    quoted=bool(m["quote"]),
+                    forwarded=bool(m["forwarded"]),
+                    at=float(m["at"]),
+                    is_approval_response=False,
+                )
+            )

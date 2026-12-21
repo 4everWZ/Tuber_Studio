@@ -43,12 +43,64 @@ def install(store):
             message TEXT PRIMARY KEY REFERENCES social_messages(id) ON DELETE CASCADE,
             stamp TEXT NOT NULL, nonce TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS social_policy_settings(
+            scope_key TEXT PRIMARY KEY,
+            preferred_contact_channel TEXT NOT NULL DEFAULT '',
+            studio_incoming_calls INTEGER NOT NULL DEFAULT 0,
+            revision INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS social_permission_overrides(
+            id TEXT PRIMARY KEY,
+            scope_key TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT '',
+            account_id TEXT NOT NULL DEFAULT '',
+            owner_uid TEXT NOT NULL DEFAULT '',
+            binding TEXT NOT NULL DEFAULT '',
+            overrides_json TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL,
+            revoked_at REAL
+        );
+        CREATE INDEX IF NOT EXISTS social_overrides_lookup
+            ON social_permission_overrides(scope_key, channel, revoked_at, expires_at);
+        CREATE TABLE IF NOT EXISTS social_approval_grants(
+            id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            owner_uid TEXT NOT NULL,
+            binding TEXT NOT NULL,
+            account_epoch TEXT NOT NULL,
+            preview_version TEXT NOT NULL,
+            optimistic_scope_hash TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            selected_op_ids_json TEXT NOT NULL,
+            approve_code_hash TEXT NOT NULL DEFAULT '',
+            cancel_code_hash TEXT NOT NULL DEFAULT '',
+            approve_token_hash TEXT NOT NULL DEFAULT '',
+            cancel_token_hash TEXT NOT NULL DEFAULT '',
+            dispatch_message_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'pending',
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL,
+            resolved_at REAL,
+            resolution_reason TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS social_approvals_lookup
+            ON social_approval_grants(request_id, scope_key, state);
+        CREATE INDEX IF NOT EXISTS social_approvals_channel
+            ON social_approval_grants(channel, thread_id, state, expires_at);
         CREATE INDEX IF NOT EXISTS social_messages_state ON social_messages(state,thread);
         CREATE INDEX IF NOT EXISTS social_timeline ON social_messages(thread);
         CREATE INDEX IF NOT EXISTS social_replies ON social_messages(thread,reply_to,state);
         CREATE INDEX IF NOT EXISTS social_endpoints ON social_threads(scope_key,person_id);
         UPDATE social_messages SET state='uncertain',reason='进程中断，只能核对原提交' WHERE state='sending';
         UPDATE social_messages SET state='blocked',reason='处理已中断，请人工核对' WHERE state='processing';
+        UPDATE social_approval_grants SET state='revoked',resolution_reason='进程中断，原外部确认已失效' WHERE state='processing';
         """)
         if "timeline_revision" not in {row[1] for row in store.db.execute("PRAGMA table_info(social_threads)")}:
             store.db.execute("ALTER TABLE social_threads ADD COLUMN timeline_revision INTEGER NOT NULL DEFAULT 0")

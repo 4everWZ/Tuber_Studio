@@ -60,7 +60,7 @@ class Outbox:
         ):
             raise ValueError("请使用已核验的委派回执")
 
-    def outbound(self, t, a, mid, body, m, *, voice=None):
+    def outbound(self, t, a, mid, body, m, *, voice=None, buttons=None):
         return Outbound(
             id=mid,
             scope=t["scope"],
@@ -72,6 +72,7 @@ class Outbox:
             context=self.secrets.read(m["context"], {}) if m else {},
             image=self.image_for_send(t, a, body),
             voice=voice,
+            buttons=buttons or [],
         )
 
     def check_draft(self, t, a, body):
@@ -115,7 +116,18 @@ class Outbox:
         )
         return row["state"] if row else "uncertain"
 
-    async def send(self, key, body, *, automatic=False, owner_grant=None):
+    async def send(
+        self,
+        key,
+        body,
+        *,
+        automatic=False,
+        owner_grant=None,
+        proactive_grant=None,
+        proactive_meta=None,
+        buttons=None,
+        owner_approval_dispatch=False,
+    ):
         async with self.outgoing[key]:
             t, a = self.conversation(key)
             def verify_notice():
@@ -124,6 +136,32 @@ class Outbox:
                     or self.notice_targets(self.runtime.character).get(a["channel"]) != owner_grant
                 ):
                     raise ValueError("私人通知授权已变化")
+                if proactive_grant is not None:
+                    expected_binding, expected_epoch, expires_at = proactive_grant
+                    media_kind = "voice" if body.voice else ("image" if body.meme_id else "")
+                    if body.meme_id:
+                        item = self.runtime.pets.catalog.get(self.runtime.character["id"], body.meme_id)
+                        if item and item.get("mime") == "image/gif":
+                            media_kind = "gif"
+                    self.check_owner_action(
+                        channel=a["channel"],
+                        permission="proactive_chat",
+                        thread_id=t["id"],
+                        owner_uid=t["peer"],
+                        binding=expected_binding,
+                        epoch=expected_epoch,
+                        media=media_kind,
+                        expires_at=expires_at,
+                    )
+                if owner_approval_dispatch:
+                    self.check_owner_action(
+                        channel=a["channel"],
+                        permission="high_risk_confirmation",
+                        thread_id=t["id"],
+                        owner_uid=t["peer"],
+                        binding=a["binding"],
+                        epoch=a["epoch"],
+                    )
 
             verify_notice()
             # Keep the request hash of text-only submissions from previous versions.
@@ -141,6 +179,8 @@ class Outbox:
             m = self.source(t, a, body.reply_to) if body.reply_to else None
             if not m and "proactive_" + t["scope"] not in allowed:
                 raise ValueError("该账号未获准主动联系")
+            if buttons and "inline_buttons" not in allowed:
+                raise ValueError("该渠道未授权交互按钮能力")
             if body.quote and (not m or "quote" not in allowed):
                 raise ValueError("此处不能引用原消息")
             if body.mention and (
@@ -172,14 +212,22 @@ class Outbox:
                             WHERE id=? AND state='draft'""", (draft["id"],)
                         )
                     raise
-            packet = self.outbound(t, a, mid, body, m, voice=voice)
+            packet = self.outbound(t, a, mid, body, m, voice=voice, buttons=buttons)
             if target:
                 self.authorize(t, a, automatic=automatic, epoch=epoch)
                 self.check_original(t, a, m, draft)
                 self.verify_voice(t, a, packet, target)
                 if draft:
                     self.check_draft(t, a, body)
-            audit = draft["audit"] if draft else dump({"meme_id": body.meme_id}) if body.meme_id else ""
+            if draft:
+                audit = draft["audit"]
+            else:
+                audit_dict = {}
+                if body.meme_id:
+                    audit_dict["meme_id"] = body.meme_id
+                if proactive_meta:
+                    audit_dict["proactive"] = proactive_meta
+                audit = dump(audit_dict) if audit_dict else ""
             session = self.secrets.read(a["token"])
             snapshot = packet.model_dump()
             self.store.execute(

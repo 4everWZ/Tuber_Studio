@@ -39,6 +39,7 @@ def system_policy_specs(
     *,
     settings_href: str = "#settings",
     writable_fields: frozenset[str] = frozenset(),
+    session_fields: frozenset[str] = frozenset(),
 ) -> tuple[ControlFieldSpec, ...]:
     """Describe a workbench policy, allowing explicitly selected non-T2 fields to be edited."""
     return tuple(
@@ -48,7 +49,7 @@ def system_policy_specs(
             title=title,
             value_schema=TypeAdapter(model.model_fields[name].rebuild_annotation()).json_schema(),
             model_binding=f"{model.__name__}.{name}",
-            allowed_scopes=["persistent"],
+            allowed_scopes=["persistent", "session"] if (name in session_fields and risk != "T2") else ["persistent"],
             risk_tier=risk,
             read_only=name not in writable_fields or risk == "T2",
             settings_href=settings_href,
@@ -115,10 +116,32 @@ class ControlPlanPreview(StrictModel):
     schedule_ref: dict[str, Any] | None = None
     max_risk_tier: RiskTier = "T0"
     optimistic_scope_hash: str = Field(default="", max_length=128)
+    preview_version: str = Field(default="", max_length=128)
+    expires_at: float | None = None
     executable_ops: list[ControlOp] = Field(default_factory=list)
     diffs: list[ControlDiffItem] = Field(default_factory=list)
     blocked_t2_ops: list[BlockedT2Item] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class ControlApprovalSummary(StrictModel):
+    """Canonical approval payload shared across Studio Chat, workbench UI, and authorized external channels."""
+
+    request_id: str = Field(min_length=1, max_length=160)
+    status: Literal["pending", "applied", "cancelled", "expired"]
+    scope: ControlScope
+    scope_source: Literal["explicit", "inferred"] = "explicit"
+    dual_scope: bool = False
+    max_risk_tier: RiskTier = "T1"
+    optimistic_scope_hash: str = Field(default="", max_length=128)
+    preview_version: str = Field(default="", max_length=128)
+    expires_at: float | None = None
+    created_at: float = 0.0
+    diffs: list[ControlDiffItem] = Field(default_factory=list)
+    blocked_t2_ops: list[BlockedT2Item] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    executable_op_ids: list[str] = Field(default_factory=list)
+    resolved_by: dict[str, Any] | None = None
 
 
 class ControlExecutionReceipt(StrictModel):

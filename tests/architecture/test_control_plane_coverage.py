@@ -148,7 +148,11 @@ _PROTECTED_TARGETS = {
         "system.video.submit": StageOrPublishVideoArgs.__name__,
         "system.cache.clear": None,
         "system.social.channels": "SocialPolicy.channels",
+        "system.social.studio_incoming_calls": "SocialPolicy.studio_incoming_calls",
         "system.social.owner_commands": "SocialAccess.owner_commands",
+        "system.social.approval_confirmations": "SocialAccess.approval_confirmations",
+        "system.social.proactive_media": "SocialAccess.proactive_media",
+        "system.social.incoming_calls": "SocialAccess.incoming_calls",
         "system.social.mode": "SocialAccess.mode",
         "system.social.capabilities": "SocialAccess.capabilities",
         "system.social.login": None,
@@ -157,6 +161,8 @@ _PROTECTED_TARGETS = {
         "system.social.link": None,
         "system.social.share": None,
         "system.social.send": None,
+        "system.social.override": None,
+        "system.social.approval_dispatch": None,
         "system.replay.cleanup": None,
         "system.replay.protect": None,
         "system.provider_credentials": None,
@@ -276,8 +282,14 @@ def test_control_plane_model_field_coverage(coverage: DomainCoverageSpec) -> Non
                     "VideoProductionPolicy.default_narration_speed",
                     "ReasoningPolicy.chat_effort",
                     "ReasoningPolicy.subagent_effort",
+                    "SocialPolicy.preferred_contact_channel",
                 })
-                assert spec.allowed_scopes == ["persistent"]
+                expected_scopes = (
+                    ["persistent", "session"]
+                    if binding_key == "SocialPolicy.preferred_contact_channel"
+                    else ["persistent"]
+                )
+                assert spec.allowed_scopes == expected_scopes
                 assert spec.value_schema == TypeAdapter(model_cls.model_fields[field_name].rebuild_annotation()).json_schema()
             if spec is None and binding_key not in internal_only:
                 uncovered.append(binding_key)

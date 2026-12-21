@@ -24,12 +24,17 @@ class SocialHTTP:
         headers: dict | None = None,
         params: dict | None = None,
         data: dict | None = None,
+        form: dict | None = None,
+        files: dict | None = None,
         timeout: float = 10,
         before_send: Callable[[], None] | None = None,
     ) -> tuple[int, dict]:
         # The iLink status URL contains the QR ticket and sometimes a PIN.
         # The transport API avoids client-level URL logging and redirect handling.
-        request = httpx.Request(method, url, headers=headers, params=params, json=data)
+        if form is not None or files is not None:
+            request = httpx.Request(method, url, headers=headers, params=params, data=form, files=files)
+        else:
+            request = httpx.Request(method, url, headers=headers, params=params, json=data)
         async with self.transport or httpx.AsyncHTTPTransport(trust_env=False) as transport:
             if before_send is not None:
                 before_send()

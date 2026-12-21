@@ -1276,6 +1276,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/control/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Control Approvals */
+        get: operations["list_control_approvals_api_v1_control_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/control/approvals/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Control Approval */
+        get: operations["get_control_approval_api_v1_control_approvals__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/control/audit/{batch_id}/undo": {
         parameters: {
             query?: never;
@@ -4800,6 +4834,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/operations/social/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Social Approval Dispatches */
+        get: operations["social_approval_dispatches_api_v1_operations_social_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/approvals/{request_id}/dispatch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Dispatch Approval */
+        post: operations["social_dispatch_approval_api_v1_operations_social_approvals__request_id__dispatch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations/social/channels/{channel}/login": {
         parameters: {
             query?: never;
@@ -5049,6 +5117,58 @@ export interface paths {
         get?: never;
         /** Social Share Message */
         put: operations["social_share_message_api_v1_operations_social_messages__key__sharing_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Social Add Override */
+        post: operations["social_add_override_api_v1_operations_social_overrides_post"];
+        /** Social Clear Overrides */
+        delete: operations["social_clear_overrides_api_v1_operations_social_overrides_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/overrides/{override_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Social Revoke Override */
+        delete: operations["social_revoke_override_api_v1_operations_social_overrides__override_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/social/owner-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Social Owner Authorization */
+        get: operations["social_owner_authorization_api_v1_operations_social_owner_authorization_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -8595,6 +8715,64 @@ export interface components {
             /** Winner Job Id */
             winner_job_id: string;
         };
+        /** ExternalApprovalDispatch */
+        ExternalApprovalDispatch: {
+            /** Channel */
+            channel: string;
+            /**
+             * Created At
+             * @default 0
+             */
+            created_at: number;
+            /**
+             * Delivery Method
+             * @enum {string}
+             */
+            delivery_method: "inline_buttons" | "reply_code";
+            /**
+             * Delivery State
+             * @enum {string}
+             */
+            delivery_state: "verified" | "accepted" | "uncertain" | "rejected";
+            /** Expires At */
+            expires_at: number;
+            /** Grant Id */
+            grant_id: string;
+            /** Owner Uid */
+            owner_uid: string;
+            /** Preview Version */
+            preview_version: string;
+            /** Request Id */
+            request_id: string;
+            /**
+             * Resolution Reason
+             * @default
+             */
+            resolution_reason: string;
+            /** Resolved At */
+            resolved_at?: number | null;
+            /**
+             * State
+             * @default pending
+             * @enum {string}
+             */
+            state: "pending" | "consumed" | "cancelled" | "expired" | "revoked";
+            /** Thread Id */
+            thread_id: string;
+        };
+        /** ExternalApprovalDispatchRequest */
+        ExternalApprovalDispatchRequest: {
+            /**
+             * Channel
+             * @default
+             */
+            channel: string;
+            /**
+             * Ttl Seconds
+             * @default 600
+             */
+            ttl_seconds: number;
+        };
         /** Factor */
         Factor: {
             /** Id */
@@ -10549,6 +10727,169 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** OwnerAuthorizationView */
+        OwnerAuthorizationView: {
+            /** Account Id */
+            account_id: string;
+            /** Channels */
+            channels?: components["schemas"]["OwnerChannelGrant"][];
+            /** Character Id */
+            character_id: string;
+            /** Character Version */
+            character_version: string;
+            /**
+             * Emergency
+             * @default false
+             */
+            emergency: boolean;
+            /**
+             * Preferred Contact Channel
+             * @default
+             */
+            preferred_contact_channel: string;
+            /** Scope Key */
+            scope_key: string;
+            /**
+             * Studio Incoming Calls
+             * @default false
+             */
+            studio_incoming_calls: boolean;
+        };
+        /** OwnerChannelGrant */
+        OwnerChannelGrant: {
+            /**
+             * Account Id
+             * @default
+             */
+            account_id: string;
+            /**
+             * Binding
+             * @default
+             */
+            binding: string;
+            /** Capabilities */
+            capabilities?: string[];
+            /** Channel */
+            channel: string;
+            /** Connected */
+            connected: boolean;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Epoch
+             * @default
+             */
+            epoch: string;
+            /**
+             * Mode
+             * @default manual
+             * @enum {string}
+             */
+            mode: "manual" | "draft" | "auto";
+            /**
+             * Override Active
+             * @default false
+             */
+            override_active: boolean;
+            /** Override Expires At */
+            override_expires_at?: number | null;
+            /**
+             * Owner Uid
+             * @default
+             */
+            owner_uid: string;
+            permissions?: components["schemas"]["OwnerChannelPermissions"];
+            /** Platform */
+            platform: string;
+            /**
+             * Thread Id
+             * @default
+             */
+            thread_id: string;
+        };
+        /** OwnerChannelPermissions */
+        OwnerChannelPermissions: {
+            /**
+             * Chat
+             * @default false
+             */
+            chat: boolean;
+            /**
+             * Delegation
+             * @default false
+             */
+            delegation: boolean;
+            /**
+             * Gif Send
+             * @default false
+             */
+            gif_send: boolean;
+            /**
+             * Group Chat
+             * @default false
+             */
+            group_chat: boolean;
+            /**
+             * High Risk Confirmation
+             * @default false
+             */
+            high_risk_confirmation: boolean;
+            /**
+             * Image Send
+             * @default false
+             */
+            image_send: boolean;
+            /**
+             * Incoming Calls
+             * @default false
+             */
+            incoming_calls: boolean;
+            /**
+             * Inline Buttons
+             * @default false
+             */
+            inline_buttons: boolean;
+            /**
+             * Media
+             * @default false
+             */
+            media: boolean;
+            /**
+             * Mention Send
+             * @default false
+             */
+            mention_send: boolean;
+            /**
+             * Mentions
+             * @default false
+             */
+            mentions: boolean;
+            /**
+             * Proactive Chat
+             * @default false
+             */
+            proactive_chat: boolean;
+            /**
+             * Quote
+             * @default false
+             */
+            quote: boolean;
+            /**
+             * Realtime Call
+             * @default false
+             */
+            realtime_call: boolean;
+            /**
+             * Voice Receive
+             * @default false
+             */
+            voice_receive: boolean;
+            /**
+             * Voice Send
+             * @default false
+             */
+            voice_send: boolean;
+        };
         /**
          * OwnerExperience
          * @description A private, verifiable fact. Source IDs are for Studio inspection only.
@@ -11492,8 +11833,18 @@ export interface components {
         };
         /** SocialAccess */
         SocialAccess: {
+            /**
+             * Approval Confirmations
+             * @default false
+             */
+            approval_confirmations: boolean;
             /** Capabilities */
             capabilities?: string[];
+            /**
+             * Incoming Calls
+             * @default false
+             */
+            incoming_calls: boolean;
             /**
              * Mode
              * @default manual
@@ -11505,6 +11856,11 @@ export interface components {
              * @default false
              */
             owner_commands: boolean;
+            /**
+             * Proactive Media
+             * @default false
+             */
+            proactive_media: boolean;
         };
         /** SocialAccount */
         SocialAccount: {
@@ -11688,6 +12044,23 @@ export interface components {
              */
             voice: boolean;
         };
+        /** SocialOverrideValues */
+        SocialOverrideValues: {
+            /** Approval Confirmations */
+            approval_confirmations?: boolean | null;
+            /** Incoming Calls */
+            incoming_calls?: boolean | null;
+            /** Mode */
+            mode?: ("manual" | "draft") | null;
+            /** Owner Commands */
+            owner_commands?: boolean | null;
+            /** Preferred Contact Channel */
+            preferred_contact_channel?: string | null;
+            /** Proactive Media */
+            proactive_media?: boolean | null;
+            /** Studio Incoming Calls */
+            studio_incoming_calls?: boolean | null;
+        };
         /** SocialOverview */
         SocialOverview: {
             /** Channels */
@@ -11696,9 +12069,32 @@ export interface components {
             character: string;
             /** Conversations */
             conversations: components["schemas"]["SocialConversation"][];
+            effective_policy?: components["schemas"]["SocialPolicy"];
+            /** Overrides */
+            overrides?: components["schemas"]["SocialPermissionOverride"][];
             policy: components["schemas"]["SocialPolicy"];
             /** Revision */
             revision: string;
+        };
+        /** SocialPermissionOverride */
+        SocialPermissionOverride: {
+            /** Channel */
+            channel: string;
+            /** Created At */
+            created_at: number;
+            /** Expires At */
+            expires_at: number;
+            /** Id */
+            id: string;
+            /** Overrides */
+            overrides: {
+                [key: string]: unknown;
+            };
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /** SocialPolicy */
         SocialPolicy: {
@@ -11706,6 +12102,16 @@ export interface components {
             channels?: {
                 [key: string]: components["schemas"]["SocialAccess"];
             };
+            /**
+             * Preferred Contact Channel
+             * @default
+             */
+            preferred_contact_channel: string;
+            /**
+             * Studio Incoming Calls
+             * @default false
+             */
+            studio_incoming_calls: boolean;
         };
         /** SocialProfile */
         SocialProfile: {
@@ -11737,6 +12143,25 @@ export interface components {
              * @default false
              */
             webhook: boolean;
+        };
+        /** SocialTemporaryOverrideRequest */
+        SocialTemporaryOverrideRequest: {
+            /**
+             * Channel
+             * @default
+             */
+            channel: string;
+            /**
+             * Duration Minutes
+             * @default 60
+             */
+            duration_minutes: number;
+            overrides: components["schemas"]["SocialOverrideValues"];
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /** SocialThread */
         SocialThread: {
@@ -20763,6 +21188,194 @@ export interface operations {
                 "application/json": components["schemas"]["ChildCreate"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_control_approvals_api_v1_control_approvals_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_control_approval_api_v1_control_approvals__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -40900,6 +41513,72 @@ export interface operations {
             };
         };
     };
+    social_approval_dispatches_api_v1_operations_social_approvals_get: {
+        parameters: {
+            query?: {
+                request_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalApprovalDispatch"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_dispatch_approval_api_v1_operations_social_approvals__request_id__dispatch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalApprovalDispatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalApprovalDispatch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     social_login_api_v1_operations_social_channels__channel__login_post: {
         parameters: {
             query?: never;
@@ -41429,6 +42108,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_add_override_api_v1_operations_social_overrides_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SocialTemporaryOverrideRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_clear_overrides_api_v1_operations_social_overrides_delete: {
+        parameters: {
+            query?: {
+                channel?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_revoke_override_api_v1_operations_social_overrides__override_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                override_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SocialOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    social_owner_authorization_api_v1_operations_social_owner_authorization_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnerAuthorizationView"];
                 };
             };
         };

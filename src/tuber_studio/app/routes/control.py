@@ -89,6 +89,40 @@ def register_control_routes(app, runtime, require_admin) -> None:
                                      "details": {"conflicts": result.conflicts, "status": result.status}})
         return result.model_dump(mode="json")
 
+    @app.get(prefix + "/approvals", **rk)
+    async def list_control_approvals(limit: int = Query(default=30, ge=1, le=100)):
+        approvals = [item.model_dump(mode="json") for item in controls.list_approvals(limit=limit)]
+        dispatches_by_req: dict[str, list[dict]] = {}
+        social = getattr(runtime, "social", None)
+        if social is not None and callable(getattr(social, "list_approval_dispatches", None)):
+            try:
+                for dispatch in social.list_approval_dispatches():
+                    dispatches_by_req.setdefault(dispatch.request_id, []).append(dispatch.model_dump(mode="json"))
+            except ValueError:
+                pass
+        for item in approvals:
+            item["external_dispatches"] = dispatches_by_req.get(item["request_id"], [])
+        return {"approvals": approvals}
+
+    @app.get(prefix + "/approvals/{request_id}", **rk)
+    async def get_control_approval(request_id: UUID):
+        try:
+            summary = controls.approval_summary(str(request_id)).model_dump(mode="json")
+        except (LookupError, PermissionError, ValueError) as error:
+            raise _control_error(error) from None
+        social = getattr(runtime, "social", None)
+        dispatches = []
+        if social is not None and callable(getattr(social, "list_approval_dispatches", None)):
+            try:
+                dispatches = [
+                    item.model_dump(mode="json")
+                    for item in social.list_approval_dispatches(request_id=str(request_id))
+                ]
+            except ValueError:
+                pass
+        summary["external_dispatches"] = dispatches
+        return summary
+
     @app.post(prefix + "/previews/{request_id}", **rk)
     async def stage_control_preview(request_id: UUID, batch: ControlBatch):
         try:

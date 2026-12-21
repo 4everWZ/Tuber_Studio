@@ -38,6 +38,18 @@ def _payload(message: Outbound) -> dict:
     return payload
 
 
+_DISALLOWED_WECOM_MARKERS = ("wecom", "wxwork", "work", "enterprise", "corp", "official", "service")
+
+
+def _assert_personal_wechat(data: dict) -> None:
+    if data.get("is_enterprise") is True or data.get("wecom") is True:
+        raise ValueError("普通微信渠道不支持接入企业微信或服务号")
+    for field in ("account_type", "puppet", "provider", "kind"):
+        raw = str(data.get(field) or "").strip().lower()
+        if raw and any(marker in raw for marker in _DISALLOWED_WECOM_MARKERS):
+            raise ValueError("普通微信渠道不支持接入企业微信或服务号")
+
+
 class WeixinChannel(SocialAdapter):
     meta = PluginMeta(id="weixin", name="微信独立账号", domain="channel", capabilities=["social"])
     image_mimes = ("image/png", "image/jpeg", "image/gif")
@@ -117,9 +129,12 @@ class WeixinChannel(SocialAdapter):
         if not re.fullmatch("[a-zA-Z0-9_-]{43,128}", local["token"]):
             raise ValueError("微信桥接密钥格式错误")
         data = await self._request(local, "connect")
+        _assert_personal_wechat(data)
         caps = data.get("capabilities")
         if not isinstance(caps, list) or not all(isinstance(cap, str) for cap in caps):
             raise ValueError("微信桥接能力无效")
+        if any(any(marker in cap.lower() for marker in ("wecom", "wxwork", "enterprise")) for cap in caps):
+            raise ValueError("普通微信渠道不能沿用企业微信能力")
         local["session"] = required(data, "session")
         return Login(
             state="connected",

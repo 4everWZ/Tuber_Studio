@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import time
 from collections.abc import Callable
 
-from ...core.control_plane import ControlBatch, ControlExecutionReceipt, ControlScope
+from ...core.control_plane import (
+    ControlApprovalSummary,
+    ControlBatch,
+    ControlExecutionReceipt,
+    ControlScope,
+)
+from ...core.models import content_hash
 from .audit import ControlAuditStore
 from .engine import ControlConflictError, ControlPlaneEngine
 from .registry import ControlRegistry, _runtime_identity_tuple
 from .updates import ControlUpdates
+
+DEFAULT_PREVIEW_TTL_SECONDS = 900.0
 
 
 class ControlService:
@@ -59,14 +68,25 @@ class ControlService:
     def preview(self, batch):
         return self.engine.preview_batch(self.runtime, batch)
 
-    def _binding(self, batch, preview):
+    def _binding(self, request_id, batch, preview, *, expires_at: float | None = None):
         """Remember both permitted scopes; switching must not silently overwrite another scope."""
         hashes = {batch.scope: preview.optimistic_scope_hash}
         if preview.dual_scope:
             alternate = "persistent" if batch.scope == "session" else "session"
             alternative = batch.model_copy(update={"scope": alternate, "optimistic_scope_hash": ""})
             hashes[alternate] = self.preview(alternative).optimistic_scope_hash
-        return {"authority": self.authority(), "hashes": hashes}
+        version = content_hash([
+            str(request_id),
+            preview.optimistic_scope_hash,
+            batch.scope,
+            round(float(expires_at or 0.0), 3),
+        ])
+        return {
+            "authority": self.authority(),
+            "hashes": hashes,
+            "preview_version": version,
+            "expires_at": expires_at,
+        }
 
     def _bound_record(self, request_id):
         record = self.audit.preview_record(request_id)
@@ -76,10 +96,45 @@ class ControlService:
             raise ControlConflictError("控制预览的账号、角色或授权已变化，请重新发起操作。", code="CONTROL_SCOPE_CONFLICT")
         return record
 
-    def _save_preview(self, request_id, batch, preview):
+    def _save_preview(self, request_id, batch, preview, *, ttl_seconds: float = DEFAULT_PREVIEW_TTL_SECONDS):
+        expires_at = time.time() + max(1.0, float(ttl_seconds))
         payload = batch.model_copy(update={"optimistic_scope_hash": preview.optimistic_scope_hash})
-        self.audit.save_pending_preview(request_id, payload.model_dump(mode="json"), binding=self._binding(payload, preview))
-        return preview
+        binding = self._binding(request_id, payload, preview, expires_at=expires_at)
+        self.audit.save_pending_preview(
+            request_id,
+            payload.model_dump(mode="json"),
+            binding=binding,
+            expires_at=expires_at,
+        )
+        return preview.model_copy(
+            update={
+                "preview_version": binding["preview_version"],
+                "expires_at": expires_at,
+            }
+        )
+
+    @staticmethod
+    def _record_expiry(record: dict) -> float | None:
+        expires = record.get("expires_at")
+        if expires is None and isinstance(record.get("binding"), dict):
+            expires = record["binding"].get("expires_at")
+        return float(expires) if expires is not None else None
+
+    @staticmethod
+    def _record_version(request_id: str, record: dict, scope_hash: str) -> str:
+        binding = record.get("binding") or {}
+        if binding.get("preview_version"):
+            return str(binding["preview_version"])
+        return content_hash([str(request_id), scope_hash, record["batch"].get("scope", "")])
+
+    def _check_not_expired(self, request_id: str, record: dict) -> None:
+        expires_at = self._record_expiry(record)
+        if record["status"] == "expired" or (
+            record["status"] == "pending" and expires_at is not None and time.time() > expires_at
+        ):
+            if record["status"] == "pending":
+                self.audit.resolve_preview(request_id, "expired", {"reason": "expired"})
+            raise ControlConflictError("该控制确认已过期，请重新发起请求。", code="CONTROL_PREVIEW_EXPIRED")
 
     @staticmethod
     def _intent(batch):
@@ -88,11 +143,12 @@ class ControlService:
             "ops": [op.model_dump(exclude={"op_id"}) for op in batch.ops],
         }
 
-    async def stage(self, request_id: str, batch: ControlBatch):
+    async def stage(self, request_id: str, batch: ControlBatch, *, ttl_seconds: float = DEFAULT_PREVIEW_TTL_SECONDS):
         async with self.lock:
             existing = self.audit.preview_record(request_id)
             if existing is not None:
                 existing = self._bound_record(request_id)
+                self._check_not_expired(request_id, existing)
                 original = ControlBatch.model_validate(existing["batch"])
                 if (existing["status"] != "pending" or
                         self._intent(original) != self._intent(batch)):
@@ -100,11 +156,16 @@ class ControlService:
                 preview = self.preview(original)
                 if preview.optimistic_scope_hash != original.optimistic_scope_hash:
                     raise ControlConflictError("当前状态已发生变化，请刷新预览后再确认。", code="CONTROL_SCOPE_CONFLICT")
-                return preview
+                return preview.model_copy(
+                    update={
+                        "preview_version": self._record_version(request_id, existing, preview.optimistic_scope_hash),
+                        "expires_at": self._record_expiry(existing),
+                    }
+                )
             preview = self.preview(batch)
             if batch.optimistic_scope_hash and batch.optimistic_scope_hash != preview.optimistic_scope_hash:
                 raise ControlConflictError("当前状态已发生变化，请刷新后再确认。", code="CONTROL_SCOPE_CONFLICT")
-            return self._save_preview(request_id, batch, preview)
+            return self._save_preview(request_id, batch, preview, ttl_seconds=ttl_seconds)
 
     async def apply_t0(self, batch: ControlBatch, *, request_id: str, verify: Callable | None = None):
         async with self.lock:
@@ -136,15 +197,67 @@ class ControlService:
             generations[domain] = [state.get("created_at"), state.get("schedule_id"), state.get("scope")]
         return {"authority": self.authority(), "generations": generations}
 
-    async def confirm(self, request_id: str, selected_op_ids: list[str], *, scope_override: ControlScope | None = None):
+    def approval_summary(self, request_id: str) -> ControlApprovalSummary:
+        record = self._bound_record(request_id)
+        batch = ControlBatch.model_validate(record["batch"])
+        status = record["status"]
+        expires_at = self._record_expiry(record)
+        if status == "pending" and expires_at is not None and time.time() > expires_at:
+            self.audit.resolve_preview(request_id, "expired", {"reason": "expired"})
+            status = "expired"
+        preview = self.preview(batch)
+        scope_hash = batch.optimistic_scope_hash or preview.optimistic_scope_hash
+        resolution = record.get("resolution") or {}
+        return ControlApprovalSummary(
+            request_id=str(request_id),
+            status=status,
+            scope=batch.scope,
+            scope_source=batch.scope_source,
+            dual_scope=preview.dual_scope,
+            max_risk_tier=preview.max_risk_tier,
+            optimistic_scope_hash=scope_hash,
+            preview_version=self._record_version(request_id, record, scope_hash),
+            expires_at=expires_at,
+            created_at=float(record.get("created_at") or 0.0),
+            diffs=preview.diffs,
+            blocked_t2_ops=preview.blocked_t2_ops,
+            warnings=preview.warnings,
+            executable_op_ids=[op.op_id for op in preview.executable_ops],
+            resolved_by=resolution.get("actor"),
+        )
+
+    def list_approvals(self, *, limit: int = 30) -> list[ControlApprovalSummary]:
+        authority = self.authority()
+        items: list[ControlApprovalSummary] = []
+        for record in self.audit.list_preview_records(limit=limit):
+            binding = record.get("binding") or {}
+            if binding.get("authority") != authority:
+                continue
+            try:
+                items.append(self.approval_summary(record["request_id"]))
+            except Exception:
+                continue
+        return items
+
+    async def confirm(
+        self,
+        request_id: str,
+        selected_op_ids: list[str],
+        *,
+        scope_override: ControlScope | None = None,
+        actor: dict | None = None,
+    ):
         async with self.lock:
             record = self._bound_record(request_id)
             if record["status"] == "applied":
+                if actor is not None:
+                    raise ControlConflictError("该控制操作已在其他入口确认，未重复执行。", code="CONTROL_ALREADY_APPLIED")
                 resolution = record["resolution"]
                 scope = scope_override or record["batch"]["scope"]
                 if resolution["scope"] != scope or resolution["selected_op_ids"] != sorted(set(selected_op_ids)):
                     raise ControlConflictError("请求号已按其他选项确认")
                 return ControlExecutionReceipt.model_validate(resolution["receipt"])
+            self._check_not_expired(request_id, record)
             if record["status"] != "pending":
                 raise ControlConflictError("该次控制调整已取消，请重新发起请求。", code="CONTROL_PREVIEW_CANCELLED")
             if self.audit.applied_batch_id(request_id):
@@ -171,26 +284,27 @@ class ControlService:
             self.audit.resolve_preview(request_id, "applied", {
                 "scope": scope, "scope_source": batch.scope_source, "selected_op_ids": sorted(set(selected_op_ids)),
                 "receipt": receipt.model_dump(mode="json"),
+                "actor": actor or {"channel": "studio"},
             })
             if not self._notify_receipt(receipt):
                 self.notify([op.domain for op in batch.ops], scope=receipt.scope, batch_id=receipt.batch_id)
             return receipt
 
-    async def refresh(self, request_id: str):
+    async def refresh(self, request_id: str, *, ttl_seconds: float = DEFAULT_PREVIEW_TTL_SECONDS):
         async with self.lock:
             record = self._bound_record(request_id)
             if record["status"] != "pending":
                 raise ControlConflictError("该次调整已结束，请重新提出操作。")
             batch = ControlBatch.model_validate(record["batch"])
-            return self._save_preview(request_id, batch, self.preview(batch))
+            return self._save_preview(request_id, batch, self.preview(batch), ttl_seconds=ttl_seconds)
 
-    async def cancel(self, request_id: str):
+    async def cancel(self, request_id: str, *, actor: dict | None = None):
         async with self.lock:
             record = self._bound_record(request_id)
             if record["status"] == "applied":
                 raise ControlConflictError("该次控制调整已执行，无法取消。")
             if record["status"] == "pending":
-                self.audit.resolve_preview(request_id, "cancelled")
+                self.audit.resolve_preview(request_id, "cancelled", {"actor": actor or {"channel": "studio"}})
                 self.notify([op["domain"] for op in record["batch"]["ops"]], action="cancelled")
             return {"request_id": request_id, "status": "cancelled"}
 

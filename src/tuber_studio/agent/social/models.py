@@ -17,10 +17,62 @@ class SocialAccess(StrictModel):
     capabilities: list[str] = Field(default_factory=list)
     mode: Literal["manual", "draft", "auto"] = "manual"
     owner_commands: StrictBool = False
+    approval_confirmations: StrictBool = False
+    proactive_media: StrictBool = False
+    incoming_calls: StrictBool = False
 
 
 class SocialPolicy(StrictModel):
     channels: dict[str, SocialAccess] = Field(default_factory=dict)
+    preferred_contact_channel: str = Field(default="", max_length=64)
+    studio_incoming_calls: StrictBool = False
+
+
+class SocialOverrideValues(StrictModel):
+    preferred_contact_channel: str | None = Field(default=None, max_length=64)
+    studio_incoming_calls: StrictBool | None = None
+    mode: Literal["manual", "draft"] | None = None
+    owner_commands: StrictBool | None = None
+    approval_confirmations: StrictBool | None = None
+    proactive_media: StrictBool | None = None
+    incoming_calls: StrictBool | None = None
+
+
+class SocialTemporaryOverrideRequest(StrictModel):
+    channel: str = Field(default="", max_length=64)
+    overrides: SocialOverrideValues
+    duration_minutes: int = Field(default=60, ge=1, le=1440)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
+class SocialPermissionOverride(StrictModel):
+    id: str
+    channel: str
+    overrides: dict[str, object]
+    reason: str = ""
+    created_at: float
+    expires_at: float
+
+
+class ExternalApprovalDispatchRequest(StrictModel):
+    channel: str = Field(default="", max_length=64)
+    ttl_seconds: int = Field(default=600, ge=30, le=1800)
+
+
+class ExternalApprovalDispatch(StrictModel):
+    grant_id: str
+    request_id: str
+    channel: str
+    thread_id: str
+    owner_uid: str
+    delivery_method: Literal["inline_buttons", "reply_code"]
+    delivery_state: Literal["verified", "accepted", "uncertain", "rejected"]
+    preview_version: str
+    expires_at: float
+    state: Literal["pending", "consumed", "cancelled", "expired", "revoked"] = "pending"
+    created_at: float = 0.0
+    resolved_at: float | None = None
+    resolution_reason: str = ""
 
 
 class Update(StrictModel):
@@ -68,6 +120,8 @@ class SocialOverview(StrictModel):
     conversations: list[SocialConversation]
     character: str
     policy: SocialPolicy
+    effective_policy: SocialPolicy = Field(default_factory=SocialPolicy)
+    overrides: list[SocialPermissionOverride] = Field(default_factory=list)
     revision: str
 
 

@@ -52,9 +52,14 @@ class OwnerSettingCommand:
         field = fields[0]
         if raw is not None:
             try:
-                value = json.loads(raw)
-                if type(value) not in (float, int, bool):
-                    raise ValueError
+                if field.value_schema.get("type") == "string":
+                    value = json.loads(raw) if raw.startswith('"') else raw.strip()
+                    if not isinstance(value, str):
+                        raise ValueError
+                else:
+                    value = json.loads(raw)
+                    if type(value) not in (float, int, bool):
+                        raise ValueError
                 op = ControlOp(domain=field.domain, target=field.target, value=value)
                 batch = ControlBatch(scope="persistent", ops=[op])
                 preview = controls.preview(batch)

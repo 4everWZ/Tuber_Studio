@@ -433,3 +433,142 @@ def test_social_browser(settings, monkeypatch):
         prepare=prepare,
         verify=verify,
     )
+
+
+def _exercise_bidirectional_permissions(origin, token, channel_plugin):
+    import httpx
+    from uuid import uuid4
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", args=["--disable-background-networking"])
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 1000})
+            context.route(
+                "**/*",
+                lambda route: (
+                    route.continue_() if route.request.url.startswith(origin + "/") else route.abort()
+                ),
+            )
+            page = context.new_page()
+            page.set_default_timeout(10000)
+            page.goto(origin)
+            page.locator("#token").fill(token)
+            page.locator("#login-form button").click()
+            page.locator("#operator-chat-input").wait_for()
+            page.get_by_role("link", name="渠道活动", exact=True).click()
+            page.get_by_role("link", name="社交会话", exact=True).click()
+            workspace = page.get_by_role("region", name="社交会话", exact=True)
+
+            # Connect channel & enable direct + proactive_direct + gif_direct
+            page.get_by_role("link", name="连接与权限", exact=True).click()
+            workspace.get_by_role("button", name=channel_plugin.meta.name, exact=False).click()
+            connection = workspace.get_by_role("region", name="渠道连接")
+            connection.get_by_label("测试连接口令").fill("isolated-proof")
+            connection.get_by_role("button", name="连接账号", exact=True).click()
+            expect(connection).to_contain_text("已连接")
+
+            permissions = workspace.get_by_role("region", name="渠道权限")
+            for label in ("收发私聊", "主动私聊", "私聊 GIF"):
+                permissions.get_by_role("checkbox", name=label, exact=True).check()
+            permissions.get_by_role("button", name="保存权限", exact=True).click()
+            expect(workspace).to_contain_text("权限已保存")
+
+            # Verify owner identity via DM challenge
+            channel_plugin.push("dm-1", "owner-browser", "你好", name="号主甲")
+            connection.get_by_role("button", name="同步会话", exact=True).click()
+            page.get_by_role("link", name="消息", exact=True).click()
+            workspace.get_by_label("会话列表").get_by_role("button", name="号主甲", exact=False).click()
+            inspector = workspace.get_by_label("会话上下文")
+            inspector.get_by_role("button", name="生成号主验证码", exact=True).click()
+            code = inspector.locator("strong").last.inner_text()
+            channel_plugin.push("dm-proof", "owner-browser", code, name="号主甲")
+            inspector.get_by_role("button", name="检查验证状态").click()
+            expect(inspector).to_contain_text("已验证号主")
+
+            # UI write: enable separated permissions + preferred channel + studio calls -> reload -> read back!
+            page.get_by_role("link", name="连接与权限", exact=True).click()
+            expect(permissions).to_contain_text("已验证 · owner-browser")
+            permissions.get_by_role("checkbox", name="允许号主私聊委派", exact=False).check()
+            permissions.get_by_role("checkbox", name="外部审批确认", exact=False).check()
+            permissions.get_by_role("checkbox", name="允许主动联系发送图片与语音媒体", exact=False).check()
+            permissions.get_by_role("checkbox", name="允许向已验证号主发送渠道来电通知", exact=False).check()
+            permissions.get_by_label("首选联系渠道").select_option(channel_plugin.meta.id)
+            permissions.get_by_role("checkbox", name="允许工坊主动来电", exact=False).check()
+            permissions.get_by_role("button", name="保存权限", exact=True).click()
+            expect(workspace).to_contain_text("权限已保存")
+
+            page.reload()
+            workspace = page.get_by_role("region", name="社交会话", exact=True)
+            workspace.get_by_role("button", name=channel_plugin.meta.name, exact=False).click()
+            permissions = workspace.get_by_role("region", name="渠道权限")
+            expect(permissions.get_by_role("checkbox", name="外部审批确认", exact=False)).to_be_checked()
+            expect(permissions.get_by_role("checkbox", name="允许工坊主动来电", exact=False)).to_be_checked()
+            expect(permissions.get_by_label("首选联系渠道")).to_have_value(channel_plugin.meta.id)
+
+            # Reverse flow (API -> UI): add temporary override + stage T1 preview via API, refresh UI & read back!
+            api = httpx.Client(base_url=origin, headers={"Authorization": f"Bearer {token}"})
+            try:
+                auth_view = api.get("/api/v1/operations/social/owner-authorization").raise_for_status().json()
+                assert auth_view["preferred_contact_channel"] == channel_plugin.meta.id
+                assert auth_view["studio_incoming_calls"] is True
+                api.post(
+                    "/api/v1/operations/social/overrides",
+                    json={"channel": channel_plugin.meta.id, "overrides": {"incoming_calls": False}, "duration_minutes": 45, "reason": "API临时覆盖"},
+                ).raise_for_status()
+                req_id = str(uuid4())
+                api.post(
+                    f"/api/v1/control/previews/{req_id}",
+                    json={"scope": "session", "ops": [{"domain": "operations", "target": "automation.start", "value": True}]},
+                ).raise_for_status()
+            finally:
+                api.close()
+
+            workspace.get_by_role("button", name="刷新", exact=True).click()
+            overrides_panel = workspace.get_by_role("region", name="临时授权覆盖")
+            expect(overrides_panel).to_contain_text("API临时覆盖")
+            overrides_panel.get_by_role("button", name="撤销", exact=True).click()
+            expect(overrides_panel).to_contain_text("当前无生效中的临时授权覆盖")
+
+            approvals_panel = workspace.get_by_role("region", name="统一控制审批")
+            approvals_panel.get_by_role("button", name="刷新审批", exact=True).click()
+            expect(approvals_panel).to_contain_text("待确认")
+            approvals_panel.get_by_role("button", name="派发外部确认", exact=True).click()
+            expect(approvals_panel).to_contain_text("已派发到")
+            approvals_panel.get_by_role("button", name="取消", exact=True).click()
+            expect(approvals_panel).to_contain_text("已取消")
+
+            # Revoke owner binding -> reload -> verify revoked state persists!
+            permissions.get_by_role("button", name="撤回号主绑定", exact=True).click()
+            expect(permissions).to_contain_text("在号主的私聊会话中发起身份验证")
+            page.reload()
+            workspace = page.get_by_role("region", name="社交会话", exact=True)
+            workspace.get_by_role("button", name=channel_plugin.meta.name, exact=False).click()
+            permissions = workspace.get_by_role("region", name="渠道权限")
+            expect(permissions.get_by_role("checkbox", name="外部审批确认", exact=False)).not_to_be_checked()
+            expect(permissions.get_by_label("首选联系渠道")).to_have_value("")
+        finally:
+            browser.close()
+
+
+def test_social_permissions_bidirectional_refresh_and_revoke_browser(settings, monkeypatch):
+    bilibili = Channel()
+    ch = FixtureSocial("fixture_bidir", "双向权限渠道", "fixture_bidir", "local-bidir")
+
+    async def prepare(runtime):
+        runtime.plugins.get_registry("channel").register(ch)
+
+    def verify(runtime):
+        assert len(ch.sent) == 1
+        assert "CONFIRM-" in ch.sent[0].text
+        assert not runtime.social.owner_endpoints(runtime.character)
+
+    run_browser_studio(
+        settings,
+        monkeypatch,
+        bilibili,
+        _exercise_bidirectional_permissions,
+        ch,
+        bind=bind_studio,
+        prepare=prepare,
+        verify=verify,
+    )

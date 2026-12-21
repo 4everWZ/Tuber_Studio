@@ -556,3 +556,385 @@ def test_group_sender_and_membership_are_distinct():
     assert Inbound(id="m", kind="joined", scope="group", peer="room", sender="sender").source_kind == "system"
     with pytest.raises(ValueError):
         Inbound.model_validate(event.model_dump() | {"source_kind": "user"})
+
+
+async def test_owner_authorization_separated_permissions_overrides_restart_and_proactive_delivery(ready):
+    import time as _time
+
+    from tuber_studio.agent.social.models import (
+        SocialOverrideValues,
+        SocialTemporaryOverrideRequest,
+        Update,
+    )
+    from tuber_studio.core.control_plane import ControlBatch, ControlOp
+    from tuber_studio.core.social import ProactiveDeliveryRequest
+
+    state, s, wire, _ = ready
+    key, _ = receive(s, direct("hi", "你好"))
+    code = s.challenge(key).code
+    s.ingest(s.connected("wire"), [direct("proof", code)])
+
+    # Separated permissions start off until explicitly granted.
+    auth0 = s.owner_authorization()
+    assert auth0.preferred_contact_channel == "" and not auth0.studio_incoming_calls
+    grant0 = next(c for c in auth0.channels if c.channel == "wire")
+    assert grant0.owner_uid == "visitor" and grant0.thread_id == key
+    assert grant0.permissions.chat and grant0.permissions.proactive_chat
+    assert not grant0.permissions.delegation
+    assert not grant0.permissions.high_risk_confirmation
+    assert not grant0.permissions.media
+    assert not grant0.permissions.incoming_calls
+    assert not grant0.permissions.realtime_call
+
+    # Verified DM event subscription receives only verified owner DMs.
+    seen_dms = []
+    s.subscribe_verified_dm(seen_dms.append)
+    receive(s, direct("owner-dm", "晚点提醒我"))
+    receive(s, Inbound(id="other-dm", scope="direct", peer="stranger", sender="stranger", text="路人"))
+    receive(s, Inbound(id="grp-msg", scope="group", peer="room", sender="visitor", mentioned=True, text="群聊"))
+    assert len(seen_dms) == 1 and seen_dms[0].text == "晚点提醒我" and seen_dms[0].thread_id == key
+
+    # Grant studio_incoming_calls & preferred_contact_channel via ControlService & policy.
+    controls = state.runtime.control_service
+    batch = ControlBatch(
+        scope="session",
+        ops=[ControlOp(domain="system", target="system.social.preferred_contact_channel", value="wire")],
+    )
+    receipt = await controls.apply_t0(batch, request_id="pref-session-1")
+    assert receipt.status == "applied"
+    assert s.effective_policy().preferred_contact_channel == "wire"
+    assert s.policy().preferred_contact_channel == ""
+    assert controls.overrides("system")["overrides"]["system"]["active"] is True
+
+    # Temporary override survives restart while unexpired, and revokes/expires cleanly.
+    ov = s.set_temporary_override(
+        SocialTemporaryOverrideRequest(
+            channel="wire",
+            overrides=SocialOverrideValues(owner_commands=True, approval_confirmations=True, incoming_calls=True),
+            duration_minutes=30,
+            reason="临时演练",
+        )
+    )
+    restarted = SocialService(state.runtime)
+    auth1 = restarted.owner_authorization()
+    grant1 = next(c for c in auth1.channels if c.channel == "wire")
+    assert auth1.preferred_contact_channel == "wire"
+    assert grant1.permissions.delegation and grant1.permissions.high_risk_confirmation and grant1.permissions.incoming_calls
+    assert grant1.override_active and grant1.override_expires_at is not None
+
+    # Proactive delivery interface resolves preferred channel, deduplicates, and checks expiry & binding.
+    expired_req = ProactiveDeliveryRequest(
+        request_id="pro-exp", reason="过期提醒", text="太晚了", expires_at=_time.time() - 5
+    )
+    with pytest.raises(ValueError, match="过期"):
+        await restarted.deliver_proactive(expired_req)
+
+    # Proactive delivery requires autonomous operations active (respects pause/emergency).
+    ok_req = ProactiveDeliveryRequest(
+        request_id="pro-1",
+        reason="约定回访",
+        matter_id="promise-42",
+        task_source="contact_scheduler",
+        text="约定时间到啦",
+        expires_at=_time.time() + 300,
+        expected_binding=grant1.binding,
+        expected_epoch=grant1.epoch,
+    )
+    with pytest.raises(ValueError, match="自主运营已停止"):
+        await restarted.deliver_proactive(ok_req)
+    state.runtime.operations.configure({"enabled": True}, account_id=restarted.scope()[0], character=state.runtime.character)
+    delivered = await restarted.deliver_proactive(ok_req)
+    assert delivered.state == "verified" and delivered.channel == "wire" and delivered.thread_id == key
+    assert delivered.matter_id == "promise-42" and len(wire.calls) == 1
+    # Idempotent replay with same request_id does not send twice.
+    replayed = await restarted.deliver_proactive(ok_req)
+    assert replayed.message_id == delivered.message_id and len(wire.calls) == 1
+
+    # Simulate expiry of temporary override in SQLite -> automatically stops applying.
+    state.store.execute("UPDATE social_permission_overrides SET expires_at=? WHERE id=?", (_time.time() - 1, ov.id))
+    auth2 = restarted.owner_authorization()
+    grant2 = next(c for c in auth2.channels if c.channel == "wire")
+    assert not grant2.permissions.delegation and not grant2.permissions.high_risk_confirmation
+
+    # Unbind invalidates preferred_contact_channel, owner_endpoints, and all channel overrides.
+    restarted.unbind("wire")
+    assert not restarted.owner_endpoints(state.runtime.character)
+    assert not restarted.effective_policy().preferred_contact_channel
+    with pytest.raises(ValueError):
+        await restarted.deliver_proactive(
+            ProactiveDeliveryRequest(request_id="pro-2", reason="解绑后", text="不应发出")
+        )
+    assert len(wire.calls) == 1
+
+    # T2 social fields stay blocked even via ControlService.
+    t2_preview = controls.preview(
+        ControlBatch(
+            scope="persistent",
+            ops=[ControlOp(domain="system", target="system.social.studio_incoming_calls", value=True)],
+        )
+    )
+    assert not t2_preview.executable_ops and len(t2_preview.blocked_t2_ops) == 1
+
+    # Direct admin policy save updates studio_incoming_calls cleanly for F.
+    pol = restarted.policy()
+    pol.studio_incoming_calls = True
+    restarted.save_policy(Update(revision=restarted.revision(), policy=pol))
+    assert restarted.owner_authorization().studio_incoming_calls is True
+
+
+async def test_unified_approvals_telegram_buttons_qq_codes_concurrency_expiry_and_anti_bypass(ready):
+    import re as _re
+    import time as _time
+
+    from tuber_studio.agent.chat.control_cards import _confirmation_card_data, project_control_turn
+    from tuber_studio.agent.control.engine import ControlConflictError
+    from tuber_studio.agent.social.models import SocialAccess, Update
+    from tuber_studio.core.control_plane import ControlBatch, ControlOp
+    from tuber_studio.core.social import Inbound, Login, SocialAdapter, SocialProfile, Webhook
+    from tuber_studio.core.plugins import PluginMeta
+
+    state, s, wire, _ = ready
+
+    class FakeTelegram(SocialAdapter):
+        meta = PluginMeta(id="tg_sim", name="Telegram 模拟", domain="channel", capabilities=["social"])
+        caps_list = ["direct", "group", "proactive_direct", "inline_buttons", "quote"]
+
+        def __init__(self):
+            self.sent = []
+            self.acked = []
+
+        def social_profile(self):
+            return SocialProfile(
+                id=self.meta.id,
+                name=self.meta.name,
+                platform=self.meta.id,
+                description="模拟",
+                capabilities=self.caps_list,
+                webhook=True,
+            )
+
+        async def login(self, fields, session):
+            return Login(state="connected", session={"ok": True}, account_id="tg-bot", capabilities=self.caps_list)
+
+        async def send(self, session, message, before_send):
+            before_send()
+            self.sent.append(message)
+            return Delivery(state="verified", receipt=f"tg-{len(self.sent)}")
+
+        async def answer_callback(self, session, callback_query_id, text=""):
+            self.acked.append((callback_query_id, text))
+
+    tg = FakeTelegram()
+    s.registry.register(tg)
+    await s.login("tg_sim", {})
+
+    # Verify owner on both wire (reply code) and tg_sim (inline buttons).
+    wire_thread, _ = receive(s, direct("w0", "hi"))
+    s.ingest(s.connected("wire"), [direct("w-code", s.challenge(wire_thread).code)])
+    s.ingest(s.connected("tg_sim"), [Inbound(id="t0", scope="direct", peer="tg-owner", sender="tg-owner", text="hi", at=_time.time())])
+    tg_thread = next(c.id for c in s.overview().conversations if c.channel == "tg_sim")
+    # Enable direct first so challenge is permitted
+    pol = s.policy()
+    pol.channels["tg_sim"] = SocialAccess(capabilities=tg.caps_list)
+    s.save_policy(Update(revision=s.revision(), policy=pol))
+    s.ingest(s.connected("tg_sim"), [Inbound(id="t-code", scope="direct", peer="tg-owner", sender="tg-owner", text=s.challenge(tg_thread).code, at=_time.time())])
+
+    # Grant approval_confirmations on both channels
+    pol = s.policy()
+    pol.channels["wire"] = SocialAccess(capabilities=Wire.abilities, approval_confirmations=True)
+    pol.channels["tg_sim"] = SocialAccess(capabilities=tg.caps_list, approval_confirmations=True)
+    s.save_policy(Update(revision=s.revision(), policy=pol))
+
+    controls = state.runtime.control_service
+
+    # 1. Stage a T1 control batch (operations.automation.start)
+    req_id = "11111111-1111-4111-8111-111111111111"
+    t1_batch = ControlBatch(
+        scope="session",
+        ops=[ControlOp(domain="operations", target="automation.start", value=True)],
+    )
+    preview = await controls.stage(req_id, t1_batch, ttl_seconds=600)
+    assert preview.max_risk_tier == "T1" and preview.preview_version and preview.expires_at
+    chat_card = {"card": {"type": "control_confirmation", "data": _confirmation_card_data(preview, request_id=req_id)}}
+    assert chat_card["card"]["data"]["preview_version"] == preview.preview_version
+    assert chat_card["card"]["data"]["expires_at"] == preview.expires_at
+
+    # Dispatch to Telegram (buttons) and wire (reply code)
+    tg_disp = await s.dispatch_approval(req_id, channel="tg_sim")
+    wire_disp = await s.dispatch_approval(req_id, channel="wire")
+    assert tg_disp.delivery_method == "inline_buttons" and tg_disp.preview_version == preview.preview_version
+    assert wire_disp.delivery_method == "reply_code" and wire_disp.preview_version == preview.preview_version
+    assert preview.preview_version[:12] in tg.sent[-1].text
+    assert preview.preview_version[:12] in wire.calls[-1].text
+    assert "T1" in tg.sent[-1].text and "仅本次有效" in tg.sent[-1].text
+
+    approve_btn = tg.sent[-1].buttons[0][0].callback_data
+    code_match = _re.search(r"CONFIRM-[A-F0-9]+", wire.calls[-1].text)
+    assert code_match is not None
+    confirm_code = code_match.group(0)
+
+    # Anti-bypass: forwarded code, quoted code, unauthorized group chat, and wrong sender CANNOT approve!
+    for bad_event in (
+        direct("fwd-code", confirm_code).model_copy(update={"forwarded": True}),
+        direct("quote-code", confirm_code).model_copy(update={"quote": "orig"}),
+        Inbound(id="grp-code", scope="group", peer="room", sender="visitor", mentioned=True, text=confirm_code, at=_time.time()),
+        Inbound(id="stranger-code", scope="direct", peer="stranger", sender="stranger", text=confirm_code, at=_time.time()),
+    ):
+        _, bad_mid = receive(s, bad_event)
+        await s.process(bad_mid)
+    assert not state.runtime.operations.policy()["enabled"]
+
+    # Unauthorized group callback button CANNOT approve!
+    grp_cb = Inbound(
+        id="cb-grp", kind="callback", scope="group", peer="room", sender="tg-owner",
+        callback_data=approve_btn, callback_query_id="q-grp", at=_time.time(),
+    )
+    ok_grp, _ = await s.handle_approval_callback(s.connected("tg_sim"), grp_cb)
+    assert not ok_grp and not state.runtime.operations.policy()["enabled"]
+
+    # Concurrent double-click on Telegram button executes EXACTLY ONCE!
+    cb1 = Inbound(
+        id="cb-1", kind="callback", scope="direct", peer="tg-owner", sender="tg-owner",
+        callback_data=approve_btn, callback_query_id="q-1", at=_time.time(),
+    )
+    cb2 = Inbound(
+        id="cb-2", kind="callback", scope="direct", peer="tg-owner", sender="tg-owner",
+        callback_data=approve_btn, callback_query_id="q-2", at=_time.time(),
+    )
+    results = await asyncio.gather(
+        s.handle_approval_callback(s.connected("tg_sim"), cb1),
+        s.handle_approval_callback(s.connected("tg_sim"), cb2),
+    )
+    assert sorted(r[0] for r in results) == [False, True]
+    assert state.runtime.operations.policy()["enabled"] is True
+    assert len(state.store.all("SELECT * FROM control_audit WHERE request_id=?", (req_id,))) == 1
+
+    # Studio Chat card projection immediately reflects applied control_receipt!
+    projected = project_control_turn(controls, req_id, chat_card)
+    assert projected["card"]["type"] == "control_receipt"
+
+    # Replaying the QQ reply code for the already-applied request cannot re-execute!
+    _, replay_mid = receive(s, direct("late-code", confirm_code))
+    await s.process(replay_mid)
+    assert len(state.store.all("SELECT * FROM control_audit WHERE request_id=?", (req_id,))) == 1
+
+    # 2. Expired button cannot execute!
+    state.runtime.operations.configure({"enabled": False}, account_id=s.scope()[0], character=state.runtime.character)
+    req_exp = "22222222-2222-4222-8222-222222222222"
+    await controls.stage(req_exp, t1_batch, ttl_seconds=60)
+    disp_exp = await s.dispatch_approval(req_exp, channel="tg_sim")
+    exp_btn = tg.sent[-1].buttons[0][0].callback_data
+    state.store.execute("UPDATE social_approval_grants SET expires_at=? WHERE id=?", (_time.time() - 5, disp_exp.grant_id))
+    ok_exp, msg_exp = await s.handle_approval_callback(
+        s.connected("tg_sim"),
+        Inbound(id="cb-exp", kind="callback", scope="direct", peer="tg-owner", sender="tg-owner", callback_data=exp_btn, callback_query_id="q-exp", at=_time.time()),
+    )
+    assert not ok_exp and "过期" in msg_exp
+    assert not state.runtime.operations.policy()["enabled"]
+
+    # 3. T2 operation can NEVER be dispatched for external confirmation!
+    req_t2 = "33333333-3333-4333-8333-333333333333"
+    t2_batch = ControlBatch(
+        scope="persistent",
+        ops=[ControlOp(domain="operations", target="browsing.top_level_auto_publish", value=True)],
+    )
+    await controls.stage(req_t2, t2_batch)
+    with pytest.raises(ValueError, match="T2"):
+        await s.dispatch_approval(req_t2, channel="tg_sim")
+
+
+async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_and_reports_real_status(ready, monkeypatch):
+    import time as _time
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tuber_studio.agent.social.models import SocialAccess, Update
+    from tuber_studio.core.errors import PublishUncertain
+    from tuber_studio.infra.platforms.qq import QQChannel, webhook as qq_webhook
+
+    state, s, _, bili_adapter = ready
+    qq_secret = "qq-sim-secret-1234"
+    qq_app = "app-9001"
+    qq_sent = []
+    stamp = str(int(_time.time()))
+    monkeypatch.setattr(qq_webhook.time, "time", lambda: int(stamp))
+
+    def qq_http(request):
+        if request.url.path == "/app/getAppAccessToken":
+            return httpx.Response(200, json={"access_token": "tok-1"})
+        if request.url.path == "/users/@me":
+            return httpx.Response(200, json={"id": "qq-bot-1", "username": "AquaQQ", "bot": True})
+        if request.url.path.endswith("/messages"):
+            body = json.loads(request.content)
+            qq_sent.append((request.url.path, body))
+            return httpx.Response(200, json={"id": f"qq-out-{len(qq_sent)}", "timestamp": "2026-12-21T16:30:00+08:00"})
+        return httpx.Response(404, json={})
+
+    def sign_qq(payload):
+        raw = json.dumps(payload, ensure_ascii=False).encode()
+        sig = Ed25519PrivateKey.from_private_bytes((qq_secret.encode() * 32)[:32]).sign(stamp.encode() + raw)
+        return {
+            "X-Bot-Appid": qq_app,
+            "X-Signature-Timestamp": stamp,
+            "X-Signature-Ed25519": sig.hex(),
+        }, raw
+
+    def qq_c2c(msg_id, text):
+        from datetime import datetime, timezone
+
+        return {
+            "op": 0,
+            "t": "C2C_MESSAGE_CREATE",
+            "d": {
+                "id": msg_id,
+                "author": {"user_openid": "qq-owner-openid"},
+                "content": text,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "message_type": 0,
+                "message_scene": {"ext": [f"msg_idx={msg_id}"]},
+            },
+        }
+
+    # Replace registered qq channel with simulated QQChannel
+    qq_plugin = QQChannel(httpx.MockTransport(qq_http))
+    s.registry._plugins["qq"] = qq_plugin
+    await s.login("qq", {"app_id": qq_app, "secret": qq_secret})
+    pol = s.policy()
+    pol.channels["qq"] = SocialAccess(capabilities=["direct", "proactive_direct"])
+    s.save_policy(Update(revision=s.revision(), policy=pol))
+
+    # Verify owner identity via signed QQ webhook
+    await s.callback("qq", *sign_qq(qq_c2c("m-hello", "你好")))
+    qq_thread = next(c.id for c in s.overview().conversations if c.channel == "qq")
+    challenge = s.challenge(qq_thread).code
+    await s.callback("qq", *sign_qq(qq_c2c("m-proof", challenge)))
+    pol = s.policy()
+    pol.channels["qq"] = SocialAccess(capabilities=["direct", "proactive_direct"], owner_commands=True)
+    s.save_policy(Update(revision=s.revision(), policy=pol))
+
+    # Long-term auto-publish is OFF and must stay OFF!
+    assert not state.browsing.operations.policy()["enabled"]
+    assert not state.browsing.policy()["top_level_auto_publish"]
+
+    # 1. Verified owner in QQ delegates Bilibili comment with @我
+    order_text = order().message
+    await s.callback("qq", *sign_qq(qq_c2c("m-order-1", order_text)))
+    mid1 = s.store.one("SELECT id FROM social_messages WHERE thread=? AND wire_id='m-order-1'", (qq_thread,))["id"]
+    await s.process(mid1)
+    assert len(bili_adapter.sent) == 1
+    assert bili_adapter.sent[0][1] == "鸡蛋浮上来了！ @号主"
+    assert bili_adapter.sent[0][0]["mentions"][0]["uid"] == "20"
+    assert len(qq_sent) == 1 and "评论已收到平台回执" in qq_sent[-1][1]["content"]
+    assert not state.browsing.operations.policy()["enabled"]
+    assert not state.browsing.policy()["top_level_auto_publish"]
+
+    # 2. Uncertain Bilibili submission MUST report待核对 in QQ, never claiming success!
+    bili_adapter.failure = PublishUncertain("timeout")
+    bili_adapter.confirmed = False
+    order_uncertain = f"去 https://www.bilibili.com/video/BV1xx411c7mD/#reply42 下回复「稍后核对」 @我"
+    await s.callback("qq", *sign_qq(qq_c2c("m-order-2", order_uncertain)))
+    mid2 = s.store.one("SELECT id FROM social_messages WHERE thread=? AND wire_id='m-order-2'", (qq_thread,))["id"]
+    await s.process(mid2)
+    assert len(qq_sent) == 2
+    reply_uncertain = qq_sent[-1][1]["content"]
+    assert "待核对" in reply_uncertain
+    assert "已收到平台回执" not in reply_uncertain and "成功" not in reply_uncertain
+

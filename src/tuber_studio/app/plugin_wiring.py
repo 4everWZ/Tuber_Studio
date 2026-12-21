@@ -47,6 +47,7 @@ from ..infra.platforms.bilibili.article_publication import OfficialArticles
 from ..infra.platforms.bilibili.channel_plugin import register_builtin_channel_plugins
 from ..infra.platforms.bilibili.video_feedback import PublicVideoFeedback
 from ..infra.platforms.qq import register_builtin_qq_channels
+from ..infra.platforms.telegram import register_builtin_telegram_channels
 from ..infra.platforms.weixin import register_builtin_weixin_channels
 from ..live.plugins.registry import LivePluginRegistryAdapter
 from ..live.replay.activity import HighlightActivity
@@ -211,6 +212,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
         read_provider=lambda: getattr(getattr(runtime, "browsing", None), "_read", None),
     )
     register_builtin_qq_channels(channel_registry)
+    register_builtin_telegram_channels(channel_registry)
     register_builtin_weixin_channels(channel_registry)
     hub.register_registry("channel", channel_registry)
 
