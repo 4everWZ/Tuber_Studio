@@ -677,3 +677,109 @@ async def test_public_comment_entry_and_revalidation_respect_prior_vs_declared_p
     t_follow[0].confirm(res_follow._interaction_id, public_body=res_follow.text)
     assert not t_follow[0].context(**t_follow[1])["pending"]
 
+
+def test_closed_and_parent_direct_preserve_new_measurement_or_param_under_novelty_false(store):
+    from tuber_studio.persona import interaction as interaction_mod
+    from tuber_studio.persona import interaction_questions as questions_mod
+
+    # Compatibility re-exports from persona.interaction remain identical to persona.interaction_questions.
+    assert interaction_mod._is_substantive_question is questions_mod._is_substantive_question
+    assert interaction_mod._accepts_declared_pending is questions_mod._accepts_declared_pending
+    assert interaction_mod._text_question_kind is questions_mod._text_question_kind
+
+    service = Interaction(store)
+
+    # 1. Exact closed-thread repro: confirmed parent + closed silence, followed by new measurement (7.5V, 0.2m/s)
+    # tagged question=True, pending=True, novelty=False -> MUST reopen & reply, then settle cleanly on confirm.
+    parent_airflow = [{"body": "这里我好奇的是鳍片背面到底有多少风。", "parent": True}]
+    scope_closed = _public_scope(thread="BV1FAN0001/100")
+    closed = service.decide(
+        **scope_closed,
+        event="fan-close",
+        text="确实挺好奇的",
+        reply="嗯嗯",
+        signals={"acknowledgement": True},
+        history=parent_airflow,
+    )
+    assert closed.action == "silence" and not closed.pending
+
+    repro_reply = "先核对探头朝向，再看缝隙。"
+    reopened = service.decide(
+        **scope_closed,
+        event="fan-measure",
+        text="我把探头从风扇口移到鳍片后，7.5V只剩0.2m/s。会是风从两侧漏走了吗？",
+        reply=repro_reply,
+        signals={"question": True, "pending": True, "novelty": False},
+        history=parent_airflow,
+    )
+    assert reopened.action == "reply" and reopened.reopened and reopened.pending
+    row = _open_due_rows(store, event_id=reopened.id)[0]
+    assert row["due"] == 1 and row["settles"] == 1
+    service.confirm(reopened.id, public_body=repro_reply)
+    assert not service.context(**scope_closed, history=parent_airflow)["pending"]
+
+    # Subsequent empty flattery after confirm must NOT self-excite.
+    after_flattery = service.decide(
+        **scope_closed,
+        event="fan-flattery",
+        text="抓住本质才是关键。能再分享一些独到见解吗？",
+        reply="也就这点看法。",
+        signals={"question": True, "pending": True, "novelty": False},
+        history=parent_airflow,
+    )
+    assert after_flattery.action == "silence" and not after_flattery.pending
+
+    # 2. Direct reply to confirmed parent (no prior closure) with real new technical parameter (9V) under novelty=False.
+    scope_parent = _public_scope(thread="BV1FAN0001/101")
+    first_9v = service.decide(
+        **scope_parent,
+        event="fan-9v",
+        text="旧风扇改9V供电后风量够吗？",
+        reply="9V供电得先看最低起转电压和鳍片厚度。",
+        signals={"question": True, "pending": True, "novelty": False},
+        history=parent_airflow,
+    )
+    assert first_9v.action == "reply" and first_9v.pending
+    service.confirm(first_9v.id, public_body="9V供电得先看最低起转电压和鳍片厚度。")
+    assert not service.context(**scope_parent, history=parent_airflow)["pending"]
+
+    # 3. Counter-cases: repeating the SAME already-discussed parameter, ordinal praise, or phatic praise with a number
+    # under novelty=False MUST remain silent and write due=0.
+    history_with_9v = [{"body": "9V供电得先看最低起转电压和鳍片厚度。", "parent": True}]
+    repeat_old_param = service.decide(
+        **scope_parent,
+        event="fan-repeat-9v",
+        text="那换个说法，旧风扇9V供电到底稳不稳呀？",
+        reply="还是看起转电压。",
+        signals={"question": True, "pending": True, "novelty": False},
+        history=history_with_9v,
+    )
+    assert repeat_old_param.action == "silence" and not repeat_old_param.pending
+
+    # Even in a closed thread with 7.5V/0.2m/s already in history, repeating those same numbers stays silent.
+    history_with_measure = [
+        {"body": "先核对探头朝向，7.5V下0.2m/s偏低，再看两侧缝隙。", "parent": True}
+    ]
+    scope_repeat_measure = _public_scope(thread="BV1FAN0001/102")
+    assert service.decide(
+        **scope_repeat_measure, event="rm0", text="好呀", reply="嗯", signals={"acknowledgement": True},
+        history=history_with_measure,
+    ).action == "silence"
+    for ev, text in (
+        ("rm1", "还是那个7.5V测出0.2m/s的事，能再分享一些独到见解吗？"),
+        ("rm2", "第3点抓得太准了！能再多聊聊吗？"),
+        ("rm3", "这10分满分！你觉得呢？"),
+    ):
+        blocked = service.decide(
+            **scope_repeat_measure,
+            event=ev,
+            text=text,
+            reply="也就这些看法。",
+            signals={"question": True, "pending": True, "novelty": False},
+            history=history_with_measure,
+        )
+        assert blocked.action == "silence" and not blocked.pending and not blocked.reopened, (ev, blocked)
+
+    assert _open_due_rows(store) == []
+
+
