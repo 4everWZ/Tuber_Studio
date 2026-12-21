@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from ...agent.social.models import (
     Challenge,
     Draft,
+    ExternalApprovalDispatch,
+    ExternalApprovalDispatchRequest,
     Link,
     LoginRequest,
     Mute,
@@ -16,9 +18,11 @@ from ...agent.social.models import (
     Send,
     ShareMessage,
     SocialOverview,
+    SocialTemporaryOverrideRequest,
     SocialThread,
     Update,
 )
+from ...core.social import OwnerAuthorizationView
 from .control_sync import control_dependencies
 
 
@@ -44,13 +48,51 @@ def register_social_routes(app, runtime, require_admin):
             runtime.social.save_policy(body)
             return runtime.social.overview()
 
+    @router.get("/owner-authorization")
+    async def social_owner_authorization() -> OwnerAuthorizationView:
+        with _checked():
+            return runtime.social.owner_authorization()
+
+    @router.post("/overrides", dependencies=control_dependencies([], runtime, "system"))
+    async def social_add_override(body: SocialTemporaryOverrideRequest) -> SocialOverview:
+        with _checked():
+            runtime.social.set_temporary_override(body)
+            return runtime.social.overview()
+
+    @router.delete("/overrides/{override_id}", dependencies=control_dependencies([], runtime, "system"))
+    async def social_revoke_override(override_id: str) -> SocialOverview:
+        with _checked():
+            if not runtime.social.revoke_temporary_override(override_id):
+                raise HTTPException(404, "找不到对应的临时授权覆盖")
+            return runtime.social.overview()
+
+    @router.delete("/overrides", dependencies=control_dependencies([], runtime, "system"))
+    async def social_clear_overrides(channel: str | None = None) -> SocialOverview:
+        with _checked():
+            runtime.social.clear_overrides(channel=channel)
+            return runtime.social.overview()
+
+    @router.get("/approvals")
+    async def social_approval_dispatches(request_id: str = "") -> list[ExternalApprovalDispatch]:
+        with _checked():
+            return runtime.social.list_approval_dispatches(request_id=request_id)
+
+    @router.post("/approvals/{request_id}/dispatch", dependencies=control_dependencies([], runtime, "system"))
+    async def social_dispatch_approval(
+        request_id: str, body: ExternalApprovalDispatchRequest
+    ) -> ExternalApprovalDispatch:
+        with _checked():
+            return await runtime.social.dispatch_approval(
+                request_id, channel=body.channel, ttl_seconds=body.ttl_seconds
+            )
+
     @router.post("/channels/{channel}/login")
     async def social_login(channel: str, body: LoginRequest) -> SocialOverview:
         with _checked():
             await runtime.social.login(channel, body.fields)
             return runtime.social.overview()
 
-    @router.post("/channels/{channel}/logout")
+    @router.post("/channels/{channel}/logout", dependencies=control_dependencies([], runtime, "system"))
     async def social_logout(channel: str) -> SocialOverview:
         with _checked():
             await runtime.social.logout(channel)
@@ -68,7 +110,7 @@ def register_social_routes(app, runtime, require_admin):
             runtime.social.open_thread(channel, body)
             return runtime.social.overview()
 
-    @router.delete("/channels/{channel}/owner")
+    @router.delete("/channels/{channel}/owner", dependencies=control_dependencies([], runtime, "system"))
     async def social_unbind(channel: str) -> SocialOverview:
         with _checked():
             runtime.social.unbind(channel)

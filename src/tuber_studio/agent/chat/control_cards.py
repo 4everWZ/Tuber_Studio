@@ -82,6 +82,7 @@ def _confirmation_card_data(preview: ControlPlanPreview, *, request_id: str) -> 
         "request_id": str(request_id), "scope": preview.scope, "scope_source": preview.scope_source,
         "dual_scope": preview.dual_scope, "allowed_scopes": allowed_scopes,
         "max_risk_tier": preview.max_risk_tier, "optimistic_scope_hash": preview.optimistic_scope_hash,
+        "preview_version": preview.preview_version, "expires_at": preview.expires_at,
         "diffs": diffs, "blocked_t2": [item.model_dump(mode="json") for item in preview.blocked_t2_ops],
         "warnings": list(preview.warnings), "schedule_ref": preview.schedule_ref,
     }
@@ -161,6 +162,13 @@ def project_control_turn(controls, request_id, result):
     data = card.get("data") or {}
     if card.get("type") == "control_confirmation":
         record = controls.audit.preview_record(request_id)
+        if record and record["status"] == "expired":
+            return result | {
+                "card": {"type": "control_confirmation", "data": data | {
+                    "status": "expired", "cancelled": True, "message": "该次控制确认已过期，请重新发起。",
+                }},
+                "reply_text": "该次控制确认已过期，请重新发起。",
+            }
         if record and record["status"] == "cancelled":
             return result | {
                 "card": {"type": "control_confirmation", "data": data | {

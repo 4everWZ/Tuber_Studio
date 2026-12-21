@@ -417,3 +417,90 @@ async def test_contacts_own_private_words_are_granted_per_source_and_rechecked_o
     assert not studio.sent
     (await studio.client.delete(root + first + "/link")).raise_for_status()
     assert not (await studio.get(root + first))["messages"][0]["shared"]
+
+
+async def test_owner_authorization_overrides_and_unified_approval_http_endpoints(studio):
+    thread = await studio.bind()
+    data = await studio.get()
+    data["policy"]["preferred_contact_channel"] = "alpha"
+    data["policy"]["studio_incoming_calls"] = True
+    data["policy"]["channels"]["alpha"].update(
+        capabilities=CAPS,
+        owner_commands=True,
+        approval_confirmations=True,
+        incoming_calls=True,
+    )
+    updated = (
+        await studio.client.put(SOCIAL + "/policy", json={"revision": data["revision"], "policy": data["policy"]})
+    ).raise_for_status().json()
+    assert updated["policy"]["preferred_contact_channel"] == "alpha"
+    assert updated["policy"]["studio_incoming_calls"] is True
+
+    # Query owner authorization endpoint (for C & F)
+    auth = (await studio.client.get(SOCIAL + "/owner-authorization")).raise_for_status().json()
+    assert auth["preferred_contact_channel"] == "alpha"
+    assert auth["studio_incoming_calls"] is True
+    alpha_grant = next(ch for ch in auth["channels"] if ch["channel"] == "alpha")
+    assert alpha_grant["thread_id"] == thread
+    assert alpha_grant["permissions"]["delegation"] is True
+    assert alpha_grant["permissions"]["high_risk_confirmation"] is True
+    assert alpha_grant["permissions"]["incoming_calls"] is True
+    assert alpha_grant["permissions"]["media"] is False
+
+    # Add & revoke temporary override via HTTP API and verify ControlService overrides endpoint syncs
+    with_ov = (
+        await studio.client.post(
+            SOCIAL + "/overrides",
+            json={"channel": "alpha", "overrides": {"approval_confirmations": False}, "duration_minutes": 30, "reason": "暂停确认"},
+        )
+    ).raise_for_status().json()
+    assert len(with_ov["overrides"]) == 1
+    assert with_ov["effective_policy"]["channels"]["alpha"]["approval_confirmations"] is False
+    ctrl_ov = (await studio.client.get("/api/v1/control/overrides", params={"domain": "system"})).raise_for_status().json()
+    assert ctrl_ov["overrides"]["system"]["active"] is True
+
+    # Clear via ControlService endpoint -> social overview immediately reflects clean state
+    (await studio.client.delete("/api/v1/control/overrides/system")).raise_for_status()
+    after_clear = await studio.get()
+    assert after_clear["overrides"] == []
+    assert after_clear["effective_policy"]["channels"]["alpha"]["approval_confirmations"] is True
+
+    # Stage T1 preview via Control API -> inspect via /api/v1/control/approvals -> dispatch & confirm via reply code!
+    req_id = str(uuid4())
+    staged = (
+        await studio.client.post(
+            f"/api/v1/control/previews/{req_id}",
+            json={"scope": "session", "ops": [{"domain": "operations", "target": "automation.start", "value": True}]},
+        )
+    ).raise_for_status().json()
+    assert staged["preview_version"] and staged["expires_at"]
+    approvals = (await studio.client.get("/api/v1/control/approvals")).raise_for_status().json()["approvals"]
+    assert any(item["request_id"] == req_id and item["status"] == "pending" for item in approvals)
+
+    # Grant proactive_direct so we can dispatch confirmation code to alpha
+    alpha_plugin = studio.social.registry.get("alpha")
+    alpha_plugin.capabilities = [*CAPS, "proactive_direct"]
+    await studio.social.logout("alpha")
+    await studio.social.login("alpha", {})
+    await studio.policy()
+    thread = await studio.bind()
+    cur = await studio.get()
+    cur["policy"]["channels"]["alpha"].update(
+        capabilities=[*CAPS, "proactive_direct"],
+        approval_confirmations=True,
+    )
+    (await studio.client.put(SOCIAL + "/policy", json={"revision": cur["revision"], "policy": cur["policy"]})).raise_for_status()
+
+    dispatch = (
+        await studio.client.post(f"{SOCIAL}/approvals/{req_id}/dispatch", json={"channel": "alpha", "ttl_seconds": 300})
+    ).raise_for_status().json()
+    assert dispatch["delivery_method"] == "reply_code" and dispatch["state"] == "pending"
+    import re
+    code = re.search(r"CONFIRM-[A-F0-9]+", studio.sent[-1].text).group(0)
+    _, reply_msg = studio.receive(code)
+    await studio.social.process(reply_msg.id)
+    detail = (await studio.client.get(f"/api/v1/control/approvals/{req_id}")).raise_for_status().json()
+    assert detail["status"] == "applied"
+    assert detail["resolved_by"]["channel"] == "alpha"
+    assert detail["external_dispatches"][0]["state"] == "consumed"
+
