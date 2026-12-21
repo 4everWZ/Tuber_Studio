@@ -284,8 +284,10 @@ async def test_desktop_observation_is_excluded_from_recall_digest_dynamics_and_v
     assert app.store.all("SELECT id FROM remotion_video_jobs") == []
 
     app.store.execute(
-        "INSERT INTO remotion_video_jobs(id,status,plan_json,created_at,updated_at) VALUES (?,?,?,?,?)",
-        ("forged", "ready_for_review", json.dumps(plan), time.time(), time.time()),
+        "INSERT INTO remotion_video_jobs(id,account_id,character_id,character_version,status,"
+        "plan_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("forged", platform.account, char["id"], char["version"], "ready_for_review",
+         json.dumps(plan), time.time(), time.time()),
     )
     with pytest.raises(ValueError, match="桌面观察"):
         await video.stage_or_publish_bilibili_video({"job_id": "forged", "approved": True})
