@@ -41,7 +41,17 @@ def test_closeout_projects_action_without_attributing_a_public_reply_to_its_reci
 
 
 def _skip():
-    return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "还没想好"}),), "", {})
+    return ResponseTurn("skip", (FunctionCall("skip-call", "decide_dynamic_editorial", {
+        "decision": "wait", "reason": "还没想好", "source_ids": [], "angle": "",
+        "opening_approach": "", "next_evaluation_seconds": 1800,
+    }),), "", {})
+
+
+def _editorial_draft(source_ids=(), *, reason="独立发现", angle="分享本次具体观察"):
+    return ResponseTurn("editorial-draft", (FunctionCall("ed-call", "decide_dynamic_editorial", {
+        "decision": "draft", "reason": reason, "source_ids": list(source_ids), "angle": angle,
+        "opening_approach": "", "next_evaluation_seconds": 1800,
+    }),), "", {})
 
 
 @pytest.mark.parametrize("change,error", [
@@ -109,6 +119,8 @@ async def test_dynamic_review_for_explicit_citation_without_binding(browsing, mo
     async def respond(inputs, **options):
         prompt = json.dumps(inputs, ensure_ascii=False)
         assert source_id in prompt and quote in prompt and options["tool_choice"] == "required"
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            return _editorial_draft([source_id] if claims else [])
         return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": caption, "sources": claims,
         }),), "", {})
@@ -117,6 +129,9 @@ async def test_dynamic_review_for_explicit_citation_without_binding(browsing, mo
     if case.startswith("legacy_"):
         async def decide(messages, schema, *, max_tokens):
             assert quote in messages[1]["content"]
+            if "decision" in (schema.get("properties") or {}):
+                return {"decision": "draft", "reason": "想聊聊这件趣事", "source_ids": [source_id] if claims else [],
+                        "angle": "分享龙宫灯笼趣事", "opening_approach": "", "next_evaluation_seconds": 1800}
             return {"action": "post", "reason": "想聊聊这件趣事", "content": caption,
                     "source_ids": [source_id] if claims else [], "next_evaluation_seconds": 1800}
 
@@ -143,9 +158,12 @@ async def test_daily_thought_can_stand_alone_skip_or_revisit_without_repeating(s
     first = "潮水凉得像刚拆开的薄荷糖。"
     follow_up = "薄荷糖化了，才发现我想念的是拆开糖纸那一声。"
     replies = iter([
+        _editorial_draft([], reason="薄荷糖潮水随想", angle="潮水凉得像薄荷糖"),
         ResponseTurn("first", (), first, {}),
+        _editorial_draft([], reason="薄荷糖潮水随想", angle="潮水凉得像薄荷糖"),
         ResponseTurn("repeat", (), first[:-1] + "！", {}),
         _skip(),
+        _editorial_draft([], reason="薄荷糖后续感受", angle="想念拆开糖纸那一声"),
         ResponseTurn("follow-up", (), follow_up, {}),
     ])
 
@@ -200,10 +218,15 @@ async def test_recent_activity_does_not_reintroduce_consumed_video_material(brow
 
     async def respond(inputs, **kwargs):
         packet.append(json.dumps(inputs, ensure_ascii=False))
+        if manual:
+            return ResponseTurn("skip", (FunctionCall("skip-call", "skip_reply", {"reason": "还没想好"}),), "", {})
         return _skip()
 
     async def decide(messages, schema, **kwargs):
         packet.append(json.dumps(messages, ensure_ascii=False))
+        if "decision" in (schema.get("properties") or {}):
+            return {"decision": "wait", "reason": "没想好", "source_ids": [], "angle": "",
+                    "opening_approach": "", "next_evaluation_seconds": 1800}
         return {"action": "wait", "reason": "没想好", "content": "", "source_ids": [], "next_evaluation_seconds": 1800}
 
     if native:
@@ -245,13 +268,15 @@ async def test_model_draft_uses_source_content_and_keeps_credit_separate(browsin
                                                 dump({"dynamic_id": remote}), time.time() - 200, time.time() - 200),
         )
 
-    async def respond(inputs, **_):
+    async def respond(inputs, **options):
         packet = json.dumps(inputs, ensure_ascii=False)
         source_block, _, credit_block = packet.partition("出处署名资料")
         assert quote in source_block and author not in source_block
         assert author in credit_block and "可邀请参与话题的当事人" not in packet
         assert '\\"opening_reuse\\": {\\"sample\\": 2, \\"repeated\\": 1}' in packet
         assert "刚刷到一个" not in packet
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            return _editorial_draft([source_id], reason="独立发现", angle="厚度能改变口感")
         return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": caption,
             "sources": [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": point}],
@@ -264,6 +289,9 @@ async def test_model_draft_uses_source_content_and_keeps_credit_separate(browsin
         assert "invitation_options" not in payload
         assert payload["role_rhythm"]["opening_reuse"] == {"sample": 2, "repeated": 1}
         assert "刚刷到一个" not in messages[1]["content"]
+        if "decision" in (schema.get("properties") or {}):
+            return {"decision": "draft", "reason": "独立发现", "source_ids": [source_id],
+                    "angle": "厚度能改变口感", "opening_approach": "", "next_evaluation_seconds": 1800}
         return {"action": "post", "reason": "独立发现", "content": caption, "source_ids": [source_id],
                 "points": [{"text": point, "source_ids": [source_id]}], "next_evaluation_seconds": 1800}
 
@@ -352,11 +380,13 @@ async def test_closeout_keeps_liked_comment_material_but_omits_empty_like_receip
     point = "用厚度改变弹性，好想试试豆腐片。"
     sent = []
 
-    async def respond(inputs, **_):
+    async def respond(inputs, **options):
         packet = json.dumps(inputs, ensure_ascii=False)
         assert source_id in packet and quote in packet and "只有标题的点赞" not in packet
         assert "已经分享过的旧主题" not in packet
         assert "排班到点只给你一次分享机会" not in packet
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            return _editorial_draft([source_id], reason="厚度影响弹性", angle="试想拿豆腐片做对比")
         return ResponseTurn("draft", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": point,
             "sources": [{"source_id": source_id, "source_excerpt": quote, "caption_excerpt": point}],
@@ -403,12 +433,14 @@ async def test_closeout_keeps_event_provenance_and_can_skip_even_with_new_materi
     prompts = []
     first = "《盐水实验》里那颗蛋终于浮起来了，我也跟着松了口气。"
 
-    async def respond(inputs, **_):
-        prompts.append(json.dumps(inputs, ensure_ascii=False))
+    async def respond(inputs, **options):
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            prompts.append(json.dumps(inputs, ensure_ascii=False))
+            return _editorial_draft([f"watch:{video}"]) if len(prompts) == 1 else _skip()
         return ResponseTurn("first", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": first,
             "sources": [{"source_id": f"watch:{video}", "source_excerpt": "盐水实验", "caption_excerpt": "盐水实验"}],
-        }),), "", {}) if len(prompts) == 1 else _skip()
+        }),), "", {})
 
     monkeypatch.setattr(browsing.runtime, "operation_responses", SimpleNamespace(create=respond), raising=False)
     start = time.time() - 10800
@@ -454,6 +486,11 @@ async def test_closeout_cites_selected_events_before_automatic_delivery(browsing
         assert f"watch:{current}" in packet and f"watch:{earlier}" in packet
         assert "观看素材" in packet
         assert options["tool_choice"] == "required"
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            selected = [f"watch:{current}"] if case in {"selected", "gesture", "association", "unbound", "omitted_link"} else []
+            if case == "association":
+                selected.append(f"watch:{earlier}")
+            return _editorial_draft(selected)
         if case == "unbound":
             return ResponseTurn("raw", (), caption, {})
         sources = [{"source_id": f"watch:{current}", "source_excerpt": "盐水实验",
@@ -511,7 +548,9 @@ async def test_quota_retry_does_not_reauthorize_a_closeout_taken_over_by_the_ope
     caption = "《盐水实验》里漂起来的蛋，把 @小林 也看愣了。"
     calls = []
 
-    async def respond(inputs, **_):
+    async def respond(inputs, **options):
+        if any(tool["name"] == "decide_dynamic_editorial" for tool in options["tools"]):
+            return _editorial_draft(["watch:BV1d8pU6xEZX"])
         return ResponseTurn("first", (FunctionCall("draft", "submit_dynamic_draft", {
             "content": caption,
             "sources": [{"source_id": "watch:BV1d8pU6xEZX", "source_excerpt": "盐水实验", "caption_excerpt": "盐水实验"}],

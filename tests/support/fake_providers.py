@@ -364,6 +364,30 @@ class ControlledModel:
             ]
             if not prior_calls:
                 self.calls.append(("ResponseDecision", input))
+            if any(t.get("name") == "decide_dynamic_editorial" for t in tools):
+                action = self.response_action
+                if "不可公开发言" in prompt_text or "只允许观察" in prompt_text or "不可发表公开留言" in prompt_text:
+                    action = "skip"
+                decision = "wait" if action in {"skip", "finish"} else "draft"
+                return ResponseTurn(
+                    id="controlled-editorial",
+                    calls=(
+                        FunctionCall(
+                            call_id="call_editorial_1",
+                            name="decide_dynamic_editorial",
+                            arguments={
+                                "decision": decision,
+                                "reason": "看明白鸡蛋浮起来的过程了" if decision == "wait" else "盐水把鸡蛋托起来这段很有意思",
+                                "source_ids": [],
+                                "angle": "" if decision == "wait" else "聊聊盐水托起鸡蛋的细节",
+                                "opening_approach": "",
+                                "next_evaluation_seconds": 1800,
+                            },
+                        ),
+                    ),
+                    text="",
+                    raw={},
+                )
             if (
                 "like_video" in prompt_text
                 and self.interest in {"like", "not_interested"}
@@ -571,6 +595,60 @@ class DynamicModel:
         if self.hook:
             await self.hook()
         user_text = "\n".join(str(m.get("content") or "") for m in input if isinstance(m, dict) and m.get("role") == "user")
+        if any(t.get("name") == "decide_dynamic_editorial" for t in tools):
+            if self.output is not None:
+                try:
+                    parsed = json.loads(self.output)
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    if "decision" in parsed:
+                        args = parsed
+                    elif parsed.get("action") in {"wait", "collect", "merge", "shelve"}:
+                        act = parsed["action"]
+                        args = {
+                            "decision": act,
+                            "reason": parsed.get("reason") or "这次先不发",
+                            "source_ids": list(parsed.get("source_ids") or ()) if act != "wait" else [],
+                            "angle": "",
+                            "opening_approach": "",
+                            "next_evaluation_seconds": int(parsed.get("next_evaluation_seconds") or 1800),
+                        }
+                    else:
+                        args = {
+                            "decision": "draft",
+                            "reason": parsed.get("reason") or "和大家分享公开故事",
+                            "source_ids": list(parsed.get("source_ids") or ()),
+                            "angle": parsed.get("reason") or "分享本次内容",
+                            "opening_approach": "",
+                            "next_evaluation_seconds": int(parsed.get("next_evaluation_seconds") or 1800),
+                        }
+                    return ResponseTurn(
+                        id="dyn-editorial",
+                        calls=(FunctionCall("call_dyn_editorial", "decide_dynamic_editorial", args),),
+                        text="",
+                        raw={},
+                    )
+            wait = "最近没有强制要提的公开互动记录" in user_text and "本次指定分享主题" not in user_text
+            return ResponseTurn(
+                id="dyn-editorial",
+                calls=(
+                    FunctionCall(
+                        "call_dyn_editorial",
+                        "decide_dynamic_editorial",
+                        {
+                            "decision": "wait" if wait else "draft",
+                            "reason": "这次先不发" if wait else "和大家分享公开故事",
+                            "source_ids": [],
+                            "angle": "" if wait else "分享近期公开经历",
+                            "opening_approach": "",
+                            "next_evaluation_seconds": 1800,
+                        },
+                    ),
+                ),
+                text="",
+                raw={},
+            )
         if self.output is not None:
             try:
                 parsed = json.loads(self.output)
@@ -626,6 +704,51 @@ class DynamicModel:
             )
         if self.hook:
             await self.hook()
+        if "decision" in (schema.get("properties") or {}):
+            if self.output is not None:
+                parsed = json.loads(self.output)
+                if not isinstance(parsed, dict):
+                    return parsed
+                if "decision" in parsed:
+                    return parsed
+                action = parsed.get("action")
+                if action == "post":
+                    return {
+                        "decision": "draft",
+                        "reason": parsed.get("reason") or "分享公开内容",
+                        "source_ids": list(parsed.get("source_ids") or ()),
+                        "angle": parsed.get("reason") or "分享本次想法",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": parsed.get("next_evaluation_seconds", 1800),
+                    }
+                if action in {"wait", "collect", "merge", "shelve"}:
+                    return {
+                        "decision": action,
+                        "reason": parsed.get("reason") or "这次先不发",
+                        "source_ids": list(parsed.get("source_ids") or ()) if action != "wait" else [],
+                        "angle": "",
+                        "opening_approach": "",
+                        "next_evaluation_seconds": parsed.get("next_evaluation_seconds", 1800),
+                    }
+                return parsed
+            if not payload["public_sources"]:
+                return {
+                    "decision": "wait",
+                    "reason": "这次先不发",
+                    "source_ids": [],
+                    "angle": "",
+                    "opening_approach": "",
+                    "next_evaluation_seconds": 1800,
+                }
+            source = next(iter(payload["public_sources"]), {})
+            return {
+                "decision": "draft",
+                "reason": "和大家分享公开的虚构故事",
+                "source_ids": [source["id"]],
+                "angle": "分享公开的虚构故事",
+                "opening_approach": "",
+                "next_evaluation_seconds": 1800,
+            }
         if self.output is None and not payload["public_sources"]:
             return {
                 "action": "wait",

@@ -401,7 +401,7 @@ async def test_native_editorial_gate_wire_separates_intent_from_drafting_and_cap
         if len(requests_zero) == 1:
             return _ok_response(
                 [
-                    _direct_call(
+                    _choose_action(
                         "decide_dynamic_editorial",
                         decision="draft",
                         reason="傍晚风铃错开半拍的节奏很有画面感",
@@ -432,7 +432,8 @@ async def test_native_editorial_gate_wire_separates_intent_from_drafting_and_cap
         await client3.close()
 
     assert len(requests_zero) == 2
-    assert requests_zero[0]["tool_choice"] == {"type": "function", "name": DYNAMIC_EDITORIAL_TOOL["name"]}
+    zero_choices = requests_zero[0]["tools"][0]["parameters"]["properties"]["action"]["anyOf"]
+    assert {item["properties"]["name"]["enum"][0] for item in zero_choices} == {DYNAMIC_EDITORIAL_TOOL["name"]}
     assert requests_zero[0]["max_output_tokens"] <= EDITORIAL_INTENT_MAX_TOKENS
     zero_post = dynamics._post(dec_zero["post_id"])
     assert zero_post["source_ids"] == []

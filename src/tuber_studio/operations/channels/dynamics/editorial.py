@@ -11,13 +11,10 @@ from ....core.identity import identity_messages
 from ....core.meter import budgeted_json
 from ....core.models import StrictModel, content_hash, tool_function
 from ....core.text import operation_character, operation_output_diagnostics
-from ....infra.inference.api_providers import APIProvider
-from ....infra.inference.responses_provider import ResponsesClient
 from ....persona.characters.front_persona import expressive_persona
 from ...kernel.feedback import coordinator_for
 from ...kernel.generation import generate_with_recovery
-from ...kernel.session import _call_single_turn, _normalize_calls, _uses_mock_transport
-from ...kernel.tools import operation_tool_definitions
+from ...kernel.session import _call_single_turn, _normalize_calls
 from .mention_intent import invitation_options
 from .rhythm import editorial_context
 
@@ -340,14 +337,6 @@ def editorial_intent_messages(
     ]
 
 
-def _uses_real_responses_transport(runtime: Any) -> bool:
-    client = getattr(runtime, "operation_responses", None) or getattr(runtime, "responses_client", None)
-    if client is not None:
-        return isinstance(client, ResponsesClient)
-    llm = getattr(runtime, "operation_llm", None)
-    return bool(llm is not None and isinstance(llm, APIProvider) and not _uses_mock_transport(llm))
-
-
 def load_editorial_checkpoint(store: Any, continuation_id: str | None) -> dict[str, Any] | None:
     """Read a persisted Stage 1 editorial decision step from operation_continuation_steps."""
     if not continuation_id or store is None:
@@ -391,7 +380,6 @@ async def run_native_editorial_gate(
     tool_session: Any,
     *,
     public_sources: list[dict[str, Any]],
-    draft_tool_def: dict[str, Any],
     maximum: int,
     default_interval: int,
     native_checkpoint: dict[str, Any] | None,
@@ -399,14 +387,12 @@ async def run_native_editorial_gate(
     save_editorial: Any,
     guard: Any,
 ) -> dict[str, Any]:
-    """Run Stage 1 native editorial screening before Stage 2 drafting.
+    """Run strict Stage 1 native editorial screening before Stage 2 drafting.
 
-    Returns a dict with:
-      - `status`: `"stop"` (early wait/collect/merge/shelve), `"draft"` (proceed to Stage 2),
-        or `"compat_direct"` (single-turn test stub bypassed Stage 1 directly with draft/skip/text).
-      - `editorial`: validated Stage 1 intent dict (for `"stop"` / `"draft"`).
-      - `payload`: final payload dict when `status == "stop"`.
-      - `seed_round`: recorded first round when `status == "compat_direct"`.
+    Stage 1 exposes only `decide_dynamic_editorial` (no drafting or web tools),
+    enforces a single valid editorial decision, and never promotes malformed,
+    mixed, missing, or plain-text output into a draft. Valid resumed checkpoints
+    that already completed Stage 1 or hold legacy Stage 2 rounds skip re-calling Stage 1.
     """
     if isinstance(editorial_checkpoint, dict) and "decision" in editorial_checkpoint:
         if editorial_checkpoint["decision"] != "draft":
@@ -421,57 +407,33 @@ async def run_native_editorial_gate(
 
     if guard is not None:
         guard()
-    real_wire = _uses_real_responses_transport(runtime)
-    if real_wire and public_sources:
-        stage_tools = [DYNAMIC_EDITORIAL_TOOL]
-        tool_choice: Any = "required"
-    elif real_wire:
-        compat_search = operation_tool_definitions(format="responses", include=("search_web",))
-        stage_tools = [DYNAMIC_EDITORIAL_TOOL, *compat_search, draft_tool_def]
-        tool_choice = {"type": "function", "name": DYNAMIC_EDITORIAL_TOOL["name"]}
-    else:
-        stage_tools = [DYNAMIC_EDITORIAL_TOOL, draft_tool_def]
-        tool_choice = "required" if public_sources else "auto"
     stage_budget = min(int(maximum), EDITORIAL_INTENT_MAX_TOKENS)
-    turn, transport_used = await _call_single_turn(
+    turn, _ = await _call_single_turn(
         runtime,
         tree,
         branch_id,
-        stage_tools,
-        tool_choice=tool_choice,
+        [DYNAMIC_EDITORIAL_TOOL],
+        tool_choice="required",
         parallel_tool_calls=False,
         max_output_tokens=stage_budget,
         thinking=True,
         tool_session=tool_session,
         validate=guard,
     )
-    raw_text = turn.text or ""
-    raw_usage = (turn.raw or {}).get("usage") if isinstance(turn.raw, dict) else None
     calls = _normalize_calls(turn.calls)
-
     editorial_call = next((call for call in calls if call.name == DYNAMIC_EDITORIAL_TOOL["name"]), None)
-    if editorial_call is not None:
-        if len(calls) != 1:
-            raise ValueError("动态意愿判断与其他动作同轮返回，已中止本轮")
-        editorial = validate_editorial_intent(
-            editorial_call.arguments, public_sources, default_interval=default_interval,
-        )
-        if save_editorial is not None:
-            save_editorial(editorial)
-        if editorial["decision"] != "draft":
-            return {"status": "stop", "editorial": editorial, "payload": _native_stop_payload(editorial)}
-        return {"status": "draft", "editorial": editorial}
-
-    # Compatibility handoff for legacy single-turn stubs or plain-text responses:
-    # reuse the already-fetched first turn inside Stage 2 without making a second request.
-    recorded = {
-        "text": raw_text,
-        "usage": raw_usage,
-        "transport": transport_used,
-        "calls": [{"call_id": call.call_id, "name": call.name, "arguments": call.arguments} for call in calls],
-        "results": {},
-    }
-    return {"status": "compat_direct", "editorial": None, "seed_round": recorded}
+    if editorial_call is None:
+        raise ValueError("动态意愿判断阶段未返回有效意愿决定")
+    if len(calls) != 1:
+        raise ValueError("动态意愿判断与其他动作同轮返回，已中止本轮")
+    editorial = validate_editorial_intent(
+        editorial_call.arguments, public_sources, default_interval=default_interval,
+    )
+    if save_editorial is not None:
+        save_editorial(editorial)
+    if editorial["decision"] != "draft":
+        return {"status": "stop", "editorial": editorial, "payload": _native_stop_payload(editorial)}
+    return {"status": "draft", "editorial": editorial}
 
 
 def _native_stop_payload(editorial: dict[str, Any]) -> dict[str, Any]:
@@ -604,8 +566,6 @@ async def evaluate_structured_dynamic(
                 editorial_intent_schema(public_sources),
                 max_tokens=min(int(maximum), EDITORIAL_INTENT_MAX_TOKENS),
             )
-            if isinstance(raw_intent, dict) and "action" in raw_intent and "decision" not in raw_intent:
-                return raw_intent
             editorial_plan = validate_editorial_intent(
                 raw_intent, public_sources, default_interval=default_interval,
             )

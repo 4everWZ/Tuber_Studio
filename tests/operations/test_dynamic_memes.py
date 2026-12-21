@@ -38,6 +38,14 @@ class Model:
             if self.selector_error:
                 raise self.selector_error
             return self.selection
+        if "decision" in schema.get("properties", {}):
+            return {
+                "decision": "draft",
+                "reason": "公开分享虚构故事",
+                "source_ids": [source["id"] for source in payload["public_sources"][:1]],
+                "angle": "分享海底厨房小故事",
+                "next_evaluation_seconds": 1800,
+            }
         return {
             "action": "post",
             "reason": "公开分享虚构故事",
