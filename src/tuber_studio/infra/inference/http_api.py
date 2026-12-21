@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
@@ -121,8 +122,28 @@ async def response_json(client, method, path, *, payload=None, timeout=None):
     return data
 
 
-async def inference_model_card(client, model):
-    data = await response_json(client, "GET", "models", timeout=5)
+async def prepare_cold_service(client, resource):
+    """A short lease only bridges discovery to the first real request."""
+    result = await response_json(
+        client, "POST", "lifecycle/leases",
+        payload={"client_id": "prepare-" + uuid4().hex, "resources": [resource], "ttl_seconds": 5},
+        timeout=httpx.Timeout(915, connect=5),
+    )
+    if not result.get("enabled"):
+        raise ValueError("推理服务未开启按需启动")
+
+
+async def inference_model_card(client, model, *, for_generation=False):
+    try:
+        data = await response_json(client, "GET", "models", timeout=5)
+    except httpx.HTTPStatusError as error:
+        response = error.response
+        if not (for_generation and response.status_code == 503
+                and response.headers.get("X-Omni-Lifecycle") in {"cold", "starting"}):
+            raise
+        path = client.base_url.path.rstrip("/")
+        await prepare_cold_service(client, "llm" if path.endswith("/llm/v1") else "omni")
+        data = await response_json(client, "GET", "models", timeout=5)
     rows = data.get("data")
     for row in rows if isinstance(rows, list) else ():
         if isinstance(row, dict) and row.get("id") == model:

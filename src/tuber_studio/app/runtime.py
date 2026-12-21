@@ -24,6 +24,7 @@ from ..core.store import character_card, dump
 from ..core.text import operation_output_diagnostics
 from ..core.turns import operation_lane, operation_ready_at, operation_ticket
 from ..infra.inference.api_providers import APIProvider, create_chat_llm, create_llm, create_operation_llm
+from ..infra.inference.lifecycle import ScheduledTextLease
 from ..infra.inference.providers import VoiceService, public_error
 from ..infra.inference.video_vision_service import restore_admission
 from ..infra.media.cache import MediaCache
@@ -164,6 +165,8 @@ class Runtime:
         self.retention = RetentionManager(settings, store)
         self.retention_worker = None
         self.connection_probe = None
+        self.scheduled_lease = ScheduledTextLease(self)
+        self.lease_worker = None
         self.admission_restore = None
         self.retention_error = None
         self.generation_lock = asyncio.Lock()
@@ -448,6 +451,7 @@ class Runtime:
         self.retention_worker = asyncio.create_task(self._retention_loop())
         self.live.start_worker()
         self.live.live_schedules.start()
+        self.lease_worker = asyncio.create_task(self.scheduled_lease.run())
         self.heartbeat.start(initial_delay=self.heartbeat.policy().tick_interval_seconds)
 
     @staticmethod
@@ -499,7 +503,7 @@ class Runtime:
         await self.operation_images.close()
         tasks = [
             task
-            for task in (self.connection_probe, self.admission_restore, getattr(self, "visibility_restore", None))
+            for task in (self.lease_worker, self.connection_probe, self.admission_restore, getattr(self, "visibility_restore", None))
             if task is not None
         ]
         for task in tasks:
@@ -568,6 +572,7 @@ class Runtime:
                 "active_schedule": browsing.schedules.active() if getattr(browsing, "schedules", None) else None,
             }
         return {
+            "text_lease": self.scheduled_lease.state,
             "state": self.live.state,
             "muted": self.live.muted,
             "character": character_card(self.store.web_character(character)) | {"version": character["version"]},

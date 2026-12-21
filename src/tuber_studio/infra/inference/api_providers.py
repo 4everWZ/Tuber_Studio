@@ -126,11 +126,11 @@ class APIProvider:
             return self.server_tokens
         return self.config["context_tokens"] * 95 // 100
 
-    async def ensure_capacity(self, *, refresh=False):
+    async def ensure_capacity(self, *, refresh=False, for_generation=True):
         if self.uses_model_card:
             if refresh or self.window_observed_at is None or time.monotonic() - self.window_observed_at >= 30:
                 try:
-                    card = await inference_model_card(self.client, self.config["model"])
+                    card = await inference_model_card(self.client, self.config["model"], for_generation=for_generation)
                     self.adopt_model_card(card)
                 except Exception as error:
                     self.server_tokens = self.window_observed_at = None
@@ -149,7 +149,7 @@ class APIProvider:
 
     async def health(self):
         try:
-            await self.ensure_capacity(refresh=True)
+            await self.ensure_capacity(refresh=True, for_generation=False)
             if self.uses_model_card:
                 return {"available": True, "detail": "API模型可达；窗口来自服务实报",
                         "capacity_source": self.capacity_source, "server_context_tokens": self.server_tokens}
