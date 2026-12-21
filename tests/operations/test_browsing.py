@@ -1449,6 +1449,7 @@ async def test_autonomous_like_and_favorite_auto_publish(browsing):
             video_like_auto_publish=True,
             video_fav_enabled=True,
             video_fav_auto_publish=True,
+            autonomous_window={"enabled": False},
         ).model_dump(),
     )
     row = await browsing.run(automatic=True)
