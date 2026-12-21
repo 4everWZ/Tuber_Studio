@@ -99,7 +99,8 @@ async def browsing_finished(service, **args):
 async def wait_for_sends(service):
     async with asyncio.timeout(2):
         while service.sends.active or service.store.one(
-            "SELECT 1 FROM operation_send_queue WHERE wake_at<=? LIMIT 1", (time.time(),)
+            "SELECT 1 FROM operation_send_items WHERE wake_at<=? AND blocked IS NOT 'review' LIMIT 1",
+            (time.time(),),
         ):
             await asyncio.sleep(0.005)
 
