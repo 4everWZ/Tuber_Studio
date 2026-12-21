@@ -10,6 +10,7 @@ from ..core.models import StrictModel, content_hash
 from ..core.observations import OwnerExperience
 from .control_specs import always_on_activity_enabled, fictional_life_enabled
 from .interests import InterestProgress, Interests
+from .memory.activity_gaps import LONG_GAP_SECONDS, latest_autonomous_activity, long_gap, previous_owner_contact
 from .memory.daily import MemoryChanged
 from .memory.day_review import DayReviews, ReviewView
 from .memory.relationships import OwnerRelationshipView
@@ -67,7 +68,8 @@ class OwnerContext:
 
 
 class WorldState:
-    def __init__(self, store, relationships, daily_memory, saved_memory, activity, fictional_life, plugins, affect, timezone):
+    def __init__(self, store, relationships, daily_memory, saved_memory, activity, fictional_life, plugins, affect, timezone,
+                 *, reassessment_context=None):
         self.store = store
         self.relationships = relationships
         self.memory = daily_memory
@@ -79,6 +81,7 @@ class WorldState:
         self.plugins = plugins
         self.affect = affect
         self.timezone = timezone
+        self._reassessment_context = reassessment_context
 
     def _experiences(self, character_id, account_id, now=None):
         registry = self.plugins.get_registry("observation")
@@ -121,6 +124,27 @@ class WorldState:
                 "character_id": character["id"], "account_id": account,
                 "sources": {item["source_id"]: content_hash(item) for item in items},
             }}
+        if relation.scope:
+            gaps = {}
+            interruption = self.memory.current_downtime(character["id"], character["version"])
+            if interruption and 0 <= now - interruption["resumed_at"] < LONG_GAP_SECONDS:
+                lines.append("工作台运行记录：" + interruption["quote"])
+                gaps["runtime"] = interruption
+            if always_on_activity_enabled(self.store) and account:
+                recent = latest_autonomous_activity(self.store, character, account, now)
+                if elapsed := long_gap(recent, now=now, timezone=self.timezone()):
+                    lines.append(f"本账号该角色上次记录到自主浏览或运营送达为{elapsed}。")
+            if contact := previous_owner_contact(self.store, self.memory, relation.scope, now):
+                if elapsed := long_gap(contact["at"], now=now, timezone=self.timezone()):
+                    lines.append(f"在当前工作台会话，上次收到搭档发言为{elapsed}。")
+                    gaps["contact"] = contact
+            if self._reassessment_context:
+                commitments = self._reassessment_context(account, character["id"], relation.scope.principal)
+                if commitments:
+                    lines.extend(f"需要重新确定的旧约定：{item['title']}，{item['summary']}。" for item in commitments)
+                    gaps["commitments"] = commitments
+            if gaps:
+                audit = (audit or {}) | {"owner_gaps": {"scope": list(relation.scope), **gaps}}
         saved = self._saved(character, account) if relation.scope else ()
         if saved:
             audit = (audit or {}) | {"owner_saved": {"account_id": account, "stamp": content_hash(saved)}}
@@ -138,6 +162,18 @@ class WorldState:
         if saved := audit.get("owner_saved"):
             if content_hash(self._saved(character, saved["account_id"])) != saved["stamp"]:
                 raise MemoryChanged("号主保存的记忆已变化，请重新生成")
+        if gaps := audit.get("owner_gaps"):
+            current = self.relationships.owner_scope(character, gaps["scope"][0], self.memory)
+            if current is None or list(current) != gaps["scope"]:
+                raise MemoryChanged("号主关系或历史授权已变化，请重新生成")
+            if "runtime" in gaps and self.memory.current_downtime(character["id"], character["version"]) != gaps["runtime"]:
+                raise MemoryChanged("工作台恢复记录已变化，请重新生成")
+            if "contact" in gaps and previous_owner_contact(self.store, self.memory, current, time.time()) != gaps["contact"]:
+                raise MemoryChanged("原会话的联系记录或授权已变化，请重新生成")
+            if "commitments" in gaps and (not self._reassessment_context or self._reassessment_context(
+                current.account_id, current.character_id, current.principal,
+            ) != gaps["commitments"]):
+                raise MemoryChanged("约定已重新安排或结束，请重新生成")
 
     def social_context(self, character, account_id, platform, uid, *, channel):
         """Project the current relationship and discrete affect, independently of fictional stories."""

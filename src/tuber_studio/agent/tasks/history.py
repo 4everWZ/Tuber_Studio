@@ -7,10 +7,11 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, StrictInt
 
-from ...core.models import StrictModel, content_hash
+from ...core.models import StrictModel
 from ...core.store import dump
 from ...operations.facade import business_timezone, day_window
 from ...persona.memory.daily import contains_memory_credential
+from ...persona.memory.activity_gaps import owner_history_preference
 
 _ID = re.compile(r"(?<![\da-f])[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\da-f])", re.I)
 _BV = re.compile(r"(?<![a-zA-Z0-9])BV[a-zA-Z0-9]{10}(?![a-zA-Z0-9])")
@@ -270,12 +271,7 @@ class TaskHistory:
 
 
 def history_preference(runtime, enabled=None):
-    key = "owner_chat_history:" + content_hash(runtime.tasks.identity.reader())
-    value = runtime.store.get(key, {"history_enabled": True, "history_revision": 0})
-    if enabled is not None and value["history_enabled"] != enabled:
-        value = {"history_enabled": enabled, "history_revision": value["history_revision"] + 1}
-        runtime.store.set(key, value)
-    return value
+    return owner_history_preference(runtime.store, *runtime.tasks.identity.reader(), enabled=enabled)
 
 
 def day_period(browsing, day=None):

@@ -24,6 +24,7 @@ from ...operations.facade import (
 )
 from ...persona.characters.front_persona import character_names
 from ...persona.context.sources import read_turn
+from ...persona.memory.activity_gaps import owner_conversation_key
 from ...persona.memory.daily import HIGHLIGHT_ACCOUNT_FILTER, MemoryChanged
 from ..memory_organizer import recall as recall_memory
 from ..memory_organizer.owner_memory import citation
@@ -104,7 +105,7 @@ class ChatContext:
             raise HTTPException(409, "账号或角色已切换，请重新发送")
 
     def conversation(self, char):
-        return self.store.get(f"operator_conversation:{self.private_owner}:{char['id']}", char["id"])
+        return self.store.get(owner_conversation_key(self.private_owner, char["id"]), char["id"])
 
     def original(self, request_id, *, offset=0, revision=None):
         char = self.runtime.character

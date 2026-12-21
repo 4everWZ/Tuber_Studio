@@ -195,6 +195,7 @@ class Runtime:
         self.world_state = WorldState(
             store, self.relationships, self.daily_memory, self.unified_memory, self.activity_state, self.fictional_life,
             self.plugins, self.persona_runtime.affect, lambda: business_timezone(getattr(self, "browsing", None)),
+            reassessment_context=lambda account, character, owner: self.owner_contact.reassessment_context(account, character, owner),
         )
 
     @property
@@ -971,7 +972,7 @@ class Runtime:
             self.private_sharing.validate(audit["private_sharing"], self.character)
         if audit and not historical:
             self.world_state.validate_story(audit)
-            if audit.get("owner_experiences") or audit.get("owner_saved"):
+            if audit.get("owner_experiences") or audit.get("owner_saved") or audit.get("owner_gaps"):
                 self.world_state.validate_owner(audit, self.character)
         validate_memory_projection(self, audit, historical=historical)
 

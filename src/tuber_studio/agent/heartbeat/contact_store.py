@@ -500,6 +500,17 @@ class OwnerContactStore:
             assert row is not None
             return self._decode_commitment(dict(row))
 
+    def hold_missed_followup(self, commitment: CommitmentRecord, *, now: float) -> bool:
+        """Pause only the exact still-current reminder considered by the scheduler."""
+        metadata = commitment.metadata | {"followup_reassessment": "提醒时间已错过超过一天，需重新确定安排"}
+        with self._tx(immediate=True) as db:
+            changed = db.execute(
+                "UPDATE owner_commitments SET status='paused',metadata_json=?,updated_at=? WHERE id=? "
+                "AND status=? AND updated_at=? AND expires_at IS NULL AND next_followup_at=?",
+                (dump(metadata), now, commitment.id, commitment.status, commitment.updated_at, commitment.next_followup_at),
+            )
+            return bool(changed.rowcount)
+
     def create_request(self, data: ContactRequestCreate, *, now: float | None = None) -> ContactRequestRecord:
         current = time.time() if now is None else float(now)
         req_id = data.request_id or uuid4().hex

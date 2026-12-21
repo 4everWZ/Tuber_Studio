@@ -10,6 +10,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ....core.store import dump as dump_memory
+from ....core.time import _parse_unix_ts
+from ..activity_gaps import LONG_GAP_SECONDS
 from .. import sources as memory_sources
 from .models import (
     _PUBLIC_MEMORY_SOURCE,
@@ -421,8 +423,20 @@ class DailyMemoryRepository:
 
     def update_active_timestamp(self, current_time: float | None = None):
         """Update system last active timestamp."""
-        now = current_time or time.time()
-        self.store.set("system_runtime_heartbeat_at", now)
+        now = self._runtime_timestamp(time.time() if current_time is None else current_time)
+        if now is not None:
+            self.store.set("system_runtime_heartbeat_at", now)
+
+    @staticmethod
+    def _runtime_timestamp(value):
+        timestamp = _parse_unix_ts(value)
+        if timestamp is None:
+            return None
+        try:
+            datetime.datetime.fromtimestamp(timestamp, datetime.UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+        return timestamp
 
     def check_and_record_downtime(
         self,
@@ -431,21 +445,20 @@ class DailyMemoryRepository:
         current_time: float | None = None,
     ) -> dict | None:
         """Inspect last active timestamp and record a downtime highlight if offline for >= 1 day."""
-        now = current_time or time.time()
-        last_active = self.store.get("system_runtime_heartbeat_at")
+        now = self._runtime_timestamp(time.time() if current_time is None else current_time)
+        if now is None:
+            return None
+        last_active = self._runtime_timestamp(self.store.get("system_runtime_heartbeat_at"))
+        self.store.set("system_runtime_started_at", now)
         self.update_active_timestamp(now)
         if last_active is None:
             return None
-        try:
-            last_active = float(last_active)
-        except (ValueError, TypeError):
-            return None
 
         gap_seconds = now - last_active
-        if gap_seconds < 86400:
+        if gap_seconds < LONG_GAP_SECONDS:
             return None
 
-        days = max(1, int(gap_seconds // 86400))
+        days = max(1, int(gap_seconds // LONG_GAP_SECONDS))
         today_str = self.business_date(now)
         source_ref = f"system:downtime:{int(last_active)}"
 
@@ -466,6 +479,8 @@ class DailyMemoryRepository:
             "source_ref": source_ref,
             "quote": quote,
             "confirmed_by": "runtime_event",
+            "last_heartbeat_at": last_active,
+            "resumed_at": now,
         }
         highlight_id = self.record_highlight(
             character_id=character_id,
@@ -487,6 +502,25 @@ class DailyMemoryRepository:
             "headline": headline,
             "anecdote": anecdote,
         }
+
+    def current_downtime(self, character_id, character_version):
+        """Return the verified long interruption for this launch and role only."""
+        started = self._runtime_timestamp(self.store.get("system_runtime_started_at"))
+        if started is None:
+            return None
+        row = self.store.one(
+            "SELECT * FROM daily_highlights WHERE character_id=? AND character_version=? AND status='active' "
+            "AND source_ref LIKE 'system:downtime:%' AND CASE WHEN json_valid(source_evidence) "
+            "THEN json_extract(source_evidence,'$.resumed_at')=? ELSE 0 END "
+            "ORDER BY id DESC LIMIT 1",
+            (character_id, character_version, started),
+        )
+        if not row or not (proof := self._source_evidence(row)) or proof.get("kind") != "runtime_event":
+            return None
+        before = self._runtime_timestamp(proof.get("last_heartbeat_at"))
+        if before is None or started - before < LONG_GAP_SECONDS:
+            return None
+        return {"id": row["id"], "last_heartbeat_at": before, "resumed_at": started, "quote": row["quote"]}
 
     def get_active_anecdotes(
         self,

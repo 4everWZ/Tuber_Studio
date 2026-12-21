@@ -99,6 +99,9 @@ class DailyMemoryService:
     def check_and_record_downtime(self, character_id: str, character_version: int, current_time: float | None=None) -> dict | None:
         return self._repo.check_and_record_downtime(character_id, character_version, current_time)
 
+    def current_downtime(self, character_id, character_version):
+        return self._repo.current_downtime(character_id, character_version)
+
     def get_active_anecdotes(self, character_id: str, character_version: int, *, query_text: str='', days: int=3, limit: int=2, max_tokens: int=160, include_incidents: bool=True) -> list[dict[str, Any]]:
         return self._repo.get_active_anecdotes(character_id, character_version, query_text=query_text, days=days, limit=limit, max_tokens=max_tokens, include_incidents=include_incidents)
 
