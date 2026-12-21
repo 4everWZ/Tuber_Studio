@@ -7,6 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 from tests.support.operations_helpers import BV, ControlledPlatform
 from tuber_studio.agent.heartbeat import HeartbeatService, is_in_quiet_hours
@@ -803,6 +804,71 @@ def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_
         assert len(bridge.sent.get("wechat", [])) == 0
         assert len(bridge.sent.get("bili_dm", [])) == 0
         assert len(bridge.sent.get("chat", [])) == 0
+
+    asyncio.run(scenario())
+
+
+def test_recovery_holds_stale_indefinite_reminders_and_settles_original_receipts_only(settings):
+    async def scenario():
+        from tuber_studio.agent.heartbeat.owner_contact import VerifiedOwnerUtterance
+
+        current = _ts_taipei(2026, 11, 25, 11, 0)
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        bridge = _FakeContactBridge({
+            "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-v1", "authority_epoch": "ep-1",
+                   "available": True, "preferred": True},
+        }, preferred="qq")
+        hb = HeartbeatService(runtime, runtime.store, clock=lambda: current)
+        runtime.heartbeat = hb
+        contact = runtime.owner_contact = hb.owner_contact
+        hb.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
+        contact.register_channel_bridge(bridge)
+        stale = contact.create_commitment({"title": "一起看回放", "summary": "打开原回放", "due_at": current}, now=current)
+        finite = contact.create_commitment({"title": "旧会议", "summary": "参加会议", "due_at": current,
+                                             "expires_at": current + 3600}, now=current)
+        delivered = contact.create_commitment({"title": "确认周报", "summary": "提交周报", "due_at": current}, now=current)
+        uncertain = contact.create_commitment({"title": "看体检报告", "summary": "确认体检结果", "due_at": current}, now=current)
+        contact.confirm_commitment(delivered.id, VerifiedOwnerUtterance(
+            utterance_id="already-done", channel="qq", text="周报已完成", at=current,
+        ))
+        original = contact.plan_contact_request(
+            kind="commitment_followup", reason="之前的提醒", summary="看体检报告", dedup_key="uncertain-old",
+            related_commitment_id=uncertain.id, now=current,
+        )
+        bridge.next_outcome["qq"] = "uncertain"
+        assert (await contact.dispatch_request(original.id, now=current)).status == "uncertain"
+        current += 2 * 86400
+        recovered = await contact.tick_owner_contacts(now=current)
+        assert set(recovered["reassessment_needed"]) == {stale.id, uncertain.id}
+        assert recovered["expired_commitments"] == [finite.id] and recovered["dispatched"] == []
+        assert contact.get_commitment(delivered.id).status == "completed"
+        assert contact.get_commitment(stale.id).status == "paused"
+        checked = contact.get_commitment(uncertain.id)
+        assert checked.status == "paused" and checked.reminder_count == 1
+        assert contact.contact_store.get_request(original.id).status == "delivered"
+        assert len(bridge.sent["qq"]) == 1 and len(bridge.rechecks) == 1
+        old_world = runtime.world_state.owner_context(runtime.character, stale.account_id)
+        assert "需要重新确定的旧约定：一起看回放" in old_world.text_context()
+        assert "旧约定：旧会议" not in old_world.text_context() and "旧约定：确认周报" not in old_world.text_context()
+        runtime.validate_memory_delivery(old_world.audit)
+
+        # Only an explicit verified reschedule reopens the stale commitment.
+        snoozed = contact.record_verified_owner_utterance(VerifiedOwnerUtterance(
+            utterance_id="reschedule", channel="qq", session_id="qq-dm-1", owner_binding="qq-v1",
+            text="重新约一小时后看回放", at=current, confirmation_action="snooze",
+            referenced_commitment_ids=[stale.id], snooze_until=current + 3600,
+        ))
+        assert snoozed.snoozed_commitment_ids == [stale.id]
+        assert not contact.get_commitment(stale.id).metadata.get("followup_reassessment")
+        with pytest.raises(ValueError, match="约定已重新安排"):
+            runtime.validate_memory_delivery(old_world.audit)
+        bridge.next_outcome["qq"] = "delivered"
+        current += 3600
+        assert len((await contact.tick_owner_contacts(now=current))["dispatched"]) == 1
+        assert len(bridge.sent["qq"]) == 2
+        await runtime.close()
+        runtime.store.close()
 
     asyncio.run(scenario())
 

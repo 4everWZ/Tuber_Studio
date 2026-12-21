@@ -89,6 +89,28 @@ async def test_nonmentions_silence_and_proactive_permission(ready):
     assert len(wire.calls) == 1 and not wire.calls[0].reply_to
 
 
+async def test_social_contact_gap_is_current_sender_and_current_thread_only(ready):
+    import time
+
+    _, s, _, _ = ready
+    now = time.time()
+    def group(key, sender, peer, at):
+        return Inbound(id=key, scope="group", peer=peer, sender=sender, name="同名", mentioned=True, text="你好", at=at)
+
+    receive(s, group("old", "one", "room", now - 3 * 86400))
+    receive(s, group("other-sender", "two", "room", now - 100))
+    receive(s, group("other-room", "one", "other", now - 50))
+    key, mid = receive(s, group("new", "one", "room", now))
+    t, a = s.conversation(key)
+    payload, audit = s.context(t, a, s.message(mid))
+    assert "上次收到对方发言为3天" in payload["contact_recency"]
+    s.check_audit(t, a, audit)
+    s.runtime.daily_memory.set_preference((s.scope()[0], s.runtime.character["id"], s.runtime.character["version"]), False)
+    with pytest.raises(ValueError, match="授权已变化"):
+        s.check_audit(t, a, audit)
+    assert "contact_recency" not in s.context(t, a, s.message(mid))[0]
+
+
 async def test_owner_assignment_reaches_existing_comment_ledger_and_returns_to_private_origin(ready):
     state, s, wire, adapter = ready
     key, _ = receive(s, direct())

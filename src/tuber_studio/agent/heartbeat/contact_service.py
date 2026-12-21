@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from ...core.models import content_hash
 from ...core.time import day_bounds
+from ...persona.memory.activity_gaps import LONG_GAP_SECONDS
 from .contact_adapter import ChannelBridgeProtocol, SocialRuntimeAdapter
 from .contact_models import (
     CommitmentCreate,
@@ -84,6 +85,19 @@ class OwnerContactService:
         from .policy import HeartbeatPolicy
 
         return HeartbeatPolicy()
+
+    @staticmethod
+    def _missed_followup(commitment, now):
+        return (commitment.expires_at is None and commitment.next_followup_at is not None
+                and now - commitment.next_followup_at >= LONG_GAP_SECONDS)
+
+    def _hold_missed_followup(self, commitment, now):
+        if not self.contact_store.hold_missed_followup(commitment, now=now):
+            return False
+        for request in self.contact_store.list_requests(related_commitment_id=commitment.id, statuses=("planned", "queued")):
+            if not self._has_uncertain_receipt(request):
+                self.cancel_request(request.id, reason="错过原约定提醒时机，等待重新核对", now=now)
+        return True
 
     def _business_tz(self) -> str:
         hb = self._heartbeat()
@@ -196,6 +210,14 @@ class OwnerContactService:
     ) -> list[CommitmentRecord]:
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         return self.contact_store.list_commitments(account_id=aid, character_id=cid, owner_id=oid, statuses=statuses, limit=limit)
+
+    def reassessment_context(self, account_id, character_id, owner_id):
+        """Owner-only projection of missed reminders awaiting a new arrangement."""
+        return [{"id": item.id, "title": safe_summary(item.title, max_len=120),
+                 "summary": safe_summary(item.summary, max_len=240), "due_at": item.due_at}
+                for item in self.list_commitments(account_id=account_id, character_id=character_id,
+                                                  owner_id=owner_id, statuses=("paused",), limit=8)
+                if item.metadata.get("followup_reassessment")]
 
     def get_commitment(self, commitment_id: str) -> CommitmentRecord | None:
         return self.contact_store.get_commitment(commitment_id)
@@ -339,7 +361,8 @@ class OwnerContactService:
                     cancelled_ids.append(item.id)
                 elif action == "snooze":
                     next_at = float(utterance.snooze_until) if utterance.snooze_until is not None else (at + item.followup_interval_seconds)
-                    self.contact_store.update_commitment(item.id, {"next_followup_at": next_at, "status": "active"}, now=at)
+                    metadata = {key: value for key, value in item.metadata.items() if key != "followup_reassessment"}
+                    self.contact_store.update_commitment(item.id, {"next_followup_at": next_at, "status": "active", "metadata": metadata}, now=at)
                     snoozed_ids.append(item.id)
             return confirmed_ids, cancelled_ids, snoozed_ids, ambiguous_ids
 
@@ -485,6 +508,8 @@ class OwnerContactService:
                 return PreSendCheck(allowed=False, status="cancelled", reason="对应约定已结束或暂停")
             if comm.expires_at is not None and current >= comm.expires_at:
                 return PreSendCheck(allowed=False, status="expired", reason="对应约定已到期")
+            if self._missed_followup(comm, current):
+                return PreSendCheck(allowed=False, status="cancelled", reason="错过原约定提醒时机，等待重新核对")
 
         st = self.contact_store.load_state(req.account_id, req.character_id, req.owner_id)
         if req.kind == "daily_share" and st.last_owner_reply_at is not None and st.last_owner_reply_at > req.created_at:
@@ -591,6 +616,9 @@ class OwnerContactService:
             )
         elif req.kind == "commitment_followup" and req.related_commitment_id:
             comm = self.contact_store.get_commitment(req.related_commitment_id)
+            if comm is not None and comm.status == "paused" and comm.metadata.get("followup_reassessment"):
+                self.contact_store.update_commitment(comm.id, {"reminder_count": comm.reminder_count + 1}, now=now)
+                return
             if comm is not None and comm.status in {"active", "reminded"}:
                 next_count = comm.reminder_count + 1
                 reached_cap = comm.max_reminders > 0 and next_count >= comm.max_reminders
@@ -720,11 +748,14 @@ class OwnerContactService:
             {
                 "id": c.id, "title": safe_summary(c.title, max_len=120), "summary": safe_summary(c.summary, max_len=240),
                 "status": c.status, "due_at": c.due_at, "expires_at": c.expires_at,
+                **({"followup_reassessment": c.metadata["followup_reassessment"]}
+                   if c.status == "paused" and c.metadata.get("followup_reassessment") else {}),
                 "reminder_count": c.reminder_count, "max_reminders": c.max_reminders, "origin_channel": c.origin_channel,
             }
             for c in self.contact_store.list_commitments(
-                account_id=aid, character_id=cid, owner_id=oid, statuses=("active", "reminded"), limit=limit,
+                account_id=aid, character_id=cid, owner_id=oid, statuses=("active", "reminded", "paused"), limit=limit,
             )
+            if c.status != "paused" or c.metadata.get("followup_reassessment")
         ]
         task_progress = [
             {
@@ -804,20 +835,25 @@ class OwnerContactService:
         current = float(self._clock()) if now is None else float(now)
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         policy = self._policy()
-        rechecked = await self.recheck_uncertain_requests(account_id=aid, character_id=cid, owner_id=oid, now=current)
-
         expired_commitments: list[str] = []
+        reassessment_needed: list[str] = []
         for comm in self.contact_store.list_commitments(account_id=aid, character_id=cid, owner_id=oid, statuses=("active", "reminded")):
             if comm.expires_at is not None and current >= comm.expires_at:
                 self.contact_store.update_commitment(comm.id, {"status": "expired", "next_followup_at": None}, now=current)
                 expired_commitments.append(comm.id)
+            elif self._missed_followup(comm, current):
+                if self._hold_missed_followup(comm, current):
+                    reassessment_needed.append(comm.id)
+
+        rechecked = await self.recheck_uncertain_requests(account_id=aid, character_id=cid, owner_id=oid, now=current)
 
         for pending_req in self.contact_store.list_requests(account_id=aid, character_id=cid, owner_id=oid, statuses=("planned", "queued")):
             if current > pending_req.valid_until:
                 self.contact_store.update_request(pending_req.id, {"status": "expired", "unavailable_reason": "超过有效时间"}, now=current)
 
         if not policy.enabled or not getattr(policy, "proactive_contact_enabled", True):
-            return {"rechecked": [r.id for r in rechecked], "expired_commitments": expired_commitments, "dispatched": [], "skipped": "disabled"}
+            return {"rechecked": [r.id for r in rechecked], "expired_commitments": expired_commitments,
+                    "reassessment_needed": reassessment_needed, "dispatched": [], "skipped": "disabled"}
 
         dispatched: list[ContactRequestRecord] = []
         in_quiet = is_in_quiet_hours(current, self._business_tz(), policy.quiet_hours_start, policy.quiet_hours_end)
@@ -865,6 +901,7 @@ class OwnerContactService:
         return {
             "rechecked": [r.id for r in rechecked],
             "expired_commitments": expired_commitments,
+            "reassessment_needed": reassessment_needed,
             "dispatched": [{"id": r.id, "kind": r.kind, "channel": r.target_channel, "status": r.status} for r in dispatched],
             "skipped": None,
         }
@@ -875,6 +912,7 @@ class OwnerContactService:
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         st = self.contact_store.load_state(aid, cid, oid)
         open_commitments = self.contact_store.list_commitments(account_id=aid, character_id=cid, owner_id=oid, statuses=("active", "reminded"))
+        reassessment = self.contact_store.list_commitments(account_id=aid, character_id=cid, owner_id=oid, statuses=("paused",))
         uncertain = self.contact_store.list_requests(account_id=aid, character_id=cid, owner_id=oid, statuses=("uncertain",))
         return {
             "preferred_channel": self._bridge().preferred_channel(account_id=aid, character_id=cid, owner_id=oid) or "",
@@ -885,5 +923,6 @@ class OwnerContactService:
             "last_owner_reply_channel": st.last_owner_reply_channel,
             "declined_channels": sorted(st.declined_channels),
             "active_commitments": len(open_commitments),
+            "commitments_requiring_reassessment": sum(bool(item.metadata.get("followup_reassessment")) for item in reassessment),
             "uncertain_requests": len(uncertain),
         }
