@@ -12,6 +12,7 @@
 
 ## 近期验收证据
 
+- [Aqua 评论、长聊与动态的工作站对照](../evaluations/results/20261221-aqua-editorial-ab.md)
 - [工作站双仓部署、评论漏接和动态文风实测](../evaluations/results/20261221-workstation-aqua.md)
 
 - [互动分寸、主动联系、通话和直播的联验](../evaluations/results/20261221-aqua-interaction.md) · [动态来源与积累](../evaluations/results/20261221-dynamic-intent-replay.md) · [通话浏览器验收](../evaluations/results/private-video-call-20261221.md)
