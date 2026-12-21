@@ -11,8 +11,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from tuber_studio.core.channel_plugins import ChannelPluginRegistry
-from tuber_studio.core.social import Outbound, SessionExpired, SocialImage
-from tuber_studio.infra.platforms.qq import QQChannel, register_builtin_qq_channels, webhook
+from tuber_studio.core.social import Outbound, SessionExpired, SocialActionButton, SocialImage, SocialVoice
+from tuber_studio.infra.platforms.qq import QQChannel, QQOneBotChannel, register_builtin_qq_channels, webhook
+from tuber_studio.infra.platforms.telegram import TelegramChannel, register_builtin_telegram_channels
 from tuber_studio.infra.platforms.weixin import (
     WeixinChannel,
     WeixinILinkChannel,
@@ -570,3 +571,238 @@ async def test_managed_wechaty_fences_invalid_or_expired_pairing(monkeypatch, fa
         await channel.login({"port": "8080"}, {})
     with pytest.raises(TransportError if failure == "invalid_qr" else SessionExpired):
         await channel.login({}, {"managed": True, "ticket": "test"})
+
+
+def test_builtin_channel_registrations_keep_qq_onebot_telegram_and_weixin_isolated():
+    registry = ChannelPluginRegistry()
+    register_builtin_qq_channels(registry)
+    register_builtin_telegram_channels(registry)
+    register_builtin_weixin_channels(registry)
+    for channel_id in ("qq", "qq_onebot", "telegram", "weixin", "weixin_ilink"):
+        plugin = registry.get(channel_id)
+        assert plugin is not None
+        profile = plugin.social_profile()
+        assert profile.id == channel_id and profile.platform == channel_id
+        assert "call" not in profile.capabilities
+    assert "inline_buttons" in registry.get("telegram").social_profile().capabilities
+    for non_button in ("qq", "qq_onebot", "weixin", "weixin_ilink"):
+        assert "inline_buttons" not in registry.get(non_button).social_profile().capabilities
+    # iLink remains strictly reply-only for direct bound-user chat.
+    ilink_caps = set(registry.get("weixin_ilink").social_profile().capabilities)
+    assert ilink_caps == {"direct", "image_direct", "gif_direct", "receive_voice_direct"}
+
+
+async def test_telegram_login_poll_webhook_buttons_and_media_send():
+    token = "123456:ABCDEF_valid_bot_token_123456"
+    secret = "tg-webhook-secret-99"
+    sent_requests = []
+
+    def handle(request):
+        assert request.url.host == "api.telegram.org"
+        method = request.url.path.rsplit("/", 1)[-1]
+        sent_requests.append((method, request.content))
+        if method == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"id": 99001, "is_bot": True, "username": "aqua_bot", "first_name": "Aqua"}})
+        if method == "getUpdates":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 100,
+                        "message": {
+                            "message_id": 11,
+                            "date": 1725442341,
+                            "chat": {"id": 5001, "type": "private"},
+                            "from": {"id": 5001, "is_bot": False, "first_name": "Owner"},
+                            "text": "你好",
+                        },
+                    },
+                    {
+                        "update_id": 101,
+                        "message": {
+                            "message_id": 12,
+                            "date": 1725442342,
+                            "chat": {"id": -10077, "type": "supergroup"},
+                            "from": {"id": 5002, "is_bot": False, "first_name": "Friend"},
+                            "text": "@aqua_bot 来看看",
+                            "entities": [{"type": "mention", "offset": 0, "length": 9}],
+                            "forward_date": 1725442000,
+                            "reply_to_message": {"message_id": 9},
+                        },
+                    },
+                    {
+                        "update_id": 102,
+                        "callback_query": {
+                            "id": "cbq-1",
+                            "from": {"id": 5001, "is_bot": False, "first_name": "Owner"},
+                            "message": {"message_id": 15, "date": 1725442343, "chat": {"id": 5001, "type": "private"}},
+                            "data": "apv:abcdef123456:1234567890ab",
+                        },
+                    },
+                ],
+            })
+        if method in {"sendMessage", "sendPhoto", "sendAnimation", "sendAudio"}:
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 777}})
+        if method == "answerCallbackQuery":
+            return httpx.Response(200, json={"ok": True, "result": True})
+        return httpx.Response(404, json={"ok": False})
+
+    channel = TelegramChannel(httpx.MockTransport(handle))
+    with pytest.raises(ValueError):
+        await channel.login({"bot_token": "not-a-token"}, {})
+    login = await channel.login({"bot_token": token, "webhook_secret": secret}, {})
+    assert login.state == "connected" and login.account_id == "99001"
+    session = login.session
+
+    batch = await channel.poll(session, "")
+    assert batch.cursor == "103" and len(batch.events) == 3
+    dm, grp, cb = batch.events
+    assert dm.scope == "direct" and dm.sender == "5001" and dm.conversational
+    assert grp.scope == "group" and grp.mentioned and grp.forwarded and grp.quote == "9"
+    assert cb.kind == "callback" and not cb.conversational and cb.callback_data == "apv:abcdef123456:1234567890ab"
+
+    raw_cb = json.dumps({
+        "update_id": 104,
+        "callback_query": {
+            "id": "cbq-2",
+            "from": {"id": 5001, "is_bot": False, "first_name": "Owner"},
+            "message": {"message_id": 15, "date": 1725442344, "chat": {"id": 5001, "type": "private"}},
+            "data": "cnl:abcdef123456:1234567890ab",
+        },
+    }).encode()
+    assert (await channel.callback(session, {}, raw_cb)).status == 403
+    assert (await channel.callback(session, {"X-Telegram-Bot-Api-Secret-Token": "wrong"}, raw_cb)).status == 403
+    ok_hook = await channel.callback(session, {"X-Telegram-Bot-Api-Secret-Token": secret}, raw_cb)
+    assert ok_hook.status == 200 and len(ok_hook.events) == 1 and ok_hook.events[0].kind == "callback"
+
+    # Send message with inline buttons + quote
+    stages = []
+    btn_msg = Outbound(
+        id="m1",
+        scope="direct",
+        peer="5001",
+        text="请确认操作",
+        reply_to="11",
+        quote=True,
+        buttons=[[SocialActionButton(label="确认执行", callback_data="apv:abcdef123456:1234567890ab")]],
+    )
+    delivery = await channel.send(session, btn_msg, lambda upload=False: stages.append(upload))
+    assert delivery.state == "verified" and delivery.receipt == "777" and stages == [False]
+    last_body = json.loads(sent_requests[-1][1])
+    assert last_body["reply_parameters"] == {"message_id": 11}
+    assert last_body["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "apv:abcdef123456:1234567890ab"
+
+    # Send GIF & MP3 voice
+    gif_delivery = await channel.send(session, Outbound(id="m2", scope="direct", peer="5001", text="", image=_image("image/gif", b"GIF89a")), lambda upload=False: None)
+    assert gif_delivery.state == "verified" and sent_requests[-1][0] == "sendAnimation"
+    voice_bytes = b"ID3\x03\x00" + b"\x00" * 32
+    voice = SocialVoice(codec="mp3", duration_ms=1500, sha256=hashlib.sha256(voice_bytes).hexdigest(), content=voice_bytes)
+    voice_delivery = await channel.send(session, Outbound(id="m3", scope="direct", peer="5001", text="语音口播", voice=voice), lambda upload=False: None)
+    assert voice_delivery.state == "verified" and sent_requests[-1][0] == "sendAudio"
+    await channel.answer_callback(session, "cbq-1", "已确认")
+    assert sent_requests[-1][0] == "answerCallbackQuery"
+
+
+async def test_qq_onebot_isolated_from_open_platform_and_verifies_hmac_and_capabilities():
+    import hmac
+
+    secret = "onebot-hmac-secret"
+    sent = []
+
+    def handle(request):
+        assert request.url.host == "127.0.0.1" and request.url.port == 5700
+        assert request.headers["authorization"] == "Bearer ob-token"
+        action = request.url.path.lstrip("/")
+        data = json.loads(request.content)
+        sent.append((action, data))
+        if action == "get_login_info":
+            return httpx.Response(200, json={"status": "ok", "data": {"user_id": 10001, "nickname": "OneBotAqua"}})
+        if action in {"send_private_msg", "send_group_msg"}:
+            return httpx.Response(200, json={"status": "ok", "data": {"message_id": 888}})
+        if action == "get_msg":
+            return httpx.Response(200, json={"status": "ok", "data": {"message_id": 888, "sender": {"user_id": 10001}}})
+        return httpx.Response(404, json={"status": "failed"})
+
+    channel = QQOneBotChannel(httpx.MockTransport(handle))
+    login = await channel.login({"port": "5700", "access_token": "ob-token", "webhook_secret": secret}, {})
+    assert login.state == "connected" and login.account_id == "10001"
+    session = login.session
+
+    payload = json.dumps({
+        "post_type": "message",
+        "message_type": "group",
+        "sub_type": "normal",
+        "group_id": 90001,
+        "user_id": 20002,
+        "message_id": 55,
+        "time": 1725442341,
+        "sender": {"nickname": "群友"},
+        "message": "[CQ:reply,id=40][CQ:at,qq=10001] 你好啊",
+    }).encode()
+    sig = "sha1=" + hmac.new(secret.encode(), payload, hashlib.sha1).hexdigest()
+    assert (await channel.callback(session, {"X-Self-ID": "10001", "X-Signature": "sha1=bad"}, payload)).status == 403
+    assert (await channel.callback(session, {"X-Self-ID": "99999", "X-Signature": sig}, payload)).status == 403
+    hook = await channel.callback(session, {"X-Self-ID": "10001", "X-Signature": sig}, payload)
+    assert hook.status == 200 and len(hook.events) == 1
+    ev = hook.events[0]
+    assert ev.scope == "group" and ev.mentioned and ev.quote == "40" and ev.text == "你好啊"
+
+    # Forwarded private message is flagged forwarded=True
+    fwd = json.dumps({
+        "post_type": "message",
+        "message_type": "private",
+        "sub_type": "friend",
+        "user_id": 20002,
+        "message_id": 56,
+        "time": 1725442342,
+        "message": [{"type": "forward", "data": {"id": "fwd-1"}}, {"type": "text", "data": {"text": "CONFIRM-ABCD1234"}}],
+    }).encode()
+    fwd_sig = "sha1=" + hmac.new(secret.encode(), fwd, hashlib.sha1).hexdigest()
+    fwd_ev = (await channel.callback(session, {"X-Self-ID": "10001", "X-Signature": fwd_sig}, fwd)).events[0]
+    assert fwd_ev.forwarded is True
+
+    # Rejects inline buttons (not supported on OneBot)
+    btn_msg = Outbound(
+        id="b1",
+        scope="direct",
+        peer="20002",
+        text="确认",
+        buttons=[[SocialActionButton(label="ok", callback_data="apv:1:2")]],
+    )
+    assert (await channel.send(session, btn_msg, pytest.fail)).state == "rejected"
+
+    # Sends group reply with quote + mention and verifies readback
+    msg = Outbound(id="g1", scope="group", peer="90001", text="收到", reply_to="55", quote=True, mention="20002")
+    delivery = await channel.send(session, msg, lambda upload=False: None)
+    assert delivery.state == "accepted" and delivery.receipt == "888"
+    assert sent[-1][0] == "send_group_msg"
+    assert [seg["type"] for seg in sent[-1][1]["message"]] == ["reply", "at", "text"]
+    assert (await channel.readback(session, msg, "888")).state == "verified"
+
+
+@pytest.mark.parametrize("wecom_payload", [
+    {"account_id": "corp-1", "session": "s", "account_type": "wecom", "capabilities": ["direct"]},
+    {"account_id": "corp-1", "session": "s", "puppet": "wechaty-puppet-wxwork", "capabilities": ["direct"]},
+    {"account_id": "corp-1", "session": "s", "is_enterprise": True, "capabilities": ["direct"]},
+    {"account_id": "corp-1", "session": "s", "capabilities": ["direct", "wecom_group"]},
+])
+async def test_personal_weixin_rejects_wecom_enterprise_capabilities(wecom_payload):
+    def handle(request):
+        return httpx.Response(200, json=wecom_payload)
+
+    channel = WeixinChannel(httpx.MockTransport(handle))
+    with pytest.raises(ValueError, match="企业微信"):
+        await channel.login({"account_id": "corp-1", "port": "17851", "token": "x" * 43}, {})
+
+
+async def test_ilink_strictly_blocks_proactive_group_quote_mention_buttons_and_voice_send():
+    channel = WeixinILinkChannel(httpx.MockTransport(lambda req: pytest.fail("iLink should reject before HTTP")))
+    # Proactive (no reply_to)
+    assert (await channel.send(_WX, Outbound(id="1", scope="direct", peer="scanner", text="hi"), pytest.fail)).state == "rejected"
+    # Group message
+    assert (await channel.send(_WX, Outbound(id="2", scope="group", peer="room", text="hi", reply_to="1", context={"message_id": "1", "user_id": "room", "bot_id": "bot", "context_token": "tok"}), pytest.fail)).state == "rejected"
+    # Quote
+    assert (await channel.send(_WX, Outbound(id="3", scope="direct", peer="scanner", text="hi", reply_to="1", quote=True, context={"message_id": "1", "user_id": "scanner", "bot_id": "bot", "context_token": "tok"}), pytest.fail)).state == "rejected"
+    # Buttons
+    assert (await channel.send(_WX, Outbound(id="4", scope="direct", peer="scanner", text="hi", reply_to="1", buttons=[[SocialActionButton(label="ok", callback_data="apv:1:2")]], context={"message_id": "1", "user_id": "scanner", "bot_id": "bot", "context_token": "tok"}), pytest.fail)).state == "rejected"
+

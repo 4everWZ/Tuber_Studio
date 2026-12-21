@@ -21,6 +21,7 @@ from tuber_studio.core.social import (
 )
 
 from ..social_http import SocialHTTP, TransportError, required
+from .onebot import QQOneBotChannel
 from .voice import VOICE_UPLOAD_BYTES, download_voice, is_silk
 from .webhook import verify
 
@@ -194,3 +195,4 @@ class QQChannel(SocialAdapter):
 
 def register_builtin_qq_channels(registry):
     registry.register(QQChannel())
+    registry.register(QQOneBotChannel())
