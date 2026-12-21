@@ -31,6 +31,8 @@ def _has_blocking_stage_show(host: LiveSessionHost) -> bool:
 class LiveProgramPlugin:
     """Coexisting capability plugin exposing bounded autonomous program actions for live turns."""
 
+    emits_action_receipt: bool = False
+
     manifest = PluginManifest(
         id="live_program",
         name="自主节目策划",
@@ -45,6 +47,18 @@ class LiveProgramPlugin:
                 action="propose_poll",
                 label="发起直播间投票",
                 description="在节目边界内发起 2-9 项投票，可附带角色偏好与承诺",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "topic": {"type": "string"},
+                        "options": {"type": "array", "items": {"type": "string"}},
+                        "duration_seconds": {"type": "number"},
+                        "preferred_option": {"type": "string"},
+                        "preference_reason": {"type": "string"},
+                        "commitment_text": {"type": "string"},
+                    },
+                    "required": ["topic", "options"],
+                },
                 supports_live=True,
                 requires_confirmation=False,
             ),
@@ -52,6 +66,17 @@ class LiveProgramPlugin:
                 action="propose_challenge",
                 label="发起互动挑战",
                 description="发起本场轻量直播间互动挑战",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "goal": {"type": "string"},
+                        "target_count": {"type": "integer"},
+                        "duration_seconds": {"type": "number"},
+                        "commitment_text": {"type": "string"},
+                    },
+                    "required": ["title", "goal"],
+                },
                 supports_live=True,
                 requires_confirmation=False,
             ),
@@ -59,6 +84,14 @@ class LiveProgramPlugin:
                 action="propose_topic",
                 label="提出聊天话题",
                 description="顺势提出或切换当前直播间聊天话题",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "topic": {"type": "string"},
+                        "angle": {"type": "string"},
+                    },
+                    "required": ["topic"],
+                },
                 supports_live=True,
                 requires_confirmation=False,
             ),
@@ -66,15 +99,37 @@ class LiveProgramPlugin:
                 action="open_rundown_vote",
                 label="发起节目单选游投票",
                 description="在节目单边界内按可用游戏池发起下一环节投票",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "duration_seconds": {"type": "integer"},
+                        "preferred_option": {"type": "string"},
+                        "preference_reason": {"type": "string"},
+                    },
+                },
                 supports_live=True,
                 requires_confirmation=False,
             ),
             PluginActionSpec(
                 action="fulfill_commitment",
-                label="确认承诺已履行",
-                description="在真实履行完上一轮投票承诺后标记完成",
-                supports_live=True,
-                requires_confirmation=False,
+                label="核验并确认承诺已履行",
+                description="仅可凭已核验的节目/插件/播放回执或人工确认作用域结案，禁止模型自证",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "commitment_id": {"type": "string"},
+                        "poll_id": {"type": "string"},
+                        "evidence_kind": {"type": "string"},
+                        "evidence_ref": {"type": "string"},
+                        "plugin_id": {"type": "string"},
+                        "operator_confirmed": {"type": "boolean"},
+                        "operator_actor": {"type": "string"},
+                        "note": {"type": "string"},
+                    },
+                    "required": ["evidence_kind"],
+                },
+                supports_live=False,
+                requires_confirmation=True,
             ),
         ],
     )
@@ -130,9 +185,53 @@ class LiveProgramPlugin:
             raise ValueError("直播节目策划器未就绪")
 
         if action == "fulfill_commitment":
+            evidence_kind = str(payload.get("evidence_kind") or "").strip()
+            evidence_ref = str(payload.get("evidence_ref") or "").strip()
+            if evidence_kind == "operator_manual":
+                actor = str(payload.get("operator_actor") or "").strip()
+                if payload.get("operator_confirmed") is not True or not actor:
+                    raise ValueError("人工结案承诺必须提供 operator_confirmed=true 及核验操作人标识")
+                evidence_ref = evidence_ref or f"operator:{actor}"
+            elif evidence_kind == "playback_receipt":
+                job = host.store.job(evidence_ref) if evidence_ref else None
+                if (
+                    not job
+                    or job.get("status") != "completed"
+                    or job.get("session_id") != host.session_id
+                ):
+                    raise ValueError("未找到本场已确认播完的播放回执，无法认定承诺已兑现")
+            elif evidence_kind == "plugin_execution":
+                pid = str(payload.get("plugin_id") or "").strip()
+                reg = getattr(host, "plugin_registry", None)
+                plugin = reg.get(pid) if reg is not None and pid else None
+                has_receipt = bool(evidence_ref and director.has_verified_receipt(evidence_ref, kind="plugin_execution"))
+                is_live_active = bool(
+                    plugin is not None
+                    and reg is not None
+                    and pid in reg.config().enabled_plugins
+                    and plugin.is_active(host)
+                )
+                if not has_receipt and not is_live_active:
+                    raise ValueError("未核验到对应插件的真实执行回执或活跃状态，无法认定承诺已兑现")
+                if not evidence_ref:
+                    evidence_ref = f"plugin_active:{pid}:{host.session_id}"
+            elif evidence_kind == "rundown_segment":
+                rundown = getattr(host, "rundown", None)
+                active_seg = getattr(rundown, "active_segment", None) if rundown is not None else None
+                if not (rundown and rundown.active and active_seg and active_seg.get("id") == evidence_ref):
+                    raise ValueError("未核验到对应的节目单已运行环节，无法认定承诺已兑现")
+            elif evidence_kind == "challenge_completed":
+                chg = director.active_challenge
+                if not (chg and chg.id == evidence_ref and chg.status == "completed"):
+                    raise ValueError("未核验到已完成的挑战记录，无法认定承诺已兑现")
+            else:
+                raise ValueError("不能仅凭模型说明自我认定承诺已兑现，需提供已核验的插件/节目/回执证据或人工确认作用域")
+
             updated = director.fulfill_commitment(
                 commitment_id=payload.get("commitment_id"),
                 poll_id=payload.get("poll_id"),
+                evidence_kind=evidence_kind,
+                evidence_ref=evidence_ref,
                 note=str(payload.get("note") or ""),
             )
             if updated is None:
@@ -218,9 +317,19 @@ class LiveProgramPlugin:
         if director is None:
             return None
         snap = director.snapshot(host)
-        if not any(
+        has_program = any(
             snap.get(k)
             for k in ("active_topic", "active_challenge", "pending_commitments", "active_poll_preference")
-        ):
-            return None
-        return snap
+        )
+        if has_program:
+            return snap
+        if host.state == "live":
+            return {
+                "program_idle": True,
+                "can_propose_first_program": True,
+                "active_topic": None,
+                "active_challenge": None,
+                "pending_commitments": [],
+                "active_poll_preference": None,
+            }
+        return None

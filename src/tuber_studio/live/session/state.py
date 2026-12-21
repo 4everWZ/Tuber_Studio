@@ -38,18 +38,10 @@ from ..music.online_songs import OnlineSongs
 from ..oc_avatar import VALID_VARIANTS, LiveOcAvatar
 from ..options import LiveLookup, LiveOptions
 from ..plugins import (
-    AmbientChatPlugin,
-    ColdDirectorPlugin,
-    DrawAndGuessPlugin,
     GiftSemanticsService,
     LivePluginRegistry,
-    LiveProgramPlugin,
-    OvertimePlugin,
-    RoastRadioPlugin,
-    SongPartyPlugin,
-    TurtleSoupPlugin,
-    build_game_plugins,
     build_live_room_status,
+    register_builtin_live_plugins,
 )
 from ..scene import LiveScene
 from .cognitive_brain import LiveCognitiveBrain
@@ -160,7 +152,10 @@ class LiveSessionState:
         self.media_changed = asyncio.Event()
         self.online_songs = OnlineSongs(runtime)
         self.activity_filter = LiveActivityFilter()
-        self.presence = LivePresenceLedger()
+        self.presence = LivePresenceLedger(
+            entry_resolver=self.plugin_registry,
+            host_provider=lambda: self,
+        )
         self.poll_director = LivePollDirector()
         self.poll_timer = None
         self.recent_barrage = deque(maxlen=20)
@@ -193,18 +188,7 @@ class LiveSessionState:
         self.arbiter.set_game_executor_hook(self._dispatch_game_from_arbiter)
 
     def _register_builtin_plugins(self) -> None:
-        for plugin in (
-            *build_game_plugins(self.game_livestream),
-            DrawAndGuessPlugin(),
-            TurtleSoupPlugin(),
-            RoastRadioPlugin(),
-            AmbientChatPlugin(),
-            LiveProgramPlugin(),
-            SongPartyPlugin(),
-            OvertimePlugin(),
-            ColdDirectorPlugin(),
-        ):
-            self.plugin_registry.register(plugin)
+        register_builtin_live_plugins(self.plugin_registry, game_livestream=self.game_livestream)
 
     @property
     def busy(self):

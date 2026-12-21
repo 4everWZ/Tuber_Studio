@@ -255,6 +255,8 @@ class LiveSessionHandoffMixin:
                 media = json.loads(job["media"]) if job.get("media") else {}
                 title = (media.get("song") or {}).get("title") or event.get("text") or "歌曲"
                 self.record_milestone("song_complete", f"播放完成《{title}》")
+                if hasattr(self, "poll_director"):
+                    self.poll_director.record_playback_receipt(job["id"], event_type="song", summary=str(title))
             elif event["type"] != "idle" and event["platform"] not in {HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM}:
                 if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
@@ -301,8 +303,9 @@ class LiveSessionHandoffMixin:
                         "live_outcome",
                         str(first_outcome.get("summary") or f"互动结果：{first_outcome.get('kind') or 'event'}"),
                     )
+                    outcome_data = first_outcome.get("data") if isinstance(first_outcome.get("data"), dict) else {}
                     if (
-                        first_outcome.get("kind") in {"draw_guess_won", "turtle_soup_solved"}
+                        outcome_data.get("shared_experience") is True
                         and event.get("platform_user_id")
                         and meta.get("_live_account")
                     ):

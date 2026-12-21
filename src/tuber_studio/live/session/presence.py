@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from typing import Any
+
+from ..plugins.entry_sources import (
+    DEFAULT_ENTRY_UNAVAILABLE_REASON,
+    LiveEntryCapability,
+    LiveEntryResolver,
+)
 
 TRUSTED_ENTRY_RECENCY_SECONDS = 180.0
 MAX_SEEN_SOURCES = 20_000
 MAX_RECENT_ENTRIES = 40
 MAX_TRACKED_VIEWERS = 2_000
-
-_UNTRUSTED_ENTRY_SOURCES = frozenset({"", "inferred", "guessed", "unverified", "unknown", "none"})
 
 
 def _event_field(event: Any, key: str, default: Any = None) -> Any:
@@ -54,10 +59,17 @@ def is_entry_activity_event(event: Any) -> tuple[bool, dict[str, Any]]:
 class LivePresenceLedger:
     """Maintains deduplicated trusted entries, session interactions, and current-session gift leaderboard."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        entry_resolver: LiveEntryResolver | None = None,
+        host_provider: Callable[[], Any] | None = None,
+    ) -> None:
         self.session_id: str | None = None
         self.started_at: float = time.time()
         self.disconnected_at: float | None = None
+        self._entry_resolver: LiveEntryResolver | None = entry_resolver
+        self._host_provider: Callable[[], Any] | None = host_provider
         self._seen_sources: OrderedDict[tuple[str, str, str, str], float] = OrderedDict()
         self._trusted_entries: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
         self._recent_entries: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_ENTRIES)
@@ -65,6 +77,36 @@ class LivePresenceLedger:
         self._gift_totals: OrderedDict[tuple[str, ...], dict[str, Any]] = OrderedDict()
         self._total_gift_events: int = 0
         self._total_gift_coins: int = 0
+
+    def bind_entry_resolver(
+        self,
+        resolver: LiveEntryResolver | None,
+        *,
+        host_provider: Callable[[], Any] | None = None,
+    ) -> None:
+        """Bind or replace the entry capability & source-trust resolver protocol."""
+        self._entry_resolver = resolver
+        if host_provider is not None:
+            self._host_provider = host_provider
+
+    def entry_capabilities(self) -> list[dict[str, Any]]:
+        """Return declared native entry capabilities from registered adapters."""
+        if self._entry_resolver is None:
+            return []
+        return [cap.model_dump() for cap in self._entry_resolver.entry_capabilities()]
+
+    def entry_capability_for(self, platform: str) -> dict[str, Any]:
+        """Return declared native entry capability for one platform (unavailable if unregistered)."""
+        clean = str(platform or "").strip()
+        if not clean or self._entry_resolver is None:
+            return LiveEntryCapability(
+                platform=clean or "unknown",
+                native_entry_supported=False,
+                confirmed_sources=(),
+                requires_verified_account=True,
+                unavailable_reason=DEFAULT_ENTRY_UNAVAILABLE_REASON,
+            ).model_dump()
+        return self._entry_resolver.entry_capability_for(clean).model_dump()
 
     def reset(self, session_id: str | None, *, started_at: float | None = None) -> None:
         self.session_id = session_id
@@ -118,18 +160,28 @@ class LivePresenceLedger:
             rec["last_seen_at"] = float(now)
         return rec
 
-    def record_entry(self, event: Any, *, now: float | None = None) -> dict[str, Any]:
-        """Validate and deduplicate a trusted room entry event."""
+    def record_entry(
+        self,
+        event: Any,
+        *,
+        now: float | None = None,
+        session_id: str | None = None,
+        verified_account_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate and deduplicate a trusted room entry event (fail-closed)."""
         now_ts = float(time.time() if now is None else now)
+        if _event_field(event, "type") != "activity":
+            return {"status": "filtered", "reason": "仅活动入场事件可记录可信入场"}
+
         platform = str(_event_field(event, "platform", "") or "").strip()
         room_id = str(_event_field(event, "room_id", "") or "").strip()
         event_id = str(_event_field(event, "event_id", "") or "").strip()
         uid = str(_event_field(event, "platform_user_id", "") or "").strip()
         display_name = str(_event_field(event, "display_name", "") or "观众").strip()
         meta = _event_field(event, "metadata") or {}
-        _, entry_meta = is_entry_activity_event(event)
+        is_entry, entry_meta = is_entry_activity_event(event)
 
-        if not platform or not room_id or not event_id or not uid:
+        if not is_entry or not platform or not room_id or not event_id or not uid:
             return {"status": "filtered", "reason": "缺少可信入场来源或稳定用户标识"}
 
         explicit_untrusted = (
@@ -138,9 +190,51 @@ class LivePresenceLedger:
             or entry_meta.get("trusted") is False
             or entry_meta.get("verified") is False
         )
-        source = str(entry_meta.get("source") or meta.get("source") or platform).strip()
-        if explicit_untrusted or source.lower() in _UNTRUSTED_ENTRY_SOURCES:
-            return {"status": "filtered", "reason": "入场事件未经可靠来源确认，不记为可信入场"}
+        explicit_trusted = (
+            entry_meta.get("trusted") is True
+            or entry_meta.get("verified") is True
+            or meta.get("trusted") is True
+            or meta.get("verified") is True
+        )
+        if explicit_untrusted or not explicit_trusted:
+            return {"status": "filtered", "reason": "入场事件缺少显式 trusted/verified 确认，不记为可信入场"}
+
+        claimed_uid = entry_meta.get("uid") if "uid" in entry_meta else entry_meta.get("platform_user_id")
+        if claimed_uid is not None and str(claimed_uid).strip() != uid:
+            return {"status": "filtered", "reason": "入场事件用户标识与本人不一致，已拒绝"}
+
+        expected_session = str(session_id if session_id is not None else (self.session_id or "")).strip()
+        claimed_session = str(entry_meta.get("session_id") or "").strip()
+        if not expected_session or not claimed_session or claimed_session != expected_session:
+            return {"status": "filtered", "reason": "入场事件缺少或未匹配当前直播场次，已拒绝"}
+
+        if self._entry_resolver is None:
+            return {
+                "status": "filtered",
+                "unavailable": True,
+                "reason": DEFAULT_ENTRY_UNAVAILABLE_REASON,
+            }
+
+        host = self._host_provider() if self._host_provider is not None else None
+        validation = self._entry_resolver.validate_entry_event(
+            host,
+            event,
+            dict(entry_meta),
+            session_id=expected_session,
+            verified_account_id=verified_account_id,
+        )
+        if not validation.accepted:
+            rejected: dict[str, Any] = {
+                "status": "filtered",
+                "reason": validation.reason or "入场来源未通过适配器核验，未知不认",
+            }
+            if validation.unavailable:
+                rejected["unavailable"] = True
+            return rejected
+
+        source = str(validation.source or entry_meta.get("source") or "").strip()
+        if not source:
+            return {"status": "filtered", "reason": "缺少已确认入场来源标识，已拒绝"}
 
         if not self._claim_source("entry", platform, room_id, event_id, now_ts):
             return {"status": "duplicate", "reason": "重复入场事件"}
@@ -149,6 +243,7 @@ class LivePresenceLedger:
         record = {
             "platform": platform,
             "room_id": room_id,
+            "session_id": expected_session,
             "event_id": event_id,
             "uid": uid,
             "display_name": display_name,
@@ -394,12 +489,16 @@ class LivePresenceLedger:
         entries = list(self._recent_entries)
         if room and room[0] and room[1]:
             entries = [item for item in entries if (item["platform"], item["room_id"]) == room]
-        return {
+        capabilities = self.entry_capabilities()
+        summary: dict[str, Any] = {
             "session_id": self.session_id,
             "session_started_at": self.started_at,
             "as_of": now_ts,
             "has_trusted_entry_feed": len(entries) > 0,
             "trusted_entry_count": len(entries),
+            "native_entry_supported_platforms": [
+                item["platform"] for item in capabilities if item.get("native_entry_supported")
+            ],
             "recent_trusted_entries": [
                 {
                     "uid": item["uid"],
@@ -413,3 +512,11 @@ class LivePresenceLedger:
             "session_viewer_count": len(self._viewers),
             "disconnected_at": self.disconnected_at,
         }
+        if room and room[0]:
+            room_cap = self.entry_capability_for(room[0])
+            summary["native_entry_supported"] = bool(room_cap.get("native_entry_supported"))
+            if not summary["native_entry_supported"]:
+                summary["entry_unavailable_reason"] = str(
+                    room_cap.get("unavailable_reason") or DEFAULT_ENTRY_UNAVAILABLE_REASON
+                )
+        return summary

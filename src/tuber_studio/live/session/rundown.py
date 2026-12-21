@@ -637,7 +637,12 @@ class RundownManager:
         if result is None or total_votes < plan.chat_entry.min_votes:
             director = getattr(self.session, "poll_director", None)
             if director is not None and result and result.get("id"):
-                director.fulfill_commitment(poll_id=str(result["id"]), note="投票人数不足，按默认节目单推进")
+                director.fulfill_commitment(
+                    poll_id=str(result["id"]),
+                    evidence_kind="min_votes_fallback",
+                    evidence_ref=f"fallback:{result['id']}",
+                    note="投票人数不足，按默认节目单推进",
+                )
             next_idx = self._next_plan_index(plan)
             target_seg = plan.segments[next_idx]
             entered = await self._enter_segment(
@@ -679,7 +684,13 @@ class RundownManager:
             )
             director = getattr(self.session, "poll_director", None)
             if director is not None and result and result.get("id"):
-                director.fulfill_commitment(poll_id=str(result["id"]), note="已按投票结果延长闲聊")
+                seg_id = str((self.active_segment or {}).get("id") or "chat")
+                director.fulfill_commitment(
+                    poll_id=str(result["id"]),
+                    evidence_kind="rundown_segment",
+                    evidence_ref=f"{self.session.session_id}:{seg_id}",
+                    note="已按投票结果延长闲聊",
+                )
             return ext | {"fallback": False, "chosen_kind": "chat", "vote_result": result}
 
         target_seg, target_idx = self._segment_for_voted_kind(chosen_kind, plan)
@@ -696,7 +707,10 @@ class RundownManager:
         if director is not None and result and result.get("id"):
             if not entered.get("show_launch_error"):
                 director.fulfill_commitment(
-                    poll_id=str(result["id"]), note=f"已按投票结果进入「{target_seg.title}」"
+                    poll_id=str(result["id"]),
+                    evidence_kind="rundown_segment",
+                    evidence_ref=f"{self.session.session_id}:{target_seg.id}",
+                    note=f"已按投票结果进入「{target_seg.title}」",
                 )
             else:
                 director.on_poll_settled(

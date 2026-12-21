@@ -463,8 +463,9 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
     runtime, store, monkeypatch
 ):
     import asyncio
+    import json
 
-    from tuber_studio.core.models import LivePluginIntent, LiveReply, Reply
+    from tuber_studio.core.models import Reply
     from tuber_studio.live.session.cognitive_brain import CognitiveBrief
     from tuber_studio.live.session.poll_director import POLL_CUE_PLATFORM
 
@@ -478,6 +479,13 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
     overlay = _OverlayRecorder()
     owner = await runtime.live.attach_overlay(overlay)
 
+    # Confirm NO rundown, show, topic, challenge, or poll is running yet (idle program state)
+    assert runtime.live.rundown.active is False
+    assert runtime.live.draw_and_guess.is_active() is False
+    assert runtime.live.turtle_soup.is_active() is False
+    assert runtime.live.roast_radio.is_active() is False
+    assert runtime.live.activity_filter.is_poll_active() is False
+
     # Set session goal to drive poll preference naturally (character-agnostic)
     runtime.live.cognitive_brain.brief = CognitiveBrief(
         revision=1,
@@ -487,49 +495,52 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
         emotional_stance="cheerful",
     )
 
-    # 1. Character proposes topic, challenge, and poll within program boundaries via plugin_intent
-    intents = iter([
-        LiveReply(
-            spoken_text="我们来聊聊深夜宵夜话题吧。",
-            reply_to=["ev-init-topic"],
-            plugin_intent=LivePluginIntent(
-                plugin_id="live_program",
-                action="propose_topic",
-                params={"topic": "深夜宵夜聊什么", "angle": "甜口还是咸口"},
-            ),
-        ),
-        LiveReply(
-            spoken_text="顺手开个十分钟连胜小挑战！",
-            reply_to=["ev-init-challenge"],
-            plugin_intent=LivePluginIntent(
-                plugin_id="live_program",
-                action="propose_challenge",
-                params={"title": "三轮快猜挑战", "goal": "连续猜中三题", "target_count": 3},
-            ),
-        ),
-        LiveReply(
-            spoken_text="大家来投票决定下个环节玩什么吧！",
-            reply_to=["ev-init-poll"],
-            plugin_intent=LivePluginIntent(
-                plugin_id="live_program",
-                action="propose_poll",
-                params={
+    # 1. Discover & invoke live_program actions through the REAL LiveLookup JSON tool interface
+    #    even when no show is running yet, and verify fulfill_commitment is NEVER exposed to LLM.
+    captured_tool_calls: list[tuple[list[dict], dict]] = []
+    json_turns = iter([
+        {
+            "spoken_text": "我们来聊聊深夜宵夜话题吧。",
+            "reply_to": ["ev-init-topic"],
+            "plugin_intent": {
+                "plugin_id": "live_program",
+                "action": "propose_topic",
+                "params": {"topic": "深夜宵夜聊什么", "angle": "甜口还是咸口"},
+            },
+        },
+        {
+            "spoken_text": "顺手开个十分钟连胜小挑战！",
+            "reply_to": ["ev-init-challenge"],
+            "plugin_intent": {
+                "plugin_id": "live_program",
+                "action": "propose_challenge",
+                "params": {"title": "三轮快猜挑战", "goal": "连续猜中三题", "target_count": 3},
+            },
+        },
+        {
+            "spoken_text": "大家来投票决定下个环节玩什么吧！",
+            "reply_to": ["ev-init-poll"],
+            "plugin_intent": {
+                "plugin_id": "live_program",
+                "action": "propose_poll",
+                "params": {
                     "topic": "下个环节玩什么",
                     "options": ["你画我猜 2.0", "灵魂海龟汤"],
                     "duration_seconds": 30,
                     "commitment_text": "按投票结果立刻兑现",
                 },
-            ),
-        ),
+            },
+        },
     ])
 
-    async def fake_generate(messages, character, event_id, source_text=None):
-        return next(intents)
+    async def fake_live_json(messages, schema, *, max_tokens):
+        captured_tool_calls.append((messages, schema))
+        return next(json_turns)
 
-    monkeypatch.setattr(runtime.llm, "generate", fake_generate)
+    runtime.llm.generate_live_json = fake_live_json
 
     for idx, (eid, text) in enumerate((
-        ("ev-init-topic", "今晚聊啥呀"),
+        ("ev-init-topic", "刚开播聊啥呀"),
         ("ev-init-challenge", "来点小挑战吗"),
         ("ev-init-poll", "咱们投票选一下吧"),
     ), start=1):
@@ -542,6 +553,28 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
         assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
         assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
         await _wait_for(lambda: not runtime.live.busy)
+
+    # Verify real model tool schema & prompt exposed live_program actions (including params) and hid fulfill_commitment
+    first_msgs, first_schema = captured_tool_calls[0]
+    reply_branch = first_schema["oneOf"][0]
+    intent_branch = next(
+        b for b in reply_branch["properties"]["plugin_intent"]["anyOf"] if b.get("type") == "object"
+    )
+    assert "live_program" in intent_branch["properties"]["plugin_id"]["enum"]
+    assert {"propose_topic", "propose_poll", "propose_challenge", "open_rundown_vote"} <= set(
+        intent_branch["properties"]["action"]["enum"]
+    )
+    assert "fulfill_commitment" not in intent_branch["properties"]["action"]["enum"]
+    tool_instruction = first_msgs[-1]["content"]
+    assert "live_program.propose_topic" in tool_instruction
+    assert "live_program.propose_poll" in tool_instruction
+    assert "fulfill_commitment" not in tool_instruction
+    snap_msg = next(m["content"] for m in first_msgs if str(m.get("content") or "").startswith("直播间状态快照："))
+    first_snap = json.loads(snap_msg.split("：", 1)[1])
+    assert any(
+        ctx.get("plugin_id") == "live_program" and ctx.get("program_idle") is True
+        for ctx in first_snap["world_state"]["plugin_contexts"]
+    )
 
     assert runtime.live.poll_director.active_topic is not None
     assert runtime.live.poll_director.active_topic.topic == "深夜宵夜聊什么"
@@ -587,6 +620,7 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
             return Reply(spoken_text="看来你画我猜稳赢啦！", reply_to=[event_id])
         return Reply(spoken_text="哇刚才最后几秒真的翻盘了！", reply_to=[event_id])
 
+    monkeypatch.delattr(runtime.llm, "generate_live_json", raising=False)
     monkeypatch.setattr(runtime.llm, "generate", slow_poll_generate)
 
     cue_ev = Event(
@@ -624,7 +658,8 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
     assert await runtime.live.acknowledge(owner, ack_chat | {"type": "ended"})
     await _wait_for(lambda: not runtime.live.busy)
 
-    # 5. Settlement uses real counts (3-2 for 灵魂海龟汤), and unfulfilled commitment blocks re-voting
+    # 5. Settlement uses real counts (3-2 for 灵魂海龟汤), unfulfilled commitment blocks re-voting,
+    #    and model CANNOT self-certify fulfillment with only a note or forged receipt.
     settled = runtime.live.finish_poll()
     assert settled["counts"] == {"你画我猜 2.0": 2, "灵魂海龟汤": 3}
     assert settled["winner"] == "灵魂海龟汤"
@@ -640,12 +675,56 @@ async def test_autonomous_program_poll_preference_last_second_flip_and_commitmen
     with pytest.raises(ValueError, match="尚未履行"):
         await runtime.live.rundown.open_game_vote()
 
-    # After fulfilling commitment, new poll is allowed again
-    fulfilled = await runtime.live.plugin_registry.execute_plugin_action(
-        runtime.live, "live_program", "fulfill_commitment", {"note": "已开海龟汤兑现"}
+    # Plain note self-certification, live model intent, and forged receipts are strictly rejected
+    from tuber_studio.core.models import LivePluginIntent
+
+    await runtime.live._execute_live_plugin_intent(
+        LivePluginIntent(
+            plugin_id="live_program",
+            action="fulfill_commitment",
+            params={"note": "模型尝试自证", "evidence_kind": "operator_manual", "operator_confirmed": True, "operator_actor": "fake"},
+        )
     )
-    assert fulfilled["fulfilled"] is True
+    assert len(runtime.live.poll_director.pending_commitments()) == 1
+    with pytest.raises(ValueError, match="不能仅凭模型说明"):
+        await runtime.live.plugin_registry.execute_plugin_action(
+            runtime.live, "live_program", "fulfill_commitment", {"note": "我口头说兑现了"}
+        )
+    with pytest.raises(ValueError, match="播放回执"):
+        await runtime.live.plugin_registry.execute_plugin_action(
+            runtime.live,
+            "live_program",
+            "fulfill_commitment",
+            {"evidence_kind": "playback_receipt", "evidence_ref": "forged-job-id"},
+        )
+    with pytest.raises(ValueError, match="人工结案"):
+        await runtime.live.plugin_registry.execute_plugin_action(
+            runtime.live,
+            "live_program",
+            "fulfill_commitment",
+            {"evidence_kind": "operator_manual", "note": "缺少人工确认"},
+        )
+    assert len(runtime.live.poll_director.pending_commitments()) == 1
+
+    # Executing the actual promised plugin (turtle_soup.start_round) binds real plugin_execution evidence
+    # and automatically fulfills the commitment, unlocking subsequent polls!
+    started_ts = await runtime.live.plugin_registry.execute_plugin_action(
+        runtime.live, "turtle_soup", "start_round", {"use_llm": False}
+    )
+    assert started_ts.get("_receipt_id")
     assert runtime.live.poll_director.pending_commitments() == []
+    fulfilled_rec = runtime.live.poll_director.commitments[-1]
+    assert fulfilled_rec.status == "fulfilled"
+    assert fulfilled_rec.evidence_kind == "plugin_execution"
+    assert fulfilled_rec.evidence_ref == started_ts["_receipt_id"]
+    runtime.live.turtle_soup.reveal_and_stop()
+
+    # Subsequent manual poll creation remains available once the prior commitment is fulfilled
+    manual_next = runtime.live.start_poll(
+        LivePoll(topic="兑现后的新投票", options=["选项甲", "选项乙"], duration_seconds=20)
+    )
+    assert manual_next["phase"] == "started"
+    runtime.live.finish_poll()
     await runtime.control("stop")
 
 
@@ -707,8 +786,20 @@ async def test_rundown_pause_wind_down_and_voted_show_plugin_failure(runtime, st
     assert health_map["draw_and_guess"].status == "degraded"
     assert len(runtime.live.poll_director.pending_commitments()) == 1
 
-    # Clear commitment so we can test winding_down gate cleanly
-    runtime.live.poll_director.fulfill_commitment(note="人工确认已补救")
+    # Verified operator manual scope clears the failed-launch commitment cleanly
+    op_res = await runtime.live.plugin_registry.execute_plugin_action(
+        runtime.live,
+        "live_program",
+        "fulfill_commitment",
+        {
+            "evidence_kind": "operator_manual",
+            "operator_confirmed": True,
+            "operator_actor": "operator",
+            "note": "人工确认已补救",
+        },
+    )
+    assert op_res["fulfilled"] is True
+    assert op_res["commitment"]["evidence_kind"] == "operator_manual"
 
     # 3. Winding down blocks new polls, challenges, and #投票选游戏, then completes to stopped
     await runtime.control("wind_down")

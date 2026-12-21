@@ -39,6 +39,8 @@ class LiveSessionBarrageMixin:
             raise ValueError("直播交接须从号主对话发起")
         if event.platform == PRIVATE_LIVE_VOICE_PLATFORM:
             raise ValueError("号主语音桥须通过认证导播通道接入")
+        if event.platform == POLL_CUE_PLATFORM:
+            raise ValueError("投票实况插话仅由直播调度器生成")
         key = (event.platform, event.room_id, event.event_id)
         while key in self.submissions:
             await asyncio.shield(self.submissions[key])
@@ -65,6 +67,8 @@ class LiveSessionBarrageMixin:
             raise ValueError("冷场任务只由直播调度器生成")
         if event.type == "farewell" and not internal:
             raise ValueError("下播告别任务只由直播调度器生成")
+        if event.platform == POLL_CUE_PLATFORM and not internal:
+            raise ValueError("投票实况插话仅由直播调度器生成")
         metadata = dict(event.metadata)
         metadata.pop("_live_account", None)
         metadata.pop("_live_input", None)
@@ -76,6 +80,16 @@ class LiveSessionBarrageMixin:
             metadata.pop("plugin_outcomes", None)
             metadata.pop(LIVE_SOURCE_PROOF_KEY, None)
             metadata.pop("farewell_reason", None)
+            metadata.pop("_live_entry_welcome", None)
+            metadata.pop("_trusted_entry", None)
+            metadata.pop("_live_poll_cue", None)
+            metadata.pop("_duplex_priority", None)
+            metadata.pop("_proactive_game_delta", None)
+            if event.type != "activity":
+                metadata.pop("entry", None)
+                metadata.pop("activity_kind", None)
+                metadata.pop("trusted", None)
+                metadata.pop("verified", None)
         for key in LIVE_OUTCOMES:
             metadata.pop(key, None)
         if event.platform == HANDOFF_PLATFORM and internal:
@@ -131,9 +145,16 @@ class LiveSessionBarrageMixin:
                 return {"id": None, "status": "duplicate" if duplicate else "recorded", "reason": "活动摘要"}
             is_entry, entry_meta = is_entry_activity_event(event)
             if is_entry:
-                rec = self.presence.record_entry(event)
+                rec = self.presence.record_entry(
+                    event,
+                    session_id=self.session_id,
+                    verified_account_id=verified_account_id,
+                )
                 if rec["status"] != "recorded":
-                    return {"id": None, "status": rec["status"], "reason": rec["reason"]}
+                    rejected = {"id": None, "status": rec["status"], "reason": rec["reason"]}
+                    if rec.get("unavailable"):
+                        rejected["unavailable"] = True
+                    return rejected
                 if not (entry_meta.get("allow_welcome") is True and self.state == "live" and not self.muted):
                     return {"id": None, "status": "recorded", "reason": rec["reason"], "entry": rec["entry"]}
                 welcome_text = str(event.text or f"{event.display_name}进入了直播间").strip()[:200]

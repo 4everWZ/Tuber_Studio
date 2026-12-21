@@ -27,8 +27,12 @@ def _stage_blocked_by_show(host: LiveSessionHost, self_id: str) -> bool:
     for pid, plugin in registry._plugins.items():
         if pid == self_id:
             continue
-        if "stage_activity" in plugin.manifest.exclusive_slots and plugin.has_blocking_task(host):
-            return True
+        if "stage_activity" in plugin.manifest.exclusive_slots:
+            try:
+                if plugin.has_blocking_task(host):
+                    return True
+            except Exception:
+                continue
     return False
 
 

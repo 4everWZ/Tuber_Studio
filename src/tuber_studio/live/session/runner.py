@@ -1,7 +1,6 @@
 """Background live session worker loop, job picking and playback dispatching."""
 
 import asyncio
-import inspect
 import json
 import logging
 import time
@@ -258,11 +257,7 @@ class LiveSessionRunnerMixin:
             return
         deadline = self._wind_down.get("deadline_at")
         if deadline is not None and time.time() >= float(deadline):
-            for plugin in self.plugin_registry._plugins.values():
-                if plugin.has_blocking_task(self):
-                    res = plugin.on_deactivate(self, graceful=False)
-                    if inspect.isawaitable(res):
-                        await res
+            await self.plugin_registry.deactivate_plugins(self, graceful=False, blocking_only=True)
             for job_id in list(self.queue):
                 job = self.store.job(job_id)
                 ev = self.store.event(job["event_id"]) if job else None
@@ -349,11 +344,7 @@ class LiveSessionRunnerMixin:
         if self.rundown.active:
             self.rundown.stop()
         self.cold_director.reset()
-        for plugin in self.plugin_registry._plugins.values():
-            if plugin.is_active(self):
-                res = plugin.on_deactivate(self, graceful=True)
-                if inspect.isawaitable(res):
-                    await res
+        await self.plugin_registry.deactivate_plugins(self, graceful=True, blocking_only=False)
         self.plugin_registry.clear_runtime_slots()
         await self.live_schedules.on_wind_down_completed()
         self.overrides.clear()
