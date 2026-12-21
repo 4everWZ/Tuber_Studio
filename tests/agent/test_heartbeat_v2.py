@@ -731,8 +731,7 @@ def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_
         )
         assert comm.origin_channel == "chat" and comm.status == "active"
 
-        # Switch preferred proactive channel to QQ.
-        hb1.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+        # Preferred proactive channel comes from bridge / social.policy (already set to "qq").
 
         # 2. Advance clock to due time -> Heartbeat sends reminder #1 ONLY via QQ.
         clock_now[0] += 7200
@@ -833,7 +832,6 @@ def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presen
         runtime.owner_contact = hb.owner_contact
         hb.configure({"quiet_hours_start": "", "quiet_hours_end": ""})
         hb.owner_contact.register_channel_bridge(bridge)
-        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
 
         # 1. Two parallel commitments: ambiguous confirmation must NOT guess completion.
         c_a = hb.owner_contact.create_commitment(

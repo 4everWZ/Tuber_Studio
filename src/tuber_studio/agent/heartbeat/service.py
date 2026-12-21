@@ -119,8 +119,9 @@ class HeartbeatService:
         saved = self.store.get(HEARTBEAT_POLICY_KEY) or {}
         if not isinstance(saved, dict):
             return HeartbeatPolicy()
+        filtered = {k: v for k, v in saved.items() if k in HeartbeatPolicy.model_fields}
         try:
-            return HeartbeatPolicy.model_validate(HeartbeatPolicy().model_dump() | saved)
+            return HeartbeatPolicy.model_validate(HeartbeatPolicy().model_dump() | filtered)
         except Exception:
             return HeartbeatPolicy()
 
@@ -903,7 +904,6 @@ class HeartbeatService:
             "daily_digest_enabled": policy.daily_digest_enabled,
             "daily_digest_time": policy.daily_digest_time,
             "proactive_contact_enabled": policy.proactive_contact_enabled,
-            "preferred_contact_channel": policy.preferred_contact_channel,
             "daily_share_backoff_base_seconds": policy.daily_share_backoff_base_seconds,
             "daily_share_fresh_max_attempts": policy.daily_share_fresh_max_attempts,
             "commitment_followup_interval_seconds": policy.commitment_followup_interval_seconds,

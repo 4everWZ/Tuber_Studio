@@ -1,18 +1,22 @@
-"""Protocol and default duck-typed runtime adapter for Chat / D (social) / F (call) owner contact."""
+"""Protocol and typed runtime adapter for Chat / D (social) / F (call) owner contact."""
 
 from __future__ import annotations
 
 import inspect
+import time
+from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
+from ...core.social import ProactiveDeliveryRequest
 from .bus import HeartbeatEvent
 from .contact_models import (
     ContactChannelTarget,
     ContactDeliveryOutcome,
     ContactReceiptRecord,
-    ContactReceiptStatus,
     ContactRequestRecord,
 )
+
+_NATIVE_CALL_CAPS = frozenset({"call", "native_call", "native_voice_call", "native_video_call"})
 
 
 @runtime_checkable
@@ -49,11 +53,34 @@ class ChannelBridgeProtocol(Protocol):
 
 
 class SocialRuntimeAdapter:
-    """Default duck-typed adapter bridging `runtime.social` and `runtime.heartbeat` without importing social internals."""
+    """Typed adapter reusing `runtime.social` (`owner_authorization`, `resolve_owner_session`,
+    `deliver_proactive`, `recheck_delivery`) and optional L4-wired call hooks with zero SQL fallbacks."""
 
-    def __init__(self, runtime: Any, heartbeat: Any | None = None) -> None:
+    def __init__(
+        self,
+        runtime: Any,
+        heartbeat: Any | None = None,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self.runtime = runtime
         self.heartbeat = heartbeat
+        self._clock = clock
+        self._call_target_provider: Callable[[], ContactChannelTarget | None] | None = None
+        self._call_dispatcher: Callable[[ContactRequestRecord, ContactChannelTarget], Any] | None = None
+        self._call_rechecker: Callable[[ContactReceiptRecord, ContactChannelTarget | None], Any] | None = None
+
+    def bind_call_hooks(
+        self,
+        *,
+        target_provider: Callable[[], ContactChannelTarget | None] | None = None,
+        dispatcher: Callable[[ContactRequestRecord, ContactChannelTarget], Any] | None = None,
+        rechecker: Callable[[ContactReceiptRecord, ContactChannelTarget | None], Any] | None = None,
+    ) -> None:
+        """Attach L4-wired PrivateCallManager hooks without importing voice internals from heartbeat."""
+        self._call_target_provider = target_provider
+        self._call_dispatcher = dispatcher
+        self._call_rechecker = rechecker
 
     def _social(self) -> Any:
         return getattr(self.runtime, "social", None)
@@ -63,6 +90,14 @@ class SocialRuntimeAdapter:
 
     def _character(self) -> dict[str, Any]:
         return getattr(self.runtime, "character", None) or {}
+
+    def _now(self) -> float:
+        owner_contact = getattr(self.runtime, "owner_contact", None)
+        if owner_contact is not None and callable(getattr(owner_contact, "_clock", None)):
+            return float(owner_contact._clock())
+        if callable(self._clock):
+            return float(self._clock())
+        return time.time()
 
     def _task_epoch(self) -> str:
         tasks = getattr(self.runtime, "tasks", None)
@@ -75,21 +110,22 @@ class SocialRuntimeAdapter:
                 pass
         return ""
 
-    def preferred_channel(self, *, account_id: str, character_id: str, owner_id: str) -> str | None:
-        del account_id, character_id, owner_id
+    def _authorization_view(self) -> Any | None:
         social = self._social()
         if social is None:
             return None
-        for attr in ("preferred_owner_channel", "preferred_contact_channel"):
-            fn = getattr(social, attr, None)
-            if callable(fn):
-                try:
-                    value = fn(self._character())
-                    if isinstance(value, str) and value.strip():
-                        return value.strip()
-                except Exception:
-                    continue
-        return None
+        try:
+            return social.owner_authorization(self._character())
+        except ValueError:
+            return None
+
+    def preferred_channel(self, *, account_id: str, character_id: str, owner_id: str) -> str | None:
+        del account_id, character_id, owner_id
+        auth = self._authorization_view()
+        if auth is None:
+            return None
+        preferred = str(auth.preferred_contact_channel or "").strip()
+        return preferred or None
 
     def query_owner_targets(
         self,
@@ -115,86 +151,67 @@ class SocialRuntimeAdapter:
             unavailable_reason="" if chat_available else "对话内提醒已关闭",
         )
 
+        if callable(self._call_target_provider):
+            studio_target = self._call_target_provider()
+            if studio_target is not None:
+                targets[studio_target.channel] = studio_target
+
         social = self._social()
-        if social is None:
+        auth = self._authorization_view()
+        if social is None or auth is None:
             return list(targets.values())
 
         char = self._character()
-        if callable(getattr(social, "owner_contact_targets", None)):
-            try:
-                for item in social.owner_contact_targets(char) or ():
-                    target = item if isinstance(item, ContactChannelTarget) else ContactChannelTarget.model_validate(item)
-                    targets[target.channel] = target
-                return list(targets.values())
-            except Exception:
-                pass
+        preferred = str(auth.preferred_contact_channel or "").strip()
+        for grant in auth.channels:
+            perms = grant.permissions
+            caps: list[str] = []
+            if perms.chat:
+                caps.append("text")
+            if perms.proactive_chat:
+                caps.append("proactive_direct")
+            if perms.media and (perms.image_send or perms.gif_send):
+                caps.append("meme")
+            if perms.media and perms.voice_send:
+                caps.append("voice")
+            if perms.realtime_call or (perms.incoming_calls and bool(set(grant.capabilities) & _NATIVE_CALL_CAPS)):
+                caps.append("call")
+            if "readback" in grant.capabilities:
+                caps.append("readback")
 
-        notice_targets: dict[str, Any] = {}
-        if callable(getattr(social, "notice_targets", None)):
-            try:
-                notice_targets = dict(social.notice_targets(char) or {})
-            except Exception:
-                notice_targets = {}
-
-        pref = self.preferred_channel(account_id="", character_id="", owner_id="")
-        active_accounts = []
-        if callable(getattr(social, "active_accounts", None)):
-            try:
-                active_accounts = list(social.active_accounts() or ())
-            except Exception:
-                active_accounts = []
-
-        store = getattr(self.runtime, "store", None)
-        for acct in active_accounts:
-            ch = str(acct.get("channel") or "").strip()
-            if not ch:
-                continue
-            grant = notice_targets.get(ch)
-            owner = str(acct.get("owner") or "")
-            binding = str(acct.get("binding") or "")
-            epoch = str(acct.get("epoch") or "")
-            platform = str(acct.get("platform") or ch)
-            session_id = ""
-            if owner and store is not None:
-                row = store.one(
-                    "SELECT id FROM social_threads WHERE channel=? AND scope='direct' AND peer=? ORDER BY rowid DESC LIMIT 1",
-                    (ch, owner),
-                )
-                if row and row.get("id"):
-                    session_id = str(row["id"])
+            available = False
             reason = ""
-            if not owner or not binding:
-                reason = "未完成号主身份绑定"
-            elif grant is None:
-                reason = "渠道未获准自动主动私聊"
-            targets[ch] = ContactChannelTarget(
-                channel=ch,
-                platform=platform,
-                session_id=session_id,
-                owner_binding=binding,
-                authority_epoch=epoch,
-                capabilities=["text", "proactive_direct", "readback"] if grant is not None else ["text"],
-                available=grant is not None,
-                preferred=bool(pref and pref == ch),
+            resolved_session = grant.thread_id
+            resolved_binding = grant.binding
+            resolved_epoch = grant.epoch
+            try:
+                resolved = social.resolve_owner_session(
+                    channel=grant.channel,
+                    origin_thread_id=grant.thread_id,
+                    required_permission="proactive_chat",
+                    expected_binding=grant.binding,
+                    expected_epoch=grant.epoch,
+                    character=char,
+                )
+                available = True
+                resolved_session = resolved.thread_id or resolved_session
+                resolved_binding = resolved.binding or resolved_binding
+                resolved_epoch = resolved.epoch or resolved_epoch
+            except ValueError as exc:
+                reason = str(exc)
+
+            targets[grant.channel] = ContactChannelTarget(
+                channel=grant.channel,
+                platform=grant.platform,
+                session_id=resolved_session,
+                owner_binding=resolved_binding,
+                authority_epoch=resolved_epoch,
+                capabilities=caps,
+                available=available,
+                preferred=bool(preferred and preferred == grant.channel),
                 unavailable_reason=reason,
-                grant=grant,
             )
 
-        for ch, grant in notice_targets.items():
-            if ch not in targets:
-                binding = str(grant[0]) if isinstance(grant, (tuple, list)) and len(grant) > 0 else ""
-                epoch = str(grant[1]) if isinstance(grant, (tuple, list)) and len(grant) > 1 else ""
-                targets[ch] = ContactChannelTarget(
-                    channel=ch,
-                    platform=ch,
-                    session_id="",
-                    owner_binding=binding,
-                    authority_epoch=epoch,
-                    capabilities=["text", "proactive_direct", "readback"],
-                    available=True,
-                    preferred=bool(pref and pref == ch),
-                    grant=grant,
-                )
         return list(targets.values())
 
     async def dispatch_contact(
@@ -202,6 +219,18 @@ class SocialRuntimeAdapter:
         request: ContactRequestRecord,
         target: ContactChannelTarget,
     ) -> ContactDeliveryOutcome:
+        if target.channel == "studio" or "call" in request.required_media:
+            if not callable(self._call_dispatcher):
+                return ContactDeliveryOutcome(
+                    status="unavailable",
+                    media_kind="call",
+                    reason="来电桥接未初始化",
+                )
+            raw = self._call_dispatcher(request, target)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            return raw if isinstance(raw, ContactDeliveryOutcome) else ContactDeliveryOutcome.model_validate(raw)
+
         if target.channel == "chat":
             hb = self._heartbeat()
             if hb is None:
@@ -250,45 +279,59 @@ class SocialRuntimeAdapter:
         if social is None:
             return ContactDeliveryOutcome(status="unavailable", reason="社交通道服务未初始化")
 
-        if callable(getattr(social, "deliver_owner_contact", None)):
-            raw = social.deliver_owner_contact(request, target)
-            if inspect.isawaitable(raw):
-                raw = await raw
-            return raw if isinstance(raw, ContactDeliveryOutcome) else ContactDeliveryOutcome.model_validate(raw)
-
-        if not callable(getattr(social, "notify_owner", None)) or target.grant is None:
-            return ContactDeliveryOutcome(status="unavailable", reason="渠道缺少主动联系授权")
-
-        wire_req_id = f"contact:{request.id}"
-        try:
-            state = await social.notify_owner(target.channel, target.grant, request.summary, wire_req_id)
-        except Exception as exc:
-            return ContactDeliveryOutcome(status="unavailable", reason=f"发送未通过校验: {type(exc).__name__}")
-
-        store = getattr(self.runtime, "store", None)
-        msg_row = (
-            store.one(
-                "SELECT id, state, receipt, reason FROM social_messages WHERE direction='out' AND wire_id=? ORDER BY rowid DESC LIMIT 1",
-                (wire_req_id,),
-            )
-            if store is not None
-            else None
+        clock_now = self._now()
+        remaining = float(request.valid_until) - clock_now
+        if remaining <= 0:
+            return ContactDeliveryOutcome(status="unavailable", reason="联系请求已超过有效时间")
+        wall_now = time.time()
+        effective_expires_at = (
+            float(request.valid_until) if abs(clock_now - wall_now) < 60.0 else (wall_now + remaining)
         )
-        ext_id = str(msg_row["id"]) if msg_row and msg_row.get("id") else wire_req_id
-        provider_receipt = str(msg_row["receipt"]) if msg_row and msg_row.get("receipt") else ""
-        reason = str(msg_row["reason"]) if msg_row and msg_row.get("reason") else ""
-        mapped: ContactReceiptStatus = {
-            "verified": "verified",
-            "accepted": "accepted",
-            "uncertain": "uncertain",
-            "rejected": "rejected",
-        }.get(str(state or "uncertain"), "uncertain")  # type: ignore[assignment]
+        voice_only = "voice" in request.required_media and "text" not in request.required_media
+        media_arg = "voice" if voice_only else ""
+        origin_thread_id = request.target_session_id or target.session_id
+        expected_binding = request.expected_binding or target.owner_binding
+        expected_epoch = request.expected_authority_epoch or target.authority_epoch
+
+        try:
+            resolved = social.resolve_owner_session(
+                channel=target.channel,
+                origin_thread_id=origin_thread_id,
+                required_permission="proactive_chat",
+                media=media_arg,
+                expires_at=effective_expires_at,
+                expected_binding=expected_binding,
+                expected_epoch=expected_epoch,
+                character=self._character(),
+            )
+            proactive_req = ProactiveDeliveryRequest(
+                request_id=f"contact:{request.id}",
+                reason=request.reason,
+                matter_id=(
+                    request.related_commitment_id
+                    or request.related_task_id
+                    or request.related_goal_id
+                    or request.dedup_key
+                ),
+                task_source=request.kind,
+                channel=resolved.channel,
+                origin_thread_id=origin_thread_id or resolved.thread_id,
+                text=request.summary,
+                voice=voice_only,
+                expires_at=effective_expires_at,
+                expected_binding=expected_binding or resolved.binding,
+                expected_epoch=expected_epoch or resolved.epoch,
+            )
+            receipt = await social.deliver_proactive(proactive_req)
+        except ValueError as exc:
+            return ContactDeliveryOutcome(status="unavailable", reason=str(exc))
+
         return ContactDeliveryOutcome(
-            status=mapped,
-            external_message_id=ext_id,
-            provider_receipt=provider_receipt,
-            media_kind=request.required_media[0] if request.required_media else "text",
-            reason=reason,
+            status=receipt.state,
+            external_message_id=receipt.message_id,
+            provider_receipt=receipt.receipt,
+            media_kind="voice" if voice_only else (request.required_media[0] if request.required_media else "text"),
+            reason=receipt.reason,
         )
 
     async def recheck_receipt(
@@ -303,38 +346,25 @@ class SocialRuntimeAdapter:
                 provider_receipt=receipt.provider_receipt,
                 media_kind=receipt.media_kind,
             )
-        social = self._social()
-        if social is None:
-            return ContactDeliveryOutcome(status=receipt.status, reason="社交通道未初始化")
-        if callable(getattr(social, "recheck_owner_contact", None)):
-            raw = social.recheck_owner_contact(receipt, target)
+        if receipt.media_kind == "call" and callable(self._call_rechecker):
+            raw = self._call_rechecker(receipt, target)
             if inspect.isawaitable(raw):
                 raw = await raw
             return raw if isinstance(raw, ContactDeliveryOutcome) else ContactDeliveryOutcome.model_validate(raw)
-        if not receipt.external_message_id or not callable(getattr(social, "recheck", None)):
-            return ContactDeliveryOutcome(status=receipt.status, reason="无法核对原回执")
+
+        social = self._social()
+        if social is None:
+            return ContactDeliveryOutcome(status=receipt.status, reason="社交通道未初始化")
+        if not receipt.external_message_id:
+            return ContactDeliveryOutcome(status=receipt.status, reason="缺少原消息标识，无法核对回执")
         try:
-            await social.recheck(receipt.external_message_id)
+            rechecked = await social.recheck_delivery(receipt.external_message_id)
         except Exception as exc:
-            return ContactDeliveryOutcome(status=receipt.status, reason=f"回执核对失败: {type(exc).__name__}")
-        store = getattr(self.runtime, "store", None)
-        row = (
-            store.one("SELECT state, receipt, reason FROM social_messages WHERE id=?", (receipt.external_message_id,))
-            if store is not None
-            else None
-        )
-        if not row:
-            return ContactDeliveryOutcome(status=receipt.status, reason="未找到原消息记录")
-        mapped: ContactReceiptStatus = {
-            "verified": "verified",
-            "accepted": "accepted",
-            "uncertain": "uncertain",
-            "rejected": "rejected",
-        }.get(str(row["state"] or receipt.status), receipt.status)  # type: ignore[assignment]
+            return ContactDeliveryOutcome(status=receipt.status, reason=f"回执核对失败: {exc}")
         return ContactDeliveryOutcome(
-            status=mapped,
-            external_message_id=receipt.external_message_id,
-            provider_receipt=str(row.get("receipt") or ""),
+            status=rechecked.state,
+            external_message_id=rechecked.message_id or receipt.external_message_id,
+            provider_receipt=rechecked.receipt,
             media_kind=receipt.media_kind,
-            reason=str(row.get("reason") or ""),
+            reason=rechecked.reason,
         )

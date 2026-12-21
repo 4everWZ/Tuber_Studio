@@ -39,6 +39,12 @@ _CONFIRM_CUES = (
 _CANCEL_CUES = ("取消约定", "取消提醒", "作废", "不用管了", "取消这个")
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_-]{3,}")
 _GENERIC_TITLE_TOKENS = frozenset({"提醒", "记得", "一下", "今天", "明天", "晚上", "早上", "下午", "约定", "事情", "任务"})
+_APPROVAL_OR_CHALLENGE_RE = re.compile(r"^(?:(?:CONFIRM|CANCEL)-[A-F0-9]{6,32}|AQUA-[A-F0-9]{6,})$", re.IGNORECASE)
+
+
+def is_control_or_approval_text(text: str) -> bool:
+    """Return True for approval reply codes or owner verification challenges."""
+    return bool(_APPROVAL_OR_CHALLENGE_RE.fullmatch(str(text or "").strip()))
 
 
 def safe_summary(text: str, *, max_len: int = 360) -> str:
@@ -97,6 +103,8 @@ def is_channel_declined(
     rec = state.declined_channels.get(channel)
     if rec is None:
         return False, ""
+    if rec.binding and target is not None and target.owner_binding and rec.binding != target.owner_binding:
+        return False, ""
     if rec.until is not None and rec.until <= now:
         return False, ""
     return True, rec.reason or "号主已拒接该渠道联系"
@@ -153,8 +161,6 @@ def resolve_route(
     target_marked_pref = next((t.channel for t in targets.values() if t.preferred), "")
     chosen = (
         explicit_channel.strip()
-        or state.preferred_channel.strip()
-        or str(getattr(policy, "preferred_contact_channel", "") or "").strip()
         or bridge_preferred.strip()
         or target_marked_pref.strip()
     )
@@ -164,7 +170,20 @@ def resolve_route(
         if "chat" in targets and targets["chat"].available:
             chosen = "chat"
         else:
-            chosen = next((t.channel for t in targets.values() if t.available), "chat")
+            chat_target = targets.get("chat")
+            return RouteResolution(
+                ok=False,
+                routing_mode=routing_mode,
+                channel="chat",
+                session_id=chat_target.session_id if chat_target else "",
+                target=chat_target,
+                status="unavailable",
+                reason=(
+                    chat_target.unavailable_reason
+                    if chat_target and chat_target.unavailable_reason
+                    else "未设置可用的首选联系渠道且对话内提醒已关闭"
+                ),
+            )
 
     target = targets.get(chosen)
     declined, decl_reason = is_channel_declined(state, chosen, target, now)
@@ -197,11 +216,11 @@ def resolve_route(
             reason=(target.unavailable_reason if target and target.unavailable_reason else f"首选渠道 {chosen} 当前不可用或未获准主动联系"),
         )
 
-    if "call" in media and "call" not in target.capabilities and target.channel != "workshop_call":
+    if "call" in media and "call" not in target.capabilities:
         return RouteResolution(
             ok=False, routing_mode=routing_mode, channel=chosen,
             session_id=target.session_id, target=target,
-            status="unavailable", reason=f"渠道 {chosen} 不支持来电媒体",
+            status="unavailable", reason=f"渠道 {chosen} 不支持原生来电能力",
         )
     return RouteResolution(
         ok=True, routing_mode=routing_mode, channel=chosen,

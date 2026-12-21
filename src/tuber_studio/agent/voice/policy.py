@@ -18,7 +18,7 @@ VisualSourceKind = Literal["camera", "screen"]
 VisualCaptureState = Literal["off", "requesting", "live", "stopped", "denied", "disconnected", "error"]
 
 STUDIO_CHANNEL = "studio"
-NATIVE_CALL_CAPABILITIES = frozenset({"native_call", "native_voice_call", "native_video_call"})
+NATIVE_CALL_CAPABILITIES = frozenset({"call", "native_call", "native_voice_call", "native_video_call"})
 
 
 class PrivateCallPolicy(StrictModel):
@@ -286,6 +286,32 @@ def check_native_call_capability(
             fallback_prohibited=True,
             join_link_sent=False,
         )
+    meta_caps = set(str(item) for item in (getattr(getattr(plugin, "meta", None), "capabilities", None) or ()))
+    social = getattr(runtime, "social", None)
+    if "social" in meta_caps and social is not None and callable(getattr(social, "owner_authorization", None)):
+        try:
+            auth = social.owner_authorization()
+        except ValueError:
+            auth = None
+        grant = next((item for item in (auth.channels if auth is not None else ()) if item.channel == channel), None)
+        if grant is None or not grant.connected or not grant.owner_uid or not grant.binding:
+            return NativeCallCapability(
+                supported=False,
+                channel=channel,
+                mode="unsupported",
+                reason="channel_owner_not_verified",
+                fallback_prohibited=True,
+                join_link_sent=False,
+            )
+        if not grant.permissions.incoming_calls or not (set(grant.capabilities) & NATIVE_CALL_CAPABILITIES):
+            return NativeCallCapability(
+                supported=False,
+                channel=channel,
+                mode="unsupported",
+                reason="native_call_capability_missing",
+                fallback_prohibited=True,
+                join_link_sent=False,
+            )
     return NativeCallCapability(
         supported=True,
         channel=channel,

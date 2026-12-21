@@ -38,6 +38,7 @@ from .contact_rules import (
     detect_utterance_intent,
     evaluate_daily_share,
     explicitly_references_commitment,
+    is_control_or_approval_text,
     resolve_route,
     safe_summary,
 )
@@ -62,7 +63,7 @@ class OwnerContactService:
         self.heartbeat = heartbeat
         self._clock = clock or time.time
         self.contact_store = OwnerContactStore(store)
-        self._default_bridge = SocialRuntimeAdapter(runtime, heartbeat=heartbeat)
+        self._default_bridge = SocialRuntimeAdapter(runtime, heartbeat=heartbeat, clock=self._clock)
         self._channel_bridge: ChannelBridgeProtocol | None = channel_bridge
         self._dispatch_lock = asyncio.Lock()
 
@@ -98,16 +99,22 @@ class OwnerContactService:
             if character_id is not None
             else ((getattr(self.runtime, "character", None) or {}).get("id") or "")
         )
+        ident = getattr(getattr(self.runtime, "tasks", None), "identity", None)
         acct_id = account_id
         if acct_id is None:
-            account_svc = getattr(self.runtime, "account", None)
-            if account_svc is not None and callable(getattr(account_svc, "display_account_id", None)):
-                acct_id = str(account_svc.display_account_id() or "")
-            else:
-                acct_id = str(getattr(getattr(self.runtime, "browsing", None), "account", "") or "")
+            if callable(ident):
+                try:
+                    acct_id = str(ident()[0] or "")
+                except Exception:
+                    acct_id = None
+            if acct_id is None:
+                account_svc = getattr(self.runtime, "account", None)
+                if account_svc is not None and callable(getattr(account_svc, "display_account_id", None)):
+                    acct_id = str(account_svc.display_account_id() or "")
+                else:
+                    acct_id = str(getattr(getattr(self.runtime, "browsing", None), "account", "") or "")
         own_id = owner_id
         if own_id is None:
-            ident = getattr(getattr(self.runtime, "tasks", None), "identity", None)
             own_id = str(getattr(ident, "principal", "") or "")
         return str(acct_id or ""), char_id, str(own_id or "")
 
@@ -119,19 +126,11 @@ class OwnerContactService:
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         return self.contact_store.load_state(aid, cid, oid)
 
-    def set_preferred_channel(
-        self, channel: str, *, account_id: str | None = None, character_id: str | None = None,
-        owner_id: str | None = None, now: float | None = None,
-    ) -> OwnerContactState:
-        current = float(self._clock()) if now is None else float(now)
+    def preferred_channel(
+        self, *, account_id: str | None = None, character_id: str | None = None, owner_id: str | None = None,
+    ) -> str:
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
-        st = self.contact_store.load_state(aid, cid, oid)
-        cleaned = str(channel or "").strip()
-        if cleaned and cleaned in st.declined_channels:
-            declined = dict(st.declined_channels)
-            declined.pop(cleaned, None)
-            st = st.model_copy(update={"declined_channels": declined})
-        return self.contact_store.save_state(st.model_copy(update={"preferred_channel": cleaned}), now=current)
+        return str(self._bridge().preferred_channel(account_id=aid, character_id=cid, owner_id=oid) or "").strip()
 
     def mark_channel_declined(
         self, channel: str, *, reason: str = "号主拒接或暂不接收该渠道联系", until: float | None = None,
@@ -213,7 +212,14 @@ class OwnerContactService:
         return updated
 
     def confirm_commitment(self, commitment_id: str, utterance: VerifiedOwnerUtterance) -> CommitmentRecord:
-        if not utterance.verified or not utterance.is_direct_owner or utterance.quoted or utterance.forwarded:
+        if (
+            not utterance.verified
+            or not utterance.is_direct_owner
+            or utterance.quoted
+            or utterance.forwarded
+            or utterance.is_approval_response
+            or is_control_or_approval_text(utterance.text)
+        ):
             raise ValueError("仅已核验的号主直接发言可确认约定完成")
         current = float(utterance.at)
         updated = self.contact_store.update_commitment(
@@ -235,20 +241,36 @@ class OwnerContactService:
 
     def record_verified_owner_utterance(self, utterance: VerifiedOwnerUtterance) -> OwnerUtteranceResult:
         """Process one verified direct owner utterance from Chat or a bound social channel."""
-        if not utterance.verified or not utterance.is_direct_owner or utterance.quoted or utterance.forwarded:
+        if (
+            not utterance.verified
+            or not utterance.is_direct_owner
+            or utterance.quoted
+            or utterance.forwarded
+            or utterance.is_approval_response
+            or float(utterance.at) <= 0.0
+        ):
             return OwnerUtteranceResult(accepted=False, reason="仅接受已核验的号主直接私聊发言")
-        aid, cid, oid = self._current_scope(
-            account_id=utterance.account_id or None,
-            character_id=utterance.character_id or None,
-            owner_id=utterance.owner_id or None,
-        )
+        cleaned_text = str(utterance.text or "").strip()
+        if is_control_or_approval_text(cleaned_text):
+            return OwnerUtteranceResult(accepted=False, reason="审批或核验口令不作为日常回复或约定确认")
+        cur_aid, cur_cid, cur_oid = self._current_scope()
+        if utterance.character_id and cur_cid and utterance.character_id != cur_cid:
+            return OwnerUtteranceResult(accepted=False, reason="跨角色发言不可写入当前角色联系状态")
+        if utterance.account_id and cur_aid and utterance.account_id != cur_aid:
+            return OwnerUtteranceResult(accepted=False, reason="账号作用域不匹配")
+        if utterance.owner_id and cur_oid and utterance.owner_id != cur_oid:
+            return OwnerUtteranceResult(accepted=False, reason="号主作用域不匹配")
+        aid, cid, oid = cur_aid, cur_cid, cur_oid
         targets = self._targets_by_channel(account_id=aid, character_id=cid, owner_id=oid)
         if utterance.channel != "chat":
             target = targets.get(utterance.channel)
-            if target is not None and target.owner_binding and utterance.owner_binding and target.owner_binding != utterance.owner_binding:
+            if target is None or not target.owner_binding:
+                return OwnerUtteranceResult(accepted=False, reason="发言渠道未完成号主身份核验")
+            if not utterance.owner_binding or target.owner_binding != utterance.owner_binding:
                 return OwnerUtteranceResult(accepted=False, reason="发言渠道的号主绑定已过期或换绑")
+            if target.authority_epoch and utterance.authority_epoch and target.authority_epoch != utterance.authority_epoch:
+                return OwnerUtteranceResult(accepted=False, reason="发言渠道授权版本已变化")
 
-        cleaned_text = str(utterance.text or "").strip()
         if not cleaned_text and utterance.confirmation_action == "none" and not utterance.referenced_commitment_ids:
             return OwnerUtteranceResult(accepted=False, reason="空发言不更新联系状态")
 
@@ -426,6 +448,15 @@ class OwnerContactService:
             return PreSendCheck(allowed=False, status="expired", reason="联系请求已超过有效时间")
         if self._has_uncertain_receipt(req):
             return PreSendCheck(allowed=False, status="recheck_required", reason="存在待核对回执，需先核对原回执")
+        siblings = self.contact_store.list_requests(
+            account_id=req.account_id,
+            character_id=req.character_id,
+            owner_id=req.owner_id,
+            statuses=("dispatched", "accepted", "delivered", "owner_replied", "completed", "uncertain"),
+            limit=200,
+        )
+        if any(other.id != req.id and other.dedup_key == req.dedup_key for other in siblings):
+            return PreSendCheck(allowed=False, status="cancelled", reason="同一事项已在其他渠道受理或送达，禁止重复发送")
 
         ops = getattr(self.runtime, "operations", None)
         if ops is not None and callable(getattr(ops, "policy", None)) and ops.policy().get("emergency") and req.kind != "urgent_fault":
@@ -638,8 +669,42 @@ class OwnerContactService:
                 )
         return reconciled
 
+    def _authorized_memory_summaries(self, *, account_id: str, target_channel: str) -> list[dict[str, str]]:
+        if not target_channel or target_channel == "chat":
+            return []
+        sharing = getattr(self.runtime, "private_sharing", None)
+        social = getattr(self.runtime, "social", None)
+        if sharing is None or social is None:
+            return []
+        char = getattr(self.runtime, "character", None) or {}
+        try:
+            auth = social.owner_authorization(char)
+        except ValueError:
+            return []
+        grant = next((c for c in auth.channels if c.channel == target_channel), None)
+        if grant is None or not grant.connected or not grant.owner_uid or not grant.binding:
+            return []
+        try:
+            options = sharing.options(char, account_id)
+        except Exception:
+            return []
+        if not options.enabled or not options.grants:
+            return []
+        allowed_ids = {
+            g.memory_id for g in options.grants
+            if g.platform == grant.platform and g.uid == grant.owner_uid
+        }
+        if not allowed_ids:
+            return []
+        return [
+            {"id": item.id, "summary": safe_summary(item.content, max_len=160)}
+            for item in options.memories
+            if item.id in allowed_ids
+        ]
+
     def shared_cross_channel_context(
-        self, *, account_id: str | None = None, character_id: str | None = None, owner_id: str | None = None, limit: int = 8,
+        self, *, account_id: str | None = None, character_id: str | None = None, owner_id: str | None = None,
+        target_channel: str = "", limit: int = 8,
     ) -> dict[str, Any]:
         aid, cid, oid = self._current_scope(account_id=account_id, character_id=character_id, owner_id=owner_id)
         commitments = [
@@ -665,7 +730,22 @@ class OwnerContactService:
             )
         ]
         st = self.contact_store.load_state(aid, cid, oid)
-        return {"preferred_channel": st.preferred_channel, "commitments": commitments, "task_progress": task_progress}
+        pref = self._bridge().preferred_channel(account_id=aid, character_id=cid, owner_id=oid) or ""
+        return {
+            "preferred_channel": pref,
+            "contact_state": {
+                "unreplied_daily_shares": st.unreplied_daily_shares,
+                "daily_willingness": st.daily_willingness,
+                "last_owner_reply_at": st.last_owner_reply_at,
+                "last_owner_reply_channel": st.last_owner_reply_channel,
+                "declined_channels": sorted(st.declined_channels),
+            },
+            "authorized_memory_summaries": self._authorized_memory_summaries(
+                account_id=aid, target_channel=target_channel,
+            ),
+            "commitments": commitments,
+            "task_progress": task_progress,
+        }
 
     def enqueue_task_report(
         self, task_origin: TaskOriginScope, *, reason: str, summary: str, dedup_key: str,
@@ -788,7 +868,7 @@ class OwnerContactService:
         open_commitments = self.contact_store.list_commitments(account_id=aid, character_id=cid, owner_id=oid, statuses=("active", "reminded"))
         uncertain = self.contact_store.list_requests(account_id=aid, character_id=cid, owner_id=oid, statuses=("uncertain",))
         return {
-            "preferred_channel": st.preferred_channel,
+            "preferred_channel": self._bridge().preferred_channel(account_id=aid, character_id=cid, owner_id=oid) or "",
             "unreplied_daily_shares": st.unreplied_daily_shares,
             "fresh_share_attempts_since_reply": st.fresh_share_attempts_since_reply,
             "daily_willingness": st.daily_willingness,

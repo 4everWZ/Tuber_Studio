@@ -29,7 +29,6 @@ class HeartbeatPolicy(StrictModel):
     daily_digest_enabled: bool = True
     daily_digest_time: str = "09:00"
     proactive_contact_enabled: bool = True
-    preferred_contact_channel: str = Field(default="", max_length=64)
     daily_share_backoff_base_seconds: float = Field(default=10800.0, ge=0.0, le=604800.0)
     daily_share_fresh_max_attempts: int = Field(default=1, ge=0, le=20)
     commitment_followup_interval_seconds: float = Field(default=3600.0, ge=60.0, le=604800.0)
@@ -40,8 +39,3 @@ class HeartbeatPolicy(StrictModel):
     @classmethod
     def _validate_quiet_clock(cls, value: str) -> str:
         return validate_hhmm(value)
-
-    @field_validator("preferred_contact_channel")
-    @classmethod
-    def _clean_preferred_channel(cls, value: str) -> str:
-        return str(value or "").strip()

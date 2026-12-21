@@ -23,7 +23,6 @@ HEARTBEAT_CONTROL_SPECS = system_policy_specs(
         "daily_digest_enabled": ("每日日报", "T0"),
         "daily_digest_time": ("日报时间", "T0"),
         "proactive_contact_enabled": ("主动联系开关", "T0"),
-        "preferred_contact_channel": ("首选主动联系渠道", "T0"),
         "daily_share_backoff_base_seconds": ("日常分享未回退避基数（秒）", "T0"),
         "daily_share_fresh_max_attempts": ("未回复时新鲜事突破次数", "T0"),
         "commitment_followup_interval_seconds": ("约定默认跟进间隔（秒）", "T0"),

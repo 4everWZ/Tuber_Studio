@@ -36,6 +36,7 @@ from ..persona.assets.illustration_policy import migrate_illustration_policy
 from ..persona.characters.presets import upgrade_bundled_characters
 from ..persona.interaction import Interaction
 from .backup_rotation import BackupRotation
+from .contact_wiring import wire_owner_contact_bridges
 from .errors import install_error_handlers
 from .history_storage import HistoryStorage
 from .lifespan import build_lifespan
@@ -233,6 +234,7 @@ def create_app(
     runtime.daily_memory.private_owner = runtime.tasks.identity.principal
     runtime.private_sharing.bind_authority(runtime.tasks.identity, registry)
     runtime.relationships.bind_channels(registry)
+    wire_owner_contact_bridges(runtime)
     Interaction(store)
     connect_private_writer(runtime)
     voice_origin.install(store.db)

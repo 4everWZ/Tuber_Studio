@@ -23,6 +23,7 @@ from ...agent.social.models import (
     Update,
 )
 from ...core.social import OwnerAuthorizationView
+from ..contact_wiring import reconcile_private_calls, sync_studio_incoming_calls_from_social
 from .control_sync import control_dependencies
 
 
@@ -46,6 +47,7 @@ def register_social_routes(app, runtime, require_admin):
     async def social_access(body: Update) -> SocialOverview:
         with _checked():
             runtime.social.save_policy(body)
+            sync_studio_incoming_calls_from_social(runtime, bool(body.policy.studio_incoming_calls))
             return runtime.social.overview()
 
     @router.get("/owner-authorization")
@@ -57,6 +59,7 @@ def register_social_routes(app, runtime, require_admin):
     async def social_add_override(body: SocialTemporaryOverrideRequest) -> SocialOverview:
         with _checked():
             runtime.social.set_temporary_override(body)
+            reconcile_private_calls(runtime)
             return runtime.social.overview()
 
     @router.delete("/overrides/{override_id}", dependencies=control_dependencies([], runtime, "system"))
@@ -64,12 +67,14 @@ def register_social_routes(app, runtime, require_admin):
         with _checked():
             if not runtime.social.revoke_temporary_override(override_id):
                 raise HTTPException(404, "找不到对应的临时授权覆盖")
+            reconcile_private_calls(runtime)
             return runtime.social.overview()
 
     @router.delete("/overrides", dependencies=control_dependencies([], runtime, "system"))
     async def social_clear_overrides(channel: str | None = None) -> SocialOverview:
         with _checked():
             runtime.social.clear_overrides(channel=channel)
+            reconcile_private_calls(runtime)
             return runtime.social.overview()
 
     @router.get("/approvals")
@@ -105,6 +110,7 @@ def register_social_routes(app, runtime, require_admin):
     async def social_logout(channel: str) -> SocialOverview:
         with _checked():
             await runtime.social.logout(channel)
+            reconcile_private_calls(runtime)
             return runtime.social.overview()
 
     @router.post("/channels/{channel}/sync")
@@ -123,6 +129,7 @@ def register_social_routes(app, runtime, require_admin):
     async def social_unbind(channel: str) -> SocialOverview:
         with _checked():
             runtime.social.unbind(channel)
+            reconcile_private_calls(runtime)
             return runtime.social.overview()
 
     @router.get("/conversations/{key}")

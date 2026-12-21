@@ -23,6 +23,7 @@ from ...persona.home.models import (
 from ...persona.memory.sharing import SharingOptions, SharingRequest
 from ...persona.world import WorldOverview
 from ..errors import error_response
+from ..contact_wiring import reconcile_private_calls
 from .system import ERROR_RESPONSES
 
 
@@ -132,6 +133,8 @@ def register_world_routes(app, prefix, deps, runtime, error_responses):
             account_id = str(await runtime.account.account_id())
             if before != scope() or account_id != before[-1]:
                 raise ValueError("核验期间账号或角色已切换，请刷新")
-            return runtime.private_sharing.replace(runtime.character, account_id, body)
+            updated = runtime.private_sharing.replace(runtime.character, account_id, body)
+            reconcile_private_calls(runtime)
+            return updated
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
