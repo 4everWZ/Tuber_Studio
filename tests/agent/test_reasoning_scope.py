@@ -9,6 +9,7 @@ import pytest
 from tuber_studio.agent.chat.models import ChatTurn
 from tuber_studio.agent.chat.transport import ChatTransport
 from tuber_studio.agent.tasks.runtime import TaskRuntime
+from tuber_studio.agent.tasks.subagents import SubagentCoordinator
 from tuber_studio.infra.inference.reasoning import PREFERENCE_KEY, requested_effort
 
 
@@ -16,7 +17,7 @@ async def test_overlapping_turn_and_delegation_snapshot_then_restore(store):
     store.set(PREFERENCE_KEY, {"chat_effort": "medium", "subagent_effort": "xhigh"})
     entered = asyncio.Event()
     resume = asyncio.Event()
-    work = {"pending_control": None, "steps": [], "plan": {}}
+    work = {"id": "probe", "revision": 1, "pending_control": None, "steps": [], "plan": {}}
     observed = []
 
     async def step(_task):
@@ -26,11 +27,12 @@ async def test_overlapping_turn_and_delegation_snapshot_then_restore(store):
         observed.append(requested_effort())
 
     worker = SimpleNamespace(store=store, _validate_reads=lambda *_: None, _step=step, _finish_control=step)
+    worker.subagents = SubagentCoordinator(worker)
 
     async def chat(*args, **kwargs):
         assert requested_effort() == "medium"
         job = asyncio.create_task(TaskRuntime._advance(worker, work))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=3)
         assert requested_effort() == "medium"
         store.set(PREFERENCE_KEY, {"chat_effort": "high", "subagent_effort": "low"})
         resume.set()
@@ -55,6 +57,7 @@ async def test_cancelled_delegation_releases_its_effort(store):
         raise asyncio.CancelledError
 
     worker = SimpleNamespace(store=store, _finish_control=cancelled)
+    worker.subagents = SubagentCoordinator(worker)
     with pytest.raises(asyncio.CancelledError):
-        await TaskRuntime._advance(worker, {"pending_control": True})
+        await TaskRuntime._advance(worker, {"id": "cancel", "revision": 1, "pending_control": True})
     assert requested_effort() == "high"
