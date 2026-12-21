@@ -2,6 +2,8 @@
 
 本文档定义 Tuber Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、确认／取消／撤销回滚机制以及防漂移架构守卫。
 
+工坊来电策略由 `PrivateCallPolicy` 定义，`system.private_call.*` 在通用控制面只读。允许来电和渠道名单均为 T2，在专用入口设置。社交权限页与通话管理器同步工坊来电开关，来电前再次校验渠道、授权版本、时段和事项类型。预约只记录意图，接听不会打开摄像头或屏幕。
+
 ## 验收现状
 
 四域字段注册、覆盖生命周期和风险门控由 [架构覆盖测试](../../../tests/architecture/test_control_plane_coverage.py) 核对。跨设备状态同步和工作站行为按[当前验收计划](../../plans/current.md)跟进。

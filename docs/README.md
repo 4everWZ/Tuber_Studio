@@ -12,6 +12,8 @@
 
 ## 近期验收证据
 
+- [互动分寸、主动联系、通话和直播的联验](../evaluations/results/20261221-aqua-interaction.md) · [动态来源与积累](../evaluations/results/20261221-dynamic-intent-replay.md) · [通话浏览器验收](../evaluations/results/private-video-call-20261221.md)
+
 - 运营与回执 · [带图主评、探索与预览](../evaluations/results/20261221-receipt-recovery.md) · [旧私信、故障信与互动判断](../evaluations/results/20261220-agent-release.md) · [动态选题回放](../evaluations/results/20261220-dynamic-editorial-replay.md)
 - 角色与渠道 · [角色卡授权编辑](../evaluations/results/20261219-resource-editing.md) · [表情包整理](../evaluations/results/20261219-meme-curation.md) · [QQ 与微信宿主](../evaluations/results/20261219-social-host.md) · [语音测试范围](../evaluations/results/20261219-voice-workstation.md)
 - 工作台与创作 · [首次加载](../evaluations/results/20261220-workbench-loading.md) · [三维家园](../evaluations/results/20261220-home-workstation.md) · [家园浏览器验收](../evaluations/results/home-edge-20261220.md) · [录播空间](../evaluations/results/20261218-replay-space.md) · [Code to Video](../evaluations/results/20261218-code-to-video.md)

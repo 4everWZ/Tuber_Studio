@@ -16,6 +16,7 @@ Web 工作台与常驻 Agent 独立运行，按配置消费 [Omni 与 Avatar API
 
 | 范围 | 已有证据 | 仍需验证 |
 | --- | --- | --- |
+| 互动与陪伴 | [本地跨渠道、通话、直播与隔离推理](../../evaluations/results/20261221-aqua-interaction.md) | 独立判断模型、跨日人格盲评、真实终端与连续负载。角色候选仅用于评估，未替换已有资料。 |
 | 运营 | [旧私信重评与送达](../../evaluations/results/20261220-agent-release.md) · [收件与单视频预览](../../evaluations/results/20261221-receipt-recovery.md) | 日间探索自然建轮、未决带图主评的唯一回执、QQ 与微信账号实测 |
 | 创作 | [长图文起稿与自审](operations/articles.md) · [视频样片和隔离回放](../../evaluations/results/20261218-code-to-video.md) | 分别核验专栏与单支视频的投稿权限、审核状态、公开可见性与反馈 |
 | 直播与运行 | [录播与复剪](../../evaluations/results/20261218-replay-space.md) · [合成负载与冷读](../../evaluations/results/20261220-history-capacity.md) | 真实开播、断线恢复、首音与两小时混合负载、普通网关读帧质量和游戏实机闭环 |
