@@ -24,12 +24,15 @@ from ..mentions import (
     retained_mentions,
 )
 from .dedup import filter_auto_dynamic_sources, guard_auto_dynamic, recent_consumed_source_ids
+from .editorial import editorial_summary, evaluate_structured_dynamic
 from .evaluator import dynamic_decision_messages
 from .materials import default_link_source_ids
 from .mention_intent import draft_mention_selection, retained_selection, validate_dynamic_mentions
 from .repository import _content_hash, _has_legacy_chat_lineage, _json
 from .turns import (
     check_story_generation,
+    dynamic_activity_summary,
+    editorial_materials,
     evaluate_native_dynamic,
     revise_native_dynamic_caption,
     should_use_native_dynamic_turns,
@@ -51,6 +54,8 @@ def _closeout_presentation(source):
         presentation["points"] = source["points"]
     if "invitation_selection" in source:
         presentation.update(source["invitation_selection"])
+    if "editorial_intent" in source:
+        presentation["editorial_intent"] = source["editorial_intent"]
     return presentation
 
 
@@ -151,16 +156,45 @@ class DynamicsDrafterMixin:
             # Keep the entire frozen pool for follow-ups and continuation bindings.
             if not filter_auto_dynamic_sources(sources, consumed_ids=consumed):
                 return None
+            closeout_note = "排班收尾仅为可选分享时机，不构成必须发动态的理由；可从本期公开经历中挑选真有新视角的事，也可以直接沉默、积累、合并或搁置。"
+            current_time = datetime.now().astimezone().isoformat()
+            recent_posts = self._recent_public_posts(character, account_id=account)
+            related_posts = self._related_posts(character, account, sources)
             async with self.runtime.offline_generation("background"):
-                data, audit = await evaluate_native_dynamic(
-                    self, char=character, evaluation_account=account,
-                    recent_posts=self._recent_public_posts(character, account_id=account),
-                    related_posts=self._related_posts(character, account, sources),
-                    public_sources=sources, unified_public=[], current_time=datetime.now().astimezone().isoformat(),
-                    evaluation_id=evaluation_id, history_allowed=False, guard=guard,
-                    resume_binding=binding,
-                    editorial_intent="可从本期公开经历中挑选仍然想聊的事，也可以把想法留到以后。",
-                )
+                if should_use_native_dynamic_turns(self):
+                    data, audit = await evaluate_native_dynamic(
+                        self, char=character, evaluation_account=account,
+                        recent_posts=recent_posts,
+                        related_posts=related_posts,
+                        public_sources=sources, unified_public=[], current_time=current_time,
+                        evaluation_id=evaluation_id, history_allowed=False, guard=guard,
+                        resume_binding=binding,
+                        editorial_intent=closeout_note,
+                    )
+                else:
+                    data, audit = await evaluate_structured_dynamic(
+                        self,
+                        char=character,
+                        generation_identity=runtime_identity(self.runtime, character, account or None),
+                        evaluation_account=account,
+                        recent_posts=recent_posts,
+                        related_posts=related_posts,
+                        public_sources=sources,
+                        sources=sources,
+                        current_time=current_time,
+                        manual=False,
+                        default_interval=self.policy()["evaluate_interval_seconds"],
+                        guard=guard,
+                        evaluation_id=evaluation_id,
+                        task_context={"sources": sources, "current_time": current_time},
+                        resume_binding=binding,
+                        editorial_intent=closeout_note,
+                        allow_web_fetch=False,
+                        dynamic_decision_messages_fn=dynamic_decision_messages,
+                        dynamic_activity_summary_fn=dynamic_activity_summary,
+                        editorial_materials_fn=editorial_materials,
+                        unbound_source_review_fn=unbound_source_review,
+                    )
             guard()
             if data["action"] == "post" and not data.get("source_review"):
                 if review := unbound_source_review(data["content"], sources, data["source_ids"]):
@@ -190,6 +224,8 @@ class DynamicsDrafterMixin:
                 "references": [item for item in events if item["id"] in link_ids],
                 "points": data["points"],
             }
+            if intent := editorial_summary(data.get("editorial_decision")):
+                snapshot["editorial_intent"] = intent
             if data.get("invitations"):
                 selection = await draft_mention_selection(self, data, events)
                 snapshot["invitation_selection"] = selection
@@ -496,11 +532,14 @@ class DynamicsDrafterMixin:
         return self._post(saved["post_id"])
 
     async def _presentation(self, data, sources):
-        return {
+        result = {
             "link_source_ids": data["link_source_ids"],
             **await draft_mention_selection(self, data, sources),
             "points": data["points"],
         }
+        if intent := editorial_summary(data.get("editorial_decision")):
+            result["editorial_intent"] = intent
+        return result
 
     async def _refresh_post_identity(self, post_id, automatic, epoch):
         refresh = getattr(self.runtime, "refresh_identity", None)

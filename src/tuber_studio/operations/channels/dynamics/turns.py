@@ -14,12 +14,10 @@ from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import (
     detect_reasoning_leak,
-    operation_character,
     operation_output_diagnostics,
     validate_operation_text,
 )
 from ....infra.platforms.bilibili.urls import COMMENT_ID, video_link_id
-from ....persona.characters.front_persona import expressive_persona
 from ....persona.context.temporal import (
     format_relative_elapsed,
     format_volatile_clock,
@@ -51,60 +49,37 @@ from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import retained_mentions
 from .dedup import filter_auto_dynamic_sources
 from .draft_schema import _CITATION_ONLY_TOOL, DYNAMIC_DRAFT_TOOL, CitedDraft, DynamicSourceEvidence
+from .editorial import (
+    _EDITORIAL_FOCUS,
+    _EVERYDAY_TOPICS,
+    EDITORIAL_GATE_GUIDANCE,
+    _source_author,
+    editorial_brief_prompt,
+    editorial_materials,
+    load_editorial_checkpoint,
+    run_native_editorial_gate,
+    save_editorial_checkpoint,
+)
+from .editorial import (
+    dynamic_decision_messages as dynamic_decision_messages,
+)
 from .materials import (
     _inline_urls,
     default_link_source_ids,
     dynamic_model_material,
+    format_watch_duration,
     recalled_source_ids,
     source_links,
 )
 from .mention_intent import bind_invitations, invitation_options
 from .rhythm import editorial_context
 
+_DEFAULT_RUN_TOOL_SESSION = run_tool_session
 _BV_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
 
 DYNAMIC_TOOL_NAMES = ("search_web", "recall_history", "save_memory", "skip_reply")
 _DRAFT_DISPOSITIONS = frozenset({"post", "collect", "merge", "shelve"})
 _VALIDATED_ACTIONS = frozenset({"post", "wait", "collect", "merge", "shelve"})
-
-
-_EDITORIAL_FOCUS = (
-    "先想想此刻真想跟关注你的人说什么，有自己的发现、感受或新进展就分享，篇幅由你决定。"
-    "近期题材或开场写法集中时，也可以换个切入点或积累想法。小动作、夸张和联想可以自然写。"
-    "素材用来支持这个想法，来源和署名资料由工坊保存。确实需要交代当事人或出处时再在正文提及。"
-)
-_EVERYDAY_TOPICS = "兴趣、创作、日常观察、角色小故事、心情或一句随想都能独立成稿，不必从视频或评论说起。"
-
-
-def dynamic_decision_messages(character, recent_posts, public_sources, *, current_time):
-    """Build the structured compatibility prompt used by older operation providers."""
-    payload = {
-        "character": expressive_persona(operation_character(character)),
-        "current_time": current_time,
-        "recent_public_posts": [{"published_at": post.get("published_at")} for post in recent_posts],
-        **editorial_materials(public_sources),
-    }
-    return [
-        {
-            "role": "system",
-            "content": (
-                f"{_EDITORIAL_FOCUS}{_EVERYDAY_TOPICS}"
-                "public_incident是公开经历和原评论。published_reply 的 text 是带回执的回复，"
-                "original_comment 是来评，reply_account_uid 对应回复账号。source_credits 保存出处署名。"
-                "public_comment 是读到的评论，watched_video 是读到的视频内容。"
-                "public_memory是角色故事摘录，runtime_event是运行记录，operator_note是号主确认的经历。"
-                "有虚构标记的角色故事沿设定表达。"
-                "几条素材在讲同一件事时可以一起聊。points 记录要点和对应的 source_ids。"
-                "适合用多镜头展示的内容可以留给视频。暂时没想说的就选 wait。"
-                "双轨发布：涉及具体视频、评论或事件时，将用到素材写入 source_ids 并附 link_source_ids（未填时系统自动补充最多 2 条可用链接）；"
-                "纯个人随想、独立锐评或日常感悟无关特定视频时，source_ids 可留空 []。"
-                "确实想请当事人来聊时，在 invitations 填这次的受邀人和缘由。"
-                "分享选post，content写正文。暂缓wait、积累collect、合并merge、搁置shelve时content留空，想保留的来源填source_ids。"
-                "reason说明决定，next_evaluation_seconds是下次评估间隔。"
-            ),
-        },
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, sort_keys=True)},
-    ]
 
 
 def should_use_native_dynamic_turns(service: Any) -> bool:
@@ -139,55 +114,6 @@ def dynamic_activity_summary(service, character_id, account_id, tz_name):
     activity = getattr(service.runtime, "activity_state", None) or AlwaysOnActivityService(service.store)
     return activity.prompt_summary(character_id, scope="public", account_id=str(account_id or ""), tz_name=tz_name,
                                    allowed_watch_ids=set())
-
-
-def _source_author(src: dict[str, Any]) -> tuple[str, str]:
-    """Return `(uid, name)` for the primary external/source author on a material item."""
-    orig = src.get("original_comment") or {}
-    original_author = src.get("original_author") or {}
-    ref = src.get("reference") or {}
-    participants = src.get("participants") or ()
-    first_participant = next((item for item in participants if isinstance(item, dict)), {})
-    for uid, name in (
-        (original_author.get("uid"), original_author.get("name")),
-        (orig.get("author_uid") or orig.get("platform_user_id"), orig.get("author_name") or orig.get("author")),
-        (ref.get("author_uid"), ref.get("author_name")),
-        (first_participant.get("uid"), first_participant.get("name")),
-    ):
-        if uid or name:
-            return str(uid or "").strip(), str(name or "").strip()
-    return "", ""
-
-
-def editorial_materials(sources):
-    """Supply facts for composition with separate attribution metadata.
-
-    Durable source records remain intact for receipts, linking and invitations.
-    The same projection is used by native and structured drafting providers.
-    """
-    materials, credits = [], []
-    for source in sources:
-        material = {key: value for key, value in source.items() if key not in {"participants", "original_author"}}
-        _, name = _source_author(source)
-        video = source.get("video")
-        if video:
-            name = str(video.get("owner") or name).strip()
-            material["video"] = {key: value for key, value in video.items() if key not in {"owner", "owner_uid"}}
-        if ref := source.get("reference"):
-            material["reference"] = {key: value for key, value in ref.items() if key != "author_name"}
-        if original := source.get("original_comment"):
-            material["original_comment"] = {key: value for key, value in original.items()
-                                            if key not in {"author", "author_name"}}
-        if name:
-            if source.get("type") in {"watched_video", "video_watch"} or source.get("event_kind") == "watched_video":
-                role = "视频作者"
-            elif source.get("type") == "published_reply" or source.get("event_kind") == "public_reply":
-                role = "原评论作者"
-            else:
-                role = "原素材作者"
-            credits.append({"source_id": source["id"], "role": role, "name": name})
-        materials.append(material)
-    return {"public_sources": materials, "source_credits": credits}
 
 
 _CLOSEOUT_EVENT_LABELS = {
@@ -268,8 +194,17 @@ def _format_dynamic_sources(
                 owner_label = ""
             title_label = f"《{title}》 " if title else ""
             progress = {"complete": " · 已读完可用材料", "partial": " · 已读部分材料"}.get(src.get("read_state"), "")
-            lines.append(f"- [观看素材 {resource}{age_suffix}{progress}] {title_label}{owner_label}视频片段："
-                         f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}")
+            duration = video.get("duration_seconds")
+            if duration is None:
+                duration = video.get("duration")
+            duration_hint = format_watch_duration(
+                float(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0 else None
+            )
+            lines.append(
+                f"- [观看素材 {resource}{age_suffix}{progress}] {title_label}{owner_label}视频片段"
+                f"（{duration_hint}，片段时码仅代表起始位置非总时长）："
+                f"{json.dumps(excerpts if separator else summary, ensure_ascii=False)}"
+            )
         elif stype == "closeout_event":
             _, author = _source_author(src)
             text = str(src.get("text") or "")
@@ -520,6 +455,8 @@ def build_native_dynamic_input(
     speaker: dict[str, Any] | None = None,
     actor_identity: dict[str, Any] | None = None,
     tier: Any = None,
+    stage: str = "draft",
+    editorial_brief: dict[str, Any] | None = None,
 ) -> tuple[ContextTree, ContextNode, list[dict[str, Any]]]:
     """Build the production ContextTree, branch, and rendered OpenAI messages for a public dynamic."""
     now = datetime.fromisoformat(current_time)
@@ -581,14 +518,20 @@ def build_native_dynamic_input(
         parts.append("延期未发的灵感，结合当前材料重新考虑。\n" + json.dumps(deferred_ideas, ensure_ascii=False))
     if invitees:
         parts.append("可邀请参与话题的当事人：\n" + json.dumps(invitees, ensure_ascii=False))
-    parts.append(_EDITORIAL_FOCUS)
-    if not topic and not editorial_intent:
-        parts.append(_EVERYDAY_TOPICS)
-    parts.append("当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。")
-    parts.append(
-        "采用公开互动、日历或收尾事件作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
-        "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
-    )
+    if stage == "editorial":
+        parts.append(EDITORIAL_GATE_GUIDANCE)
+        parts.append("请仅调用 decide_dynamic_editorial 返回你的意愿与选题判断，不要在这一步起草动态正文。")
+    else:
+        if editorial_brief:
+            parts.append(editorial_brief_prompt(editorial_brief))
+        parts.append(_EDITORIAL_FOCUS)
+        if not topic and not editorial_intent:
+            parts.append(_EVERYDAY_TOPICS)
+        parts.append("当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。")
+        parts.append(
+            "采用公开互动、日历或收尾事件作为正文素材时，在 submit_dynamic_draft 同时提交正文与实际用到的素材 ID，"
+            "附上原素材和正文中的对应片段。没有使用任何候选时，sources 可填空列表。"
+        )
     branch = fork_dynamic_post_branch(tree, prompt="\n\n".join(parts), local_clock=local_clock)
     return tree, branch, render_openai_messages(tree, branch.node_id)
 
@@ -625,6 +568,10 @@ async def evaluate_native_dynamic(
     )
     now = datetime.fromisoformat(current_time)
     invitees = invitation_options(service, public_sources, evaluation_account, char)
+    run_editorial_gate = not manual and not topic
+    activity_summary = dynamic_activity_summary(service, char["id"], evaluation_account, tz_name)
+    rhythm_state = editorial_context(service)
+    deferred_ideas = (task_context or {}).get("reconsideration", {}).get("ideas")
     if resume_binding:
         base = ContextNode(
             node_id=f"base:dynamic_post:{uuid4().hex[:12]}",
@@ -644,7 +591,6 @@ async def evaluate_native_dynamic(
         )
         rendered = render_openai_messages(tree, branch.node_id)
     else:
-        activity_summary = dynamic_activity_summary(service, char["id"], evaluation_account, tz_name)
         tree, branch, rendered = build_native_dynamic_input(
             char,
             public_sources=public_sources,
@@ -653,14 +599,15 @@ async def evaluate_native_dynamic(
             snapshot=snapshot,
             recent_posts=recent_posts,
             related_posts=related_posts,
-            rhythm_context=editorial_context(service),
+            rhythm_context=rhythm_state,
             activity_summary=activity_summary,
             tz_name=tz_name,
             topic=topic,
             manual=manual,
             editorial_intent=editorial_intent,
-            deferred_ideas=(task_context or {}).get("reconsideration", {}).get("ideas"),
+            deferred_ideas=deferred_ideas,
             invitees=invitees,
+            stage="editorial" if run_editorial_gate else "draft",
         )
 
     recalled: dict[str, dict] = {}
@@ -766,15 +713,60 @@ async def evaluate_native_dynamic(
 
     async def invoke(_packet, *, web_fetch=None):
         row = coordinator.find("generation.dynamics", identity)
+        saved_native = coordinator.native_checkpoint(row["id"])
+        editorial_plan = None
+        stage2_tree, stage2_branch_id = tree, branch.node_id
+        stage2_checkpoint = saved_native
+        if run_editorial_gate and run_tool_session is _DEFAULT_RUN_TOOL_SESSION:
+            gate = await run_native_editorial_gate(
+                runtime,
+                tree,
+                branch.node_id,
+                tool_session,
+                public_sources=public_sources,
+                draft_tool_def=draft_tool(),
+                maximum=maximum,
+                default_interval=default_interval,
+                native_checkpoint=saved_native,
+                editorial_checkpoint=load_editorial_checkpoint(service.store, row["id"]),
+                save_editorial=lambda value: save_editorial_checkpoint(coordinator, row["id"], value),
+                guard=checked_tool_guard,
+            )
+            if gate["status"] == "stop":
+                return gate["payload"]
+            if gate["status"] == "compat_direct":
+                stage2_checkpoint = {"rounds": [gate["seed_round"]]}
+            elif gate.get("editorial") is not None:
+                editorial_plan = gate["editorial"]
+                stage2_tree, stage2_branch, _ = build_native_dynamic_input(
+                    char,
+                    public_sources=public_sources,
+                    current_time=current_time,
+                    evaluation_account=evaluation_account,
+                    snapshot=snapshot,
+                    recent_posts=recent_posts,
+                    related_posts=related_posts,
+                    rhythm_context=rhythm_state,
+                    activity_summary=activity_summary,
+                    tz_name=tz_name,
+                    topic=topic,
+                    manual=manual,
+                    editorial_intent=editorial_intent,
+                    deferred_ideas=deferred_ideas,
+                    invitees=invitees,
+                    stage="draft",
+                    editorial_brief=editorial_plan,
+                )
+                stage2_branch_id = stage2_branch.node_id
         res = await run_tool_session(
             runtime,
-            tree,
-            branch.node_id,
+            stage2_tree,
+            stage2_branch_id,
             tool_session,
             tool_names=DYNAMIC_TOOL_NAMES if history_allowed else ("search_web", "skip_reply"),
             spoken_kind="dynamic",
             max_output_tokens=maximum,
-            checkpoint=coordinator.native_checkpoint(row["id"]),
+            checkpoint=stage2_checkpoint,
             save_checkpoint=lambda value: coordinator.save_native_checkpoint(row["id"], value),
             guard=checked_tool_guard,
             terminal_tool=draft_tool,
@@ -792,6 +784,7 @@ async def evaluate_native_dynamic(
             "terminal_issue": res.terminal_issue,
             "read_sources": list(recalled.values()),
             "read_materials": list(recalled_materials.values()),
+            **({"editorial_decision": editorial_plan} if editorial_plan is not None else {}),
         }
 
     def validate(payload: dict[str, Any]) -> dict[str, Any]:
@@ -815,6 +808,7 @@ async def evaluate_native_dynamic(
                 if action in {"collect", "merge", "shelve"} and not source_ids:
                     raise ValueError("请关联灵感的来源")
             return payload
+        editorial_plan = payload.get("editorial_decision") if isinstance(payload.get("editorial_decision"), dict) else None
         if payload.get("action") == "skip":
             return {
                 "action": "wait",
@@ -825,8 +819,9 @@ async def evaluate_native_dynamic(
                 "link_source_ids": [],
                 "mentions": [],
                 "illustration": "none",
-                "next_evaluation_seconds": default_interval,
+                "next_evaluation_seconds": int(payload.get("next_evaluation_seconds") or default_interval),
                 "search_queries": [],
+                **({"editorial_decision": editorial_plan} if editorial_plan is not None else {}),
             }
         text = validate_operation_text(sanitize_spoken_text(payload.get("text") or ""), label="动态正文")
         candidates = {item["id"]: item for item in public_sources}
@@ -877,7 +872,11 @@ async def evaluate_native_dynamic(
             mention_review = str(error)
         return {
             "action": "post",
-            "reason": "分享近期经历与互动" if source_ids else "分享当下随想与观察",
+            "reason": (
+                editorial_plan["reason"]
+                if editorial_plan and editorial_plan.get("reason")
+                else ("分享近期经历与互动" if source_ids else "分享当下随想与观察")
+            ),
             "content": text,
             "source_ids": source_ids,
             "points": [{"text": item.caption_excerpt, "source_ids": [item.source_id]} for item in evidence],
@@ -886,10 +885,13 @@ async def evaluate_native_dynamic(
             "invitations": invitations,
             "mention_review": mention_review,
             "illustration": illustration,
-            "next_evaluation_seconds": default_interval,
+            "next_evaluation_seconds": int(
+                (editorial_plan or {}).get("next_evaluation_seconds") or default_interval
+            ),
             "search_queries": [],
             "read_sources": payload.get("read_sources", []),
             "source_review": review,
+            **({"editorial_decision": editorial_plan} if editorial_plan is not None else {}),
         }
 
     def diagnose(decision: dict[str, Any]) -> str | None:

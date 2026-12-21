@@ -9,8 +9,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from ....core.errors import SendLimitReached
-from ....core.identity import identity_messages, runtime_identity
-from ....core.meter import budgeted_json
+from ....core.identity import runtime_identity
 from ....core.models import content_hash
 from ....core.text import MAX_OPERATION_TEXT_BYTES, operation_output_diagnostics
 from ....infra.platforms.bilibili.dynamics import validate_text
@@ -21,7 +20,6 @@ from ....persona.control_specs import fictional_life_enabled
 from ....persona.memory import recall as recall_memory
 from ....persona.memory.fictional_life import FictionalLifeService
 from ...kernel.draft_governance import register_draft, retire_draft
-from ...kernel.generation import generate_with_recovery
 from ...kernel.overrides import effective_illustration_policy
 from ..attachments import workstation_image_decisions
 from ..mentions import mention_requests
@@ -30,6 +28,7 @@ from .dedup import (
     find_related_posts,
     guard_auto_dynamic,
 )
+from .editorial import evaluate_structured_dynamic
 from .materials import (
     MaterialFilter,
     bound_episodes,
@@ -39,7 +38,6 @@ from .materials import (
     reflections,
     source_links,
 )
-from .mention_intent import invitation_options
 from .observation_sources import calendar_sources, public_observation_sources
 from .repository import (
     MAX_SAFE_INTEGER,
@@ -47,7 +45,6 @@ from .repository import (
     _has_legacy_chat_lineage,
     _json,
 )
-from .rhythm import editorial_context
 from .turns import (
     DYNAMIC_DRAFT_TOOL,
     check_story_generation,
@@ -626,13 +623,6 @@ class DynamicsEvaluatorMixin:
             current_time = saved_context.get("current_time") or datetime.now().astimezone().isoformat()
             memory_preference = authorization["memory_preference"]
             recent_posts = self._recent_public_posts(char, account_id=evaluation_account)
-            messages = dynamic_decision_messages(
-                char,
-                recent_posts,
-                [],
-                current_time=current_time,
-            )
-            messages = identity_messages(messages, generation_identity)
             selected, selection_failed = None, False
             deferred = self._deferred(char, evaluation_account) if not manual and not _resume else []
             try:
@@ -741,72 +731,29 @@ class DynamicsEvaluatorMixin:
                             for source in sources
                         ]
                     else:
-                        payload = json.loads(messages[1]["content"])
-                        browsing = getattr(self.runtime, "browsing", None)
-                        tz_name = str(
-                            (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
-                            or "Asia/Taipei"
-                        )
-                        if activity_summary := dynamic_activity_summary(self, char["id"], evaluation_account, tz_name):
-                            payload["activity_state"] = activity_summary
-                        if ideas := task_context.get("reconsideration", {}).get("ideas"):
-                            payload["deferred_ideas"] = ideas
-                        payload.update(editorial_materials(public_sources))
-                        payload["role_rhythm"] = editorial_context(self)
-                        if options := invitation_options(self, public_sources, evaluation_account, char):
-                            payload["invitation_options"] = options
                         account = getattr(self.account, "display_account_id", lambda: "")()
-                        payload["related_posts"] = self._related_posts(char, account, sources)
-                        messages[1]["content"] = _json(payload)
-                        maximum = self.settings.data["omni"].get("operations_max_tokens", 8192)
-                        binding = resume_binding or {
-                            "task": "generation",
-                            "character": {"id": char["id"], "version": char["version"]},
-                            "source_sha256": content_hash(public_sources),
-                            "self_identity": generation_identity,
-                            "evaluation_id": evaluation_id,
-                            "context": task_context,
-                            "packet": messages,
-                            "topic": topic,
-                            "manual": manual,
-                        }
-
-                        async def invoke_model(packet, schema):
-                            return await budgeted_json(self.runtime.operation_llm, packet, schema, max_tokens=maximum)
-
-                        async def invoke(packet, *, web_fetch=None):
-                            schema = self.decision_schema(public_sources)
-                            if web_fetch is not None:
-                                return await web_fetch.complete(packet, schema, invoke_model)
-                            return await invoke_model(packet, schema)
-
-                        def diagnose(value):
-                            if value["action"] == "post" and (
-                                review := unbound_source_review(value["content"], public_sources, value["source_ids"])
-                            ):
-                                return review
-                            return (
-                                "正文包含大量重复内容，保留原文待审"
-                                if value["action"] == "post"
-                                and operation_output_diagnostics(value["content"])["needs_review"]
-                                else None
-                            )
-
-                        data, generation_continuation = await generate_with_recovery(
-                            self.runtime,
-                            channel="generation.dynamics",
-                            identity=evaluation_id,
-                            binding=binding,
-                            character=char,
-                            messages=binding["packet"],
-                            generate=invoke,
-                            validate=lambda value: self._parse(value, public_sources),
-                            max_tokens=maximum,
+                        data, generation_continuation = await evaluate_structured_dynamic(
+                            self,
+                            char=char,
+                            generation_identity=generation_identity,
+                            evaluation_account=evaluation_account,
+                            recent_posts=recent_posts,
+                            related_posts=self._related_posts(char, account, sources),
+                            public_sources=public_sources,
+                            sources=sources,
+                            current_time=current_time,
+                            topic=topic,
+                            manual=manual,
+                            default_interval=task_context["default_interval"],
                             guard=guard,
-                            diagnose=diagnose,
-                            context_data={"public_sources": sources},
-                            reuse_completed=True,
+                            evaluation_id=evaluation_id,
+                            task_context=task_context,
+                            resume_binding=resume_binding,
                             allow_web_fetch=True,
+                            dynamic_decision_messages_fn=dynamic_decision_messages,
+                            dynamic_activity_summary_fn=dynamic_activity_summary,
+                            editorial_materials_fn=editorial_materials,
+                            unbound_source_review_fn=unbound_source_review,
                         )
                     if data["action"] == "post" and not data.get("source_review"):
                         if review := unbound_source_review(data["content"], public_sources, data["source_ids"]):
