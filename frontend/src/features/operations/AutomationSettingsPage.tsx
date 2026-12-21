@@ -373,7 +373,14 @@ export function AutomationSettingsPage() {
           <fieldset className={styles.settingsFormGroup} disabled={roundSaving}>
             <legend>每日自主运营窗口</legend>
             {status?.autonomous_window?.enabled && <p role="status">{status.autonomous_window.open ? "窗口内" : "窗口外"} · {status.autonomous_window.start}–{status.autonomous_window.end} ({status.autonomous_window.timezone})</p>}
-            <p className="hint">窗外保留来信与回执，继续处理获准的号主互动与到期约定。自主探索和自动发布等待窗口开启。</p>
+            {status?.text_lease && <p>本工坊文字推理保活 · {{
+              idle: "未申请",
+              starting: "正在启动",
+              ready: "已就绪",
+              unsupported: "网关未开启按需启停",
+              unavailable: "申请失败，等待重试",
+            }[status.text_lease]}</p>}
+            <p className="hint">窗外保留来信与回执，继续处理获准的号主互动与到期约定。未提交的自主稿留待复核。工坊结束保活后，其他应用仍可使用推理服务。</p>
             <label><input type="checkbox" checked={autonomousWindow.enabled} onChange={(e) => {
               setAutonomousWindow({ ...autonomousWindow, enabled: e.target.checked }); setRoundDirty(true);
             }} /> 启用每日运营窗口</label>

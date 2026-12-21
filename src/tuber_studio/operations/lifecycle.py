@@ -325,6 +325,7 @@ def status(svc):
         "policy": control | pub_limits,
         "settings": svc.policy(),
         "autonomous_window": svc.operations.autonomous_window_status(),
+        "text_lease": getattr(getattr(svc.runtime, "scheduled_lease", None), "state", "idle"),
         "effective_settings": svc.effective(),
         "permissions": svc.permissions(),
         "base": {

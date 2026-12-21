@@ -286,6 +286,7 @@ export interface ScheduleOverrideField {
 }
 
 export interface AutomationStatus extends OperationCapabilityStatus {
+  text_lease?: "idle" | "starting" | "ready" | "unsupported" | "unavailable";
   autonomous_window?: { enabled: boolean; open: boolean; start: string; end: string; timezone: string; next_transition_at: number | null };
   schedule_overrides?: ScheduleOverrideField[];
   status_sequence?: number;
