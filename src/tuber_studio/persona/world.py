@@ -10,7 +10,12 @@ from ..core.models import StrictModel, content_hash
 from ..core.observations import OwnerExperience
 from .control_specs import always_on_activity_enabled, fictional_life_enabled
 from .interests import InterestProgress, Interests
-from .memory.activity_gaps import LONG_GAP_SECONDS, latest_autonomous_activity, long_gap, previous_owner_contact
+from .memory.activity_gaps import (
+    LONG_GAP_SECONDS,
+    latest_autonomous_activity,
+    long_gap,
+    previous_owner_contact,
+)
 from .memory.daily import MemoryChanged
 from .memory.day_review import DayReviews, ReviewView
 from .memory.relationships import OwnerRelationshipView

@@ -1,5 +1,6 @@
-from tuber_studio.persona.memory.daily import DailyMemoryService
 import pytest
+
+from tuber_studio.persona.memory.daily import DailyMemoryService
 
 
 def test_downtime_requires_a_real_heartbeat_gap_and_recalls_a_fact(store):

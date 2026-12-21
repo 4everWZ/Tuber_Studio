@@ -7,8 +7,8 @@ from contextlib import nullcontext
 
 import httpx
 
-from ....core.identity import owner_uids, runtime_identity
 from ....core.activity import ActivityYield
+from ....core.identity import owner_uids, runtime_identity
 from ....core.meter import GenerationMeter, budgeted_json, count_json_tokens
 from ....core.models import OperationReply, content_hash
 from ....core.text import operation_output_diagnostics, validate_operation_text

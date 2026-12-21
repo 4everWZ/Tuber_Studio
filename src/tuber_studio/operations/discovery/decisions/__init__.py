@@ -10,7 +10,12 @@ from ...channels.comments.interaction import (
 from ...channels.comments.materials import model_comment_materials
 from ...channels.comments.timeline import comment_thread_context, confirmed_bot_comment_ids, resource_key
 from ...channels.direct_messages.outreach import confirmed_invitation
-from ...channels.mentions import MENTION_INSTRUCTION, bind_mentions, detect_plain_mentions, mention_participants
+from ...channels.mentions import (
+    MENTION_INSTRUCTION,
+    bind_mentions,
+    detect_plain_mentions,
+    mention_participants,
+)
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.generation import generate_with_recovery
 from .comment_decision import CommentDecisionMixin

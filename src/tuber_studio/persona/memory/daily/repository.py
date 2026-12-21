@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 
 from ....core.store import dump as dump_memory
 from ....core.time import _parse_unix_ts
-from ..activity_gaps import LONG_GAP_SECONDS
 from .. import sources as memory_sources
+from ..activity_gaps import LONG_GAP_SECONDS
 from .models import (
     _PUBLIC_MEMORY_SOURCE,
     ANECDOTE_CATEGORIES,

@@ -5,11 +5,11 @@ import json
 import time
 from contextlib import ExitStack
 
-from ...core.errors import SendLimitReached
-from ...core.store import dump
-from ...core.turns import operation_lane, operation_ready_at, model_request_guard
-from ...core.identity import owner_uids
 from ...core.activity import ActivityYield
+from ...core.errors import SendLimitReached
+from ...core.identity import owner_uids
+from ...core.store import dump
+from ...core.turns import model_request_guard, operation_lane, operation_ready_at
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
 from ..channels.comments.interaction import dislike_permitted

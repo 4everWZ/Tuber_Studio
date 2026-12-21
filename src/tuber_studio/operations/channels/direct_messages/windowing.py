@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 
-from ....core.identity import runtime_identity, owner_uids
+from ....core.identity import owner_uids, runtime_identity
 from ....core.models import content_hash
 from ....infra.inference.providers import public_error
 from .models import ConversationWindow, MessageInputChanged

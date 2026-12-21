@@ -10,8 +10,8 @@ from pydantic import Field, StrictInt
 from ...core.models import StrictModel
 from ...core.store import dump
 from ...operations.facade import business_timezone, day_window
-from ...persona.memory.daily import contains_memory_credential
 from ...persona.memory.activity_gaps import owner_history_preference
+from ...persona.memory.daily import contains_memory_credential
 
 _ID = re.compile(r"(?<![\da-f])[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\da-f])", re.I)
 _BV = re.compile(r"(?<![a-zA-Z0-9])BV[a-zA-Z0-9]{10}(?![a-zA-Z0-9])")
