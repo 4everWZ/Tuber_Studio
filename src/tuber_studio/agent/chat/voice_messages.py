@@ -20,13 +20,12 @@ from fastapi.responses import Response
 
 from ...core.store import dump
 from ..heartbeat.state import sanitize_pulse_text
+from ..voice.policy import STUDIO_CHANNEL
 
 VoiceMessageStatus = Literal["ready", "failed", "revoked", "expired"]
 ArrangementMedia = Literal["text", "voice", "call"]
 
-CALL_PREAUTH_KEY = "owner_call_preauthorized"
 _VOICE_CUES = ("发语音", "用语音", "语音提醒", "语音告诉", "语音通知", "发条语音", "发个语音", "语音消息")
-_CALL_CUES = ("打电话", "来电提醒", "给我来电", "拨打电话", "语音通话提醒", "打个电话", "来电叫我")
 
 
 def install_chat_voice_storage(store: Any) -> None:
@@ -60,21 +59,17 @@ def install_chat_voice_storage(store: Any) -> None:
         )
 
 
-def is_call_preauthorized(runtime: Any, *, now: float | None = None) -> bool:
-    """Return True only when explicit owner call pre-authorization is active."""
-    store = getattr(runtime, "store", None)
-    if store is None:
+def is_call_preauthorized(runtime: Any) -> bool:
+    """Use the same effective grant as the incoming call manager. Recheck again at dispatch."""
+    manager = getattr(runtime, "private_call", None)
+    if manager is None:
         return False
-    saved = store.get(CALL_PREAUTH_KEY)
-    current = time.time() if now is None else float(now)
-    if isinstance(saved, dict):
-        if not saved.get("enabled"):
-            return False
-        expires_at = saved.get("expires_at")
-        if expires_at is not None and current >= float(expires_at):
-            return False
-        return True
-    return bool(saved is True)
+    policy = manager.policy()
+    return (
+        policy.incoming_enabled and not policy.paused
+        and STUDIO_CHANNEL in policy.allowed_channels
+        and "appointment" in policy.allowed_types
+    )
 
 
 def resolve_arrangement_required_media(
@@ -82,22 +77,17 @@ def resolve_arrangement_required_media(
     *,
     requested_media: ArrangementMedia | None = None,
     runtime: Any = None,
-    call_preauthorized: bool | None = None,
-    now: float | None = None,
 ) -> tuple[list[ArrangementMedia], str | None]:
     """Bind arrangement `required_media` strictly to the owner's explicit choice and call pre-auth."""
     cleaned = str(message or "").strip()
     chosen: ArrangementMedia = "text"
     if requested_media in {"text", "voice", "call"}:
         chosen = requested_media
-    elif any(cue in cleaned for cue in _CALL_CUES):
-        chosen = "call"
     elif any(cue in cleaned for cue in _VOICE_CUES):
         chosen = "voice"
 
     if chosen == "call":
-        preauth = call_preauthorized if call_preauthorized is not None else is_call_preauthorized(runtime, now=now)
-        if not preauth:
+        if not is_call_preauthorized(runtime):
             return (
                 ["text"],
                 "未开启来电预授权，不能自动发起工坊来电；本次预约已改按文字提醒保存。",
@@ -150,14 +140,6 @@ def _resolve_scope(runtime: Any) -> tuple[str, str, str, int, str, str]:
         account_id = str(acct.display_account_id() or "")
     conversation_id = str(store.get(f"operator_conversation:{owner_id}:{char_id}", char_id))
     return owner_id, account_id, char_id, char_version, conversation_id, epoch
-
-
-def _ensure_turns_table(store: Any) -> None:
-    store.execute(
-        "CREATE TABLE IF NOT EXISTS operator_chat_turns ("
-        "request_id TEXT PRIMARY KEY, character_id TEXT NOT NULL, character_version INTEGER NOT NULL, "
-        "message TEXT NOT NULL, result TEXT NOT NULL, created_at REAL NOT NULL)"
-    )
 
 
 def chat_voice_audio_url(request_id: str) -> str:
@@ -228,12 +210,11 @@ async def deliver_chat_voice_message(
 ) -> dict[str, Any]:
     """Synthesize real private speech and deliver a playable, non-autoplay voice message into Chat.
 
-    Intended to be called by J-line's contact adapter when `target.channel == "chat"` and
-    `"voice"` is in `request.required_media`. Never fabricates audio or external sends on failure.
+    Only the current Chat session may receive audio. Synthesis failures remain private.
     """
     store = runtime.store
     install_chat_voice_storage(store)
-    _ensure_turns_table(store)
+    started = time.monotonic()
     current = time.time() if now is None else float(now)
     msg_id = str(request_id or "").strip()
     spoken = sanitize_pulse_text(text, owner_label="你").strip()
@@ -293,7 +274,7 @@ async def deliver_chat_voice_message(
             return "合成期间会话或角色授权已变化"
         if target_conv != cur_conv:
             return "目标对话已清空或切换，取消语音投递"
-        if expires_at is not None and current >= float(expires_at):
+        if expires_at is not None and current + (time.monotonic() - started) >= float(expires_at):
             return "主动语音请求已超过有效时间"
         ops = getattr(runtime, "operations", None)
         if ops is not None and callable(getattr(ops, "policy", None)) and ops.policy().get("emergency"):
@@ -374,7 +355,7 @@ async def deliver_chat_voice_message(
         "reply_format": "plain",
         "assistant_only": True,
         "memory_intent": "proactive_voice",
-        "character_name": char.get("name") or "Aqua",
+        "character_name": char.get("name") or "",
         "heartbeat_pulse": {
             "id": msg_id,
             "kind": kind,

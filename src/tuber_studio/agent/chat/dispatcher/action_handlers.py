@@ -545,7 +545,6 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                 request,
                 requested_media=getattr(intent.arrangement, "media", None),
                 runtime=runtime,
-                now=now_ts,
             )
             media_suffix = {"voice": "（语音提醒）", "call": "（来电提醒）"}.get(required_media[0], "")
             text = f"已预约 {intent.arrangement.local_date} {intent.arrangement.local_time}{media_suffix}。"

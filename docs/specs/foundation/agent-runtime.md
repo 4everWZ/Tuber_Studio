@@ -172,9 +172,9 @@ Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版
 
 工坊 Chat 支持经 `agent/chat/voice_messages.py` 投递真实可播放的主动语音消息（`card.type = "voice_message"`），复用当前角色音色与 `runtime.voices.private_speech` 合成 WAV 音频，由 `GET /api/v1/agent/chat/turns/{request_id}/voice-audio`（管理会话校验、`Cache-Control: no-store`）按需读取，前端以 `<audio controls preload="none">` 展示，不自动播放、不伪装语音。
 
-- **访问隔离与失效：** 语音字节仅保存在私有 `chat_voice_messages` 表，合成前与落盘前均校验原号主、账号、角色及版本、当前会话、授权版本与有效期。切换账号／角色、授权版本变化、清空对话或超过 `expires_at` 后立即失效并擦除音频字节，卡片隐藏 `audio_url`。
+- **访问隔离与失效：** 语音字节仅保存在私有 `chat_voice_messages` 表，合成前与落盘前均校验原号主、账号、角色及版本、当前会话、授权版本与有效期。切换账号／角色、授权版本变化、清空对话或超过 `expires_at` 后拒绝访问，清空或核验失效时擦除音频字节，卡片隐藏 `audio_url`。
 - **失败隔离：** 语音合成失败仅保留脱敏 `diagnostic`，不写入假音频卡片、不生成虚构回执、不触发额外外发。
-- **预约媒介绑定：** Chat 自然语言预约（`Arrangement.media`）默认绑定 `required_media=["text"]`，仅在号主明确要求时绑定 `["voice"]`；要求 `["call"]` 必须存在有效显式来电预授权（`owner_call_preauthorized`），否则降级为 `["text"]` 并在回复中明示。
+- **预约媒介绑定：** Chat 自然语言预约（`Arrangement.media`）默认绑定 `required_media=["text"]`，仅在号主明确要求时绑定 `["voice"]`；要求 `["call"]` 必须存在有效显式来电预授权（工坊通话策略允许 `appointment`、未暂停，拨号前再验渠道、时段及权限），否则降级为 `["text"]` 并在回复中明示。
 
 ## 精细化委派与控制
 

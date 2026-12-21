@@ -17,7 +17,6 @@ from tuber_studio.agent.chat.lookup import operator_facts
 from tuber_studio.agent.chat.lookup.personal_agent import Arrangement
 from tuber_studio.agent.chat.models import ChatIntent, ChatTurn
 from tuber_studio.agent.chat.voice_messages import (
-    CALL_PREAUTH_KEY,
     deliver_chat_voice_message,
     get_voice_message_diagnostic,
     project_voice_message_card,
@@ -217,7 +216,7 @@ def test_chat_voice_message_synthesis_failure_keeps_diagnostic_no_fake_audio_or_
 
     async def failing_private_speech(text: str, _voice: dict) -> bytes:
         tts_attempts.append(text)
-        raise RuntimeError("tts upstream https://192.168.1.9:8000/v1/audio failed")
+        raise RuntimeError("tts upstream https://192.0.2.9:8000/v1/audio failed")
 
     monkeypatch.setattr(runtime.voices, "private_speech", failing_private_speech)
 
@@ -250,13 +249,13 @@ def test_chat_voice_message_synthesis_failure_keeps_diagnostic_no_fake_audio_or_
     assert failed["provider_receipt"] == ""
     assert failed["external_message_id"] == ""
     assert failed["audio_url"] == ""
-    assert "192.168.1.9" not in failed["diagnostic"]
+    assert "192.0.2.9" not in failed["diagnostic"]
     assert "[redacted]" in failed["diagnostic"]
 
     diag = get_voice_message_diagnostic(runtime.store, msg_id)
     assert diag is not None
     assert diag["status"] == "failed"
-    assert "192.168.1.9" not in diag["diagnostic"]
+    assert "192.0.2.9" not in diag["diagnostic"]
     raw_row = runtime.store.one("SELECT audio_blob FROM chat_voice_messages WHERE id=?", (msg_id,))
     assert raw_row["audio_blob"] is None
     assert runtime.store.one("SELECT 1 FROM operator_chat_turns WHERE request_id=?", (msg_id,)) is None
@@ -352,9 +351,9 @@ def test_chat_arrangement_binds_required_media_and_guards_call_preauth(settings,
         )
         assert comm_blocked.required_media == ["text"]
 
-        # 4. Expired call pre-authorization is still blocked.
-        store.set(CALL_PREAUTH_KEY, {"enabled": True, "expires_at": clock_now[0] - 10.0})
-        turn_call_expired = ChatTurn(
+        # 4. A companion-only grant does not cover appointment calls.
+        runtime.private_call.update_policy({"incoming_enabled": True, "allowed_types": ["companion"]})
+        turn_call_wrong_type = ChatTurn(
             request_id=uuid4(),
             message="明天 10:30 打电话提醒我复盘",
             intent=ChatIntent(
@@ -368,15 +367,15 @@ def test_chat_arrangement_binds_required_media_and_guards_call_preauth(settings,
                 ),
             ),
         )
-        res_call_expired = await chat.send(turn_call_expired)
-        assert "未开启来电预授权" in res_call_expired["reply_text"]
-        comm_expired = next(
-            c for c in hb.owner_contact.list_commitments() if c.task_id == str(turn_call_expired.request_id)
+        res_call_wrong_type = await chat.send(turn_call_wrong_type)
+        assert "未开启来电预授权" in res_call_wrong_type["reply_text"]
+        comm_wrong_type = next(
+            c for c in hb.owner_contact.list_commitments() if c.task_id == str(turn_call_wrong_type.request_id)
         )
-        assert comm_expired.required_media == ["text"]
+        assert comm_wrong_type.required_media == ["text"]
 
         # 5. Active explicit call pre-authorization allows required_media=["call"].
-        store.set(CALL_PREAUTH_KEY, {"enabled": True, "expires_at": clock_now[0] + 7200.0})
+        runtime.private_call.update_policy({"incoming_enabled": True, "allowed_types": ["appointment"]})
         turn_call_ok = ChatTurn(
             request_id=uuid4(),
             message="明天 11:00 打电话提醒我上线",
