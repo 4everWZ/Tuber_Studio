@@ -119,8 +119,13 @@ def revalidate_public_reply(runtime, store, row, thread, *, decision, text):
     signals = service.bound_proposal(store, decision, text, account=params["account"], character=params["character"])
     if signals is None:
         raise ValueError("发送前候选的原始参与判断已变化，保留草稿待审核")
+    review = service.cached_review(decision, text)
+    if review is None and service.review_needed(
+        **params, proposed="reply", reply=text, signals=signals, exclude_decision=decision
+    ):
+        raise ValueError("发送前缺少可核验的独立复核结论，保留草稿待审核")
     outcome = service.decide(**params, proposed="reply", reply=text, signals=signals, defer=True,
-                             exclude_decision=decision)
+                             exclude_decision=decision, review=review)
     if outcome.action != "reply":
         raise ValueError("发送前不再适合参与，保留草稿待审核：" + outcome.reason)
 
@@ -130,7 +135,12 @@ async def review_refreshed_reply(runtime, store, row, thread, *, previous_decisi
     if previous_decision != service.event_id(**params):
         raise ValueError("原参与判断与当前评论来源不匹配")
     review = await service.review_public_contribution(
-        lambda data: generate_contribution_review(runtime, data), **params, proposed="reply", reply=text, signals=signals,
+        lambda data: generate_contribution_review(runtime, data),
+        **(params | {"preview": False}),
+        proposed="reply",
+        reply=text,
+        signals=signals,
+        exclude_decision=previous_decision,
     )
     outcome = service.decide(**params, proposed="reply", reply=text, signals=signals, defer=True,
                              exclude_decision=previous_decision, review=review)
