@@ -168,8 +168,11 @@ def test_legacy_notes_require_review_without_hiding_source_or_explicit_correctio
         assert shared["anecdote"] == f"「{original}」"
 
 
-async def test_switch_blocks_inflight_recall_and_discards_inflight_organization(settings):
+async def test_switch_blocks_inflight_recall_and_discards_inflight_organization(settings, monkeypatch):
     app = create_app(settings)
+    # A public holiday is independent of the private records removed in this test.
+    registry = app.state.runtime.plugins.get_registry("observation")
+    monkeypatch.setattr(registry, "calendar", lambda *_: [])
     runtime = app.state.runtime
     memory = runtime.daily_memory
     organizer = runtime.memory_organizer
