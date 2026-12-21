@@ -18,9 +18,10 @@ def register_builtin_image_backends(
     registry: PluginRegistry[ImageBackendPlugin],
     *,
     settings: Any = None,
+    prepare_resource=None,
 ) -> None:
     """Register built-in image generation backends into the `image_backend` registry."""
-    registry.register(OmniGatewayImageBackend(settings=settings), replace=True)
+    registry.register(OmniGatewayImageBackend(settings=settings, prepare_resource=prepare_resource), replace=True)
 
 
 __all__ = [

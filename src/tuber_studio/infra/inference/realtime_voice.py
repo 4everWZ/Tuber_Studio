@@ -50,7 +50,13 @@ def private_service(settings) -> tuple[str, str] | None:
 
 async def mint_ticket(origin: str, token: str, *, path: str = "/v1/realtime") -> str:
     """Mint a single-use browser WebSocket ticket from Omni `/v1/browser-tickets`."""
-    async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
+    from .http_api import prepare_media_service
+
+    async with httpx.AsyncClient(
+        base_url=origin + "/v1/", headers={"Authorization": "Bearer " + token},
+        timeout=8, trust_env=False, follow_redirects=False,
+    ) as client:
+        await prepare_media_service(client, "omni")
         response = await client.post(
             origin + "/v1/browser-tickets",
             headers={"Authorization": "Bearer " + token},

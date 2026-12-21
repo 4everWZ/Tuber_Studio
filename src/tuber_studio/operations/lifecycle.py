@@ -554,7 +554,12 @@ async def handle_auth_loss(svc, error=None):
 
 async def check_browsing_model(svc):
     """Verify configured operation LLM health before enabling automation."""
-    health = await svc.runtime.operation_llm.health()
+    from ..infra.inference.http_api import ColdService
+
+    try:
+        health = await svc.runtime.operation_llm.health()
+    except ColdService:
+        return  # A passive check cannot verify model details until the next authorized request.
     if health.get("ok") is False:
         raise ValueError("请连接实际运营模型；离线演示不支持自主决策")
 

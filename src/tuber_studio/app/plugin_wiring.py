@@ -42,6 +42,7 @@ from ..core.plugins import PluginDomain, PluginHub, PluginRegistry
 from ..core.replay import HighlightSelector, ReplayMediaPlugin
 from ..core.video_creation import VideoExperimentPlugin, VideoFeedbackPlugin, VideoTopicPlugin
 from ..infra.backup_store import LocalBackupStore
+from ..infra.inference.http_api import prepare_cold_service
 from ..infra.media.creative_space import CreativeSpace
 from ..infra.media.image_backends import register_builtin_image_backends
 from ..infra.platforms.bilibili.article_publication import OfficialArticles
@@ -250,6 +251,7 @@ def build_runtime_plugin_hub(runtime: Any) -> PluginHub:
     image_backend_registry: PluginRegistry[Any] = PluginRegistry("image_backend", store=store)
     register_builtin_image_backends(
         image_backend_registry,
+        prepare_resource=prepare_cold_service,
         settings=getattr(runtime, "settings", None),
     )
     hub.register_registry("image_backend", image_backend_registry)

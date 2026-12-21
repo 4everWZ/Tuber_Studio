@@ -47,6 +47,7 @@ from ....persona.characters.embodiment import EmbodimentService
 from ....persona.characters.references import resolve_reference
 from ...kernel.overrides import effective_illustration_policy
 from .capabilities import comment_attachment_allowed, is_animated_image, message_scope, video_top_level_images
+from .image_context import _compact_context_value
 from .trials import ImageTrials
 
 _DEFAULT_RESOLVE_REFERENCE = resolve_reference
@@ -54,96 +55,6 @@ _DEFAULT_GATEWAY = gateway
 _DEFAULT_GATEWAY_BASE = gateway_base
 
 MAX_IMAGE_MATERIAL_BYTES = 256 * 1024
-
-
-def _trim_utf8(text: str, max_bytes: int) -> str:
-    if len(text.encode("utf-8")) <= max_bytes:
-        return text
-    if max_bytes <= 24:
-        return text.encode("utf-8")[: max(0, max_bytes)].decode("utf-8", errors="ignore")
-    marker = "\n…(已压缩)…\n"
-    usable = max(16, max_bytes - len(marker.encode("utf-8")))
-    head_bytes = usable * 2 // 3
-    tail_bytes = usable - head_bytes
-    raw = text.encode("utf-8")
-    head = raw[:head_bytes].decode("utf-8", errors="ignore")
-    tail = raw[-tail_bytes:].decode("utf-8", errors="ignore") if tail_bytes > 0 else ""
-    return head + marker + tail
-
-
-def _compact_list_entries(items: list, max_items: int, max_text_bytes: int) -> list:
-    if not items:
-        return []
-    if len(items) > max_items and max_items >= 2:
-        head_n = max(1, max_items // 2)
-        tail_n = max(1, max_items - head_n)
-        sampled = list(items[:head_n]) + list(items[-tail_n:])
-    else:
-        sampled = list(items[:max_items])
-    out = []
-    for item in sampled:
-        if isinstance(item, str):
-            out.append(_trim_utf8(item, max_text_bytes))
-        elif isinstance(item, dict):
-            shrunk = {}
-            for k, v in item.items():
-                if isinstance(v, str):
-                    shrunk[k] = _trim_utf8(v, max_text_bytes)
-                elif isinstance(v, list) and len(dump(v).encode()) > max_text_bytes:
-                    shrunk[k] = _compact_list_entries(v, max(2, max_items // 2), max(120, max_text_bytes // 2))
-                else:
-                    shrunk[k] = v
-            out.append(shrunk)
-        else:
-            out.append(item)
-    return out
-
-
-def _compact_context_value(context, budget_bytes: int):
-    if len(dump(context).encode()) <= budget_bytes:
-        return context
-    if isinstance(context, str):
-        return _trim_utf8(context, max(128, budget_bytes - 32))
-    if isinstance(context, list):
-        max_items = min(len(context), 40)
-        text_cap = 1024
-        for _ in range(8):
-            compacted = _compact_list_entries(context, max_items, text_cap)
-            if len(dump(compacted).encode()) <= budget_bytes:
-                return compacted
-            max_items = max(2, max_items // 2)
-            text_cap = max(80, text_cap // 2)
-        return _compact_list_entries(context, 2, 80)
-    if isinstance(context, dict):
-        result = dict(context)
-        max_items = 40
-        text_cap = 2048
-        for _ in range(10):
-            candidate = {}
-            for key, value in result.items():
-                if isinstance(value, str) and len(value.encode("utf-8")) > text_cap:
-                    candidate[key] = _trim_utf8(value, text_cap)
-                elif isinstance(value, list) and len(dump(value).encode()) > text_cap * 2:
-                    candidate[key] = _compact_list_entries(value, max_items, text_cap)
-                elif isinstance(value, dict) and len(dump(value).encode()) > text_cap * 2:
-                    candidate[key] = _compact_context_value(value, text_cap * 2)
-                else:
-                    candidate[key] = value
-            if len(dump(candidate).encode()) <= budget_bytes:
-                return candidate
-            max_items = max(2, max_items // 2)
-            text_cap = max(80, text_cap // 2)
-        # Final bounded summary preserving top scalar keys
-        summary = {}
-        for key, value in result.items():
-            if isinstance(value, (str, int, float, bool)) or value is None:
-                summary[key] = _trim_utf8(value, 200) if isinstance(value, str) else value
-            elif isinstance(value, list):
-                summary[key] = _compact_list_entries(value, 2, 120)
-            if len(dump(summary).encode()) > budget_bytes:
-                break
-        return summary
-    return context
 
 
 class ImageScope(StrictModel):
@@ -639,14 +550,25 @@ class OperationImages:
             await asyncio.gather(self.worker, return_exceptions=True)
             self.worker = None
 
-    async def _run(self):
+    def _autonomous_allowed(self, created=None):
         from ...kernel.autonomous_window import AutonomousWindow
 
+        window = AutonomousWindow.model_validate((self.store.get("browsing_policy") or {}).get("autonomous_window", {}))
+        policy = self.store.get("operations_policy", {})
+        current = window.status()["open"] if created is None else window.admits_draft(created, now=time.time())
+        return bool(current and policy.get("enabled") and not policy.get("emergency"))
+
+    def _hold_expired(self, job):
+        if json.loads(job["material"]).get("autonomous") and not self._autonomous_allowed(job["created"]):
+            self.store.execute("UPDATE operation_image_jobs SET status='awaiting_choice',error=? WHERE job_id=?",
+                               ("原自主时段已结束，保留选图进度待复核", job["job_id"]))
+            return True
+        return False
+
+    async def _run(self):
         while True:
             self.wake.clear()
-            window = AutonomousWindow.model_validate((self.store.get("browsing_policy") or {}).get("autonomous_window", {}))
-            policy = self.store.get("operations_policy", {})
-            allowed = window.status()["open"] and policy.get("enabled") and not policy.get("emergency")
+            allowed = self._autonomous_allowed()
             job = self.store.one("SELECT * FROM operation_image_jobs WHERE status IN ('queued','running') "
                                  "AND (status='running' OR ? OR NOT COALESCE(json_extract(material,'$.autonomous'),0)) "
                                  "ORDER BY created LIMIT 1", (bool(allowed),))
@@ -772,7 +694,7 @@ class OperationImages:
         scope = ImageScope.model_validate_json(job["scope"])
         backend = self._image_backend()
         use_plugin = backend is not None and gateway is _DEFAULT_GATEWAY and gateway_base is _DEFAULT_GATEWAY_BASE
-        caps = self._backend_capabilities(backend) if use_plugin else None
+        caps = None
 
         if job["status"] == "queued":
             if not scope.permits_decision():
@@ -781,6 +703,8 @@ class OperationImages:
             excluded_assets = set()
             profile = self._channel_profile(scope.channel)
             for attempt in range(2):
+                if self._hold_expired(job):
+                    return
                 material = self._choice_material(scope, job, excluded_assets)
                 if not (material["variants"] or material["gallery"] or material.get("comment_card")):
                     self._wait_for_choice(identity, "当前没有可用配图，可以重新选图或使用纯文字。")
@@ -841,6 +765,8 @@ class OperationImages:
             raise ValueError("入队时此角色版本没有可用的所选参考")
 
         if not job["remote_id"]:
+            if self._hold_expired(job):
+                return
             if not image_permissions(self.store)[1]:
                 self._wait_for_choice(identity, "生成图片的权限已关闭，可以重新选图。")
                 return
@@ -852,6 +778,20 @@ class OperationImages:
 
         if use_plugin and backend is not None:
             if not job["remote_id"]:
+                prepare = getattr(backend, "generation_capabilities", None)
+                if callable(prepare):
+                    registry = self.plugins.get_registry("image_backend")
+                    prepared = await registry.arun_isolated(backend.meta.id, prepare, timeout_seconds=None)
+                    if not prepared.ok:
+                        raise ValueError("无法核实生图服务与适配器，任务未提交")
+                    caps = prepared.result
+                else:
+                    caps = self._backend_capabilities(backend)
+                if self._hold_expired(job):
+                    return
+                if not image_permissions(self.store)[1]:
+                    self._wait_for_choice(identity, "生成图片的权限已关闭，可以重新选图。")
+                    return
                 ref_data, outfit_guidance, adapters, trigger_words, width, height, target_ratio = (
                     self._resolve_generation_inputs(scope, job, brief, binding, caps)
                 )

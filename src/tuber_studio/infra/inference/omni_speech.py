@@ -6,7 +6,7 @@ import re
 import wave
 from difflib import SequenceMatcher
 
-from .http_api import check_response_status
+from .http_api import check_response_status, prepare_media_service
 
 
 def sentences(text):
@@ -69,6 +69,7 @@ async def render(client, model, text, reference):
     if not parts:
         raise ValueError("朗读文本缺少可发声内容")
     source = {"format": "wav", "data": base64.b64encode(reference).decode("ascii")}
+    await prepare_media_service(client, "tts")
     frames = bytearray()
     format_ = None
     for part in parts:

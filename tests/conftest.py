@@ -72,6 +72,8 @@ async def runtime(settings, store):
     sample = (ROOT / "assets/whale/ref.wav").read_bytes()
 
     def speech(request):
+        if request.url.path.endswith("/lifecycle"):
+            return httpx.Response(404, request=request)
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": settings.data["omni"]["model"]}]})
         assert request.url.path.endswith("/audio/speech")
