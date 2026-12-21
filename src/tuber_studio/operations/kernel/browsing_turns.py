@@ -578,9 +578,12 @@ async def run_native_browsing_response(
                               if kind == "top_level" and res.terminal_arguments is not None else None)
                 reply = (CommentReplySubmission.model_validate(res.terminal_arguments)
                          if comment_reply and res.terminal_arguments is not None else None)
+                selected = submission or reply
                 return {
                     "topic": submission.topic.model_dump() if submission else None,
                     "interaction": reply.interaction.model_dump() if reply else None,
+                    "mentions": [item.model_dump() for item in selected.mentions]
+                    if selected and "mentions" in selected.model_fields_set else None,
                     "action": res.action,
                     "text": res.text,
                     "skip_reason": res.skip_reason,
@@ -640,6 +643,7 @@ async def run_native_browsing_response(
             )
         return turn.model_dump() | {
             "topic": payload.get("topic"), "interaction": payload.get("interaction"), "read_segments": read_segments,
+            "mentions": payload.get("mentions"),
         }
 
     spoken_kind = "top_level" if kind == "top_level" else "reply_public"
@@ -789,28 +793,18 @@ async def run_native_browsing_response(
             video_preference=vpref,
             preference_reason=vreason,
         )
-        # Resolve explicit @mentions mentioned in plain text against real floor participants
+        # Resolve plain-text @mentions against real floor participants.
         mention_participants = engine._channel("mention_participants")
         bind_mentions = engine._channel("bind_mentions")
         participants = mention_participants(context, bound.get("video_source"))
-        matches = []
-        seen_names: set[str] = set()
-        for p in participants:
-            name = str(p.get("name") or "").strip()
-            if not name or name in seen_names:
-                continue
-            pos = decision.text.find(f"@{name}")
-            if pos >= 0:
-                seen_names.add(name)
-                uid = str(p.get("uid") or "").strip()
-                matches.append((pos, {"label": f"@{name}", "account": uid or name}))
-        matches.sort(key=lambda entry: entry[0])
-        detected_mentions = [item for _, item in matches]
-        if detected_mentions:
+        selection = turn_payload.get("mentions") if isinstance(turn_payload, dict) else None
+        if selection is None:
+            selection = engine._channel("detect_plain_mentions")(decision.text, participants)
+        if selection:
             mentions, pending = await bind_mentions(
                 engine.browsing.adapter,
                 decision.text.strip(),
-                detected_mentions,
+                selection,
                 participants,
             )
             decision._mention_selection = {"mentions": mentions, "pending_mentions": pending}

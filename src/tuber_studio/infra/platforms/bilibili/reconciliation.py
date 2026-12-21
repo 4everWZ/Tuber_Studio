@@ -210,7 +210,7 @@ async def reconcile_comment(read, target, *, author_uid, text, started_at, recei
                         or any(expected_names.get(_id(p["mid"])) != p["uname"] for p in members)
                     ):
                         continue
-                if expected_uids:
+                if expected_uids or target.get("verify_mention_names"):
                     observed = {_id(person.get("mid")) for person in members}
                     mismatched_name = expected_names and any(
                         person.get("uname") and expected_names.get(_id(person.get("mid"))) != person["uname"]

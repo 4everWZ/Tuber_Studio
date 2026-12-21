@@ -478,6 +478,8 @@ class BilibiliAdapter(WebSessionMixin):
         if thread_id is not None and root != thread_id:
             raise ValueError("评论楼标识不一致")
         member, content = reply["member"], reply["content"]
+        if reply.get("mid") is not None and _positive_id(reply["mid"]) != _positive_id(member["mid"]):
+            raise ValueError("评论作者标识不一致")
         attachments = comment_attachments(content)
         mentioned = content.get("members") or []
         if not isinstance(mentioned, list):

@@ -94,6 +94,7 @@ async def test_real_adapter_submission_and_readback_preserve_comment_identity_an
     assert isinstance(registry.get(channel), ChannelWriter)
     caps = registry.delivery_capabilities(channel)
     assert caps.readback and caps.structured_mentions and set(caps.actions) == {"top_level", "reply_public"}
+    assert caps.inbound_mentions and caps.threaded_replies
     target = TARGET | {"root": root, "parent": parent}
     calls = []
     row = {

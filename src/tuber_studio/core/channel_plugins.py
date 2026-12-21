@@ -78,15 +78,21 @@ class ChannelCapabilities(StrictModel):
     """Declared delivery operations. Availability still requires a live preflight."""
 
     actions: tuple[str, ...] = ()
+    inbound_mentions: bool = False
     structured_mentions: bool = False
+    threaded_replies: bool = False
     readback: bool = False
     public_identity: bool = False
     public_source: bool = False
 
     def tags(self) -> list[str]:
         tags = [f"action:{name}" for name in self.actions]
+        if self.inbound_mentions:
+            tags.append("inbound_mentions")
         if self.structured_mentions:
             tags.append("structured_mentions")
+        if self.threaded_replies:
+            tags.append("threaded_replies")
         if self.readback:
             tags.append("receipt_readback")
         if self.public_identity:
@@ -110,6 +116,7 @@ class ChannelSource(StrictModel):
     platform_id: str = Field(min_length=1)
     title: str
     item_id: str | None = None
+    root_id: str | None = None
     author_uid: str | None = None
     author_name: str = ""
     text: str = ""
@@ -120,7 +127,7 @@ class ChannelReader(ChannelPlugin, Protocol):
     """Optional scoped reads. No inbox traversal or mutation is implied."""
 
     async def public_identity(self, uid: str) -> ChannelIdentity: ...
-    async def public_source(self, resource_id: str, *, item_id: str | None) -> ChannelSource: ...
+    async def public_source(self, resource_id: str, *, item_id: str | None, root_id: str | None = None) -> ChannelSource: ...
 
 
 class ChannelResult(StrictModel):
@@ -264,7 +271,9 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
         tags = meta.capabilities if meta and self.is_enabled(channel_id) else []
         return ChannelCapabilities(
             actions=tuple(tag.removeprefix("action:") for tag in tags if tag.startswith("action:")),
+            inbound_mentions="inbound_mentions" in tags,
             structured_mentions="structured_mentions" in tags,
+            threaded_replies="threaded_replies" in tags,
             readback="receipt_readback" in tags,
             public_identity="public_identity" in tags,
             public_source="public_source" in tags,
@@ -284,7 +293,8 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
                         raise ValueError
                     return identity
                 source = ChannelSource.model_validate(value)
-                if source.resource_id != key or source.item_id != kwargs["item_id"]:
+                if (source.resource_id != key or source.item_id != kwargs["item_id"]
+                        or (kwargs.get("root_id") is not None and source.root_id != kwargs["root_id"])):
                     raise ValueError
                 return source
             except TimeoutError:
@@ -300,8 +310,9 @@ class ChannelPluginRegistry(PluginRegistry[ChannelPlugin]):
     async def public_identity(self, channel_id, uid, *, timeout_seconds=30.0) -> ChannelIdentity:
         return await self._public_read(channel_id, "public_identity", uid, timeout_seconds)
 
-    async def public_source(self, channel_id, resource_id, *, item_id=None, timeout_seconds=30.0) -> ChannelSource:
-        return await self._public_read(channel_id, "public_source", resource_id, timeout_seconds, item_id=item_id)
+    async def public_source(self, channel_id, resource_id, *, item_id=None, root_id=None, timeout_seconds=30.0) -> ChannelSource:
+        kwargs = {"root_id": root_id} if root_id is not None else {}
+        return await self._public_read(channel_id, "public_source", resource_id, timeout_seconds, item_id=item_id, **kwargs)
 
     async def _delivery_call(self, channel_id, plugin, method, target, timeout_seconds, **kwargs):
         capabilities = self.delivery_capabilities(channel_id)

@@ -62,6 +62,9 @@ class Outbox:
             raise ValueError("请使用已核验的委派回执")
 
     def outbound(self, t, a, mid, body, m, *, voice=None, buttons=None):
+        context = self.secrets.read(m["context"], {}) if m else {}
+        if m and body.mention:
+            context.update(sender_uid=m["sender"], sender_name=m["name"])
         return Outbound(
             id=mid,
             scope=t["scope"],
@@ -70,7 +73,7 @@ class Outbox:
             reply_to=m["wire_id"] if m else "",
             quote=body.quote,
             mention=body.mention,
-            context=self.secrets.read(m["context"], {}) if m else {},
+            context=context,
             image=self.image_for_send(t, a, body),
             voice=voice,
             buttons=buttons or [],
