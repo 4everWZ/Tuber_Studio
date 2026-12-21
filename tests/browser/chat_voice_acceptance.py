@@ -2,8 +2,8 @@
 
 from playwright.sync_api import expect, sync_playwright
 
-from tests.agent.test_chat_voice_messages import _make_wav_bytes
 from tests.support.agenda_browser import run_browser_studio
+from tests.support.audio import make_wav_bytes
 from tests.support.fake_comment_assignment import Channel, bind_studio
 
 
@@ -38,7 +38,7 @@ def test_proactive_voice_playback(settings, monkeypatch):
 
     async def prepare(runtime):
         async def synthesize(_text, _voice):
-            return _make_wav_bytes()
+            return make_wav_bytes()
 
         runtime.heartbeat.configure({"enabled": True, "quiet_hours_start": "", "quiet_hours_end": ""})
         monkeypatch.setattr(runtime.voices, "private_speech", synthesize)
