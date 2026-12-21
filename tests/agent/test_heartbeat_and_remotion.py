@@ -565,6 +565,8 @@ def test_remotion_render_concurrency_qc_gate_and_idempotent_publish(settings, tm
         assert staged["action"] == "staged_for_review"
         assert biliup_calls == []
 
+        # Isolate the operator switches from the separately tested daily cutoff.
+        runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
         # Enable auto_publish policy, verify off & emergency gates both keep it in preview review.
         skill.configure_policy({"publish_mode": "auto_publish", "auto_publish_enabled": True})
         gated_off = await stage_or_publish_bilibili_video(skill, {"job_id": g1["job_id"]})
