@@ -286,3 +286,41 @@ async def test_single_recovery_consistency_structured_and_legacy_checkpoint(brow
     assert "submit_dynamic_draft" in {t["name"] for t in legacy_calls[3]["tools"]}
     assert DYNAMIC_EDITORIAL_TOOL["name"] not in {t["name"] for t in legacy_calls[3]["tools"]}
     assert resumed_leg["decision"]["post_id"] is not None
+
+
+async def test_resume_after_saved_wait_never_calls_drafter(browsing, monkeypatch):
+    from tuber_studio.operations.channels.dynamics import editorial
+
+    dynamics, char = _configure(browsing, auto_publish=False)
+    _seed_video(dynamics.store, char["id"], BV1, "潮汐叶片", "潮汐叶片在退潮时反向转动")
+    monkeypatch.setattr(dynamics.runtime, "operation_responses", None, raising=False)
+    monkeypatch.setattr(dynamics.runtime, "responses_client", None, raising=False)
+    stages = []
+
+    async def intent_only(messages, schema, *, max_tokens):
+        stages.append("decision" in schema["properties"])
+        return {
+            "decision": "wait",
+            "reason": "还没想好",
+            "source_ids": [],
+            "angle": "",
+            "opening_approach": "",
+            "next_evaluation_seconds": 1800,
+        }
+
+    save = editorial.save_editorial_checkpoint
+
+    def interrupt_after_save(*args):
+        save(*args)
+        raise httpx.ConnectError("interrupted after durable decision")
+
+    monkeypatch.setattr(dynamics.runtime.operation_llm, "generate_json", intent_only)
+    monkeypatch.setattr(editorial, "save_editorial_checkpoint", interrupt_after_save)
+    paused = await dynamics.evaluate(manual=False)
+    assert paused["status"] == "checkpoint"
+    resumed = await dynamics.resume_continuation(
+        f"generation:{paused['id']}", paused["generation_continuation_id"]
+    )
+    assert stages == [True]
+    assert resumed["decision"]["action"] == "wait"
+    assert resumed["decision"]["post_id"] is None

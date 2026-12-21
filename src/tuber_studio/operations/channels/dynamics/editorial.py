@@ -571,16 +571,16 @@ async def evaluate_structured_dynamic(
             )
             if row:
                 save_editorial_checkpoint(coordinator, row["id"], editorial_plan)
-            if editorial_plan["decision"] != "draft":
-                return {
-                    "action": editorial_plan["decision"],
-                    "reason": editorial_plan["reason"],
-                    "content": "",
-                    "source_ids": list(editorial_plan["source_ids"]),
-                    "points": [],
-                    "next_evaluation_seconds": editorial_plan["next_evaluation_seconds"],
-                    "editorial_decision": editorial_plan,
-                }
+        if run_editorial_gate and editorial_plan["decision"] != "draft":
+            return {
+                "action": editorial_plan["decision"],
+                "reason": editorial_plan["reason"],
+                "content": "",
+                "source_ids": list(editorial_plan["source_ids"]),
+                "points": [],
+                "next_evaluation_seconds": editorial_plan["next_evaluation_seconds"],
+                "editorial_decision": editorial_plan,
+            }
 
         stage2_packet = packet
         if isinstance(editorial_plan, dict) and editorial_plan.get("decision") == "draft":

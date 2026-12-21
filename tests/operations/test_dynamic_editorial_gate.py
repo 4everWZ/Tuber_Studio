@@ -957,4 +957,3 @@ async def test_stage2_can_still_abort_after_stage1_draft_and_closeout_can_silenc
     audit = analyze_database(dynamics.store)
     last = audit["decisions"][-1]
     assert last["entry_point"] == "schedule_closeout" and last["intent_category"] == "subjective_wait"
-
