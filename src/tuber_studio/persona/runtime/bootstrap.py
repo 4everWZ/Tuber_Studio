@@ -123,11 +123,27 @@ def schedule_runtime_post_turn(
                 on_accepted=(lambda event: affect.ingest_event(key, event)) if affect is not None else None,
             )
 
-    return observer.schedule_post_turn(
-        channel=channel,
-        user_text=user_text,
-        assistant_text=assistant_text if channel == "owner_chat" and authorized is not None else "",
-        source_id=source_id,
-        context_summary=context_summary,
-        on_result=_on_result,
-    )
+    from ...core.turns import model_request_guard
+
+    def eligible():
+        if authorized and not authorized():
+            return False
+        ops = getattr(runtime, "operations", None)
+        window = getattr(ops, "autonomous_window_open", None)
+        return channel == "owner_chat" or not callable(window) or (ops.accepting_work and window())
+
+    def check():
+        if not eligible():
+            raise ValueError("本轮互动观察已结束")
+
+    if not eligible():
+        return None
+    with model_request_guard(check):
+        return observer.schedule_post_turn(
+            channel=channel,
+            user_text=user_text,
+            assistant_text=assistant_text if channel == "owner_chat" and authorized is not None else "",
+            source_id=source_id,
+            context_summary=context_summary,
+            on_result=_on_result,
+        )

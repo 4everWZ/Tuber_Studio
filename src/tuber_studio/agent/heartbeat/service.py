@@ -561,10 +561,22 @@ class HeartbeatService:
             result["owner_contact"] = oc_result
             if routed_candidate is not None:
                 apply_routed_daily_share_outcome(self.store, self.owner_contact, result, oc_result)
-            _, self._last_dreaming_at = await run_always_on_maintenance(
-                self.runtime, self.store, char_id=char_id, account_id=account_id,
-                now=now, last_dreaming_at=self._last_dreaming_at,
-            )
+            from ...core.turns import model_request_guard
+
+            def allowed():
+                window = getattr(operations, "autonomous_window_open", None)
+                return not callable(window) or (operations.accepting_work and window(now=self._clock()))
+
+            def check_background():
+                if not allowed():
+                    raise ValueError("自主维护时段已结束")
+
+            if allowed():
+                with model_request_guard(check_background):
+                    _, self._last_dreaming_at = await run_always_on_maintenance(
+                        self.runtime, self.store, char_id=char_id, account_id=account_id,
+                        now=now, last_dreaming_at=self._last_dreaming_at,
+                    )
             return result
 
     async def _execute_tick_body(

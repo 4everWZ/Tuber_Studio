@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tests.support.operations_helpers import browsing as browsing
 from tuber_studio.core.control_plane import ControlOp
 from tuber_studio.operations.control_specs import OperationsControlProvider
 from tuber_studio.operations.kernel.autonomous_window import AutonomousWindow
@@ -66,3 +67,31 @@ async def test_window_control_persistent_api_and_chat_readback(browsing):
     new_value = value | {"end": "21:45"}
     await browsing.configure({"autonomous_window": new_value}, scope="persistent")
     assert provider.read_value(browsing, op.target, scope="persistent") == new_value
+
+
+async def test_cutoff_blocks_background_collection_and_cold_start(runtime, monkeypatch):
+    import asyncio
+
+    from tuber_studio.core.turns import model_request_guard
+    from tuber_studio.infra.inference.http_api import prepare_cold_service
+    from tuber_studio.persona.runtime.bootstrap import schedule_runtime_post_turn
+
+    ops = runtime.operations
+    ops.configure({"enabled": True}, account_id="100", character=runtime.character)
+    monkeypatch.setattr(ops, "autonomous_window_open", lambda: False)
+    harvester = runtime.meme_harvester
+    with monkeypatch.context() as scope:
+        scope.setattr(harvester, "_worker", asyncio.current_task())
+        assert not harvester._background_allowed()
+        with model_request_guard(harvester._check_background), pytest.raises(ValueError, match="自主采集"):
+            await prepare_cold_service(None, "llm")
+    assert harvester._background_allowed()
+
+    scheduled = []
+    monkeypatch.setattr(runtime.persona_runtime.observer, "schedule_post_turn", lambda **kw: scheduled.append(kw))
+    data = dict(character_id=runtime.character["id"], platform="mock", uid="17", account_id="100",
+                user_text="新消息", assistant_text="收到", source_id="delivered:1")
+    schedule_runtime_post_turn(runtime, channel="direct_message", **data)
+    assert not scheduled
+    schedule_runtime_post_turn(runtime, channel="owner_chat", authorized=lambda: True, **data)
+    assert len(scheduled) == 1

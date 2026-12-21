@@ -9,6 +9,7 @@ from uuid import uuid4
 import httpx
 
 from ...core.errors import ContextWindowExceeded
+from ...core.turns import check_model_request
 from ...core.validation import _TAILSCALE_NETWORKS, endpoint
 
 
@@ -103,6 +104,8 @@ async def check_response_status(response):
 
 
 async def response_bytes(client, method, path, *, payload=None, timeout=None, limit=2_000_000):
+    if method == "POST" and path.endswith("/prompt_tokens"):
+        check_model_request()
     options = {"json": payload} if payload is not None else {}
     if timeout is not None:
         options["timeout"] = timeout
@@ -142,6 +145,7 @@ async def prepare_media_service(client, resource):
 
 async def prepare_cold_service(client, resource):
     """A short lease only bridges discovery to the first real request."""
+    check_model_request()
     result = await response_json(
         client, "POST", "lifecycle/leases",
         payload={"client_id": "prepare-" + uuid4().hex, "resources": [resource], "ttl_seconds": 5},

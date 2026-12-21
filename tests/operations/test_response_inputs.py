@@ -635,6 +635,8 @@ def test_low_context_comment_filter_skips_noise_and_keeps_direct_replies():
 
 
 async def test_discrete_relationship_no_affinity_and_post_turn_observer_dispatch(runtime, store, monkeypatch):
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="100", character=runtime.character)
     import asyncio
     import json
     from types import SimpleNamespace

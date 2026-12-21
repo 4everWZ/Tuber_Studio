@@ -16,6 +16,15 @@ from tuber_studio.core.store import dump
 from tuber_studio.operations.facade import heartbeat_pulse_snapshot
 
 
+def _active_app(settings):
+    """Exercise pulse policy independently from the daily admission tests."""
+    app = create_app(settings, adapter=ControlledPlatform())
+    runtime = app.state.runtime
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="100", character=runtime.character)
+    return app
+
+
 def _ts_taipei(year: int, month: int, day: int, hour: int, minute: int) -> float:
     return datetime(year, month, day, hour, minute, tzinfo=ZoneInfo("Asia/Taipei")).timestamp()
 
@@ -80,7 +89,7 @@ def _make_snapshot(
 def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 14, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -138,7 +147,7 @@ def test_heartbeat_v2_restart_persistent_7d_dedup_and_zero_duplicate_research(se
 def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurrence(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 14, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         browsing = runtime.browsing
@@ -168,6 +177,10 @@ def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurren
                 "recipient,automatic,epoch,status,started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 ("tok_uncertain_1", "", char_id, 1, "intent_1", "comments", "BV1xx", 1, 1, "uncertain", 3000.0),
             )
+
+            store.db.execute("UPDATE dm_drafts SET account_id='100' WHERE id IN (101,102)")
+            store.db.execute("UPDATE dynamic_posts SET account_id='100' WHERE id=201")
+            store.db.execute("UPDATE account_writes SET account_id='100' WHERE token='tok_uncertain_1'")
 
         real_snap = heartbeat_pulse_snapshot(browsing, store=store)
         assert real_snap["inbox"]["dm_pending_ids"] == ["101"]
@@ -244,7 +257,7 @@ def test_heartbeat_v2_edge_triggered_drafts_snapshot_metadata_and_fault_recurren
 def test_heartbeat_v2_unread_cap_urgent_bypass_and_owner_reply_reset(settings):
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 15, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         char = store.character()
@@ -341,7 +354,7 @@ def test_heartbeat_v2_quiet_hours_wraparound_urgent_bypass_and_empty_disable(set
 
     async def scenario():
         clock_now = [_ts_taipei(2026, 11, 25, 23, 30)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -395,7 +408,7 @@ def test_heartbeat_v2_quiet_hours_wraparound_urgent_bypass_and_empty_disable(set
 
 def test_heartbeat_v2_zero_unlimited_and_http_policy_routes(settings):
     async def scenario():
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         headers = {"Authorization": "Bearer " + settings.admin_token}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
             initial = (await client.get("/api/v1/system/heartbeat", headers=headers)).raise_for_status().json()
@@ -459,7 +472,7 @@ def test_heartbeat_v2_account_auth_fault_resolves_when_logged_in(settings):
         from tuber_studio.agent.heartbeat.state import collect_urgent_faults
 
         clock_now = [_ts_taipei(2026, 11, 25, 16, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         char = store.character()
@@ -576,7 +589,7 @@ def test_owner_contact_cross_day_backoff_fresh_news_media_receipts_and_policy_ap
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         headers = {"Authorization": "Bearer " + settings.admin_token}
@@ -698,7 +711,7 @@ def test_owner_contact_chat_commitment_qq_reminder_wechat_chat_other_dm_confirm_
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         chat = app.state.operator_chat
@@ -813,7 +826,7 @@ def test_recovery_holds_stale_indefinite_reminders_and_settles_original_receipts
         from tuber_studio.agent.heartbeat.owner_contact import VerifiedOwnerUtterance
 
         current = _ts_taipei(2026, 11, 25, 11, 0)
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         bridge = _FakeContactBridge({
             "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-v1", "authority_epoch": "ep-1",
@@ -882,7 +895,7 @@ def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presen
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 11, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -1000,7 +1013,7 @@ def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double
         )
 
         clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
 
@@ -1124,7 +1137,7 @@ def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default
 
         now_dt = datetime(2026, 11, 25, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
         clock_now = [now_dt.timestamp()]
-        app = create_app(settings, adapter=ControlledPlatform())
+        app = _active_app(settings)
         runtime = app.state.runtime
         store = runtime.store
         chat = app.state.operator_chat

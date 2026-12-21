@@ -112,6 +112,8 @@ def test_linking_shares_relationship_without_claims_and_reverses_on_forget(store
 
 
 def test_no_draft_input_or_stale_observation_and_duplicate_belief_is_not_independent(runtime, monkeypatch):
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
+    runtime.operations.configure({"enabled": True}, account_id="100", character=runtime.character)
     queue = []
     monkeypatch.setattr(runtime.persona_runtime.observer, "schedule_post_turn", lambda **kw: queue.append(kw))
     actor = runtime.character["id"], "mock", "17"
