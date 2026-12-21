@@ -31,6 +31,8 @@ export interface CallPlaybackController {
   setMuted: (muted: boolean) => void;
   clear: () => void;
   event: (event: RealtimeAudioEvent) => void;
+  activeSubtitle?: () => string;
+  rejectResponse?: (responseId: string) => void;
   diagnose?: (action: string, cause: string, code?: string | number | null) => void;
   gateway?: (event: Record<string, unknown>) => Promise<void> | void;
   close?: () => void;
@@ -101,6 +103,22 @@ export function playbackBoundary(event: RealtimeAudioEvent): boolean {
     /^response\.(output_)?audio_transcript\.delta$/.test(event.type || "");
 }
 
+interface SubtitleCue {
+  response: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+interface SubtitleTrack {
+  response: string;
+  firstStart: number;
+  lastStart: number;
+  lastEnd: number;
+  clauseText: string;
+  hasDelta: boolean;
+}
+
 export class PrivatePlayback implements CallPlaybackController {
   private readonly context: AudioContext;
   private readonly send: (event: Record<string, unknown>) => void;
@@ -108,24 +126,73 @@ export class PrivatePlayback implements CallPlaybackController {
   private readonly recentlyPlayed: PlayedPcm[] = [];
   private readonly cancelled = new Set<string | null>();
   private readonly parts = new Map<string, SpeechPart>();
+  private readonly subtitleTracks = new Map<string, SubtitleTrack>();
+  private readonly subtitleCues: SubtitleCue[] = [];
   private readonly confirmed?: (speech: PresentedSpeech) => void;
+  private readonly onSubtitle?: (text: string) => void;
+  private lastSubtitle = "";
   private epoch = -1;
   private tail = 0;
   private response: string | null = null;
   private offset = 0;
   muted = false;
 
-  constructor(context: AudioContext, send: (event: Record<string, unknown>) => void,
-              confirmed?: (speech: PresentedSpeech) => void) {
+  constructor(
+    context: AudioContext,
+    send: (event: Record<string, unknown>) => void,
+    confirmed?: (speech: PresentedSpeech) => void,
+    onSubtitle?: (text: string) => void
+  ) {
     this.confirmed = confirmed;
+    this.onSubtitle = onSubtitle;
     this.context = context;
     this.send = send;
   }
 
-  acknowledge(): void {
-    if (this.context.state !== "running") return;
+  rejectResponse(responseId: string): void {
+    this.cancelled.add(responseId);
+    if (this.response === responseId) {
+      this.clear();
+    } else {
+      for (let i = this.subtitleCues.length - 1; i >= 0; i -= 1) {
+        if (this.subtitleCues[i].response === responseId) {
+          this.subtitleCues.splice(i, 1);
+        }
+      }
+      this.emitSubtitle(this.activeSubtitle());
+    }
+  }
+
+  activeSubtitle(): string {
+    if (this.muted || this.context.state !== "running") return "";
     const presented = this.context.getOutputTimestamp?.().contextTime;
-    if (typeof presented !== "number" || !Number.isFinite(presented)) return;
+    if (typeof presented !== "number" || !Number.isFinite(presented)) return "";
+    let current = "";
+    for (const cue of this.subtitleCues) {
+      if (this.cancelled.has(cue.response)) continue;
+      if (cue.start <= presented && presented <= cue.end + 0.35) {
+        current = cue.text;
+      }
+    }
+    return current;
+  }
+
+  private emitSubtitle(next: string): void {
+    if (next === this.lastSubtitle) return;
+    this.lastSubtitle = next;
+    this.onSubtitle?.(next);
+  }
+
+  acknowledge(): void {
+    if (this.context.state !== "running") {
+      this.emitSubtitle("");
+      return;
+    }
+    const presented = this.context.getOutputTimestamp?.().contextTime;
+    if (typeof presented !== "number" || !Number.isFinite(presented)) {
+      this.emitSubtitle("");
+      return;
+    }
     for (const [key, part] of this.parts) {
       while (!part.invalid && part.confirmed < part.segments.length) {
         const segment = part.segments[part.confirmed];
@@ -140,6 +207,10 @@ export class PrivatePlayback implements CallPlaybackController {
         this.parts.delete(key);
       }
     }
+    while (this.subtitleCues.length && this.subtitleCues[0].end + 0.35 < presented) {
+      this.subtitleCues.shift();
+    }
+    this.emitSubtitle(this.activeSubtitle());
     const windowStart = presented - SPEECH_WINDOW_SECONDS;
     while (this.recentlyPlayed.length && this.recentlyPlayed[0].end <= windowStart) {
       this.recentlyPlayed.shift();
@@ -205,13 +276,71 @@ export class PrivatePlayback implements CallPlaybackController {
       span.node.disconnect();
     }
     this.parts.clear();
+    this.subtitleTracks.clear();
+    this.subtitleCues.length = 0;
     this.queue.length = 0;
     this.recentlyPlayed.length = 0;
     this.tail = 0;
+    this.emitSubtitle("");
   }
 
   private partKey(response: string, event: RealtimeAudioEvent): string {
     return JSON.stringify([response, event.item_id, event.content_index ?? 0]);
+  }
+
+  private trackSubtitlePcm(response: string, event: RealtimeAudioEvent, start: number, end: number): void {
+    const key = this.partKey(response, event);
+    const existing = this.subtitleTracks.get(key);
+    if (existing) {
+      existing.lastStart = start;
+      existing.lastEnd = end;
+    } else {
+      this.subtitleTracks.set(key, {
+        response,
+        firstStart: start,
+        lastStart: start,
+        lastEnd: end,
+        clauseText: "",
+        hasDelta: false,
+      });
+    }
+  }
+
+  private trackSubtitleBoundary(response: string, event: RealtimeAudioEvent): void {
+    const key = this.partKey(response, event);
+    const track = this.subtitleTracks.get(key);
+    if (!track) return;
+    if (event.type?.endsWith("transcript.delta") && typeof event.delta === "string") {
+      track.hasDelta = true;
+      const chunk = event.delta;
+      if (chunk.trim() && /[。！？!?.][”’」』）]*\s*$/u.test(track.clauseText)) {
+        track.clauseText = chunk.trimStart();
+      } else {
+        track.clauseText += chunk;
+      }
+      const text = track.clauseText.trim();
+      if (text) {
+        this.subtitleCues.push({
+          response,
+          start: track.lastStart,
+          end: track.lastEnd,
+          text,
+        });
+      }
+    } else if (event.type?.endsWith("transcript.done") && typeof event.transcript === "string") {
+      if (!track.hasDelta && event.transcript.trim()) {
+        this.subtitleCues.push({
+          response,
+          start: track.firstStart,
+          end: track.lastEnd,
+          text: event.transcript.trim(),
+        });
+      }
+    } else if (event.type === "response.done") {
+      for (const [trackKey, item] of this.subtitleTracks) {
+        if (item.response === response) this.subtitleTracks.delete(trackKey);
+      }
+    }
   }
 
   private trackPcm(response: string, event: RealtimeAudioEvent, duration: number): void {
@@ -282,6 +411,7 @@ export class PrivatePlayback implements CallPlaybackController {
       return;
     }
     if (response && !this.cancelled.has(response) && playbackBoundary(event)) {
+      this.trackSubtitleBoundary(response, event);
       if (this.confirmed) this.boundary(response, event);
       return;
     }
@@ -338,6 +468,7 @@ export class PrivatePlayback implements CallPlaybackController {
     });
     this.offset += buffer.duration * 1000;
     node.start(start);
+    this.trackSubtitlePcm(response, event, start, this.tail);
     this.trackPcm(response, event, buffer.duration);
   }
 }

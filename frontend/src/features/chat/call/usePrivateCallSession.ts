@@ -7,6 +7,7 @@ import {
   type ChatTurn,
   type PrivateCallAvailability,
   type PrivateCallAvatarsResponse,
+  type PrivateCallRecord,
   type PrivateCallTicket,
   type VoiceOrigin,
 } from "../types";
@@ -16,13 +17,19 @@ import { callUse, guardCall } from "./guardCall";
 import { PortraitPlayback, type PortraitUiState } from "./PortraitPlayback";
 import { endsPlayback, playbackBoundary, PrivatePlayback, type CallPlaybackController, type RealtimeAudioEvent } from "./PrivatePlayback";
 import type { TranscriptRecord, TranscriptReviewConfig } from "./TranscriptReviewPanel";
+import { useCallVisualSharing } from "./useCallVisualSharing";
 import { useCallWork } from "./useCallWork";
+import type { VisualCoordinator } from "./visualCoordinator";
+import type { VisualMediaCaptureManager } from "./visualMediaCapture";
 
 interface ActiveCallState {
   abort: AbortController;
   utterances: FinalUtterances;
+  visual: VisualCoordinator;
+  visualCapture: VisualMediaCaptureManager;
   ephemeral: boolean;
   scope: string;
+  callId: string | null;
   callContext: CallOrigin | null;
   ready: boolean;
   invalidated: boolean;
@@ -116,6 +123,7 @@ export function usePrivateCallSession({
   const [minimized, setMinimized] = useState(false);
   const [temporary, setTemporary] = useState(false);
   const [spoken, setSpoken] = useState<string[]>([]);
+  const [liveSubtitle, setLiveSubtitle] = useState("");
   const [receiptError, setReceiptError] = useState(false);
   const [continueTurn, setContinueTurn] = useState<string>();
   const [topic, setTopic] = useState("");
@@ -156,6 +164,7 @@ export function usePrivateCallSession({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
 
   const callWork = useCallWork();
+  const visualSharing = useCallVisualSharing<ActiveCallState>({ currentRef, topic });
 
   const checkAvailability = useCallback(async (signal: AbortSignal) => {
     try {
@@ -185,10 +194,24 @@ export function usePrivateCallSession({
       setMuted(false);
       setTranscriptRecords([]);
       setSpoken([]);
+      setLiveSubtitle("");
       setReceiptError(false);
       setReviewConfig(null);
       setPortraitActive(false);
       setPortraitUi(INITIAL_PORTRAIT_UI);
+
+      call.visualCapture.stopAll();
+      const visualCleared = call.visual.stopAll(cause);
+      visualSharing.resetVisualUi(call.visual.snapshot());
+
+      if (call.callId) {
+        const endingCallId = call.callId;
+        call.callId = null;
+        void apiPost<"/api/v1/agent/private-call/calls/{call_id}/end", unknown, { reason: string }>(
+          "/api/v1/agent/private-call/calls/{call_id}/end",
+          { pathParams: { call_id: endingCallId }, body: { reason: cause } }
+        ).catch(() => {});
+      }
 
       call.abort.abort();
       clearTimeout(call.deadline);
@@ -203,6 +226,9 @@ export function usePrivateCallSession({
       call.source?.disconnect();
       call.stream?.getTracks().forEach((track) => track.stop());
       call.playback?.clear();
+      if (visualCleared.clearEvent) {
+        call.send(visualCleared.clearEvent as unknown as Record<string, unknown>);
+      }
       call.send({ type: "session.close" });
       if (call.socket) {
         call.socket.onmessage = null;
@@ -298,15 +324,22 @@ export function usePrivateCallSession({
 
   const begin = useCallback(
     async (
-      previous: { scope: string; muted: boolean; turn?: string } | null = null
+      previous: { scope: string; muted: boolean; turn?: string; callId?: string | null } | null = null,
+      incoming: { callId: string; topic?: string } | null = null
     ): Promise<void> => {
       if (!activeRef.current || currentRef.current) return;
+
+      let callRef!: ActiveCallState;
+      const { visual, visualCapture } = visualSharing.createCoordinatorAndCapture(() => callRef);
 
       const call: ActiveCallState = {
         abort: new AbortController(),
         utterances: new FinalUtterances(),
+        visual,
+        visualCapture,
         ephemeral: false,
         scope: "",
+        callId: incoming?.callId ?? previous?.callId ?? null,
         callContext: null,
         ready: false,
         invalidated: false,
@@ -324,8 +357,10 @@ export function usePrivateCallSession({
           }
         },
       };
+      callRef = call;
 
       currentRef.current = call;
+      visualSharing.setVisualState(call.visual.snapshot());
       setInCall(true);
       setCallReady(false);
       setStatusText("正在读取音色…");
@@ -340,13 +375,13 @@ export function usePrivateCallSession({
         await audioCtx.resume();
         if (currentRef.current !== call) return;
 
-        const ephemeral = temporary;
+        const ephemeral = incoming ? false : temporary;
         call.ephemeral = ephemeral;
         setCallEphemeral(ephemeral);
 
-        const subject = ephemeral ? "" : topic.trim();
+        const subject = ephemeral ? "" : (incoming?.topic ?? topic).trim();
         const turn =
-          !ephemeral && !subject
+          !ephemeral && !subject && !incoming
             ? previous
               ? previous.turn
               : continueTurn === latestTurnRef.current ? continueTurn : undefined
@@ -359,12 +394,13 @@ export function usePrivateCallSession({
         const config = await apiPost<
           "/api/v1/agent/private-call/ticket",
           PrivateCallTicket,
-          { temporary: boolean; topic?: string; topic_turn?: string }
+          { temporary: boolean; topic?: string; topic_turn?: string; call_id?: string }
         >("/api/v1/agent/private-call/ticket", {
           signal: call.abort.signal,
           body: {
             temporary: ephemeral,
             ...(subject ? { topic: subject } : turn ? { topic_turn: turn } : {}),
+            ...(call.callId ? { call_id: call.callId } : {}),
           },
         });
         if (currentRef.current !== call) return;
@@ -380,6 +416,7 @@ export function usePrivateCallSession({
 
         call.scope = config.call_scope;
         call.callContext = config.voice_context ?? null;
+        if (config.call_id) call.callId = config.call_id;
 
         const use = callUse(config);
 
@@ -387,6 +424,7 @@ export function usePrivateCallSession({
           if (currentRef.current !== call) return;
           call.invalidated = true;
           const wasMuted = Boolean(call.playback?.muted);
+          const previousCallId = call.callId;
           call.send({ type: "response.cancel" });
           call.send({ type: "output_audio_buffer.clear" });
           finish(
@@ -394,10 +432,10 @@ export function usePrivateCallSession({
             reason === "changed" ? "memory_changed" : "memory_guard_closed",
             "通话记忆已变化，正在重新连接"
           );
-          if (reason === "changed" && activeRef.current) {
+          if (reason === "changed" && activeRef.current && !previousCallId) {
             void begin({ scope: config.call_scope, muted: wasMuted, turn });
           } else {
-            setStatusText("记忆或授权暂时无法核对，通话已结束");
+            setStatusText("记忆或授权已变化，通话已结束");
           }
         };
 
@@ -458,7 +496,9 @@ export function usePrivateCallSession({
           const guard = call.guard;
           const origin = call.callContext;
           let receiptQueue = Promise.resolve();
-          playback = new PrivatePlayback(audioCtx, (event) => call.send(event),
+          playback = new PrivatePlayback(
+            audioCtx,
+            (event) => call.send(event),
             !ephemeral && guard && origin && config.call_use?.playback_id ? (speech) => {
               receiptQueue = receiptQueue.then(async () => {
                 if (currentRef.current !== call || call.invalidated) return;
@@ -473,7 +513,11 @@ export function usePrivateCallSession({
               }).catch(() => {
                 if (currentRef.current === call) setReceiptError(true);
               });
-            } : undefined);
+            } : undefined,
+            (subtitle) => {
+              if (currentRef.current === call) setLiveSubtitle(subtitle);
+            }
+          );
 
         }
 
@@ -549,7 +593,16 @@ export function usePrivateCallSession({
               const speaking = (data as { speaking: boolean }).speaking;
               call.speaking = speaking;
               call.lastVoice = performance.now();
-              if (speaking) callWork.interrupt();
+              const { bargeIn } = call.visual.noteUserSpeech(speaking, Date.now());
+              if (speaking) {
+                callWork.interrupt();
+                if (bargeIn || call.playback?.speaking()) {
+                  call.audioGeneration += 1;
+                  call.playback?.clear();
+                  call.send({ type: "response.cancel" });
+                  call.send({ type: "output_audio_buffer.clear" });
+                }
+              }
               return;
             }
             if (!(data instanceof ArrayBuffer)) return;
@@ -559,12 +612,25 @@ export function usePrivateCallSession({
             }
             call.transcription?.pcm(data);
             const audio = btoa(String.fromCharCode(...new Uint8Array(data)));
+            const nowMs = Date.now();
+            const { payload: visualPayload, sentFrame } = call.visual.consumeForAudioAppend({
+              nowMs,
+              bufferedAmount: call.socket?.bufferedAmount ?? 0,
+            });
             call.send({
               type: "input_audio_buffer.append",
               format: "pcm16",
               sample_rate_hz: 16000,
               audio,
+              ...visualPayload,
             });
+            const trigger = call.visual.maybeCreateSilentTrigger(sentFrame, {
+              nowMs,
+              assistantSpeaking: Boolean(call.playback?.speaking()),
+            });
+            if (trigger) {
+              call.send(trigger as unknown as Record<string, unknown>);
+            }
           };
 
           setStatusText(
@@ -609,6 +675,8 @@ export function usePrivateCallSession({
                 capabilities?: {
                   implementation_level?: string;
                   chunk_period_ms?: number;
+                  supports_video_frames?: boolean;
+                  supports_video_source_switch?: boolean;
                   gateway_input_transcription?: {
                     mode?: string;
                     receipt?: string;
@@ -626,6 +694,7 @@ export function usePrivateCallSession({
                 event.error?.type === "invalid_request_error" &&
                 event.error.code === "response_not_active"
               ) {
+                call.visual.acceptServerEvent(event);
                 call.playback?.diagnose?.("response_error", "realtime_error_event", event.error.code);
                 return;
               }
@@ -653,6 +722,8 @@ export function usePrivateCallSession({
               );
               call.ready = true;
               setCallReady(true);
+              call.visual.setServerCapabilities(caps);
+              visualSharing.setVisualState(call.visual.snapshot());
 
               const asr = caps.gateway_input_transcription;
               if (
@@ -682,6 +753,18 @@ export function usePrivateCallSession({
               void call.playback?.gateway?.(event);
               await captureMic(config.character, config.voice?.name);
             } else if (call.stream) {
+              const visualVerdict = call.visual.acceptServerEvent(event);
+              if (!visualVerdict.allow) {
+                if (visualVerdict.staleResponseId) {
+                  call.playback?.rejectResponse?.(visualVerdict.staleResponseId);
+                }
+                if (visualVerdict.shouldCancel) {
+                  call.audioGeneration += 1;
+                  call.send({ type: "response.cancel" });
+                  call.send({ type: "output_audio_buffer.clear" });
+                }
+                return;
+              }
               call.transcription?.event(event);
               const text = !ephemeral ? call.utterances.accept(event as RealtimeConversationEvent) : undefined;
               if (text) addTranscript(text);
@@ -737,7 +820,21 @@ export function usePrivateCallSession({
         );
       }
     },
-    [addTranscript, callWork, continueTurn, finish, temporary, topic]
+    [addTranscript, callWork, continueTurn, finish, temporary, topic, visualSharing]
+  );
+
+  const answerIncomingCall = useCallback(
+    (record: PrivateCallRecord) => {
+      setTemporary(false);
+      setTopic(record.topic || "");
+      setOptionsOpen(false);
+      setDialogOpen(true);
+      setMinimized(false);
+      if (!currentRef.current) {
+        void begin(null, { callId: record.call_id, topic: record.topic || "" });
+      }
+    },
+    [begin]
   );
 
   const openDialog = useCallback(() => {
@@ -792,9 +889,18 @@ export function usePrivateCallSession({
   }, []);
 
   const interruptAnswer = useCallback(() => {
-    const playback = currentRef.current?.playback;
+    const call = currentRef.current;
+    const playback = call?.playback;
     if (playback instanceof PortraitPlayback) {
       playback.interruptAnswer();
+    } else if (call && playback) {
+      call.audioGeneration += 1;
+      call.visual.noteUserSpeech(true, Date.now());
+      call.visual.noteUserSpeech(false, Date.now());
+      playback.clear();
+      call.send({ type: "response.cancel" });
+      call.send({ type: "output_audio_buffer.clear" });
+      setLiveSubtitle("");
     }
   }, []);
 
@@ -859,6 +965,7 @@ export function usePrivateCallSession({
       setTopic(value);
     },
     spoken,
+    liveSubtitle,
     receiptError,
     continueTurn: continueTurn === latestTurnRequestId ? continueTurn : undefined,
     canContinue: Boolean(latestTurnRequestId),
@@ -871,6 +978,15 @@ export function usePrivateCallSession({
     statusText,
     muted,
     showMute,
+    silentVisualMode: visualSharing.silentVisualMode,
+    setSilentVisualMode: visualSharing.setSilentVisualMode,
+    visualState: visualSharing.visualState,
+    cameraStream: visualSharing.cameraStream,
+    screenStream: visualSharing.screenStream,
+    toggleCamera: visualSharing.toggleCamera,
+    toggleScreen: visualSharing.toggleScreen,
+    switchScreen: visualSharing.switchScreen,
+    answerIncomingCall,
     avatarProfilesOffered,
     selectedProfile,
     setSelectedProfile,

@@ -104,6 +104,58 @@
   flex-basis: 100%;
 }
 
+.incomingCallBanner {
+  position: fixed;
+  z-index: 24;
+  inset-block-start: 1rem;
+  inset-inline-end: 1rem;
+  width: min(24rem, calc(100vw - 2rem));
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--win-border);
+  border-radius: 0.75rem;
+  background: var(--panel);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.incomingCallHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.incomingCallTimer {
+  font-size: 0.8rem;
+  color: var(--win-ink-secondary);
+}
+
+.incomingCallReason {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.incomingCallMeta,
+.incomingCallPrivacy {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--win-ink-secondary);
+}
+
+.incomingCallError {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--win-warning, #b42318);
+}
+
+.incomingCallActions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
 .petFloat {
   position: relative;
 }

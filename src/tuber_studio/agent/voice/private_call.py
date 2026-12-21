@@ -26,6 +26,7 @@ class CallOptions(BaseModel):
     temporary: bool = False
     topic: str = Field(default="", max_length=500)
     topic_turn: UUID | None = None
+    call_id: str | None = Field(default=None, pattern=r"^call_[a-f0-9]{16}$")
 
 
 def call_avatar(settings, character):
@@ -112,6 +113,12 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, hando
         raise HTTPException(503, "尚未配置可用的 Omni 私聊连接")
     origin, token = service
     grant = runtime.tasks.scope()
+    bound_call = None
+    if options.call_id:
+        manager = getattr(runtime, "private_call", None)
+        if manager is None:
+            raise HTTPException(409, "通话状态服务不可用，请重新开始通话")
+        bound_call = manager.verify_active_call(options.call_id)
     character = runtime.character
     voice, reference = await read_call_voice(runtime, character)
     try:
@@ -186,11 +193,22 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, hando
     # Memory corrections still accept only the original MemoryUse. Live audio also
     # guards its instruction sources, even for calls with no inherited topic.
     use = {"ids": [row["id"] for row in rows], "stamp": read_stamp(runtime, rows)} if world_stamp else None
+    call_use_payload = (
+        {
+            **use,
+            "world_stamp": world_stamp,
+            "topic_source": topic_source,
+            **({"call_id": bound_call["call_id"]} if bound_call else {}),
+        }
+        if use
+        else None
+    )
     return {
         "socket": socket_origin + socket_prefix + "/v1/realtime",
         "ticket": ticket,
         "voice_context": ticket_context(token, ticket, grant) if not options.temporary else None,
         "call_scope": content_hash(grant),
+        **({"call_id": bound_call["call_id"]} if bound_call else {}),
         "character": runtime.store.display_name(character["id"]),
         "voice": {
             "id": voice["id"],
@@ -206,7 +224,7 @@ async def create_call_ticket(request_origin: str, root_path: str, runtime, hando
             row["id"] for row in rows if correctable_preference(row, runtime.daily_memory.private_owner)
         ],
         "memory_use": use if rows or topic_source else None,
-        "call_use": {**use, "world_stamp": world_stamp, "topic_source": topic_source} if use else None,
+        "call_use": call_use_payload,
         **({"topic_source": topic_source} if topic_source else {}),
         "instructions": instruction_text,
     }

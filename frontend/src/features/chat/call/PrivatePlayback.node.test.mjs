@@ -180,3 +180,56 @@ test("a mismatched final transcript cannot extend paired speech with unheard wor
   player.acknowledge();
   assert.deepEqual(spoken, []);
 });
+
+test("live subtitles follow output audio clock and clear immediately on barge-in or rejection", () => {
+  let presented = 0;
+  const subtitles = [];
+  const context = {
+    state: "running",
+    currentTime: 1,
+    destination: {},
+    getOutputTimestamp: () => ({ contextTime: presented }),
+    createBuffer(_channels, count, sampleRate) {
+      const samples = new Float32Array(count);
+      return {
+        sampleRate,
+        duration: count / sampleRate,
+        copyToChannel: (pcm) => samples.set(pcm),
+        getChannelData: () => samples,
+      };
+    },
+    createBufferSource: () => ({ connect() {}, disconnect() {}, start() {}, stop() {} }),
+  };
+  const player = new PrivatePlayback(context, () => {}, undefined, (text) => subtitles.push(text));
+  const ids = { response_id: "sub-1", item_id: "item_sub", content_index: 0 };
+  player.event({
+    ...ids, type: "response.output_audio.delta", sample_rate_hz: 8000,
+    metadata: { model_speak: true, epoch: 1 }, delta: globalThis.btoa("\0".repeat(3200)),
+  });
+  player.event({ ...ids, type: "response.output_audio_transcript.delta", delta: "看到蓝屏了。" });
+  player.event({
+    ...ids, type: "response.output_audio.delta", sample_rate_hz: 8000,
+    metadata: { model_speak: true, epoch: 1 }, delta: globalThis.btoa("\0".repeat(3200)),
+  });
+  player.event({ ...ids, type: "response.output_audio_transcript.delta", delta: "切到绿屏啦。" });
+
+  // Before audio starts presenting (t < 1.0), subtitle stays empty
+  presented = 0.8;
+  player.acknowledge();
+  assert.equal(player.activeSubtitle(), "");
+
+  // During first audio span (1.0..1.2), first clause is shown
+  presented = 1.05;
+  player.acknowledge();
+  assert.equal(player.activeSubtitle(), "看到蓝屏了。");
+
+  // During second audio span (1.2..1.4), second clause replaces it
+  presented = 1.25;
+  player.acknowledge();
+  assert.equal(player.activeSubtitle(), "切到绿屏啦。");
+
+  // Barge-in / rejectResponse clears subtitle immediately
+  player.rejectResponse("sub-1");
+  assert.equal(player.activeSubtitle(), "");
+  assert.equal(subtitles.at(-1), "");
+});

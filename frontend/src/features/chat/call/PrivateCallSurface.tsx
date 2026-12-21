@@ -15,6 +15,7 @@ export function PrivateCallSurface({
       temporary={callSession.temporary}
       onTemporaryChange={callSession.setTemporary}
       spoken={callSession.spoken}
+      liveSubtitle={callSession.liveSubtitle}
       receiptError={callSession.receiptError}
       canContinue={callSession.canContinue}
       continuing={Boolean(callSession.continueTurn)}
@@ -29,6 +30,14 @@ export function PrivateCallSurface({
       statusText={callSession.statusText}
       muted={callSession.muted}
       showMute={callSession.showMute}
+      silentVisualMode={callSession.silentVisualMode}
+      onSilentVisualModeChange={callSession.setSilentVisualMode}
+      visualState={callSession.visualState}
+      cameraStream={callSession.cameraStream}
+      screenStream={callSession.screenStream}
+      onToggleCamera={callSession.toggleCamera}
+      onToggleScreen={callSession.toggleScreen}
+      onSwitchScreen={callSession.switchScreen}
       avatarProfilesOffered={callSession.avatarProfilesOffered}
       selectedProfile={callSession.selectedProfile}
       onSelectedProfileChange={callSession.setSelectedProfile}

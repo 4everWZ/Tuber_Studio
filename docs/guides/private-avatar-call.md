@@ -28,4 +28,12 @@ Q 版默认女仆装与本机包匹配时，宠物可随聊天与实际语音播
 
 拨号时，角色使用当前卡片的名字、简短身份和说话风格，以及工坊号主与角色的关系。要聊某段角色经历，可以在拨号前写下具体问题，也可以沿用刚才的私聊话题。普通通话在建连时只带入与话题匹配的角色背景原文和获准的私有记忆。临时通话只带入简短角色与参与者资料。[Realtime 实际协商记录](../../evaluations/results/private-call-background-20261119.md)
 
+## 获准来电、双向视觉与屏幕共享
+
+工坊通过 `GET /api/v1/agent/private-call/state`、`GET /api/v1/agent/private-call/events`、`GET/PUT /api/v1/agent/private-call/policy` 与 `POST /api/v1/agent/private-call/incoming` 管理主动来电状态机（`ringing`、`active`、`rejected`、`missed`、`ended`、`cancelled`），并与联系判断接口（`CallContactPolicy`）和身份/时段/类型/渠道授权接口（`CallAuthorizationPolicy`）解耦桥接。配置字段统一声明于 `src/tuber_studio/agent/voice/control_specs.py`（`incoming_enabled` 与 `allowed_channels` 为 T2，默认关闭）。请求受理、送达、号主回应、挂断与事项完成（`POST /calls/{call_id}/matter`）分字段持久化，不写入私密转写正文。外部渠道仅在已注册渠道插件具备原生通话能力（`native_call` / `native_voice_call` / `native_video_call`）且获准时才允许发起；能力缺失时不拨号、不发送接听链接、不跨平台追呼。
+
+授权拨号或接听来电均默认仅开启语音，摄像头与屏幕共享保持关闭。通话建连时核对网关 `session.created.session.capabilities.supports_video_frames` 与 `supports_video_source_switch`；旧网关未同时声明明确画面清理能力时不启用摄像头与屏幕共享，保留语音通话与工坊 Pets。能力就绪后，号主可在已接通通话内分别开启/停止摄像头与屏幕共享（支持单开、同时开启及切换共享窗口），界面显示当前来源与采集状态。摄像头与屏幕同时开启时共用由当前组合来源生成的稳定 `video_source` 字符串随帧附带于 `input_audio_buffer.append`，避免双源交替互相取消。浏览器停止共享、切换窗口、拒绝权限、设备断开、角色/授权变更或挂断均立即释放对应媒体轨道、清空待发队列并立即发送 `input_audio_buffer.append`（`audio: ""`、`format: "pcm16"`、`sample_rate_hz: 16000`、`video_frames: []`）清理网关缓存并取消旧视觉代际，同时按 `response.created` 的响应 `id` 拦截已失效视觉触发的迟到分片；语音与工坊 Pets 角色表现保持可用，不依赖独立桌宠进程。
+
+画面发送严格限制单源积压（仅保留最新 1 帧并丢弃过期帧），WebSocket 背压时优先丢弃画面以保全音频。号主可切换「静默时画面明显变化主动开口」或保持安静；静默触发仅发送现有 `response.create`（不附加自造 metadata），并由 `response.created` 返回的 `id` 跟踪生命周期。开口插话或点击「打断当前播报」立即清空本地播放与字幕并取消在途生成。通话字幕与口型同样对齐输出设备实际播放时钟 `getOutputTimestamp().contextTime`。[视觉通话隔离浏览器验收记录](../../evaluations/results/private-video-call-20261221.md)
+
 `/api/v1/live/view` 与 `/api/v1/live/studio` 同时返回 `performance` 和 `lip_sync`。本次工作站 Ditto 验收未通过，`lip_sync.provider` 为 `ditto`，`status` 随 Avatar 开关返回 `off` 或 `tbd`，`renderer` 随 Pets 开关返回 `pet` 或 `none`。播放器复用既有 play 消息的音频包络 `activity.envelope`、采样间隔 `activity.step` 和实际音频时钟；工作台可读 `playback.started/paused/mouth`。静音、暂停和结束时收口。演出开关不改变播放回执。[工作站 Ditto 复核](../../evaluations/results/live-ditto-oc-20261119.md)
