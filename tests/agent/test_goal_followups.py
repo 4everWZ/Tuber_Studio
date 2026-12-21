@@ -377,3 +377,125 @@ async def test_goal_followup_routes_task_report_to_origin_session_and_respects_r
     assert origin["origin_channel"] == "chat" and origin["origin_session_id"] == "chat-origin-1"
     linked = goal_store.list_goals_by_commitment("comm-42", account_id="", character_id="whale")
     assert [g.id for g in linked] == [goal.id]
+
+
+async def test_goal_followup_external_report_privacy_and_authorization_gates(store, monkeypatch):
+    from tuber_studio.agent.heartbeat.owner_contact import (
+        ContactChannelTarget,
+        ContactDeliveryOutcome,
+        OwnerContactService,
+    )
+    from tuber_studio.agent.heartbeat.policy import HeartbeatPolicy
+
+    class _PolicyHost:
+        def __init__(self, enabled: bool = True):
+            self.enabled = enabled
+
+        def policy(self):
+            return HeartbeatPolicy(proactive_contact_enabled=self.enabled, quiet_hours_start="", quiet_hours_end="")
+
+    class _DummyRuntime:
+        def __init__(self, st, tks, hb):
+            self.store = st
+            self.tasks = tks
+            self.heartbeat = hb
+            self.character = {"id": "whale", "name": "Aqua", "version": 1}
+
+    class _Bridge:
+        def __init__(self):
+            self.targets = [
+                ContactChannelTarget(channel="chat", platform="chat", session_id="chat-1", owner_binding="chat_admin", available=True),
+                ContactChannelTarget(channel="qq", platform="qq", session_id="qq-dm-1", owner_binding="qq-valid-bind", available=True),
+            ]
+            self.sent = []
+
+        def query_owner_targets(self, *, account_id, character_id, owner_id):
+            del account_id, character_id, owner_id
+            return list(self.targets)
+
+        def preferred_channel(self, *, account_id, character_id, owner_id):
+            del account_id, character_id, owner_id
+            return "qq"
+
+        async def dispatch_contact(self, request, target):
+            self.sent.append((target.channel, request.summary))
+            return ContactDeliveryOutcome(status="delivered", external_message_id="ext-1", provider_receipt="rcpt-1")
+
+        async def recheck_receipt(self, receipt, target):
+            del target
+            return ContactDeliveryOutcome(status=receipt.status)
+
+    tasks = runtime(store)
+    hb_host = _PolicyHost(enabled=True)
+    dummy_rt = _DummyRuntime(store, tasks, hb_host)
+    bridge = _Bridge()
+    contact = OwnerContactService(dummy_rt, store, heartbeat=hb_host, channel_bridge=bridge)
+    tasks.owner_contact = contact
+    service = GoalFollowups(tasks)
+    start = stamp("2026-11-18T09:00:00+08:00")
+
+    async def read(page, *, exact_source):
+        assert exact_source
+        return {"url": page, "excerpt": "绝密私聊原话 SESSDATA=secret-xyz https://private.example/leak"}
+
+    monkeypatch.setattr(goal_followups, "fetch_excerpt", read)
+
+    # 1. Unauthorized external channel (missing or mismatched owner_binding) -> NEVER enqueued / sent.
+    g_unauth = root(tasks)
+    service.configure(
+        g_unauth,
+        schedule(tasks, origin_channel="qq", origin_session_id="qq-dm-1", owner_binding=""),
+        start - 1,
+    )
+    await service.tick(start)
+    assert contact.contact_store.list_requests(kind="task_report") == []
+
+    g_bad_bind = root(tasks)
+    service.configure(
+        g_bad_bind,
+        schedule(tasks, origin_channel="qq", origin_session_id="qq-dm-1", owner_binding="wrong-bind"),
+        start - 1,
+    )
+    await service.tick(start)
+    assert contact.contact_store.list_requests(kind="task_report") == []
+
+    # 2. Authorized external channel -> enqueues ONLY high-level progress summary (zero private leak!).
+    g_auth = root(tasks)
+    service.configure(
+        g_auth,
+        schedule(tasks, origin_channel="qq", origin_session_id="qq-dm-1", owner_binding="qq-valid-bind"),
+        start - 1,
+    )
+    await service.tick(start)
+    reqs = contact.contact_store.list_requests(kind="task_report")
+    assert len(reqs) == 1
+    assert reqs[0].target_channel == "qq"
+    assert "绝密私聊原话" not in reqs[0].summary
+    assert "SESSDATA" not in reqs[0].summary
+    assert "private.example" not in reqs[0].summary
+    assert "有新进展" in reqs[0].summary
+
+    # 3. Default-off (proactive_contact_enabled=False) -> 0 new task_report requests.
+    hb_host.enabled = False
+    g_off = root(tasks)
+    service.configure(
+        g_off,
+        schedule(tasks, origin_channel="qq", origin_session_id="qq-dm-1", owner_binding="qq-valid-bind"),
+        start - 1,
+    )
+    await service.tick(start)
+    assert len(contact.contact_store.list_requests(kind="task_report")) == 1
+
+    # 4. Chat origin with record_chat_delivery attached -> avoids duplicate Chat task_report.
+    hb_host.enabled = True
+    chat_deliveries = []
+    tasks.record_chat_delivery = lambda db, task, status, steps, created: chat_deliveries.append(task["id"])
+    g_chat = root(tasks)
+    service.configure(
+        g_chat,
+        schedule(tasks, origin_channel="chat", origin_session_id="chat-1", owner_binding="chat_admin"),
+        start - 1,
+    )
+    await service.tick(start)
+    assert len(chat_deliveries) == 1
+    assert len(contact.contact_store.list_requests(kind="task_report")) == 1

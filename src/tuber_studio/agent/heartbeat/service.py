@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -14,19 +13,28 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from ...core.identity import operating_account_facts, owner_address_label, without_model_identity
+from ...core.identity import operating_account_facts
 from ...core.models import content_hash
 from ...core.store import dump
 from ...core.time import day_bounds
 from ...infra.web_client.fetch import fetch_excerpt
 from ...infra.web_client.search import search_public_web
 from ...operations.facade import business_timezone, heartbeat_pulse_snapshot
-from ...persona.self_model import build_self_model_system_message
 from .bus import AgentEventBus, HeartbeatEvent
 from .digest import build_daily_digest_event, build_daily_digest_view, persist_daily_digest
 from .observation_hook import observation_heartbeat_events, record_observation_surfacing
 from .owner_contact import OwnerContactService
 from .policy import HEARTBEAT_POLICY_KEY, HeartbeatPolicy
+from .proactive_routing import (
+    apply_routed_daily_share_outcome,
+    build_daily_share_candidate,
+    classify_share_source,
+    compose_owner_brief,
+    extract_research_query,
+    fallback_aqua_brief,
+    is_daily_share_batch,
+    is_relevant_research_page,
+)
 from .state import (
     HeartbeatStateStore,
     collect_urgent_faults,
@@ -40,50 +48,8 @@ from .state import (
 logger = logging.getLogger(__name__)
 
 ACCOUNT_STATS_REFRESH_SECONDS = 7200.0
-_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
-_LATIN_ENTITY_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{2,}")
-_BVID_ONLY_RE = re.compile(r"^(?:bv[0-9a-zA-Z]{6,}|av\d+)$", re.IGNORECASE)
-_NOISE_LATIN = frozenset({"bilibili", "youtube", "hotmail", "http", "https", "www", "com", "video"})
-
-
-def _extract_research_query(topic: dict[str, Any]) -> str:
-    title = str(topic.get("title") or "").strip()
-    tags = [str(t).strip() for t in (topic.get("tags") or ()) if str(t).strip()]
-    clean_title = re.sub(r"https?://\S+", " ", title)
-    clean_title = re.sub(r"【[^】]{1,24}】|\[[^\]]{1,24}\]", " ", clean_title)
-    clean_title = re.sub(r"[#｜|/\u200b-\u200d\ufe0f]+", " ", clean_title)
-    clean_title = " ".join(clean_title.split())[:48].strip()
-    if _BVID_ONLY_RE.match(clean_title):
-        clean_title = ""
-    filtered_tags = [
-        t for t in tags
-        if not _BVID_ONLY_RE.match(t) and len(t) >= 2 and t.lower() not in _NOISE_LATIN
-    ]
-    if filtered_tags and clean_title and filtered_tags[0] not in clean_title:
-        candidate = f"{clean_title} {filtered_tags[0]}"[:64].strip()
-    else:
-        candidate = clean_title or (filtered_tags[0] if filtered_tags else "")
-    return candidate if len(candidate) >= 4 else ""
-
-
-def _is_relevant_research_page(query: str, title: str, excerpt: str) -> bool:
-    """Reject unrelated foreign/spam pages whose language or keywords miss the query."""
-    page_text = f"{title} {excerpt}".strip()
-    if not page_text:
-        return False
-    page_lower = page_text.lower()
-    latin_tokens = [tok.lower() for tok in _LATIN_ENTITY_RE.findall(query) if tok.lower() not in _NOISE_LATIN]
-    matched_latin = any(tok in page_lower for tok in latin_tokens)
-    cjk_runs = _CJK_CHAR_RE.findall(query)
-    if cjk_runs:
-        if not _CJK_CHAR_RE.search(page_text):
-            return matched_latin
-        query_cjk = "".join(cjk_runs)
-        if len(query_cjk) >= 2:
-            bigrams = {query_cjk[i : i + 2] for i in range(len(query_cjk) - 1)}
-            return matched_latin or any(bg in page_text for bg in bigrams)
-        return matched_latin or (query_cjk in page_text)
-    return matched_latin if latin_tokens else True
+_extract_research_query = extract_research_query
+_is_relevant_research_page = is_relevant_research_page
 
 
 class HeartbeatService:
@@ -423,108 +389,26 @@ class HeartbeatService:
         events: list[HeartbeatEvent],
         research_sources: list[dict[str, str]],
     ) -> str:
-        owner = owner_address_label(char)
-        urgent = [e for e in events if e.severity == "urgent"]
-        attention = [e for e in events if e.severity == "attention"]
-        research = [e for e in events if e.kind == "curiosity_research" and e.payload.get("sources")]
-        hot = [e for e in events if e.kind == "hot_topic"]
-        parts: list[str] = []
-        if urgent:
-            parts.append(f"{owner}，先跟你说个急事：{urgent[0].summary}")
-        elif attention:
-            parts.append(f"{owner}，顺便跟你说一声：{attention[0].summary}")
-        elif hot:
-            top = hot[0]
-            parts.append(f"{owner}，我刚刷到「{top.payload.get('title', top.title)}」，感觉还挺有意思的。")
-        else:
-            parts.append(f"{owner}，顺便提一下，{events[0].summary}")
-        if research:
-            src = research[0].payload["sources"][0]
-            parts.append(f"我还顺手搜了点资料（{src.get('title') or '公开来源'}），大致是：{src.get('excerpt', '')[:100]}")
-        elif len(events) > 1:
-            extra = events[1]
-            if extra.kind != "curiosity_research":
-                parts.append(extra.summary)
-        return sanitize_pulse_text(" ".join(parts), owner_label=owner)
+        del research_sources
+        return fallback_aqua_brief(char, events)
 
     async def _compose_owner_brief(
         self,
         char: dict[str, Any],
         events: list[HeartbeatEvent],
         research_sources: list[dict[str, str]],
+        *,
+        allow_silence: bool = False,
     ) -> str:
-        owner = owner_address_label(char)
-        facts = self._account_facts()
-        has_urgent = any(e.severity == "urgent" for e in events)
-        has_hot = any(e.kind in {"hot_topic", "curiosity_research"} for e in events)
-        if has_urgent:
-            task_intent = (
-                f"把下面需要立刻处理的异常，用 Aqua 清晰直接的第一人称口吻告诉{owner}。"
-                "控制在 1-2 句话内；只写已给材料里的事实，不输出 JSON、不吐原始堆栈或凭据。"
-            )
-        elif has_hot:
-            task_intent = (
-                f"用 Aqua 自然口语给{owner}发 1-2 句轻松分享，聊聊刚刷到的视频话题或顺手查到的公开资料；"
-                "只写已给材料里的事实，不编造链接、不用「心跳巡检」「刚完成一轮巡检」这类机械套话、不输出 JSON。"
-            )
-        else:
-            task_intent = (
-                f"用 Aqua 自然口语轻声向{owner}提一句刚新增的待处理草稿或小动静，控制在 1-2 句话内；"
-                "不用「心跳巡检」「刚完成一轮巡检」等机械套话，只写已给事实。"
-            )
-        sys_msg = build_self_model_system_message(
+        return await compose_owner_brief(
+            self.runtime,
             char,
-            channel="owner_chat",
-            scene="后台主动简报",
-            task_intent=task_intent,
-            operating_account=facts,
-            situation="后台出现了新的异常变化、待确认草稿或值得分享的视频话题。",
+            events,
+            research_sources,
+            account_facts=self._account_facts(),
+            brief_generator=self._brief_generator,
+            allow_silence=allow_silence,
         )
-        prompt_payload = {
-            "owner_address": owner,
-            "events": [
-                {"kind": e.kind, "severity": e.severity, "title": e.title, "summary": e.summary}
-                for e in events[:4]
-            ],
-            "verified_sources": [
-                {"title": s.get("title", ""), "url": s.get("url", ""), "excerpt": s.get("excerpt", "")[:160]}
-                for s in research_sources[:2]
-            ],
-        }
-        messages = [sys_msg, {"role": "user", "content": dump(prompt_payload)}]
-
-        if callable(self._brief_generator):
-            try:
-                cleaned = sanitize_pulse_text(await self._brief_generator(messages, char), owner_label=owner)
-                if cleaned:
-                    return cleaned
-            except Exception:
-                pass
-
-        settings = getattr(self.runtime, "settings", None)
-        has_key = bool(settings and callable(getattr(settings, "provider_key", None)) and settings.provider_key("omni"))
-        provider = (
-            self.runtime.foreground_chat_llm()
-            if callable(getattr(self.runtime, "foreground_chat_llm", None))
-            else getattr(self.runtime, "chat_llm", None) or getattr(self.runtime, "llm", None)
-        )
-        if has_key and provider is not None and callable(getattr(provider, "generate_text", None)):
-            try:
-                slot = (
-                    self.runtime.offline_generation("background")
-                    if callable(getattr(self.runtime, "offline_generation", None))
-                    else asyncio.Lock()
-                )
-                async with asyncio.timeout(20), slot:
-                    with without_model_identity():
-                        raw = await provider.generate_text(messages, max_tokens=220)
-                cleaned = sanitize_pulse_text(raw, owner_label=owner)
-                if cleaned:
-                    return cleaned
-            except Exception:
-                pass
-
-        return self._fallback_aqua_brief(char, events, research_sources)
 
     def _persist_pulse(
         self,
@@ -635,6 +519,7 @@ class HeartbeatService:
         snapshot: dict[str, Any] | None = None,
         force_brief: bool = False,
         bypass_cooldown: bool = False,
+        daily_share_candidates: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Run one unified heartbeat cycle: evaluate edge-triggered signals, gate non-urgent work, emit brief."""
         async with self._tick_lock:
@@ -654,9 +539,20 @@ class HeartbeatService:
                 policy=policy, now=now, snap=snap, char=char, char_id=char_id,
                 account_id=account_id, force_brief=force_brief, bypass_cooldown=bypass_cooldown,
             )
-            result["owner_contact"] = await self.owner_contact.tick_owner_contacts(
-                now=now, account_id=account_id, character_id=char_id,
+            routed_candidate = result.pop("_daily_share_candidate", None)
+            share_batch = [
+                *(c for c in (routed_candidate,) if c is not None),
+                *(daily_share_candidates or ()),
+            ]
+            oc_result = await self.owner_contact.tick_owner_contacts(
+                now=now,
+                account_id=account_id,
+                character_id=char_id,
+                daily_share_candidates=share_batch if share_batch else None,
             )
+            result["owner_contact"] = oc_result
+            if routed_candidate is not None:
+                apply_routed_daily_share_outcome(self.store, self.owner_contact, result, oc_result)
             _, self._last_dreaming_at = await run_always_on_maintenance(
                 self.runtime, self.store, char_id=char_id, account_id=account_id,
                 now=now, last_dreaming_at=self._last_dreaming_at,
@@ -708,11 +604,26 @@ class HeartbeatService:
             )
 
             has_urgent = bool(fault_events)
+            route_via_owner_contact = (
+                bool(getattr(policy, "proactive_contact_enabled", False))
+                and not has_urgent
+                and not force_brief
+                and is_daily_share_batch(non_urgent_items)
+            )
             gate_reason = (
                 None
                 if force_brief
                 else self._non_urgent_gate_reason(policy, account_id=account_id, character_id=char_id, now=now)
             )
+            if route_via_owner_contact:
+                share_source = classify_share_source([ev for _, ev, _ in non_urgent_items])
+                oc_allowed, oc_gate = self.owner_contact.evaluate_daily_share_gate(
+                    share_source=share_source, account_id=account_id, character_id=char_id, now=now,
+                )
+                if not oc_allowed:
+                    gate_reason = gate_reason or oc_gate
+                elif gate_reason == "unread_cap" and oc_gate == "fresh_news_opportunity":
+                    gate_reason = None
 
             if not has_urgent and gate_reason is not None and non_urgent_items:
                 for _, ev, _ in non_urgent_items:
@@ -837,7 +748,55 @@ class HeartbeatService:
                             now=now,
                         )
 
-            brief = await self._compose_owner_brief(char, emitted_events, research_sources)
+            brief = await self._compose_owner_brief(
+                char, emitted_events, research_sources, allow_silence=route_via_owner_contact,
+            )
+            if route_via_owner_contact:
+                if not brief:
+                    suppressions.append({
+                        "at": now,
+                        "reason": "model_silence",
+                        "dedup_key": emitted_events[0].dedup_key,
+                        "kind": emitted_events[0].kind,
+                        "detail": "chosen_silence",
+                    })
+                    self._save_tick_state(
+                        char_id=char_id,
+                        account_id=account_id,
+                        persisted_state=persisted_state,
+                        eval_result=eval_res,
+                        committed_faults=committed_faults,
+                        committed_drafts=committed_drafts,
+                        suppressions=suppressions,
+                        now=now,
+                    )
+                    return {
+                        "ok": True,
+                        "tick_at": now,
+                        "emitted": 0,
+                        "suppressed": [{"dedup_key": s["dedup_key"], "reason": s["reason"]} for s in suppressions],
+                        "pulse": None,
+                        "rate_limited": "model_silence",
+                    }
+                self._save_tick_state(
+                    char_id=char_id,
+                    account_id=account_id,
+                    persisted_state=persisted_state,
+                    eval_result=eval_res,
+                    committed_faults=committed_faults,
+                    committed_drafts=committed_drafts,
+                    suppressions=suppressions,
+                    now=now,
+                )
+                return {
+                    "ok": True,
+                    "tick_at": now,
+                    "emitted": len(emitted_events),
+                    "suppressed": [{"dedup_key": s["dedup_key"], "reason": s["reason"]} for s in suppressions],
+                    "pulse": None,
+                    "rate_limited": None,
+                    "_daily_share_candidate": build_daily_share_candidate(emitted_events, brief),
+                }
             pulse = self._persist_pulse(
                 account_id=account_id,
                 char=char,
@@ -919,6 +878,7 @@ class HeartbeatService:
             unreplied = self._unreplied_pulses_count(account_id=account_id, character_id=char_id)
             pending_summary = pending_summary_from_snapshot(snap)
             recent_suppressions = list(reversed(persisted.get("suppressions") or []))[:20]
+            owner_contact_summary = self.owner_contact.status_summary()
         except Exception:
             policy = HeartbeatPolicy(enabled=False)
             recent_count = 0
@@ -926,6 +886,7 @@ class HeartbeatService:
             unreplied = 0
             pending_summary = pending_summary_from_snapshot(None)
             recent_suppressions = []
+            owner_contact_summary = {}
         return {
             "enabled": policy.enabled,
             "running": running,
@@ -948,7 +909,7 @@ class HeartbeatService:
             "commitment_followup_interval_seconds": policy.commitment_followup_interval_seconds,
             "commitment_max_reminders": policy.commitment_max_reminders,
             "contact_request_ttl_seconds": policy.contact_request_ttl_seconds,
-            "owner_contact": self.owner_contact.status_summary(),
+            "owner_contact": owner_contact_summary,
             "in_quiet_hours": in_quiet,
             "unreplied_pulses": unreplied,
             "pending_summary": pending_summary,

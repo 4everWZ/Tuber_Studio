@@ -93,7 +93,17 @@ class Arrangement(StrictModel):
             raise ValueError("请提供本地时区内一年内的有效未来时间。")
         return local.timestamp()
 
-    def configure(self, tasks, goal_id, message, now):
+    def configure(
+        self,
+        tasks,
+        goal_id,
+        message,
+        now,
+        *,
+        origin_channel: str = "chat",
+        origin_session_id: str = "",
+        owner_binding: str = "",
+    ):
         if self.quote not in message or not (task := tasks.executable(goal_id)):
             raise ValueError("请指定当前授权下的长期目标及跟进条件。")
         if self.after_reply and (self.kind != "inbox" or self.after_reply not in self.quote):
@@ -113,8 +123,11 @@ class Arrangement(StrictModel):
             if any(not re.search(source_words[name], self.quote) for name in self.states):
                 raise ValueError("请明确指定要持续关注的状态或来源。")
             pages = tasks.unread_web_addresses(self.quote, ())
-            grant = FollowupGrant(epoch=epoch, cadence=self.kind, local_time=self.local_time or "",
-                                  timezone=now.tzinfo.key, weekday=self.weekday, states=self.states, pages=pages)
+            grant = FollowupGrant(
+                epoch=epoch, cadence=self.kind, local_time=self.local_time or "",
+                timezone=now.tzinfo.key, weekday=self.weekday, states=self.states, pages=pages,
+                origin_channel=origin_channel, origin_session_id=origin_session_id, owner_binding=owner_binding,
+            )
             as_goal()
             return tasks.followups.configure(goal_id, grant, now.timestamp())
         if (self.kind == "inbox" and self.sender_uid

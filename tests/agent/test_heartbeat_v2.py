@@ -926,3 +926,220 @@ def test_owner_contact_parallel_commitments_rebind_declined_uncertain_and_presen
         assert len(bridge.sent.get("chat", [])) == 0
 
     asyncio.run(scenario())
+
+
+def test_production_heartbeat_daily_share_routes_through_owner_contact_no_double_send_and_silence(settings):
+    async def scenario():
+        from tuber_studio.agent.heartbeat.owner_contact import (
+            VerifiedOwnerUtterance,
+            ingest_verified_owner_utterance,
+        )
+
+        clock_now = [_ts_taipei(2026, 11, 25, 10, 0)]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+
+        search_calls: list[str] = []
+        chat_pulses: list[dict] = []
+        brief_reply = ["刚刷到一个挺有意思的视频，顺手跟你说一声。"]
+
+        async def fake_search(query: str):
+            search_calls.append(query)
+            return ["https://docs.example.com/topic"]
+
+        async def fake_fetch(url: str):
+            return {"url": url, "title": "测试视频话题", "excerpt": "关于测试视频话题的公开资料。"}
+
+        async def fake_brief(_messages, _char):
+            return brief_reply[0]
+
+        bridge = _FakeContactBridge(
+            {
+                "chat": {"platform": "chat", "session_id": "chat-main", "owner_binding": "chat_admin", "available": True},
+                "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-b1", "authority_epoch": "ep-1", "available": True, "preferred": True},
+            },
+            preferred="qq",
+        )
+        hb = HeartbeatService(
+            runtime,
+            store,
+            clock=lambda: clock_now[0],
+            web_search_fn=fake_search,
+            web_fetch_fn=fake_fetch,
+            brief_generator=fake_brief,
+            on_pulse=lambda p: chat_pulses.append(p),
+        )
+        runtime.heartbeat = hb
+        runtime.owner_contact = hb.owner_contact
+        hb.configure({
+            "quiet_hours_start": "",
+            "quiet_hours_end": "",
+            "pulse_cooldown_seconds": 60.0,
+            "max_pulses_per_day": 5,
+            "max_unreplied_pulses": 1,
+            "daily_share_backoff_base_seconds": 3600.0,
+            "daily_share_fresh_max_attempts": 1,
+            "proactive_contact_enabled": True,
+        })
+        hb.owner_contact.register_channel_bridge(bridge)
+        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+
+        # 1. Production tick with hot_topic routes ONLY to preferred QQ (0 Chat on_pulse -> zero double-send).
+        snap1 = _make_snapshot(hot_topics=[{"bvid": "BV1prod1", "title": "测试视频话题一", "tags": ["测试"], "popular": False, "summary": "挺有趣的体验"}])
+        r1 = await hb.tick(snapshot=snap1)
+        assert len(bridge.sent.get("qq", [])) == 1
+        assert len(chat_pulses) == 0 and r1["pulse"] is None
+        assert hb.owner_contact.state().unreplied_daily_shares == 1
+        assert hb.owner_contact.state().daily_willingness == 0.5
+
+        # 2. Day 2 (+24h): popular hot_topic uses the 1 finite fresh_news slot on QQ.
+        clock_now[0] = _ts_taipei(2026, 11, 26, 10, 0)
+        snap2 = _make_snapshot(hot_topics=[{"bvid": "BV1prod2", "title": "测试视频话题二", "tags": ["测试"], "popular": True}])
+        await hb.tick(snapshot=snap2)
+        assert len(bridge.sent.get("qq", [])) == 2
+        assert len(chat_pulses) == 0
+        assert hb.owner_contact.state().fresh_share_attempts_since_reply == 1
+
+        # 3. Day 3 (+48h): fresh_news quota exhausted -> gated BEFORE web search (0 search, 0 sends).
+        clock_now[0] = _ts_taipei(2026, 11, 28, 10, 0)
+        searches_before = len(search_calls)
+        snap3 = _make_snapshot(hot_topics=[{"bvid": "BV1prod3", "title": "测试视频话题三", "tags": ["测试"], "popular": True}])
+        r3 = await hb.tick(snapshot=snap3)
+        assert r3["rate_limited"] == "fresh_share_exhausted"
+        assert len(search_calls) == searches_before
+        assert len(bridge.sent.get("qq", [])) == 2 and len(chat_pulses) == 0
+
+        # 4. Owner replies -> willingness restored, then model explicitly chooses silence ("静默") -> 0 sends!
+        ingest_verified_owner_utterance(
+            runtime,
+            VerifiedOwnerUtterance(
+                utterance_id="qq-reply-1", channel="qq", session_id="qq-dm-1",
+                text="收到啦", at=clock_now[0] + 60, owner_binding="qq-b1",
+            ),
+        )
+        clock_now[0] += 180
+        brief_reply[0] = "静默"
+        r_silent = await hb.tick(snapshot=snap3)
+        assert r_silent["rate_limited"] == "model_silence"
+        assert r_silent["pulse"] is None
+        assert len(bridge.sent.get("qq", [])) == 2 and len(chat_pulses) == 0
+
+        # 5. Switch preferred back to Chat (with default adapter) -> single Chat on_pulse, zero double-send.
+        hb.owner_contact.register_channel_bridge(None)
+        hb.owner_contact.set_preferred_channel("chat", now=clock_now[0])
+        brief_reply[0] = "切回工坊聊聊这个新话题。"
+        clock_now[0] += 180
+        snap4 = _make_snapshot(hot_topics=[{"bvid": "BV1prod4", "title": "测试视频话题四", "tags": ["测试"], "popular": True}])
+        r_chat = await hb.tick(snapshot=snap4)
+        assert r_chat["pulse"] is not None
+        assert len(chat_pulses) == 1
+
+        # 6. Disabled (proactive_contact_enabled=False): preserves legacy direct Chat on_pulse even if preferred=qq.
+        hb.owner_contact.register_channel_bridge(bridge)
+        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+        hb.configure({"proactive_contact_enabled": False, "max_unreplied_pulses": 0})
+        clock_now[0] += 180
+        snap5 = _make_snapshot(hot_topics=[{"bvid": "BV1prod5", "title": "测试视频话题五", "tags": ["测试"], "popular": True}])
+        r_legacy = await hb.tick(snapshot=snap5)
+        assert r_legacy["pulse"] is not None
+        assert len(chat_pulses) == 2
+        assert len(bridge.sent.get("qq", [])) == 2
+
+    asyncio.run(scenario())
+
+
+def test_real_chat_arrangement_triggers_commitment_bounded_followups_and_default_off(settings, monkeypatch):
+    async def scenario():
+        from datetime import date as date_cls
+        from uuid import uuid4
+
+        from tuber_studio.agent.chat.lookup import operator_facts
+        from tuber_studio.agent.chat.lookup.personal_agent import Arrangement
+        from tuber_studio.agent.chat.models import ChatIntent, ChatTurn
+
+        now_dt = datetime(2026, 11, 25, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+        clock_now = [now_dt.timestamp()]
+        app = create_app(settings, adapter=ControlledPlatform())
+        runtime = app.state.runtime
+        store = runtime.store
+        chat = app.state.operator_chat
+
+        monkeypatch.setattr(operator_facts, "now", lambda _browsing: datetime.fromtimestamp(clock_now[0], ZoneInfo("Asia/Taipei")))
+
+        bridge = _FakeContactBridge(
+            {
+                "chat": {"platform": "chat", "session_id": "chat-main", "owner_binding": "chat_admin", "available": True},
+                "qq": {"platform": "qq", "session_id": "qq-dm-1", "owner_binding": "qq-b1", "authority_epoch": "ep-1", "available": True, "preferred": True},
+            },
+            preferred="qq",
+        )
+        hb = HeartbeatService(runtime, store, clock=lambda: clock_now[0])
+        runtime.heartbeat = hb
+        runtime.owner_contact = hb.owner_contact
+        hb.owner_contact.register_channel_bridge(bridge)
+        hb.owner_contact.set_preferred_channel("qq", now=clock_now[0])
+
+        # 1. With proactive_contact_enabled=False, real Chat arrangement creates task ONLY (0 commitments).
+        hb.configure({"proactive_contact_enabled": False, "quiet_hours_start": "", "quiet_hours_end": ""})
+        turn_off = ChatTurn(
+            request_id=uuid4(),
+            message="明天 09:00 提醒我交周报",
+            intent=ChatIntent(
+                action="agent_task",
+                arrangement=Arrangement(
+                    kind="once",
+                    quote="明天 09:00 提醒我交周报",
+                    local_date=date_cls(2026, 11, 26),
+                    local_time="09:00",
+                ),
+            ),
+        )
+        res_off = await chat.send(turn_off)
+        assert "已预约" in res_off["reply_text"]
+        assert "commitment_id" not in (res_off.get("card") or {}).get("data", {})
+        assert hb.owner_contact.list_commitments() == []
+
+        # 2. With proactive_contact_enabled=True, real Chat arrangement registers a sanitized, bounded commitment.
+        hb.configure({
+            "proactive_contact_enabled": True,
+            "commitment_followup_interval_seconds": 3600.0,
+            "commitment_max_reminders": 2,
+            "contact_request_ttl_seconds": 24 * 3600.0,
+        })
+        turn_on = ChatTurn(
+            request_id=uuid4(),
+            message="明天 09:00 提醒我交周报 https://private.internal/secret?token=abc",
+            intent=ChatIntent(
+                action="agent_task",
+                arrangement=Arrangement(
+                    kind="once",
+                    quote="明天 09:00 提醒我交周报",
+                    local_date=date_cls(2026, 11, 26),
+                    local_time="09:00",
+                ),
+            ),
+        )
+        res_on = await chat.send(turn_on)
+        assert "已预约" in res_on["reply_text"]
+        commitments = hb.owner_contact.list_commitments()
+        assert len(commitments) == 1
+        comm = commitments[0]
+        assert comm.task_id == str(turn_on.request_id)
+        assert comm.due_at == _ts_taipei(2026, 11, 26, 9, 0)
+        assert comm.max_reminders == 2
+        assert comm.expires_at == comm.due_at + 24 * 3600.0
+        assert "private.internal" not in comm.summary and "token=abc" not in comm.summary
+
+        # 3. Finite followups via Heartbeat on QQ: stops at max_reminders=2.
+        clock_now[0] = _ts_taipei(2026, 11, 26, 9, 0)
+        await hb.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 1
+        clock_now[0] += 3700.0
+        await hb.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 2
+        clock_now[0] += 3700.0
+        await hb.tick(snapshot=_make_snapshot())
+        assert len(bridge.sent.get("qq", [])) == 2, "must stop after bounded max_reminders"
+
+    asyncio.run(scenario())
