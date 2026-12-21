@@ -892,6 +892,9 @@ async def test_remotion_scheduled_grant_checks_window_and_recovers_receipt(setti
     adapter = ControlledPlatform()
     application = create_app(settings, adapter=adapter)
     runtime = application.state.runtime
+    # Isolate the independently authorized schedule here; the shared daily window
+    # and final transaction cutoff are exercised in test_remotion_cut_review.py.
+    runtime.store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
     runtime.account.credentials = {"sessdata": "test-session", "csrf": "test-csrf", "uid": "100"}
     assert await runtime.account.account_id() == "100"
     skill = RemotionVideoSkill(runtime, runtime.store, renders_root=tmp_path)

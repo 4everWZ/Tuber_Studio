@@ -3,8 +3,10 @@
 import json
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,6 +15,7 @@ from tuber_studio.agent.skills.remotion_audio_qc import probe_rendered_video, va
 from tuber_studio.agent.skills.remotion_inputs import inspect_render_inputs
 from tuber_studio.agent.skills.remotion_video import RemotionVideoSkill
 from tuber_studio.app import create_app
+from tuber_studio.operations.kernel.autonomous_window import AutonomousWindow
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires FFmpeg")
@@ -88,6 +91,19 @@ def _review_body(skill, key):
         "decision": "approved", "narrative": True, "visuals": True, "audio": True,
         "expected_content_hash": review["content_hash"], "version": review["version"],
     }
+
+
+@pytest.fixture
+def video_window_clock(monkeypatch):
+    """Pin the domain's actual Taipei window independently of the host clock."""
+    status = AutonomousWindow.status
+    clock = SimpleNamespace(now=datetime(2026, 12, 22, 19, 30, tzinfo=ZoneInfo("Asia/Taipei")).timestamp())
+
+    def controlled(self, *, now=None):
+        return status(self, now=clock.now if now is None else now)
+
+    monkeypatch.setattr(AutonomousWindow, "status", controlled)
+    return clock
 
 
 async def test_review_bindings_persist_and_invalidate_even_for_identical_rerender(rendered):
@@ -181,7 +197,7 @@ async def test_missing_media_and_bad_subtitle_block_before_encoding(rendered):
     assert not skill.publication_gate(skill.get_job(key))["can_publish"]
 
 
-async def test_submission_rechecks_revocation_and_uncertain_resolution(rendered, monkeypatch):
+async def test_submission_rechecks_revocation_and_uncertain_resolution(rendered, monkeypatch, video_window_clock):
     skill, key = rendered
     skill.configure_policy({"publish_mode": "auto_publish", "auto_publish_enabled": True})
     calls = []
@@ -239,6 +255,57 @@ async def test_submission_rechecks_revocation_and_uncertain_resolution(rendered,
     assert (await skill.refresh_video_publication(duplicate))["publication_id"] == "123"
     assert skill.get_job(duplicate)["write_token"] == lost["write_token"]
     assert calls == ["upload", "upload", "submit"]
+
+
+async def test_autonomous_video_gate_and_scheduled_reservation_share_daily_window(rendered, monkeypatch, video_window_clock):
+    skill, key = rendered
+    skill.configure_policy({"publish_mode": "auto_publish", "auto_publish_enabled": True})
+    role = skill._current_character()
+    ops = skill.runtime.browsing.operations
+    ops.configure({"enabled": True}, account_id="100", character=role)
+    review = _review_body(skill, key)
+    skill.review_cut(key, review)
+    args = {"job_id": key, "publish_mode": "auto_publish"}
+    at_cutoff = video_window_clock.now + 90 * 60
+    calls = []
+
+    # A scheduled grant cannot override either the current daily window or the
+    # same gate in ordinary autonomous publication. Explicit owner approval is separate.
+    video_window_clock.now = at_cutoff
+    for scheduled in (True, False):
+        gate = skill.publication_gate(skill.get_job(key), scheduled=scheduled)
+        assert not gate["can_auto_publish"] and "每日自主运营窗口" in gate["auto_reason"]
+        assert gate["can_publish"], gate["reason"]
+    assert (await skill.stage_or_publish_bilibili_video(args, scheduled_guard=lambda: None))["action"] == "gated_to_review"
+    assert not skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+
+    # Even when preparation began before cutoff, the last admission check cannot
+    # start a new platform submission at cutoff. The original cut stays reviewable.
+    video_window_clock.now = at_cutoff - 60
+
+    async def cross_cutoff(**kwargs):
+        calls.append("upload")
+        video_window_clock.now = at_cutoff
+        async with kwargs["submission_guard"]():
+            pytest.fail("automatic write reached platform after cutoff")
+
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", cross_cutoff)
+    assert skill.publication_gate(skill.get_job(key), scheduled=True)["can_auto_publish"]
+    stopped = await skill.stage_or_publish_bilibili_video(args, scheduled_guard=lambda: None)
+    assert stopped["action"] == "prepare_failed" and "每日自主运营窗口" in stopped["error"]
+    assert calls == ["upload"] and not skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+
+    async def approved(**kwargs):
+        async with kwargs["submission_guard"]():
+            calls.append("manual")
+            return {"aid": 123, "platform": "bilibili"}
+
+    monkeypatch.setattr("tuber_studio.agent.skills.remotion_publication.upload_bilibili_video_web", approved)
+    result = await skill.stage_or_publish_bilibili_video({"job_id": key, "approved": True,
+        "expected_version": review["version"], "expected_content_hash": review["expected_content_hash"]}, require_review=True)
+    assert result["status"] == "published" and calls == ["upload", "manual"]
+    attempt, = skill.store.all("SELECT * FROM account_writes WHERE channel='video_publish'")
+    assert not attempt["automatic"] and attempt["status"] == "published"
 
 
 async def test_gallery_authorization_and_rendered_frames_are_bound_to_the_cut(rendered, monkeypatch):
