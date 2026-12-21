@@ -19,6 +19,7 @@ from ..heartbeat.owner_contact import TaskOriginScope
 from ..tasks.delivery import deliver_from_receipts
 from ..tasks.runtime import ToolRequest
 from ..tasks.task_archive import task_fields
+from .store import sanitize_goal_text
 
 StatusSource = Literal["live_status", "game_status", "operation_status", "today_activity"]
 FOLLOWUP_SOURCE = dump("goal_followup")
@@ -238,30 +239,52 @@ class GoalFollowups:
         if changed:
             owner_contact = getattr(self.tasks, "owner_contact", None)
             if owner_contact is not None and callable(getattr(owner_contact, "enqueue_task_report", None)):
-                scope_vals = json.loads(scope)
-                account_id = str(scope_vals[0] or "") if len(scope_vals) > 0 else ""
-                character_id = str(scope_vals[1] or "") if len(scope_vals) > 1 else ""
-                owner_id = str(scope_vals[-2] or "") if len(scope_vals) >= 2 else ""
-                origin = TaskOriginScope(
-                    task_id=run_id,
-                    goal_id=row["goal_id"],
-                    account_id=account_id,
-                    character_id=character_id,
-                    owner_id=owner_id,
-                    origin_channel=grant.origin_channel,
-                    origin_session_id=grant.origin_session_id,
-                    owner_binding=grant.owner_binding,
-                    authority_epoch=grant.authority_epoch or (str(scope_vals[-1]) if scope_vals else ""),
-                    approved_summary=(body or f"周期跟进 · {label}")[:400],
-                    progress_status="completed" if success else "failed",
-                )
-                owner_contact.enqueue_task_report(
-                    origin,
-                    reason=f"周期跟进汇报 · {label}",
-                    summary=(body or f"周期跟进 · {label}")[:600],
-                    dedup_key=f"followup:{run_id}",
-                    now=now,
-                )
+                oc_policy = owner_contact._policy() if callable(getattr(owner_contact, "_policy", None)) else None
+                if oc_policy is None or bool(getattr(oc_policy, "proactive_contact_enabled", False)):
+                    # Avoid double-delivering to Chat when record_chat_delivery already surfaced this run.
+                    if grant.origin_channel != "chat" or self.tasks.record_chat_delivery is None:
+                        scope_vals = json.loads(scope)
+                        account_id = str(scope_vals[0] or "") if len(scope_vals) > 0 else ""
+                        character_id = str(scope_vals[1] or "") if len(scope_vals) > 1 else ""
+                        owner_id = str(scope_vals[-2] or "") if len(scope_vals) >= 2 else ""
+                        is_external = grant.origin_channel != "chat"
+                        if is_external:
+                            # Never leak raw excerpts, URLs, or private observations to external channels.
+                            safe_progress = (
+                                f"周期跟进（{label}）有新进展，详情请回工坊查看。"
+                                if success
+                                else f"周期跟进（{label}）本次未完成，请回工坊核对。"
+                            )
+                        else:
+                            safe_progress = sanitize_goal_text(body, max_len=240) or f"周期跟进 · {label}"
+                        origin = TaskOriginScope(
+                            task_id=run_id,
+                            goal_id=row["goal_id"],
+                            account_id=account_id,
+                            character_id=character_id,
+                            owner_id=owner_id,
+                            origin_channel=grant.origin_channel,
+                            origin_session_id=grant.origin_session_id,
+                            owner_binding=grant.owner_binding,
+                            authority_epoch=grant.authority_epoch or (str(scope_vals[-1]) if scope_vals else ""),
+                            approved_summary=safe_progress,
+                            progress_status="completed" if success else "failed",
+                        )
+                        authorized = (not is_external or bool(grant.owner_binding.strip()))
+                        if authorized and callable(getattr(owner_contact, "resolve_contact_route", None)):
+                            route = owner_contact.resolve_contact_route(
+                                "task_report", task_origin=origin, account_id=account_id,
+                                character_id=character_id, owner_id=owner_id, now=now,
+                            )
+                            authorized = route.ok
+                        if authorized:
+                            owner_contact.enqueue_task_report(
+                                origin,
+                                reason=f"周期跟进汇报 · {label}",
+                                summary=safe_progress,
+                                dedup_key=f"followup:{run_id}",
+                                now=now,
+                            )
 
 
 def attach_goal_followups(tasks):

@@ -30,6 +30,8 @@ from ....operations.facade import (
     update_operation_schedule,
 )
 from ...control.schedule_payload import create_schedule_payload
+from ...heartbeat.owner_contact import CommitmentCreate, get_owner_contact_service, register_owner_commitment
+from ...heartbeat.proactive_routing import sanitize_commitment_copy
 from ...tasks.history import history_preference
 from ..lookup import operator_facts, workshop_lookup
 from ..lookup.dynamic_publication import PUBLICATION_TOOL, publication_progress
@@ -470,7 +472,15 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                         if not intent.arrangement:
                             return {"reply_text": "你希望何时检查哪些来源，或由哪个事件触发？", "card": None, **clarification}
                         arrangement = intent.arrangement
-                        arrangement.configure(runtime.tasks, reference, request, operator_facts.now(ctx.browsing))
+                        arrangement.configure(
+                            runtime.tasks,
+                            reference,
+                            request,
+                            operator_facts.now(ctx.browsing),
+                            origin_channel="chat",
+                            origin_session_id=str(ctx.conversation(char) or ""),
+                            owner_binding="chat_admin",
+                        )
                         if arrangement.after_reply:
                             text = f"我会等 UID {arrangement.sender_uid} 的下一条私信，再{arrangement.after_reply}。结果会回到这里。"
                         else:
@@ -540,6 +550,41 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             creative_goal_id=str(data.creative_goal_id) if data.creative_goal_id else None,
             on_create=(lambda database: persist_turn(database, result)) if persist_turn else None,
         )
+        if due is not None and not call_origin and not data.temporary:
+            hb = getattr(runtime, "heartbeat", None)
+            hb_policy = hb.policy() if hb is not None and callable(getattr(hb, "policy", None)) else None
+            if hb_policy is not None and bool(getattr(hb_policy, "proactive_contact_enabled", False)):
+                now_ts = operator_facts.now(ctx.browsing).timestamp()
+                raw_title = (brief or {}).get("objective") if isinstance(brief, dict) else ""
+                clean_title = sanitize_commitment_copy(raw_title or intent.arrangement.quote or request, max_len=80)
+                clean_summary = sanitize_commitment_copy(
+                    raw_title or intent.arrangement.quote or f"预约 {intent.arrangement.local_date} {intent.arrangement.local_time}",
+                    fallback=clean_title,
+                    max_len=200,
+                )
+                ttl = float(getattr(hb_policy, "contact_request_ttl_seconds", 86400.0))
+                commitment = register_owner_commitment(
+                    runtime,
+                    CommitmentCreate(
+                        account_id=ctx.account(),
+                        character_id=str(char.get("id") or ""),
+                        owner_id=str(ctx.private_owner or ""),
+                        title=clean_title,
+                        summary=clean_summary,
+                        origin_channel="chat",
+                        origin_session_id=str(ctx.conversation(char) or ""),
+                        origin_utterance_id=str(request_id),
+                        goal_id=str(data.creative_goal_id) if data.creative_goal_id else None,
+                        task_id=str(request_id),
+                        dedup_key=f"chat_arrangement:{request_id}",
+                        due_at=float(due),
+                        expires_at=float(due) + ttl,
+                        followup_interval_seconds=float(getattr(hb_policy, "commitment_followup_interval_seconds", 3600.0)),
+                        max_reminders=int(getattr(hb_policy, "commitment_max_reminders", 3)),
+                    ),
+                    now=now_ts,
+                )
+                result["card"]["data"]["commitment_id"] = commitment.id
         return result
     if kind in {"steer_task", "cancel_task"}:
         target = next((card for card in task_context.get("recent_task_cards", []) if card["id"] == reference), None)
@@ -566,6 +611,14 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
                 }
             if kind == "cancel_task":
                 task = await runtime.tasks.control(reference, target["revision"], "cancel")
+                if getattr(runtime, "owner_contact", None) is not None or getattr(runtime, "heartbeat", None) is not None:
+                    oc = get_owner_contact_service(runtime)
+                    for comm in oc.list_commitments(
+                        account_id=ctx.account(), character_id=str(char.get("id") or ""), owner_id=str(ctx.private_owner or ""),
+                        statuses=("active", "reminded", "paused"),
+                    ):
+                        if comm.task_id == reference:
+                            oc.cancel_commitment(comm.id, reason="关联预约任务已取消")
                 return {**change, "reply_text": task["message"], **link}
             basis = ""
             opened = task_context.get("opened_artifact")
