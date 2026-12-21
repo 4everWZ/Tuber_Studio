@@ -1,13 +1,17 @@
-"""Data contracts and independent-model (non-LoRA alias) verification."""
+"""Data contracts and independent-model (non-LoRA alias / missing model) verification."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
+PRIMARY_ARM_NAMES: tuple[str, str] = (
+    "ablation_unguarded_primary",
+    "guarded_primary",
+)
 ARM_NAMES: tuple[str, str, str] = (
-    "legacy_pipeline",
-    "improved_primary",
+    "ablation_unguarded_primary",
+    "guarded_primary",
     "lightweight_decision",
 )
 
@@ -19,6 +23,11 @@ LORA_CARD_KEYS: tuple[str, ...] = (
     "lora_name",
     "lora_path",
     "adapter_path",
+)
+
+GATEWAY_INTERFACE_REQUIREMENTS: tuple[str, ...] = (
+    "GET /llm/v1/models（或 /v1/models）每项显式返回 base_model、model_version、is_lora、parent（若为 LoRA 须显式标注，禁止伪装成独立底模）",
+    "GET /llm/v1/models 或 GET /healthz 可选返回各已加载模型的 vram_mb 与队列等待指标（网关不保存社交策略）",
 )
 
 
@@ -33,74 +42,41 @@ class ArmSpec:
 
 @dataclass(slots=True)
 class ModelUsage:
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
-    latency_ms: float = 0.0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    latency_ms: float | None = None
     model_calls: int = 0
     model_version: str = ""
     vram_mb: float | None = None
+    measured: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
-            "latency_ms": round(self.latency_ms, 2),
+            "latency_ms": round(self.latency_ms, 2) if self.latency_ms is not None else None,
             "model_calls": self.model_calls,
             "model_version": self.model_version,
             "vram_mb": self.vram_mb,
+            "measured": self.measured,
         }
 
-
-@dataclass(slots=True)
-class ReplyStageRecord:
-    case_id: str
-    split: str
-    bucket: str
-    arm: str
-    video_id: str
-    thread_id: str
-    actor_uid: str
-    proposed_action: str
-    final_action: str
-    reason: str
-    text: str
-    guard_blocked_by: str
-    acceptable: bool
-    invalid_participation: bool
-    false_like: bool
-    missed_reply: bool
-    critical_missed_reply: bool
-    historical_selection: str
-    acceptable_actions: list[str]
-    usage: ModelUsage = field(default_factory=ModelUsage)
-    diagnostic: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "case_id": self.case_id,
-            "split": self.split,
-            "bucket": self.bucket,
-            "arm": self.arm,
-            "video_id": self.video_id,
-            "thread_id": self.thread_id,
-            "actor_uid": self.actor_uid,
-            "proposed_action": self.proposed_action,
-            "final_action": self.final_action,
-            "reason": self.reason,
-            "text": self.text,
-            "guard_blocked_by": self.guard_blocked_by,
-            "acceptable": self.acceptable,
-            "invalid_participation": self.invalid_participation,
-            "false_like": self.false_like,
-            "missed_reply": self.missed_reply,
-            "critical_missed_reply": self.critical_missed_reply,
-            "historical_selection": self.historical_selection,
-            "acceptable_actions": self.acceptable_actions,
-            "usage": self.usage.to_dict(),
-            "diagnostic": self.diagnostic,
-        }
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> ModelUsage:
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            prompt_tokens=data.get("prompt_tokens"),
+            completion_tokens=data.get("completion_tokens"),
+            total_tokens=data.get("total_tokens"),
+            latency_ms=data.get("latency_ms"),
+            model_calls=int(data.get("model_calls") or 0),
+            model_version=str(data.get("model_version") or ""),
+            vram_mb=data.get("vram_mb"),
+            measured=bool(data.get("measured")),
+        )
 
 
 def _norm_token(value: Any) -> str:
@@ -140,48 +116,82 @@ def audit_model_independence(
     lightweight_card: dict[str, Any] | None,
     *,
     execution_mode: str = "live_gateway",
+    lightweight_alias: str = "",
 ) -> dict[str, Any]:
-    """Verify the lightweight candidate is a genuine independent model and NOT an extra LoRA alias."""
-    gateway_interface_requirements = [
-        "GET /v1/models 每项返回 base_model、model_version、is_lora、parent（若为 LoRA 须显式标注，禁止伪装成独立底模）",
-        "GET /v1/models 或 GET /healthz 可选返回各模型显存占用 vram_mb 与队列等待指标（不保存社交策略）",
-    ]
-    if execution_mode != "live_gateway":
+    """Verify lightweight candidate is an independent model; reject LoRA aliases or missing models."""
+    reqs = list(GATEWAY_INTERFACE_REQUIREMENTS)
+    primary_id = str((primary_card or {}).get("id") or "").strip() if isinstance(primary_card, dict) else ""
+    light_id = (
+        str(lightweight_card.get("id") or "").strip()
+        if isinstance(lightweight_card, dict)
+        else str(lightweight_alias or "").strip()
+    )
+    primary_base = _base_identity(primary_card) if isinstance(primary_card, dict) else ""
+    light_base = _base_identity(lightweight_card) if isinstance(lightweight_card, dict) else ""
+
+    if execution_mode == "fixture_pipeline":
         return {
             "verified": False,
+            "lightweight_present": False,
             "is_lora_alias": False,
-            "reason": "synthetic_local_mode_no_live_model_card",
-            "primary_model": (primary_card or {}).get("id") or "synthetic-primary",
-            "lightweight_model": (lightweight_card or {}).get("id") or "synthetic-lightweight",
-            "primary_base_identity": (primary_card or {}).get("base_model") or "unmeasured_synthetic",
-            "lightweight_base_identity": (lightweight_card or {}).get("base_model") or "unmeasured_synthetic",
+            "reason": "fixture_pipeline_mode_no_live_models",
+            "primary_model": primary_id or "fixture",
+            "lightweight_model": light_id or "unconfigured",
+            "primary_base_identity": "未测（夹具模式）",
+            "lightweight_base_identity": "未测（夹具模式）",
             "lora_markers": [],
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
-    if not isinstance(primary_card, dict) or not isinstance(lightweight_card, dict):
+    if execution_mode == "replay_proposals":
         return {
             "verified": False,
+            "lightweight_present": isinstance(lightweight_card, dict) and bool(light_id),
             "is_lora_alias": False,
-            "reason": "missing_model_card",
-            "primary_model": (primary_card or {}).get("id") if isinstance(primary_card, dict) else "",
-            "lightweight_model": (lightweight_card or {}).get("id") if isinstance(lightweight_card, dict) else "",
+            "reason": "replay_proposals_mode_cross_version_only",
+            "primary_model": primary_id,
+            "lightweight_model": light_id or "missing",
+            "primary_base_identity": primary_base or "from_frozen_proposals",
+            "lightweight_base_identity": light_base or "missing",
+            "lora_markers": [],
+            "gateway_interface_requirements": reqs,
+        }
+
+    if not isinstance(primary_card, dict) or not primary_id:
+        return {
+            "verified": False,
+            "lightweight_present": False,
+            "is_lora_alias": False,
+            "reason": "missing_primary_model_card",
+            "primary_model": primary_id,
+            "lightweight_model": light_id,
             "primary_base_identity": "",
             "lightweight_base_identity": "",
             "lora_markers": [],
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
-    primary_id = str(primary_card.get("id") or "").strip()
-    light_id = str(lightweight_card.get("id") or "").strip()
-    lora_markers = _has_lora_markers(lightweight_card)
-    primary_base = _base_identity(primary_card)
-    light_base = _base_identity(lightweight_card)
-    light_parent = str(lightweight_card.get("parent") or "").strip()
-
-    if not primary_id or not light_id or _norm_token(primary_id) == _norm_token(light_id):
+    if not isinstance(lightweight_card, dict) or not str(lightweight_card.get("id") or "").strip():
         return {
             "verified": False,
+            "lightweight_present": False,
+            "is_lora_alias": False,
+            "reason": "lightweight_model_unavailable_on_gateway",
+            "primary_model": primary_id,
+            "lightweight_model": light_id or "未配置/未部署",
+            "primary_base_identity": primary_base or primary_id,
+            "lightweight_base_identity": "缺失（网关未就绪）",
+            "lora_markers": [],
+            "gateway_interface_requirements": reqs,
+        }
+
+    lora_markers = _has_lora_markers(lightweight_card)
+    light_parent = str(lightweight_card.get("parent") or "").strip()
+
+    if _norm_token(primary_id) == _norm_token(light_id):
+        return {
+            "verified": False,
+            "lightweight_present": True,
             "is_lora_alias": True,
             "reason": "same_model_alias_as_primary",
             "primary_model": primary_id,
@@ -189,12 +199,13 @@ def audit_model_independence(
             "primary_base_identity": primary_base,
             "lightweight_base_identity": light_base,
             "lora_markers": lora_markers,
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
     if lora_markers:
         return {
             "verified": False,
+            "lightweight_present": True,
             "is_lora_alias": True,
             "reason": "extra_lora_alias_rejected",
             "primary_model": primary_id,
@@ -202,12 +213,13 @@ def audit_model_independence(
             "primary_base_identity": primary_base,
             "lightweight_base_identity": light_base,
             "lora_markers": lora_markers,
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
     if light_parent and _norm_token(light_parent) in {_norm_token(primary_id), _norm_token(primary_base)}:
         return {
             "verified": False,
+            "lightweight_present": True,
             "is_lora_alias": True,
             "reason": "lightweight_parent_points_to_primary",
             "primary_model": primary_id,
@@ -215,12 +227,13 @@ def audit_model_independence(
             "primary_base_identity": primary_base,
             "lightweight_base_identity": light_base,
             "lora_markers": ["model_card.parent_matches_primary"],
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
     if not primary_base or not light_base:
         return {
             "verified": False,
+            "lightweight_present": True,
             "is_lora_alias": False,
             "reason": "gateway_model_card_missing_base_identity",
             "primary_model": primary_id,
@@ -228,12 +241,13 @@ def audit_model_independence(
             "primary_base_identity": primary_base,
             "lightweight_base_identity": light_base,
             "lora_markers": [],
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
     if _norm_token(primary_base) == _norm_token(light_base):
         return {
             "verified": False,
+            "lightweight_present": True,
             "is_lora_alias": True,
             "reason": "shared_base_model_rejected",
             "primary_model": primary_id,
@@ -241,11 +255,12 @@ def audit_model_independence(
             "primary_base_identity": primary_base,
             "lightweight_base_identity": light_base,
             "lora_markers": ["shared_base_identity"],
-            "gateway_interface_requirements": gateway_interface_requirements,
+            "gateway_interface_requirements": reqs,
         }
 
     return {
         "verified": True,
+        "lightweight_present": True,
         "is_lora_alias": False,
         "reason": "independent_base_model_confirmed",
         "primary_model": primary_id,

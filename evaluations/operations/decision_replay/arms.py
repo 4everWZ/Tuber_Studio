@@ -36,25 +36,27 @@ from tuber_studio.operations.kernel.models import (
 )
 from tuber_studio.operations.kernel.public_expression import _scope
 
-from .backends import GatewayDecisionBackend, SyntheticDecisionBackend
+from .backends import FrozenProposalBackend, GatewayDecisionBackend, PipelineFixtureBackend
 from .models import ARM_NAMES, ArmSpec, ModelUsage
 
+DecisionBackend = PipelineFixtureBackend | GatewayDecisionBackend | FrozenProposalBackend
+
 DEFAULT_ARMS: dict[str, ArmSpec] = {
-    "legacy_pipeline": ArmSpec(
-        arm_id="legacy_pipeline",
-        label="原链路（无护栏直出）",
+    "ablation_unguarded_primary": ArmSpec(
+        arm_id="ablation_unguarded_primary",
+        label="主模型消融对照（关闭当前护栏，非历史老版本）",
         model_alias="llm-default",
         uses_hardened_guards=False,
     ),
-    "improved_primary": ArmSpec(
-        arm_id="improved_primary",
-        label="改进后主模型（完整工坊决策链路）",
+    "guarded_primary": ArmSpec(
+        arm_id="guarded_primary",
+        label="当前主模型（开启完整工坊护栏）",
         model_alias="llm-default",
         uses_hardened_guards=True,
     ),
     "lightweight_decision": ArmSpec(
         arm_id="lightweight_decision",
-        label="独立轻量决策模型（完整工坊决策链路）",
+        label="独立轻量决策模型（开启完整工坊护栏）",
         model_alias="decision-light",
         uses_hardened_guards=True,
         is_lightweight_candidate=True,
@@ -312,15 +314,28 @@ def _reply_messages_and_schema(
     return messages, schema
 
 
+def _proposal_bucket(proposal_store: dict[str, Any] | None, arm: ArmSpec) -> dict[str, Any] | None:
+    if proposal_store is None:
+        return None
+    key = "lightweight" if arm.is_lightweight_candidate else "primary"
+    return proposal_store.setdefault(
+        key,
+        {"candidate_batches": {}, "reply_cases": {}, "multiturn_turns": {}, "reviews": {}},
+    )
+
+
 async def run_candidate_stage_for_arm(
     arm: ArmSpec,
     batches: list[dict[str, Any]],
-    backend: SyntheticDecisionBackend | GatewayDecisionBackend,
+    backend: DecisionBackend,
     character: dict[str, Any],
+    *,
+    proposal_store: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Run real CandidateBatchPlan validation & browsing_filter_reason on frozen candidate batches."""
     records: list[dict[str, Any]] = []
     batch_usages: list[dict[str, Any]] = []
+    bucket = _proposal_bucket(proposal_store, arm)
     default_filter_cfg = {
         "exclude_words": [],
         "excluded_author_uids": [],
@@ -334,8 +349,18 @@ async def run_candidate_stage_for_arm(
     for batch in batches:
         for cand in batch["candidates"]:
             assert browsing_filter_reason(cand, default_filter_cfg) is None
-        messages, schema = _candidate_batch_messages(character, batch)
-        raw_plan, usage = await backend.decide_candidate_batch(arm, batch, messages, schema)
+        cached = (bucket["candidate_batches"].get(batch["batch_id"]) if bucket else None)
+        if cached is not None and not arm.is_lightweight_candidate and arm.uses_hardened_guards:
+            raw_plan = copy.deepcopy(cached["raw_plan"])
+            usage = ModelUsage.from_dict(cached.get("usage"))
+        else:
+            messages, schema = _candidate_batch_messages(character, batch)
+            raw_plan, usage = await backend.decide_candidate_batch(arm, batch, messages, schema)
+            if bucket is not None:
+                bucket["candidate_batches"][batch["batch_id"]] = {
+                    "raw_plan": copy.deepcopy(raw_plan),
+                    "usage": usage.to_dict(),
+                }
         plan: CandidateBatchPlan = candidate_batch_plan(raw_plan, batch["candidates"])
         batch_usages.append(usage.to_dict())
         choice_by_bvid = {choice.bvid: choice for choice in plan.choices}
@@ -373,8 +398,10 @@ async def _evaluate_single_reply(
     store: Store,
     character: dict[str, Any],
     self_actor: dict[str, Any],
-    backend: SyntheticDecisionBackend | GatewayDecisionBackend,
+    backend: DecisionBackend,
     persist_decision: bool = False,
+    proposal_store: dict[str, Any] | None = None,
+    proposal_section: str = "reply_cases",
 ) -> dict[str, Any]:
     """Execute one reply-stage candidate through real workshop actor-binding, guards, and Interaction."""
     account_id = str(self_actor["account_uid"])
@@ -421,6 +448,7 @@ async def _evaluate_single_reply(
     reply_text = ""
     usage = ModelUsage()
     diagnostic = ""
+    bucket = _proposal_bucket(proposal_store, arm)
 
     if arm.uses_hardened_guards:
         third_party_skip = _third_party_skip_reason(thread, bound, character, True)
@@ -474,8 +502,20 @@ async def _evaluate_single_reply(
             data["allowed_evidence_ids"].append(ref)
 
         response_input = ResponseDecisionInput(data)
-        messages, schema = _reply_messages_and_schema(character, data, response_input)
-        raw_wire, usage = await backend.decide_reply(arm, case, addressed, messages, schema)
+        cid = case["case_id"]
+        cached = (bucket[proposal_section].get(cid) if bucket else None)
+        if cached is not None and not arm.is_lightweight_candidate and arm.uses_hardened_guards:
+            raw_wire = copy.deepcopy(cached["raw_wire"])
+            usage = ModelUsage.from_dict(cached.get("usage"))
+        else:
+            messages, schema = _reply_messages_and_schema(character, data, response_input)
+            raw_wire, usage = await backend.decide_reply(arm, case, addressed, messages, schema)
+            if bucket is not None:
+                bucket[proposal_section][cid] = {
+                    "raw_wire": copy.deepcopy(raw_wire),
+                    "usage": usage.to_dict(),
+                }
+
         try:
             decision: ResponseDecision = response_input.resolve(raw_wire)
         except Exception as exc:
@@ -490,7 +530,10 @@ async def _evaluate_single_reply(
 
         if arm.uses_hardened_guards:
             async def _reviewer(packet: dict[str, Any]) -> dict[str, Any]:
-                return await backend.review_contribution(arm, packet)
+                res = await backend.review_contribution(arm, packet)
+                if bucket is not None:
+                    bucket["reviews"][str(packet.get("source_text") or "")] = copy.deepcopy(res)
+                return res
 
             final_decision = await apply_public_turn(turn, decision, reviewer=_reviewer)
             if final_decision.action != decision.action:
@@ -566,7 +609,8 @@ async def run_reply_stage_for_arm(
     *,
     self_actor: dict[str, Any],
     owner_uid: str,
-    backend: SyntheticDecisionBackend | GatewayDecisionBackend,
+    backend: DecisionBackend,
+    proposal_store: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run all frozen reply-stage candidates in isolated per-case SQLite stores."""
     seeds, whale = _load_whale_character()
@@ -585,6 +629,8 @@ async def run_reply_stage_for_arm(
                     self_actor=self_actor,
                     backend=backend,
                     persist_decision=False,
+                    proposal_store=proposal_store,
+                    proposal_section="reply_cases",
                 )
                 records.append(rec)
             finally:
@@ -598,7 +644,8 @@ async def run_multiturn_replay_for_arm(
     *,
     self_actor: dict[str, Any],
     owner_uid: str,
-    backend: SyntheticDecisionBackend | GatewayDecisionBackend,
+    backend: DecisionBackend,
+    proposal_store: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run multi-turn thread replays with persistent Interaction ledger and confirmed public history."""
     seeds, whale = _load_whale_character()
@@ -654,6 +701,8 @@ async def run_multiturn_replay_for_arm(
                         self_actor=self_actor,
                         backend=backend,
                         persist_decision=True,
+                        proposal_store=proposal_store,
+                        proposal_section="multiturn_turns",
                     )
                     timeline.append(copy.deepcopy(source))
                     if rec["final_action"] == "reply_public":
@@ -698,26 +747,25 @@ async def run_multiturn_replay_for_arm(
 def build_arm_specs(
     *,
     primary_model: str = "llm-default",
-    lightweight_model: str = "decision-light",
-    legacy_model: str | None = None,
+    lightweight_model: str | None = None,
 ) -> dict[str, ArmSpec]:
     return {
-        "legacy_pipeline": ArmSpec(
-            arm_id="legacy_pipeline",
-            label="原链路（无护栏直出）",
-            model_alias=legacy_model or primary_model,
+        "ablation_unguarded_primary": ArmSpec(
+            arm_id="ablation_unguarded_primary",
+            label="主模型消融对照（关闭当前护栏，非历史老版本）",
+            model_alias=primary_model,
             uses_hardened_guards=False,
         ),
-        "improved_primary": ArmSpec(
-            arm_id="improved_primary",
-            label="改进后主模型（完整工坊决策链路）",
+        "guarded_primary": ArmSpec(
+            arm_id="guarded_primary",
+            label="当前主模型（开启完整工坊护栏）",
             model_alias=primary_model,
             uses_hardened_guards=True,
         ),
         "lightweight_decision": ArmSpec(
             arm_id="lightweight_decision",
-            label="独立轻量决策模型（完整工坊决策链路）",
-            model_alias=lightweight_model,
+            label="独立轻量决策模型（开启完整工坊护栏）",
+            model_alias=(lightweight_model or "").strip() or "missing",
             uses_hardened_guards=True,
             is_lightweight_candidate=True,
         ),
@@ -727,9 +775,8 @@ def build_arm_specs(
 __all__ = [
     "ARM_NAMES",
     "DEFAULT_ARMS",
-    "GatewayDecisionBackend",
+    "DecisionBackend",
     "OfflineWriteForbidder",
-    "SyntheticDecisionBackend",
     "build_arm_specs",
     "run_candidate_stage_for_arm",
     "run_multiturn_replay_for_arm",
