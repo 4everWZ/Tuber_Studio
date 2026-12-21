@@ -165,6 +165,7 @@ export function usePrivateCallSession({
 
   const callWork = useCallWork();
   const visualSharing = useCallVisualSharing<ActiveCallState>({ currentRef, topic });
+  const { resetVisualUi } = visualSharing;
 
   const checkAvailability = useCallback(async (signal: AbortSignal) => {
     try {
@@ -202,7 +203,7 @@ export function usePrivateCallSession({
 
       call.visualCapture.stopAll();
       const visualCleared = call.visual.stopAll(cause);
-      visualSharing.resetVisualUi(call.visual.snapshot());
+      resetVisualUi(call.visual.snapshot());
 
       if (call.callId) {
         const endingCallId = call.callId;
@@ -242,7 +243,7 @@ export function usePrivateCallSession({
       }
       setStatusText(message);
     },
-    []
+    [resetVisualUi]
   );
 
   // Availability check on active/character change
@@ -329,8 +330,7 @@ export function usePrivateCallSession({
     ): Promise<void> => {
       if (!activeRef.current || currentRef.current) return;
 
-      let callRef!: ActiveCallState;
-      const { visual, visualCapture } = visualSharing.createCoordinatorAndCapture(() => callRef);
+      const { visual, visualCapture } = visualSharing.createCoordinatorAndCapture(() => call);
 
       const call: ActiveCallState = {
         abort: new AbortController(),
@@ -357,7 +357,6 @@ export function usePrivateCallSession({
           }
         },
       };
-      callRef = call;
 
       currentRef.current = call;
       visualSharing.setVisualState(call.visual.snapshot());
