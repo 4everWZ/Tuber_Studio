@@ -130,6 +130,12 @@ export function HistoryStoragePanel() {
             数据库文件 <strong>{formatCacheBytes(storage.database_bytes)}</strong>
             {" · "}其中可复用 <strong>{formatCacheBytes(storage.reusable_bytes)}</strong>
             {" · "}写入日志 {formatCacheBytes(storage.wal_bytes)}
+            {Object.keys(storage.allocated_pages ?? {}).length > 0 && (
+              <span className="hint"><br />库内已用页（已计入库文件）{" "}
+                {Object.entries(storage.allocated_pages ?? {}).map(([label, bytes]) =>
+                  label + " " + formatCacheBytes(bytes)).join(" · ")}
+              </span>
+            )}
           </p>
           <p className="hint">
             后续写入可使用这些空闲空间，归档后文件大小不一定立即减小。

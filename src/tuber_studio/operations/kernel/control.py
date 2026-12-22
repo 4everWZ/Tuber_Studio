@@ -11,6 +11,7 @@ from pydantic import Field
 from ...core.errors import SendLimitReached
 from ...core.identity import owner_uids, resolve_actor_identity
 from ...core.models import StrictModel
+from ...core.storage_pressure import StoragePressure
 from .autonomous_window import AutonomousWindow
 from .claims import OperationClaims
 from .models import BrowsingPolicy
@@ -175,6 +176,7 @@ def _reply_target(intent):
 class OperationsControl:
     def __init__(self, store):
         self.store = store
+        self.storage_pressure = StoragePressure(store)
         self.agenda = None
         self.starting = False
         self.draining = False
@@ -225,7 +227,11 @@ class OperationsControl:
         return AutonomousWindow.model_validate(configured)
 
     def autonomous_window_status(self, *, now=None):
-        return self.autonomous_window().status(now=now)
+        window = self.autonomous_window().status(now=now)
+        pressure = self.storage_pressure.status()
+        if pressure["state"] == "critical":
+            window["open"] = False
+        return window | {"storage_pressure": pressure}
 
     def autonomous_window_open(self, *, now=None):
         return self.autonomous_window_status(now=now)["open"]
@@ -369,7 +375,9 @@ class OperationsControl:
         return base | ov_limits
 
     def permits(self, capability):
-        if capability == "exploration" and not self.autonomous_window_open():
+        if capability == "exploration" and (
+            not self.autonomous_window_open() or self.storage_pressure.status()["state"] != "normal"
+        ):
             return False
         return not self.agenda or self.agenda.permits(capability)
 

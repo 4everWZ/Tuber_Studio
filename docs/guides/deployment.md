@@ -62,7 +62,7 @@ Windows 业务主机也可使用项目环境直接启动。启用在线点歌时
 
 迁移采用 `tools/deployment/migrate_business.py`。停止原业务写入者后依次运行 `inventory`、`snapshot` 和 `verify`。经受控通道传输快照，核对传输完整性，再使用隔离恢复环境运行 `restore`。Compose 的正式业务卷挂载到 `/data/business`，Core 用户 UID/GID 65532 须有读写权限。核对账号与登录文件、SQLite、业务引用和未决提交。 [业务卷 Compose 覆盖](../../deploy/omni/app-business-data.compose.yml)
 
-恢复副本初始为 `staged`。以隔离数据验收当前服务后，确认原写入者停止并标为 `retired`，在选定 Core 主机把业务卷标为 `active`。传给迁移工具的 `--writer-host` 须匹配部署的 `TUBER_CORE_HOSTNAME`。激活后从该工作台核对账号与任务状态，待核对提交沿原回执处理。回退时先核对切换后的新增业务数据，再交回原实例的写入权。 [唯一写入者与恢复](../specs/foundation/distributed-runtime.md#迁移备份与恢复)
+恢复副本初始为 `staged`。激活含记忆的副本时，给迁移工具传入 `--current <冻结的权威 SQLite 文件>` 并执行[防回流核对](../specs/foundation/backup-rotation.md#防止旧记忆回流)。以隔离数据验收当前服务后，确认原写入者停止并标为 `retired`，在选定 Core 主机把业务卷标为 `active`。传给迁移工具的 `--writer-host` 须匹配部署的 `TUBER_CORE_HOSTNAME`。激活后从该工作台核对账号与任务状态，待核对提交沿原回执处理。回退时先核对切换后的新增业务数据，再交回原实例的写入权。 [唯一写入者与恢复](../specs/foundation/distributed-runtime.md#迁移备份与恢复)
 
 ## 首次操作
 

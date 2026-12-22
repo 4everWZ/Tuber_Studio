@@ -14,6 +14,8 @@ from uuid import uuid4
 
 import psutil
 
+from ....core.storage_accounting import reserved_on
+from ....core.storage_pressure import maintenance_reserve
 from ....core.validation import linked
 from .inventory import inventory, safe_file, usage
 from .models import CleanupResult, SpaceCleanup, SpaceConflict, SpaceInsufficient, SpaceStatus
@@ -78,11 +80,16 @@ class CreativeSpace:
                     continue
                 db.execute("DELETE FROM creative_reservations WHERE token=?", (row["token"],))
 
+    def held_on(self, device):
+        if self.base.stat().st_dev != device:
+            return 0
+        return self.store.one("SELECT COALESCE(SUM(amount),0) AS n FROM creative_reservations")["n"]
+
     def _capacity(self, used):
         quota = int(self.store.get("replay_policy", {}).get("quota_gib", DEFAULT_QUOTA_GIB)) * 1024**3
-        held = self.store.one("SELECT COALESCE(SUM(amount),0) AS n FROM creative_reservations")["n"]
+        held = self.held_on(self.base.stat().st_dev)
         free = shutil.disk_usage(self.base).free
-        available = max(0, min(quota - used, free) - held)
+        available = max(0, min(quota - used, free - maintenance_reserve(self.store, self.base) - reserved_on(self.base)) - held)
         return dict(
             quota_bytes=quota,
             used_bytes=used,

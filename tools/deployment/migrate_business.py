@@ -559,6 +559,7 @@ def parser():
     authority.add_argument("--migration-id", required=True)
     authority.add_argument("--writer-host")
     authority.add_argument("--destination")
+    authority.add_argument("--current", type=Path, help="Frozen authoritative SQLite file for staged activation")
     return result
 
 
@@ -580,6 +581,7 @@ def main():
                 migration_id=args.migration_id,
                 writer_host=args.writer_host,
                 destination=args.destination,
+                current_database=args.current,
             )
         print(json.dumps(value, ensure_ascii=False))
         return 0

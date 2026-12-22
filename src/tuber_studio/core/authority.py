@@ -110,12 +110,18 @@ def set_business_authority(
     migration_id: str,
     writer_host: str | None = None,
     destination: str | None = None,
+    current_database: Path | None = None,
 ) -> dict:
     if state not in {"active", "staged", "retired"} or not migration_id:
         raise ValueError("Authority state and migration identity are required")
     runtime = Path(runtime)
     with acquire_business_writer(runtime, check_authority=False):
         current = read_business_authority(runtime)
+        candidate = runtime / "studio.sqlite3"
+        if state == "active" and current and current["state"] == "staged" and candidate.exists():
+            from .memory_restore import verify_memory_restore
+
+            verify_memory_restore(candidate, current_database)
         value = {
             "format": 1,
             "state": state,

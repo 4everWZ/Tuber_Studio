@@ -34,6 +34,7 @@ def check_window(origin, token):
             editor.goto(origin + "/#automation")
             editor.get_by_role("link", name="运营设置", exact=True).click()
             window = editor.get_by_role("group", name="每日自主运营窗口", exact=True)
+            expect(window.get_by_text("磁盘空间紧张", exact=False)).to_have_count(0)
             enabled = window.get_by_role("checkbox", name="启用每日运营窗口")
             start = window.get_by_label("开始时间", exact=True)
             end = window.get_by_label("结束时间", exact=True)
@@ -163,3 +164,30 @@ def test_autonomous_window_browser_roundtrip(settings, monkeypatch):
         assert not runtime.operations.policy()["enabled"]
 
     run_schedule_studio(settings, monkeypatch, check_window, prepare=prepare, verify=verify)
+
+
+def test_storage_pause_explained_in_window(settings, monkeypatch):
+    async def prepare(runtime):
+        monkeypatch.setattr(runtime.operations.storage_pressure, "status", lambda: {"state": "critical"})
+
+    def check(origin, token):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--disable-background-networking"])
+            try:
+                page = browser.new_page(service_workers="block")
+                page.set_default_timeout(12000)
+                page.route(re.compile(r"^(?!" + re.escape(origin) + r"/).+"), lambda route: route.abort())
+                page.goto(origin)
+                page.locator("#token").fill(token)
+                page.locator("#login-form button").click()
+                page.locator("#operator-chat-input").wait_for()
+                page.goto(origin + "/#automation")
+                page.get_by_role("link", name="运营设置", exact=True).click()
+                window = page.get_by_role("group", name="每日自主运营窗口", exact=True)
+                expect(window.get_by_text("磁盘空间紧张", exact=False)).to_be_visible()
+                expect(window.get_by_label("开始时间", exact=True)).to_have_value(DEFAULT["start"])
+                expect(window.get_by_label("结束时间", exact=True)).to_have_value(DEFAULT["end"])
+            finally:
+                browser.close()
+
+    run_schedule_studio(settings, monkeypatch, check, prepare=prepare)

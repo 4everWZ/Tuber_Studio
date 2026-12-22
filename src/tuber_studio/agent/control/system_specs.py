@@ -188,6 +188,7 @@ def _sanitized_operations_health(runtime: Any) -> tuple[dict[str, Any], dict[str
     active_schedules_count = 0
     scheduled_count = 0
     op_state = "off"
+    status_dict: dict[str, Any] = {}
     op_enabled = False
     op_emergency = False
     discovery_enabled = False
@@ -196,7 +197,6 @@ def _sanitized_operations_health(runtime: Any) -> tuple[dict[str, Any], dict[str
     overrides_summary: dict[str, Any] = {"active": False, "count": 0, "keys": []}
 
     if browsing is not None:
-        status_dict: dict[str, Any] = {}
         try:
             raw_status = ops_facade.browsing_status(browsing)
             if isinstance(raw_status, dict):
@@ -344,6 +344,10 @@ def _sanitized_operations_health(runtime: Any) -> tuple[dict[str, Any], dict[str
         "scheduled_schedules_count": scheduled_count,
         "active_overrides": overrides_summary,
     }
+    window = status_dict.get("autonomous_window")
+    pressure = window.get("storage_pressure") if isinstance(window, dict) else None
+    if isinstance(pressure, dict) and pressure.get("state") in ("normal", "conserve", "critical", "unknown"):
+        ops_health["storage_pressure"] = pressure["state"]
     if vision_caps is not None:
         ops_health["vision"] = vision_caps
     return quotas, ops_health

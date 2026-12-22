@@ -188,6 +188,7 @@ export function AutomationSettingsPage() {
     return () => clearInterval(timer);
   }, [followingCloseout, refreshStatus]);
 
+  const pressure = status?.autonomous_window?.storage_pressure?.state;
   const policyEnabled = status?.policy?.enabled === true;
   const emergency = Boolean(status?.policy?.emergency);
   const transitioning = Boolean(
@@ -372,7 +373,12 @@ export function AutomationSettingsPage() {
         <form id="op-round-settings" onSubmit={handleSaveRoundSettings}>
           <fieldset className={styles.settingsFormGroup} disabled={roundSaving}>
             <legend>每日自主运营窗口</legend>
-            {status?.autonomous_window?.enabled && <p role="status">{status.autonomous_window.open ? "窗口内" : "窗口外"} · {status.autonomous_window.start}–{status.autonomous_window.end} ({status.autonomous_window.timezone})</p>}
+            {pressure && pressure !== "normal" && <p role="status">{{
+              critical: "磁盘空间紧张，自主运营已临时暂停。恢复后仍按原时段和权限运行。",
+              conserve: "磁盘可用空间不足，已暂停自主探索。私聊与已有约定照常处理。",
+              unknown: "暂时无法核对磁盘空间，已暂停自主探索。",
+            }[pressure]}</p>}
+            {pressure !== "critical" && status?.autonomous_window?.enabled && <p role="status">{status.autonomous_window.open ? "窗口内" : "窗口外"} · {status.autonomous_window.start}–{status.autonomous_window.end} ({status.autonomous_window.timezone})</p>}
             {status?.text_lease && <p>本工坊文字推理保活 · {{
               idle: "未申请",
               starting: "正在启动",

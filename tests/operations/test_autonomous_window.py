@@ -110,3 +110,38 @@ async def test_public_sharing_is_persistent_and_does_not_grant_publication(brows
         await provider.apply_op(browsing, op, scope="session")
     await browsing.configure({"public_owner_mentions_enabled": False}, scope="persistent")
     assert provider.read_value(browsing, key) is False
+
+
+async def test_storage_pressure_is_temporary_and_rechecks_schedule(store, monkeypatch):
+    from types import SimpleNamespace
+
+    from tuber_studio.core import storage_pressure
+
+    store.set("browsing_policy", {"autonomous_window": {"timezone": "Asia/Shanghai"}})
+    control = OperationsControl(store)
+    before = control.policy()
+    tick = 0
+    free = 0
+    monkeypatch.setattr(storage_pressure, "time", SimpleNamespace(monotonic=lambda: tick))
+    monkeypatch.setattr(storage_pressure.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
+    monkeypatch.setattr("tuber_studio.operations.kernel.autonomous_window.time.time", lambda: timestamp(20))
+    pressure = control.autonomous_window_status()["storage_pressure"]
+    assert pressure["state"] == "critical"
+    assert not control.autonomous_window_open() and not control.permits("exploration")
+    assert control.policy() == before
+    free = pressure["maintenance_bytes"] * 3
+    tick += 6
+    assert not control.autonomous_window_open()
+    tick += 6
+    assert control.autonomous_window_open() and control.permits("exploration")
+    assert not control.autonomous_window_open(now=timestamp(21))
+    assert control.policy() == before
+
+
+async def test_workbench_and_health_share_pressure(browsing, monkeypatch):
+    from tuber_studio.agent.control.system_specs import _sanitized_operations_health
+
+    monkeypatch.setattr(browsing.operations.storage_pressure, "status", lambda: {"state": "critical"})
+    assert browsing.status()["autonomous_window"]["storage_pressure"]["state"] == "critical"
+    _, health = _sanitized_operations_health(browsing.runtime)
+    assert health["storage_pressure"] == "critical"

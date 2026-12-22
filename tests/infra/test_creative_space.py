@@ -131,6 +131,22 @@ def test_commit_boundary_missing_file_and_replacement(space, runtime):
     assert space.status().missing_count >= 1
 
 
+def test_cache_cannot_spend_database_maintenance_space(space, runtime, monkeypatch):
+    from types import SimpleNamespace
+
+    from tuber_studio.core.storage_pressure import maintenance_reserve
+    from tuber_studio.infra.media.creative_space import service
+
+    room = maintenance_reserve(runtime.store, space.base)
+    assert room > 0
+    monkeypatch.setattr(service.shutil, "disk_usage", lambda root: SimpleNamespace(free=room + 512))
+    assert space.status().available_bytes == 512
+    with pytest.raises(SpaceInsufficient):
+        space.reserve(513, purpose="cache")
+    other = SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=-1))
+    assert maintenance_reserve(runtime.store, other) == 0
+
+
 def test_concurrent_holds_disk_exhaustion_and_orphan_recovery(space, runtime, monkeypatch):
     from types import SimpleNamespace
 

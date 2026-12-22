@@ -9675,6 +9675,10 @@ export interface components {
         };
         /** HistoryStatus */
         HistoryStatus: {
+            /** Allocated Pages */
+            allocated_pages?: {
+                [key: string]: number;
+            };
             /** Automatic */
             automatic: boolean;
             /** Busy */

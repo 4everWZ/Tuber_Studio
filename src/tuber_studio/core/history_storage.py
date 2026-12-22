@@ -86,6 +86,7 @@ class HistoryItem(ArchiveCounts):
 
 
 class HistoryStatus(StrictModel):
+    allocated_pages: dict[str, int] = Field(default_factory=dict)
     database_bytes: int
     reusable_bytes: int
     wal_bytes: int

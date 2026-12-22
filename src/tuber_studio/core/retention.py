@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 PRESERVED = [
     "comments",
@@ -86,7 +86,11 @@ class RetentionManager:
         if before is None:
             if self.days is None:
                 raise ValueError("自动清理已关闭；手动清理请指定截至时间")
-            return datetime.fromtimestamp(max(0, now - self.days * 86400), UTC).timestamp()
+            raw = max(0, now - self.days * 86400)
+            cutoff = datetime.fromtimestamp(raw, UTC)
+            if cutoff.timestamp() > raw:
+                cutoff -= timedelta(microseconds=1)
+            return cutoff.timestamp()
         if not isinstance(before, str):
             raise ValueError("截至时间须为带时区的ISO日期时间")
         try:
@@ -124,7 +128,13 @@ class RetentionManager:
             "(SELECT 1 FROM grounded_memory m WHERE m.scope=w.mode AND m.character_id=w.character_id "
             "AND m.character_version=w.character_version AND m.created_at < :cutoff))",
         }
-        if self.store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='operator_chat_turns'"):
+        tables = {row[0] for row in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "memory_episodic_entries" in tables:
+            expired = "source_kind IN ('owner_chat_turn','live_spoken_episode') AND occurred_at < :cutoff"
+            if "memory_episodic_fts" in tables:
+                clauses["memory_episodic_fts"] = f"entry_id IN (SELECT entry_id FROM memory_episodic_entries WHERE {expired})"
+            clauses["memory_episodic_entries"] = expired
+        if "operator_chat_turns" in tables:
             clauses["operator_chat_turns"] = "created_at < :cutoff"
         if self.store.one("SELECT name FROM sqlite_master WHERE type='table' AND name='context_history_audit'"):
             clauses = {"context_history_audit": "created_at < :cutoff OR NOT EXISTS "

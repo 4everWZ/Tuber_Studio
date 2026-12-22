@@ -9,7 +9,15 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.history_storage import ArchiveCounts, HistoryItem, HistoryPreview, HistoryResult, HistoryStatus
+from ..core.history_storage import (
+    MAX_BLOCK_BYTES,
+    ArchiveCounts,
+    HistoryItem,
+    HistoryPreview,
+    HistoryResult,
+    HistoryStatus,
+)
+from ..core.storage_accounting import optional_space, page_usage
 
 HOT_DAYS = 7
 _HOT_SECONDS = HOT_DAYS * 86400
@@ -158,6 +166,7 @@ class HistoryStorage:
                                      automatic_prune=supported and retention["enabled"],
                                      retention_days=retention["days"] if supported else None))
         return HistoryStatus(
+            allocated_pages=await asyncio.to_thread(page_usage, self.path),
             **_sizes(self.store, self.path), items=items, last_run=self.last_run, busy=self.busy,
             hot_days=HOT_DAYS, automatic=bool(self.registry.enabled_plugins()), error=self.error,
         )
@@ -271,8 +280,10 @@ class HistoryStorage:
                 if key in self._blocked or self._restore_until.get(key, 0) > now:
                     continue
                 try:
-                    await self._call(plugin, _write, "archive", now - _HOT_SECONDS,
-                                     getattr(plugin, "batch_size", _LIMIT), None)
+                    with optional_space(self.path, 2 * MAX_BLOCK_BYTES, store=self.store) as admitted:
+                        if admitted:
+                            await self._call(plugin, _write, "archive", now - _HOT_SECONDS,
+                                             getattr(plugin, "batch_size", _LIMIT), None)
                     retention = self._retention(key)
                     if getattr(plugin, "supports_automatic_prune", False) and retention["enabled"]:
                         await self._call(plugin, _automatic_prune, now - retention["days"] * 86400,
