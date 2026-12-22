@@ -7,7 +7,6 @@ from contextlib import ExitStack
 
 from ...core.activity import ActivityYield
 from ...core.errors import SendLimitReached
-from ...core.identity import owner_uids
 from ...core.store import dump
 from ...core.turns import model_request_guard, operation_lane, operation_ready_at
 from ...infra.inference.providers import public_error
@@ -33,7 +32,6 @@ from ..kernel.control import (
     trusted_uids_for_host,
 )
 from ..kernel.models import ResponseDecision
-from ..kernel.owner_mentions import owner_mention_source, owner_mentions_enabled
 from ..kernel.quotas import DailyReplyLimitReached, day_window
 from ..kernel.read_gate import PIPELINE_READ
 from ..kernel.repository import eligible_event_heads, event_scope
@@ -457,15 +455,9 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         settle_aliases(browsing, event_row, row, target, source)
         return like_intent
     is_direct = source_pipeline == "inbox"
-    owner_reply = (
-        is_direct and not row["preview"] and not config["reply_auto_publish"]
-        and owner_mentions_enabled(config)
-        and owner_mention_source(row["account_id"], character, event, target, thread)
-    )
     admission = slots.enter_context(
         browsing.comment_admission.slot(
-            row, "reply_public", target.get("bvid"), source["author_uid"], direct=is_direct,
-            exempt_recipient_cooldown=is_bound_owner, owner_mention=owner_reply,
+            row, "reply_public", target.get("bvid"), source["author_uid"], direct=is_direct, exempt_recipient_cooldown=is_bound_owner
         )
     ) if reply_enabled else None
     can_like = like_enabled and not source_row.get("liked_by_self")
@@ -474,7 +466,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     # This response can produce one action, so a reply slot also covers the
     # account quota for a possible like or dislike.
     if (can_like or can_dislike) and (
-        not reply_enabled or admission or not browsing.comment_admission.requires_slot(row, "reply_public", owner_mention=owner_reply)
+        not reply_enabled or admission or not browsing.comment_admission.requires_slot(row, "reply_public")
     ):
         like_admission = slots.enter_context(
             browsing.comment_admission.slot(row, "comment_like" if can_like else "comment_dislike", direct=is_direct)
@@ -482,7 +474,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     reply_limited = bool(
         target.get("bvid")
         and reply_enabled
-        and browsing.comment_admission.review_reply_limit_reached(row, target["bvid"], owner_mention=owner_reply)
+        and browsing.comment_admission.review_reply_limit_reached(row, target["bvid"])
     )
     allow_public = reply_enabled and not admission and not ((like_enabled or dislike_enabled) and reply_limited)
     allow_like = can_like and not like_admission
@@ -566,7 +558,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         ):
             reply = previous
     can_send = (
-        (allow_public and (config["reply_auto_publish"] or owner_reply))
+        (allow_public and config["reply_auto_publish"])
         or (allow_like and config.get("comment_like_auto_publish"))
         or (allow_dislike and config.get("comment_dislike_auto_publish"))
         or (dynamic and config.get("dynamic_like_auto_publish"))
@@ -690,8 +682,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             if getattr(reply, "_comment_materials", None):
                 target["comment_materials"] = reply._comment_materials
         intent = browsing.publication._intent(
-            row, kind, target, reply, keys, reply.evidence_ids, source_pipeline=source_pipeline,
-            owner_mention=owner_reply and kind == "reply_public",
+            row, kind, target, reply, keys, reply.evidence_ids, source_pipeline=source_pipeline
         )
         if not intent:
             if target.get("bvid") and browsing.repo.video_reply_limit_reached(row, target["bvid"]):
@@ -722,6 +713,8 @@ async def event_unlocked(browsing, event_row, row, metrics, event, thread):
 
 
 async def event(browsing, event_row, row, metrics):
+    if not row["preview"] and not browsing.operations.autonomous_window_open():
+        return None
     event = json.loads(event_row["payload"])
     event.setdefault("kind", event_row["kind"])
     config = row["config"]
@@ -753,8 +746,6 @@ async def event(browsing, event_row, row, metrics):
                 thread = await read_event_thread(browsing, event)
             def guard_window():
                 if row["preview"] or browsing.operations.autonomous_window_open():
-                    return
-                if event_row["kind"] != "comment_visit" and str(thread["source"]["author_uid"]) in owner_uids(browsing.runtime.character):
                     return
                 raise ActivityYield("每日自主运营窗口关闭，保留来信")
 
@@ -892,8 +883,6 @@ async def process_events(browsing, row, metrics, *, own_only=False, batch_only=F
         "batch": row["config"].get("batch_id"),
         "now": time.time(),
         "limit": max(2, row["config"]["workers"]),
-        "window_open": row["preview"] or browsing.operations.autonomous_window_open(),
-        "owner_uids": dump(owner_uids(browsing.runtime.character)),
         "revisits": revisit_only
         or row["preview"]
         or bool(row["config"].get("review_session_id"))
@@ -907,9 +896,6 @@ async def process_events(browsing, row, metrics, *, own_only=False, batch_only=F
                ROW_NUMBER() OVER (PARTITION BY (kind='comment_visit') ORDER BY created_at,id) AS lane_rank
         FROM heads h
         WHERE ready
-          AND (:window_open OR (kind<>'comment_visit' AND EXISTS (
-              SELECT 1 FROM browsing_events e JOIN json_each(:owner_uids) u
-              ON CAST(json_extract(e.payload,'$.sender_uid') AS TEXT)=u.value WHERE e.id=h.id)))
           AND (NOT :own OR kind='own_comment')
           AND (NOT :inbox_only OR kind<>'comment_visit')
           AND (NOT :revisit_only OR kind='comment_visit')

@@ -50,25 +50,6 @@ class _SimTelegram(SocialAdapter):
         self.acked.append((callback_query_id, text))
 
 
-async def test_owner_mention_permission_chat_confirmation_changes_only_that_switch(ready):
-    state, *_ = ready
-    controls = state.runtime.control_service
-    before = state.browsing.base_policy()
-    key = "owner_mention_auto_publish"
-    for verb, value in (("开启", True), ("关闭", False)):
-        turn = await state.operator_chat.send(owner_message(f"/高危{verb} browsing.{key}"))
-        card = turn["card"]["data"]
-        assert card["before"] is not value and card["after"] is value
-        assert state.browsing.base_policy()[key] is not value
-        token = await controls.t2.issue_studio_challenge(card["approval_id"])
-        done = await controls.t2.confirm(
-            card["approval_id"], preview_version=card["preview_version"],
-            expected_value=value, confirm_token=token.second_confirm_token,
-        )
-        assert done.status == "applied"
-        assert state.browsing.base_policy() == before | {key: value}
-
-
 async def test_generic_t2_remains_blocked_while_restricted_t2_enforces_allowlist_and_studio_two_step(ready):
     state, s, _, _ = ready
     controls = state.runtime.control_service

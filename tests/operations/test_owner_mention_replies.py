@@ -1,18 +1,19 @@
-"""An owner mention can authorize one public reply, never a different source."""
+"""One public reply policy and window for all authors, including the bound owner."""
 
 import json
+import time
 
 import pytest
 
 from tests.support.fake_bilibili import BV
 from tests.support.operations_helpers import browsing as browsing
-from tuber_studio.core.control_plane import ControlOp
+from tuber_studio.core.errors import SendLimitReached
 from tuber_studio.core.store import editable_character
-from tuber_studio.operations.control_specs import OperationsControlProvider
 from tuber_studio.operations.dispatch import send_automatic
+from tuber_studio.operations.kernel.control import OperationsControl
 from tuber_studio.operations.kernel.models import ResponseDecision
 
-KEY = "owner_mention_auto_publish"
+KEY = "reply_auto_publish"
 
 
 async def prepare(
@@ -41,7 +42,6 @@ async def prepare(
             "mention_reply_enabled": True,
             "inbox_enabled": True,
             "reply_enabled": True,
-            "reply_auto_publish": False,
             "max_replies_per_video": 0,
         }
     )
@@ -98,7 +98,7 @@ async def prepare(
     monkeypatch.setattr(browsing.adapter, "read_public_thread", read)
     monkeypatch.setattr(browsing.decisions, "_response", respond)
     await browsing._event({"id": "notice", "kind": kind, "payload": json.dumps(event)}, row, {})
-    return item
+    return row, event
 
 
 def queued(browsing):
@@ -106,34 +106,25 @@ def queued(browsing):
 
 
 @pytest.mark.parametrize(("kind", "dynamic"), [("mention", False), ("reply", False), ("own_comment", True)])
-async def test_only_bound_owner_native_mention_can_send_outside_window(browsing, monkeypatch, kind, dynamic):
-    monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **kw: False)
-    await prepare(browsing, monkeypatch, kind=kind, dynamic=dynamic)
+@pytest.mark.parametrize("author", ["300", "301", "400"])
+async def test_same_reply_permission_for_every_author(browsing, monkeypatch, kind, dynamic, author):
+    await prepare(browsing, monkeypatch, kind=kind, dynamic=dynamic, author=author)
     (intent,) = browsing.intents()
-    assert intent["auto_authorized"] and not browsing.policy()["reply_auto_publish"]
+    assert intent["auto_authorized"] and "owner_mention_reply" not in intent["target"]
     job = queued(browsing)
-    assert job["direct"] and browsing.sends._owner_reply(job)
+    assert job["direct"] and not browsing.sends._owner_reply(job)
     assert await send_automatic(browsing, job)
     assert await send_automatic(browsing, job)
     ((target, _),) = browsing.adapter.sent
-    assert target["recipient"] == "300" and target["parent"] == "502"
+    assert target["recipient"] == author and target["parent"] == "502"
     assert browsing.intents()[0]["status"] == "published"
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        {"author": "400"},
-        {"author": "301"},
-        {"mentioned": None},
-        {"mentioned": "101"},
-        {"kind": "reply", "mentioned": None},
-        {"enabled": False},
-        {"preview": True},
-    ],
-)
-async def test_other_sources_stay_in_review(browsing, monkeypatch, case):
-    await prepare(browsing, monkeypatch, **case)
+@pytest.mark.parametrize("author", ["300", "400"])
+@pytest.mark.parametrize("case", [{"enabled": False}, {"preview": True}])
+async def test_review_is_uniform_and_old_drafts_are_not_released(browsing, monkeypatch, author, case):
+    await prepare(browsing, monkeypatch, author=author, **case)
+    await browsing.configure({KEY: True})
     (intent,) = browsing.intents()
     assert intent["status"] == "pending_review" and not intent["auto_authorized"]
     assert not queued(browsing) and not browsing.adapter.sent
@@ -152,57 +143,128 @@ async def test_owner_may_be_ignored(browsing, monkeypatch):
     assert not browsing.intents() and not queued(browsing) and not browsing.adapter.sent
 
 
-@pytest.mark.parametrize("change", ["mention", "permission", "author", "binding"])
-async def test_recheck_before_submit(browsing, monkeypatch, change):
-    item = await prepare(browsing, monkeypatch)
+@pytest.mark.parametrize("change", ["permission", "window", "risk"])
+async def test_recheck_immediately_before_submit(browsing, monkeypatch, change):
+    await prepare(browsing, monkeypatch)
     job = queued(browsing)
-    if change == "mention":
-        item["mentions"] = [{"uid": "999"}]
-    elif change == "author":
-        item["platform_user_id"] = "400"
-    elif change == "binding":
-        browsing.store.replace_character(
-            editable_character(browsing.runtime.character)
-            | {
-                "bilibili_owner": {"uid": "400", "name": "搭档"},
-            }
-        )
-    else:
 
-        async def revoke():
+    async def interrupt():
+        if change == "permission":
             await browsing.configure({KEY: False})
+        elif change == "window":
+            monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **kw: False)
+        else:
+            browsing.sends.record_visibility_outcome("100", "self_only", intent_id="a")
+            browsing.sends.record_visibility_outcome("100", "not_visible", intent_id="b")
 
-        browsing.adapter.before_submit = revoke
-    if change == "binding":
+    browsing.adapter.before_submit = interrupt
+    with pytest.raises(SendLimitReached if change == "risk" else ValueError):
         await send_automatic(browsing, job)
-    else:
-        with pytest.raises(ValueError):
-            await send_automatic(browsing, job)
     assert not browsing.adapter.sent
     assert browsing.store.one("SELECT status FROM browsing_intents")["status"] == "pending_review"
 
 
-async def test_reenabling_permission_never_releases_old_draft(browsing, monkeypatch):
+async def test_removed_exception_cannot_authorize_an_old_draft_on_upgrade(browsing, monkeypatch):
     await prepare(browsing, monkeypatch)
     job = queued(browsing)
-    await browsing.configure({KEY: False})
+    browsing.store.execute(
+        "UPDATE browsing_intents SET target=json_set(target,'$.owner_mention_reply','100')"
+    )
+    saved = browsing.base_policy() | {KEY: False}
+    browsing.store.set(
+        "browsing_policy", saved | {"owner_mention_auto_publish": True, "auto_downgrade_on_error": True}
+    )
+    OperationsControl(browsing.store)
+    assert browsing.store.get("browsing_policy") == saved
     await browsing.configure({KEY: True})
     assert await send_automatic(browsing, job)
     (intent,) = browsing.intents()
     assert intent["status"] == "pending_review" and not intent["auto_authorized"]
     assert not browsing.adapter.sent
+    for old in ("owner_mention_auto_publish", "auto_downgrade_on_error"):
+        with pytest.raises(ValueError):
+            await browsing.configure({old: True})
 
 
-async def test_persistent_only_explicit_control(browsing):
-    provider = OperationsControlProvider()
-    key = "browsing." + KEY
-    assert provider.read_value(browsing, key) is False
-    with pytest.raises(ValueError):
-        await browsing.configure({KEY: True}, scope="session")
-    with pytest.raises(ValueError):
-        await provider.apply_op(
-            browsing, ControlOp(domain="operations", target=key, value=True), scope="persistent"
-        )
-    await browsing.configure({KEY: True}, scope="persistent")
-    assert provider.read_value(browsing, key, scope="persistent") is True
-    assert not browsing.base_policy()["reply_auto_publish"]
+async def test_closed_window_waits_to_read_even_owner_mentions_and_keeps_dm_polling(browsing, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **kw: False)
+    row, event = await prepare(browsing, monkeypatch)
+    assert not browsing.intents()
+    runner = browsing.inbox_runner
+    private, public, activity = AsyncMock(return_value={}), AsyncMock(), AsyncMock(return_value={})
+    monkeypatch.setattr(runner.dm_bridge, "sync_once", private)
+    monkeypatch.setattr(runner.activity_feed, "sync_once", activity)
+    monkeypatch.setattr(browsing, "sync_notifications", public)
+    read = AsyncMock(wraps=browsing.adapter.read_public_thread)
+    monkeypatch.setattr(browsing.adapter, "read_public_thread", read)
+    await runner.poll_notifications_once()
+    await runner.process_interactions_once()
+    notice = {"id": "notice", "kind": "mention", "payload": json.dumps(event)}
+    await browsing._event(notice, row, {})
+    assert not browsing.inbox_status()["processing_allowed"]
+    notifications = AsyncMock()
+    monkeypatch.setattr(browsing.adapter, "notifications", notifications, raising=False)
+    await browsing.preflight(for_automation=True)
+    notifications.assert_not_awaited()
+    assert (await browsing.run(automatic=True, interaction_only=True))["status"] == "deferred"
+    private.assert_awaited_once()
+    public.assert_not_awaited()
+    activity.assert_not_awaited()
+    read.assert_not_awaited()
+    monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **kw: True)
+    await runner.poll_notifications_once()
+    public.assert_awaited_once()
+    activity.assert_awaited_once()
+    await browsing._event(notice, row, {})
+    assert await send_automatic(browsing, queued(browsing))
+    assert len(browsing.adapter.sent) == 1
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_cooldown_survives_restart_and_does_not_restore_revoked_permission(
+    browsing, monkeypatch, revoke
+):
+    await prepare(browsing, monkeypatch, author="400", kind="reply")
+    await browsing.configure({"top_level_auto_publish": True})
+    before = browsing.store.get("browsing_policy")
+    job = queued(browsing)
+    now = time.time()
+    browsing.sends.record_visibility_outcome("100", "self_only", intent_id="a", now=now)
+    risk = browsing.sends.record_visibility_outcome("100", "not_visible", intent_id="b", now=now + 1)
+    restarted = OperationsControl(browsing.store)
+    assert restarted.comments_cooldown_until("100") == risk["cooldown_until"]
+    assert browsing.store.get("browsing_policy") == before
+    assert not restarted.comments_cooldown_until("101")
+    with pytest.raises(SendLimitReached):
+        await send_automatic(browsing, job)
+    assert not browsing.adapter.sent
+    if revoke:
+        await browsing.configure({KEY: False})
+    monkeypatch.setattr(time, "time", lambda: risk["cooldown_until"] + 1)
+    assert not browsing.sends.visibility_risk_status("100")["active"]
+    assert await send_automatic(browsing, job)
+    assert len(browsing.adapter.sent) == int(not revoke)
+    assert browsing.base_policy()[KEY] is not revoke
+    assert browsing.base_policy()["top_level_auto_publish"]
+
+
+async def test_poll_crossing_cutoff_keeps_private_bridge_alive(browsing, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tuber_studio.core.activity import ActivityYield
+
+    await prepare(browsing, monkeypatch, action="skip")
+    runner = browsing.inbox_runner
+    private = AsyncMock(return_value={})
+    monkeypatch.setattr(runner.dm_bridge, "sync_once", private)
+
+    async def cutoff(*args):
+        monkeypatch.setattr(browsing.operations, "autonomous_window_open", lambda **kw: False)
+        raise ActivityYield("窗口结束")
+
+    monkeypatch.setattr("tuber_studio.operations.inbox.comment_events.run_interactions", cutoff)
+    await runner.poll_notifications_once()
+    private.assert_awaited_once()
+    assert (await runner.activity_feed.sync_once())["reason"] == "outside_window"

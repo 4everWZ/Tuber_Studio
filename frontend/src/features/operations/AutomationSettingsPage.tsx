@@ -380,7 +380,7 @@ export function AutomationSettingsPage() {
               unsupported: "网关未开启按需启停",
               unavailable: "申请失败，等待重试",
             }[status.text_lease]}</p>}
-            <p className="hint">窗外保留来信与回执，继续处理获准的号主互动与到期约定。未提交的自主稿留待复核。工坊结束保活后，其他应用仍可使用推理服务。</p>
+            <p className="hint">公开互动只在窗口内读取和回应，包括号主的 @。窗外按原权限处理私聊、到期约定和回执核对。未提交的自主稿留待复核。工坊结束保活后，其他应用仍可使用推理服务。</p>
             <label><input type="checkbox" checked={autonomousWindow.enabled} onChange={(e) => {
               setAutonomousWindow({ ...autonomousWindow, enabled: e.target.checked }); setRoundDirty(true);
             }} /> 启用每日运营窗口</label>

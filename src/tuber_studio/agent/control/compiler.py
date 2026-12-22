@@ -47,8 +47,6 @@ _T2_FALLBACK_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (re.compile(r"记忆总开关|长期记忆.{0,4}开关|(?:开启|关闭|禁用|启用)长期记忆", re.I), "system", "system.memory_master_switch"),
     (re.compile(r"历史引用.{0,4}开关|私聊历史.{0,4}开关|(?:开启|关闭|禁用|启用)历史引用", re.I), "system", "system.history_master_switch"),
     (re.compile(r"自动.{0,3}(?:发评|发主评|主评)|top_level_auto_publish", re.I), "operations", "browsing.top_level_auto_publish"),
-    (re.compile(r"owner_mention_auto_publish|(?:号主|我).{0,8}[@＠].{0,10}自动回|自动回.{0,8}号主.{0,4}(?:[@＠]|提及)", re.I),
-     "operations", "browsing.owner_mention_auto_publish"),
     (re.compile(r"自动.{0,3}(?:回复评论|跟帖|回评)|reply_auto_publish", re.I), "operations", "browsing.reply_auto_publish"),
     (re.compile(r"自动.{0,3}(?:点?赞评论|评论点赞)|comment_like_auto_publish", re.I), "operations", "browsing.comment_like_auto_publish"),
     (re.compile(r"自动.{0,3}(?:给视频点赞|视频点赞)|video_like_auto_publish", re.I), "operations", "browsing.video_like_auto_publish"),

@@ -45,7 +45,7 @@ async def test_off_window_allows_read_and_owner_but_not_autonomous_write(store, 
         async with control.automatic_work(**options) as admitted:
             assert admitted
     args = dict(automatic=True, account_id="100", character=character, epoch=control.policy()["epoch"])
-    for channel, recipient in (("dynamics", "777"), ("messages", "123"), ("comments", "123")):
+    for channel, recipient in (("dynamics", "777"), ("messages", "123"), ("comments", "123"), ("comments", "777")):
         with pytest.raises(ValueError, match="每日自主运营窗口"):
             control.assert_allowed(channel=channel, recipient=recipient, **args)
     control.assert_allowed(channel="messages", recipient="777", **args)

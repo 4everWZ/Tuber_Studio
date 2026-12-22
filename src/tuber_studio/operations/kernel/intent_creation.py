@@ -29,7 +29,6 @@ class IntentCreationMixin:
         *,
         transaction_owned=False,
         source_pipeline=None,
-        owner_mention=False,
     ):
         store = self.browsing.store
         delegated = bool(target.get("delegation_id"))
@@ -125,10 +124,6 @@ class IntentCreationMixin:
             if kind in _COMMENT_KINDS
             else None
         )
-        target.pop("owner_mention_reply", None)
-        if owner_mention and kind == "reply_public" and source_pipeline == "inbox":
-            target["owner_mention_reply"] = str(row["account_id"])
-        candidate = row | {"kind": kind, "target": target, "source_pipeline": source_pipeline}
         auto = (
             not row["preview"]
             and not delegated
@@ -137,7 +132,7 @@ class IntentCreationMixin:
             and not target.get("pending_mentions")
             and self.browsing.operations.policy()["enabled"]
             and self.browsing.operations.policy()["epoch"] == row["epoch"]
-            and self.automatic_allowed(candidate, self.browsing.effective())
+            and self._action_allowed(kind, self.browsing.effective())
             and not generation_requires_review(self.browsing.store, getattr(response, "_generation_id", None))
         )
         pipeline = infer_round_pipeline(

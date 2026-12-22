@@ -85,7 +85,6 @@ class BrowsingPolicy(StrictModel):
     top_level_auto_publish: bool = False
     reply_enabled: bool = False
     reply_auto_publish: bool = False
-    owner_mention_auto_publish: bool = False
     comment_like_enabled: bool = False
     comment_like_auto_publish: bool = False
     comment_dislike_enabled: bool = False
@@ -112,7 +111,6 @@ class BrowsingPolicy(StrictModel):
     daily_watch_limit: int = Field(default=0, ge=0)
     business_timezone: str = "Asia/Taipei"
     autonomous_window: AutonomousWindow = Field(default_factory=AutonomousWindow)
-    auto_downgrade_on_error: bool = True
     mentions_enabled: bool = False
     mention_reply_enabled: bool = False
     replies_enabled: bool = False

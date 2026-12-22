@@ -377,7 +377,7 @@ async def send_automatic(svc, item):
         if (
             candidate
             and candidate["status"] == "pending_review"
-            and svc.publication.automatic_allowed(candidate, svc.effective())
+            and svc.publication._action_allowed(candidate["kind"], svc.effective())
         ):
             if (
                 item["reaction"]
@@ -472,8 +472,7 @@ def resume_publication(svc, row, intent, target):
         return
     direct = bool(row["config"].get("interaction_only") or intent.get("source_pipeline") == "inbox")
     with svc.comment_admission.slot(
-        row, intent["kind"], target.get("bvid"), target.get("recipient"), direct=direct,
-        owner_mention=bool(target.get("owner_mention_reply")),
+        row, intent["kind"], target.get("bvid"), target.get("recipient"), direct=direct
     ) as blocked:
         if blocked:
             raise blocked

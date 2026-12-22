@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 from contextvars import ContextVar
 
+from ...core.activity import ActivityYield
 from ...core.turns import operation_checkpoint
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
 from . import comment_events as inbox_comment_events
@@ -14,7 +15,7 @@ INBOX_RUNNER_ACTIVE: ContextVar[bool] = ContextVar("inbox_runner_active", defaul
 
 
 class InboxRunner:
-    """Independent background coordinator driving Pipeline B (survives Discovery 412 & standalone 24h runs)."""
+    """Coordinate windowed public interaction and independently authorized private messages."""
 
     def __init__(self, browsing, *, dm_bridge: DMBridge | None = None, activity_feed: ActivityFeedCollector | None = None):
         self.browsing = browsing
@@ -66,7 +67,7 @@ class InboxRunner:
         if not browsing.account:
             return float(delay)
         try:
-            async with browsing.operations.automatic_work(receiving=True) as admitted:
+            async with browsing.operations.automatic_work() as admitted:
                 if admitted:
                     character = browsing.runtime.character
                     scope = {
@@ -85,6 +86,8 @@ class InboxRunner:
                     checkpoint = operation_checkpoint.set(verify_poll_scope)
                     try:
                         await inbox_comment_events.run_interactions(browsing, scope, {"failures": 0})
+                    except ActivityYield:
+                        pass
                     except asyncio.CancelledError:
                         if asyncio.current_task().cancelling() or not browsing.operations.draining:
                             raise
@@ -95,7 +98,9 @@ class InboxRunner:
             return float(delay)
         except Exception:
             pass
-        for sync in (self.dm_bridge.sync_once, self.activity_feed.sync_once):
+        for sync, public in ((self.dm_bridge.sync_once, False), (self.activity_feed.sync_once, True)):
+            if public and not browsing.operations.autonomous_window_open():
+                return float(delay)
             if not browsing.operations.accepting_work or not browsing.inbox_enabled() or not browsing.account:
                 return float(delay)
             try:
@@ -122,6 +127,7 @@ class InboxRunner:
         delay = max(1, browsing.effective().get("notification_interval_seconds", 60))
         if (
             not browsing.operations.accepting_work
+            or not browsing.operations.autonomous_window_open()
             or not browsing.operations.permits("interaction")
             or not browsing.inbox_enabled()
             or not browsing.account

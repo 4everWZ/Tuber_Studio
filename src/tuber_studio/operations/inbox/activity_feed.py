@@ -358,6 +358,8 @@ class ActivityFeedCollector:
 
     async def sync_once(self, *, force_unread: bool = False) -> dict[str, Any]:
         """Probe unread counts first, then sync enabled activity feeds without invoking any LLM."""
+        if not self.browsing.operations.autonomous_window_open():
+            return {"synced": False, "reason": "outside_window", "inserted": 0, "pulses": 0}
         store = self.browsing.store
         ensure_activity_feed_schema(store)
         adapter = _resolve_open_adapter(self.browsing)
@@ -372,6 +374,8 @@ class ActivityFeedCollector:
         relationships = getattr(runtime, "relationships", None) if runtime is not None else None
 
         async def read(method, *args, scope="", **kwargs):
+            if not self.browsing.operations.autonomous_window_open():
+                raise ValueError("每日自主运营窗口关闭，暂缓公开互动读取")
             if reader := getattr(self.browsing, "_read", None):
                 return await reader(
                     method, *args, pipeline="inbox", read_scope=scope, scope_account=account_id, **kwargs,

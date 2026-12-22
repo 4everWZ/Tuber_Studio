@@ -151,6 +151,8 @@ class PlatformReadGate:
             reserve_budget(identity)
         async with self.read_lock:
             await asyncio.sleep(max(0, self.last_read + self.read_interval - time.monotonic()))
+            if checkpoint:
+                checkpoint()
             if proactive_read.get() and quota_check is not None:
                 if due := quota_check():
                     raise SendLimitReached("评论小时额度已用完，读取进度已保存", due)

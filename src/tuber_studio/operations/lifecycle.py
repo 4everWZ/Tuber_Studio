@@ -20,7 +20,6 @@ from .kernel.overrides import (
     effective_illustration_policy,
     is_operation_t2_key,
 )
-from .kernel.owner_mentions import revoke_owner_mention_replies
 
 
 def base_policy(svc):
@@ -280,7 +279,10 @@ def inbox_status(svc) -> dict:
         "pending_events": pending_events,
         "dm_enabled": dm_enabled,
         "read_gate": {"allowed": receiving},
-        "processing_allowed": bool(receiving and not svc.operations.draining and svc.operations.permits("interaction")),
+        "processing_allowed": bool(
+            receiving and not svc.operations.draining and svc.operations.autonomous_window_open()
+            and svc.operations.permits("interaction")
+        ),
         "write_restriction": "reconciliation_pending" if pending else None,
     }
 
@@ -460,8 +462,6 @@ async def configure(svc, data, *, scope: ControlScope | None = None):
                 account_id=svc.account,
                 character=svc.runtime.character,
             )
-    if "owner_mention_auto_publish" in raw and not base_policy(svc)["owner_mention_auto_publish"]:
-        revoke_owner_mention_replies(svc.store)
     svc.changed.set()
     svc.interactions_changed.set()
     svc.notification_schedule.set()
@@ -633,7 +633,7 @@ async def _probe_inputs(svc, *, for_automation):
             required.add("publish_top_level")
     if config["reply_enabled"] or config["comment_like_enabled"] or config["comment_dislike_enabled"]:
         required.update(("read_public_thread", "fetch"))
-        if config["reply_auto_publish"] or config.get("owner_mention_auto_publish"):
+        if config["reply_auto_publish"]:
             required.add("publish_resource_reply")
         if config["comment_like_enabled"]:
             required.add("like_comment")
@@ -658,7 +658,7 @@ async def _probe_inputs(svc, *, for_automation):
             ("mention", config["mentions_enabled"]),
             ("reply", config["replies_enabled"]),
         ):
-            if enabled:
+            if enabled and (not for_automation or svc.operations.autonomous_window_open()):
                 try:
                     page = await svc._read(svc.adapter.notifications, kind, None)
                     if str(page["account_id"]) != svc.account:

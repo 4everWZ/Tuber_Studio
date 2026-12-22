@@ -20,8 +20,11 @@ def arrival(browsing):
     async def read_thread(event):
         result = await fetch(event)
         return result | {"items": [
-            {"comment_id": "501", "thread_id": "501", "platform_user_id": "100", "content": "这组实验有意思。"},
-            {"comment_id": "502", "thread_id": "501", "platform_user_id": "300", "parent_comment_id": "501",
+            # A reply to our nested comment keeps the video eligible for its first main comment.
+            {"comment_id": "501", "thread_id": "501", "platform_user_id": "200", "content": "补一个实验。"},
+            {"comment_id": "503", "thread_id": "501", "platform_user_id": "100", "parent_comment_id": "501",
+             "content": "这组实验有意思。"},
+            {"comment_id": "502", "thread_id": "501", "platform_user_id": "300", "parent_comment_id": "503",
              "content": result["source"]["text"]},
         ]}
 
@@ -386,7 +389,7 @@ async def test_video_round_waits_for_handoff_preparation_until_deferred(browsing
     assert browsing.store.one("SELECT status FROM dm_drafts WHERE id=?", (draft_id,))["status"] == "queued"
 
 
-async def test_consecutive_invisible_comments_arm_30m_cooldown_and_auto_downgrade(browsing):
+async def test_consecutive_invisible_comments_only_pause_30m_without_changing_policy(browsing):
     from tuber_studio.core.errors import platform_recovery_condition
 
     for code in (-352, -412, -509, 12014, 12015):
@@ -398,7 +401,6 @@ async def test_consecutive_invisible_comments_arm_30m_cooldown_and_auto_downgrad
             "top_level_auto_publish": True,
             "reply_enabled": True,
             "reply_auto_publish": True,
-            "auto_downgrade_on_error": True,
         }
     )
     now = 2_000_000.0
@@ -412,11 +414,11 @@ async def test_consecutive_invisible_comments_arm_30m_cooldown_and_auto_downgrad
 
     second = browsing.sends.record_visibility_outcome("100", "shadow_deleted", intent_id="i-2", bvid=BV, now=now + 10)
     assert second is not None and second["streak"] == 2 and second["active"] is True
-    assert second["downgraded"] is True
+    assert "downgraded" not in second and "降级" not in second["reason"]
     assert second["cooldown_until"] == now + 10 + 1800
     assert browsing.sends.comments_cooldown_until("100") == now + 10 + 1800
-    assert browsing.policy()["top_level_auto_publish"] is False
-    assert browsing.policy()["reply_auto_publish"] is False
+    assert browsing.policy()["top_level_auto_publish"] is True
+    assert browsing.policy()["reply_auto_publish"] is True
 
     late = browsing.sends.record_visibility_outcome("100", "shadow_deleted", intent_id="i-2", now=now + 180)
     assert late["streak"] == 2

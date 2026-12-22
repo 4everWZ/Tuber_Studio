@@ -85,17 +85,21 @@ def check_window(origin, token):
                 expect(toggle).to_be_enabled()
                 expect(toggle).to_be_checked(checked=enabled)
 
-            def toggle_owner_reply(enabled):
-                toggle = editor.get_by_label("号主用主账号在评论里 @ 我时，允许我自行回复", exact=True)
-                expect(toggle).to_be_checked(checked=not enabled)
-                with editor.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PUT") as result:
-                    toggle.click()
-                assert result.value.ok, result.value.text()
-                updated = result.value.json()
-                assert updated["settings"]["owner_mention_auto_publish"] is enabled
-                assert not updated["settings"]["reply_auto_publish"] and not updated["policy"]["enabled"]
-                editor.reload()
-                expect(toggle).to_be_checked(checked=enabled)
+            def set_publication(auto):
+                expect(editor.get_by_label("号主用主账号在评论里 @ 我时，允许我自行回复")).to_have_count(0)
+                for name, field in (("matrix_top_level", "top_level"), ("matrix_reply", "reply")):
+                    mode = 2 if auto else 0
+                    toggle = editor.locator(f'input[name="{name}"][value="{mode}"]')
+                    with editor.expect_response(lambda r: r.url.endswith(SETTINGS) and r.request.method == "PUT") as result:
+                        toggle.click()
+                    assert result.value.ok, result.value.text()
+                    updated = result.value.json()
+                    assert updated["settings"][field + "_auto_publish"] is auto
+                    assert "owner_mention_auto_publish" not in updated["settings"]
+                    assert not updated["policy"]["enabled"]
+                    expect(toggle).to_be_checked()
+                    editor.reload()
+                    expect(toggle).to_be_checked()
 
             def query_chat(expected):
                 chat.goto(origin + "/#chat")
@@ -118,8 +122,10 @@ def check_window(origin, token):
                 restricted = context.request.get(origin + "/api/v1/control/t2-approvals",
                                                  headers={"authorization": "Bearer " + token})
                 assert restricted.ok, restricted.text()
-                (switch,) = [entry for entry in restricted.json()["allowed_targets"] if entry["target"] == key]
-                assert switch["current"] is (expected == CHANGED) and switch["risk_tier"] == "T2"
+                switches = {entry["target"]: entry for entry in restricted.json()["allowed_targets"]}
+                assert key not in switches
+                for name in ("browsing.top_level_auto_publish", "browsing.reply_auto_publish"):
+                    assert switches[name]["current"] is (expected == CHANGED) and switches[name]["risk_tier"] == "T2"
                 assert receipt["values"]["browsing.public_owner_mentions_enabled"] is (expected == CHANGED)
                 expect(chat.get_by_text(received["reply_text"], exact=True).last).to_be_visible()
                 chat.goto(origin + "/#automation-settings")
@@ -129,11 +135,11 @@ def check_window(origin, token):
             check_form(DEFAULT)
             save(CHANGED)
             toggle_public_share(True)
-            toggle_owner_reply(True)
+            set_publication(True)
             query_chat(CHANGED)
             save(DEFAULT)
+            set_publication(False)
             toggle_public_share(False)
-            toggle_owner_reply(False)
             query_chat(DEFAULT)
             editor.goto("about:blank")
         finally:
@@ -153,7 +159,7 @@ def test_autonomous_window_browser_roundtrip(settings, monkeypatch):
 
     def verify(runtime):
         assert runtime.browsing.base_policy()["autonomous_window"] == DEFAULT
-        assert runtime.browsing.base_policy()["owner_mention_auto_publish"] is False
+        assert "owner_mention_auto_publish" not in runtime.browsing.base_policy()
         assert not runtime.operations.policy()["enabled"]
 
     run_schedule_studio(settings, monkeypatch, check_window, prepare=prepare, verify=verify)

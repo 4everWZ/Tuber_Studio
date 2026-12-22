@@ -22,7 +22,6 @@ from .delegation import SingleUseGrant, install_delegations
 from .draft_governance import protect_draft
 from .feedback import FeedbackPublication, PublicationContext
 from .intent_creation import _COMMENT_KINDS, IntentCreationMixin
-from .owner_mentions import owner_mention_allowed
 from .public_expression import reserve_expression
 from .quotas import send_coin_with_quota
 from .sends import current_send
@@ -285,11 +284,6 @@ class IntentPublisher(IntentCreationMixin):
         }.get(kind)
         return bool(keys and all(config.get(key, False) for key in keys))
 
-    def automatic_allowed(self, row, config):
-        if "owner_mention_reply" in row["target"]:
-            return owner_mention_allowed(row, config, self.browsing.runtime.character)
-        return self._action_allowed(row["kind"], config)
-
     def _intent_materials(self, row):
         return [self.browsing.evidence.load(key, allow_expired=True) for key in row["material_keys"]]
 
@@ -339,7 +333,7 @@ class IntentPublisher(IntentCreationMixin):
             if self._publication_binding(fresh, character, [item["metadata"] for item in current]) != binding:
                 raise ValueError("恢复期间原始视频或互动已变化")
             policy = self.browsing.effective()
-            if automatic and not (self.automatic_allowed(fresh, policy) and fresh["auto_authorized"]):
+            if automatic and not (self._action_allowed(fresh["kind"], policy) and fresh["auto_authorized"]):
                 raise ValueError("自动回应授权已停止")
             self.browsing.operations.assert_allowed(
                 automatic=automatic,
@@ -739,7 +733,7 @@ class IntentPublisher(IntentCreationMixin):
                 if grant is not None:
                     grant.verify(self.browsing, fresh)
                 self.browsing.sends.assert_approval("browsing", identity, fresh, payload)
-                if automatic and not (fresh["auto_authorized"] and self.automatic_allowed(fresh, self.browsing.effective())):
+                if automatic and not (fresh["auto_authorized"] and self._action_allowed(fresh["kind"], self.browsing.effective())):
                     raise ValueError("自动回应授权已停止")
                 if is_like and not self.browsing.effective().get("comment_like_enabled"):
                     raise ValueError("评论点赞授权已关闭")

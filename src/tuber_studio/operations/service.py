@@ -376,7 +376,7 @@ class OperationsService:
                 return {"id": existing["id"], "status": existing["status"], "reused": True, "preview": True}
         if automatic and not self.operations.accepting_work:
             raise ValueError("请先启动自主运营")
-        if automatic and not interaction_only and not notifications_only and not self.operations.autonomous_window_open():
+        if automatic and not self.operations.autonomous_window_open():
             return {"status": "deferred", "reason": "每日自主运营窗口尚未开启"}
         if interaction_only:
             if not automatic or not self.operations.policy()["enabled"] or not self.account:
@@ -528,7 +528,7 @@ class OperationsService:
             raise asyncio.CancelledError("自主运营收尾，保留当前进度")
         if not row["preview"]:
             config = row["config"]
-            if not self.operations.autonomous_window_open() and not config.get("interaction_only"):
+            if not self.operations.autonomous_window_open():
                 raise ActivityYield("每日自主运营窗口结束，保留进度")
             if config.get("interaction_only") and not self.operations.permits("interaction"):
                 raise ActivityYield("互动已让出，保留收件")
@@ -777,6 +777,8 @@ class OperationsService:
         return await self._read(method, kind, cursor, pipeline="inbox", read_scope=kind)
 
     async def sync_notifications(self, row=None):
+        if row:
+            self.check_step(row)
         return await self.notifications.sync(
             row["account_id"] if row else self.account,
             row["config"] if row else self.configured(),

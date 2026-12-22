@@ -94,6 +94,25 @@ AUTOMATIC_SWITCHES = {
 PIPELINE_SCHEMA_VERSION = 2
 
 
+def retire_comment_policy_fields(store):
+    """Remove obsolete settings, never infer broad publishing rights from old exceptions."""
+    saved = store.get("browsing_policy")
+    retired = {"owner_mention_auto_publish", "auto_downgrade_on_error"}
+    if not isinstance(saved, dict) or retired.isdisjoint(saved):
+        return
+    with store.db as db:
+        db.execute("UPDATE kv SET value=json_remove(value,'$.owner_mention_auto_publish',"
+                   "'$.auto_downgrade_on_error') WHERE key='browsing_policy'")
+        if "owner_mention_auto_publish" in saved and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='browsing_intents'"
+        ).fetchone():
+            db.execute(
+                "UPDATE browsing_intents SET auto_authorized=0 "
+                "WHERE kind='reply_public' AND status='pending_review' AND auto_authorized=1 "
+                "AND json_extract(target,'$.owner_mention_reply') IS NOT NULL"
+            )
+
+
 def migrate_operations_pipeline_v2(store) -> bool:
     """Losslessly upgrade legacy single-switch KV/DB state to v2 dual-pipeline defaults.
 
@@ -185,6 +204,7 @@ class OperationsControl:
                 store.set("operations_policy", policy)
             if review.get("state") in {"starting", "running"}:
                 store.set("browsing_review_session", review | {"state": "paused", "paused_at": time.time()})
+        retire_comment_policy_fields(store)
         migrate_operations_pipeline_v2(store)
 
     @property
@@ -382,14 +402,23 @@ class OperationsControl:
             raise ValueError("定时视频的角色版本已变化")
         return policy
 
+    def comments_cooldown_until(self, account):
+        if not account:
+            return 0.0
+        try:
+            return float(self.store.get(f"operation_comments_resume:{account}", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
     def assert_allowed(self, *, automatic, channel, account_id, character, epoch=None, recipient=None,
                        verified_owner_contact=False):
         self.assert_review_writable(account_id)
         if automatic and not self.autonomous_window_open() and not (
-            (channel == "messages" and verified_owner_contact)
-            or (channel in {"comments", "messages"} and str(recipient or "") in owner_uids(character))
+            channel == "messages" and (verified_owner_contact or str(recipient or "") in owner_uids(character))
         ):
             raise ValueError("当前不在每日自主运营窗口，保留草稿")
+        if automatic and channel == "comments" and (due := self.comments_cooldown_until(account_id)) > time.time():
+            raise SendLimitReached("评论临时暂停，保留草稿", due)
         if automatic and self.agenda:
             # Both discovery and direct interaction can produce public comments.
             permitted = self.permits("exploration") if channel == "dynamics" else self.permits("interaction")

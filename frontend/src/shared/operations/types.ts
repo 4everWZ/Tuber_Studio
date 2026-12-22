@@ -182,7 +182,6 @@ export interface AutomationPolicySettings {
   top_level_auto_publish?: boolean;
   reply_enabled?: boolean;
   reply_auto_publish?: boolean;
-  owner_mention_auto_publish?: boolean;
   comment_like_enabled?: boolean;
   comment_like_auto_publish?: boolean;
   comment_dislike_enabled?: boolean;

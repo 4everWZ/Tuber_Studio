@@ -12,13 +12,11 @@ class CommentAdmission:
     def __init__(self, browsing):
         self.browsing = browsing
 
-    def requires_slot(self, row, kind, *, owner_mention=False):
-        return not row["preview"] and (
-            (kind == "reply_public" and owner_mention) or self.browsing.publication._action_allowed(kind, row["config"])
-        )
+    def requires_slot(self, row, kind):
+        return not row["preview"] and self.browsing.publication._action_allowed(kind, row["config"])
 
-    def review_reply_limit_reached(self, row, bvid, *, owner_mention=False):
-        return not self.requires_slot(row, "reply_public", owner_mention=owner_mention) and self.browsing.repo.video_reply_limit_reached(
+    def review_reply_limit_reached(self, row, bvid):
+        return not self.requires_slot(row, "reply_public") and self.browsing.repo.video_reply_limit_reached(
             row, bvid, include_drafts=True
         )
 
@@ -37,9 +35,8 @@ class CommentAdmission:
         )
 
     @contextmanager
-    def slot(self, row, kind, bvid=None, recipient="", *, direct=None, exempt_recipient_cooldown=None,
-             owner_mention=False):
-        if not self.requires_slot(row, kind, owner_mention=owner_mention):
+    def slot(self, row, kind, bvid=None, recipient="", *, direct=None, exempt_recipient_cooldown=None):
+        if not self.requires_slot(row, kind):
             yield None
             return
         if exempt_recipient_cooldown is None and recipient:

@@ -495,9 +495,8 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
         threshold: 2,
         active: true,
         cooldown_until: futureCooldown,
-        downgraded: true,
         last_status: "shadow_deleted",
-        reason: "连续 2 条评论未公开可见（最近：疑似被吞），已暂停评论发送 30 分钟并降级为人工审核",
+        reason: "连续 2 条评论未公开可见（最近：疑似被吞），已暂停评论发送 30 分钟",
       },
     });
 
@@ -521,7 +520,8 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
     const alert = container.querySelector('[data-visibility-risk-alert="active"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain("发评风控保护已触发");
-    expect(alert?.textContent).toContain("已自动降级为人工审核模式");
+    expect(alert?.textContent).toContain("发布权限不变");
+    expect(alert?.textContent).not.toContain("降级");
     expect(container.querySelector('[data-comment-cooldown="active"]')).not.toBeNull();
     expect(screen.getAllByText("发评风控暂停").length).toBeGreaterThanOrEqual(2);
   });
@@ -530,7 +530,7 @@ describe("Stage2PipelineCards & AutomationDashboardPage", () => {
     const { container } = render(
       <Stage2PipelineCards
         status={makeStatus({ visibility_risk: {
-          streak: 4, threshold: 2, active: false, cooldown_until: null, downgraded: false,
+          streak: 4, threshold: 2, active: false, cooldown_until: null,
           last_status: "self_only", reason: "此前 4 条评论未公开可见，评论冷却已结束",
         } })}
         account={null} discovery={null} quotas={makeQuotas()} inboxRecords={{ items: [] }} claims={[]}

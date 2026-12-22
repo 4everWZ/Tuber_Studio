@@ -53,7 +53,6 @@ export interface VisibilityRiskStatus {
   threshold: number;
   active: boolean;
   cooldown_until?: number | null;
-  downgraded?: boolean;
   last_status?: string | null;
   last_intent_id?: string | null;
   last_bvid?: string | null;

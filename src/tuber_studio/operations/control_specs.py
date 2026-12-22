@@ -217,7 +217,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     )
     add_model(
         "browsing.autonomous_window", "每日自主运营窗口", BrowsingPolicy, "autonomous_window",
-        description="每日按时区开启自主运营，窗外仅收集消息、核对回执及处理绑定号主互动",
+        description="每日按时区开启自主运营，公开互动仅在窗内读取与回应，私聊、约定及回执核对各按原权限执行",
         risk_tier="T1", allowed_scopes=_PERSISTENT_ONLY,
     )
     specs.append(
@@ -362,7 +362,6 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
         ("max_replies_per_video", "单视频最大回复数", "单个视频允许回复的最大次数，0 表示不限"),
         ("daily_watch_limit", "每日观看视频上限", "每日自动观看视频数量上限，0 表示不限"),
         ("business_timezone", "运营业务时区", "统计每日额度与排班窗口的 IANA 时区"),
-        ("auto_downgrade_on_error", "风控异常自动降级审核", "触发风控或不可见风险时自动降级为人工审核"),
         ("mentions_enabled", "艾特提及监控开关", "是否监控并接收 @ 提及通知"),
         ("mention_reply_enabled", "公开提及回应开关", "是否允许回应 @ 提及内容"),
         ("replies_enabled", "评论回复通知监控开关", "是否监控并接收评论区回复通知"),
@@ -424,7 +423,6 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     for field_name, title in (
         ("top_level_auto_publish", "视频主评自动发布"),
         ("reply_auto_publish", "楼内回复自动发布"),
-        ("owner_mention_auto_publish", "号主用主账号在评论中 @ 我时允许自动回复"),
         ("comment_like_auto_publish", "评论点赞自动执行"),
         ("comment_dislike_auto_publish", "评论点踩自动执行"),
         ("video_like_auto_publish", "视频点赞自动执行"),

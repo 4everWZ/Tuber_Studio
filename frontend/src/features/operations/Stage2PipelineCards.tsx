@@ -317,7 +317,7 @@ export function Stage2PipelineCards({
           {commentCooldownActive && commentCooldownUntil
             ? `（预计 ${new Date(commentCooldownUntil * 1000).toLocaleString("zh-CN")} 恢复评论发送）`
             : ""}
-          {visibilityRisk?.downgraded ? " · 已自动降级为人工审核模式" : ""}
+          {visibilityRisk?.active ? " · 发布权限不变，到期后按届时权限和运营时段执行" : ""}
         </div>
       )}
       <div className={styles.pipelineGrid}>
@@ -380,7 +380,7 @@ export function Stage2PipelineCards({
               <StatusPill label={`待审核 ${inboxPendingReview}`} tone="amber" />
             )}
             {inboxState?.read_gate?.allowed && (
-              <StatusPill label={inboxState.processing_allowed ? "可处理互动" : "只收件"} tone="neutral" />
+              <StatusPill label={status?.autonomous_window?.open === false ? "公开互动等待开窗" : inboxState.processing_allowed ? "可处理互动" : "只收件"} tone="neutral" />
             )}
             {inboxState?.write_restriction === "reconciliation_pending" && (
               <StatusPill label="相关回复待核对" tone="amber" />

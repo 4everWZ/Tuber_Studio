@@ -24,7 +24,6 @@ from ...core.store import dump
 from ...infra.inference.providers import public_error
 from .control import COMMENT_WRITE_FILTER, REACTION_CHANNELS
 from .delivery_faults import DeliveryFaults
-from .owner_mentions import revoke_owner_mention_replies
 from .quotas import DailyReplyLimitReached, publication_time
 from .receipt_checks import ReconciliationPending
 from .send_rejections import is_unavailable_read_error, mark_intent_source_unavailable
@@ -131,13 +130,7 @@ class OperationSends:
         return item["channel"] == "comments" or (item["channel"] == "browsing" and not item["reaction"])
 
     def comments_cooldown_until(self, account):
-        if not account:
-            return 0.0
-        value = self.store.get(f"operation_comments_resume:{account}", 0)
-        try:
-            return float(value or 0)
-        except (TypeError, ValueError):
-            return 0.0
+        return self.control.comments_cooldown_until(account)
 
     def comments_pacing_until(self, account):
         if not account:
@@ -291,10 +284,11 @@ class OperationSends:
         except (TypeError, ValueError):
             cooldown_until = None
         cooldown_active = bool(cooldown_until and cooldown_until > current)
-        downgraded = bool(saved.get("downgraded", False))
-        if streak <= 0 and not cooldown_active and not downgraded:
+        if streak <= 0 and not cooldown_active:
             return None
         reason = saved.get("reason") or ""
+        if cooldown_active:
+            reason = f"连续 {streak} 条评论未公开可见，评论发送暂时暂停"
         if cooldown_until and not cooldown_active and (saved.get("last_publication_at") or 0) < cooldown_until:
             reason = f"此前 {streak} 条评论未公开可见，评论冷却已结束"
         return {
@@ -303,7 +297,6 @@ class OperationSends:
             "threshold": int(saved.get("threshold") or VISIBILITY_RISK_THRESHOLD),
             "active": cooldown_active,
             "cooldown_until": cooldown_until if cooldown_active else None,
-            "downgraded": downgraded,
             "last_status": saved.get("last_status"),
             "last_intent_id": saved.get("last_intent_id"),
             "last_bvid": saved.get("last_bvid"),
@@ -353,7 +346,6 @@ class OperationSends:
         if intent_id:
             recent_ids.append(str(intent_id))
         triggered = streak >= VISIBILITY_RISK_THRESHOLD
-        downgraded = bool(prev.get("downgraded", False))
         cooldown_until = prev.get("cooldown_until")
         if not same_window and cooldown_until and float(cooldown_until) <= current:
             cooldown_until = None
@@ -361,19 +353,6 @@ class OperationSends:
             due = max(self.comments_cooldown_until(account), current + VISIBILITY_RISK_COOLDOWN_SECONDS)
             self.store.set(f"operation_comments_resume:{account}", due)
             cooldown_until = due
-            browsing_policy = self.store.get("browsing_policy") or {}
-            if isinstance(browsing_policy, dict) and browsing_policy.get("auto_downgrade_on_error", True):
-                if any(browsing_policy.get(key) for key in (
-                    "top_level_auto_publish", "reply_auto_publish", "owner_mention_auto_publish",
-                )):
-                    updated_policy = browsing_policy | {
-                        "top_level_auto_publish": False,
-                        "reply_auto_publish": False,
-                        "owner_mention_auto_publish": False,
-                    }
-                    self.store.set("browsing_policy", updated_policy)
-                    revoke_owner_mention_replies(self.store)
-                    downgraded = True
             self.changed.set()
         status_label = {
             "self_only": "仅自己可见",
@@ -382,7 +361,6 @@ class OperationSends:
         }.get(status, status)
         reason = (
             f"连续 {streak} 条评论未公开可见（最近：{status_label}），已暂停评论发送 30 分钟"
-            + ("并降级为人工审核" if downgraded else "")
             if triggered
             else f"检测到评论未公开可见（{status_label}，连续 {streak}/{VISIBILITY_RISK_THRESHOLD} 次）"
         )
@@ -392,7 +370,6 @@ class OperationSends:
             "threshold": VISIBILITY_RISK_THRESHOLD,
             "active": triggered or (bool(cooldown_until) and float(cooldown_until) > current),
             "cooldown_until": cooldown_until,
-            "downgraded": downgraded,
             "last_status": status,
             "last_intent_id": str(intent_id) if intent_id is not None else prev.get("last_intent_id"),
             "last_bvid": bvid or prev.get("last_bvid"),
@@ -670,11 +647,6 @@ class OperationSends:
             row = self.store.one("SELECT platform_user_id AS recipient, source_kind FROM dm_drafts WHERE id=?", (item["source_id"],))
             if not row or row["source_kind"] != "message":
                 return False
-        elif item["channel"] == "browsing":
-            row = self.store.one(
-                "SELECT json_extract(target,'$.recipient') AS recipient FROM browsing_intents "
-                "WHERE id=? AND kind='reply_public' AND source_pipeline='inbox'", (item["source_id"],)
-            )
         else:
             return False
         return bool(row and str(row["recipient"]) in owner_uids(self.store.character()))
@@ -791,6 +763,7 @@ class OperationSends:
                                         due = now + 60
                                         self.store.set(f"operation_reactions_resume:{scope[0]}", due)
                                     elif self._is_comment_head(item):
+                                        due = max(due, self.comments_cooldown_until(scope[0]))
                                         self.store.set(f"operation_comments_resume:{scope[0]}", due)
                                     self._defer(item, error, due, "rate_limit" if item["approval"] else "wait")
                                 elif is_terminal_target_rejection(error.code):

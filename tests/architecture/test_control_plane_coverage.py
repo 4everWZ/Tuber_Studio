@@ -134,7 +134,6 @@ _PROTECTED_TARGETS = {
     "operations": {
         "browsing.top_level_auto_publish": "BrowsingPolicy.top_level_auto_publish",
         "browsing.reply_auto_publish": "BrowsingPolicy.reply_auto_publish",
-        "browsing.owner_mention_auto_publish": "BrowsingPolicy.owner_mention_auto_publish",
         "browsing.comment_like_auto_publish": "BrowsingPolicy.comment_like_auto_publish",
         "browsing.comment_dislike_auto_publish": "BrowsingPolicy.comment_dislike_auto_publish",
         "browsing.video_like_auto_publish": "BrowsingPolicy.video_like_auto_publish",

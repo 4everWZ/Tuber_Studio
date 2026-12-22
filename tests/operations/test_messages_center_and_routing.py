@@ -184,6 +184,7 @@ async def test_activity_collector_unread_probe_milestones_and_messages_center(st
     )
     browsing_stub = SimpleNamespace(
         store=store,
+        operations=SimpleNamespace(autonomous_window_open=lambda: True),
         adapter=_AdapterStub(),
         account="10001",
         runtime=runtime_stub,
@@ -618,6 +619,7 @@ async def test_messages_center_and_sync_work_when_ops_off_and_browsing_adapter_c
     )
     browsing_stub = SimpleNamespace(
         store=store,
+        operations=SimpleNamespace(autonomous_window_open=lambda: True),
         adapter=closed_adapter,
         account="",
         bilibili_account=bilibili_account,
