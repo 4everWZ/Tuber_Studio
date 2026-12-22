@@ -111,6 +111,10 @@ UC-04：读取／导入指定视频评论 → 受限批次清洗、归类／聚�
 
 comments保存thread_id／parent_comment_id；B站root标识楼、parent标识目标评论，顶层自身comment_id作楼ID，导入可映射两字段，旧顶层行回填自身ID。只读取公开返回中已有的楼内预览，不声称已抓完全部楼内分页。压缩与占用查询须指定单楼；旧整视频窗口保留但不混入新楼。楼内发布使用对应root和parent，不能改成另一个回复对象。
 
+号主登录角色账号手动发评后，工坊在浏览、收件或核验时看到的公开原话进入同账号、同角色、同资源和同楼的时间线。没有角色发送回执时只标记「同账号发言，执笔人未确认」，可以承接话题，不据此推断角色经历、号主身份或授权。未读到的站外发言不会自动出现。公开评论工作台导入也按真实 UID 区分同账号与同名观众。
+
+长楼的 16 条上下文优先保留根评、当前目标和核实过的父评链，再补近期对话。当前页缺少直接父评时，可按已核实的父评 ID 找回此前观察到的同账号原话，留作背景，不充当本次重读的引用。已直接答复的原评不重复生成或发送，新的追问按其自身目标判断。同一视频曾读到未关联角色回执的本账号主评时，回访即使翻至其他页也保留该记录，主评需先核对原楼。
+
 楼内历史用真实作者 UID 标明说话人（`operations/channels/comments/timeline.py` 按传入 `character_name`，默认「当前角色」，不硬编码单一 OC），缺少真实父评关系时保留未知。`bind_response_actors()`（`operations/kernel/inputs.py`）通过对比 `video_source` / `dynamic_source` 的真实 `owner_uid` 与 `self_actor.account_uid` 显式计算 `channel_ownership`（`self_channel` \| `other_creator` \| `unknown`），并在 `actor_roles["self_account"]` 中注入当前角色卡的动态 `aliases`；`fork_comment_floor_branch()`（`persona/context/tree.py`）据此结合 `video_author.is_self`（严格区分自家频道 `self_channel` 与第三方作者 `other_creator`）和 `conversation_nature`（`direct_interaction_with_self` / `third_party_dialogue` / `general_public_comment`）生成角色无关的楼层引导，避免在第三方频道将催更或常见热词误认作对本账号的发言。角色发过的视频主评和楼内回复按本账号、角色和有效发送回执进入自身发言，同账号中未关联角色回执的原话保留其账号归属。
 
 自动回复先读当前原评、楼内关系和该评论的附件。回复引用必须包含当前原评。视频标题、字幕和画面按当前原话的需要补查，模型须指出要核查的原句。已核验的视频来源以独立的分 P、时码和材料类型提供。公开技术问题缺资料时，当前角色可以按原话搜索或打开已知网页。视频作者给出的、与问题术语相符的项目链接可随搜索打开，后续生成使用实际读到的正文和网址。网页取材失败后产生的回复保留供审核。账号身份变化触发重写时，视频材料限于原稿实际引用的片段。 [网页取材与恢复](operation-continuations.md)

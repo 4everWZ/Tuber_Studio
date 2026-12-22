@@ -364,7 +364,9 @@ async def check_queue_source(browsing, channel, row):
                 return "source_changed"
             return "ready"
         thread = await browsing.publication._verify_reply_source(target, account)
-    return "operator_replied" if operator_reply(thread.get("items", []), target, account) else "ready"
+    matched = operator_reply(thread.get("items", []), target, account,
+                             store=browsing.store, character_id=row["character_id"])
+    return "operator_replied" if matched else "ready"
 
 
 async def review_queue_selection(browsing, selection, action):

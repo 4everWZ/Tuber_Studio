@@ -170,7 +170,8 @@ async def test_automatic_publish_refreshes_comment_profile_and_honors_new_diagno
     comments.account.credentials = {"sessdata": "test-session", "csrf": "test-csrf"}
     state = {"platform": "bilibili", "account_uid": "injected-test-account", "account_display_name": "旧账号名", "account_bio": "旧简介"}
     comments.operations.configure({"enabled": True}, account_id=state["account_uid"], character=comments.runtime.character)
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
 
     def current(character=None, account_id=None):
         return identity_snapshot(state, character or comments.runtime.character)

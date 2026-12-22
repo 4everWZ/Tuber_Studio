@@ -21,7 +21,7 @@ from ...kernel.inputs import bind_response_actors, public_interaction_context
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
 from .interaction import generate_contribution_review, public_turn
 from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
-from .timeline import comment_source, comment_thread, comment_thread_context
+from .timeline import comment_source, comment_thread, operator_reply, scoped_thread_context
 from .turns import _comment_video_material, generate_native_comment_reply, should_use_native_comment_turns
 
 
@@ -55,7 +55,9 @@ class CommentsDrafterMixin:
         actor = cached_account_actor(self.store, self.account.credentials, account_id) | {
             "character_id": character["id"], "character_name": character["name"],
         }
-        bound = bind_response_actors({"thread": comment_thread_context(source, items, target)}, actor)
+        scope = {"account_id": account_id, "character_id": character["id"]}
+        thread = scoped_thread_context(self.store, scope, source, items, target | {"bvid": row["video_id"]})
+        bound = bind_response_actors({"thread": thread}, actor)
         return {"self_actor": actor, "comment_context": bound["thread"], "actor_roles": bound["actor_roles"]}
 
     def _check_sources(self, rows, video_id, thread_id, platform):
@@ -129,6 +131,12 @@ class CommentsDrafterMixin:
         event = self._comment_event(row)
         account_id = await self.account.account_id() if self.policy()["credentials_configured"] else self.account.context_account_id()
         event["account_id"] = account_id
+        if account_id and (str(row["platform_user_id"]) == str(account_id) or operator_reply(
+            self._thread_sources(row["video_id"], row["thread_id"], row["platform"]),
+            {"bvid": row["video_id"], "root": row["thread_id"], "parent": row["comment_id"]},
+            account_id, store=self.store, character_id=character["id"],
+        )):
+            return
         if self.direct_messages:
             handoff = await self.direct_messages.route_comment(row, character, event, automatic=automatic)
             if handoff:

@@ -15,7 +15,13 @@ from ..comments.admission import (
     try_claim_discovery_target,
     verify_discovery_claims,
 )
-from ..comments.timeline import comment_thread_context, merge_continuous_comments, source_discussion
+from ..comments.timeline import (
+    comment_thread_context,
+    merge_continuous_comments,
+    operator_reply,
+    scoped_thread_context,
+    source_discussion,
+)
 
 
 class CommentDecisionMixin:
@@ -93,6 +99,9 @@ class CommentDecisionMixin:
                     if uid != author_uid or (len(body.strip()) < 2 and not attachments) or category(body, attachments) == "spam":
                         continue
                     candidate_id = candidate["comment_id"]
+                    if operator_reply(items, target | {"parent": candidate_id}, row["account_id"],
+                                      store=self.browsing.store, character_id=row["character_id"]):
+                        continue
                     key = canonical_intent("bilibili", bvid, candidate_id, row["character_id"])
                     if not self.browsing.publication.source_intent(row, key) and not self.browsing.publication.has_manual_draft(
                         row, bvid, candidate_id
@@ -105,7 +114,9 @@ class CommentDecisionMixin:
                 comment_id = str(item["comment_id"])
                 target["parent"] = comment_id
                 item_text = str(item.get("text") or item.get("content") or "")
-                thread_context = self._video_comment_context(item, items, target)
+                thread_context = scoped_thread_context(
+                    self.browsing.store, row, item, items, target, resource_author_uid=metadata.get("owner_uid"),
+                )
                 if metadata and metadata.get("owner_uid"):
                     thread_context["resource_author_uid"] = str(metadata["owner_uid"])
                 source = thread_context["source"]

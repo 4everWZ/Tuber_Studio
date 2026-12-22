@@ -61,6 +61,28 @@ async def publish(browsing, draft):
     assert result["status"] == "published"
 
 
+async def test_observed_account_root_is_context_but_never_a_character_topic(browsing, session):
+    from tuber_studio.operations.channels.comments.timeline import comment_thread, observe_thread
+    from tuber_studio.operations.kernel.comment_topics import verify_topic_copy
+
+    row, _, create = session
+    draft = create(submission(0))
+    note = {"comment_id": "700", "thread_id": "700", "platform_user_id": "100", "content": "我也试过淡盐水"}
+    with browsing.store.db:
+        observe_thread(browsing.store, row | {"preview": False}, BV, [note], via="comment_visit")
+    history = topic_history(browsing, row, BV)
+    manual, = [entry for entry in history if entry["status"] == "same_account"]
+    assert manual["text"] == note["content"] and not manual["intent_id"] and not manual["grounded"]
+    assert not can_consider_topic([manual], {"items": []}, "100")
+    assert not topic_history(browsing, row | {"character_id": "other"}, BV)
+    assert not topic_history(browsing, row | {"account_id": "101"}, BV)
+    thread = comment_thread(browsing.store, BV, "700", account_id="100", character_id=row["character_id"])
+    assert thread["comments"][0]["publication"] == "same_account"
+    with pytest.raises(ValueError, match="同账号主评"):
+        verify_topic_copy(browsing, draft)
+    assert not browsing.adapter.sent
+
+
 async def test_revisit_requires_a_tool_and_binds_the_new_topic_to_the_original_segment(browsing, session, monkeypatch):
     row, material, create = session
     first = create(submission(0))

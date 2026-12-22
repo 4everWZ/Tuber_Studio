@@ -562,7 +562,8 @@ class Comments(CommentsRepositoryMixin, CommentsScannerMixin, CommentsDrafterMix
                     row["platform_user_id"] and str(source["author_uid"]) != str(row["platform_user_id"])
                 ):
                     raise ValueError("原始评论或作者已变化，保留草稿")
-                if matched := operator_reply(thread["items"], target, account_id):
+                if matched := operator_reply(thread["items"], target, account_id,
+                                             store=self.store, character_id=row["character_id"]):
                     if submission:
                         submission.check()
                     changed = self.store.execute(

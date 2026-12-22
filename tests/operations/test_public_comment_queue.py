@@ -117,7 +117,8 @@ async def test_duplicate_notification_and_visit_share_context(browsing, monkeypa
     assert not browsing.adapter.sent
 
 
-async def test_operator_reply_is_rechecked_when_publishing_a_prepared_visit_draft(browsing, monkeypatch):
+@pytest.mark.parametrize("earlier_page", [False, True])
+async def test_operator_reply_is_rechecked_when_publishing_a_prepared_visit_draft(browsing, monkeypatch, earlier_page):
     await enable_comment_choices(browsing, monkeypatch)
     source = item("601") | {"mentions": [{"uid": "100", "name": "鱼鱼"}]}
     items = [source, item("602", uid="100", parent="999")]
@@ -134,7 +135,14 @@ async def test_operator_reply_is_rechecked_when_publishing_a_prepared_visit_draf
     await finish_comment_round(browsing)
     intent, = browsing.intents()
     browsing.review(intent["id"], "approve")
-    items.append(item("603", uid="100", parent="601"))
+    answered = item("603", uid="100", parent="601")
+    if earlier_page:
+        from tuber_studio.operations.channels.comments.timeline import observe_thread
+
+        with browsing.store.db:
+            observe_thread(browsing.store, intent, BV, [answered], via="reply")
+    else:
+        items.append(answered)
     result = await browsing.publish(intent["id"])
     assert result["status"] == "operator_replied" and result["target"]["account_reply"]["comment_id"] == "603"
     assert not browsing.adapter.sent and not browsing.store.all("SELECT * FROM account_writes")

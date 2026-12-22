@@ -18,12 +18,11 @@ from ..channels.comments.scanner import category, low_context_skip_reason
 from ..channels.comments.timeline import (
     comment_is_third_party,
     comment_source,
-    comment_thread_context,
-    confirmed_bot_comment_ids,
     observe_thread,
     operator_reply,
     read_scoped_thread,
     resource_key,
+    scoped_thread_context,
     source_discussion,
 )
 from ..channels.direct_messages.outreach import handoff_comment
@@ -329,7 +328,8 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             else thread.get("resource_author_uid"),
         )
     existing = browsing.publication.source_intent(row, canonical)
-    matched = operator_reply(items_list, target, row["account_id"])
+    scope = {"store": browsing.store, "character_id": row["character_id"]}
+    matched = operator_reply(items_list, target, row["account_id"], **scope)
     if matched and (not existing or existing["status"] != "published"):
         browsing.store.execute(
             "UPDATE browsing_events SET status='operator_replied',source_key=?,"
@@ -383,7 +383,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
             if str(item["comment_id"]) in group_ids
             and str(item.get("thread_id") or item["comment_id"]) == str(target["root"])
             and comment_source(item)["author_uid"] == str(source["author_uid"])
-            and not operator_reply(items_list, target | {"parent": item["comment_id"]}, row["account_id"])
+            and not operator_reply(items_list, target | {"parent": item["comment_id"]}, row["account_id"], **scope)
             and not browsing.publication.source_intent(
                 row, canonical_intent("bilibili", resource, item["comment_id"], row["character_id"])
             )
@@ -391,16 +391,8 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         if len(grouped) > 1:
             source_row = source_row | {"grouped_comments": grouped}
     author_uid = thread.get("resource_author_uid") or event.get("resource_author_uid")
-    confirmed_ids = confirmed_bot_comment_ids(
-        browsing.store, row.get("account_id"), row.get("character_id"), resource_key(target), target["root"]
-    )
-    discussion = comment_thread_context(
-        source_row,
-        items_list,
-        target,
-        account_id=row.get("account_id"),
-        resource_author_uid=author_uid,
-        confirmed_ids=confirmed_ids,
+    discussion = scoped_thread_context(
+        browsing.store, row, source_row, items_list, target, resource_author_uid=author_uid,
     )
     character = browsing.store.character(row["character_id"], row["character_version"])
     social_lookup = social_lookup_for_account(browsing, row["account_id"])

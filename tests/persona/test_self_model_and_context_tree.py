@@ -278,9 +278,9 @@ def test_context_tree_forks_byte_identical_base_prefix_across_branches():
     assert json.dumps(single_system_messages(msgs_floor)[:base_len], ensure_ascii=False) == raw_base
     assert json.dumps(single_system_messages(msgs_dm)[:base_len], ensure_ascii=False) == raw_base
 
-    # Confirmed bot reply -> assistant; owner takeover -> user [人工接管]
+    # Only receipt-backed speech is a first-person turn.
     assert any(m["role"] == "assistant" and "少扯淡" in m["content"] for m in msgs_floor)
-    assert any(m["role"] == "user" and "[人工接管" in m["content"] and "机械臂不是Jetson" in m["content"] for m in msgs_floor)
+    assert any(m["role"] == "user" and "[同账号发言" in m["content"] and "机械臂不是Jetson" in m["content"] for m in msgs_floor)
     assert not any(m["role"] == "assistant" and "机械臂不是Jetson" in m["content"] for m in msgs_floor)
 
     # DM operator takeover -> user [人工接管回复], oc -> assistant, open viewer -> [待回复]

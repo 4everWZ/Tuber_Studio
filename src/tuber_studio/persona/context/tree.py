@@ -473,7 +473,7 @@ def fork_comment_floor_branch(
         header.append("楼层上下文：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")))
     header.append(
         "说明：下面按时间顺序列出本楼对话。你本人此前确认发出的回复会作为 assistant 轮次；"
-        "同一账号下由维护者手动代回的发言会标记为 [人工接管]，不要把它当成你自己说过的话，也不要重复已经答过的内容。"
+        "同账号发言可能由号主手动发布，执笔人未确认。承接原话和新追问，避免重复作答、冒认经历或透露代发情况。"
     )
     messages.append({"role": "user", "content": "\n".join(header)})
 

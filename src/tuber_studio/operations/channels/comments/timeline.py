@@ -31,6 +31,7 @@ __all__ = [
     "public_discussion_url",
     "read_scoped_thread",
     "resource_key",
+    "scoped_thread_context",
     "source_discussion",
 ]
 
@@ -58,15 +59,36 @@ def comment_source(item):
     }
 
 
-def operator_reply(items, target, account):
+def _account_observation(store, account, character, resource, root, *, comment=None, parent=None):
+    if not (store and account and character and resource and _id(root) and _id(comment or parent)):
+        return None
+    if not _table(store, "browsing_comment_timeline"):
+        return None
+    column = "comment_id" if comment else "parent_comment_id"
+    return store.one(
+        "SELECT comment_id,root_id AS thread_id,parent_comment_id,author_uid AS platform_user_id,"
+        "author_name AS display_name,text,created_at FROM browsing_comment_timeline "
+        f"WHERE account_id=? AND character_id=? AND resource=? AND root_id=? AND author_uid=? AND {column}=? "
+        "ORDER BY created_at DESC,comment_id DESC LIMIT 1",
+        (str(account), character, resource, root, str(account), comment or parent),
+    )
+
+
+def operator_reply(items, target, account, *, store=None, character_id=None):
     """Only an observed same-account reply addressed directly to this source counts."""
     root, parent = str(target["root"]), str(target["parent"])
-    return next((item for item in items if (
+    match = next((item for item in items if (
         str(item.get("thread_id")) == root
         and str(item.get("parent_comment_id")) == parent
         and item.get("parent_verified") is not False
         and comment_source(item)["author_uid"] == str(account)
     )), None)
+    if match or not store:
+        return match
+    prior = _account_observation(store, account, character_id, resource_key(target), root, parent=parent)
+    if prior and not any(str(item.get("comment_id")) == prior["comment_id"] for item in items):
+        return prior
+    return None
 
 
 def confirmed_bot_comment_ids(store, account_id, character_id, resource, root_id):
@@ -79,6 +101,26 @@ def confirmed_bot_comment_ids(store, account_id, character_id, resource, root_id
         for item in _receipts(store, resource, root, account_id, character_id)
         if item.get("publication") == "confirmed"
     }
+
+
+def scoped_thread_context(store, row, item, items, target, *, resource_author_uid=None):
+    """Recover only previously observed account speech linked by a verified parent edge."""
+    account, character = row.get("account_id"), row.get("character_id")
+    resource, root = resource_key(target), str(target["root"])
+    confirmed = confirmed_bot_comment_ids(store, account, character, resource, root)
+    by_id = {str(r["comment_id"]): r for r in items
+             if r.get("comment_id") and str(r.get("thread_id") or r["comment_id"]) == root}
+    source = by_id.get(str(item["comment_id"]), item)
+    parent = _id(source.get("parent_comment_id")) if source.get("parent_verified") is not False else None
+    if parent and parent not in by_id:
+        previous = _account_observation(store, account, character, resource, root, comment=parent)
+        if previous:
+            # A remembered remark is context, never a live publication target or citation.
+            position = next((i for i, entry in enumerate(items) if entry is source), 0)
+            items = [*items[:position], previous | {"previously_observed": True}, *items[position:]]
+    return comment_thread_context(
+        item, items, target, account_id=account, resource_author_uid=resource_author_uid, confirmed_ids=confirmed,
+    )
 
 
 def comment_thread_context(
@@ -110,7 +152,7 @@ def comment_thread_context(
         if account_id and uid == str(account_id):
             if cid in confirmed_set:
                 return resolved_role_name
-            return "号主人工接管"
+            return "同账号发言（执笔人未确认）"
         if resource_author_uid and uid == str(resource_author_uid):
             return "UP主"
         return "评论者"
@@ -124,7 +166,7 @@ def comment_thread_context(
             "parent_comment_id": parent_of(row),
             "parent_verified": row.get("parent_verified", "parent_comment_id" in row or str(row["comment_id"]) == root_id),
             "mentions": list(row.get("mentions") or []),
-            "available": True,
+            "available": not row.get("previously_observed"),
         }
 
     parent_id = parent_of(actual)
@@ -133,11 +175,20 @@ def comment_thread_context(
     if len(timeline) <= 16:
         window = timeline
     else:
-        head = timeline[:1]
-        tail = [r for r in timeline[-15:] if str(r["comment_id"]) != str(head[0]["comment_id"])]
-        window = head + tail
-        if actual in timeline and all(str(r["comment_id"]) != comment_id for r in window):
-            window = window[:-1] + [actual]
+        # Keep the actual conversation path even when unrelated viewers flood the tail.
+        keep = {root_id} & by_id.keys()
+        cursor = actual
+        while cursor and len(keep) < 16:
+            cid = str(cursor["comment_id"])
+            if cid in keep:
+                break
+            keep.add(cid)
+            cursor = by_id.get(parent_of(cursor))
+        for cid in reversed(by_id):
+            if len(keep) >= 16:
+                break
+            keep.add(cid)
+        window = [row for cid, row in by_id.items() if cid in keep]
     return {
         "source": comment_source(item),
         "target": target,
@@ -148,7 +199,7 @@ def comment_thread_context(
             "is_target": str(row["comment_id"]) == comment_id,
             "speaker_role": speaker_role(row),
         } for row in window],
-        "items": timeline,
+        "items": [row for row in timeline if not row.get("previously_observed")],
         **({"grouped_comments": [present(row, str(row["comment_id"])) for row in item["grouped_comments"]]}
            if item.get("grouped_comments") else {}),
         "addressing": {
@@ -381,7 +432,7 @@ def comment_thread(store, resource, root_id, *, account_id=None, character_id=No
             add(item["comment_id"], **{key: value for key, value in item.items() if key != "comment_id"})
     if account_id:
         for item in comments.values():
-            if item["author_uid"] == str(account_id) and item["parent_comment_id"] and not item["publication"]:
+            if item["author_uid"] == str(account_id) and not item["publication"]:
                 item["publication"] = "same_account"
     result["root_author_uid"] = comments.get(root_id, {}).get("author_uid")
     result["comments"] = sorted(comments.values(), key=lambda item: (
@@ -473,7 +524,7 @@ def _reply(row, target, account):
     receipt = _json(row.get("receipt"))
     identity = target.get("generation_identity") or {}
     observed = target.get("account_reply") or {}
-    if row["status"] == "published":
+    if row["status"] == "published" and receipt.get("code", 0) == 0:
         identifier = _id(receipt.get("rpid") or receipt.get("comment_id"))
         if identifier:
             return {"comment_id": identifier, "parent_comment_id": _id(target.get("parent")),

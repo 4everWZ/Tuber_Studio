@@ -9,6 +9,7 @@ from ...channels.comments.timeline import (
     operator_reply,
     read_scoped_thread,
     resource_key,
+    scoped_thread_context,
     source_discussion,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "operator_reply",
     "read_scoped_thread",
     "resource_key",
+    "scoped_thread_context",
     "source_discussion",
 ]

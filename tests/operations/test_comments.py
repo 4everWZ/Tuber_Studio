@@ -59,6 +59,19 @@ async def draft(comments, store, automatic=False):
     return store.one("SELECT * FROM drafts")
 
 
+async def test_manual_account_rows_and_their_answered_source_are_context_only(comments, store, monkeypatch):
+    monkeypatch.setattr(comments.account, "context_account_id", lambda: "100")
+    comments.import_items("BV1d8pU6xEZX", [
+        {"comment_id": "601", "thread_id": "601", "platform_user_id": "300", "content": "加了几克盐？"},
+        {"comment_id": "602", "thread_id": "601", "parent_comment_id": "601",
+         "platform_user_id": "100", "content": "只加了五克"},
+    ])
+    for row in store.all("SELECT * FROM comments"):
+        await comments._process_comment(row, comments.runtime.character, False)
+    assert not store.all("SELECT * FROM drafts")
+    assert not comments.account.adapter.sent
+
+
 async def test_default_review_and_manual_approval_never_sends(comments, store):
     row = await draft(comments, store)
     assert not comments.policy()["auto_reply"]
@@ -76,7 +89,8 @@ async def test_default_review_and_manual_approval_never_sends(comments, store):
 @pytest.mark.parametrize("automatic", [False, True])
 async def test_public_conversation_without_contribution_is_only_a_reviewable_suggestion(comments, store, automatic):
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -169,7 +183,8 @@ async def test_auto_reply_requires_credentials_and_explicit_enable(comments, sto
         }), {}
 
     monkeypatch.setattr(comments.runtime, "generate_reply", suggest_meal)
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -179,7 +194,8 @@ async def test_auto_reply_requires_credentials_and_explicit_enable(comments, sto
         await comments.publish(pending["id"], automatic=True)
     assert not comments.account.adapter.sent
     comments.account.credentials = {"sessdata": "test-session", "csrf": "test-csrf"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -194,7 +210,8 @@ async def test_auto_reply_requires_credentials_and_explicit_enable(comments, sto
 
 async def test_cross_floor_rephrasing_rechecked_after_two_drafts_are_ready(comments, store, monkeypatch):
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -252,7 +269,8 @@ async def test_definite_platform_rejection_preserves_reviewed_draft(comments, st
 
 async def test_stop_auto_reply_retains_later_drafts(comments, store):
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     store.set("comment_policy", {"auto_reply": True})  # Retired settings cannot override current permissions.
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
@@ -282,7 +300,8 @@ def test_import_1000_comments_is_idempotent_and_keeps_same_name_users_separate(c
 
 async def test_manual_batches_stay_reviewable_when_auto_mode_is_enabled(comments, store):
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -583,7 +602,8 @@ async def test_checks_are_stored_and_threaded_duplicate_batches_never_republish(
 
     monkeypatch.setattr(runtime, "generate_reply", generate)
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -656,7 +676,8 @@ async def test_auto_reply_targets_nested_comment_in_its_original_thread(comments
 
     comments.account.adapter.publish = publish
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )
@@ -690,7 +711,8 @@ async def test_cancelling_thread_batch_collects_inflight_publish_and_never_sends
 
     comments.account.adapter.publish = blocked
     comments.account.credentials = {"sessdata": "test", "csrf": "test"}
-    store.set("browsing_policy", {"reply_enabled": True, "reply_auto_publish": True})
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False},
+                                  "reply_enabled": True, "reply_auto_publish": True})
     comments.operations.configure(
         {"enabled": True}, account_id="injected-test-account", character=comments.runtime.character
     )

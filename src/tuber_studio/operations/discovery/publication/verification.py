@@ -454,7 +454,7 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
                 publisher.browsing.store.one("SELECT * FROM browsing_intents WHERE id=?", (identity,))
             )
         return None
-    if handled := operator_reply(items, target, account):
+    if handled := operator_reply(items, target, account, store=store, character_id=row["character_id"]):
         return publisher._record_account_reply(row, handled)
     # During an automatic send the draft is pending review. Explicitly
     # approved sends can still join an existing discussion.

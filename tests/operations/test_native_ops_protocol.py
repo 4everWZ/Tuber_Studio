@@ -556,7 +556,7 @@ def test_shared_video_base_identical_prefix_and_owner_takeover_history():
 
     takeover_msg = next(m for m in m1 if "手工回复" in m["content"])
     assert takeover_msg["role"] == "user"
-    assert "[人工接管" in takeover_msg["content"]
+    assert "[同账号发言" in takeover_msg["content"]
     bot_msg = next(m for m in m1 if "后面看盐水浓度" in m["content"])
     assert bot_msg["role"] == "assistant"
     other = next(m for m in m1 if "我的投稿已经做完了" in m["content"])
@@ -918,6 +918,47 @@ async def test_native_floors_retrieve_only_matching_cached_excerpts(browsing, im
         assert not browsing.store.all("SELECT * FROM browsing_watch_starts") and not browsing.adapter.sent
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("imported", [False, True])
+async def test_native_followup_reads_account_parent_without_impersonating_it(browsing, imported):
+    from tuber_studio.operations.channels.comments.timeline import observe_thread, scoped_thread_context
+
+    row = await _prepared_row(browsing)
+    old = {"comment_id": "601", "thread_id": "601", "platform_user_id": "100", "content": "这杯只放了五克盐"}
+    source = {"comment_id": "602", "thread_id": "601", "parent_comment_id": "601",
+              "platform_user_id": "300", "content": "五克盐配多少水？"}
+    with browsing.store.db:
+        observe_thread(browsing.store, row | {"preview": False}, BV, [old], via="comment_visit")
+    prompts = []
+
+    def handle(request):
+        prompts.append(json.loads(request.content)["input"])
+        return _resp_calls("finish", [("skip", "skip_reply", {"reason": "no_interest", "explanation": "没量水量"})])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        if imported:
+            browsing.comments.import_items(BV, [source])
+            record = browsing.store.one("SELECT * FROM comments WHERE video_id=? AND comment_id='602'", (BV,))
+            event = browsing.comments._comment_event(record) | browsing.comments._comment_actors(
+                record, browsing.runtime.character, "100",
+            )
+            await generate_native_comment_reply(browsing.comments, record, browsing.runtime.character, event, {}, "100")
+        else:
+            target = {"bvid": BV, "oid": "42", "root": "601", "parent": "602"}
+            context = scoped_thread_context(browsing.store, row, source, [source], target)
+            await browsing.decisions._response(
+                row, _sample_material(), context, {"public:602"}, "reply_public", {"lock_wait_seconds": 0},
+            )
+    finally:
+        await client.close()
+    prompt, = prompts
+    prior = [msg for msg in prompt if old["content"] in str(msg["content"])]
+    assert prior and all(msg["role"] == "user" for msg in prior)
+    assert any("同账号发言" in msg["content"] for msg in prior)
+    assert any("对方正在直接 @ 或回复本账号" in msg["content"] for msg in prompt)
+    assert not browsing.adapter.sent
 
 
 @pytest.mark.parametrize("imported", [False, True])

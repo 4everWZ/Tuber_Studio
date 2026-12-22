@@ -171,7 +171,7 @@ def classify_floor_speaker(
     if self_uid and uid == str(self_uid):
         if cid in confirmed_ids:
             return "assistant", "角色已发送"
-        return "user", "人工接管"
+        return "user", "同账号发言·执笔人未确认"
     identity = (speaker_identities or {}).get(uid) or {}
     owner_set = set(owner_uids)
     if owner_uid:

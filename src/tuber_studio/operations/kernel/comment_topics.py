@@ -82,6 +82,8 @@ def verify_topic_copy(browsing, row):
     target = row["target"]
     if row["kind"] == "top_level" and target.get("bvid") and _main_pending(browsing, row, target["bvid"]):
         raise ValueError("该视频的主评正在提交或待核对原回执，禁止重复发送")
+    if row["kind"] == "top_level" and target.get("bvid") and _unattributed_roots(browsing, row, target["bvid"]):
+        raise ValueError("该视频已观察到未关联角色回执的同账号主评，请先核对原楼")
     if target.get("topic") and target.get("bvid"):
         rows = _rows(browsing, row, target["bvid"])
         if _repeated(rows, target, row["text"], exclude=row["id"]):
@@ -114,9 +116,35 @@ def _history(rows, bvid):
     return history
 
 
+def _unattributed_roots(browsing, row, bvid, history=None):
+    """A later page may no longer show a main comment we previously saw."""
+    store = browsing.store
+    if not store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browsing_comment_timeline'"):
+        return []
+    account = str(row["account_id"])
+    roots = store.all(
+        "SELECT comment_id,text FROM browsing_comment_timeline WHERE account_id=? AND character_id=? "
+        "AND resource=? AND author_uid=? AND root_id=comment_id AND parent_comment_id IS NULL "
+        "ORDER BY created_at DESC,comment_id DESC",
+        (account, row["character_id"], bvid, account),
+    )
+    if not roots:
+        return []
+    if history is None:
+        history = _history(_rows(browsing, row, bvid), bvid)
+    confirmed = {item["rpid"] for item in history if item["kind"] == "top_level"}
+    return [root for root in roots if root["comment_id"] not in confirmed]
+
+
 def topic_history(browsing, row, bvid):
-    """Only receipt-backed, public text is presented as something the account said."""
-    return _history(_rows(browsing, row, bvid), bvid)
+    """Keep public account observations separate from receipt-backed character topics."""
+    history = _history(_rows(browsing, row, bvid), bvid)
+    for root in _unattributed_roots(browsing, row, bvid, history):
+        history.append({
+            "kind": "top_level", "status": "same_account", "grounded": False,
+            "rpid": root["comment_id"], "text": root["text"], "intent_id": "", "quote": "",
+        })
+    return history
 
 
 def can_consider_topic(history, context, account):
@@ -163,7 +191,8 @@ class TopicPlan:
     root_intent_id: str = ""
 
     def unchanged(self, browsing, row):
-        return self.previous == _rows(browsing, row, self.target["bvid"])
+        bvid = self.target["bvid"]
+        return self.previous == _rows(browsing, row, bvid) and not _unattributed_roots(browsing, row, bvid)
 
     def link(self, db, identity):
         if self.topic_id:
@@ -181,7 +210,7 @@ def plan_topic(browsing, row, target, response, segments):
     rows = _rows(browsing, row, bvid)
     history = _history(rows, bvid)
     claim = getattr(response, "topic", None)
-    if not can_consider_topic(history, None, row["account_id"]):
+    if not can_consider_topic(history, None, row["account_id"]) or _unattributed_roots(browsing, row, bvid, history):
         return None
     if rows and not claim:
         return None

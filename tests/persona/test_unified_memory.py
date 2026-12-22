@@ -114,7 +114,7 @@ def test_comment_thread_context_keeps_16_turns_and_speaker_roles():
     early_roles = {entry["comment_id"]: entry["speaker_role"] for entry in ctx_early["timeline"]}
     assert early_roles["1"] == "UP主"
     assert early_roles["3"] == "当前角色"
-    assert early_roles["4"] == "号主人工接管"
+    assert early_roles["4"] == "同账号发言（执笔人未确认）"
     assert early_roles["2"] == "评论者"
 
     ctx_named = comment_thread_context(

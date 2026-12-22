@@ -78,6 +78,59 @@ def test_unknown_reply_parent_is_not_guessed_from_the_root():
     assert context["addressing"]["source_parent_comment_id"] is None
 
 
+@pytest.mark.parametrize("include_parent", [True, False])
+async def test_followup_after_manual_reply_survives_partial_and_busy_floors(browsing, monkeypatch, include_parent):
+    from tuber_studio.operations.channels.comments.timeline import (
+        observe_thread,
+        operator_reply,
+        scoped_thread_context,
+    )
+    from tuber_studio.operations.kernel.inputs import bind_response_actors
+
+    row, _ = browsing.repo.create_round("100", browsing.runtime.character, browsing.policy() | {"reply_enabled": True}, 0, True)
+    resource = "BV1d8pU6xEZX"
+    target = {"type": 1, "oid": "42", "bvid": resource, "root": "501", "parent": "540"}
+
+    def entry(cid, uid, parent, text):
+        return {"comment_id": str(cid), "thread_id": "501", "parent_comment_id": parent,
+                "platform_user_id": uid, "content": text, "display_name": "同名", "parent_verified": True}
+
+    root = entry(501, "300", None, "盐要放多少？")
+    manual = entry(502, "100", "501", "刚才这杯放了五克")
+    followup = entry(540, "300", "502", "那水有多少呢？")
+    with browsing.store.db:
+        observe_thread(browsing.store, row | {"preview": False}, resource, [root, manual], via="comment_visit")
+    items = [root, *([manual] if include_parent else []), *[entry(i, "800", "501", "路过") for i in range(503, 540)], followup]
+    scope = {"store": browsing.store, "character_id": row["character_id"]}
+    assert operator_reply(items, target | {"parent": "501"}, "100", **scope)["comment_id"] == "502"
+    assert not operator_reply(items, target, "100", **scope)
+
+    captured = []
+
+    async def capture(_row, material, context, allowed, kind, metrics):
+        captured.append(context["source"]["comment_id"])
+        assert context["parent"]["available"] is include_parent
+        account, = [e for e in context["timeline"] if e["author_uid"] == "100"]
+        assert account["text"] == manual["content"] and "执笔人未确认" in account["speaker_role"]
+        assert len(context["timeline"]) == 16 and context["timeline"][-1]["comment_id"] == "540"
+        assert context["source"]["text"] == followup["content"]
+        bound = bind_response_actors({"thread": context}, {"account_uid": "100"})
+        assert bound["thread"]["addressing"]["is_reply_to_self"]
+        return ResponseDecision(action="wait", reason="cooldown", explanation="稍后接话")
+
+    monkeypatch.setattr(browsing.decisions, "_response", capture)
+    thread = {"account_id": "100", "resource_type": "video", "target": target,
+              "source": {"comment_id": "540", "author_uid": "300", "text": followup["content"]}, "items": items}
+    await event_unlocked(browsing, {"id": "event", "kind": "reply"}, row, {}, {}, thread)
+    assert captured == ["540"]
+    for changed in ({"character_id": "other"}, {"account_id": "101"}):
+        context = scoped_thread_context(browsing.store, row | changed, followup, [followup], target)
+        assert not context["parent"]["text"]
+    unverified = followup | {"parent_verified": False}
+    assert scoped_thread_context(browsing.store, row, unverified, [unverified], target)["parent"] is None
+    assert not browsing.adapter.sent
+
+
 async def test_notification_context_parent_is_original_source_parent_not_source_itself(browsing, monkeypatch):
     config = browsing.policy() | {"reply_enabled": True}
     row, _ = browsing.repo.create_round("100", browsing.runtime.character, config, 0, True)
