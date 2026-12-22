@@ -456,6 +456,15 @@ async def verify_intent_source_before_publish(publisher, row, account, materials
         return None
     if handled := operator_reply(items, target, account, store=store, character_id=row["character_id"]):
         return publisher._record_account_reply(row, handled)
+    if row["status"] == "pending_review" and "owner_mention_reply" in target:
+        from ...kernel.owner_mentions import owner_mention_source
+
+        if not owner_mention_source(account, publisher.browsing.runtime.character, target.get("source_event") or {},
+                                    target, verified):
+            reason = "未能重新核实号主对当前账号的提及，保留草稿待审核"
+            store.execute("UPDATE browsing_intents SET auto_authorized=0,error=? WHERE id=? AND status='pending_review'",
+                          (reason, identity))
+            raise ValueError(reason)
     # During an automatic send the draft is pending review. Explicitly
     # approved sends can still join an existing discussion.
     if row["status"] == "pending_review" and target.get("bvid") and not target.get("source_event"):

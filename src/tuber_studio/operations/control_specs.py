@@ -424,6 +424,7 @@ def _build_specs_and_validators() -> tuple[list[ControlFieldSpec], dict[str, Typ
     for field_name, title in (
         ("top_level_auto_publish", "视频主评自动发布"),
         ("reply_auto_publish", "楼内回复自动发布"),
+        ("owner_mention_auto_publish", "号主用主账号在评论中 @ 我时允许自动回复"),
         ("comment_like_auto_publish", "评论点赞自动执行"),
         ("comment_dislike_auto_publish", "评论点踩自动执行"),
         ("video_like_auto_publish", "视频点赞自动执行"),

@@ -85,6 +85,7 @@ class BrowsingPolicy(StrictModel):
     top_level_auto_publish: bool = False
     reply_enabled: bool = False
     reply_auto_publish: bool = False
+    owner_mention_auto_publish: bool = False
     comment_like_enabled: bool = False
     comment_like_auto_publish: bool = False
     comment_dislike_enabled: bool = False

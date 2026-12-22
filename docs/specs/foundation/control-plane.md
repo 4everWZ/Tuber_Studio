@@ -4,6 +4,8 @@
 
 每日自主运营窗口由 `operations` 域的 `browsing.autonomous_window` 统一管理，T1，仅持久生效。设置页与 Chat 共同读取是否启用、时区、开始及结束时间。关闭限制会放开全天时段，停用自主运营请关闭总开关。窗口不授予发布权限，开启窗口也不会清除急停。详见[运营指南](../../guides/operations.md)。
 
+`browsing.owner_mention_auto_publish` 控制号主用绑定主账号原生点名后的楼内自动回复权限。它是仅持久生效的 T2 开关，默认关闭。工作台角色权限和 Chat 受限 T2 确认流程读写同一设置，普通控制查询不返回该项。通过 `GET /api/v1/control/t2-approvals` 的 `allowed_targets` 核对持久值。它不更改 `browsing.reply_auto_publish` 或其他人的审核策略。
+
 允许在主评中主动提及号主是独立的 `browsing.public_owner_mentions_enabled`，T1，仅持久生效，默认关闭。它只允许选取公开提及对象，不能启动探索或改变自动发布、收件、私聊及来电权限。授权和送达的判定见[评论规范](../operations/comment-operations.md)。
 
 工坊来电策略由 `PrivateCallPolicy` 定义，`system.private_call.*` 在通用控制面只读。允许来电和渠道名单均为 T2，在专用入口设置。社交权限页与通话管理器同步工坊来电开关，来电前再次校验渠道、授权版本、时段和事项类型。预约只记录意图，接听不会打开摄像头或屏幕。

@@ -128,6 +128,7 @@ RESTRICTED_T2_OPERATION_TARGETS: frozenset[str] = frozenset(
     {
         "browsing.top_level_auto_publish",
         "browsing.reply_auto_publish",
+        "browsing.owner_mention_auto_publish",
         "browsing.comment_like_auto_publish",
         "browsing.video_like_auto_publish",
         "browsing.video_fav_auto_publish",

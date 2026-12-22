@@ -112,6 +112,7 @@ INBOX_SETTING_FIELDS = frozenset(
         "mentions_enabled",
         "replies_enabled",
         "mention_reply_enabled",
+        "owner_mention_auto_publish",
         "notification_interval_seconds",
         "max_per_hour",
         "max_per_day",

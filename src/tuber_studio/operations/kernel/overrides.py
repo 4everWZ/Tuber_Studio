@@ -20,6 +20,7 @@ _PUBLICATION_TARGETS: frozenset[str] = frozenset(
     {
         "browsing.top_level_auto_publish",
         "browsing.reply_auto_publish",
+        "browsing.owner_mention_auto_publish",
         "browsing.comment_like_auto_publish",
         "browsing.comment_dislike_auto_publish",
         "browsing.video_like_auto_publish",

@@ -24,6 +24,7 @@ from ...core.store import dump
 from ...infra.inference.providers import public_error
 from .control import COMMENT_WRITE_FILTER, REACTION_CHANNELS
 from .delivery_faults import DeliveryFaults
+from .owner_mentions import revoke_owner_mention_replies
 from .quotas import DailyReplyLimitReached, publication_time
 from .receipt_checks import ReconciliationPending
 from .send_rejections import is_unavailable_read_error, mark_intent_source_unavailable
@@ -362,12 +363,16 @@ class OperationSends:
             cooldown_until = due
             browsing_policy = self.store.get("browsing_policy") or {}
             if isinstance(browsing_policy, dict) and browsing_policy.get("auto_downgrade_on_error", True):
-                if browsing_policy.get("top_level_auto_publish") or browsing_policy.get("reply_auto_publish"):
+                if any(browsing_policy.get(key) for key in (
+                    "top_level_auto_publish", "reply_auto_publish", "owner_mention_auto_publish",
+                )):
                     updated_policy = browsing_policy | {
                         "top_level_auto_publish": False,
                         "reply_auto_publish": False,
+                        "owner_mention_auto_publish": False,
                     }
                     self.store.set("browsing_policy", updated_policy)
+                    revoke_owner_mention_replies(self.store)
                     downgraded = True
             self.changed.set()
         status_label = {

@@ -77,6 +77,7 @@ export function deriveAutomaticSendingWarning(
     MATRIX_ACTIONS.some(
       ({ enabledKey, autoKey }) => Boolean(settings?.[enabledKey] && settings?.[autoKey])
     ) ||
+    Boolean(settings?.owner_mention_auto_publish && settings.reply_enabled && settings.mention_reply_enabled && settings.mentions_enabled && settings.inbox_enabled) ||
     status.permissions?.private_messages === "auto" ||
     status.permissions?.dynamics === "auto";
 
@@ -187,6 +188,20 @@ export function PermissionMatrix({
           发现有趣视频时，允许在主评里 @ 我
         </label>
         <p className="hint">只提及角色绑定的主账号。是否发出仍按视频评论权限处理。私聊分享单独设置。</p>
+
+        <label className="check-field">
+          <input
+            type="checkbox"
+            aria-describedby="owner-mention-help"
+            checked={settings?.owner_mention_auto_publish === true}
+            onChange={(event) => void applyChange({ owner_mention_auto_publish: event.target.checked })}
+          />{" "}
+          号主用主账号在评论里 @ 我时，允许我自行回复
+        </label>
+        <p id="owner-mention-help" className="hint">
+          <span className={styles.t2RiskBadge} data-risk-tier="T2">T2 高风险</span>{" "}
+          在 B 站点名后，角色可直接回复原评论，也可以不回。需开启收件、提及监听、提及回应和评论回复。其他人沿用下方设置。
+        </p>
 
         <div className={styles.matrixActionGrid}>
           {MATRIX_ACTIONS.map((action) => {
