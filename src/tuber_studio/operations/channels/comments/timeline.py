@@ -118,9 +118,16 @@ def scoped_thread_context(store, row, item, items, target, *, resource_author_ui
             # A remembered remark is context, never a live publication target or citation.
             position = next((i for i, entry in enumerate(items) if entry is source), 0)
             items = [*items[:position], previous | {"previously_observed": True}, *items[position:]]
-    return comment_thread_context(
+    context = comment_thread_context(
         item, items, target, account_id=account, resource_author_uid=resource_author_uid, confirmed_ids=confirmed,
     )
+    # Only a native UID on the actual source counts, regardless of who wrote it.
+    if account and any(
+        isinstance(m, dict) and str(m.get("uid") or "") == str(account)
+        for m in context["addressing"]["source_mentions"]
+    ):
+        context["work_invitation"] = True
+    return context
 
 
 def comment_thread_context(
@@ -447,7 +454,7 @@ def _receipts(store, resource, root, account, character, schema=None):
     if schema is None:
         schema = thread_schema(store)
     if "browsing_intents" in schema:
-        bvid, dynamic = (None, resource.removeprefix("dynamic:")) if resource.startswith("dynamic:") else (resource, None)
+        bvid = None if resource.startswith(("dynamic:", "article:")) else resource
         intent_cols = schema["browsing_intents"]
         vis_sel = ",visibility" if "visibility" in intent_cols else ",NULL AS visibility"
         # Keep the two indexed lookups separate. A combined OR makes SQLite scan
@@ -462,8 +469,9 @@ def _receipts(store, resource, root, account, character, schema=None):
             "UNION ALL " + select + "kind='reply_public' AND status IN ('published','operator_replied') "
             "AND json_valid(target) AND CAST(json_extract(target,'$.root') AS TEXT)=? AND "
             "(json_extract(target,'$.bvid')=? OR (NULLIF(json_extract(target,'$.bvid'),'') IS NULL AND "
-            "COALESCE(CAST(json_extract(target,'$.dynamic_id') AS TEXT),CAST(json_extract(target,'$.oid') AS TEXT))=?))",
-            (*scope, bvid, root, *scope, root, bvid, dynamic),
+            "CASE WHEN json_extract(target,'$.resource_type')='article' THEN 'article:'||json_extract(target,'$.oid') "
+            "ELSE 'dynamic:'||COALESCE(json_extract(target,'$.dynamic_id'),json_extract(target,'$.oid')) END=?))",
+            (*scope, bvid, root, *scope, root, bvid, resource),
         )
         for row in rows:
             target = _json(row["target"])

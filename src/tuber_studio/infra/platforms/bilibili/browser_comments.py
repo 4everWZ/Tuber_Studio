@@ -348,6 +348,9 @@ class BilibiliBrowserCommentPublisher:
         root = "0" if is_top_level else _positive_id(raw_root)
         parent = "0" if is_top_level else _positive_id(raw_parent)
 
+        if resource_type == "article":
+            oid = _positive_id(target.get("oid"))
+            return f"https://www.bilibili.com/read/cv{oid}#reply{parent}", root, parent, is_top_level
         if resource_type == "dynamic":
             dynamic_id = str(
                 target.get("dynamic_id") or (target.get("oid") if target.get("type") == 17 else "") or ""

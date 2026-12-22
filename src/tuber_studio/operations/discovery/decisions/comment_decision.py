@@ -120,10 +120,15 @@ class CommentDecisionMixin:
                 if metadata and metadata.get("owner_uid"):
                     thread_context["resource_author_uid"] = str(metadata["owner_uid"])
                 source = thread_context["source"]
+                if thread_context.get("work_invitation"):
+                    source = source | {"work_invitation": True}
                 if grouped := thread_context.get("grouped_comments"):
                     source = source | {"grouped_comments": grouped}
                 thread_response = self.invited_private_response(row, thread_context)
                 if thread_response is None:
+                    if thread_context.get("work_invitation") and (not material or not chosen):
+                        # Leave the invitation to the inbox when discovery has no read range.
+                        return None
                     character = self.browsing.store.character(row["character_id"], row["character_version"])
                     account_id_str = str(row.get("account_id") or "")
                     bound_check = bind_response_actors(

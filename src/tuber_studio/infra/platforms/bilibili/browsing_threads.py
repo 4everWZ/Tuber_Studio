@@ -16,6 +16,7 @@ from .client import (
     PublishUncertain,
     comment_submission_error,
 )
+from .comment_materials import comment_attachments
 
 DYNAMIC_COMMENT_TYPES = {11, 17}
 
@@ -26,11 +27,11 @@ class PublicThreads:
         if not isinstance(target, dict):
             raise ValueError("评论目标必须来自已核验的公开来源")
         resource = target.get("resource_type") or target.get("type")
-        resource = {1: "video", 11: "dynamic", 17: "dynamic"}.get(resource, resource)
-        if resource not in {"video", "dynamic"}:
+        resource = {1: "video", 11: "dynamic", 12: "article", 17: "dynamic"}.get(resource, resource)
+        if resource not in {"video", "dynamic", "article"} or (top_level and resource == "article"):
             raise PlatformReadError("unsupported", "暂不支持该通知资源的回复")
-        kind = target.get("type", 1 if resource == "video" else 17)
-        if type(kind) is not int or kind not in ({1} if resource == "video" else DYNAMIC_COMMENT_TYPES):
+        kind = target.get("type", {"video": 1, "dynamic": 17, "article": 12}[resource])
+        if type(kind) is not int or kind not in {"video": {1}, "dynamic": DYNAMIC_COMMENT_TYPES, "article": {12}}[resource]:
             raise PlatformReadError("invalid", "评论类型与资源不一致")
         oid = _identifier(target.get("oid") or target.get("aid"))
         root, parent = "0", "0"
@@ -178,7 +179,15 @@ class PublicThreads:
             ):
                 raise PlatformReadError("permission", "未核验当前账号的动态一级评论或父评")
         public_text = ""
-        if target["resource_type"] == "video":
+        article = None
+        pictures = []
+        if target["resource_type"] == "article":
+            if own_comment:
+                raise PlatformReadError("unsupported", "未核验当前账号的专栏评论区")
+            article = await self.read_comment_article(target["oid"])
+            public_text = article["text"]
+            resource_author_uid = article.get("author_uid")
+        elif target["resource_type"] == "video":
             info = await self._video("av" + target["oid"])
             resource_author_uid = (info.get("owner") or {}).get("mid")
             if str(info["aid"]) != target["oid"]:
@@ -193,7 +202,14 @@ class PublicThreads:
             resource_author_uid = (modules.get("module_author") or {}).get("mid")
             from .reconciliation import dynamic_summary
 
-            public_text = _text(dynamic_summary(modules.get("module_dynamic") or {}).get("text") or "")
+            module = modules.get("module_dynamic") or {}
+            public_text = _text(dynamic_summary(module).get("text") or "")
+            major = module.get("major") or {}
+            images = (major.get("draw") or {}).get("items") or (major.get("opus") or {}).get("pics") or []
+            if isinstance(images, list):
+                pictures = comment_attachments({"pictures": [
+                    {"img_src": entry.get("src") or entry.get("url")} for entry in images[:20] if isinstance(entry, dict)
+                ]})
         return {
             "account_id": account,
             "resource_type": target["resource_type"],
@@ -207,6 +223,8 @@ class PublicThreads:
             },
             "items": items,
             "public_text": public_text,
+            **({"_work_images": pictures} if pictures else {}),
+            **({"article_coverage": article["coverage"]} if article else {}),
             **({"dynamic_source": self._dynamic_reaction_source(dynamic)} if dynamic else {}),
             "coverage": coverage,
         }

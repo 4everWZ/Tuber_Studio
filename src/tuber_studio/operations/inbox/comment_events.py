@@ -6,13 +6,13 @@ import time
 from contextlib import ExitStack
 
 from ...core.activity import ActivityYield
-from ...core.errors import SendLimitReached
+from ...core.errors import PlatformReadError, SendLimitReached
 from ...core.store import dump
 from ...core.turns import model_request_guard, operation_lane, operation_ready_at
 from ...infra.inference.providers import public_error
 from ...infra.platforms.bilibili.client import BilibiliAccountExpired
 from ..channels.comments.interaction import dislike_permitted
-from ..channels.comments.materials import prepare_comment_materials
+from ..channels.comments.materials import model_comment_materials, prepare_comment_materials
 from ..channels.comments.scanner import category, low_context_skip_reason
 from ..channels.comments.timeline import (
     comment_is_third_party,
@@ -25,12 +25,15 @@ from ..channels.comments.timeline import (
     source_discussion,
 )
 from ..channels.direct_messages.outreach import handoff_comment
+from ..kernel.comment_evidence import public_work_binding
 from ..kernel.control import (
     canonical_intent,
+    comment_resource,
     resolve_operation_actor,
     social_lookup_for_account,
     trusted_uids_for_host,
 )
+from ..kernel.evidence import EvidenceUnavailable
 from ..kernel.models import ResponseDecision
 from ..kernel.quotas import DailyReplyLimitReached, day_window
 from ..kernel.read_gate import PIPELINE_READ
@@ -159,8 +162,12 @@ async def reuse_or_prepare_light_evidence(
     if not wait_inflight_only or _has_inflight_evidence(browsing, bvid):
         try:
             return await evidence.prepare_light(bvid, row["config"], task=row.get("id"))
+        except EvidenceUnavailable as error:
+            if not wait_inflight_only and error.kind not in {"empty", "unavailable", "missing", "no_subtitles"}:
+                raise
         except Exception:
-            return None
+            if not wait_inflight_only:
+                raise
     return None
 
 
@@ -290,7 +297,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
                     )
                     return None
 
-    resource = target.get("bvid") or "dynamic:" + str(target["oid"])
+    resource = comment_resource(target)
     canonical = canonical_intent("bilibili", resource, source["comment_id"], row["character_id"])
     # The conversation lock serializes sources after platform verification. A later
     # notification must also respect a completed no-action decision from a scan.
@@ -411,6 +418,7 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     parent_uid = str((discussion.get("parent") or {}).get("author_uid") or "")
     own_uid = str(row["account_id"] or "")
     mentions_list = list(source_row.get("mentions") or (thread.get("addressing") or {}).get("source_mentions") or [])
+    invited = bool(discussion.get("work_invitation"))
     is_direct_to_self = (
         event_row["kind"] == "mention"
         or (event_row["kind"] == "reply" and not parent_uid and target["root"] != target["parent"])
@@ -496,6 +504,8 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     )
     thread.update({key: value for key, value in discussion.items() if key != "source"})
     legacy_source, source = source, discussion["source"]
+    if invited:
+        legacy_source, source = None, source | {"work_invitation": True}
     if grouped := thread.get("grouped_comments"):
         source = source | {"grouped_comments": grouped}
     if event_row["kind"] == "own_comment":
@@ -504,11 +514,25 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
     if reply is None and blocked and not (allow_public or allow_like or allow_dislike or dynamic):
         raise blocked
     material, keys = None, []
+    if invited and reply is None and thread["resource_type"] in {"dynamic", "article"}:
+        binding = public_work_binding(thread)
+        source = source | {"work_binding": binding}
+        target["work_binding"] = binding
+    pictures = thread.pop("_work_images", [])
+    if invited and pictures and thread["resource_type"] == "dynamic" and reply is None:
+        observations = await prepare_comment_materials(
+            browsing, target, {"attachments": pictures}, row=row, harvest=False,
+        )
+        thread["work_images"] = model_comment_materials(observations)
+        if not (thread.get("public_text") or "").strip() and not any(i["status"] == "read" for i in observations):
+            for image in observations:
+                if image.get("reason") in {"network", "timeout", "restricted", "rate_limited", "anti_bot"}:
+                    raise PlatformReadError(image["reason"], "原动态配图暂时不可读")
     allowed = {"public:" + str(source["comment_id"])}
     if thread["resource_type"] == "video":
         if source_pipeline == "inbox":
             saved_pair = await reuse_or_prepare_light_evidence(
-                browsing, row, target["bvid"], wait_inflight_only=True
+                browsing, row, target["bvid"], wait_inflight_only=not invited or reply is not None
             )
             if saved_pair:
                 key, material = saved_pair
@@ -520,7 +544,14 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
                 key, material = await browsing.evidence._store(saved_material)
                 keys = [key]
                 allowed.update(s["id"] for s in browsing._segments(material))
-    elif thread["resource_type"] not in {"video", "dynamic"}:
+            elif invited and reply is None:
+                # A comment-only scan must neither fetch the work nor settle its inbox alias.
+                browsing.store.execute(
+                    "UPDATE browsing_events SET status='skipped',error=? WHERE id=?",
+                    ("评论扫描缺少原片材料，留待提及通知取材", event_row["id"]),
+                )
+                return None
+    elif thread["resource_type"] not in {"dynamic", "article"}:
         raise ValueError("未支持通知资源类型")
     browsing.store.execute(
         "UPDATE browsing_events SET status='context_ready',source_key=? WHERE id=?",
@@ -540,6 +571,14 @@ async def decide_event(browsing, event_row, row, metrics, event, thread, slots):
         source["text"],
         account_id=row["account_id"],
     )
+    if invited and reply is None and not (
+        (material and any(s.get("text", "").strip() for s in browsing._segments(material)))
+        or (thread["resource_type"] != "video" and (thread.get("public_text") or "").strip())
+        or any(image["status"] == "read" for image in thread.get("work_images", []))
+    ):
+        reply = ResponseDecision(
+            action="skip", reason="insufficient_evidence", explanation="已核实提及，但未读到原作内容，未生成回应",
+        )
     if reply is None:
         previous = browsing.decisions.comment_progress.get(
             row, resource, source, legacy_source=legacy_source, scheduled_event=event_row
@@ -735,7 +774,7 @@ async def event(browsing, event_row, row, metrics):
     try:
         thread = await read_event_thread(browsing, event)
         target = thread["target"]
-        resource = target.get("bvid") or "dynamic:" + str(target["oid"])
+        resource = comment_resource(target)
         root = str(target.get("root") or thread["source"]["comment_id"])
         if root == "0":
             root = str(thread["source"]["comment_id"])

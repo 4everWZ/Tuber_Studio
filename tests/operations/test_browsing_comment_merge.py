@@ -60,7 +60,8 @@ async def test_group_owns_only_covered_sources_and_new_followup_uses_its_real_ta
     first = comment("601", "实验用了几杯水？", 100, mentions=addressed)
     second = comment("602", "盐是最后放吗？", 105, mentions=addressed)
     followup = comment("603", "鸡蛋要先煮熟吗？", 110, mentions=addressed)
-    metadata = {"bvid": BV, "aid": 42}
+    key, material = await browsing.evidence.prepare_light(BV, row["config"])
+    metadata = material["metadata"]
     calls = []
 
     async def reply(messages, schema, *, max_tokens):
@@ -82,18 +83,19 @@ async def test_group_owns_only_covered_sources_and_new_followup_uses_its_real_ta
 
     monkeypatch.setattr(browsing.runtime.operation_llm, "generate_json", reply)
 
-    async def run(items):
+    async def run(items, *, with_work=True):
         return await browsing.decisions._reply_to_video_comment(
             row,
-            None,
-            None,
-            set(),
+            material if with_work else None,
+            key if with_work else None,
+            {seg["id"] for seg in browsing._segments(material)} if with_work else set(),
             merge_continuous_comments(items)[0],
             items,
             {"model_calls": 0, "lock_wait_seconds": 0},
             metadata=metadata,
         )
 
+    assert await run([first, second], with_work=False) is None and not calls
     original = await run([first, second])
     assert original["target"]["parent"] == "602" and original["target"]["source_text"] == second["content"]
     first_key = canonical_intent("bilibili", BV, "601", character["id"])

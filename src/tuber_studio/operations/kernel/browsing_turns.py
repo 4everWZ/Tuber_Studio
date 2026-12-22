@@ -22,7 +22,12 @@ from ...persona.context.temporal import (
 from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
-from .comment_evidence import material_evidence_segments, require_comment_evidence, viewing_issue
+from .comment_evidence import (
+    WORK_INVITATION,
+    material_evidence_segments,
+    require_comment_evidence,
+    viewing_issue,
+)
 from .comment_topics import TOPIC_INSTRUCTION
 from .control import canonical_intent
 from .generation import generate_with_recovery, hold_comment_body
@@ -302,6 +307,10 @@ def _build_browsing_tree(
         uploader_uid = context.get("resource_author_uid") or (bound.get("video_source") or {}).get("owner_uid")
         owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
         extra_ctx: dict[str, Any] = {}
+        if context.get("work_images"):
+            extra_ctx["work_images"] = context["work_images"]
+        if bound.get("article_context"):
+            extra_ctx["article_context"] = bound["article_context"]
         if bound.get("dynamic_context"):
             extra_ctx["dynamic_context"] = bound["dynamic_context"]
         if context.get("video_context"):
@@ -324,6 +333,8 @@ def _build_browsing_tree(
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
         )
+        if context.get("work_invitation"):
+            objective += WORK_INVITATION
         if material:
             objective += " 如评论涉及视频具体细节但片段没写清，可调用 read_video_segment 核查。"
         if allow_comment_like:

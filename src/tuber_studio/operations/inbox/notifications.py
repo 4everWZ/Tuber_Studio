@@ -150,7 +150,7 @@ class NotificationInbox:
             if current != expected:
                 raise ValueError("通知扫描所有权已变化，旧分页结果未推进游标")
             for identity, timestamp, event, payload in events:
-                supported = event.get("resource_type") in {"video", "dynamic"}
+                supported = event.get("resource_type") in {"video", "dynamic", "article"}
                 inserted = self.store.db.execute(
                     "INSERT OR IGNORE INTO browsing_events VALUES(?,?,?,?,?,?,?,?,?)",
                     (

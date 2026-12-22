@@ -1213,3 +1213,31 @@ async def test_browsing_turns_filters_inapplicable_tools_and_blocks_unpublished_
     accepted = await session.execute("save_memory", {"content": "观众对盐水浮力实验反应热烈"})
     assert accepted["ok"] is True
     assert accepted["action"] == "created"
+
+
+async def test_native_bare_mention_includes_work_and_parent(browsing):
+    from tuber_studio.operations.channels.comments.timeline import scoped_thread_context
+
+    row = await _prepared_row(browsing)
+    parent = {"comment_id": "601", "thread_id": "601", "platform_user_id": "400", "content": "杯底有气泡"}
+    source = {"comment_id": "602", "thread_id": "601", "parent_comment_id": "601",
+              "platform_user_id": "300", "content": "@小鱼", "mentions": [{"uid": "100", "name": "小鱼"}]}
+    target = {"bvid": BV, "oid": "42", "root": "601", "parent": "602"}
+    context = scoped_thread_context(browsing.store, row, source, [parent, source], target)
+    prompts = []
+
+    def handle(request):
+        prompts.append(json.dumps(json.loads(request.content)["input"], ensure_ascii=False))
+        return _resp_calls("finish", [("skip", "skip_reply", {"reason": "no_interest", "explanation": "没有补充"})])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, handle)
+    try:
+        decision = await browsing.decisions._response(
+            row, _sample_material(4), context, {"11:0", "11:2"}, "reply_public", {"lock_wait_seconds": 0},
+        )
+    finally:
+        await client.close()
+    prompt, = prompts
+    assert decision.action == "skip" and not browsing.adapter.sent
+    assert "杯底有气泡" in prompt and "第0段盐水" in prompt and "第2段盐水" in prompt
+    assert "第1段盐水" not in prompt and "第3段盐水" not in prompt

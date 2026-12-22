@@ -16,7 +16,7 @@ from ....infra.platforms.bilibili.comment_materials import (
 )
 
 
-async def prepare_comment_materials(browsing, target, source_row, *, row=None):
+async def prepare_comment_materials(browsing, target, source_row, *, row=None, harvest=True):
     """Keep provider output and unavailable diagnostics tied to the current source."""
     descriptors = source_row.get("attachments")
     if not isinstance(descriptors, list) or not descriptors:
@@ -76,7 +76,7 @@ async def prepare_comment_materials(browsing, target, source_row, *, row=None):
         saved = observation | {"status": "read"}
         browsing.store.set(key, {"expires_at": time.time() + 6 * 3600, "observation": saved})
         observations.append(source | saved)
-    if not (row or {}).get("preview") and (harvester := getattr(browsing.runtime, "meme_harvester", None)):
+    if harvest and not (row or {}).get("preview") and (harvester := getattr(browsing.runtime, "meme_harvester", None)):
         try:
             harvester.enqueue_comment_attachments(
                 [source_row],

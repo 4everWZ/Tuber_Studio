@@ -4,11 +4,19 @@ import re
 import unicodedata
 from collections import Counter
 
+from ...core.models import content_hash
 from ...persona.context.video_segments import DEFAULT_SEGMENT_SLICE_MAX_CHARS, normalize_video_segments
+
+WORK_INVITATION = "对方在邀请你看这件作品。结合已读内容与原楼判断是否值得回应，单独点名也可以是邀请。"
 
 _PAGE = re.compile(r"(?<![a-z0-9])p\s*(\d{1,6})(?![a-z0-9])|第\s*(\d{1,6})\s*p")
 _TIME = re.compile(r"(?<![\d:])(?:(\d{1,4}):)?(\d{1,6}):([0-5]\d)(?![\d:])|(\d{1,6})分([0-5]?\d)秒")
 _SOURCES = {"subtitle": "字幕", "audio_transcript": "音频转写", "visual_observation": "画面观察"}
+
+
+def public_work_binding(thread):
+    """Bind a non-video invitation to the same public body and bounded image sources on recheck."""
+    return content_hash([thread.get("public_text") or "", thread.get("_work_images") or []])
 
 
 def comment_material(material, thread, allowed=None):
@@ -61,6 +69,7 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
         return context
     if title := material["metadata"].get("title"):
         context["title"] = title
+    segments = normalize_video_segments(material)
     full = _normal(source)
     query = _normal(quote or source)
     page = _PAGE.search(query) or _PAGE.search(full)
@@ -69,7 +78,7 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
     terms = _terms(_TIME.sub(" ", _PAGE.sub(" ", query)))
     matches = []
     frequency = Counter()
-    for seg in normalize_video_segments(material):
+    for seg in segments:
         if not seg.segment_id or not seg.cid or (page and seg.part != int(page[1] or page[2])):
             continue
         if seconds is not None and not seg.start <= seconds <= seg.end:
@@ -87,6 +96,21 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
             break
         context["segments"].append(_excerpt(seg))
         remaining -= len(seg.text)
+    if thread.get("work_invitation") and quote is None and remaining > 0:
+        # Keep explicit time/phrase matches first. A bare mention still gets a bounded
+        # cross-section of the work, without claiming the entire video was watched.
+        available = [s for s in segments if s.segment_id and s.cid and s.text.strip()]
+        seen = {item["id"] for item in context["segments"]}
+        count = min(12 - len(seen), len(available))
+        for index in range(count):
+            segment = available[round(index * (len(available) - 1) / max(1, count - 1))]
+            if segment.segment_id in seen or remaining <= 0:
+                continue
+            excerpt = _excerpt(segment)
+            excerpt["text"] = segment.text[:max(1, remaining // (count - index))]
+            remaining -= len(excerpt["text"])
+            context["segments"].append(excerpt)
+            seen.add(segment.segment_id)
     if context["segments"]:
         context["scope"] = "excerpts"
     return context

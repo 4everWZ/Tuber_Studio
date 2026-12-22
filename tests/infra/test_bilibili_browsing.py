@@ -440,7 +440,7 @@ async def test_signer_login_expiry_preserves_permission_category(adapter_factory
     assert caught.value.kind == "permission"
 
 
-@pytest.mark.parametrize("kind", [1, 11, 17])
+@pytest.mark.parametrize("kind", [1, 11, 12, 17])
 async def test_notification_pages_account_scope_ids_and_same_second_events(adapter_factory, kind):
     paths = []
 
@@ -476,8 +476,10 @@ async def test_notification_pages_account_scope_ids_and_same_second_events(adapt
     page = await adapter.notifications("mention", {"id": "1000", "time": 200})
     assert page["account_id"] == "9" and page["items"][0]["comment_id"] == "101"
     incoming = page["items"][0]
-    assert incoming["resource_type"] == ("video" if kind == 1 else "dynamic")
-    if kind != 1:
+    assert incoming["resource_type"] == {1: "video", 12: "article"}.get(kind, "dynamic")
+    if kind == 12:
+        assert incoming["type"] == 12 and incoming["reply_supported"]
+    if kind in (11, 17):
         assert incoming["type"] == kind and incoming["dynamic_id"] == "900"
     assert page["cursor"] == {"id": "1001", "time": 200, "is_end": True}
     assert not page["has_more"] and not any("read" in path for path in paths)
@@ -552,6 +554,28 @@ async def test_real_reply_source_must_match_actor_and_own_original_comment(adapt
         await adapter.read_public_thread(event() | {"account_id": "8"})
     with pytest.raises(PlatformReadError):
         await adapter.read_public_thread(event() | {"sender_uid": "8"})
+
+
+async def test_article_invitation_reads_verified_body_and_original_floor(adapter_factory):
+    from tuber_studio.infra.platforms.bilibili.browser_comments import BilibiliBrowserCommentPublisher
+
+    source = comment(101, 7, 100, "@小鱼")
+    source["content"]["members"] = [{"mid": 9, "uname": "小鱼"}]
+
+    def handle(request):
+        assert request.method == "GET"
+        if request.url.path == "/x/web-interface/nav":
+            return nav()
+        if request.url.path == "/x/v2/reply/reply":
+            assert request.url.params["type"] == "12"
+            return result({"root": comment(author=99), "replies": [source]})
+        assert request.url.path == "/x/article/view" and request.url.params["id"] == "123"
+        return result({"id": 123, "content": "<p>原作正文</p>", "title": "标题"})
+
+    adapter = await adapter_factory(handle)
+    thread = await adapter.read_public_thread(event("mention", "article") | {"type": 12, "source_text": "@小鱼"})
+    assert thread["public_text"] == "原作正文" and thread["items"][0]["comment_id"] == "100"
+    assert BilibiliBrowserCommentPublisher._build_url(thread["target"])[0].endswith("/read/cv123#reply101")
 
 
 @pytest.mark.parametrize("mentioned_uid", ["9", "8", None])
@@ -651,7 +675,10 @@ async def test_text_dynamic_uses_real_original_not_video_fallback(adapter_factor
                     "id_str": "123",
                     "type": dynamic_kind,
                     "basic": {"comment_type": kind, "comment_id_str": "123"},
-                    "modules": {"module_dynamic": {"desc": {"text": "公开原动态正文"}}},
+                    "modules": {"module_dynamic": {
+                        "desc": {"text": "公开原动态正文"},
+                        "major": {"draw": {"items": [{"src": "https://i0.hdslb.com/bfs/new_dyn/test.gif"}]}},
+                    }},
                 }
             }
         )
@@ -660,6 +687,7 @@ async def test_text_dynamic_uses_real_original_not_video_fallback(adapter_factor
     output = await adapter.read_public_thread(event(resource="dynamic"))
     assert output["public_text"] == "公开原动态正文" and output["target"]["bvid"] is None
     assert output["target"]["type"] == kind
+    assert output["_work_images"] == [{"kind": "image", "url": "https://i0.hdslb.com/bfs/new_dyn/test.gif"}]
 
 
 @pytest.mark.parametrize("top_level,kind", [(True, 1), (False, 1), (False, 11), (False, 17)])

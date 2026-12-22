@@ -80,6 +80,7 @@ async def prepare(
         return {
             "account_id": "100",
             "resource_type": resource,
+            "public_text": "盐水实验记录" if dynamic else "",
             "target": target.copy(),
             "source": {"comment_id": "502", "author_uid": author, "text": text},
             "items": [item.copy()],

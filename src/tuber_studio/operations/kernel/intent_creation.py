@@ -9,7 +9,7 @@ from ...core.store import dump
 from ...core.text import comment_body_issue
 from ...persona.interaction import public_appreciation, public_disapproval
 from .comment_topics import plan_topic
-from .control import canonical_intent
+from .control import canonical_intent, comment_resource
 from .draft_governance import register_draft
 from .generation import generation_requires_review
 from .repository import infer_round_pipeline
@@ -64,7 +64,7 @@ class IntentCreationMixin:
         if response._memory_audit:
             self.browsing.runtime.validate_memory_delivery(response._memory_audit)
             target["memory_audit"] = response._memory_audit
-        resource = target.get("bvid") or "dynamic:" + str(target["oid"])
+        resource = comment_resource(target)
         materials = [
             self.browsing.evidence.load(k, touch=False) if transaction_owned else self.browsing.evidence.load(k)
             for k in material_keys

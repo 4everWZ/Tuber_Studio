@@ -18,13 +18,14 @@ from ...persona.memory.projection import automatic_public_memory
 from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
 from .comment_evidence import (
+    WORK_INVITATION,
     cited_video_segments,
     comment_material,
     comment_video_context,
     contribution_review_materials,
 )
 from .comment_topics import TOPIC_INSTRUCTION, topic_history
-from .control import social_lookup_for_account, trusted_uids_for_host
+from .control import comment_resource, social_lookup_for_account, trusted_uids_for_host
 from .generation import generate_with_recovery
 from .inputs import (
     CLASSIFICATION_INPUT_VERSION,
@@ -716,7 +717,7 @@ class ResponseEngine:
         comment_reply = kind == "reply_public"
         if comment_reply:
             material = comment_material(material, context, allowed)
-            context["video_context"] = comment_video_context(None, context)
+            context["video_context"] = comment_video_context(material if context.get("work_invitation") else None, context)
             permitted = self._channel("like_permitted")
             if allow_comment_like and not permitted(self.browsing.runtime, row["account_id"]):
                 allow_comment_like = False
@@ -748,7 +749,7 @@ class ResponseEngine:
                 reason = ("对方在与别人交谈，暂不插话" if turn[1]["participation"] == "third_party"
                           else "当前无获准的互动动作")
                 return ResponseDecision(action="skip", reason="no_interest", explanation=reason)
-            segments = []
+            segments = list(context["video_context"]["segments"])
         elif material and material["coverage"] == "sampled_visual":
             segments = self._video_response_segments(material, allowed)
         else:
@@ -828,7 +829,7 @@ class ResponseEngine:
             and (context.get("source") or {}).get("text", "").strip()
             and (context.get("target") or {}).get("bvid") == material["metadata"].get("bvid")
         ):
-            data["comment_video_available"] = any(
+            data["comment_video_available"] = not context.get("work_invitation") and any(
                 segment["id"] in allowed for part in material["parts"] for segment in part["segments"]
             )
         if kind != "top_level" and context.get("source") and context.get("target"):
@@ -839,8 +840,14 @@ class ResponseEngine:
                 | {"public:" + str(item["comment_id"]) for item in context.get("grouped_comments", [])}
             )
             data["source_identity"] = {
-                "resource": target.get("bvid") or "dynamic:" + str(target["oid"]),
+                "resource": comment_resource(target),
                 "comment_id": str(context["source"]["comment_id"]),
+            }
+
+        if comment_reply and context.get("work_invitation") and segments:
+            data["coverage"] = "excerpts"
+            data["thread"] = context | {
+                "video_context": {k: v for k, v in context["video_context"].items() if k != "segments"}
             }
 
         async def apply_turn(response):
@@ -856,14 +863,18 @@ class ResponseEngine:
             # empty set when the only evidence is the incoming comment.
             observed = list(context.get("video_context", {}).get("segments", ()))
             if material:
-                observed.extend(cited_video_segments(material, response.evidence_ids))
-            sources = contribution_review_materials(observed, comment_materials)
+                unseen = set(response.evidence_ids) - {s["id"] for s in observed}
+                observed.extend(cited_video_segments(material, unseen))
+            work = list(context.get("work_images") or [])
+            if context.get("work_invitation") and context.get("public_text") and context.get("resource_type") in {"dynamic", "article"}:
+                work.append({"kind": context["resource_type"], "status": "read", "text": context["public_text"]})
+            sources = contribution_review_materials(observed, [*work, *comment_materials])
             service, params, dynamic = turn
             return await self._channel("apply_public_turn")((service, params | {"source_materials": sources}, dynamic),
                                                             response, reviewer=reviewer)
 
         if self._use_native_multiturn() and not (allow_comment_like or allow_comment_dislike or dynamic_source):
-            if comment_reply:
+            if comment_reply and not context.get("work_invitation"):
                 context["video_context"] = comment_video_context(material, context)
             bound = self._response_actor_data(row, data)
             response = await run_native_browsing_response(
@@ -927,6 +938,7 @@ class ResponseEngine:
         elif comment_reply:
             instruction += (
                 COMMENT_INTERACTION_INSTRUCTION
+                + (WORK_INVITATION if context.get("work_invitation") else "")
                 + "expression_pattern 可说明句式。"
                 "无需回应或只是在附和时选 skip。"
             )

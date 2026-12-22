@@ -422,7 +422,7 @@ class AccountFeeds:
             if not isinstance(item, dict) or not isinstance(user, dict):
                 raise PlatformReadError("invalid", "账号通知缺少原始对象或用户")
             business = item.get("business_id")
-            resource = {1: "video", 11: "dynamic", 17: "dynamic"}.get(business)
+            resource = {1: "video", 11: "dynamic", 12: "article", 17: "dynamic"}.get(business)
             root = item.get("root_id") or item.get("source_id") or item.get("target_id")
             comment = item.get("source_id") or item.get("target_id")
             raw_subject = item.get("subject_id")
@@ -441,7 +441,7 @@ class AccountFeeds:
                 "business_id": business,
                 "title": _text(item.get("title") or "", 500),
                 "uri": _text(item.get("uri") or "", 1000),
-                "reply_supported": resource in {"video", "dynamic"},
+                "reply_supported": resource in {"video", "dynamic", "article"},
                 "oid": oid,
                 "root": _identifier(root) if root else None,
                 "parent": _identifier(comment) if comment else None,
@@ -451,6 +451,8 @@ class AccountFeeds:
                 "target_id": _identifier(item["target_id"]) if item.get("target_id") else None,
                 "bvid": None,
             }
+            if resource == "article":
+                event["type"] = business
             if resource == "dynamic":
                 event["type"] = business
                 uri = urlsplit(str(item.get("uri") or ""))

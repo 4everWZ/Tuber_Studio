@@ -10,6 +10,7 @@ from ....core.text import validate_comment_body
 from ....infra.platforms.bilibili.client import PlatformReadError
 from ...channels.comments.interaction import revalidate_public_reply, review_refreshed_reply
 from ...channels.comments.timeline import comment_is_third_party, comment_thread_context
+from ...kernel.comment_evidence import public_work_binding
 from ...kernel.comment_topics import verify_self_followup
 from ...kernel.decision_engine import ResponseEngine
 from ...kernel.feedback import publication_binding as make_publication_binding
@@ -307,7 +308,14 @@ async def verify_reply_source(publisher, target, account):
         or str(verified["source"]["author_uid"]) != str(target["recipient"])
     ):
         raise PlatformReadError("invalid", "原始互动已删除或变化")
-    observed_type = (verified.get("target") or {}).get("type")
+    if target.get("work_binding") and target["work_binding"] != public_work_binding(verified):
+        raise PlatformReadError("invalid", "提及所在的原作正文或配图已变化")
+    observed = verified.get("target") or {}
+    if target.get("resource_type") == "article" and any(
+        str(observed.get(key)) != str(target.get(key)) for key in ("resource_type", "oid", "type", "root", "parent")
+    ):
+        raise ValueError("原始专栏或回复楼层已变化")
+    observed_type = observed.get("type")
     if (
         target.get("resource_type") == "dynamic"
         and observed_type is not None

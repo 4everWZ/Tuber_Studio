@@ -147,6 +147,14 @@ def migrate_operations_pipeline_v2(store) -> bool:
     return True
 
 
+def comment_resource(target):
+    """Use the comment area ID for non-video dedup, preserving legacy dynamic keys."""
+    if target.get("bvid"):
+        return target["bvid"]
+    prefix = "article:" if target.get("resource_type") == "article" else "dynamic:"
+    return prefix + str(target["oid"])
+
+
 def canonical_intent(platform, resource, source, character_id):
     """Stable across OC versions and public/private delivery of the same reply."""
     return json.dumps([str(platform), str(resource), str(source), str(character_id)], separators=(",", ":"))

@@ -43,17 +43,19 @@ def reply(**changes):
     }
 
 
-async def test_unknown_comment_is_confirmed_by_unique_raw_author_body_target_and_time():
+@pytest.mark.parametrize("kind", [1, 12])
+async def test_unknown_comment_is_confirmed_by_unique_raw_author_body_target_and_time(kind):
     calls = []
 
     async def handle(request):
         calls.append(request)
         assert request.method == "GET" and request.url.path == "/x/v2/reply/reply"
-        assert dict(request.url.params) == {"oid": "123", "type": "1", "pn": "1", "ps": "20", "root": "100"}
-        return httpx.Response(200, json={"code": 0, "data": {"replies": [reply()]}})
+        assert dict(request.url.params) == {"oid": "123", "type": str(kind), "pn": "1", "ps": "20", "root": "100"}
+        return httpx.Response(200, json={"code": 0, "data": {"replies": [reply(type=kind)]}})
 
+    target = TARGET if kind == 1 else TARGET | {"resource_type": "article", "type": 12}
     async with adapter_for(handle) as adapter:
-        result = await adapter.reconcile_publication(TARGET, author_uid="900", text=TEXT, started_at=100.9)
+        result = await adapter.reconcile_publication(target, author_uid="900", text=TEXT, started_at=100.9)
     assert result["status"] == "visible" and result["receipt"]["rpid"] == "300"
     assert result["receipt"]["parent"] == "200" and len(calls) == 1
     assert TEXT not in json.dumps(result, ensure_ascii=False)
