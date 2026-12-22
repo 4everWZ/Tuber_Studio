@@ -260,6 +260,8 @@ async def exercise_images(settings, monkeypatch, *, single=False):
     app = create_app(settings, adapter=public, message_adapter=dm)
     state = app.state
     store, char = state.store, state.runtime.character
+    # The fixture queues an autonomous illustration immediately, regardless of the host clock.
+    store.set("browsing_policy", (store.get("browsing_policy") or {}) | {"autonomous_window": {"enabled": False}})
     state.bilibili_account.credentials.update(credentials)
     assert await state.bilibili_account.account_id() == OWNER
     await state.runtime.refresh_identity(char, OWNER)
@@ -366,6 +368,10 @@ async def exercise_images(settings, monkeypatch, *, single=False):
                 if running.done():
                     await running
                 await asyncio.sleep(0.02)
+            if not single:
+                # Release the queued autonomous draft only after the isolated server is ready.
+                state.dynamics.operations.configure({"enabled": True}, account_id=OWNER, character=char)
+                state.runtime.operation_images.wake.set()
             await asyncio.to_thread(browse, f"http://127.0.0.1:{listener.getsockname()[1]}", token, single=single)
             if single:
                 assert [p.rsplit("/", 1)[-1] for p in posts] == ["upload_bfs", "send_msg"]
