@@ -12,6 +12,7 @@
 
 ## 近期验收证据
 
+- [同账号手动评论接续与自主运营恢复](../evaluations/results/20261222-account-comments.md)
 - [每日作息、按需推理、双向提及、互动与尾鳍对照](../evaluations/results/20261222-aqua-window.md)
 - [Aqua 评论、长聊与动态的工作站对照](../evaluations/results/20261221-aqua-editorial-ab.md)
 - [工作站双仓部署、评论漏接和动态文风实测](../evaluations/results/20261221-workstation-aqua.md)
