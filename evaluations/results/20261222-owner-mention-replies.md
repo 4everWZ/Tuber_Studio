@@ -1,5 +1,7 @@
 # 号主点名后的楼内回复验收
 
+> 此处记录早先版本。后续已取消号主专属权限，现行行为见[公开互动与临时风控](20261222-comment-window.md)。
+
 2026-12-22 13:51（UTC+8），工坊应用 `e4b22b48`。依据[评论规范](../../docs/specs/operations/comment-operations.md)和[控制面](../../docs/specs/foundation/control-plane.md)，仅对绑定主账号在 B 站原评论中原生提及当前账号的情形开放自动回复。操作入口见[运营设置](../../docs/guides/operations.md#自主运营与评论审核)。
 
 ## 隔离验收

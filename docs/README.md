@@ -12,7 +12,7 @@
 
 ## 近期验收证据
 
-- [号主原生点名与楼内回复权限](../evaluations/results/20261222-owner-mention-replies.md)
+- [B 站公开互动时段、自动发布与临时风控](../evaluations/results/20261222-comment-window.md)
 - [同账号手动评论接续与自主运营恢复](../evaluations/results/20261222-account-comments.md)
 - [每日作息、按需推理、双向提及、互动与尾鳍对照](../evaluations/results/20261222-aqua-window.md)
 - [Aqua 评论、长聊与动态的工作站对照](../evaluations/results/20261221-aqua-editorial-ab.md)
