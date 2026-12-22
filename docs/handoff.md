@@ -1,8 +1,8 @@
 # Tuber Studio 接手指南
 
-**本地待交付，2026-12-22 晚。** [互动决策与生活表达](../evaluations/results/20261222-decision-chain.md)使用工作站推理，应用改动没有部署。公开评论回放零写入。另经号主授权发布一条手选图冬至动态并原地修订，原图片与动态标识不变。未开启自动生图。两个未采用的修订建议均不应套用。恢复工具新增[暂存启用核对](specs/foundation/backup-rotation.md)。
+**工作站基线，2026-12-22 23:51（UTC+8）。** 应用 `bcd59186`，Aqua 版本 4。见[收官验收](../evaluations/results/20261222-life-release.md)和[互动决策与生活表达](../evaluations/results/20261222-decision-chain.md)。评论回放零写入。此前获授权的冬至动态已原地修订，另两条修订建议未采用。恢复工具新增[暂存启用核对](specs/foundation/backup-rotation.md)。
 
-**工作站已更新，2026-12-22 19:40（UTC+8）。** 原生 @ 先读作品，楼内同时看讨论，再决定是否回应。见[点名看作品回放](../evaluations/results/20261222-work-invitation.md)。 自主运营已恢复，预检通过。8 条排班中唯一启用的探索与收件排班和每日窗口均为北京时间 19:00–21:00。B 站公开互动只在此时段自动读取和处理，包括号主的 @。主评和楼内回复均已恢复自动发布，是否互动由角色判断。没有号主专属回复权限。私聊和约定照旧。图库可用，自动生图关闭。原有一条待核对主评保留，未补发。见[上线验收](../evaluations/results/20261222-comment-window.md)。
+原生 @ 先读作品，楼内同时看讨论，再决定是否回应。见[点名看作品回放](../evaluations/results/20261222-work-invitation.md)。 自主运营已恢复，预检通过。8 条排班中唯一启用的探索与收件排班和每日窗口均为北京时间 19:00–21:00。B 站公开互动只在此时段自动读取和处理，包括号主的 @。主评和楼内回复均已恢复自动发布，是否互动由角色判断。没有号主专属回复权限。私聊和约定照旧。图库可用，自动生图关闭。原有一条待核对主评保留，未补发。见[上线验收](../evaluations/results/20261222-comment-window.md)。
 
 **先看[发布验收与同账号评论接续](../evaluations/results/20261222-account-comments.md)和[作息、互动和尾鳍实机对照](../evaluations/results/20261222-aqua-window.md)。** 同账号评论接续已经部署。工坊读到的手动评论可作为同楼背景，未绑定回执的发言不归入角色亲历。真实后续追问等自然来信验证。长聊先核对原楼与送达记录。
 
@@ -10,7 +10,7 @@
 
 1. 在仓库根目录执行 `git status -sb` 和 `git log -5 --oneline`，读[仓库约定](../AGENTS.md)。保留已有工作区修改。看[当前计划](plans/current.md)选择任务，按[文档索引](README.md)找对应规范。
 2. 有工作站巡检权限时，按[只读巡检步骤](../.agents/skills/tuber-operations-audit/references/http-audit.md)确认实际镜像、启动时间、业务时区及账号和角色版本。发生切换就分段统计。凭据只经获准环境传入。没有现场权限时沿用下方时间戳，注明缺少新样本。
-3. 下表均为只读请求。本次在北京时间 19:00–21:00 窗口内重启，已恢复运行，继续观察自然收尾，比较[早间联验记录](../evaluations/results/20261221-receipt-recovery.md)。等待自然流量，不点发布、重评或手动重读来证明自动运行。
+3. 下表均为只读请求。本次在放风窗口外重启，已恢复运行，下一次窗口观察自然收尾，比较[早间联验记录](../evaluations/results/20261221-receipt-recovery.md)。等待自然流量，不点发布、重评或手动重读来证明自动运行。
 
 | 检查顺序 | 读哪里 | 怎样判断 |
 | --- | --- | --- |
@@ -20,9 +20,9 @@
 
 ## 本次交付基线
 
-- 工坊核心、阅读进程和 HTTPS 入口均运行 `7c47d2f6`，基于原镜像更新程序和工作台资源。微信宿主保留 `45501e5a`。Omni 更新了图片工作进程 `53d222b`，现场原有适配器改动已合入 `8717fc8`。网关保留原构建 `4c05821`，未切换模型。见[服务仓交接](https://github.com/4everWZ/omni-avatar-api/blob/2c6ebbc/docs/deployment/workstation.md)。
-- 切换后四个工坊服务和网关健康。本次窗口内文本推理在线，图片工作进程未启用。网关健康但推理休眠是正常待命状态。检查 `autonomous_window`、`text_lease`、当前总开关和[按需推理](specs/foundation/omni-deployment.md)。只有此前启用且授权仍有效的实例才自动恢复剩余时段。
-- 现场仍用 Aqua 版本 3，当前形态为 Q 版。Q 版女仆装与常规版常服的侧身原垫图和 LoRA 绑定保留，自动生图关闭。Qwen Image 2.1 仅在独立环境做无 LoRA 对照，未切换线上生图后端。
+- 工坊核心、阅读进程和 HTTPS 入口均运行 `bcd59186`，基于原镜像更新程序和工作台资源。微信宿主保留 `45501e5a`。Omni 更新了图片工作进程 `53d222b`，现场原有适配器改动已合入 `8717fc8`。网关保留原构建 `4c05821`，未切换模型。见[服务仓交接](https://github.com/4everWZ/omni-avatar-api/blob/2c6ebbc/docs/deployment/workstation.md)。
+- 切换后四个工坊服务健康。窗口外文本租约空闲，自动生图关闭。网关健康但推理休眠是正常待命状态。检查 `autonomous_window`、`text_lease`、当前总开关和[按需推理](specs/foundation/omni-deployment.md)。只有此前启用且授权仍有效的实例才自动恢复剩余时段。
+- 现场已升级到 Aqua 版本 4，保留原先的角色与形象绑定。Q 版女仆装与常规版常服的侧身原垫图和 LoRA 绑定保留，自动生图关闭。Qwen Image 2.1 仅在独立环境做无 LoRA 对照，未切换线上生图后端。
 - 主评里主动 @ 号主的授权保留。号主与其他观众共用楼内回复权限。没有试发。开窗后按游标核对通知、原楼、角色选择和平台回执。连续两条评论未公开可见会触发 30 分钟临时暂停，冷却到期按当时的时段和权限执行。五个外部社交通道均离线。早间预览检查点和历史待审稿保留。
 
 ## 容易误处理的记录
@@ -55,7 +55,7 @@ uv run --locked pytest -q tests/operations/test_browsing_scope_isolation.py test
 
 | 回退范围 | 原应用 | 回退依据 |
 | --- | --- | --- |
-| 工坊 | `87784b06` | 已校验托管快照 `7c47d2f6-20261222T113724Z` 及同编号部署前配置。启动后读回为最近回退点。 |
+| 工坊 | `7c47d2f6` | 已校验托管快照 `bcd59186-20261222T154830Z` 及同编号部署前配置。首次维护后按策略保留，未显式钉住。 |
 | Omni 图片工作进程 | `omni-api-images:before-53d222b` | 按服务仓交接恢复旧镜像标签，只重建停止态图片容器，刷新控制器绑定并复核五类资源。 |
 | Omni 按需启停 | 原常驻进程配置 | 参照服务仓 [实机验收](https://github.com/4everWZ/omni-avatar-api/blob/main/evaluations/results/workstation-on-demand-lifecycle-20261222.json)和保留的回退包，先恢复原服务再移除按需控制 |
 | Omni 双工 | 切换前的双工镜像 | 保留标签 `omni-api-duplex:pre-20261221T122609Z`，按原 Compose 仅重建双工引擎 |
