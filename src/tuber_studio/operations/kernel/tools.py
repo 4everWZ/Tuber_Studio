@@ -272,7 +272,7 @@ def operation_tool_definitions(
                     "properties": {
                         "reason": {
                             "type": "string",
-                            "description": "简洁原因码，例如 no_interest / addressed_other / cooldown / handled / duplicate。",
+                            "description": "简洁原因码。看懂但没有补充用 nothing_to_add，无兴趣用 no_interest，另可用 addressed_other / cooldown / handled / duplicate。",
                         },
                         "explanation": {"type": "string", "description": "简短内部原因说明。"},
                     },

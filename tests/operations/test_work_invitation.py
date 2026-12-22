@@ -108,7 +108,7 @@ async def replay_invitation(
         calls.append(messages[-1]["content"])
         if generate:
             return await generate(messages, schema, **kwargs)
-        return {"action": "skip", "reason": "no_interest", "explanation": "没有想补充的"}
+        return {"action": "skip", "reason": "nothing_to_add", "explanation": "没有想补充的"}
 
     browsing.adapter.read_public_thread = read
     browsing.runtime.operation_llm.generate_json = respond
@@ -131,6 +131,7 @@ async def test_real_excerpt_before_decision_for_every_sender(browsing, author, n
     assert event["status"] == "skipped" and len(calls) == 1
     assert "加盐之后，鸡蛋浮了起来。" in calls[0]
     assert ("与你搭档的绑定号主" in calls[0]) == (author == "300")
+    assert ("personal_invitation" in calls[0]) == (author == "300")
     assert "@小鱼" not in calls[0] and "仅提及本账号" in calls[0]
     assert ("注意杯底的气泡" in calls[0]) == nested
     assert not browsing.intents()
@@ -143,6 +144,7 @@ async def test_post_body_and_floor_together(browsing, resource):
     )
     assert event["status"] == "skipped" and len(calls) == 1
     assert "只在原作品里出现" in calls[0] and "注意杯底的气泡" in calls[0]
+    assert "personal_invitation" in calls[0]
     assert "@小鱼" not in calls[0] and "仅提及本账号" in calls[0]
 
 
@@ -168,7 +170,7 @@ async def test_native_mention_separates_handle_from_speech_and_preserves_binding
 
     def receive(request):
         packets.append(json.dumps(json.loads(request.content)["input"], ensure_ascii=False))
-        return _resp_calls("finish", [("skip", "skip_reply", {"reason": "no_interest", "explanation": "没有补充"})])
+        return _resp_calls("finish", [("skip", "skip_reply", {"reason": "nothing_to_add", "explanation": "没有补充"})])
 
     client = await _attach_responses(browsing.runtime, browsing.settings, receive)
     try:
@@ -177,10 +179,11 @@ async def test_native_mention_separates_handle_from_speech_and_preserves_binding
         )
     finally:
         await client.close()
-    assert len(packets) == 1 and decision.action == "skip"
+    assert len(packets) == 1 and decision.action == "skip" and decision.reason == "nothing_to_add"
     assert "今天想散步" not in packets[0] and "仅提及本账号" in packets[0]
     assert "盐水让鸡蛋浮起来" in packets[0]
     assert ("当前发言人是你的搭档" in packets[0]) == (author == "300")
+    assert ("personal_invitation" in packets[0]) == (author == "300")
     assert context["source"]["text"] == item["content"] and not browsing.adapter.sent
 
 
@@ -216,6 +219,7 @@ def test_exchange_follows_only_verified_ancestry_and_keeps_unrelated_recall_out_
         assert floor["interaction"] == {"pending": True, "spoken_points": [{"scope": "parent", "point": "具体追问"}]}
         assert floor["confirmed_relationship"] == {"stage": "熟悉"}
         assert "owner_summon" not in floor["addressing"]
+        assert "personal_invitation" not in floor["exchange"]
         assert floor["timeline"] == (timeline[:2] + [source] if verified else [source]) and data == original
 
 
@@ -307,3 +311,50 @@ async def test_invitation_can_also_yield_a_reply_under_the_original(browsing, re
         browsing.adapter.read_public_thread = changed
         with pytest.raises(PlatformReadError, match="原作正文或配图已变化"):
             await verify_reply_source(browsing.publication, intent["target"], "100")
+
+
+@pytest.mark.parametrize("author,supported,expected", [
+    ("300", True, "drafted"), ("300", False, "skipped"), ("404", True, "skipped"),
+])
+async def test_only_verified_partner_can_have_first_personal_reaction_reconsidered(
+    browsing, author, supported, expected,
+):
+    checks = []
+
+    async def generate(messages, schema, **kwargs):
+        if schema.get("title") == "PublicContributionReview":
+            packet = json.loads(messages[-1]["content"])
+            checks.append(packet)
+            return {"supported": supported, "reason": "核验是否针对作品表达个人感受"}
+        return {
+            "action": "reply_public", "reason": "light_interaction",
+            "text": "它浮起来那一下我居然松了口气，刚才一直盯着杯底。",
+            "explanation": "告诉分享者我的反应",
+            "interaction": {"acknowledgement": True, "novelty": False, "relevant": True,
+                            "desire": 0.6, "evidence": "鸡蛋浮了起来"},
+        }
+
+    _, event = await replay_invitation(browsing, author=author, generate=generate)
+    assert event["status"] == expected, event
+    if author == "300":
+        assert len(checks) == 1 and checks[0]["personal_invitation"]
+        assert "鸡蛋浮了起来" in json.dumps(checks[0]["available_source_materials"], ensure_ascii=False)
+    else:
+        assert not checks
+
+
+@pytest.mark.parametrize("author", ["300", "404"])
+async def test_imported_comment_binds_partner_before_projecting_mention(browsing, author):
+    from tuber_studio.operations.kernel.response_actors import project_comment_context
+
+    card = editable_character(browsing.runtime.character) | {"bilibili_owner": {"uid": "300", "name": "搭档"}}
+    browsing.store.replace_character(card)
+    browsing.comments.import_items(BV, [{
+        "comment_id": "701", "thread_id": "701", "platform_user_id": author,
+        "display_name": "搭档", "content": "@小鱼", "mentions": [{"uid": "100", "name": "小鱼"}],
+    }])
+    row = browsing.store.one("SELECT * FROM comments WHERE comment_id='701'")
+    actors = browsing.comments._comment_actors(row, browsing.runtime.character, "100")
+    view = project_comment_context(actors | {"thread": actors["comment_context"]}, native=True)["thread"]
+    assert ("personal_invitation" in view["exchange"]) == (author == "300")
+    assert "owner_summon" not in view["addressing"]

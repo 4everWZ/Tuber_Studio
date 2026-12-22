@@ -10,6 +10,7 @@ from ...kernel.control import social_lookup_for_account, trusted_uids_for_host
 from ...kernel.inputs import bind_response_actors
 from ...kernel.models import ResponseDecision
 from ...kernel.public_expression import public_history
+from ...kernel.response_actors import partner_invitation
 from .timeline import resource_key
 
 
@@ -81,6 +82,7 @@ def public_turn(store, row, thread, *, allow_public, allow_like, dynamic, allow_
         character=row["character_id"], actor=actor, thread=f"{resource}/{root}",
         event=str(event or ""), text=source.get("text") or "",
         relationship=thread.get("confirmed_relationship"),
+        personal_invitation=role == "direct" and partner_invitation(thread),
         participation=role, addressed=role in {"direct", "own"},
         allowed=(("reply",) if allow_public else ())
         + (("like",) if allow_like else ())

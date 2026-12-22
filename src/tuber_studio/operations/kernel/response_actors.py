@@ -276,6 +276,12 @@ def bind_response_actors(
     return result
 
 
+def partner_invitation(thread):
+    """Only the current sender's verified mention can carry partner attention."""
+    address = thread.get("addressing") or {}
+    return address.get("owner_summon") is True and address.get("is_explicitly_mentioned") is True
+
+
 def project_comment_context(bound, *, native=False):
     """Keep delivery, public recall and interpersonal evidence distinct in both transports."""
     thread = bound.get("thread") or {}
@@ -286,7 +292,7 @@ def project_comment_context(bound, *, native=False):
     floor = dict(presentation["thread"])
     address = dict(floor.get("addressing") or {})
     address.pop("owner_summon", None)  # Routing metadata does not describe a motive.
-    if address:
+    if "addressing" in floor:
         floor["addressing"] = address
     relation = floor.get("confirmed_relationship")
     if relation:
@@ -333,6 +339,11 @@ def project_comment_context(bound, *, native=False):
         "reply_to_account": bool(address.get("is_reply_to_self") and address.get("source_parent_verified") is True),
         "shared_work": bool(floor.get("work_invitation")),
     }
+    if partner_invitation(thread) and (bound.get("actor_identity") or {}).get("is_owner"):
+        floor["exchange"]["personal_invitation"] = (
+            "搭档主动叫你一起看，优先考虑把你在意的细节、感受或不同意见告诉对方。"
+            "一起看本身就有意义，不必有新知识，也可以安静看完。"
+        )
     return presentation | {"thread": floor}
 
 

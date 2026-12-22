@@ -58,8 +58,9 @@ class CommentsDrafterMixin:
         }
         scope = {"account_id": account_id, "character_id": character["id"]}
         thread = scoped_thread_context(self.store, scope, source, items, target | {"bvid": row["video_id"]})
-        bound = bind_response_actors({"thread": thread}, actor)
-        return {"self_actor": actor, "comment_context": bound["thread"], "actor_roles": bound["actor_roles"]}
+        bound = bind_response_actors({"thread": thread}, actor, character=character)
+        return {"self_actor": actor, "comment_context": bound["thread"], "actor_roles": bound["actor_roles"],
+                "actor_identity": bound.get("actor_identity", {})}
 
     def _check_sources(self, rows, video_id, thread_id, platform):
         current = {row["id"]: row for row in self._thread_sources(video_id, thread_id, platform)}
@@ -225,7 +226,8 @@ class CommentsDrafterMixin:
                     )
                     event["interaction"] = public_interaction_context(interaction, params)
                     presented = project_comment_context(
-                        {"self_actor": event["self_actor"], "thread": context_thread | {"interaction": event["interaction"]}},
+                        {"self_actor": event["self_actor"], "actor_identity": event["actor_identity"],
+                         "thread": context_thread | {"interaction": event["interaction"]}},
                         native=True,
                     )["thread"]
                     model_event = event | {
@@ -239,7 +241,7 @@ class CommentsDrafterMixin:
                             self,
                             row,
                             character,
-                            model_event,
+                            model_event | {"comment_context": context_thread},
                             relationship,
                             account_id,
                             materials=materials,

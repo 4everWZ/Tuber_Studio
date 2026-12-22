@@ -121,7 +121,7 @@ async def generate_native_comment_reply(
         trusted_uids=trusted_uids,
     )
     actor_roles = bound["actor_roles"]
-    thread = project_comment_context(bound | {"thread": thread | {
+    thread = project_comment_context(bound | {"thread": bound["thread"] | {
         "timeline": timeline_comments, "target": {"root": row["thread_id"]},
     }}, native=True)["thread"]
     timeline_comments = thread["timeline"]
@@ -193,7 +193,7 @@ async def generate_native_comment_reply(
         speaker_identities=bound.get("speaker_identities"),
         objective=COMMENT_REPLY_OBJECTIVE,
         extra_context=extra_ctx or None,
-        addressing=bound["thread"]["addressing"],
+        addressing=thread["addressing"],
         video_author=actor_roles.get("video_author"),
         local_clock=local_clock,
         activity_recency=activity_recency,

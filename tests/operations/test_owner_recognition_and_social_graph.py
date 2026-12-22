@@ -503,6 +503,19 @@ def test_third_party_owner_summon_and_inbound_priority():
         assert bool(rebound["thread"]["addressing"].get("owner_summon")) == (uid == "9001")
     assert bound["thread"]["addressing"]["conversation_nature"] == "direct_interaction_with_self"
 
+    # Neither a stale routing flag nor the owner being present in the thread
+    # gives the next speaker the partner's invitation weight.
+    from tuber_studio.operations.kernel.response_actors import project_comment_context
+
+    for native in (True, False):
+        assert "personal_invitation" in project_comment_context(bound, native=native)["thread"]["exchange"]
+        assert "personal_invitation" not in project_comment_context(rebound, native=native)["thread"]["exchange"]
+        plain = bind_response_actors(
+            {"thread": bound["thread"] | {"addressing": {"source_mentions": [], "owner_summon": True}}},
+            self_actor, character=card,
+        )
+        assert "personal_invitation" not in project_comment_context(plain, native=native)["thread"]["exchange"]
+
     # Inbound priority sorts by (ACTOR_TIER_PRIORITY, INBOUND_PRIORITY, timestamp, event_id).
     stranger_dm = InboundMessage(
         kind="dm",

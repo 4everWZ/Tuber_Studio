@@ -780,6 +780,8 @@ async def run_native_browsing_response(
         reason_code = (
             "light_interaction"
             if mapped_action == "read_comments"
+            else "nothing_to_add"
+            if s_reason == "nothing_to_add"
             else "no_interest"
             if s_reason in {"no_interest", "skip", "finish"}
             else "cooldown"

@@ -379,6 +379,13 @@ class Interaction:
                 and not same_point(reply, text, measurements=measurements)
                 and body_has_novel_substance(reply, text, history, measurements=measurements)):
             return True
+        # A first, specific reaction to a personal invitation may be valuable
+        # even when the writer marked it as an acknowledgement. Verify it
+        # against the observed work before considering it an independent reply.
+        if (turn.get("personal_invitation") and participation == "direct"
+                and not (previous or has_parent or substantive_question or correction or prior_pending)
+                and signal.acknowledgement is True and signal.novelty is not True):
+            return True
         material = turn.get("source_materials")
         if (material is not None and correction and not material.get("video_segments") and not material.get("attachments")
                 and body_has_novel_substance(reply, text, history, measurements=measurements)):
@@ -535,6 +542,11 @@ class Interaction:
             reaction_text=turn.get("reaction_text"),
             source_materials=turn.get("source_materials"),
         )
+        if turn.get("personal_invitation") and proposed in ("reply", "reply_meme"):
+            data["personal_invitation"] = (
+                "搭档主动邀请一起看。针对实际读到的具体细节表达自己的感受也有交流价值，"
+                "不要求知识增量。空泛附和、催对方解释为什么提及、替对方猜动机或重复接话仍不通过。"
+            )
         try:
             result = PublicContributionReview.model_validate(await reviewer(data))
         except Exception:
@@ -566,6 +578,7 @@ class Interaction:
         resource="",
         reaction_text=None,
         review=None,
+        personal_invitation=False,
         exclude_decision="",
         preview=False,
         defer=False,
@@ -676,6 +689,8 @@ class Interaction:
             )
             outstanding = bool(prior_outstanding or declared_pending)
             reason = "有新的问题、纠错或变化" if fresh else "结合当前关系和话题继续"
+            if personal_invitation and verified_contribution and not independent:
+                reason = "主动分享作品后，有具体感受想告诉搭档"
             choice = proposed
             target_text = text if reaction_text is None else reaction_text
             appreciation = public_appreciation(signal, target_text) if proposed == "like" else ""
