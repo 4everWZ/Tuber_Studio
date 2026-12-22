@@ -162,7 +162,8 @@ async def choose(settings, material):
                                    + ("若已有非常贴合情绪的图库表情可同时附带，可选 comment_card+<asset_id>（证据图加一张反应图）；" if combo_choices else "")
                                    + "只发正文选 text_only，使用这条动态关联的原评论图选 comment_card。"
                                    "本次已有合适的表情时选图库 asset_id。"
-                                   "想让读者看见事情发生的场景时，选 q 或 mature，描述主体、动作和环境。"
+                                   "想让读者看见事情发生的场景时，选 q 或 mature。先按草稿的生活情境选一个瞬间，"
+                                   "用动作、姿势和环境表现当时的感受，画面可以补充文字没写的细节。"
                                    "想接住对方的情绪、表现角色的意外反应或抛出一个表情梗，且图库没有贴合的图时，"
                                    "选 reaction:q 或 reaction:mature，只描述一个可读的表情和动作。"
                                    "q 与 mature 指参考图的角色版本。生成图不写私聊原文、收件人身份或联系方式。"

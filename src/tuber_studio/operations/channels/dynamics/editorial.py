@@ -46,7 +46,14 @@ _RULE_DEDUP_EXACT = frozenset({
     "所选素材近期已有动态或待发稿，跳过重复分享",
 })
 
-EDITORIAL_GATE_GUIDANCE = (
+LIFE_PERSPECTIVE = (
+    "从自己正在过的生活出发。日历和外部事件可以改变你今天想做的事、心情或看法，也可能与你无关。"
+    "可以自由想象自己的角色日常，真实经历和别人的行动要有依据。"
+    "先决定自己想分享什么，配图随后表现其中一瞬。除非受托介绍图片，正文无需描述画面。"
+)
+
+
+EDITORIAL_GATE_GUIDANCE = LIFE_PERSPECTIVE + (
     "现在先独立做发布前的意愿与选题判断，不要在这一步起草动态正文。"
     "看过视频、读过评论或当前可以发布，都不构成发动态的理由。"
     "如果没有真正想表达的新观点、具体细节、当下感受或新进展，就直接选 wait 保持沉默，"
@@ -65,7 +72,7 @@ _APPROACH_LABELS = {
     "daily_moment": "写眼前的生活片刻或随想，不强行挂靠观看记录",
 }
 
-_EDITORIAL_FOCUS = (
+_EDITORIAL_FOCUS = LIFE_PERSPECTIVE + (
     "先想想此刻真想跟关注你的人说什么，有自己的发现、感受或新进展就分享，篇幅由你决定。"
     "近期题材、开场或篇章结构集中时，主动换个切入点或先积累想法，不要每次都先宣布看了什么再复述总结。"
     "小动作、夸张和联想可以自然写。视频片段时码仅表示起始位置，不是视频总时长，总时长未记录时不要臆造。"
@@ -531,6 +538,8 @@ async def evaluate_structured_dynamic(
     if deferred_ideas:
         payload["deferred_ideas"] = deferred_ideas
     payload.update(editorial_materials_fn(public_sources))
+    if topic:
+        payload["operator_topic"] = topic
     payload["role_rhythm"] = role_rhythm
     if invitees:
         payload["invitation_options"] = invitees

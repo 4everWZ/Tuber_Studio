@@ -53,6 +53,7 @@ from .editorial import (
     _EDITORIAL_FOCUS,
     _EVERYDAY_TOPICS,
     EDITORIAL_GATE_GUIDANCE,
+    LIFE_PERSPECTIVE,
     _source_author,
     editorial_brief_prompt,
     editorial_materials,
@@ -524,7 +525,7 @@ def build_native_dynamic_input(
         if editorial_brief:
             parts.append(editorial_brief_prompt(editorial_brief))
         parts.append(_EDITORIAL_FOCUS)
-        if not topic and not editorial_intent:
+        if not editorial_intent:
             parts.append(_EVERYDAY_TOPICS)
         parts.append("当下没有想说的事或暂时没有进展时，可以用 skip_reply 留到下次。")
         parts.append(
@@ -957,7 +958,8 @@ async def revise_native_dynamic_caption(
         f"原正文：{original.get('text') or ''}\n"
         + (f"原动态关联的公开来源（注意区分本人与第三方发言）：\n{source_block}\n" if source_block else "")
         + f"修改要求：{instruction}\n\n"
-        "请直接输出修改后的完整动态正文（自然中文，不用 JSON 包裹）。原本有用的 @ 昵称请保留，讲清起因与来龙去脉。"
+        + LIFE_PERSPECTIVE
+        + "请直接输出修改后的完整动态正文（自然中文，不用 JSON 包裹）。原本有用的 @ 昵称请保留。"
     )
     branch = tree.add_node(
         ContextNode(

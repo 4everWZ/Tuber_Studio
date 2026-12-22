@@ -1,6 +1,6 @@
 """Offline Aqua unified-persona candidate diff and blind-review export toolkit.
 
-Reads the repository baseline character card (`config/characters.json`) and real
+Reads the frozen pre-cleanup baseline (evaluation fixture only) and real
 persona compilation / ContextTree entry points without mutating tracked configs,
 skills, runtime databases, or production code. Applies a reviewable candidate
 diff strictly in memory and exports isolated, privacy-checked blind-review
@@ -46,7 +46,7 @@ from tuber_studio.persona.context.tree import (  # noqa: E402
 )
 from tuber_studio.persona.runtime.compiler import PersonaPromptCompiler  # noqa: E402
 
-DEFAULT_CHARACTERS_PATH = ROOT / "config" / "characters.json"
+DEFAULT_CHARACTERS_PATH = ROOT / "evaluations" / "cases" / "aqua-before-cleanup.json"
 DEFAULT_CASES_PATH = ROOT / "evaluations" / "cases" / "aqua-persona-review.json"
 CANDIDATE_ID = "aqua-unified-candidate-v1"
 
@@ -152,7 +152,7 @@ def load_baseline_card(
     *,
     character_id: str = "whale",
 ) -> dict[str, Any]:
-    """Read and validate the baseline character card from config/characters.json."""
+    """Read and validate the archived evaluation baseline or a supplied card."""
     cards = json.loads(characters_path.read_text(encoding="utf-8"))
     if not isinstance(cards, list):
         raise ValueError("characters.json must contain a list of character cards")

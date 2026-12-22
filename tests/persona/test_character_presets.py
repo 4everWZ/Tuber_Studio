@@ -94,7 +94,7 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert main["voice_profile"] == "whale_reference"
     assert main["style"]["min_chars"] == 1
     assert main["style"]["max_chars"] == 120
-    assert {"Aqua", "本鱼", "本鲸"} <= set(main["style"]["catchphrases"])
+    assert main["style"]["catchphrases"] == []
     assert "大肥鱼" not in main["style"]["catchphrases"]
     assert "胖鱼" not in main["style"]["catchphrases"]
     assert "blacklist" not in main["core"]
@@ -103,7 +103,6 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
     assert _fingerprint(main) in _REPLACEMENTS["whale"]
     assert "7d18b55dfb290aca906b2de929105a88f0bb7c8fa5ea8269899c187d822c5570" in _LEGACY["whale"]
     assert any("脏话" in rule for rule in main["rules"])
-    # The 80/20 Aqua card keeps lively whale-girl OC soul while dropping retired fanfic props and defensive clichés.
     positive_shell = json.dumps(
         [{k: v for k, v in main["core"].items() if k != "blacklist"}, main["style"], main["rules"], main["lore"]],
         ensure_ascii=False,
@@ -128,24 +127,52 @@ def test_enriched_preset_keeps_character_assets_without_retired_radio():
         assert retired not in positive_shell
     assert "是大肥鱼，更是" not in positive_shell
     assert "大肥鱼" not in main["aliases"]
-    assert "白饭" in main["core"]["background"] and "Jetson" in main["core"]["identity"]
-    assert "摸鱼" in main["core"]["background"]
+    assert "Jetson" in main["core"]["identity"] and "鳍耳" in main["core"]["appearance"]["body"]
     assert "呆毛" in main["core"]["appearance"]["hair"] and "鲸尾" in main["core"]["appearance"]["tail"]
     assert "主人" not in main["core"]["background"]
     assert len(main["rules"]) == 2
     assert "特别亲近" in main["core"]["stance"] and "其他人这样叫会炸毛" in main["core"]["stance"]
     assert "性暗示" in main["core"]["stance"] and "可靠测谎" in positive_shell
-    assert len(main["core"]["examples"]) == 5
-    assert all("视频里 UP 主" not in ex["reply"] and "视频里UP主" not in ex["reply"] for ex in main["core"]["examples"])
-    assert len(main["lore"]) == 4
+    assert main["core"]["examples"] == [] and main["lore"] == []
     assert main["core"]["background"] and main["core"]["interaction"]
-    for item in main["core"]["examples"]:
-        assert item["viewer"]
-        assert 1 <= len(item["reply"]) <= 45
+
+
+def previous_default():
+    path = ROOT / "evaluations/cases/aqua-before-cleanup.json"
+    return json.loads(path.read_text(encoding="utf-8"))[0]
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_expression_upgrade_preserves_verified_owner_and_respects_custom_prose(tmp_path, edited):
+    path = tmp_path / "owner.sqlite3"
+    old = previous_default()
+    store = create_store(path, [old])
+    owner = {"uid": "100", "name": "搭档", "alt_uids": ["101"]}
+    card = store.character() | {"bilibili_owner": owner, "owner_address": "队长"}
+    if edited:
+        card["speaking_style"] = "保留我的自定义表达"
+    store.replace_character(card)
+    before = store.character()
+    store.close()
+    store = create_store(path, presets())
+    current = store.character()
+    assert store.character("whale", 1) == before
+    assert current["bilibili_owner"] == before["bilibili_owner"] and current["owner_address"] == "队长"
+    if edited:
+        assert current == before
+    else:
+        assert current["version"] == 2
+        for field in ("self_description", "speaking_style", "core", "style", "rules", "lore"):
+            assert current[field] == presets()[0][field]
+        store.activate("whale", 1)
+    store.close()
+    store = create_store(path, presets())
+    assert store.character() == before
+    store.close()
 
 
 def test_previous_production_role_is_upgraded_without_rewriting_history(tmp_path):
-    previous = presets()[0]
+    previous = previous_default()
     previous["self_description"] = previous["self_description"].replace(
         "住在搭档的 Jetson 上、运行本地模型的个人 AI 伙伴", "本地硬件上的个人 AI 伙伴")
     previous["core"]["identity"] = previous["core"]["identity"].replace(
@@ -253,7 +280,8 @@ def test_upgrade_appends_preserves_history_voice_relations_and_drafts(tmp_path, 
         == history_rows
     )
     # An explicit manual publish may use retained drafts from this same OC.
-    # Automatic publication still requires current version authorization.
+    # Exercise version authorization independently of the wall clock.
+    store.set("browsing_policy", {"autonomous_window": {"enabled": False}})
     control = OperationsControl(store)
     store.set("active_character", "whale")
     control.assert_allowed(automatic=False, channel="comments", account_id="42", character=originals["whale"])
@@ -358,6 +386,7 @@ def test_known_old_voice_history_upgrades_without_replacing_selected_voice(tmp_p
     store.close()
     targets = presets()
     if not with_resident_fields:
+        targets = [previous_default()]
         del targets[0]["self_description"], targets[0]["speaking_style"]
         targets[0]["voice_profile"] = "yaoyao_sovits_v2"
     store = create_store(path, targets)
@@ -447,12 +476,7 @@ def test_whale_preset_rejects_dafeiyu_self_reference_and_upgrades_from_prior_see
     assert all("绝不自称" not in rule for rule in role["rules"])
     assert "Aqua" in role["self_description"]
     assert "大肥鱼" not in role["self_description"]
-    assert any(
-        "Aqua" in example["reply"] or "本鲸" in example["reply"] or "我" in example["reply"]
-        for example in role["core"]["examples"]
-    )
-    for example in role["core"]["examples"]:
-        assert "大肥鱼陪" not in example["reply"] and "大肥鱼就是" not in example["reply"]
+    assert role["core"]["examples"] == []
 
     # Simulate an existing DB seeded with clean_legacy and verify upgrade to the polished whale card
     prior_path = tmp_path / "prior-seed.sqlite3"

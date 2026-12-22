@@ -9,6 +9,7 @@ from typing import Any, Literal
 from PIL import Image
 from pydantic import Field, field_validator
 
+from ...core.image_plugins import image_prompt
 from ...core.models import StrictModel
 from ...infra.inference.http_api import api_client
 
@@ -124,34 +125,22 @@ def image_payload(
         guidance = cleaned_guidance
     elif character_id == "whale" and brief.variant == "mature":
         guidance = (
-            "Use the mature reference: each view depicts the same woman. Match her face, proportions, "
-            "outfit and fin ears. When showing her lower body, draw two human legs, each ending in its "
-            "own navy Mary Jane. A separate blue whale tail grows from the back of her pelvis behind "
-            "the skirt and ends in two broad horizontal flukes. Stage the pose so each calf and the tail "
-            "have a distinct contour with visible space between them. Keep the requested framing. "
-            "Draw one scene without sheet panels, labels or duplicate views."
+            "Match the mature reference face, proportions, fin ears and outfit. If visible, show two human legs "
+            "in navy Mary Janes. Separate both calves from the blue whale tail emerging behind the skirt "
+            "from the back of the pelvis, ending in two broad horizontal flukes. One view, no labels."
         )
     else:
         guidance = (
-            "Use the reference for character design. Multiple views depict the same individual. "
-            "Match the head-to-body ratio, facial features, hair and outfit details in the full-body views. "
-            "When visible, draw the appendages with the attachment, orientation and silhouette shown "
-            "in the detail views. Compose the requested action as one coherent scene without sheet "
-            "panels, labels or duplicate views."
+            "Multiple views depict the same individual. Match face, hair, proportions, outfit and "
+            "visible appendages' attachment, orientation and silhouette. One view, no panels or labels."
         )
     if brief.kind == "reaction":
-        framing = (
-            "Draw a single reaction sticker: center one clear expression and gesture with a bold silhouette, "
-            "plain background, and no lettering. "
-        )
+        framing = "Draw a single reaction sticker: clear gesture, bold silhouette, plain background, no text: "
     else:
         framing = "Draw one finished illustration of this character in the following scene: "
     triggers = _normalize_trigger_words(trigger_words)
     trigger_prefix = (", ".join(triggers) + ", ") if triggers else ""
-    prompt = trigger_prefix + framing + brief.prompt + "\n" + guidance
-    if len(prompt) > 4096:
-        prompt = (trigger_prefix + framing + brief.prompt)[: 4096 - len(guidance) - 1] + "\n" + guidance
-        prompt = prompt[:4096]
+    prompt = image_prompt(trigger_prefix + framing + brief.prompt, guidance)
 
     payload: dict[str, Any] = {"prompt": prompt}
     if data is not None:

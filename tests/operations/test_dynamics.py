@@ -869,12 +869,26 @@ async def test_generation_holds_unique_runtime_lock_and_character_rechecked(serv
     assert result["action"] == "error" and not service.list_posts()
 
 
-async def test_disable_while_model_running_prevents_send(service):
+async def test_disable_during_editorial_gate_prevents_followup_and_send(service):
     public_memory(service)
     await service.set_policy({"enabled": True})
 
     async def disable():
         await service.set_policy({"enabled": False})
+
+    service.runtime.operation_llm.hook = disable
+    result = await service.evaluate()
+    assert result["status"] == "checkpoint" and not service.sent
+    assert len(service.runtime.operation_llm.calls) == 1 and not service.list_posts()
+
+
+async def test_disable_while_model_running_prevents_send(service):
+    public_memory(service)
+    await service.set_policy({"enabled": True})
+
+    async def disable():
+        if "decision" not in service.runtime.operation_llm.schemas[-1]["properties"]:
+            await service.set_policy({"enabled": False})
 
     service.runtime.operation_llm.hook = disable
     result = await service.evaluate()

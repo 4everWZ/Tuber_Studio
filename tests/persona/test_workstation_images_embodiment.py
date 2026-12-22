@@ -23,7 +23,9 @@ def test_image_payload_prefers_non_empty_outfit_guidance_and_keeps_fallback():
     )
     assert custom_payload["reference_image_base64"] == encoded
     assert custom_payload["prompt"].startswith("Draw one finished illustration of this character in the following scene: 在阳台看海\n")
-    assert custom_payload["prompt"].endswith("Use custom winter coat guidance with a white scarf.")
+    assert "Use custom winter coat guidance with a white scarf." in custom_payload["prompt"]
+    assert "no inward knee collapse" in custom_payload["prompt"]
+    assert "no inward-pointing toes" in custom_payload["prompt"]
     assert "Mary Jane" not in custom_payload["prompt"]
 
     # 2. None or whitespace-only outfit_guidance falls back to whale mature guidance

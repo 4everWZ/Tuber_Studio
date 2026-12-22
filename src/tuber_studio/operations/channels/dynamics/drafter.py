@@ -24,7 +24,12 @@ from ..mentions import (
     retained_mentions,
 )
 from .dedup import filter_auto_dynamic_sources, guard_auto_dynamic, recent_consumed_source_ids
-from .editorial import editorial_alignment_review, editorial_summary, evaluate_structured_dynamic
+from .editorial import (
+    LIFE_PERSPECTIVE,
+    editorial_alignment_review,
+    editorial_summary,
+    evaluate_structured_dynamic,
+)
 from .evaluator import dynamic_decision_messages
 from .materials import default_link_source_ids
 from .mention_intent import draft_mention_selection, retained_selection, validate_dynamic_mentions
@@ -397,7 +402,7 @@ class DynamicsDrafterMixin:
                     {"role": "system", "content": (
                         "按号主的要求改写一条已经发布的动态。只输出可直接使用的正文。"
                         "原来的 @ 保留正文中的写法。只有号主要求改提及时才填 mentions，空列表表示全部移除。"
-                        + MENTION_INSTRUCTION
+                        + LIFE_PERSPECTIVE + MENTION_INSTRUCTION
                     )},
                     {"role": "user", "content": _json({
                         "instruction": instruction, "original": original["text"], "original_mentions": original.get("mentions", []),

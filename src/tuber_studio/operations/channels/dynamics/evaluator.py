@@ -683,7 +683,10 @@ class DynamicsEvaluatorMixin:
                     if topic and not _resume:
                         topic_sources = recall_memory.search_public(self, recall_memory.RecallQuery(topic=topic))["items"]
                         if topic_sources:
-                            sources = topic_sources
+                            from .inspiration import current_context
+
+                            # Search narrows the topic, not the character's current public situation.
+                            sources = list({s["id"]: s for s in [*current_context(sources), *topic_sources]}.values())
                     check_story_generation(self.store, sources)
                     originals = recall_memory.originals(sources)
                     public_sources = [dynamic_model_material(source, comment_texts=originals) for source in sources]

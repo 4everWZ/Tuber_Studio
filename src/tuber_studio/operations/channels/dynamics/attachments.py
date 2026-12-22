@@ -140,7 +140,10 @@ class DynamicsAttachmentsMixin:
         return images
 
     def _queue_image(self, post, candidate):
-        public = [{key: source[key] for key in ("id", "type", "text", "source_url") if key in source}
+        # Only selected experiences may inform an illustration. Never forward
+        # general editorial context, operator instructions or private memory.
+        fields = ("id", "type", "text", "source_url", "fictional", "observed_at")
+        public = [{key: source[key] for key in fields if key in source}
                   for source in post["sources"]]
         return queue_image(self.runtime, "dynamics", post, public, post["content"],
                            comment_card=content_hash(candidate) if candidate else None, require_choice=True)

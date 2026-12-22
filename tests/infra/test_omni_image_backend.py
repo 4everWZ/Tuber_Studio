@@ -32,6 +32,17 @@ def _png_bytes(size: tuple[int, int] = (1024, 1024), color: str = "royalblue") -
     return buf.getvalue()
 
 
+@pytest.mark.parametrize("kind", ["scene", "reaction"])
+def test_pose_survives_custom_outfit_and_plugin_roundtrip(kind):
+    brief = ImageBrief(variant="mature", kind=kind, prompt="自然坐着吃饭")
+    prompt = image_payload(brief, b"ref", character_id="demo", outfit_guidance="a" * 5000, trigger_words=["token"])["prompt"]
+    assert prompt.startswith("token, ")
+    assert len(prompt) <= 4000
+    assert "natural, balanced pose" in prompt
+    assert "no inward knee collapse" in prompt and "no inward-pointing toes" in prompt
+    assert ImageGenerationRequest(prompt=prompt).prompt == prompt
+
+
 def test_workstation_images_multi_size_payload_and_validation() -> None:
     brief = ImageBrief(variant="mature", kind="scene", prompt="站在海边灯塔旁")
     legacy_payload = image_payload(brief, b"ref-bytes", character_id="whale")
@@ -205,6 +216,8 @@ async def test_omni_gateway_submit_poll_fetch_with_adapters_and_multisize() -> N
     )
     submitted = await backend.submit_job(req)
     assert submitted.job_id == job_id
+    assert "no inward knee collapse" in posted[0]["prompt"]
+    assert "no inward-pointing toes" in posted[0]["prompt"]
     assert posted[0]["width"] == 896 and posted[0]["height"] == 1152
     assert posted[0]["adapters"] == [{"id": "whale_mature", "scale": 0.85}]
 

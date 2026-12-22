@@ -203,7 +203,8 @@ def _offline_env(tmp_dir: Path, *, account_id: str = "900001"):
         comments.direct_messages = messages
         browsing = BrowsingService(settings, store, runtime, comments, messages, dynamics, read_interval=0, bilibili_account=account)
         runtime.browsing = browsing
-        store.set("browsing_policy", BrowsingPolicy(top_level_enabled=True, business_timezone=DEFAULT_WINDOW_TIMEZONE).model_dump())
+        store.set("browsing_policy", BrowsingPolicy(top_level_enabled=True, business_timezone=DEFAULT_WINDOW_TIMEZONE,
+                                                    autonomous_window={"enabled": False}).model_dump())
         ops.configure({"enabled": True, "min_comment_interval_seconds": 0, "min_reaction_interval_seconds": 0},
                       account_id=account_id, character=store.character())
         enqueued: list[tuple[str, Any]] = []

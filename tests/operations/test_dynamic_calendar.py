@@ -59,7 +59,7 @@ async def test_calendar_is_optional_and_revalidated_before_posting(browsing, mon
     visual = []
     monkeypatch.setattr(attachments, "queue_image", lambda runtime, channel, post, context, *a, **kw: visual.extend(context))
     service._queue_image(post, None)
-    assert visual == [{key: event[key] for key in ("id", "type", "text")}]
+    assert visual == [{key: event[key] for key in ("id", "type", "text", "fictional", "observed_at")}]
     if case == "disable":
         service.runtime.plugins.get_registry("observation").set_enabled("business_calendar", False)
     else:
@@ -68,3 +68,20 @@ async def test_calendar_is_optional_and_revalidated_before_posting(browsing, mon
     with pytest.raises(ValueError, match="来源"):
         service.review(post["id"], "approve")
     assert not sends
+
+
+def test_life_precedes_illustration_and_only_selected_material_reaches_artist(monkeypatch):
+    from tuber_studio.operations.channels.dynamics.inspiration import current_context
+
+    event = {"id": "day", "type": "calendar_opportunity", "text": "夏至", "fictional": False}
+    story = {"id": "story", "type": "fictional_life_event", "text": "天还没黑就散步", "fictional": True}
+    videos = [{"id": str(n), "type": "watched_video"} for n in range(12)]
+    assert current_context([*videos, event, story]) == [event, story]
+    requests = []
+    monkeypatch.setattr(attachments, "queue_image", lambda _, channel, post, context, text, **kw:
+                        requests.append((context, text)))
+    for activity in ("走到桥边天还亮着。", "楼下的花终于开了。"):
+        post = {"content": activity, "sources": [dict(story, private="hidden")],
+                "context_sources": [event], "operator_topic": "internal", "meme_id": "same-image"}
+        attachments.DynamicsAttachmentsMixin._queue_image(SimpleNamespace(runtime=None), post, None)
+    assert requests == [([story], "走到桥边天还亮着。"), ([story], "楼下的花终于开了。")]

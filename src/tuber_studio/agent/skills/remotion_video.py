@@ -364,7 +364,7 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
             by_bv = {item["bvid"]: item for item in candidates}
             candidates = [by_bv.get(bv) or {"bvid": bv, "title": f"视频 {bv}", "url": f"https://www.bilibili.com/video/{bv}", "summary": topic, "source_kind": "watched_video", "scope": "public"} for bv in candidate_bvids]
         scope = (self._account_id(), character_id, self._current_character().get("version"))
-        return candidates, list((projection or automatic_public_memory(self.runtime, scope, "video", limit=10)).items)
+        return candidates, list((projection or automatic_public_memory(self.runtime, scope, "video", limit=10, cues=topic)).items)
 
     @staticmethod
     def _validate_and_normalize_scene_memes(plan: VideoScriptPlan, catalog: list[dict[str, Any]]) -> VideoScriptPlan:
@@ -468,7 +468,9 @@ class RemotionVideoSkill(VideoSourceMixin, VideoPublicationMixin, VideoRenderMix
                 raise ValueError("指定创作材料时不能另行检索来源")
             candidates, public_memories = [], []
         elif watched is None:
-            projection = automatic_public_memory(self.runtime, memory_scope, "video", limit=6)
+            projection = automatic_public_memory(
+                self.runtime, memory_scope, "video", limit=6, cues=args.topic + "\n" + (args.brief_text or ""),
+            )
             candidates, public_memories = self._public_candidates_and_memories(
                 topic=args.topic, candidate_bvids=args.candidate_bvids, character_id=char_id, projection=projection,
             )

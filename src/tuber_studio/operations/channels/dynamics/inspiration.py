@@ -16,6 +16,18 @@ from .dedup import (
 from .materials import dynamic_model_material, published_reply_resource
 
 
+def current_context(sources):
+    """Keep an occasion and a public life thread available even on a busy discovery day."""
+    picked = {}
+    for source in sources:
+        kind = source.get("type")
+        if kind in {"calendar_opportunity", "fictional_life_event"} and (
+            kind not in picked or (source.get("observed_at") or 0) > (picked[kind].get("observed_at") or 0)
+        ):
+            picked[kind] = source
+    return list(picked.values())
+
+
 def balanced(sources, priority=(), limit=8):
     """One representative per resource, then per thread, before filling extra slots."""
     ranked = []
@@ -95,7 +107,8 @@ class InspirationMixin:
         due = [by_id[sid] for group in complete for sid in group]
         preferred = list({s["id"]: s for s in [*due, *ordered]}.values())
         keep = max(4, len(complete[0])) if complete else 4
-        return list({s["id"]: s for s in [*preferred[:keep], *current, *preferred[keep:]]}.values())[:8]
+        context = current_context(candidates)
+        return list({s["id"]: s for s in [*preferred[:keep], *context, *current, *preferred[keep:]]}.values())[:8]
 
     def _reconsideration(self, due, sources):
         """Carry only current public material or a short, unpublished standalone idea."""

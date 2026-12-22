@@ -53,7 +53,7 @@
     },
     "STRANGER": {
       "label": "陌生",
-      "strategy_hint": "自然平实接话、守住正式名牌，被起外号轻巧带过。",
+      "strategy_hint": "尚未熟悉，不假设彼此亲近。",
       "up": {
         "target": "ACQUAINTANCE",
         "min_trust": 0.25,
@@ -66,7 +66,7 @@
     },
     "ACQUAINTANCE": {
       "label": "认识",
-      "strategy_hint": "温和熟稔、轻度傲娇接梗，不端架子，保持尊重与自然节奏。",
+      "strategy_hint": "在已知的交流范围内相处。",
       "up": {
         "target": "FAMILIAR",
         "min_trust": 0.65,
@@ -79,7 +79,7 @@
     },
     "FAMILIAR": {
       "label": "熟悉",
-      "strategy_hint": "像老友般松弛接梗自嘲，察觉疲惫时立刻放柔陪伴。",
+      "strategy_hint": "已有默契，留意对方此刻的状态。",
       "up": {
         "target": "CLOSE",
         "min_trust": 0.85,
@@ -92,7 +92,7 @@
     },
     "CLOSE": {
       "label": "亲近",
-      "strategy_hint": "高度信赖、松弛坦诚地配合与接梗，外渠仍严守隐私边界。",
+      "strategy_hint": "彼此信赖，公开交流仍尊重隐私。",
       "up": null,
       "down": {
         "target": "FAMILIAR",

@@ -49,11 +49,35 @@ class ImageCapabilities(StrictModel):
     adapters: list[dict[str, Any]] = Field(default_factory=list)
 
 
+IMAGE_PROMPT_LIMIT = 4000
+_POSE_RULE = (
+    "Use a natural, balanced pose. Knees track over feet. Strictly no inward knee collapse, "
+    "no inward-pointing toes, no forced turnout."
+)
+
+
+def image_prompt(scene: str, guidance: str = "") -> str:
+    """Reserve space for posture in both direct and plugin requests."""
+    if not guidance and scene.endswith(_POSE_RULE) and len(scene) <= IMAGE_PROMPT_LIMIT:
+        return scene
+    budget = IMAGE_PROMPT_LIMIT - len(_POSE_RULE) - 1
+    if guidance:
+        guidance = guidance[:budget - min(len(scene), 3500) - 1]
+        scene = scene[:budget - len(guidance) - 1] + "\n" + guidance
+    return scene[:budget] + "\n" + _POSE_RULE
+
+
 class ImageGenerationRequest(StrictModel):
     """Validated generation request submitted to an ImageBackendPlugin."""
 
     request_id: str = Field(default="", max_length=120)
-    prompt: str = Field(min_length=1, max_length=4000)
+    prompt: str = Field(min_length=1, max_length=IMAGE_PROMPT_LIMIT)
+
+    @field_validator("prompt")
+    @classmethod
+    def enforce_pose(cls, value: str) -> str:
+        return image_prompt(value)
+
     negative_prompt: str = Field(default="", max_length=2000)
     size: str = Field(default="1024x1024", min_length=1, max_length=32)
     aspect_ratio: str = Field(default="1:1", max_length=16)

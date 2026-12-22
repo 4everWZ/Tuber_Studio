@@ -43,6 +43,7 @@ _LEGACY = {
         "76ab38dcc0c3153895f75ece80688da494f0a7c3a68e7745d584f4b6dcf26bec",
     },
 }
+_EXPRESSION_PRESET = "bb9d1c07d266fd054f23fef815f71c2a5c21fbad57b9e618ec344e273948f4de"
 _STANCE_PRESET = "f80a67dc97733ce5ae8a5015dd68417a01876f2001c66116538a6de96d3bf78b"
 _STANCE_LEGACY_SHELL = "802c804bc204144ce51dc46be5004995c9a64538f0d32ef6e66d354141825315"
 # The shipped intermediate cards from the previous lineage may all be present
@@ -77,6 +78,7 @@ _REPLACEMENTS = {
         "2532d10aad535bd994c6181bde72082045e38c07d8064c550b8705ac30db1d5b",
         "29ed1ea17d584c1791733ee655a285d11646895316637fcd8d852fb65553a5ae",
         "699be53c2b517f6cbe6802b731f1c2bc5d811b6c503da76d12be52798df097f1",
+        _EXPRESSION_PRESET,
         _STANCE_PRESET,
         _STANCE_LEGACY_SHELL,
     },
@@ -103,6 +105,21 @@ def _fingerprint(config):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _matches_previous_preset(card, known, *, expression_upgrade):
+    if _fingerprint(card) in known:
+        return True
+    if not expression_upgrade:
+        return False
+    # Binding a platform account doesn't customize the voice. Match only the exact
+    # preceding release after validating and separating these operator-owned fields.
+    candidate = {k: v for k, v in card.items() if k != "_edit_identity"}
+    if _fingerprint(candidate) is None:
+        return False
+    for key in ("bilibili_owner", "owner_address"):
+        candidate.pop(key, None)
+    return _fingerprint(candidate) == _STANCE_PRESET
+
+
 def upgrade_bundled_characters(store, seeds):
     """Append a normal version; never rewrite history, drafts or authorizations.
 
@@ -117,7 +134,8 @@ def upgrade_bundled_characters(store, seeds):
         target_fingerprint = _fingerprint(seed)
         if not known or target_fingerprint not in _REPLACEMENTS[character_id]:
             continue
-        if character_id == "whale" and target_fingerprint in {_STANCE_PRESET, _STANCE_LEGACY_SHELL}:
+        expression_upgrade = target_fingerprint == _EXPRESSION_PRESET
+        if character_id == "whale" and target_fingerprint in {_STANCE_PRESET, _STANCE_LEGACY_SHELL, _EXPRESSION_PRESET}:
             known = known | _STANCE_PREDECESSORS
         # Protect the read/check/save sequence from concurrent startup workers;
         # save_character remains the owner of normal version assignment/activation.
@@ -133,15 +151,19 @@ def upgrade_bundled_characters(store, seeds):
                 history = store.versions(character_id, include_archived=True)
             except (ValueError, TypeError):
                 continue
-            if not history or any(_fingerprint(item) not in known for item in history):
+            if not history or not all(
+                _matches_previous_preset(item, known, expression_upgrade=expression_upgrade) for item in history
+            ):
                 continue
             active = store.character(character_id)
-            if _fingerprint(active) not in known:
+            if not _matches_previous_preset(active, known, expression_upgrade=expression_upgrade):
                 continue
             target = Character.model_validate(seed).model_dump()
             updated = active | {field: target[field] for field in _CONTENT_FIELDS}
-            if target_fingerprint == _STANCE_PRESET and active.get("self_description"):
+            if expression_upgrade and active.get("speaking_style"):
+                updated["speaking_style"] = target["speaking_style"]
+            if target_fingerprint in {_STANCE_PRESET, _EXPRESSION_PRESET} and active.get("self_description"):
                 updated["self_description"] = target["self_description"]
-            if target_fingerprint == _STANCE_PRESET and active.get("aliases") == ["大肥鱼", "小鲸鱼"]:
+            if target_fingerprint in {_STANCE_PRESET, _EXPRESSION_PRESET} and active.get("aliases") == ["大肥鱼", "小鲸鱼"]:
                 updated["aliases"] = target["aliases"]
             store.save_character(updated)
