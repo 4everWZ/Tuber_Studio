@@ -18,7 +18,7 @@ from ...infra.inference.providers import public_error
 from ...infra.inference.validation import validate_image
 from ...infra.inference.video_vision import VideoPartText
 from ...infra.platforms.bilibili.browsing import CREDIT
-from . import repository as _ev_repo
+from . import evidence_repository as _ev_repo
 from .context import read_round
 from .evidence_asr import collect_subtitles_or_asr, fetch_asr_subtitle_part
 from .models import DisabledVideoEvidence, browsing_filter_reason
