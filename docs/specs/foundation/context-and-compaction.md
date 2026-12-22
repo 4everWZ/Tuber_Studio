@@ -2,7 +2,7 @@
 
 ## 分层和真实窗口
 
-本规范维护通用上下文树（`ContextNode Base -> Branches`）、每个会话的活动窗口和压缩。跨会话长期记忆从[记忆服务](memory.md#用户身份与长期记忆)按当前作用域（`owner` / `public`）与上限（`100`）取用，进行中的任务从[持久检查点](agent-runtime.md#常驻任务与恢复)恢复。窗口摘要仍绑定原会话与来源。
+本规范维护通用上下文树（`ContextNode Base -> Branches`）、每个会话的活动窗口和压缩。跨会话长期记忆从[记忆服务](memory.md#用户身份与长期记忆)按当前作用域（`owner` / `public`）和[当前情境](memory.md#情境联想与遗忘)选择。长期存储软限与本轮注入预算分开。进行中的任务从[持久检查点](agent-runtime.md#常驻任务与恢复)恢复。窗口摘要仍绑定原会话与来源。
 
 ### ContextNode Base → Branches 通用上下文树
 

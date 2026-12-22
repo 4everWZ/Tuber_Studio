@@ -469,7 +469,7 @@ def test_content_view_does_not_replace_full_persona_for_response_generation(brow
     _, body_messages, _ = browsing.decisions._model_input(row, ResponseDecision, response, "写角色回应")
     assert body_messages[0]["content"].startswith(SYSTEM_RULES)
     assert character["core"]["identity"] in body_messages[0]["content"]
-    assert character["core"]["examples"][0]["reply"] in body_messages[0]["content"]
+    assert character["core"]["traits"][0] in body_messages[0]["content"]
 
 
 def test_runtime_generation_uses_selected_card_on_gateway(browsing):
@@ -762,3 +762,15 @@ async def test_inconsistent_intent_keeps_invalid_output_without_an_automatic_rep
     assert any("字段组合不一致" in str(step["feedback"]) for step in episode["revisions"])
     assert not browsing.store.all("SELECT * FROM browsing_read_progress")
     assert not browsing.adapter.sent
+
+
+def test_response_can_end_naturally_after_understanding():
+    from tuber_studio.operations.kernel.models import ResponseDecision, response_schema
+
+    branches = response_schema(allow_comment_like=True)["oneOf"]
+    assert [x["properties"]["action"]["enum"] for x in branches
+            if "nothing_to_add" in x["properties"]["reason"]["enum"]] == [["skip"]]
+    value = dict(action="skip", reason="nothing_to_add", explanation="看懂了，想留在这里。", text="")
+    assert ResponseDecision.model_validate(value).action == "skip"
+    with pytest.raises(ValueError):
+        ResponseDecision.model_validate(value | {"action": "reply_public", "text": "再接一句"})

@@ -72,6 +72,28 @@ async def test_manual_account_rows_and_their_answered_source_are_context_only(co
     assert not comments.account.adapter.sent
 
 
+async def test_imported_share_keeps_source_for_review_and_separates_mention_on_input(comments, store, monkeypatch):
+    monkeypatch.setattr(comments.account, "context_account_id", lambda: "100")
+    text = "@今天想散步"
+    comments.import_items("BV1d8pU6xEZX", [
+        {"comment_id": "600", "thread_id": "600", "platform_user_id": "300", "content": text,
+         "mentions": [{"uid": "100", "name": text[1:]}]},
+    ])
+    captured = []
+
+    async def generate(scope, character, event, **kwargs):
+        captured.append(event)
+        return Reply(spoken_text="先看看。"), {}
+
+    monkeypatch.setattr(comments.runtime, "generate_reply", generate)
+    await comments._process_comment(store.one("SELECT * FROM comments"), comments.runtime.character, False)
+    model_event, = captured
+    assert model_event["comment_context"]["exchange"]["shared_work"]
+    assert "仅提及本账号" in model_event["text"] and text not in str(model_event)
+    assert json.loads(store.one("SELECT input_summary FROM drafts")["input_summary"])["text"] == text
+    assert not comments.account.adapter.sent
+
+
 async def test_default_review_and_manual_approval_never_sends(comments, store):
     row = await draft(comments, store)
     assert not comments.policy()["auto_reply"]

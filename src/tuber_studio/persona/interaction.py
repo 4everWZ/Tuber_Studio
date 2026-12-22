@@ -85,7 +85,8 @@ PUBLIC_CONTRIBUTION_REVIEW = (
     "对照已送达的父评和对方原话：不要因概要复述原话而误杀有效解答，也不要放过复述、无依据断言、沿同一笑点换比喻或顺着父评互相捧场。"
     "被夸后的礼貌回夸、开心或顺带的通用叮嘱不构成新进展。对照本楼已问的问题，看本次是否补充了实际进展，"
     "仍缺关键参数时可继续讨论。从实际已读材料区分亲自观看、对方转述与有条件的推测。"
-    "保留真实问题、纠错、共同经历和受挫倾诉等实质情绪变化。只判定原稿，不改稿。"
+    "判断删去这句后，对方会错过什么。把对方的结论说成自己的体会、补一句泛泛的认同或换种说法继续同一个梗，都不算新进展。"
+    "保留真实解答、纠错、共同经历、真正的笑点转折和受挫倾诉。只判定原稿，不改稿。"
 )
 
 
@@ -214,6 +215,11 @@ class Interaction:
                         {
                             "point": item.get("contribution") or item["body"][:140],
                             "pattern": item.get("expression_pattern") or "",
+                            "scope": (
+                                "parent" if item.get("parent") else
+                                "same_thread" if item.get("same_thread") else
+                                "other_work" if item.get("cross_resource") else "public"
+                            ),
                             **({"parent": True} if item.get("parent") else {}),
                             "excerpt": item["body"][-60:],
                         }
@@ -366,6 +372,13 @@ class Interaction:
             return False
         if repeated_outgoing_questions(reply, history):
             return True
+        # A completion flag is a claim about the proposed response, not evidence
+        # that a genuine question has already been answered.
+        disputed_question = signal.question is True and not phatic_followup and not (has_parent or previous)
+        if (uninvited and (substantive_question or disputed_question) and signal.novelty is not True
+                and not same_point(reply, text, measurements=measurements)
+                and body_has_novel_substance(reply, text, history, measurements=measurements)):
+            return True
         material = turn.get("source_materials")
         if (material is not None and correction and not material.get("video_segments") and not material.get("attachments")
                 and body_has_novel_substance(reply, text, history, measurements=measurements)):
@@ -398,6 +411,9 @@ class Interaction:
             )
         ):
             return False
+        if (uninvited and independent and signal.acknowledgement is True
+                and not (substantive_question or correction or prior_pending or has_external_evidence(signal, text))):
+            return True
         # Incoming direct replies can refer to a parent outside the local receipt window.
         # A conflicting mood label alone neither proves distress nor authorizes a reply.
         if (participation == "direct" and signal.acknowledgement is True
@@ -418,6 +434,13 @@ class Interaction:
             correction=correction,
             prior_pending=prior_pending,
         )
+        # Judge a recurring exchange against delivered turns before accepting
+        # self-reported novelty, familiarity, or a change of mood as a new reason.
+        if (has_parent and not (substantive_question or correction or prior_pending or echo)
+                and any(isinstance(h, dict) and h.get("same_thread") and not h.get("parent") for h in history)
+                and not has_external_evidence(signal, text)
+                and (independent or emotion_changed)):
+            return True
         if (
             signal.resolved
             or prior_pending

@@ -339,8 +339,7 @@ def fork_top_level_comment_branch(
         lines.append("补充状态：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")))
     lines.append(
         objective.strip()
-        or "请结合看过的视频内容，像真实 B 站观众一样决定是否发一条 1-2 句的自然短评（通常 15-55 字），"
-        "抓一个具体细节或槽点直接开聊，别写复述全片的长评。"
+        or "结合已读内容，决定有没有想公开说的话。"
         "想发就直接输出纯文本评论（或先按需调用工具查证/看帧/补读片段/点赞）；不发则调用 skip_reply。"
     )
     directive = _build_directive(
@@ -436,11 +435,11 @@ def fork_comment_floor_branch(
             header.append(
                 f"场域归属：other_creator｜视频作者：{va_name}"
                 + (f" (UID:{va_uid})" if va_uid else "")
-                + "（第三方作者，不是你；观众提到的催更、创作模板、吐槽或夸赞都是对这位作者说的，不是在说你）"
+                + "（第三方作者，具体说话对象见楼内指向）"
             )
     nature = str((addressing or {}).get("conversation_nature") or "")
     if nature == "direct_interaction_with_self":
-        header.append("对话指向：对方正在直接 @ 或回复本账号（可以以本账号身份自然回应，如直接叫错你的名字可炸毛纠正）。")
+        header.append("对话指向：对方正在直接 @ 或回复本账号，作品归属不改变对话对象。")
     elif nature == "third_party_dialogue":
         header.append("对话指向：这是评论区里别人 @ 或回复第三方用户的对话，并非对你说话；请直接调用 skip_reply。")
     elif nature == "general_public_comment":
@@ -454,20 +453,21 @@ def fork_comment_floor_branch(
                 "对话指向：这是观众在第三方公开视频下的普通讨论/玩梗（other_creator，未 @ 也未回复本账号）。"
                 "评论里出现的“催更”“更新”或角色外号/昵称大概率指向视频作者、剧情角色或他人外号，切勿对号入座、自称作者或贸然反应；没有自然接梗点就调用 skip_reply。"
             )
-    owner_in_floor = any(
-        item["author_uid"]
-        and (
-            item["author_uid"] in owner_uid_set
-            or (identities_map.get(item["author_uid"]) or {}).get("tier") == "bound_owner"
-        )
-        for item in [*normalized_items, *([target] if target else [])]
-    )
-    if owner_in_floor:
+
+    def is_owner(item):
+        uid = item.get("author_uid")
+        return bool(uid and (uid in owner_uid_set or (identities_map.get(uid) or {}).get("tier") == "bound_owner"))
+
+    if (target and is_owner(target)) or any(map(is_owner, normalized_items)):
         addr_label = str(owner_address or "").strip()
         addr_note = f"（可自然称呼「{addr_label}」）" if addr_label else ""
+        owner_scope = (
+            f"当前发言人是你的搭档{addr_note}（已核验 UID 的绑定号主）。"
+            if target and is_owner(target) else "本楼另有绑定号主参与，当前发言人是其他人。"
+        )
         header.append(
-            f"号主识别：本楼中已核验 UID 的绑定号主{addr_note}在场，可用自然熟络口吻认出对方；"
-            "外部公开渠道安全边界：绝不泄露号主私有信息、后台配置、控制面板或任何内部运营状态。"
+            owner_scope
+            + "外部公开渠道安全边界：绝不泄露号主私有信息、后台配置、控制面板或任何内部运营状态。"
         )
     if sanitized_extra:
         header.append("楼层上下文：" + json.dumps(sanitized_extra, ensure_ascii=False, separators=(",", ":")))
@@ -564,7 +564,7 @@ def fork_comment_floor_branch(
             )
     cue_lines.append(
         objective.strip()
-        or "决定下一步行动：若要公开回复，直接输出 1-2 句简短自然的口语正文（通常 10-50 字，不要输出 JSON 或引用编号）；"
+        or "决定下一步行动：若要公开回复，直接输出要对对方说的正文（不要输出 JSON 或引用编号）；"
         "若需查证或跳过，调用对应工具（如 search_web、read_video_segment、inspect_video_frames、skip_reply、queue_dm_handoff）。"
     )
     messages.append({"role": "user", "content": "\n".join(cue_lines)})

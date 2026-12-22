@@ -82,9 +82,8 @@ def test_layer0_core_identity_static_compact_and_agnostic() -> None:
     assert "大肥鱼" in aqua["core"]["stance"]
     assert "常用词" not in layer0
     voice_line = next(line for line in layer0.splitlines() if line.startswith("声线："))
-    assert voice_line.count("本鱼") == 1
-    assert voice_line.count("本鲸") == 1
-    assert voice_line.count("Aqua") == 1
+    assert voice_line == "声线：" + aqua["speaking_style"]
+    assert aqua["style"]["catchphrases"] == []
     # Zero dynamic variables, clocks, speakers, blacklist, or defensive boilerplate.
     for forbidden in ("local_clock", "UID", "白饭已经揭盖", "讨白饭", "认知主权", "苦情剧本"):
         assert forbidden not in layer0
@@ -270,6 +269,8 @@ def test_match_active_lore_and_layer2_branch_injection() -> None:
     from tuber_studio.persona.runtime import match_active_lore
 
     aqua = _load_aqua_card()
+    assert aqua["lore"] == []
+    aqua["lore"] = json.loads((ROOT / "evaluations/cases/aqua-before-cleanup.json").read_text(encoding="utf8"))[0]["lore"]
     assert match_active_lore(aqua, "今天吃什么热菜", limit=2) == []
     hits = match_active_lore(aqua, "这期 mcn 矩阵号又靠脚本爬字幕刷屏，真全自动早就语义漂移了", limit=2)
     assert len(hits) == 1

@@ -242,6 +242,8 @@ class BrowsingRepository:
             store.execute("ALTER TABLE browsing_intents ADD COLUMN visibility_checked_at REAL")
         if "visibility_detail" not in intent_cols:
             store.execute("ALTER TABLE browsing_intents ADD COLUMN visibility_detail TEXT")
+        store.execute("CREATE INDEX IF NOT EXISTS watch_memory_cursor ON "
+                      "browsing_video_progress(character_id,account_id,updated_at,bvid)")
         progress_cols = {row[1] for row in store.db.execute("PRAGMA table_info(browsing_video_progress)")}
         if "main_decision" not in progress_cols:
             store.execute("ALTER TABLE browsing_video_progress ADD COLUMN main_decision TEXT")
@@ -676,10 +678,9 @@ class BrowsingRepository:
         if selection := getattr(decision, "_mention_selection", None):
             saved = saved | {"_mention_selection": selection}
         self.store.execute(
-            "UPDATE browsing_video_progress SET main_decision=?,updated_at=? WHERE account_id=? AND character_id=? AND bvid=?",
+            "UPDATE browsing_video_progress SET main_decision=? WHERE account_id=? AND character_id=? AND bvid=?",
             (
                 dump(saved),
-                time.time(),
                 row["account_id"],
                 row["character_id"],
                 bvid,

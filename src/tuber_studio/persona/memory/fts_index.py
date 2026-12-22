@@ -6,9 +6,12 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterable
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 from ...core.agent_types import MemoryScope, parse_memory_scope
+from ...core.storage_accounting import optional_space
 from ...core.store import dump
 from .daily.models import contains_memory_credential
 from .episodic_sources import (
@@ -19,6 +22,7 @@ from .episodic_sources import (
     iter_verified_episodic_records,
 )
 from .live_receipts import private_live_job_sql
+from .sources import memory_transaction
 
 _VALID_SOURCE_KIND_SET = frozenset(VALID_SOURCE_KINDS)
 _ACCOUNT_STRICT_KINDS = frozenset({"watched_video", "public_comment_receipt", "published_dynamic"})
@@ -409,7 +413,11 @@ class EpisodicFtsIndex:
         searchable = " ".join(
             part for part in (search_text or body, ttl, res, root, aname, auid, key) if part
         )
-        with self.store.db:
+        with self.store._lock, memory_transaction(self.store.db):
+            if self.store.db.execute(
+                "SELECT 1 FROM memory_episodic_tombstones WHERE source_kind=? AND source_key=?", (kind, key)
+            ).fetchone():
+                raise ValueError("已撤回的来源不能重新索引")
             existing = self.store.db.execute(
                 "SELECT entry_id FROM memory_episodic_entries WHERE source_kind=? AND source_key=?",
                 (kind, key),
@@ -484,17 +492,20 @@ class EpisodicFtsIndex:
 
     def rebuild_from_store(self, *, clear_tombstones: bool = False) -> dict[str, int]:
         """Rebuild the entire FTS5 episodic index cleanly from authoritative SQLite tables."""
-        with self.store.db:
-            if clear_tombstones:
-                self.store.db.execute("DELETE FROM memory_episodic_tombstones")
+        file = self.store.one("SELECT file FROM pragma_database_list WHERE name='main'")["file"]
+        path = Path(file) if file else None
+        budget = optional_space(path, max(1, path.stat().st_size), store=self.store) if path else nullcontext(True)
+        with budget as admitted, self.store._lock, memory_transaction(self.store.db):
+            if not admitted:
+                raise ValueError("存储空间不足，已保留现有索引")
+            # The legacy flag cannot revoke a withdrawal, even on full rebuild.
             self.store.db.execute("DELETE FROM memory_episodic_entries")
             if self.fts5_available:
                 self.store.db.execute("DELETE FROM memory_episodic_fts")
 
-        records = iter_verified_episodic_records(self.store, respect_tombstones=not clear_tombstones)
-        counts: dict[str, int] = {kind: 0 for kind in VALID_SOURCE_KINDS}
-        now = time.time()
-        with self.store.db:
+            records = iter_verified_episodic_records(self.store, respect_tombstones=True)
+            counts: dict[str, int] = {kind: 0 for kind in VALID_SOURCE_KINDS}
+            now = time.time()
             for rec in records:
                 if rec["scope"] == "public" and contains_memory_credential(rec["content"]):
                     continue

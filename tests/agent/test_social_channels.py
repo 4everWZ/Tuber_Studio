@@ -962,3 +962,32 @@ async def test_qq_open_platform_simulator_delegates_bilibili_comment_with_at_me_
     reply_uncertain = qq_sent[-1][1]["content"]
     assert "待核对" in reply_uncertain
     assert "已收到平台回执" not in reply_uncertain and "成功" not in reply_uncertain
+
+
+async def test_direct_recall_separate_from_private_sharing_and_revocable(ready):
+    from tuber_studio.persona.memory.association import RecallRequest
+
+    state, service, wire, _ = ready
+    key, mid = receive(service, direct(text="封面什么颜色？"))
+    char = state.runtime.character
+    note = "观星手册是琥珀色"
+    state.runtime.unified_memory.add_memory(note, character_id=char["id"], scope="public")
+    state.runtime.unified_memory.add_memory("私密笔记观星手册", character_id=char["id"], scope="owner")
+    calls = []
+
+    async def decide(payload):
+        calls.append(json.dumps(payload, ensure_ascii=False))
+        if len(calls) == 1:
+            assert payload.get("may_recall_public_memory")
+            return RecallRequest(action="recall_public_memory", query="观星手册")
+        assert not payload.get("may_recall_public_memory")
+        return Decision(action="reply", text="琥珀色。", signals={"question": True})
+
+    service.decide = decide
+    await service.draft(key, mid)
+    assert len(calls) == 2 and note in calls[1] and "私密笔记" not in calls[1]
+    draft = service.thread(key).messages[-1]
+    state.runtime.daily_memory.set_preference(state.runtime.memory_organizer.scope(), False)
+    with pytest.raises(ValueError):
+        await service.send(key, Send(request_id="guard", draft_id=draft.id, reply_to=mid, text=draft.text))
+    assert not wire.calls

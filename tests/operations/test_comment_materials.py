@@ -1,11 +1,10 @@
 import json
 import time
-from io import BytesIO
 
 import httpx
 import pytest
-from PIL import Image
 
+from tests.support.comment_replay import IMAGE, gif_bytes
 from tests.support.operations_helpers import (
     BV,
     comment,
@@ -21,15 +20,6 @@ from tuber_studio.infra.platforms.bilibili.comment_materials import (
     sample_comment_image,
 )
 from tuber_studio.operations.channels.comments.materials import prepare_comment_materials
-
-IMAGE = "https://i0.hdslb.com/bfs/new_dyn/test.gif"
-
-
-def gif_bytes():
-    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]
-    buffer = BytesIO()
-    frames[0].save(buffer, format="GIF", save_all=True, append_images=frames[1:], duration=120, loop=0)
-    return buffer.getvalue()
 
 
 def test_platform_comment_normalizes_only_verified_media_and_reads_actual_gif_samples():

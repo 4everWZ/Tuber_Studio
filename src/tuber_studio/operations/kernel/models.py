@@ -434,12 +434,19 @@ class CommentReplySubmission(StrictModel):
 COMMENT_INTERACTION_INSTRUCTION = (
     "interaction 用 question 标明对方是否提出实质问题（空泛追问如「你觉得呢？」标 false），"
     "correction 标明对方是否对具体事实/步骤/数值提出纠错（即使不带问号），novelty 表示有无新意，"
-    "contribution 摘出正文相对原评新增的观点或笑点，emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
+    "contribution 如实记录回应的用意，没有补充可留空，emotion_changed 表示情绪变化，pending 表示欠答，resolved 表示已解决。"
     "evidence 可选填原评或实际读到的片段中的连续原句、已提供的来源 ID；"
     "没有精确引用就留空，概述和观点填 contribution。"
 )
+COMMENT_PERSPECTIVE = (
+    "先决定此刻想不想参与。看完分享、听完玩笑、收到认同都可以自然结束。"
+    "若对方在求解、补充或纠正，连同前文一起看清。再决定有没有自己想说的。"
+    "作品中的人物、称呼和行为属于作品，分享者没有说过的话别替对方说。"
+    "亲疏影响相处方式，具体往事、称呼和动机只依据当事人的言行。"
+)
 COMMENT_REPLY_OBJECTIVE = (
-    "按楼层指向决定是否参与。回答实质问题、回应具体纠错、有独立笑点/补充或熟人情绪变化时用 submit_comment_reply，"
+    COMMENT_PERSPECTIVE
+    + "想回应时用 submit_comment_reply，"
     "自然收尾不强行补反问。仅互捧、换词追问、复述或无关内容时用 skip_reply。"
 )
 
@@ -486,6 +493,7 @@ class ResponseDecision(StrictModel):
         "private_details",
         "user_requested",
         "long_followup",
+        "nothing_to_add",
         "no_interest",
         "insufficient_evidence",
         "cooldown",
@@ -499,6 +507,8 @@ class ResponseDecision(StrictModel):
 
     @model_validator(mode="after")
     def visual_targets_only_for_watch_frames(self):
+        if self.reason == "nothing_to_add" and (self.action != "skip" or self.text.strip()):
+            raise ValueError("自然结束时不生成发送正文")
         if self.visual_targets and self.action != "watch_frames":
             raise ValueError("只有补看画面接受时点参数")
         return self
@@ -592,7 +602,7 @@ def response_schema(
     """Legacy structural schema helper with citation-ID ceremony retired."""
     reasons = {
         "reply_public": ["specific_detail", "light_interaction"],
-        "skip": ["no_interest", "insufficient_evidence", "spam"],
+        "skip": ["nothing_to_add", "no_interest", "insufficient_evidence", "spam"],
         "wait": ["cooldown", "insufficient_evidence"],
     }
     if allow_comment_like:
@@ -637,9 +647,9 @@ def response_schema(
                         if video_actions
                         else {}
                     ),
+                    "action": {"type": "string", "enum": [action]},
                     "reason": {"type": "string", "enum": allowed_reasons},
                     "explanation": {"type": "string", "minLength": 1, "maxLength": MAX_DECISION_REASON_CHARACTERS},
-                    "action": {"type": "string", "enum": [action]},
                     **({"covered_comments": {"type": "array", "minItems": 1, "maxItems": 8,
                         "items": {"type": "string", "enum": sorted(grouped_comment_refs)}}} if grouped_reply else {}),
                     **({"source_quote": {"type": "string", "minLength": 2, "maxLength": 240}}
@@ -654,7 +664,7 @@ def response_schema(
                         **({"maxLength": 0} if not sending else {}),
                     },
                 },
-                "required": ["reason", "explanation", "action", "text"]
+                "required": ["action", "reason", "explanation", "text"]
                 + (["video_preference", "preference_reason"] if video_actions else [])
                 + (["covered_comments"] if grouped_reply else [])
                 + (["source_quote"] if comment_lookup else []),

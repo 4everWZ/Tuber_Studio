@@ -477,6 +477,8 @@ async def test_operation_images_pins_active_outfit_reference_and_passes_outfit_g
     assert base64.b64decode(sent["reference_image_base64"]) == pinned_png
     assert "Custom kimono visual guidance: draw navy floral yukata and wooden geta." in sent["prompt"]
     assert "navy Mary Jane" not in sent["prompt"]
+    assert "no inward knee collapse" in sent["prompt"]
+    assert "no inward-pointing toes" in sent["prompt"]
 
     # Non-active variant ('q') still works cleanly and does NOT inherit the mature outfit's visual_guidance.
     async def choose_q(_settings, _material):

@@ -433,11 +433,14 @@ class UnifiedMemoryStore:
         *,
         character_id: str = "",
         limit: int = DEFAULT_MEMORY_LIMIT,
+        account_id: str | None = None,
     ) -> list[dict]:
         """Return active memories strictly confined to `scope` (`owner` or `public`)."""
         scope_str = str(parse_memory_scope(scope))
         char = str(character_id or "").strip()
         excluded = self.unavailable_ids(scope_str)
+        if account_id is not None:
+            excluded |= facts.foreign_ids(self.store, account_id)
         private_source_filter = "AND id NOT IN (SELECT value FROM json_each(?)) " if excluded else ""
         params = [scope_str, char]
         if excluded:

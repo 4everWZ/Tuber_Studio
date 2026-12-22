@@ -34,6 +34,9 @@ async def test_same_floor_prior_questions_are_visible_and_repeated_request_gets_
                 participation="direct", allowed=("reply",))
     service = Interaction(store)
     assert service.context(**turn)["recent_own_questions"] == ["原标额定电压是多少？"]
+    records = [*history, {"body": "无关公开发言", "cross_resource": True}]
+    points = service.context(**(turn | {"history": records}))["spoken_points"]
+    assert points[0]["scope"] == "parent" and points[-1]["scope"] == "other_work"
     candidate = "还是按铭牌来，原标额定电压是多少？"
     signals = {"relevant": True, "novelty": True, "contribution": "确认风扇额定电压"}
     calls = []
@@ -603,3 +606,12 @@ def test_direct_reciprocal_praise_cannot_reopen_without_local_parent_receipt(sto
                  "appreciation": "心情变好了", "appreciation_quote": "心情瞬间拉满"},
     )
     assert result.action == "silence" and not result.pending
+
+
+def test_independent_question_not_discarded_on_contradictory_self_assessment(store):
+    service = Interaction(store)
+    turn = dict(channel="video_comment", account="42", character=store.character()["id"], actor="visitor",
+                thread="floor", event="incoming", text="为什么分体键盘很少见？", resource="work",
+                history=[], participation="discussion", allowed=("reply",))
+    assert service.review_needed(**turn, proposed="reply", reply="两侧独立的电路板和外壳会增加制造和装配成本。",
+                                 signals={"question": True, "resolved": True, "novelty": False})

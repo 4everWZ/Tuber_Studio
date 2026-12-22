@@ -16,6 +16,7 @@ from ....core.turns import model_request_guard, operation_ready_at
 from ....infra.inference.providers import public_error
 from ....persona.assets.meme_selection import select_meme, selection_cues
 from ....persona.interaction import Interaction
+from ....persona.memory.association import RecallRequest, message_cues, with_recall
 from ....persona.memory.projection import automatic_public_memory
 from ....persona.memory.relationship_world import interaction_view
 from ....persona.memory.relationships import detect_memory_opt_out_command
@@ -770,7 +771,7 @@ class DirectMessagesDrafterMixin:
             raise ValueError("私信所属浏览轮次已停止或身份变化，请重新预览")
         return parent
 
-    async def _reply_to_conversation(self, draft, character, event, relationship, refs, links):
+    async def _reply_to_conversation(self, draft, character, event, relationship, refs, links, *, lookup=None):
         if should_use_native_dm_turns(self):
             return await generate_native_dm_reply(self, draft, character, event, relationship, refs, links)
         config = self.settings.data["omni"]
@@ -782,7 +783,12 @@ class DirectMessagesDrafterMixin:
         snapshot = runtime_identity(self.runtime, character, draft["account_id"])
         binding["self_identity"] = snapshot
         memory_scope = (str(draft["account_id"]), character["id"], character["version"])
-        projection = automatic_public_memory(self.runtime, memory_scope, "direct_message")
+        projection = automatic_public_memory(
+            self.runtime, memory_scope, "direct_message", cues=message_cues(event), search=lookup,
+            emotion=(relationship or {}).get("current_emotion"),
+        )
+        if lookup:
+            binding["lookup"] = content_hash(lookup)
         memory_audit = dict(projection.audit)
 
         def record_dependency():
@@ -792,7 +798,7 @@ class DirectMessagesDrafterMixin:
         extra = []
         if projection.items:
             extra.append({"role": "user", "kind": "context", "content": "已保存的公开记忆：\n" +
-                          "\n".join(f"- {item['content']}" for item in projection.items)})
+                          "\n".join(f"- {item['content']}" for item in projection.context_items)})
         sharing = getattr(self.runtime, "private_sharing", None)
         shared = sharing.project_message(character, event) if sharing else None
         if shared:
@@ -816,8 +822,16 @@ class DirectMessagesDrafterMixin:
         schema["properties"]["handled"]["items"] = schema.pop("$defs")["IncomingSettlement"]
         schema["properties"]["reply_to"]["items"]["enum"] = sorted(refs)
         schema["required"] = ["text", "reason", "reply_to", "handled"]
+        may_query = projection.enabled and not shared and not lookup
+        if may_query:
+            schema = with_recall(schema)
+        if lookup:
+            extra.append({"role": "user", "kind": "context", "content": "已完成公开笔记查询，结果已合入本轮可用笔记。"})
 
         def validate(value):
+            if may_query and (isinstance(value, RecallRequest) or
+                              isinstance(value, dict) and value.get("action") == "recall_public_memory"):
+                return RecallRequest.model_validate(value)
             result = ConversationReply.model_validate(
                 value.model_dump() if hasattr(value, "model_dump") else value
             )
@@ -898,11 +912,13 @@ class DirectMessagesDrafterMixin:
             allow_web_fetch=not shared,
             diagnose=lambda value: (
                 "正文包含大量重复内容，保留原文待审"
-                if value.text and operation_output_diagnostics(value.text)["needs_review"]
+                if not isinstance(value, RecallRequest) and value.text and operation_output_diagnostics(value.text)["needs_review"]
                 else None
             ),
         )
         guard()
+        if isinstance(decision, RecallRequest):
+            return await self._reply_to_conversation(draft, character, event, relationship, refs, links, lookup=decision.query)
         if not shared and getattr(decision, "text", ""):
             schedule_runtime_post_turn(
                 self.runtime,

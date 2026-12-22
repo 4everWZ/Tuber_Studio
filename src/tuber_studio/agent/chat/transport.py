@@ -571,7 +571,7 @@ class ChatTransport:
                     async with self._generation_slot():
                         try:
                             history_policy = history_preference(runtime)
-                            world = runtime.world_state.owner_context(char, account)
+                            world = runtime.world_state.owner_context(char, account, cues=data.message)
                             relationship = world.relationship
                             if history_policy["history_enabled"]:
                                 relation = {"tier": relationship.tier}

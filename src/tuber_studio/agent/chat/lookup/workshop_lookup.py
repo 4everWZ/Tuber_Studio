@@ -86,9 +86,10 @@ def _segments(body, args, bvid):
     return [entry for _, entry in segments[:3]]
 
 
-def _videos(store, account, character, args, day_ids):
+def _videos(store, account, character, args, versions):
+    day_ids = dump(sorted(versions)) if versions is not None else None
     items = []
-    for row in store.watch_history.search(account, character, identity=args.identity, day_ids=day_ids, terms=args.terms):
+    for row in store.watch_history.search(account, character, identity=args.identity, day_ids=day_ids, terms=args.terms, versions=versions):
         body = row["material"]
         bvid = row["bvid"]
         if not _BV.fullmatch(bvid) or body.get("metadata", {}).get("bvid") != bvid:
@@ -171,12 +172,12 @@ def lookup(browsing, scope, args):
     store = browsing.store
     window = period(browsing, args.day) if args.day or args.collection == "watch_count" else {}
     watches = store.watch_history.day(account, character, window) if window and args.collection in {"watch_count", "video"} else None
-    day_ids = dump(sorted({row["bvid"] for row in watches if row["read"]})) if watches is not None else None
+    versions = store.watch_history.day_versions(watches) if watches is not None else None
     if args.collection == "watch_count":
         values = viewing(store, account, character, window, watches)
         return {"state": "ok", "metrics": values, "items": []}
     elif args.collection == "video":
-        items = _videos(store, account, character, args, day_ids)
+        items = _videos(store, account, character, args, versions)
     elif args.collection == "comment":
         items = _comments(store, account, character, args, window)
     else:

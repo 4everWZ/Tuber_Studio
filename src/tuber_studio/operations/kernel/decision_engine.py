@@ -14,11 +14,10 @@ from ...core.store import dump
 from ...core.text import operation_character, operation_output_diagnostics
 from ...persona.characters.front_persona import expressive_persona
 from ...persona.context.message_builder import SYSTEM_RULES
-from ...persona.memory.projection import automatic_public_memory
+from ...persona.memory.association import RecallRequest
 from ...persona.memory.relationship_world import interaction_view
 from .browsing_turns import _third_party_skip_reason, run_native_browsing_response
 from .comment_evidence import (
-    WORK_INVITATION,
     cited_video_segments,
     comment_material,
     comment_video_context,
@@ -40,6 +39,7 @@ from .inputs import (
 )
 from .models import (
     COMMENT_INTERACTION_INSTRUCTION,
+    COMMENT_PERSPECTIVE,
     CONTENT_DECISION_INTENT_GLOSS,
     RESPONSE_INSTRUCTION,
     CandidateBatchPlan,
@@ -52,6 +52,7 @@ from .models import (
     response_schema,
 )
 from .session import should_use_native_turns
+from .work_memory import project_work_memory
 
 
 def normalized(text):
@@ -207,48 +208,7 @@ class ResponseEngine:
             thread["resource_author_uid"] = str(video["owner_uid"])
         if participants_only:
             return bound
-        root_id = (thread.get("addressing") or {}).get("source_root_comment_id") or target.get("root")
-        memory = self.browsing.runtime.daily_memory
-        scope = (str(row.get("account_id") or ""), character["id"], character["version"])
-        for key in ("unified_public_memories", "own_public_experiences", "_memory_audit"):
-            bound.pop(key, None)
-        projection = automatic_public_memory(self.browsing.runtime, scope, "comment")
-        if not projection.enabled:
-            return bound
-        if projection.items:
-            bound["unified_public_memories"] = [item["content"] for item in projection.items]
-        if target.get("bvid") and (root_id or source.get("comment_id")):
-            bound["own_public_experiences"] = memory.context(
-                character, video_id=target["bvid"], thread_id=root_id, comment_id=source.get("comment_id")
-            )
-        memories = []
-        if root_id and row.get("account_id"):
-            resource_key = self._channel("resource_key")
-            memories = memory.recall_organized(
-                scope,
-                "comment",
-                source.get("text") or "",
-                resource=resource_key(target),
-                thread=root_id,
-                participant=source.get("author_uid"),
-            )
-            if memories:
-                bound.setdefault("own_public_experiences", []).extend(
-                    {
-                        "id": f"organized:{item['id']}",
-                        "text": item["anecdote"],
-                        "public_sources": item["source"]["references"],
-                    }
-                    for item in memories
-                )
-        if bound.get("own_public_experiences") or projection.items:
-            bound["_memory_audit"] = projection.audit | {
-                "memory_scope": scope,
-                "memory_channel": "comment",
-                "memory_preference_revision": projection.revision,
-                "organized_memory": [memory.organized_reference(item) for item in memories],
-            }
-        return bound
+        return project_work_memory(self, row, character, bound)
 
     def invited_private_response(self, row, thread):
         if not row["config"].get("comment_handoff_enabled"):
@@ -296,9 +256,7 @@ class ResponseEngine:
             instruction += RESPONSE_ACTOR_INSTRUCTION + mention_instruction
             if response_input.comment_reply:
                 instruction += (
-                    " 先接当前评论实际问的事，再结合楼内上下文。"
-                    "视频投稿者、画面里的人和来评者各按所给身份；信息不足可以问清楚或略过。"
-                    "自己的作品、经历或收藏以记录为准，直接写要发给对方的自然话语。"
+                    " 结合楼内指向，正文直接写给对方。"
                 )
                 if response_input.comment_video_available:
                     instruction += (
@@ -387,6 +345,7 @@ class ResponseEngine:
         web_search_links=(),
     ):
         self.browsing._check_round(row)
+        raw_input = data
         if schema is ResponseDecision:
             data = self._response_actor_data(row, data)
         memory_audit = data.pop("_memory_audit", None)
@@ -395,6 +354,14 @@ class ResponseEngine:
         character, messages, model_schema = self._model_input(
             row, schema, data, instruction, response_input=response_input
         )
+        can_recall = (
+            response_input is not None and not raw_input.get("_recall_query")
+            and self.browsing.runtime.daily_memory.preference(
+                (str(row.get("account_id") or ""), row["character_id"], row["character_version"])
+            )["enabled"]
+        )
+        if can_recall:
+            model_schema["oneOf"].append(RecallRequest.wire_schema())
         output = (
             max_tokens
             if max_tokens is not None
@@ -479,6 +446,9 @@ class ResponseEngine:
             return await invoke_model(packet, model_schema)
 
         def validate(result):
+            if can_recall and (isinstance(result, RecallRequest) or
+                               isinstance(result, dict) and result.get("action") == "recall_public_memory"):
+                return RecallRequest.model_validate(result)
             value = (
                 response_input.validate_wire(result)
                 if response_input is not None
@@ -550,6 +520,8 @@ class ResponseEngine:
             binding["profile_revision"] = profile_revision
         if memory_audit:
             binding["memory_audit"] = memory_audit
+        if can_recall:
+            binding["public_recall"] = 1
         if video_response:
             binding["video_response"] = "aligned-source-dry-v1"
         binding["model"] = self.browsing.model_signature()
@@ -573,7 +545,7 @@ class ResponseEngine:
             },
             reuse_completed=True,
             resume_deferred_id=row.get("_due_comment_generation") if response_input and response_input.comment_reply else None,
-            diagnose=lambda item: (response_input.diagnose(item) if response_input is not None else None)
+            diagnose=lambda item: None if isinstance(item, RecallRequest) else (response_input.diagnose(item) if response_input is not None else None)
             or (diagnose(item) if diagnose else None),
             allow_web_fetch=response_input is not None
             and (not response_input.comment_reply or bool(response_input.source_text)),
@@ -582,6 +554,13 @@ class ResponseEngine:
             web_search_enabled=response_input is not None,
             web_search_links=web_search_links,
         )
+        if isinstance(value, RecallRequest):
+            guard()
+            return await self._model(
+                row, schema, raw_input | {"_recall_query": value.query}, instruction, metrics,
+                diagnose=diagnose, source_binding=source_binding, max_tokens=max_tokens,
+                web_search_links=web_search_links,
+            )
         result = response_input.resolve(value) if response_input is not None else value
         if schema is ResponseDecision:
             self.browsing.runtime.validate_memory_delivery(memory_audit)
@@ -897,7 +876,8 @@ class ResponseEngine:
             )
             return await apply_turn(response) if comment_reply else response
         instruction = (
-            RESPONSE_INSTRUCTION
+            (COMMENT_PERSPECTIVE + "有兴趣也可以没有要补充的话，此时选 skip、nothing_to_add，正文留空。"
+             if comment_reply else RESPONSE_INSTRUCTION)
             + (
                 " comment_materials仅是当前原评的专栏摘录或图片抽样观察，依据实际读到的内容回应。"
                 if comment_materials
@@ -938,7 +918,6 @@ class ResponseEngine:
         elif comment_reply:
             instruction += (
                 COMMENT_INTERACTION_INSTRUCTION
-                + (WORK_INVITATION if context.get("work_invitation") else "")
                 + "expression_pattern 可说明句式。"
                 "无需回应或只是在附和时选 skip。"
             )

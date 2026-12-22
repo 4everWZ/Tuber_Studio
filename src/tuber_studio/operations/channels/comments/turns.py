@@ -15,6 +15,7 @@ from ....persona.context.temporal import (
 )
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.association import work_cues
 from ....persona.memory.projection import automatic_public_memory
 from ....persona.runtime.bootstrap import schedule_runtime_post_turn
 from ...kernel.comment_evidence import (
@@ -34,6 +35,7 @@ from ...kernel.l2_bridge import (
     render_openai_messages,
 )
 from ...kernel.models import COMMENT_REPLY_OBJECTIVE, CommentReplySubmission, comment_reply_tool
+from ...kernel.response_actors import project_comment_context
 from ...kernel.session import run_tool_session, should_use_native_turns
 from ...kernel.tools import OperationToolSession, sanitize_spoken_text
 from ..mentions import bind_mentions, detect_plain_mentions, mention_participants
@@ -76,9 +78,6 @@ async def generate_native_comment_reply(
     store = service.store
     self_actor = runtime.identity_snapshot(character, account_id)
     unified = getattr(runtime, "unified_memory", None)
-    projection = automatic_public_memory(
-        runtime, (str(account_id or ""), character["id"], character["version"]), "comment",
-    )
     timeline_data = comment_thread(
         store,
         row["video_id"],
@@ -97,6 +96,11 @@ async def generate_native_comment_reply(
         video_context = comment_video_context(video_material, {"source": source, "target": {"bvid": row["video_id"]}})
     else:
         video_material, video_context = resolved_video
+    projection = automatic_public_memory(
+        runtime, (str(account_id or ""), character["id"], character["version"]), "comment",
+        cues=work_cues(source.get("text"), video_context), work=row["video_id"],
+        emotion=(relationship or {}).get("current_emotion"),
+    )
     owner_uid = str((character.get("bilibili_owner") or {}).get("uid") or "") or None
     metadata = (video_material or {}).get("metadata") or {}
     uploader_uid = metadata.get("owner_uid") or timeline_data.get("resource_author_uid")
@@ -117,6 +121,16 @@ async def generate_native_comment_reply(
         trusted_uids=trusted_uids,
     )
     actor_roles = bound["actor_roles"]
+    thread = project_comment_context(bound | {"thread": thread | {
+        "timeline": timeline_comments, "target": {"root": row["thread_id"]},
+    }}, native=True)["thread"]
+    timeline_comments = thread["timeline"]
+    if thread.get("mention_only"):
+        source = thread["source"]
+        timeline_comments = [
+            item | {"text": source["text"]} if str(item["comment_id"]) == str(source["comment_id"]) else item
+            for item in timeline_comments
+        ]
 
     tz_name = str(
         (browsing.policy().get("business_timezone") if browsing and callable(getattr(browsing, "policy", None)) else None)
@@ -146,7 +160,7 @@ async def generate_native_comment_reply(
         self_actor=self_actor,
         operating_account=self_actor,
         actor_identity=bound.get("actor_identity"),
-        memories=projection.items,
+        memories=projection.context_items,
         memory_scope="public",
         activity_state=activity_summary,
         memories_in_user=True,
@@ -155,6 +169,8 @@ async def generate_native_comment_reply(
     tree = create_context_tree(base)
 
     extra_ctx: dict[str, Any] = {"video_context": video_context}
+    if thread.get("exchange"):
+        extra_ctx["exchange"] = thread["exchange"]
     if event.get("interaction"):
         extra_ctx["interaction"] = event["interaction"]
     if discrete_rel := sanitize_relationship(relationship, include_profile=False):
@@ -185,7 +201,9 @@ async def generate_native_comment_reply(
         include_rule_anchor=True,
     )
 
-    tool_names = ["search_web", "save_memory", "recall_history", "skip_reply"]
+    tool_names = ["search_web", "skip_reply"]
+    if projection.enabled:
+        tool_names.extend(("save_memory", "recall_history"))
     if video_material:
         tool_names.append("read_video_segment")
 

@@ -19,6 +19,7 @@ async def replay_invitation(
     author="300",
     nested=False,
     text="@小鱼",
+    mention_name=None,
     native=True,
     public_text="",
     images=None,
@@ -72,7 +73,7 @@ async def replay_invitation(
         "platform_user_id": author,
         "display_name": "来客",
         "content": text,
-        "mentions": [{"uid": "100", "name": text[1:]}] if native else [],
+        "mentions": [{"uid": "100", "name": mention_name or text[1:]}] if native else [],
         "parent_comment_id": "501" if nested else "",
         "parent_verified": True,
     }
@@ -129,6 +130,8 @@ async def test_real_excerpt_before_decision_for_every_sender(browsing, author, n
     calls, event = await replay_invitation(browsing, author=author, nested=nested)
     assert event["status"] == "skipped" and len(calls) == 1
     assert "加盐之后，鸡蛋浮了起来。" in calls[0]
+    assert ("与你搭档的绑定号主" in calls[0]) == (author == "300")
+    assert "@小鱼" not in calls[0] and "仅提及本账号" in calls[0]
     assert ("注意杯底的气泡" in calls[0]) == nested
     assert not browsing.intents()
 
@@ -140,6 +143,87 @@ async def test_post_body_and_floor_together(browsing, resource):
     )
     assert event["status"] == "skipped" and len(calls) == 1
     assert "只在原作品里出现" in calls[0] and "注意杯底的气泡" in calls[0]
+    assert "@小鱼" not in calls[0] and "仅提及本账号" in calls[0]
+
+
+@pytest.mark.parametrize("author", ["300", "404"])
+async def test_native_mention_separates_handle_from_speech_and_preserves_binding(browsing, author):
+    from tests.support.comment_replay import (
+        _attach_responses,
+        _prepared_row,
+        _resp_calls,
+        _sample_material,
+    )
+    from tuber_studio.operations.channels.comments.timeline import scoped_thread_context
+
+    browsing.store.replace_character(
+        editable_character(browsing.runtime.character) | {"bilibili_owner": {"uid": "300", "name": "搭档"}}
+    )
+    row = await _prepared_row(browsing)
+    item = {"comment_id": "601", "platform_user_id": author, "content": "@今天想散步",
+            "mentions": [{"uid": "100", "name": "今天想散步"}]}
+    target = {"bvid": BV, "oid": "42", "root": "601", "parent": "601"}
+    context = scoped_thread_context(browsing.store, row, item, [item], target)
+    packets = []
+
+    def receive(request):
+        packets.append(json.dumps(json.loads(request.content)["input"], ensure_ascii=False))
+        return _resp_calls("finish", [("skip", "skip_reply", {"reason": "no_interest", "explanation": "没有补充"})])
+
+    client = await _attach_responses(browsing.runtime, browsing.settings, receive)
+    try:
+        decision = await browsing.decisions._response(
+            row, _sample_material(), context, {"public:601", "11:0"}, "reply_public", {"lock_wait_seconds": 0},
+        )
+    finally:
+        await client.close()
+    assert len(packets) == 1 and decision.action == "skip"
+    assert "今天想散步" not in packets[0] and "仅提及本账号" in packets[0]
+    assert "盐水让鸡蛋浮起来" in packets[0]
+    assert ("当前发言人是你的搭档" in packets[0]) == (author == "300")
+    assert context["source"]["text"] == item["content"] and not browsing.adapter.sent
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_exchange_follows_only_verified_ancestry_and_keeps_unrelated_recall_out_of_generation(verified):
+    from copy import deepcopy
+
+    from tuber_studio.operations.kernel.response_actors import project_comment_context
+
+    source = {"author_uid": "4", "comment_id": "7", "text": "我改好了"}
+    timeline = [
+        {"comment_id": "1", "author_uid": "4", "text": "试过一次"},
+        {"comment_id": "2", "author_uid": "9", "text": "上次换了什么？",
+         "parent_comment_id": "1", "parent_verified": True},
+        {"comment_id": "3", "author_uid": "4", "text": "隔壁话题"},
+        source,
+    ]
+    data = {"thread": {
+        "timeline": timeline, "source": source,
+        "addressing": {"source_parent_verified": verified, "source_parent_comment_id": "2",
+                       "is_reply_to_self": True, "owner_summon": True},
+        "interaction": {"pending": True, "spoken_points": [
+            {"scope": "other_work", "point": "另一件作品的事"},
+            {"scope": "parent", "point": "具体追问"},
+        ]},
+        "confirmed_relationship": {"stage": "熟悉", "sources": ["私有材料"], "axes": {"trust": 42}},
+    }}
+    original = deepcopy(data)
+    for native in (True, False):
+        floor = project_comment_context(data, native=native)["thread"]
+        assert floor["exchange"]["earlier_turns_by_speaker"] == (["1"] if verified else [])
+        assert floor["exchange"]["reply_to_account"] is verified
+        assert floor["interaction"] == {"pending": True, "spoken_points": [{"scope": "parent", "point": "具体追问"}]}
+        assert floor["confirmed_relationship"] == {"stage": "熟悉"}
+        assert "owner_summon" not in floor["addressing"]
+        assert floor["timeline"] == (timeline[:2] + [source] if verified else [source]) and data == original
+
+
+async def test_question_after_mention_remains_attached_to_work(browsing):
+    text = "@今天也想散步 视频里鸡蛋浮起来是加了什么？"
+    calls, _ = await replay_invitation(browsing, text=text, mention_name="今天也想散步", nested=True)
+    assert text in calls[0] and "加盐之后" in calls[0] and "注意杯底的气泡" in calls[0]
+    assert "仅提及本账号" not in calls[0]
 
 
 async def test_unavailable_video_is_not_polite_closure(browsing):
@@ -166,7 +250,7 @@ async def test_restricted_work_retries_without_generation(browsing):
 
 
 async def test_picture_only_dynamic_keeps_floor_and_hides_fetch_url(browsing):
-    from tests.operations.test_comment_materials import IMAGE, gif_bytes
+    from tests.support.comment_replay import IMAGE, gif_bytes
 
     class Visual:
         def capabilities(self):

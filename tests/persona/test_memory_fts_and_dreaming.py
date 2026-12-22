@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
+
 from tuber_studio.core.identity import _omit_identity
 from tuber_studio.core.store import dump
 from tuber_studio.persona.memory.dreaming import (
@@ -659,3 +661,40 @@ def test_legacy_memory_dreaming_setting_has_one_reader(store):
         if value is not None:
             store.set("persona_memory_dreaming_enabled", value)
         assert worker.is_enabled() is memory_dreaming_enabled(store) is expected
+
+
+def test_rebuild_failure_is_atomic_and_withdrawal_is_final(store, monkeypatch):
+    _seed_mixed_verified_and_unverified_records(store, time.time())
+    index = EpisodicFtsIndex(store)
+    index.rebuild_from_store()
+    before = index.count_entries()
+
+    def fail(*args):
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "_upsert_fts_row", fail)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            index.rebuild_from_store()
+    assert index.count_entries() == before
+    index.delete_by_source("owner_chat_turn", "chat-1", tombstone=True)
+    assert index.rebuild_from_store(clear_tombstones=True)["owner_chat_turn"] == 0
+    with pytest.raises(ValueError, match="撤回"):
+        index.index_entry(source_kind="owner_chat_turn", source_key="chat-1", scope="owner", content="old")
+
+
+def test_existing_blank_binding_uses_live_source_without_fts(store):
+    from tuber_studio.persona.memory import facts
+    from tuber_studio.persona.memory.episodic_sources import iter_verified_episodic_records
+    from tuber_studio.persona.memory.unified import UnifiedMemoryStore
+
+    _seed_mixed_verified_and_unverified_records(store, time.time())
+    saved = UnifiedMemoryStore(store)
+    record, = iter_verified_episodic_records(store, source_kinds={"watched_video"})
+    identity = saved.add_memory("印象", scope="public", character_id=record["character_id"])["id"]
+    with store.db:
+        facts.attach(store.db, identity, dict(record, text=record["content"], account_id=""), "impression", "new")
+    assert identity in facts.foreign_ids(store, record["account_id"])
+    facts.install(store)
+    assert identity not in facts.foreign_ids(store, record["account_id"])
+    assert identity in facts.foreign_ids(store, "elsewhere")

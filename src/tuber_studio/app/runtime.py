@@ -670,12 +670,14 @@ class Runtime:
         if memory_refs:
             remember_dependency()
         if mode == "operator_chat":
-            owner_world = owner_world or self.world_state.owner_context(character, memory_scope[0] if memory_scope else "")
+            owner_world = owner_world or self.world_state.owner_context(
+                character, memory_scope[0] if memory_scope else "", cues=event["text"],
+            )
             unified_items = owner_world.saved
             memory_audit.update(owner_world.audit or {})
         else:
-            projection = automatic_public_memory(self, memory_scope, channel)
-            unified_items = projection.items
+            projection = automatic_public_memory(self, memory_scope, channel, cues=event["text"])
+            unified_items = projection.context_items
             memory_audit.update(projection.audit)
         is_live_world_state = (
             mode == "live"

@@ -106,3 +106,21 @@ def test_manual_validity_and_revision_roundtrip(settings):
         assert item["id"] not in world.unavailable_ids("owner")
         client.delete(path).raise_for_status()
         assert not world.store.one("SELECT * FROM saved_revisions WHERE memory_id=?", (item["id"],))
+
+
+def test_one_ordinary_impression_per_day_reaches_bounded_steady_state(store):
+    from tuber_studio.persona.memory import facts
+
+    saved = UnifiedMemoryStore(store)
+    limit = 10
+    for day in range(1, 366):
+        if day > limit:
+            assert facts.retire_for_room(store, "public", "sample", limit)
+        identity = saved.add_memory(f"普通印象 {day}", scope="public", character_id="sample", source="dreaming")["id"]
+        with store.db:
+            facts.attach(store.db, identity, {"source_kind": "watched_video", "source_key": str(day),
+                         "occurred_at": day * 86400, "account_id": "account", "text": "ordinary"}, "impression", "new")
+        if day in (30, 90, 365):
+            assert store.one("SELECT COUNT(*) n FROM memories")["n"] == 2 * limit
+            assert store.one("SELECT COUNT(*) n FROM saved_evidence")["n"] == 2 * limit
+            assert store.one("SELECT COUNT(*) n FROM saved_revisions")["n"] <= 5 * limit

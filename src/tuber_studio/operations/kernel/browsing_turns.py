@@ -23,7 +23,6 @@ from ...persona.control_specs import always_on_activity_enabled
 from ...persona.memory.activity_state import AlwaysOnActivityService
 from ...persona.runtime.bootstrap import schedule_runtime_post_turn
 from .comment_evidence import (
-    WORK_INVITATION,
     material_evidence_segments,
     require_comment_evidence,
     viewing_issue,
@@ -47,6 +46,7 @@ from .models import (
     VideoCommentSubmission,
     comment_reply_tool,
 )
+from .response_actors import project_comment_context
 from .session import OperationTurnResult, run_tool_session
 from .tools import ALL_OPERATION_TOOL_NAMES, OperationToolSession, detect_internal_protocol_leak
 
@@ -274,7 +274,7 @@ def _build_browsing_tree(
         lines = [
             f"当前动态（dynamic_id {dynamic_source.get('dynamic_id')}）：{dyn_text or '[转发卡片/无正文]'}",
             "请判断这条动态是否值得搭话。你可以调用 search_web / recall_history / save_memory，"
-            "如果想回复，请结合动态内容自然写 1-2 句简短口语（不虚构未在动态中出现的内容）；"
+            "如果想回应，依据实际读到的动态内容表达；"
             "如果觉得不合适发言，请调用 skip_reply。",
         ]
         branch = tree.add_node(
@@ -298,6 +298,10 @@ def _build_browsing_tree(
         return tree, branch.node_id
 
     if comment_reply:
+        # Native turns carry excerpts in the floor itself. The structured packet
+        # moves them into a separate evidence block, so keep the native context.
+        addressing = (bound.get("thread") or {}).get("addressing") or {}
+        context = project_comment_context(bound | {"thread": context | {"addressing": addressing}}, native=True)["thread"]
         source = context.get("source") or {}
         root_id = str(target.get("root") or source.get("thread_id") or source.get("comment_id") or "")
         resource = engine._channel("resource_key")(target) or ""
@@ -333,14 +337,14 @@ def _build_browsing_tree(
             if allow_public
             else "当前只允许观察或跳过（不可公开发言），决定不回复请调用 skip_reply。"
         )
-        if context.get("work_invitation"):
-            objective += WORK_INVITATION
+        if context.get("exchange"):
+            extra_ctx["exchange"] = context["exchange"]
         if material:
             objective += " 如评论涉及视频具体细节但片段没写清，可调用 read_video_segment 核查。"
         if allow_comment_like:
             objective += "（当前评论也可由程序按互动策略决定点赞，如不发言请调用 skip_reply。）"
         timeline = list(context.get("timeline") or context.get("items") or ())
-        addressing = (bound.get("thread") or {}).get("addressing") or None
+        addressing = context.get("addressing") or None
         video_author = (bound.get("actor_roles") or {}).get("video_author") or None
         branch = fork_comment_floor_branch(
             tree,
@@ -369,8 +373,7 @@ def _build_browsing_tree(
     objectives = []
     if allow_public:
         objectives.append(
-            "如果你想发表一条视频主评，请根据本片真实字幕、画面与关键帧细节，用 1-2 句简短口语（通常 10-40 字）直接切入一个具体画面或细节开聊；"
-            "不复述全片或分点总结，不编造未在片中出现的细节。"
+            "根据已读内容决定是否想发主评。涉及作品事实时以字幕和画面为据。"
         )
         objectives.append("发主评请用 submit_video_comment。" + TOPIC_INSTRUCTION)
         if share_target := bound.get("public_share_target"):
@@ -514,6 +517,9 @@ async def run_native_browsing_response(
     handoff_elig = _handoff_eligibility(engine, row, context, comment_reply)
     follow_enabled = bool((row.get("config") or {}).get("follow_draft_enabled", False))
     omitted_tools: set[str] = set()
+    scope = (str(row.get("account_id") or ""), character["id"], character["version"])
+    if not engine.browsing.runtime.daily_memory.preference(scope)["enabled"]:
+        omitted_tools.update(("recall_history", "save_memory"))
     if comment_reply and not material:
         omitted_tools.update(("read_video_segment", "inspect_video_frames"))
     elif comment_reply and (

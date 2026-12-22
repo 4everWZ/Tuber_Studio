@@ -116,7 +116,7 @@ class PrivateSharing:
         if not targets:
             return disabled, {}
         items = [
-            item for item in self.saved.for_prompt("owner", character_id=scope[1])
+            item for item in self.saved.for_prompt("owner", character_id=scope[1], account_id=scope[0])
             if not contains_memory_credential(item["content"])
         ]
         record = self._record(scope)

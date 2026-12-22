@@ -253,7 +253,7 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         tz_name = str(getattr(tz_info, "key", None) or tz_info or "Asia/Taipei")
     store = getattr(runtime, "store", None)
     world = runtime.world_state.owner_context(
-        char, account, temporary=data.temporary, focused=discussed_facts is not None,
+        char, account, temporary=data.temporary, focused=discussed_facts is not None, cues=data.message,
     )
     relationship = world.relationship
     activity_summary = world.activity

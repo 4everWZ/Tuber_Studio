@@ -450,6 +450,15 @@ def test_floor_classification_owner_vs_uploader_and_all_tiers():
     )
     rendered = "\n".join(str(m["content"]) for m in branch.messages)
     assert "主人(老板)·UP主" in rendered
+    assert "当前发言人是你的搭档" in rendered
+    viewer = {"comment_id": "2", "author_uid": "6001", "author_name": "老板小号", "text": "同名观众"}
+    branch = fork_comment_floor_branch(
+        create_context_tree(build_base_node(card, channel="comment_reply", actor_identity=identities["6001"])),
+        root_id="1", timeline=[{"comment_id": "1", "author_uid": "9002", "text": "原楼"}, viewer],
+        reply_target=viewer, self_uid="8000", owner_uids=owner_uids(card), speaker_identities=identities,
+    )
+    spectator = "\n".join(str(m["content"]) for m in branch.messages)
+    assert "本楼另有绑定号主参与" in spectator and "当前发言人是你的搭档" not in spectator
     assert "外部公开渠道安全边界" in rendered
 
 
@@ -482,6 +491,16 @@ def test_third_party_owner_summon_and_inbound_priority():
     assert bound["actor_identity"]["tier"] == "bound_owner"
     assert bound["actor_identity"]["is_owner"] is True
     assert bound["thread"]["addressing"]["owner_summon"] is True
+    assert bound["reply_target"]["verified_role"] == "与你搭档的绑定号主"
+    for uid, tier in (("9001", "bound_owner"), ("6001", "stranger"), ("5001", "familiar_viewer")):
+        context = bound["thread"] | {"source": bound["thread"]["source"] | {"author_uid": uid}}
+        rebound = bind_response_actors(
+            {"thread": context}, self_actor, character=card,
+            relationship_lookup={uid: {"tier": "FAMILIAR"}} if uid == "5001" else None,
+        )
+        assert rebound["reply_target"]["actor_identity"]["tier"] == tier
+        assert ("verified_role" in rebound["reply_target"]) == (uid == "9001")
+        assert bool(rebound["thread"]["addressing"].get("owner_summon")) == (uid == "9001")
     assert bound["thread"]["addressing"]["conversation_nature"] == "direct_interaction_with_self"
 
     # Inbound priority sorts by (ACTOR_TIER_PRIORITY, INBOUND_PRIORITY, timestamp, event_id).
@@ -844,7 +863,7 @@ async def test_native_dm_owner_recognition_without_owner_scope_leak(browsing):
             "recipient_uid": "9002",
             "recipient_name": "老板小号",
             "conversation": [],
-            "open_messages": [{"message_id": "m1", "origin": "viewer", "text": "在忙吗？"}],
+            "open_messages": [{"message_id": "m1", "origin": "viewer", "text": "还在听轻音乐吗？"}],
         }
         reply, _ = await generate_native_dm_reply(
             browsing.messages,

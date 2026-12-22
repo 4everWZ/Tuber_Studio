@@ -749,6 +749,7 @@ async def execute(browsing, row, metrics):
             report["viewing"] = _viewing(report)
         if watch_dirty and material is not None:
             material["source_version"] = browsing.evidence.source_version(material)
+            payload["watch_version"] = material["source_version"]
             browsing.repo.save_watch_evidence(
                 row,
                 bvid,

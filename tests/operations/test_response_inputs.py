@@ -171,7 +171,7 @@ async def test_live_response_packet_binds_current_account_before_reference_forma
     assert header["reply_target"]["addressed_to"][0]["relation_to_self"] == "other"
     assert [message["role"] for message in calls[0]] == ["system", "system", "user"]
     instruction = calls[0][1]["content"]
-    assert "接reply_target里的话" in instruction
+    assert "reply_target 是当前发言人" in instruction
     assert all(term not in instruction for term in ("提及鉴权", "严禁", "冒认"))
     assert result.evidence_ids == [data["evidence"][0]["id"]]
     assert not browsing.adapter.sent
@@ -248,7 +248,7 @@ def test_compact_public_experience_retains_clean_quote_without_quote_ref():
     assert bound == original
 
 
-@pytest.mark.parametrize("audience,lookup", [("self", False), ("self", True), ("third_party", False)])
+@pytest.mark.parametrize("audience,lookup", [("reply", False), ("reply", True), ("third_party", False)])
 async def test_video_comment_uses_cached_video_only_after_quoting_the_request(
     browsing, monkeypatch, audience, lookup
 ):
@@ -256,11 +256,15 @@ async def test_video_comment_uses_cached_video_only_after_quoting_the_request(
 
     row = await prepared_row(browsing)
     key, material = await browsing._prepare_evidence(BV, row["config"])
-    recipient_uid = row["account_id"] if audience == "self" else "300"
+    # Native mentions of this account already carry the work on the first turn.
+    directed = audience == "third_party"
+    parent = {"comment_id": "500", "thread_id": "500", "platform_user_id": row["account_id"],
+              "display_name": "汐", "content": "鸡蛋在水里浮起来了"}
     source = {
-        "comment_id": "501", "thread_id": "501", "parent_comment_id": None,
-        "platform_user_id": "200", "display_name": "观众", "content": "@汐 视频里鸡蛋浮起来是加了什么？",
-        "mentions": [{"uid": recipient_uid, "name": "汐"}],
+        "comment_id": "501", "thread_id": "501" if directed else "500",
+        "parent_comment_id": None if directed else "500", "parent_verified": True,
+        "platform_user_id": "200", "display_name": "观众", "content": ("@汐 " if directed else "") + "视频里鸡蛋浮起来是加了什么？",
+        "mentions": [{"uid": "300", "name": "汐"}] if directed else [],
     }
     calls = []
 
@@ -299,7 +303,7 @@ async def test_video_comment_uses_cached_video_only_after_quoting_the_request(
     monkeypatch.setattr(browsing.adapter, "read_video_reply", read_reply, raising=False)
     result = await browsing.decisions._reply_to_video_comment(
         row, material, key, {segment["id"] for segment in browsing._segments(material)},
-        source, [source], {"lock_wait_seconds": 0},
+        source, [source] if directed else [parent, source], {"lock_wait_seconds": 0},
     )
     if audience == "third_party":
         assert result is None and not calls and not browsing.adapter.sent

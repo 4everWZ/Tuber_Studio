@@ -422,6 +422,7 @@ class VideoDecisionMixin:
             ) | {
                 "metadata": self._metadata_summary(material["metadata"]),
                 "coverage": material["coverage"],
+                "watch_version": material.get("source_version") or self.browsing.evidence.source_version(material),
                 "material_mode": self.browsing.evidence.material_mode(material),
                 "visual_error": material.get("visual_error"),
                 "visual_scan": material.get("visual_scan", []),

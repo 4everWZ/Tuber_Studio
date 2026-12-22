@@ -12,6 +12,7 @@
 
 ## 近期验收证据
 
+- [Aqua 公开分享、搭档识别与四组人格对照](../evaluations/results/20261222-aqua-expression-abcd.md)
 - [B 站公开互动时段、自动发布与临时风控](../evaluations/results/20261222-comment-window.md)
 - [同账号手动评论接续与自主运营恢复](../evaluations/results/20261222-account-comments.md)
 - [每日作息、按需推理、双向提及、互动与尾鳍对照](../evaluations/results/20261222-aqua-window.md)

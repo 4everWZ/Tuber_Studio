@@ -42,6 +42,11 @@ def test_day_counts_do_not_rewrite_a_partial_read_after_next_day_completion(brow
     assert not workshop.lookup(browsing, ("other", "c"), args)["metrics"]["started"]
     args = workshop.WorkshopLookup(collection="video", day="yesterday", identity=BV)
     assert workshop.lookup(browsing, ("a", "c"), args)["items"][0]["title"] == "灯塔"
+    store.execute("UPDATE browsing_tasks SET payload=json_set(payload,'$.watch_version','first')")
+    store.execute("UPDATE browsing_video_progress SET material=json_set(material,'$.source_version','next')")
+    assert not workshop.lookup(browsing, ("a", "c"), args)["items"]
+    store.execute("UPDATE browsing_video_progress SET material=json_set(material,'$.source_version','first')")
+    assert workshop.lookup(browsing, ("a", "c"), args)["items"][0]["title"] == "灯塔"
     assert latest_completed_video(browsing.repo, account_id="a", character_id="c", as_of=130) is None
     assert latest_completed_video(browsing.repo, account_id="a", character_id="c", as_of=230)["summary"] == "蓝色灯塔"
 

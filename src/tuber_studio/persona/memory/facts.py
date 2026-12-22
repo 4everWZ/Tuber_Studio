@@ -47,6 +47,30 @@ def edit_fields(store, existing, fields, updates, params):
         raise ValueError("不能扩大派生记忆受众，请单独保存获准公开的内容")
 
 
+def _bind_verified_accounts(store):
+    """Recover only evidence still attributable to an authoritative source."""
+    from .episodic_sources import iter_verified_episodic_records
+
+    db = store.db
+    pending = db.execute("""SELECT e.kind,e.source_key,m.character_id,e.memory_id,e.revision
+        FROM saved_evidence e JOIN memories m ON m.id=e.memory_id
+        WHERE e.account_id='' AND e.kind IN
+        ('owner_chat_turn','published_dynamic','watched_video','public_comment_receipt')""").fetchall()
+    if not pending:
+        return
+    matches = {(kind, key, character): set() for kind, key, character, _, _ in pending}
+    for rec in iter_verified_episodic_records(store, source_kinds={key[0] for key in matches}):
+        key = rec["source_kind"], rec["source_key"], rec["character_id"]
+        if key in matches and rec.get("account_id"):
+            matches[key].add(str(rec["account_id"]))
+    for kind, key, character, identity, revision in pending:
+        options = matches[kind, key, character]
+        if len(options) == 1:
+            db.execute("""UPDATE saved_evidence SET account_id=? WHERE memory_id=? AND kind=?
+                AND source_key=? AND revision=? AND account_id=''""",
+                       (next(iter(options)), identity, kind, key, revision))
+
+
 def install(store):
     db = store.db
     with memory_transaction(db):
@@ -60,6 +84,9 @@ def install(store):
             revision TEXT NOT NULL, observed REAL NOT NULL, recorded REAL NOT NULL,
             category TEXT NOT NULL, operation TEXT NOT NULL, span INTEGER NOT NULL,
             PRIMARY KEY(memory_id,kind,source_key,revision))""")
+        if "account_id" not in {col[1] for col in db.execute("PRAGMA table_info(saved_evidence)")}:
+            db.execute("ALTER TABLE saved_evidence ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
+        _bind_verified_accounts(store)
         db.execute("""CREATE TABLE IF NOT EXISTS saved_revisions(
             seq INTEGER PRIMARY KEY, memory_id TEXT NOT NULL, recorded REAL NOT NULL,
             valid_from REAL, valid_until REAL, operation TEXT NOT NULL, previous_id TEXT)""")
@@ -87,11 +114,21 @@ def withdraw(db, kind, key):
             (SELECT memory_id FROM saved_evidence WHERE kind=? AND source_key=?)""", (time.time(), kind, key))
 
 
+def foreign_ids(store, account_id):
+    """Scope synthesized facts by every contributing account, including after original expiry."""
+    return {row[0] for row in store.db.execute(
+        "SELECT DISTINCT memory_id FROM saved_evidence WHERE (account_id<>'' AND account_id<>?) "
+        "OR (account_id='' AND kind IN ('watched_video','published_dynamic','public_comment_receipt'))",
+        (str(account_id or ""),),
+    )}
+
+
 def attach(db, identity, episode, category, operation, previous_id=None):
     """One edge per independent source version. Repeated summaries add no evidence."""
-    if db.execute("INSERT OR IGNORE INTO saved_evidence VALUES(?,?,?,?,?,?,?,?,?)",
+    if db.execute("INSERT OR IGNORE INTO saved_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
                   (identity, episode["source_kind"], episode["source_key"], content_hash(episode),
-                   episode["occurred_at"], time.time(), category, operation, len(episode["text"]))).rowcount:
+                   episode["occurred_at"], time.time(), category, operation, len(episode["text"]),
+                   episode.get("account_id") or "")).rowcount:
         history(db, identity, operation, previous_id)
 
 
@@ -167,16 +204,23 @@ def describe(store, items, *, owner=False):
     return result
 
 
-def retire_for_room(store, scope, character_id):
+def retire_for_room(store, scope, character_id, limit):
     """Only evict independently retrievable, unpinned, non-commitment automatic items."""
     row = store.one("""SELECT m.id FROM memories m WHERE m.scope=? AND m.character_id=? AND m.active=1
         AND m.source='dreaming' AND m.pinned=0 AND m.valid_until IS NULL AND m.valid_from IS NULL
         AND EXISTS (SELECT 1 FROM saved_evidence e WHERE e.memory_id=m.id)
-        AND NOT EXISTS (SELECT 1 FROM saved_evidence e WHERE e.memory_id=m.id AND e.category<>'joke')
+        AND NOT EXISTS (SELECT 1 FROM saved_evidence e WHERE e.memory_id=m.id AND e.category NOT IN ('joke','impression'))
         ORDER BY COALESCE(m.last_recalled_at,m.updated_at),m.id LIMIT 1""", (scope, character_id))
     if not row:
         return False
     store.db.execute("UPDATE memories SET active=0,retirement='capacity',updated_at=? WHERE id=?",
                      (time.time(), row["id"]))
     history(store.db, row["id"], "capacity")
+    # Keep a reversible retirement window bounded by the existing per-character capacity.
+    # User-disabled, pinned, corrected and superseded memories are not eviction candidates.
+    store.db.execute("""DELETE FROM memories WHERE id IN (
+        SELECT m.id FROM memories m WHERE m.scope=? AND m.character_id=? AND m.active=0
+        AND m.source='dreaming' AND m.retirement='capacity' AND m.pinned=0
+        AND NOT EXISTS (SELECT 1 FROM saved_revisions r WHERE r.previous_id=m.id)
+        ORDER BY m.updated_at DESC,m.rowid DESC LIMIT -1 OFFSET ?)""", (scope, character_id, limit))
     return True

@@ -39,6 +39,7 @@ def _watch_rows(store, account, character, window):
         " AND t.material_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM browsing_watch_starts"
         " WHERE account_id=r.account_id AND character_id=r.character_id AND task_id=t.id)"
         ") SELECT bvid,started_at,round_id,status,material_key,"
+        "json_extract(payload,'$.watch_version') AS watch_version,"
         "json_extract(payload,'$.coverage') AS coverage,"
         "json_extract(payload,'$.full_coverage.viewing') AS priority_viewing,"
         "COALESCE(json_array_length(payload,'$.missing_parts'),0) AS missing_parts"
@@ -98,6 +99,13 @@ class WatchHistory:
             "records": [{key: row[key] for key in fields} for row in rows[:20]],
         }
 
+    def _visible(self):
+        # Progress and receipts survive forgetting, but cannot repopulate a personal recollection.
+        if not self.store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_episodic_tombstones'"):
+            return ""
+        return (" AND NOT EXISTS (SELECT 1 FROM memory_episodic_tombstones t "
+                "WHERE t.source_kind='watched_video' AND t.source_key=account_id||':'||character_id||':'||bvid) ")
+
     def last_read_at(self, account_id, character_id):
         # Older records may attest the time of a read without retaining quotable material.
         if not account_id or not character_id:
@@ -105,7 +113,7 @@ class WatchHistory:
         row = self.store.one(
             "SELECT MAX(updated_at) AS ts FROM browsing_video_progress WHERE account_id=? AND character_id=? "
             "AND read_state IN ('complete','viewed') AND json_valid(material) "
-            "AND COALESCE(json_extract(material,'$.coverage'),'') NOT IN ('title_only','comments_only')",
+            "AND COALESCE(json_extract(material,'$.coverage'),'') NOT IN ('title_only','comments_only')" + self._visible(),
             (account_id, character_id),
         )
         return row["ts"] if row else None
@@ -118,11 +126,11 @@ class WatchHistory:
             "OR COALESCE(json_extract(material,'$.metadata.bvid'),bvid)<>bvid THEN NULL ELSE read_state END AS read_state,"
             "main_decision,json_extract(material,'$.metadata.title') AS title "
             "FROM browsing_video_progress WHERE account_id=? AND character_id=? AND json_valid(material) "
-            "AND bvid IN (SELECT value FROM json_each(?))", (account_id, character_id, dump(list(bvids))),
+            "AND bvid IN (SELECT value FROM json_each(?))" + self._visible(), (account_id, character_id, dump(list(bvids))),
         )
         return {row["bvid"]: row for row in rows}
 
-    def progress(self, *, account_id, character_id, complete=False, as_of=None, limit=None, bvid=None, ascending=False):
+    def progress(self, *, account_id, character_id, complete=False, as_of=None, limit=None, bvid=None, ascending=False, since=None):
         """Only confirmed progress. Do not turn unknown or interrupted reads into public memories."""
         if account_id == "" or character_id == "":
             return []
@@ -133,7 +141,11 @@ class WatchHistory:
         sql += "watch_evidence" if "watch_evidence" in cols else "NULL AS watch_evidence"
         sql += " FROM browsing_video_progress WHERE "
         sql += "read_state='complete'" if complete else "read_state IN ('complete','viewed')"
+        sql += self._visible()
         params = []
+        if since is not None:
+            sql += " AND updated_at>=?"
+            params.append(since)
         for clause, value in (("account_id=?", account_id), ("character_id=?", character_id),
                               ("bvid=?", bvid), ("updated_at<=?", as_of)):
             if value is not None:
@@ -161,7 +173,15 @@ class WatchHistory:
             values.append(row | {"material": material})
         return values
 
-    def search(self, account_id, character_id, *, identity, day_ids, terms):
+    @staticmethod
+    def day_versions(watches):
+        versions = {}
+        for row in watches:
+            if row["read"]:
+                versions.setdefault(row["bvid"], set()).add(row.get("watch_version"))
+        return versions
+
+    def search(self, account_id, character_id, *, identity, day_ids, terms, versions=None):
         if not account_id or not character_id:
             return []
         # Pre-filter in SQLite, then verify the selected edition before returning text.
@@ -170,11 +190,12 @@ class WatchHistory:
             "WITH scoped AS MATERIALIZED (SELECT bvid,read_state,updated_at,material,watch_evidence,"
             " COALESCE(json_extract(watch_evidence,'$.material'),material) AS body "
             "FROM browsing_video_progress WHERE account_id=? AND character_id=? AND read_state IN ('complete','viewed') "
-            "AND (? IS NULL OR bvid=?) AND (? IS NULL OR bvid IN (SELECT value FROM json_each(?)))) "
+            + self._visible() + "AND (? IS NULL OR bvid=?) AND (? IS NULL OR bvid IN (SELECT value FROM json_each(?)))) "
             "SELECT bvid,read_state,updated_at,material,watch_evidence, "
             "(SELECT COUNT(*) FROM json_each(?) WHERE instr(lower(bvid||' '||body),value)>0) AS hits "
             "FROM scoped WHERE json_array_length(?)=0 OR hits>0 ORDER BY hits DESC,updated_at DESC,bvid LIMIT 6",
             (account_id, character_id, identity, identity, day_ids, day_ids, values, values),
         )
         return [r for r in self._verified(rows)
-                if not terms or any(t.casefold() in (r["bvid"] + " " + dump(r["material"])).casefold() for t in terms)]
+                if (versions is None or r["material"].get("source_version") in versions.get(r["bvid"], ()))
+                and (not terms or any(t.casefold() in (r["bvid"] + " " + dump(r["material"])).casefold() for t in terms))]

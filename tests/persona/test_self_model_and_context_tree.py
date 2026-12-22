@@ -353,7 +353,7 @@ def test_dynamic_post_context_tree_skips_stranger_tier_and_injects_public_activi
     assert "关系(陌生)" not in msgs[1]["content"]
     assert "最近直播：2小时前，已播 4 轮" in msgs[1]["content"]
     assert "16:30" in msgs[1]["content"]
-    assert "背景观点：" in msgs[1]["content"]
+    assert "背景观点：" not in msgs[1]["content"]
     assert msgs[2]["content"] == "分享一个刚看到的套壳矩阵穿帮细节。"
 
     # Targeted dynamic audience still carries relationship skill and directive.

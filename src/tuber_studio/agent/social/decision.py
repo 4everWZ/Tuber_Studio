@@ -11,6 +11,8 @@ from ...core.turns import model_request_guard
 from ...persona.assets.meme_selection import curation_intent
 from ...persona.interaction import Interaction
 from ...persona.memory.activity_gaps import long_gap
+from ...persona.memory.association import RecallRequest, with_recall
+from ...persona.memory.projection import automatic_public_memory, validate_memory_projection
 from ...persona.self_model import build_self_model_system_message
 from .accounts import caps
 from .history import dialogue, history_before, prepare_decision
@@ -38,8 +40,12 @@ class Decisions:
         async with self.runtime.offline_generation("background" if "outreach" in payload else "direct"):
             with without_model_identity():
                 schema = Decision.model_json_schema()
+                if payload.get("may_recall_public_memory"):
+                    schema = with_recall(schema)
                 messages = await prepare_decision(self.runtime, message, payload, schema, 768)
                 output = await self.runtime.operation_llm.generate_json(messages, schema, max_tokens=768)
+        if payload.get("may_recall_public_memory") and isinstance(output, dict) and output.get("action") == "recall_public_memory":
+            return RecallRequest.model_validate(output)
         return Decision.model_validate(output)
 
     async def choose(self, t, a, payload, audit, *, event, manual=False):
@@ -69,9 +75,30 @@ class Decisions:
         payload["interaction"] = service.context(**params)
         if options.candidates:
             payload["memes"] = [item.model_dump(exclude={"url"}) for item in options.candidates]
+        def recall(query=None):
+            char = self.runtime.character
+            projection = automatic_public_memory(
+                self.runtime, (params["account"], char["id"], char["version"]), "direct_message",
+                cues=params["text"], search=query, emotion=(params["relationship"] or {}).get("current_emotion"),
+            )
+            if projection.enabled:
+                audit["public_recall"] = projection.audit
+                if not query:
+                    payload["may_recall_public_memory"] = True
+                if projection.items or query:
+                    payload["public_memories"] = projection.context_items
+
+        if t["scope"] == "direct" and not payload.get("shared_memory") and "input" in payload:
+            recall()
         with model_request_guard(lambda: self.check_audit(t, a, audit)):
             self.check_audit(t, a, audit)
-            decision = Decision.model_validate(await self.decide(payload))
+            decision = await self.decide(payload)
+            if isinstance(decision, RecallRequest) and payload.pop("may_recall_public_memory", False):
+                self.check_audit(t, a, audit)
+                recall(decision.query)
+                self.check_audit(t, a, audit)
+                decision = await self.decide(payload)
+            decision = Decision.model_validate(decision)
         self.check_audit(t, a, audit)
         image = decision.action in ("meme", "reply_meme")
         if image and decision.meme_id not in {item.meme_id for item in options.candidates}:
@@ -97,6 +124,8 @@ class Decisions:
 
     def check_audit(self, t, a, audit):
         self.current(a)
+        if audit.get("public_recall"):
+            validate_memory_projection(self.runtime, audit["public_recall"])
         if audit.get("revision") != self.guard_key(self.conversation(t["id"])[0], a):
             raise ValueError("会话已变化，请重新生成")
         if audit.get("sharing"):

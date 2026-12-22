@@ -18,6 +18,7 @@ from ...kernel.comment_evidence import (
 from ...kernel.control import canonical_intent
 from ...kernel.draft_governance import register_draft
 from ...kernel.inputs import bind_response_actors, public_interaction_context
+from ...kernel.response_actors import project_comment_context
 from ..mentions import bind_mentions, draft_mentions, mention_participants, rebase_mentions
 from .interaction import generate_contribution_review, public_turn
 from .materials import has_unavailable_comment_materials, model_comment_materials, prepare_comment_materials
@@ -210,7 +211,7 @@ class CommentsDrafterMixin:
                         browsing, row["video_id"], account_id, character["id"], event.get("video_evidence") or {}
                     )
                     video_context = comment_video_context(
-                        material, {"source": context_thread["source"], "target": {"bvid": row["video_id"]}},
+                        material, context_thread,
                     )
                     uploader = (material or {}).get("metadata", {}).get("owner_uid") or comment_thread(
                         self.store, row["video_id"], row["thread_id"], account_id=account_id,
@@ -223,19 +224,29 @@ class CommentsDrafterMixin:
                         allow_public=True, allow_like=False, dynamic=False,
                     )
                     event["interaction"] = public_interaction_context(interaction, params)
+                    presented = project_comment_context(
+                        {"self_actor": event["self_actor"], "thread": context_thread | {"interaction": event["interaction"]}},
+                        native=True,
+                    )["thread"]
+                    model_event = event | {
+                        "comment_context": presented,
+                        "interaction": presented.get("interaction", {}),
+                    }
+                    if presented.get("mention_only"):
+                        model_event.update(text=presented["source"]["text"], mentions=[])
                     if should_use_native_comment_turns(self):
                         reply, check = await generate_native_comment_reply(
                             self,
                             row,
                             character,
-                            event,
+                            model_event,
                             relationship,
                             account_id,
                             materials=materials,
                             resolved_video=(material, video_context),
                         )
                     else:
-                        model_event = {k: v for k, v in event.items() if k != "video_evidence"}
+                        model_event.pop("video_evidence", None)
                         model_event["video_context"] = video_context
                         reply, check = await self.runtime.generate_reply(
                             scope,

@@ -241,12 +241,12 @@ def test_message_builder_calibrates_comment_draft_vs_operator_chat(settings):
         if item["id"] == "whale"
     )
     comment_msgs = build_messages(aqua, {"event_id": "e1", "text": "这期挺乐的"}, {}, "comment_draft")
-    assert "简短自然的口语短评" in comment_msgs[1]["content"]
+    assert "分清作品作者、当前说话人和回应对象" in comment_msgs[1]["content"]
     assert "模板化重复起手式" not in comment_msgs[1]["content"]
     assert "白饭已经揭盖" not in comment_msgs[1]["content"]
-    assert "绝不说脏话" in comment_msgs[1]["content"]
+    assert "不说脏话" in str(comment_msgs)
     assert "affinity" not in comment_msgs[2]["content"]
 
     chat_msgs = build_messages(aqua, {"event_id": "e2", "text": "今天咋样"}, {}, "operator_chat")
-    assert "怎么顺口自然怎么聊" in chat_msgs[1]["content"]
+    assert "日常私聊可以沿着对方的分享" in chat_msgs[1]["content"]
     assert "模板化重复起手式" not in chat_msgs[1]["content"]

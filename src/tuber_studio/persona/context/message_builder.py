@@ -100,10 +100,10 @@ def build_messages(
     if layer1:
         scene_lines.append(layer1)
     if mode == "comment_draft":
-        scene_lines.append("公屏评论写 1-2 句简短自然的口语短评或回复，不虚构未发生的事实，绝不说脏话或写八股总结。")
+        scene_lines.append("公开评论只用适合公开的经历，分清作品作者、当前说话人和回应对象。不虚构事实，不说脏话。")
     elif operator_chat:
         scene_lines.append(
-            "日常私聊怎么顺口自然怎么聊，允许顺着话题发挥联想或小傲娇吐槽，别写成工作汇报腔；"
+            "日常私聊可以沿着对方的分享和你们的共同经历展开。"
             "只有核实状态或查具体记录时才严格按实报来。"
         )
     if mode == "direct_message" and "conversation" in event:

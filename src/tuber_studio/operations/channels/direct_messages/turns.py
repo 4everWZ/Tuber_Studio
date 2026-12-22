@@ -13,6 +13,7 @@ from ....persona.context.temporal import (
 )
 from ....persona.control_specs import always_on_activity_enabled
 from ....persona.memory.activity_state import AlwaysOnActivityService
+from ....persona.memory.association import message_cues
 from ....persona.memory.projection import automatic_public_memory
 from ...kernel.control import resolve_operation_actor
 from ...kernel.generation import generate_with_recovery
@@ -88,6 +89,7 @@ async def generate_native_dm_reply(
     # The base stays public. An authorized item belongs only to the recipient branch.
     projection = automatic_public_memory(
         runtime, (str(draft["account_id"]), character["id"], character["version"]), "direct_message",
+        cues=message_cues(event), emotion=(relationship or {}).get("current_emotion"),
     )
     peer_uid = str(draft["platform_user_id"])
     peer_name = str(draft.get("display_name") or "")
@@ -121,7 +123,7 @@ async def generate_native_dm_reply(
         channel="direct_message",
         self_actor=snapshot,
         operating_account=snapshot,
-        memories=projection.items,
+        memories=projection.context_items,
         memory_scope="public",
         activity_state=activity_summary,
         memories_in_user=True,
@@ -192,7 +194,7 @@ async def generate_native_dm_reply(
             tree,
             branch.node_id,
             tool_session,
-            tool_names=("skip_reply",) if shared else DM_TOOL_NAMES,
+            tool_names=("skip_reply",) if shared or not projection.enabled else DM_TOOL_NAMES,
             spoken_kind="direct_message",
             max_output_tokens=maximum,
             guard=guard,

@@ -1,13 +1,12 @@
 """Read-only retrieval over the current account's already resolved video material."""
 
+import json
 import re
 import unicodedata
 from collections import Counter
 
 from ...core.models import content_hash
 from ...persona.context.video_segments import DEFAULT_SEGMENT_SLICE_MAX_CHARS, normalize_video_segments
-
-WORK_INVITATION = "对方在邀请你看这件作品。结合已读内容与原楼判断是否值得回应，单独点名也可以是邀请。"
 
 _PAGE = re.compile(r"(?<![a-z0-9])p\s*(\d{1,6})(?![a-z0-9])|第\s*(\d{1,6})\s*p")
 _TIME = re.compile(r"(?<![\d:])(?:(\d{1,4}):)?(\d{1,6}):([0-5]\d)(?![\d:])|(\d{1,6})分([0-5]?\d)秒")
@@ -60,6 +59,18 @@ def _seconds(clock):
     return 3600 * hours + 60 * (minutes + zh_min) + secs + zh_sec
 
 
+def _bounded_timeline(excerpts):
+    """Keep complete spans or defer to sampling. Include wire metadata in the budget."""
+    timeline = []
+    budget = DEFAULT_SEGMENT_SLICE_MAX_CHARS - 2
+    for excerpt in excerpts:
+        budget -= len(json.dumps(excerpt, ensure_ascii=False, separators=(",", ":"))) + 1
+        if budget < 0:
+            return None
+        timeline.append(excerpt)
+    return timeline
+
+
 def comment_video_context(material, thread, allowed=None, *, quote=None):
     """Locate excerpts by an original comment (or its verified quotation), never by generated prose."""
     context = {"bvid": (thread.get("target") or {}).get("bvid"), "scope": "comment_only", "segments": []}
@@ -70,6 +81,15 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
     if title := material["metadata"].get("title"):
         context["title"] = title
     segments = normalize_video_segments(material)
+    if thread.get("work_invitation") and quote is None:
+        # Preserve adjacent dialogue when the authorized timeline fits, including
+        # per-segment metadata so many tiny captions cannot exhaust the window.
+        timeline = _bounded_timeline(
+            _excerpt(seg) for seg in segments if seg.segment_id and seg.cid and seg.text.strip()
+        )
+        if timeline:
+            return context | {"scope": "excerpts", "segments": timeline}
+
     full = _normal(source)
     query = _normal(quote or source)
     page = _PAGE.search(query) or _PAGE.search(full)
@@ -97,10 +117,10 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
         context["segments"].append(_excerpt(seg))
         remaining -= len(seg.text)
     if thread.get("work_invitation") and quote is None and remaining > 0:
-        # Keep explicit time/phrase matches first. A bare mention still gets a bounded
-        # cross-section of the work, without claiming the entire video was watched.
-        available = [s for s in segments if s.segment_id and s.cid and s.text.strip()]
+        # Reserve space for explicit matches before sampling the remaining material.
+        # Present the selected spans in source order, even for a targeted invitation.
         seen = {item["id"] for item in context["segments"]}
+        available = [s for s in segments if s.segment_id and s.cid and s.text.strip() and s.segment_id not in seen]
         count = min(12 - len(seen), len(available))
         for index in range(count):
             segment = available[round(index * (len(available) - 1) / max(1, count - 1))]
@@ -111,6 +131,8 @@ def comment_video_context(material, thread, allowed=None, *, quote=None):
             remaining -= len(excerpt["text"])
             context["segments"].append(excerpt)
             seen.add(segment.segment_id)
+        order = {s.segment_id: i for i, s in enumerate(segments)}
+        context["segments"].sort(key=lambda excerpt: order[excerpt["id"]])
     if context["segments"]:
         context["scope"] = "excerpts"
     return context
@@ -143,10 +165,13 @@ def contribution_review_materials(video_segments, comment_materials):
                                 "excerpts": [segment["text"][:800] for segment in excerpts[:4]]})
             if len(attachments) == 8:
                 break
+    spans = [
+        {key: item[key] for key in ("id", "cid", "part", "start", "end", "source_label", "text") if key in item}
+        for item in videos.values()
+    ]
     return {
-        "video_segments": [
-            {key: item[key] for key in ("id", "cid", "part", "start", "end", "source_label") if key in item}
-            | {"text": str(item.get("text") or "")[:800]} for item in list(videos.values())[:8]
+        "video_segments": _bounded_timeline(spans) or [
+            item | {"text": str(item.get("text") or "")[:800]} for item in spans[:8]
         ],
         "attachments": attachments,
     }

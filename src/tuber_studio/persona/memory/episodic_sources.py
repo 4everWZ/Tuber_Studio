@@ -407,7 +407,9 @@ def iter_verified_episodic_records(
 
     history = getattr(store, "watch_history", None)
     if "watched_video" in kinds and history:
-        for row in history.progress(account_id=acct or None, character_id=char or None, ascending=True):
+        after = (after_cursors or {}).get("watched_video")
+        for row in history.progress(account_id=acct or None, character_id=char or None, ascending=True,
+                                    **({"since": after[0]} if after else {})):
             read_state = row["read_state"]
             bvid = str(row.get("bvid") or "").strip()
             row_acct = str(row.get("account_id") or "")

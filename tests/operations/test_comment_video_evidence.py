@@ -8,6 +8,7 @@ from tuber_studio.core.text import comment_body_issue
 from tuber_studio.operations.kernel.comment_evidence import (
     comment_material,
     comment_video_context,
+    contribution_review_materials,
     viewing_issue,
 )
 
@@ -35,6 +36,28 @@ def _thread(text, bvid=BV):
         "addressing": {"source_mentions": [{"uid": "100", "name": "本账号"}]},
         "source": {"comment_id": "501", "author_uid": "321", "author_name": "观众", "text": text},
     }
+
+
+def test_small_shared_timeline_keeps_adjacent_dialogue_only_within_read_range():
+    segments = [
+        {"id": str(i), "start": i, "end": i + 1, "text": f"第{i}条"}
+        for i in range(32)
+    ]
+    material = _material()
+    material["parts"] = [{"cid": 11, "segments": segments}]
+    thread = _thread("@本账号") | {"work_invitation": True}
+    permitted = {s["id"] for s in segments if s["id"] != "9"}
+    spans = comment_video_context(material, thread, permitted)["segments"]
+    assert [s["id"] for s in spans] == [str(i) for i in range(32) if i != 9]
+    assert contribution_review_materials(spans, [])["video_segments"] == spans
+    assert not comment_video_context(material, _thread("@本账号"), permitted)["segments"]
+
+    for item in segments:
+        item["text"] += "海水" * 140
+    spans = comment_video_context(material, thread, permitted)["segments"]
+    assert len(spans) == 12 and all(s["id"] in permitted for s in spans)
+    assert [s["start"] for s in spans] == sorted(s["start"] for s in spans)
+    assert spans[-1]["id"] == "31"
 
 
 def test_excerpts_preserve_source_kind_part_cid_and_exact_times():

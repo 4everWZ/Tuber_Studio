@@ -109,7 +109,7 @@ class WorldState:
             character_id, account_id=account_id, scope="owner", tz_name=self.timezone(), now=now,
         )
 
-    def owner_context(self, character, account_id, *, temporary=False, focused=False):
+    def owner_context(self, character, account_id, *, temporary=False, focused=False, cues=None):
         """Shared by Studio text and voice. Never use this context for an external recipient."""
         relation = self.relationships.owner_view(
             character, account_id, self.memory, temporary=temporary, affect=self.affect,
@@ -150,22 +150,31 @@ class WorldState:
                     gaps["commitments"] = commitments
             if gaps:
                 audit = (audit or {}) | {"owner_gaps": {"scope": list(relation.scope), **gaps}}
-        saved = self._saved(character, account) if relation.scope else ()
+        saved = self._saved(character, account, cues=cues) if relation.scope else ()
         if saved:
-            audit = (audit or {}) | {"owner_saved": {"account_id": account, "stamp": content_hash(saved)}}
+            audit = (audit or {}) | {"owner_saved": {"account_id": account, "ids": [item["id"] for item in saved], "stamp": content_hash(saved)}}
         return OwnerContext(relation, self._activity(character["id"], account, now), "\n".join(lines), audit, saved)
 
-    def _saved(self, character, account):
+    def _saved(self, character, account, *, cues=None, ids=None):
+        from .memory.association import associate
+
         if not self.memory.preference((account, character["id"], character["version"]))["enabled"]:
             return ()
-        saved = self.saved_memory.for_prompt("owner", character_id=character["id"], limit=15)
+        saved = self.saved_memory.for_prompt(
+            "owner", character_id=character["id"], account_id=account, limit=self.saved_memory.limit if cues is not None or ids else 15,
+        )
+        if ids is not None:
+            lookup = {item["id"]: item for item in saved}
+            saved = [lookup[key] for key in ids if key in lookup]
+        elif cues is not None:
+            saved = associate(saved, cues)
         return tuple(self.saved_memory.describe(saved))
 
     def validate_owner(self, audit, character):
         if binding := audit.get("owner_experiences"):
             self.validate_experiences(binding, character)
         if saved := audit.get("owner_saved"):
-            if content_hash(self._saved(character, saved["account_id"])) != saved["stamp"]:
+            if content_hash(self._saved(character, saved["account_id"], ids=saved.get("ids"))) != saved["stamp"]:
                 raise MemoryChanged("号主保存的记忆已变化，请重新生成")
         if gaps := audit.get("owner_gaps"):
             current = self.relationships.owner_scope(character, gaps["scope"][0], self.memory)

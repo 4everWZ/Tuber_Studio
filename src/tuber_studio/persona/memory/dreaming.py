@@ -66,9 +66,9 @@ class DreamingOperation(StrictModel):
         max_length=10,
         description="可选简短标签。",
     )
-    category: Literal["preference", "goal", "milestone", "joke", "relationship", "other"] = Field(
+    category: Literal["preference", "goal", "milestone", "joke", "relationship", "impression", "other"] = Field(
         default="other",
-        description="记忆类别：偏好、跨天目标/游戏计划、已核实里程碑/热梗、关系更新或其他。",
+        description="记忆类别：偏好、跨天目标/游戏计划、已核实里程碑/热梗、关系更新、个人感受或认知变化、其他。",
     )
     source_key: str = Field(
         default="",
@@ -280,6 +280,12 @@ class MemoryDreamingService:
                     now,
                 ),
             )
+            # Keep a bounded operational journal, separate from the evidence attached to memories.
+            self.store.db.execute(
+                "DELETE FROM memory_dreaming_runs WHERE id IN (SELECT id FROM memory_dreaming_runs "
+                "WHERE scope=? AND character_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
+                (scope_str, character_id, self.unified.limit),
+            )
         return {
             "id": run_id,
             "scope": scope_str,
@@ -408,9 +414,9 @@ class MemoryDreamingService:
         ]
         instructions = (
             f"你是后台记忆整理器，正在整理 {scope_label}（character_id={character_id or 'default'}）的长期记忆。\n"
-            "只从下方已核实的情景事件中提炼值得跨天保留的信息：稳定偏好、持续跨天目标/游戏计划、已核实里程碑/热梗、关系更新。\n"
+            "只从下方已核实的情景事件中提炼值得跨天保留的信息：偏好、目标、重要经历、关系、自己的感受或认知转折。可以整批跳过。\n"
             "严格规则：\n"
-            "1. 一次性流水账、无意义寒暄或不确定猜测一律 skip。\n"
+            "1. 观看即使没有发言也可以留下印象。区分材料、别人说的话和自己的看法。保留值得记住的变化，不把推测当事实。\n"
             "2. 严禁写入密码、token、API key、SESSDATA 等凭据。\n"
             "3. 每条操作必须填写输入事件中的真实 source_key；merge 或 supersede 必须指定现有记忆 id。\n"
             "4. protected=true 的条目为号主显式保存或纠正，不可被 merge 或 supersede 覆盖。\n"
@@ -494,7 +500,7 @@ class MemoryDreamingService:
                 continue
 
             src_rec = batch_by_key[op.source_key]
-            episode = self._format_episode_for_llm(src_rec)
+            episode = self._format_episode_for_llm(src_rec) | {"account_id": src_rec.get("account_id") or ""}
             if scope_str == "public" and (
                 src_rec["scope"] != "public" or src_rec["source_kind"] == "owner_chat_turn"
             ):
@@ -536,7 +542,7 @@ class MemoryDreamingService:
                     scope=scope_str, character_id=character_id, active_only=True
                 )
                 if active_count > self.unified.limit or (active_count == self.unified.limit
-                        and not facts.retire_for_room(self.store, scope_str, character_id)):
+                        and not facts.retire_for_room(self.store, scope_str, character_id, self.unified.limit)):
                     rejected += 1
                     entry_log["outcome"] = "rejected_limit_reached"
                     audit_ops.append(entry_log)
@@ -571,6 +577,7 @@ class MemoryDreamingService:
                 or target["scope"] != scope_str
                 or target["character_id"] != character_id
                 or op.target_memory_id in self.unified.unavailable_ids(scope_str)
+                or op.target_memory_id in facts.foreign_ids(self.store, episode["account_id"])
             ):
                 rejected += 1
                 entry_log["outcome"] = "rejected_target_scope_mismatch"
@@ -732,7 +739,7 @@ class MemoryDreamingService:
         if llm is None:
             raise ValueError("MemoryDreamingService.run_once 需要提供有效的 llm 实例")
 
-        existing = self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit)
+        existing = self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit, account_id=acct)
         messages = self._build_dreaming_messages(
             scope_str=scope_str,
             character_id=char,
@@ -781,7 +788,7 @@ class MemoryDreamingService:
             )
             actual = {(r["source_kind"], r["source_key"]): r for r in current}
             if (not self.is_enabled() or cursors != self.get_cursors(scope=scope_str, character_id=char)
-                    or existing != self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit)
+                    or existing != self.unified.for_prompt(scope_str, character_id=char, limit=self.unified.limit, account_id=acct)
                     or any(actual.get((r["source_kind"], r["source_key"])) != r for r in batch)):
                 return {"ok": False, "status": "conflict", "actions_applied": 0,
                         "error": "整理期间原件、授权或记忆已改变，保留原进度"}
