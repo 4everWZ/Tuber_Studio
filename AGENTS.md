@@ -50,8 +50,6 @@
 
 ## Copyright and Licensing
 
-- Determine licensing obligations from the actual provenance of each asset or dependency. Do not infer obligations from thematic similarity, character concepts, community conventions, or unverified third-party claims.
-- Preserve applicable licenses and attribution requirements for third-party materials actually used. Keep notices centralized where permitted.
-- Do not introduce speculative copyright claims, unsolicited disclaimers, non-commercial restrictions, or license inheritance.
-- Do not assign licenses to project-owned materials or change the project's licensing policy without explicit instruction.
-- Report unresolved licensing questions to the user instead of embedding defensive language throughout the codebase.
+- For research or design references, cite the project name and link. A third-party CC notice records the publisher's stated terms for the identified material. The notice alone does not establish authorship or exclusive rights in a community-created character. Do not extend it to independently created code, artwork or development workflows on the basis of shared themes or design features.
+- For third-party files and dependencies actually reused or adapted, record the specific source and follow the applicable license, including MIT or GPL. Preserve required notices and attribution; centralize them where permitted.
+- Change the licensing of project-owned work only on explicit instruction. Raise unresolved questions with the maintainer instead of adding speculative claims, disclaimers or unsupported restrictions.
