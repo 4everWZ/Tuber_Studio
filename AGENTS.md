@@ -12,7 +12,9 @@
 - 每项可由号主管理的业务能力在 UI 和 Chat 提供同等粒度的读取、修改和结果核对。两个入口调用同一领域服务，复用权限、风险分级、校验和审计。验收从任一端修改后在另一端读回，覆盖重启、撤权和临时设置到期。渠道只声明自身支持的能力。
 - 新增或修改业务开关、配额、预设、场次或排班配置时，必须在所属域的 control_specs.py 声明 ControlFieldSpec（含 T0/T1/T2 风险分级、支持的作用域与 Pydantic 绑定），禁止在 Chat Router、路由层或前端私自维护分散字段表；支持临时生效的配置须接入对应域的 overrides 与 schedules 生命周期清理，自动发布/凭据/登录/清库固定标 T2 并经架构覆盖守卫测试校验。
 
-## Everything Plugin 与全仓面向协议去耦合（全局架构铁律）
+## 领域优先、协议化模块架构（Everything Plugin）
+
+- 领域服务持有权威状态、业务规则和回执；Chat、UI、调度器与授权渠道共享领域契约。协议和注册表用于独立替换、启停或扩展的能力边界，域内算法和辅助函数保持普通模块。遵循[架构规范](docs/specs/foundation/architecture.md#六everything-plugin-协议注册与面向协议去耦合)。
 
 - 所有可扩展能力必须通过 L0 `core/plugins.py`（`PluginMeta` / `PluginRegistry` / `PluginHub`）声明协议与元数据并注册到对应扩展域：
   - `channel`（含 `ChannelPlugin` 与 `VisualChannelProfile`，保证后续 QQ / 微信等渠道零核心改造即可插拔接入）
@@ -24,6 +26,7 @@
   - `live`（直播互动能力与游戏插件）
 - 核心编排器（`heartbeat`、`chat`、`dynamics`、`operation_images`、`VisualDirector`、`harvester/kernel`、`remotion_planner`/`remotion_video`、`live/session`）严禁按具体平台、渠道、角色卡、基座模型、LoRA、视频模板或素材源 ID 编写硬编码分支，也严禁直接导入具体插件实现子模块（仅允许依赖协议、Registry 或 Hub）；具体插件仅在 `app/plugin_wiring.py` 或 `register_builtin_*` 装配入口完成注册组装。
 - 全仓 `L0`–`L4`（含 `L2`）禁止新增超过 1,000 行的上帝文件；触及既有超限历史模块（如 `meme_harvester.py`）时必须先拆分再扩展。
+- 改动扩展边界时，对实际装配后的消费者复测实现替换、停用和故障降级以及健康状态或领域回执；用该边界已有的运行时回归作为验收入口，静态分层检查和行数守卫作为补充。
 - 所有插件执行必须做单插件故障隔离（通过 `run_isolated` 包装，异常降级为 `degraded` 健康状态，禁止单插件故障拖垮主链路或同轮其它插件）；`omni-avatar-api` 推理与媒体服务侧必须保持 100% 角色无关、渠道无关与基座模型无关。
 
 ## 角色、模型与生成

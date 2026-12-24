@@ -79,7 +79,8 @@ class _BrokenChannelPlugin:
 
 
 class _CustomWechatPlugin:
-    def __init__(self) -> None:
+    def __init__(self, max_attachments: int = 9) -> None:
+        self.max_attachments = max_attachments
         self.meta = PluginMeta(
             id="wechat_oa",
             domain="channel",
@@ -93,7 +94,7 @@ class _CustomWechatPlugin:
             platform="wechat",
             latency_budget="async_ok",
             delivery_style="bundled",
-            max_attachments=9,
+            max_attachments=self.max_attachments,
         )
 
     def health(self) -> PluginHealth:
@@ -248,6 +249,37 @@ def test_runtime_plugin_hub_wiring_and_channel_profiles(client_with_runtime, set
     assert health_after["broken_channel"]["status"] == "degraded"
     assert health_after["malformed_channel"]["status"] == "degraded"
     assert "do not disclose" not in repr(health_after)
+
+
+def test_channel_replacement_and_disable_reach_visual_consumer(client_with_runtime, settings):
+    from tuber_studio.persona.assets.visual_director import VisualDirector
+
+    client, runtime = client_with_runtime
+    _login(client, settings.admin_token)
+    registry = runtime.plugins.get_registry("channel")
+    assert registry is not None
+    registry.register(_CustomWechatPlugin())
+    director = VisualDirector(plugins=runtime.plugins)
+    endpoint = "/api/v1/system/plugins/channel/wechat_oa"
+
+    assert director.resolve_profile("wechat_oa").max_attachments == 9
+    disabled = client.patch(endpoint, json={"enabled": False}).raise_for_status().json()
+    assert disabled["health"]["status"] == "disabled"
+    with pytest.raises(ValueError, match="Unknown visual channel profile"):
+        director.resolve_profile("wechat_oa")
+
+    registry.register(_CustomWechatPlugin(max_attachments=3), replace=True)
+    assert not registry.is_enabled("wechat_oa")
+    with pytest.raises(ValueError, match="Unknown visual channel profile"):
+        director.resolve_profile("wechat_oa")
+
+    enabled = client.patch(endpoint, json={"enabled": True}).raise_for_status().json()
+    assert enabled["health"]["enabled"] is True
+    assert director.resolve_profile("wechat_oa").max_attachments == 3
+    profiles = client.get("/api/v1/system/channels/profiles").raise_for_status().json()["profiles"]
+    by_id = {profile["channel_id"]: profile for profile in profiles}
+    assert by_id["wechat_oa"]["max_attachments"] == 3
+    assert by_id["bilibili_dynamic"]["max_attachments"] == 9
 
 
 def test_patch_plugin_validates_config_schema_and_persists_state(client_with_runtime, settings):

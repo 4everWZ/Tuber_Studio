@@ -99,6 +99,7 @@ flowchart TD
 | --- | --- | --- |
 | Python AST 与文件行数守卫 | `tests/architecture/test_layer_boundaries.py` | 根目录洁净度、DAG 分层、域/双管线隔离、凭据边界、无环依赖、测试零互导、`L3/L4 < 1000` 行 |
 | Everything Plugin 边界与全仓行数守卫 | `tests/architecture/test_plugin_boundaries.py` | 核心编排器禁止直导具体插件实现、`L0`–`L4` 禁止新增 `> 1000` 行文件、Remotion 模板/Manifest/TS 注册表一致性 |
+| 插件运行时契约 | `tests/app/test_plugin_routes.py`、`tests/core/test_domain_plugin_contracts.py` | 装配后的渠道协议、替换及启停、视觉消费者选择、异常降级和控制面读回；其他域扩展沿用各自真实消费者及现有回执测试。 |
 | 控制面覆盖守卫 | `tests/architecture/test_control_plane_coverage.py` | 四域核心 Pydantic 配置 100% 注册至 `control_specs.py` 或声明豁免、`*_auto_publish`/`auto_send` 固定 `T2` |
 | OpenAPI 契约漂移 | `tools/ci/export_openapi.py --check` / `pnpm --dir frontend run check:openapi` | `/api/v1/*` 域名白名单、`ErrorEnvelope`、前端 `schema.d.ts` 一致性 |
 | 代码与脱敏规范 | `tools/ci/check_style.py` / `tools/check_release_privacy.py` | Ruff lint/format 与零私网 IP/主机名/个人路径/UID 泄漏 |
@@ -128,6 +129,8 @@ flowchart TD
 | `live` | `LivePlugin`（`core/live_plugins.py`） | `live/plugins/*` 直播游戏、互动节目与共存能力 |
 
 平台可通过 `PublicShareChannel.public_share_target` 和 `public_share_target` 能力标签提供公开分享对象。渠道必须声明操作、公开身份查询与回执核验。原生提及还需 `structured_mentions`。其他平台可声明独立分享动作，通过同一渠道预检、发送和核对协议处理。不得从私聊终端反推公开账号。各渠道的公开发现按渠道和资源标识隔离，保留原有 BV 冷却记录。参见[原生分享对照](../../../tests/infra/test_video_comment_channel.py)。
+
+**领域优先、协议化模块：** 领域持有权威状态、规则、权限校验和执行回执；Chat、UI、定时任务和渠道通过同一领域服务执行、从同一状态源读回。可独立替换、停用或扩展的能力使用对应协议和注册表，私有类型、计算算法和领域内普通调用保持简单模块。对注册表的变更以真实消费者重新选择实现及领域状态为准，描述可用能力的元数据不等于已启用或已授权。
 
 **去耦合与隔离铁律：**
 
