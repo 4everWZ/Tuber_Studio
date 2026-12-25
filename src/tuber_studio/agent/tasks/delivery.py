@@ -445,6 +445,12 @@ def evidence_index(steps):
         tool = step["tool"]
         evidence.provided_pages.update(dict.fromkeys(url for url in step.get("provided_page_urls", ()) if _source(url)))
         if tool in {"owner_attachment", "authorized_inbox_text"}:
+            if result.get("kind") == "image":
+                evidence[f"{step['id']}:0"] = (
+                    f"号主提供的原图观察（{result['asset_id']}，SHA-256 {result['sha256']}；图像内容不表示角色亲历）："
+                    + _text(result["text"])
+                )
+                continue
             body = result["text"]
             for offset in range(0, len(body), 800):
                 label = f"{_text(result['name'])} · 字符 {offset + 1}–{min(offset + 800, len(body))}"

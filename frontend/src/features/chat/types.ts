@@ -54,9 +54,20 @@ export interface MemoryUpdatedItem {
   soft_limit_reached?: boolean;
 }
 
+export interface OwnerImageReference {
+  asset_id: string;
+  sha256: string;
+}
+
+export interface OwnerImageAttachment extends OwnerImageReference {
+  name: string;
+  visibility: "conversation" | "gallery";
+}
+
 export interface ChatTurn {
   request_id: string;
   message?: string;
+  image_attachments?: OwnerImageAttachment[];
   assistant_only?: boolean;
   hidden?: boolean;
   character_name?: string | null;
@@ -144,6 +155,7 @@ export interface VideoSelectionInput {
 
 export interface ChatSubmissionPayload {
   message: string;
+  image_attachments?: OwnerImageReference[];
   intent?: {
     action: string;
     topic?: string;

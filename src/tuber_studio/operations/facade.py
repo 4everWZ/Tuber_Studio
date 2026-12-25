@@ -8,6 +8,7 @@ import time
 from ..core.control_plane import ControlScope
 from ..persona.assets.illustration_policy import IllustrationPolicy
 from .activity import acknowledge_issues, activity, clear_issues, history, issue_history
+from .channels.attachments.attachments import attach_operator_draft_image as attach_operator_draft_image
 from .channels.attachments.attachments import checked_image, comment_payload, image_scope, row_ref
 from .channels.attachments.attachments import decision as image_decision
 from .channels.comments.assignment import CommentOrder, assign_comment

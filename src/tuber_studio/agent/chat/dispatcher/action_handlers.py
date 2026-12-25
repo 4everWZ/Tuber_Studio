@@ -559,6 +559,7 @@ async def dispatch_action_or_control(dispatcher, intent, char, request_id, data,
             video_selection=selection,
             delegation=brief,
             read_receipts=reads,
+            attachments=data._owner_images,
             creative_goal_id=str(data.creative_goal_id) if data.creative_goal_id else None,
             on_create=(lambda database: persist_turn(database, result)) if persist_turn else None,
         )

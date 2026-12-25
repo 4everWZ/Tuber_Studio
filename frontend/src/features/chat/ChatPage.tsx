@@ -6,6 +6,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { apiPost } from "@/shared/api/client";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { MarkdownText } from "@/shared/ui/MarkdownText";
 import { ReasoningControls } from "@/shared/ui/ReasoningControls";
@@ -22,6 +23,7 @@ import { TemporaryChatDialog } from "./TemporaryChatDialog";
 import {
   calmChatMessage,
   type ChatSubmissionPayload,
+  type OwnerImageAttachment,
 } from "./types";
 import {
   DEFAULT_INPUT_PLACEHOLDER, EMPTY_STARTER_PROMPTS, parseVideoSelection,
@@ -59,6 +61,7 @@ function ChatContent() {
     action: ShortcutInputAction | null;
     videoId: string;
     videoRanges: VideoRangeDraft[];
+    images: OwnerImageAttachment[];
   } | null>(null);
 
   const [controlsPending, setControlsPending] = useState(false);
@@ -73,6 +76,10 @@ function ChatContent() {
   const [inputValue, setInputValue] = useState("");
   const [videoId, setVideoId] = useState("");
   const [videoRanges, setVideoRanges] = useState<VideoRangeDraft[]>([]);
+  const [images, setImages] = useState<OwnerImageAttachment[]>([]);
+  const [galleryImage, setGalleryImage] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+
 
   const chat = useOperatorChatStream({
     timelineRef,
@@ -128,6 +135,7 @@ function ChatContent() {
     setInputValue((cur) => (cur ? cur : draft.value));
     setVideoId((cur) => (cur ? cur : draft.videoId));
     setVideoRanges((cur) => (cur.length ? cur : draft.videoRanges));
+    setImages((cur) => (cur.length ? cur : draft.images));
     if (draft.action) {
       setSelectedAction((cur) => cur ?? draft.action);
     }
@@ -216,8 +224,43 @@ function ChatContent() {
     []
   );
 
+  const uploadImage = async (file: File) => {
+    if (images.length >= 3 || uploadingImage || chat.pending) return;
+    if (file.size > 8 * 1024 * 1024) {
+      chat.setMessage("单张图片不能超过8MB。", true);
+      return;
+    }
+    const visibility = galleryImage ? "gallery" : "conversation";
+    setUploadingImage(true);
+    setGalleryImage(false);
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("无法读取图片"));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await apiPost<"/api/v1/agent/chat/attachments", {
+        asset_id: string; sha256: string; title: string; visibility: "conversation" | "gallery";
+      }>("/api/v1/agent/chat/attachments", {
+        body: { name: file.name, content_base64: url.split(",")[1], visibility },
+      });
+      setImages((current) => current.some((item) => item.asset_id === uploaded.asset_id)
+        ? current
+        : [...current.slice(0, 2), { ...uploaded, name: uploaded.title }]);
+    } catch (error) {
+      chat.setMessage(calmChatMessage(error instanceof Error ? error.message : String(error)), true);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const buildSubmission = useCallback((): ChatSubmissionPayload => {
+    const image_attachments = images.map(({ asset_id, sha256 }) => ({ asset_id, sha256 }));
+    const media = image_attachments.length ? { image_attachments } : {};
+
     if (selectedAction === "full_video") {
+      if (images.length) throw new Error("请先取消本次图片引用，再安排看视频。");
       const selection = parseVideoSelection(videoId, videoRanges);
       return {
         message: `看完整视频：${selection.bvid}`,
@@ -229,7 +272,7 @@ function ChatContent() {
     const topic = inputValue.trim();
     const shortcut = selectedAction ? SHORTCUT_INPUTS[selectedAction] : null;
     if (!shortcut || !selectedAction) {
-      return { message: topic };
+      return { ...media, message: topic || (images.length ? "请看看这些图片。" : "") };
     }
 
     const hasVideoFields =
@@ -243,15 +286,16 @@ function ChatContent() {
         : { action: selectedAction };
 
     return {
+      ...media,
       ...(selection ? { video_selection: selection } : {}),
       message,
       intent,
     };
-  }, [inputValue, selectedAction, videoId, videoRanges]);
+  }, [inputValue, selectedAction, videoId, videoRanges, images]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (chat.pending || reasoningSaving) return;
+    if (chat.pending || reasoningSaving || uploadingImage) return;
     let payload: ChatSubmissionPayload;
     try {
       payload = buildSubmission();
@@ -265,11 +309,13 @@ function ChatContent() {
       action: selectedAction,
       videoId,
       videoRanges,
+      images,
     };
     pendingDraftRef.current = submittedDraft;
     setInputValue("");
     setVideoId("");
     setVideoRanges([]);
+    setImages([]);
     selectAction(null);
     focusComposer(null);
 
@@ -381,6 +427,7 @@ function ChatContent() {
 
   const handleClearChat = async () => {
     const cleared = await chat.clearChat();
+    if (cleared) setImages([]);
     if (cleared) {
       pendingDraftRef.current = null;
       setDrawerOpen(false);
@@ -404,7 +451,7 @@ function ChatContent() {
   const inFlight = Boolean(chat.transient);
   const hasComposerInput = videoMode
     ? Boolean(videoId.trim())
-    : Boolean(inputValue.trim() || selectedAction);
+    : Boolean(inputValue.trim() || selectedAction || images.length);
   const showEmptyState =
     chat.turns.length === 0 && !chat.transient && !chat.nextCursor && !chat.historyNote;
 
@@ -567,6 +614,14 @@ function ChatContent() {
                 data-request-id={turn.request_id}
               >
                 {!turn.assistant_only && <p className="operator-chat-user">{turn.message}</p>}
+                {turn.image_attachments?.map((item) => (
+                  <button type="button" key={item.asset_id} disabled={images.length >= 3 || chat.pending}
+                    title="再次引用同一图片"
+                    onClick={() => setImages((current) => current.some((image) => image.asset_id === item.asset_id)
+                      ? current : [...current, item])}>
+                    {item.name} · 再用此图
+                  </button>
+                ))}
                 <div
                   className="operator-chat-reply"
                   title={turn.character_name || undefined}
@@ -633,6 +688,29 @@ function ChatContent() {
         className="operator-chat-compose"
         onSubmit={handleSubmit}
       >
+        <div className={styles.ownerImages} hidden={videoMode && !images.length}>
+          <label className={styles.ownerImageUpload}>
+            {uploadingImage ? "上传中…" : "添加图片"}
+            <input type="file" accept="image/png,image/jpeg,image/webp"
+              disabled={chat.pending || uploadingImage || images.length >= 3}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void uploadImage(file);
+              }} />
+          </label>
+          <label><input type="checkbox" checked={galleryImage}
+            disabled={chat.pending || uploadingImage}
+            onChange={(event) => setGalleryImage(event.target.checked)} />
+            允许选入公开稿件图库</label>
+          {images.map((item) => (
+            <button type="button" key={item.asset_id} disabled={chat.pending}
+              title="从本次消息移除引用"
+              onClick={() => setImages((current) => current.filter((image) => image.asset_id !== item.asset_id))}>
+              {item.name}（{item.visibility === "gallery" ? "图库" : "本会话"}） ×
+            </button>
+          ))}
+        </div>
         <fieldset
           id="operator-chat-video-fields"
           className="operator-chat-video-fields"
@@ -878,7 +956,7 @@ function ChatContent() {
                   : "发送"
             }
             data-generating={inFlight ? "true" : "false"}
-            disabled={inFlight ? chat.stopping : chat.pending || reasoningSaving || !hasComposerInput}
+            disabled={inFlight ? chat.stopping : chat.pending || reasoningSaving || uploadingImage || !hasComposerInput}
             onClick={inFlight ? () => void chat.stopGeneration() : undefined}
           >
             <span className="operator-chat-arrow" aria-hidden="true" />

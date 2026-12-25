@@ -9,6 +9,7 @@ from pydantic import Field, PositiveInt, field_validator
 from ...core.models import StrictModel
 from ..chat.lookup import operator_facts, workshop_lookup
 from ..chat.lookup.dynamic_publication import register_dynamic_publication
+from ..chat.media import OwnerImageRef
 from ..chat.models import VideoSelection
 from ..creative.private_browser import attach_private_browser
 from ..creative.private_code import CodeFile, run_code
@@ -37,6 +38,7 @@ class TaskCreate(StrictModel):
     goal: str = Field(min_length=1, max_length=2000)
     run_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     creative_goal_id: UUID | None = None
+    image_attachments: list[OwnerImageRef] = Field(default_factory=list, max_length=3)
     attachments: list[TextAttachment] = Field(default_factory=list, max_length=3)
     allow_code: bool = Field(default=False, strict=True)
     browser_sources: list[str] | None = Field(default=None, min_length=1, max_length=6)

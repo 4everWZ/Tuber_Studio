@@ -43,6 +43,7 @@ from .lookup.personal_agent import (
     requests_background_work,
     requests_public_lookup,
 )
+from .media import OwnerMedia
 from .models import (
     _CONTINUED_REFERENCE,
     _CURRENT_ACCOUNT,
@@ -66,6 +67,8 @@ class ChatContext:
     def __init__(self, runtime, store, browsing, dynamics):
         self.runtime, self.store, self.browsing, self.dynamics = runtime, store, browsing, dynamics
         self.private_owner = runtime.tasks.identity.principal
+        self.media = OwnerMedia(self)
+        runtime.tasks.valid_owner_image = self.media.valid_task_attachment
         self.task_history = TaskHistory(runtime)
         self.lock = asyncio.Lock()
         self.pending = {}
@@ -243,6 +246,8 @@ class ChatContext:
             saved = json.loads(row["result"])
             if saved.get("call_origin") or not self.recall_visible(saved):
                 continue
+            if not self.media.history_available(saved):
+                continue
             if saved.get("clock_fields"):
                 continue
             if fictional := saved.get("fictional_life"):
@@ -272,7 +277,7 @@ class ChatContext:
                 except ValueError:
                     if stripped.startswith(('{"', "[{")):
                         continue
-            message = row["message"]
+            message = self.media.history_content(row["message"], saved)
             if row["character_version"] != char["version"] or saved.get("account_id") != account:
                 message = "早先的私聊：" + message
             source_metadata = {"_source_id": source} if include_source_ids else {}
@@ -658,6 +663,7 @@ class ChatContext:
                     projected = projected | {"exact_source": match}
                 citations.append(citation(projected))
             result = result | {"memory_citations": citations}
+        result = self.media.project_result(result)
         result = {
             key: value
             for key, value in result.items()

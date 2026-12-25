@@ -23,6 +23,7 @@ from ..voice.work import VoicePlan
 from .lookup.operator_task_patch import TaskPatch
 from .lookup.personal_agent import CAPABILITIES, Arrangement, ConversationObject
 from .lookup.workshop_lookup import LOOKUP_TOOL, WorkshopLookup
+from .media import OwnerImageRef
 
 VoiceRoute = VoicePlan
 
@@ -52,7 +53,7 @@ _ROUTE_READ_ACTIONS = (
 _ROUTE_CHANGE_ACTIONS = (
     "remember_event", "forget_memory",
     "save_memory", "update_memory", "delete_memory",
-    "live_preference", "live_handoff", "game_handoff", "dynamic", "edit_dynamic",
+    "live_preference", "live_handoff", "game_handoff", "dynamic", "edit_dynamic", "attach_image_to_draft",
     "browse", "full_video", "start_operations", "schedule_operations", "stop", "resume_video", "inspect_video_frame",
     "pause_task", "resume_task", "watch_goal", "start_live", "configure_control",
 )
@@ -152,7 +153,7 @@ _ACTIVE_VIDEO_STATES = {"waiting", "queued", "running"}
 _NONCANCELLABLE_ACTIONS = {
     "agent_task", "steer_task", "cancel_task", *_TASK_CONTROLS,
     "browse", "full_video", "inspect_video_frame", "stop", "resume_video", "game_handoff",
-    "dynamic", "edit_dynamic", "remember_event", "forget_memory",
+    "dynamic", "edit_dynamic", "attach_image_to_draft", "remember_event", "forget_memory",
     "save_memory", "update_memory", "delete_memory", "live_preference", "live_handoff",
     "schedule_operations", "configure_control",
 }
@@ -248,7 +249,7 @@ class ChatIntent(StrictModel):
     _recall_reason: bool = PrivateAttr(default=False)
     action: Literal[
         "chat", "clarify", "identity_read", "clock", "activity", "event_details", "event_author", "event_reply",
-        "video_activity", "dynamic", "edit_dynamic", "browse", "full_video", "public_experiences", "remember_event",
+        "video_activity", "dynamic", "edit_dynamic", "attach_image_to_draft", "browse", "full_video", "public_experiences", "remember_event",
         "operation_control", "start_operations", "schedule_operations", "live_status", "start_live", "stop", "resume_video", "video_details",
         "recall_experience", "inspect_video_frame", "live_handoff", "live_preference", "forget_memory",
         "save_memory", "update_memory", "delete_memory", "memory_summary",
@@ -259,6 +260,7 @@ class ChatIntent(StrictModel):
         "outgoing_queue", "prepare_publication", "workshop_lookup", "recall_memory",
         "configure_control",
     ]
+    image_asset_id: str | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
     publication_channel: Literal["dynamics", "comments", "messages"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -305,6 +307,8 @@ class OpenedArtifact(StrictModel):
 
 class ChatTurn(StrictModel):
     _owner_authorized: Callable[[], bool] | None = PrivateAttr(default=None)
+    _owner_images: list[dict] = PrivateAttr(default_factory=list)
+    image_attachments: list[OwnerImageRef] = Field(default_factory=list, max_length=3, exclude_if=lambda value: not value)
     opened_artifact: OpenedArtifact | None = Field(default=None, exclude_if=lambda value: value is None)
     request_id: UUID
     message: Text
@@ -323,6 +327,8 @@ class ChatTurn(StrictModel):
             raise ValueError("本轮窗口只用于临时对话")
         if self.call_context and not self.call_scope:
             raise ValueError("通话消息须提供当前授权")
+        if self.image_attachments and (self.temporary or self.call_scope):
+            raise ValueError("当前图片附件仅支持持久普通聊天")
         if self.temporary and (
             self.call_scope or self.opened_artifact or self.creative_goal_id or self.video_selection
             or self.intent and self.intent.action != "chat"
@@ -411,6 +417,7 @@ class TurnRoute(StrictModel):
     game: str | None = Field(default=None, max_length=60)
     game_action: str | None = Field(default=None, max_length=60)
     settings_group: str | None = Field(default=None, max_length=40)
+    image_asset_id: str | None = Field(default=None, max_length=100)
     publication_channel: Literal["dynamics", "comments", "messages"] | None = None
     arrangement: Arrangement | None = None
     operation_schedule: OperationScheduleSpec | None = None

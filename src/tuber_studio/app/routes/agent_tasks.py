@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from ...agent.api.tasks import (
@@ -27,7 +27,7 @@ from ...core.store import dump
 from .system import ERROR_RESPONSES
 
 
-def register_task_routes(app, tasks, require_admin) -> None:
+def register_task_routes(app, tasks, require_admin, *, owner_media=None, admin_guard=None) -> None:
     """Register `/api/v1/agent/attention` and `/api/v1/agent/tasks/*` routes onto FastAPI."""
     attach_workbench_task_extensions(tasks)
     deps = [Depends(require_admin)]
@@ -110,7 +110,7 @@ def register_task_routes(app, tasks, require_admin) -> None:
         return {"tasks": tasks.activity(), "goals": goals, "attention": notices()}
 
     @app.post(prefix + "/tasks", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
-    async def create(body: TaskCreate):
+    async def create(body: TaskCreate, request: Request):
         if body.run_at is not None and body.run_at > time.time() + 366 * 86400:
             raise HTTPException(400, "预约时间须在一年内")
         try:
@@ -122,6 +122,26 @@ def register_task_routes(app, tasks, require_admin) -> None:
                     raise HTTPException(404, "找不到这个长期目标")
                 if project["closed"]:
                     raise ValueError("目标已经结束")
+            image_receipts = []
+            if body.image_attachments:
+                if owner_media is None or admin_guard is None:
+                    raise HTTPException(503, "当前任务入口尚未连接图片感知")
+                ctx = owner_media.ctx
+                char = ctx.runtime.character
+                account, conversation = ctx.account(), ctx.conversation(char)
+                existing = tasks.current(str(body.request_id))
+                if existing is not None:
+                    image_receipts = [step["result"] for step in existing["steps"]
+                                      if step["tool"] == "owner_attachment" and step["result"].get("kind") == "image"]
+                    owner_media.resolve(body.image_attachments, char, account, conversation, admin_guard(request))
+                    if ([(item.asset_id, item.sha256) for item in body.image_attachments]
+                            != [(item["asset_id"], item["sha256"]) for item in image_receipts]
+                            or len(owner_media.visible_receipts(image_receipts)) != len(image_receipts)):
+                        raise HTTPException(409, "该请求编号已绑定其他附件")
+                else:
+                    image_receipts = await owner_media.observe(
+                        body.image_attachments, char, account, conversation, admin_guard(request), question=body.goal,
+                    )
             return detail(
                 tasks.create(
                     str(body.request_id),
@@ -129,7 +149,7 @@ def register_task_routes(app, tasks, require_admin) -> None:
                     due=body.run_at,
                     creative_goal_id=root,
                     source_key=["goal", root] if root else None,
-                    attachments=[item.model_dump() for item in body.attachments],
+                    attachments=[item.model_dump() for item in body.attachments] + image_receipts,
                     video_selection=body.video_selection,
                     allow_code=body.allow_code,
                     browser_sources=body.browser_sources,

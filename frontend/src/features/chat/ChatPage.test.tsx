@@ -72,6 +72,45 @@ describe("ChatPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("uploads an actual image with private default, submits its media identity, and reuses it", async () => {
+    const uploadBodies: Array<Record<string, unknown>> = [];
+    const chatBodies: Array<Record<string, unknown>> = [];
+    const attachment = { asset_id: "meme_test", sha256: "a".repeat(64), name: "sample.png", visibility: "conversation" };
+    const jsonResponse = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/agent/chat?limit=")) return jsonResponse({
+        character: "Aqua", character_id: "whale", character_version: 1, turns: [], next_cursor: null,
+      });
+      if (url === "/api/v1/agent/chat/attachments") {
+        uploadBodies.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ ...attachment, title: attachment.name });
+      }
+      if (url === "/api/v1/agent/chat/stream") {
+        const body = JSON.parse(String(init?.body));
+        chatBodies.push(body);
+        return sseResponse([`event: done\ndata: ${JSON.stringify({ request_id: body.request_id,
+          reply_text: "已看图", image_attachments: [attachment] })}\n\n`]);
+      }
+      if (url === "/api/v1/agent/attention") return jsonResponse({ count: 0 });
+      if (url === "/api/v1/agent/private-call") return jsonResponse({ configured: false });
+      return new Response("", { status: 404 });
+    }));
+    const { container } = render(<AppSessionProvider value={makeSession()}><ChatPage /></AppSessionProvider>);
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, { target: { files: [new File(["actual bytes"], "sample.png", { type: "image/png" })] } });
+    await screen.findByText("sample.png（本会话） ×");
+    expect(uploadBodies).toEqual([{ name: "sample.png", content_base64: btoa("actual bytes"), visibility: "conversation" }]);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByText("已看图");
+    expect(chatBodies[0].image_attachments).toEqual([{ asset_id: attachment.asset_id, sha256: attachment.sha256 }]);
+    fireEvent.click(screen.getByRole("button", { name: "sample.png · 再用此图" }));
+    await screen.findByText("sample.png（本会话） ×");
+    expect(uploadBodies).toHaveLength(1);
+  });
+
   it("streams stage/delta/done SSE replies, falls back on 405, and preserves request_id on incomplete EOF retry", async () => {
     const chatStreamRequests: Array<{ request_id: string; message: string }> = [];
     let streamBehavior: "sse" | "405" | "eof" | "retry_ok" = "sse";
