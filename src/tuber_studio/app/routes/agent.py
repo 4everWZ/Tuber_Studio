@@ -20,6 +20,7 @@ from ...agent.api.owner_memory import (
 from ...agent.chat import OperatorChat
 from ...agent.chat.dispatcher.control_handlers import cancel_control_batch as _cancel_control_batch
 from ...agent.chat.lookup.reply_operations import ReplySelection
+from ...agent.chat.media import OwnerImageUpload
 from ...agent.chat.models import ChatTurn, ControlConfirmation
 from ...agent.chat.voice_handoff import VoiceHandoff
 from ...agent.fault_mail import FaultLetter
@@ -96,7 +97,7 @@ def register_agent_routes(
     app.state.call_guards = guards
 
     operator_chat = OperatorChat(runtime, store, browsing, dynamics)
-    register_task_routes(app, runtime.tasks, require_admin)
+    register_task_routes(app, runtime.tasks, require_admin, owner_media=operator_chat.context.media, admin_guard=auth.admin_guard)
 
     @app.get(prefix + "/fault-letters", dependencies=deps, response_model=list[FaultLetter], tags=["agent"])
     async def fault_letters(before: int | None = Query(None, ge=1, le=2**63 - 1), limit: int = Query(20, ge=1, le=50)):
@@ -122,6 +123,10 @@ def register_agent_routes(
     @app.get(prefix + "/chat/source/{request_id}", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def chat_source(request_id: UUID, offset: int = Query(0, ge=0), revision: str | None = None):
         return operator_chat.context.original(request_id, offset=offset, revision=revision)
+
+    @app.post(prefix + "/chat/attachments", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
+    async def upload_chat_image(data: OwnerImageUpload, request: Request):
+        return await operator_chat.context.media.upload(data, auth.admin_guard(request))
 
     @app.post(prefix + "/chat", dependencies=deps, responses=ERROR_RESPONSES, tags=["agent"])
     async def chat_send(data: ChatTurn, request: Request):

@@ -443,7 +443,12 @@ class ChatTransport:
                     raise HTTPException(409, "该请求已绑定其他对话")
                 return ctx.visible(result)
 
-            if not call_origin and not call_task:
+            if data.image_attachments:
+                data._owner_images = await ctx.media.observe(
+                    data.image_attachments, char, account, pending.conversation, data._owner_authorized, question=data.message,
+                )
+
+            if not call_origin and not call_task and not data.image_attachments:
                 command = await owner_command(ctx, data, request_id, char, account, pending, self._model)
                 if command is not None:
                     with ctx.store.db as database:
@@ -459,6 +464,8 @@ class ChatTransport:
 
             uses_model_card = getattr(chat_model_provider(runtime), "uses_model_card", False)
             routing_active = turn_router.routing_client(runtime) is not None or has_assistant_model
+            if data.image_attachments and not routing_active and (data.intent is None or data.intent.action == "chat"):
+                raise HTTPException(503, "当前模型不支持带图片证据的聊天")
             task_context = {}
             if call_task:
                 task_context["recent_task_cards"] = [call_task]
@@ -505,7 +512,12 @@ class ChatTransport:
                     object_use = (object_scope(runtime), history_preference(runtime)) if task_context.get("objects") else None
                     card_policy = history_preference(runtime) if (task_context.get("recent_task_cards") or task_context.get("history_task_cards")) else None
 
+            def validate_media():
+                if data.image_attachments:
+                    ctx.media.resolve(data.image_attachments, char, account, pending.conversation, data._owner_authorized)
+
             def validate_history():
+                validate_media()
                 if pending.conversation != ctx.conversation(char):
                     raise HTTPException(409, "会话已切换，请重新发送")
                 if object_use and object_use != (object_scope(runtime), history_preference(runtime)):
@@ -546,6 +558,10 @@ class ChatTransport:
 
             def persist_turn(database, result):
                 nonlocal recorded
+                validate_media()
+                if data._owner_images:
+                    result["image_attachments"] = data._owner_images
+                    result["owner_source"] = ctx.private_owner
                 ctx.check_scope(char, account, account_may_resolve=True)
                 self._record_turn(database, result, request_id, data.message, intent, char, display_name, submission, call_origin)
                 recorded = True
@@ -706,6 +722,7 @@ class ChatTransport:
                 source = {"call_origin": call_origin} if call_origin else {}
                 present = routing_active and intent.action in _PRESENTED_READS
                 permission = (object_scope(runtime), history_preference(runtime)) if present else None
+                validate_media()
                 runner = action_runner or self.dispatcher.execute
                 activity_id = f"act:{request_id}:{intent.action}"
                 track_tool = intent.action != "clarify"
@@ -784,7 +801,7 @@ class ChatTransport:
             if used_front_dialogue:
                 event = {"event_id": "operator:" + request_id, "text": data.message, "sender_name": owner_address_label(char), "is_operator": True}
                 runtime.context.record(
-                    ctx.scope(char), char, event, None if audit else result["reply_text"],
+                    ctx.scope(char), char, event, None if audit or data._owner_images else result["reply_text"],
                     "operator_chat", memory_kind="operator_private",
                 )
             if not recorded:
@@ -795,7 +812,7 @@ class ChatTransport:
                     request_id=request_id, account=account, char=char,
                     conversation=pending.conversation, text=data.message,
                 )
-            if owner_scope and intent.action == "chat" and not intent._identity_reply:
+            if owner_scope and intent.action == "chat" and not intent._identity_reply and not data._owner_images:
                 reply_text = str(result.get("reply_text") or "").strip()
 
                 def observer_authorized():

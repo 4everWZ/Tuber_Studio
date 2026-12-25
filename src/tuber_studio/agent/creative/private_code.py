@@ -33,7 +33,7 @@ def private_tools(tools, context):
 async def run_code(request, args):
     if not has_code_grant(request.receipts):
         return {"error": "该任务没有号主授予的代码执行权限。"}
-    inputs = [s["result"] for s in request.receipts if s["tool"] == "owner_attachment" and s["revision"] == 0]
+    inputs = [s["result"] for s in request.receipts if s["tool"] == "owner_attachment" and s["revision"] == 0 and s["result"].get("kind") != "image"]
     payload = json.dumps({"files": inputs, "script": args.script}, ensure_ascii=True).encode()
     worker = Path(__file__).with_name("private_code_worker.py")
     env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}

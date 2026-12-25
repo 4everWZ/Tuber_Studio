@@ -2,6 +2,8 @@
 
 本文档维护 Aqua Studio（仓库 `Tuber_Studio`，后端 `src/tuber_studio/`、前端 `frontend/`、测试 `tests/`、评测 `evaluations/`）的分层边界、API/OpenAPI 契约与自动化架构守卫规范。核心架构选择的背景与权衡见[分层架构决策记录](../../design/2026-11-22-layered-architecture-design.md)。
 
+角色的真实生活事实来自已读领域状态、实际事件与执行回执；角色设定、记忆、心情、时间、节假日与可见世界状态驱动自主发挥的角色日常、创作构思及计划；它们可以形成场景 brief 和媒介工件，保留其故事或计划性质，日历只提供机会。内容与场景意图先于媒介生成。视觉感知独立核验外来图片的真实字节、对象、授权和来源；图片观察不能反推号主或角色真实经历，也不自动写进角色生活记忆。原稿采用已授权、可核验的媒体引用，审核绑定保留原正文及草稿身份，发送回执仍由各领域负责。
+
 ## 验收现状
 
 后端五层单向 DAG、`/api/v1/*` 契约与 `{code, message, details}` 错误信封、独立 React 19 `frontend/` 构建及 CI/AST 架构守卫已落地。早期全量验收对应当时版本，最近改动的验证范围见[当前交接](../../handoff.md)。历史记录见[分层与双管线验收记录](../../../evaluations/results/20261122-layered-refactor-dual-pipeline-acceptance.md)。

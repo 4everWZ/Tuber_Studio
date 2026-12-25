@@ -1,6 +1,10 @@
 """Outgoing queue and dynamic publication dispatch handlers."""
 
-from ....operations.facade import create_operator_dynamic_draft, propose_dynamic_edit
+from ....operations.facade import (
+    attach_operator_draft_image,
+    create_operator_dynamic_draft,
+    propose_dynamic_edit,
+)
 from ..lookup import outgoing_queue
 from ..lookup.dynamic_publication import PUBLICATION_TOOL, requested_draft_ids
 from ..lookup.personal_agent import object_scope
@@ -10,6 +14,39 @@ from ..models import _DYNAMIC_ID, _DYNAMIC_URL
 async def dispatch_publication_action(dispatcher, intent, char, request_id, data, kind, topic, request, *, persist_turn=None):
     ctx = dispatcher.ctx
     runtime = ctx.runtime
+    if kind == "attach_image_to_draft":
+        from fastapi import HTTPException
+
+        if not intent.publication_channel:
+            raise HTTPException(422, "请指定稿件所属渠道")
+        refs = [row for row in data._owner_images if row["asset_id"] == intent.image_asset_id]
+        if len(refs) != 1 or refs[0]["visibility"] != "gallery":
+            raise HTTPException(409, "请明确选择本轮允许公开用途的附件")
+        # Natural-language routing must ground its write in a current owner directive,
+        # not in text embedded in a picture or a hypothetical question.
+        if data.intent is None:
+            import re
+            if (not re.search(r"把|将|使用|换成|替换|绑定|配上|设为|用作", data.message)
+                    or re.search(r"假如|如果|要不要|好不好|怎么样|能否考虑", data.message)):
+                raise HTTPException(409, "请明确要求把哪张图用于指定草稿")
+        named = requested_draft_ids(data.message)
+        if not intent.reference or not intent.reference.isdecimal() or named != {int(intent.reference)}:
+            raise HTTPException(409, "请明确指定一个待审草稿编号")
+        ctx.media.resolve(data.image_attachments, char, ctx.account(), ctx.conversation(char), data._owner_authorized)
+        try:
+            row, origin = attach_operator_draft_image(
+                ctx.browsing, intent.publication_channel, int(intent.reference), refs[0]["asset_id"], account_id=ctx.account(),
+                character_id=char["id"], character_version=char["version"], sha256=refs[0]["sha256"],
+            )
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return {
+            "reply_text": f"已将这张附件绑定到草稿 {intent.reference}，等待审核。",
+            "publication_scope": ctx.binding(char), "card": None,
+            "tool_receipt": {"action": "attach_image_to_draft", "channel": intent.publication_channel,
+                             "draft_id": int(intent.reference), "asset_id": refs[0]["asset_id"],
+                             "sha256": refs[0]["sha256"], "status": row["status"], **origin},
+        }
     if kind in {"outgoing_queue", "prepare_publication"}:
         scope = ctx.binding(char)
         if not scope[0]:

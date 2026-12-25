@@ -157,7 +157,7 @@ class CapabilityDispatcher:
         )
         if kind == "clarify":
             return {"reply_text": topic or "你指的是哪一件事？", "card": None, **clarification}
-        if kind in {"outgoing_queue", "prepare_publication", "dynamic", "edit_dynamic"}:
+        if kind in {"outgoing_queue", "prepare_publication", "dynamic", "edit_dynamic", "attach_image_to_draft"}:
             return await publication_handlers.dispatch_publication_action(
                 self, intent, char, request_id, data, kind, topic, request, persist_turn=persist_turn,
             )

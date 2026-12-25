@@ -377,3 +377,25 @@ def uploads(store, channel, draft_id):
             (channel, str(draft_id)),
         )
     ]
+
+
+def attach_operator_draft_image(browsing, channel, post_id, asset_id, *, account_id, character_id, character_version, sha256):
+    """Bind one already authorized asset via the domain that owns the selected draft."""
+    # The owner workbench uses this boundary; unsupported domains are explicit.
+    # Additional channels can expose their native draft review capability here.
+    if channel != "dynamics":
+        raise ValueError("当前渠道尚未接入号主附件与待审稿件绑定")
+    dynamics = browsing.dynamics
+    row = dynamics._post(post_id)
+    if (not account_id or row["account_id"] != account_id or row["character_id"] != character_id
+            or row["character_version"] != character_version or row["status"] != "pending_review"
+            or row.get("attempted_at")):
+        raise ValueError("稿件不属于当前角色、账号或可编辑状态")
+    asset = dynamics._dynamic_asset(row, asset_id)
+    if asset["sha256"] != sha256:
+        raise ValueError("配图字节已变化")
+    # Keep the original creative intent; an externally delivered image supplies media only.
+    original = {"draft_review_key": row["review_key"], "draft_content_hash": row["content_hash"],
+                "prior_image_job": (row.get("image_ref") or {}).get("job_id")}
+    updated = dynamics.review(post_id, "edit", meme_id=asset_id, review_key=row["review_key"])
+    return updated, original

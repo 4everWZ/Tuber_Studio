@@ -74,6 +74,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/chat/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Chat Image */
+        post: operations["upload_chat_image_api_v1_agent_chat_attachments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/chat/events": {
         parameters: {
             query?: never;
@@ -8548,7 +8565,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "chat" | "clarify" | "identity_read" | "clock" | "activity" | "event_details" | "event_author" | "event_reply" | "video_activity" | "dynamic" | "edit_dynamic" | "browse" | "full_video" | "public_experiences" | "remember_event" | "operation_control" | "start_operations" | "schedule_operations" | "live_status" | "start_live" | "stop" | "resume_video" | "video_details" | "recall_experience" | "inspect_video_frame" | "live_handoff" | "live_preference" | "forget_memory" | "save_memory" | "update_memory" | "delete_memory" | "memory_summary" | "game_status" | "game_handoff" | "live_history" | "owner_profile" | "owner_binding" | "operating_account" | "account_status" | "operation_status" | "web_lookup" | "task_status" | "agent_task" | "steer_task" | "cancel_task" | "pause_task" | "resume_task" | "watch_goal" | "workbench_capabilities" | "meme_gallery_status" | "inspect_self_appearance" | "outgoing_queue" | "prepare_publication" | "workshop_lookup" | "recall_memory" | "configure_control";
+            action: "chat" | "clarify" | "identity_read" | "clock" | "activity" | "event_details" | "event_author" | "event_reply" | "video_activity" | "dynamic" | "edit_dynamic" | "attach_image_to_draft" | "browse" | "full_video" | "public_experiences" | "remember_event" | "operation_control" | "start_operations" | "schedule_operations" | "live_status" | "start_live" | "stop" | "resume_video" | "video_details" | "recall_experience" | "inspect_video_frame" | "live_handoff" | "live_preference" | "forget_memory" | "save_memory" | "update_memory" | "delete_memory" | "memory_summary" | "game_status" | "game_handoff" | "live_history" | "owner_profile" | "owner_binding" | "operating_account" | "account_status" | "operation_status" | "web_lookup" | "task_status" | "agent_task" | "steer_task" | "cancel_task" | "pause_task" | "resume_task" | "watch_goal" | "workbench_capabilities" | "meme_gallery_status" | "inspect_self_appearance" | "outgoing_queue" | "prepare_publication" | "workshop_lookup" | "recall_memory" | "configure_control";
             arrangement?: components["schemas"]["Arrangement"] | null;
             brief?: components["schemas"]["DelegationBrief"] | null;
             /** Clarification Id */
@@ -8567,6 +8584,8 @@ export interface components {
             game_action?: string | null;
             /** Identities */
             identities?: components["schemas"]["IdentityRead"][];
+            /** Image Asset Id */
+            image_asset_id?: string | null;
             /** Memory Content */
             memory_content?: string | null;
             /** Memory Tags */
@@ -8601,6 +8620,8 @@ export interface components {
             conversation_id?: string | null;
             /** Creative Goal Id */
             creative_goal_id?: string | null;
+            /** Image Attachments */
+            image_attachments?: components["schemas"]["OwnerImageRef"][];
             intent?: components["schemas"]["ChatIntent"] | null;
             /** Message */
             message: string;
@@ -11500,6 +11521,26 @@ export interface components {
             /** Source Id */
             source_id: string;
         };
+        /** OwnerImageRef */
+        OwnerImageRef: {
+            /** Asset Id */
+            asset_id: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** OwnerImageUpload */
+        OwnerImageUpload: {
+            /** Content Base64 */
+            content_base64: string;
+            /** Name */
+            name: string;
+            /**
+             * Visibility
+             * @default conversation
+             * @enum {string}
+             */
+            visibility: "conversation" | "gallery";
+        };
         /** Performance */
         Performance: {
             /**
@@ -13035,6 +13076,8 @@ export interface components {
             creative_goal_id?: string | null;
             /** Goal */
             goal: string;
+            /** Image Attachments */
+            image_attachments?: components["schemas"]["OwnerImageRef"][];
             /**
              * Request Id
              * Format: uuid
@@ -14088,6 +14131,102 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Cross-origin write forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict with active generation or environment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream inference service error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Upstream service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_chat_image_api_v1_agent_chat_attachments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnerImageUpload"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

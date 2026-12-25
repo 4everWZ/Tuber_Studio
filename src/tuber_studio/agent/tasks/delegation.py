@@ -121,6 +121,10 @@ def visible_steps(runtime, task):
                 context.append(step)
             continue
         if step["tool"] in {"owner_attachment", "owner_code_grant", "authorized_inbox_text"}:
+            if step["tool"] == "owner_attachment" and (step.get("result") or {}).get("kind") == "image":
+                validate = getattr(runtime, "valid_owner_image", None)
+                if not validate or not validate(step["result"]):
+                    continue
             context.append(step)
             continue
         if step["revision"] != task["revision"]:

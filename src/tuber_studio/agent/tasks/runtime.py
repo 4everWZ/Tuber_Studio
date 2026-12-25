@@ -648,6 +648,12 @@ class TaskRuntime:
         return True
 
     def _validate_reads(self, steps, plan):
+        for step in steps:
+            result = step.get("result") or {}
+            if step["tool"] == "owner_attachment" and result.get("kind") == "image":
+                verify = getattr(self, "valid_owner_image", None)
+                if not verify or not verify(result):
+                    raise ValueError("图片附件授权已变化")
         if self.validate_recall_read:
             for step in steps:
                 if step["tool"] == "recall_memory" and (result := step.get("result")) and result.get("recall_scope"):

@@ -1320,3 +1320,13 @@
     --pet-size: clamp(76px, 12dvh, 104px);
   }
 }
+
+.ownerImages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.8rem;
+}
+.ownerImages[hidden] { display: none; }
+.ownerImageUpload input { max-width: 12rem; }
