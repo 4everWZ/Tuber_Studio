@@ -12,11 +12,14 @@ from typing import Any
 from uuid import uuid4
 
 from ...core.control_plane import merge_effective_dict
+from ...core.models import NON_SPEECH_LIVE_TYPES
 from ...core.store import character_card
 from ...persona.characters.performance import performance
 from ...persona.context.situation import read_situation
 from ...persona.memory.live_receipts import (
     HANDOFF_PLATFORM,
+    non_speech_live_event_sql,
+    non_speech_live_grounded_sql,
     private_live_event_sql,
     private_live_grounded_sql,
     public_playback_sql,
@@ -367,14 +370,15 @@ class LiveSessionState:
             return False
         if self.store.one(
             "SELECT 1 FROM jobs j JOIN events e ON e.id=j.event_id "
-            f"WHERE j.session_id=? AND j.status='completed' AND NOT ({private_live_event_sql('e.payload')}) LIMIT 1",
+            f"WHERE j.session_id=? AND {public_playback_sql()} LIMIT 1",
             (self.session_id,),
         ):
             return True
         return bool(
             self.store.one(
                 "SELECT 1 FROM grounded_memory WHERE scope=? "
-                f"AND NOT ({private_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) LIMIT 1",
+                f"AND NOT ({private_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) "
+                f"AND NOT ({non_speech_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) LIMIT 1",
                 ("live:" + self.session_id,),
             )
         )
@@ -608,7 +612,8 @@ class LiveSessionState:
                 "WHERE j.session_id=? AND j.character_id=? AND j.character_version=? AND j.status='completed' "
                 f"AND NOT ({private_live_event_sql('e.payload')}) "
                 "AND json_extract(j.answer_check, '$.fictional_life') IS NULL "
-                "AND COALESCE(json_extract(e.payload, '$.type'), '') NOT IN ('idle', 'song') "
+                f"AND NOT ({non_speech_live_event_sql('e.payload')}) "
+                "AND COALESCE(json_extract(e.payload, '$.type'), '') != 'idle' "
                 "AND COALESCE(json_extract(e.payload, '$.platform'), '')!=? ORDER BY j.updated_at, j.id",
                 (self.session_id, character["id"], character["version"], HANDOFF_PLATFORM),
             )
@@ -618,6 +623,8 @@ class LiveSessionState:
                 self.arbiter.push_cognitive_event({"kind": "refresh", "reason": "force"})
 
     def record_spoken_observation(self, job_id, event, spoken, character):
+        if event.get("type") in NON_SPEECH_LIVE_TYPES:
+            return False
         meta = event.get("metadata") or {}
         owner = bool(meta.get("_is_owner") or meta.get("_actor_tier") == "bound_owner")
         high_value = event.get("type") == "gift" and bool(

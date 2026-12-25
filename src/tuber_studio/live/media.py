@@ -60,6 +60,23 @@ def approved_reaction_assets(settings, character):
     return candidates[:32]
 
 
+def reaction_asset_binding(settings, character, identity):
+    """Bind a selected WAV to its exact bytes and declared meaning; never hash other candidates."""
+    candidate = next((item for item in approved_reaction_assets(settings, character) if item["asset_id"] == identity), None)
+    if candidate is None:
+        return None
+    for item in settings.assets(character):
+        if item.get("id") == identity:
+            try:
+                path = settings.asset_path(item["path"])
+                if path.stat().st_size > MAX_UPLOAD:
+                    return None
+                return candidate | {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            except (OSError, ValueError, KeyError):
+                return None
+    return None
+
+
 class MusicSettings(StrictModel):
     default_mode: Literal["direct", "sing"] = "direct"
     volume: float = Field(default=0.8, ge=0, le=1)

@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from typing import get_args
 
-from ...core.live_plugins import LIVE_SOURCE_PROOF_KEY
+from ...core.live_plugins import LIVE_SOURCE_PROOF_KEY, live_action_acknowledged
 from ...core.models import Animation, Emotion, Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
@@ -326,9 +326,9 @@ class LiveSessionRunnerMixin:
             )
             return
         self._plugin_intent_cooldowns[key] = time.monotonic()
-        if outcome.get("changed") is False:
+        if not live_action_acknowledged(outcome):
             return
-        self.record_milestone("plugin_action", f"直播中执行 {plugin.manifest.name}:{spec.label}")
+        self.record_milestone("plugin_action", str(outcome.get("summary") or f"直播插件返回 {plugin.manifest.name}:{spec.label}"))
         after_scene = self.media.scene()
         if after_scene != before_scene:
             await self.send_overlay({"type": "scene", "scene": after_scene})

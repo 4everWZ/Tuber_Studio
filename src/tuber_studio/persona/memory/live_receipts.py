@@ -43,6 +43,14 @@ def private_live_job_sql(job_id_column: str) -> str:
     )
 
 
+def non_speech_live_grounded_sql(scope_column: str, event_id_column: str) -> str:
+    return (
+        f"{scope_column} GLOB 'live:*' AND EXISTS (SELECT 1 FROM events media_event "
+        f"WHERE media_event.session_id=SUBSTR({scope_column}, 6) AND media_event.event_id={event_id_column} "
+        f"AND {non_speech_live_event_sql('media_event.payload')})"
+    )
+
+
 def private_live_grounded_sql(scope_column: str, event_id_column: str) -> str:
     return (
         f"{scope_column} GLOB 'live:*' AND ({event_id_column} GLOB 'voice:*' OR EXISTS ("
@@ -58,14 +66,14 @@ def private_live_memory_ids(store) -> set[str]:
         return set()
     rows = store.all(
         "SELECT id FROM memories WHERE scope='public' AND source='dreaming' "
-        f"AND {private_live_job_sql('memories.source_key')}"
+        f"AND ({private_live_job_sql('memories.source_key')} OR {non_speech_live_job_sql('memories.source_key')})"
     )
     excluded = {row["id"] for row in rows}
     if has_table(store.db, "grounded_memory"):
         rows = store.all(
             "SELECT memories.id FROM memories JOIN grounded_memory g ON memories.source_key=('mig:gm:' || g.id) "
             "WHERE memories.scope='public' AND memories.source='legacy_grounded_memory' "
-            f"AND ({private_live_grounded_sql('g.scope', 'g.event_id')})"
+            f"AND ({private_live_grounded_sql('g.scope', 'g.event_id')} OR {non_speech_live_grounded_sql('g.scope', 'g.event_id')})"
         )
         excluded.update(row["id"] for row in rows)
     if has_table(store.db, "memory_dreaming_runs"):
@@ -74,7 +82,7 @@ def private_live_memory_ids(store) -> set[str]:
             "SELECT DISTINCT json_extract(op.value, '$.memory_id') AS id "
             "FROM memory_dreaming_runs run, json_each(run.details_json, '$.operations') op "
             "WHERE run.scope='public' AND json_extract(op.value, '$.outcome')='merged' "
-            f"AND {private_live_job_sql(source_key)}"
+            f"AND ({private_live_job_sql(source_key)} OR {non_speech_live_job_sql(source_key)})"
         )
         excluded.update(row["id"] for row in rows if row["id"])
     return excluded

@@ -9,7 +9,7 @@ import json
 import re
 import time
 
-from .live_receipts import private_live_grounded_sql
+from .live_receipts import non_speech_live_grounded_sql, private_live_grounded_sql
 from .sources import has_table
 
 SLOTS = ("location", "person", "action", "item", "quantity")
@@ -267,6 +267,7 @@ class GroundedMemory:
                  "AND kind NOT IN ('derived_reply','grounded_reply','operator_private') ")
         if scope.startswith("live:") and has_table(self.store.db, "events"):
             query += f"AND NOT ({private_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) "
+            query += f"AND NOT ({non_speech_live_grounded_sql('grounded_memory.scope', 'grounded_memory.event_id')}) "
         identity = (scope, character_id, version)
         tokens = ([event_id] if event_id is not None else
                   list(dict.fromkeys(re.findall(r"[A-Za-z0-9_][A-Za-z0-9_.:/#-]*", question))))

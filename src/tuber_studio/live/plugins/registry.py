@@ -24,6 +24,7 @@ from ...core.live_plugins import (
     PluginManifest,
     PluginSlot,
     RotationTrigger,
+    live_action_acknowledged,
 )
 from ...core.plugins import PluginHealth, PluginHealthStatus, PluginMeta, PluginRegistry
 from .entry_sources import (
@@ -864,12 +865,7 @@ class LivePluginRegistry:
             director is not None
             and getattr(plugin, "emits_action_receipt", True)
             and action not in stopping_actions
-            and bool(payload)
-            and payload.get("changed") is not False
-            and payload.get("executed") is not False
-            and payload.get("ok") is not False
-            and not payload.get("error")
-            and payload.get("status") not in {"failed", "blocked", "rejected", "uncertain"}
+            and live_action_acknowledged(payload)
             and hasattr(director, "record_action_receipt")
         ):
             receipt = director.record_action_receipt(

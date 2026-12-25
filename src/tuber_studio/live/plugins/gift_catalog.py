@@ -12,6 +12,7 @@ from ...core.live_plugins import (
     GiftResolution,
     GiftSemanticRule,
     LiveSessionHost,
+    live_action_acknowledged,
 )
 
 
@@ -272,11 +273,7 @@ class GiftSemanticsService:
                     host, target_pid, action, params, request_id=request_id, verify=verify,
                 ))
                 result = dict(res or {})
-                completed = (
-                    bool(result) and result.get("changed") is not False and result.get("executed") is not False
-                    and result.get("ok") is not False and not result.get("error")
-                    and result.get("status") not in {"failed", "blocked", "rejected", "uncertain"}
-                )
+                completed = live_action_acknowledged(result)
                 return resolution.model_copy(update={"executed": completed, "effect_result": result,
                     "blocked_reason": None if completed else str(result.get("error") or result.get("reason") or "本次动作无确认的新变化")})
             except Exception as exc:

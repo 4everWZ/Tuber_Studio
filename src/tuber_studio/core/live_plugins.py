@@ -38,6 +38,15 @@ class PluginActionSpec(StrictModel):
     requires_confirmation: bool = False
 
 
+def live_action_acknowledged(result: dict[str, Any]) -> bool:
+    """An accepted domain result may still only be enqueued; do not issue a new receipt for failure/no-op."""
+    return (
+        bool(result) and result.get("changed") is not False and result.get("executed") is not False
+        and result.get("ok") is not False and not result.get("error")
+        and result.get("status") not in {"failed", "blocked", "rejected", "uncertain", "unconfirmed", "cancelled", "skipped"}
+    )
+
+
 class GiftSemanticRule(StrictModel):
     """Rule mapping a live gift (by name and/or coin range) to meaning and optional effect."""
 

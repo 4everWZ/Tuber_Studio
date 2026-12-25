@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import Field
 
 from ...core.live_plugins import (
+    LIVE_SOURCE_PROOF_KEY,
     GiftResolution,
     LiveSessionHost,
     PluginActionSpec,
@@ -14,8 +16,9 @@ from ...core.live_plugins import (
     PluginManifest,
 )
 from ...core.models import Animation, Emotion, Event, StrictModel, content_hash
+from ...core.store import dump
 from ...persona.memory.live_receipts import HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM
-from ..media import approved_reaction_assets
+from ..media import approved_reaction_assets, reaction_asset_binding
 
 
 class MediaReactionRequest(StrictModel):
@@ -98,15 +101,18 @@ class AmbientChatPlugin:
             raise ValueError(f"弹幕闲聊能力不支持动作: {action}")
         request = MediaReactionRequest.model_validate(params or {})
         source = self._reaction_source(host)
-        candidates = approved_reaction_assets(host.settings, host.runtime.character)
-        if source is None or request.asset_id not in {a["asset_id"] for a in candidates}:
+        char = host.runtime.character
+        asset = reaction_asset_binding(host.settings, char, request.asset_id)
+        if source is None or asset is None:
             raise ValueError("缺少本场真实互动来源或已授权角色音效")
         identity = content_hash([host.session_id, source["platform"], source["room_id"], source["event_id"]])
+        source_ref = {k: source[k] for k in ("platform", "room_id", "event_id")}
+        proof = content_hash([host.session_id, char["id"], char["version"], source_ref, asset])
         event = Event(type="sfx", platform="live_reaction", room_id=host.session_id,
                       event_id="reaction:" + identity, display_name="现场音效",
                       metadata={"asset_id": request.asset_id, "reaction_emotion": request.emotion,
                                 "reaction_animation_id": request.animation_id,
-                                "reaction_source": {k: source[k] for k in ("platform", "room_id", "event_id")}})
+                                "reaction_source": source_ref, LIVE_SOURCE_PROOF_KEY: {"plugin_id": self.manifest.id, "digest": proof}})
         result = await host.submit(event, internal=True)
         if result.get("status") == "duplicate":
             return {"changed": False, "summary": "原互动已提交过音效反应"}
@@ -114,6 +120,19 @@ class AmbientChatPlugin:
             raise ValueError("音效反应未入队")
         return {"changed": True, "status": "enqueued", "job_id": result["job_id"], "asset_id": request.asset_id,
                 "summary": "本角色授权音效反应已排队，待实际播放回执"}
+
+    def validate_source_proof(self, host, digest):
+        # The exact source and selected media permission are recovered from the persisted reaction event.
+        row = host.store.one("SELECT payload FROM events WHERE session_id=? AND json_extract(payload, '$.metadata._live_source_proof.digest')=?", (host.session_id, digest))
+        if not row:
+            return False
+        meta = json.loads(row["payload"])["metadata"]
+        source = meta.get("reaction_source") or {}
+        origin = host.store.one("SELECT id FROM events WHERE event_key=? AND session_id=?",
+                                (dump([source.get("platform"), source.get("room_id"), source.get("event_id")]), host.session_id))
+        char = host.runtime.character
+        asset = reaction_asset_binding(host.settings, char, meta.get("asset_id"))
+        return bool(origin and asset and content_hash([host.session_id, char["id"], char["version"], source, asset]) == digest)
 
     def prompt_context(self, host, event=None):
         if not self._reaction_source(host):

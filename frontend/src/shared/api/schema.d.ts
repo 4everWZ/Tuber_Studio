@@ -12006,7 +12006,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "barrage" | "speech" | "emotion" | "gap";
+            kind: "barrage" | "speech" | "emotion" | "gap" | "media";
             /** Source At Ms */
             source_at_ms?: number | null;
             /**
