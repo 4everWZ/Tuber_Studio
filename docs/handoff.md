@@ -1,4 +1,4 @@
-# Tuber Studio 接手指南
+# CueHatch Studio 接手指南
 
 **工作站基线，2026-12-23 00:06（UTC+8）。** 应用 `19bdf420`，Aqua 版本 4。绑定搭档主动 @ 时优先考虑针对作品的个人反应，仍可沉默。见[提及权重发布验收](../evaluations/results/20261223-partner-mention.md)。见[收官验收](../evaluations/results/20261222-life-release.md)和[互动决策与生活表达](../evaluations/results/20261222-decision-chain.md)。评论回放零写入。此前获授权的冬至动态已原地修订，另两条修订建议未采用。恢复工具新增[暂存启用核对](specs/foundation/backup-rotation.md)。
 

@@ -1,6 +1,6 @@
-# Tuber Studio Omni 业务部署
+# CueHatch Studio Omni 业务部署
 
-Tuber Studio 连接独立推理网关。Omni 处理前台对话、电话和实时播报。后台 Qwen 处理运营、长上下文交办、抽帧与记忆整理。Core 管业务数据、授权和工具结果。 [独立推理部署仓库](https://github.com/4everWZ/omni-avatar-api)
+CueHatch Studio 连接独立推理网关。Omni 处理前台对话、电话和实时播报。后台 Qwen 处理运营、长上下文交办、抽帧与记忆整理。Core 管业务数据、授权和工具结果。 [独立推理部署仓库](https://github.com/4everWZ/omni-avatar-api)
 
 本仓库的示例 Compose 加入名为 `tuber-omni` 的外部 Docker 网络，可用 `TUBER_OMNI_NETWORK` 指定已创建的网络。示例使用 `omni-gateway:8000` 和默认别名 `omni-default`。Core 的 9020 默认发布到宿主机回环地址，同网络代理可访问 `http://tuber-core:9020`。Core 共用一组 Omni 网关地址与凭据。示例注入的 Core 网关令牌仅用于预设网关地址。 [配置入口](../../docs/guides/deployment.md#连接验证)
 

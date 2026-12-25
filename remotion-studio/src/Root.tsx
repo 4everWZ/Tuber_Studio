@@ -4,7 +4,7 @@ import { AquaVideo } from "./AquaVideo";
 import type { AquaVideoProps } from "./types";
 
 const DEFAULT_PROPS: AquaVideoProps = {
-  title: "Aqua 创作工坊",
+  title: "CueHatch Studio",
   fps: 30,
   width: 1920,
   height: 1080,
@@ -27,7 +27,7 @@ const DEFAULT_PROPS: AquaVideoProps = {
       visual_props: {
         subtitle: "多镜头动态引擎 + 节拍同步推进",
         bullets: ["实时立绘光环", "Tokyo Night 高亮", "音轨自动避让"],
-        citation_label: "Aqua Studio Engine",
+        citation_label: "CueHatch Studio Engine",
       },
     },
   ],

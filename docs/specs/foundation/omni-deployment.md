@@ -14,7 +14,7 @@ Core 使用一个外部 Omni 网关和按该地址授权的普通应用凭据。
 
 文本与图文请求优先使用本次调用明确给出的思考设置，再取所属入口的默认值。计量、缓存和生成使用相同的模板开关。显式关闭时不附带正的思考预算。兼容接口继续支持 `chat/prompt_tokens` 和 `responses/prompt_tokens`。工具结果凭原始调用 ID 续交，切换服务后不假设旧内存会话仍存在。
 
-| 能力 | Tuber Studio 用法 |
+| 能力 | CueHatch Studio 用法 |
 | --- | --- |
 | 健康与模型发现 | 通过 `GET /healthz` 和 `GET /v1/models` 核对健康与模型，使用配置的别名及模型卡实报的 `max_model_len`。实际模型、版本、窗口和可用模态在设置与诊断可查。 |
 | 前台文字与表达 | 号主 Chats、受理承接语与 `DeliveryPacket` 角色化转述使用与后台共用的文本模型 `chat_profile(omni)`（`llm-default` 别名，经 `/llm/v1/chat/completions` 流式运行，默认开启思考），挂在 `OperationTurns` 最高优 `"chat"` 车道（`chat_text_generation()`）且与 Omni 解耦。 |

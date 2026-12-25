@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { STUDIO_NAME, STUDIO_TAGLINE } from "@/shared/lib/branding";
 import styles from "@/shared/styles/workbench.module.css";
 import { TOP_NAV_ITEMS, type PageId, type TopNavItem, type WorkspaceSection } from "./navigation";
 
@@ -13,18 +14,18 @@ export interface SidebarProps {
   onLogout: () => void;
 }
 
-export function AquaBrandMark({ className }: { className?: string }) {
+export function StudioBrandMark({ className }: { className?: string }) {
   return (
     <span className={`brand-mark ${styles.brandMark}${className ? ` ${className}` : ""}`} aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
         <path
-          d="M12 3.2C8.8 7.5 6.5 10.7 6.5 14a5.5 5.5 0 0 0 11 0c0-3.3-2.3-6.5-5.5-10.8Z"
+          d="M4 8v12h12v-5"
           stroke="currentColor"
           strokeWidth="1.9"
           strokeLinejoin="round"
         />
         <path
-          d="M9.5 14.5c.3 1.4 1.3 2.3 2.7 2.5"
+          d="M9 15 20 4m-6 0h6v6"
           stroke="currentColor"
           strokeWidth="1.7"
           strokeLinecap="round"
@@ -158,10 +159,10 @@ export function Sidebar({
       >
         <div className={`explorer-brand-box ${styles.brandBox}`}>
           <a className={`brand ${styles.brandLink}`} href="#chat" onClick={() => onCloseMenu(false)}>
-            <AquaBrandMark />
+            <StudioBrandMark />
             <div className={`brand-info ${styles.brandInfo}`}>
-              <span className={`brand-name ${styles.brandName}`}>Aqua Studio</span>
-              <span className={`brand-version ${styles.brandVersion}`}>Aqua · Personal Agent</span>
+              <span className={`brand-name ${styles.brandName}`}>{STUDIO_NAME}</span>
+              <span className={`brand-version ${styles.brandVersion}`}>{STUDIO_TAGLINE}</span>
             </div>
           </a>
           {onToggleCollapse && (

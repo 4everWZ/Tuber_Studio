@@ -1,6 +1,6 @@
 # LoRA 视觉适配器挂载与训练指南
 
-本指南说明如何在工作站图片网关（`omni-image-engine` / `FLUX.2-klein`）中挂载角色或服装 LoRA 适配器，并在 Tuber Studio 衣橱面板中配置绑定与回退策略。
+本指南说明如何在工作站图片网关（`omni-image-engine` / `FLUX.2-klein`）中挂载角色或服装 LoRA 适配器，并在 CueHatch Studio 衣橱面板中配置绑定与回退策略。
 
 ---
 
@@ -50,7 +50,7 @@
 
 ## 2. 网关能力探测与零配置回退
 
-1. **能力查询**：Tuber Studio 的 `OmniGatewayImageBackend` 通过 `GET /v1/images/capabilities` 读取当前工作站实际支持的尺寸（`supported_sizes`）与已挂载的适配器清单（`adapters`）。
+1. **能力查询**：CueHatch Studio 的 `OmniGatewayImageBackend` 通过 `GET /v1/images/capabilities` 读取当前工作站实际支持的尺寸（`supported_sizes`）与已挂载的适配器清单（`adapters`）。
 2. **老版本兼容**：若工作站网关尚未升级（`GET /v1/images/capabilities` 返回 `404`），后端会自动降级合成为 `FLUX.2-klein` / `1024x1024` / `0 个适配器` 的兼容能力集。
 3. **透明回退**：
    - 在 **角色工作室 → 形象与衣橱** 中为造型绑定了某个 `adapter_id`，但该适配器尚未挂载、已被卸载或 `compatible == false` 时，系统**不会报错阻塞生图**，而是通过 `EmbodimentService.resolve_visual_binding()` 自动透明回退到 `reference_only`（使用当前造型的参考图或默认参考图）。

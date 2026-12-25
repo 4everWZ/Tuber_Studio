@@ -1,8 +1,8 @@
 <div align="center">
 
-# Tuber Studio
+# CueHatch Studio
 
-**大肥鱼工坊：面向创作者的自部署 AI 创作搭档与虚拟直播工作台（Aqua / 大肥鱼）——四支柱元认知 Agent、自主运营、Remotion 制片、OBS 直播舞台与内嵌 Aqua 桌宠（`0.3.0`）。**
+**面向创作者的自部署 AI 创作工作台：常驻 Agent、社区运营、Remotion 制片、OBS 直播舞台，以及可替换的角色、形象与音色。**
 
 [English](README.md) · 简体中文
 
@@ -12,7 +12,9 @@
 [![Remotion](https://img.shields.io/badge/Remotion-横竖屏自动制片-0B84F3?style=flat-square)](docs/specs/operations/video-production.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-![首页的大肥鱼宠物](assets/whale/talking.gif)
+![内置示例角色 Aqua（大肥鱼）](assets/whale/talking.gif)
+
+*内置示例角色：Aqua（大肥鱼）。*
 
 [文档索引](docs/README.md) · [工作站交接](docs/handoff.md) · [部署指南](docs/guides/deployment.md) · [架构规范](docs/specs/foundation/architecture.md)
 
@@ -20,9 +22,9 @@
 
 ---
 
-**大肥鱼工坊（Tuber Studio）**是号主与 **Aqua**共同使用的自部署创作搭档。在首页告诉她要调研的内容，你可以一边聊天一边让她去后台看视频、查出处，稍后在任意设备上打开带时码的私有提纲，指定需要微调的地方。工坊独占持有目标、来源、成品版本、记忆、授权与平台回执；独立工作站网关通过标准 API 提供长上下文推理、全双工语音与生图能力。你也完全可以替换自己的角色卡、形象和音色。
+**CueHatch Studio** 是号主与 AI 搭档共同使用的自部署创作工作台。选择角色后，可以一边聊天一边交办后台看视频、查出处，稍后在任意设备上打开带时码的私有提纲，指定需要修改的地方。工坊独占持有目标、来源、成品版本、记忆、授权与平台回执；独立工作站网关通过标准 API 提供长上下文推理、全双工语音与生图能力。可以使用内置 Aqua（大肥鱼）角色，也可以导入自己的角色卡、形象和音色。仓库仍使用 `Tuber_Studio` 名称，原有技术接口保持不变。
 
-> “小鱼，帮我准备下场直播。看看这个视频的 P2，挑两个适合开场的片段，带上时码和出处，先别发。”
+> “帮我准备下场直播。看看这个视频的 P2，挑两个适合开场的片段，带上时码和出处，先别发。”
 
 ## 主要能力
 
@@ -36,16 +38,16 @@
 
 ```mermaid
 flowchart LR
-    UI["浏览器 / OBS（Aqua Studio React 19）<br/>内嵌 Aqua 桌宠 0.3.0 · 直播舞台"] <--> Core["tuber-core（FastAPI L0–L4）<br/>元认知 Agent · 控制面 · SQLite 业务库"]
+    UI["浏览器 / OBS（CueHatch Studio React 19）<br/>内嵌 Aqua 桌宠 0.3.0 · 直播舞台"] <--> Core["tuber-core（FastAPI L0–L4）<br/>元认知 Agent · 控制面 · SQLite 业务库"]
     Core <--> Reader["reading-worker<br/>受控离线阅读浏览器"]
     Core <-- "OpenAI 兼容 / Realtime WS / Images" --> Omni["omni-avatar-api<br/>LLM (TP=2) · CPU 双工 · TTS · ASR · Klein + LoRA"]
 ```
 
-## Aqua 生态仓库矩阵
+## 关联项目
 
 | 仓库 | 定位 | 运行载体 |
 |---|---|---|
-| [**Tuber_Studio**](https://github.com/4everWZ/Tuber_Studio) | 自部署 AI 创作搭档与虚拟直播工作台（Agent、社区运营、OBS 舞台、Remotion 制片与内嵌桌宠） | Linux / Windows 工作站与浏览器 |
+| [**CueHatch Studio**](https://github.com/4everWZ/Tuber_Studio) | 自部署 AI 创作搭档与虚拟直播工作台（Agent、社区运营、OBS 舞台、Remotion 制片与内嵌桌宠） | Linux / Windows 工作站与浏览器 |
 | [**AquaAvatar**](https://github.com/4everWZ/AquaAvatar) | 独立 Windows Tauri 2 多桌宠宿主、WebGL 2.5D 共享引擎（`0.3.0`）、Blender/WebP 管线与 Jetson 32K 聊天 | Windows 11 + Jetson Orin Nano 8GB |
 | [**omni-avatar-api**](https://github.com/4everWZ/omni-avatar-api) | 自部署多模态推理网关（双卡 `TP=2` Qwen4-35B-A3B 262K、纯 CPU 全双工、Qwen3-TTS、faster-whisper、FLUX.2-klein + LoRA） | 双 RTX 3090 Linux 工作站 |
 

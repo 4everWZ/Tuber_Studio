@@ -13,7 +13,7 @@ import {
 } from "./navigation";
 
 describe("shell workspace navigation", () => {
-  it("offers chat and four parent workspaces with refined Aqua labels, reachable local tabs, and issues link", () => {
+  it("offers chat and four parent workspaces with workspace labels, reachable local tabs, and issues link", () => {
     expect(TOP_NAV_ITEMS).toHaveLength(5);
     expect(TOP_NAV_ITEMS.map((item) => item.label)).toEqual([
       "对话与脉冲",
@@ -94,8 +94,9 @@ describe("shell workspace navigation", () => {
     const sidebarEl = document.getElementById("workspace-sidebar");
     expect(sidebarEl).not.toBeNull();
     expect(sidebarEl?.className).not.toContain("win-explorer-tree");
-    expect(screen.getByText("Aqua Studio")).toBeInTheDocument();
-    expect(screen.getByText("Aqua · Personal Agent")).toBeInTheDocument();
+    expect(screen.getByText("CueHatch Studio")).toBeInTheDocument();
+    expect(screen.getByText("AI 创作工作台")).toBeInTheDocument();
+    expect(document.getElementById("workspace-character")?.textContent).toBe("角色待同步");
 
     const collapseBtn = document.getElementById("collapse-workspace-sidebar");
     expect(collapseBtn).not.toBeNull();

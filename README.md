@@ -1,8 +1,8 @@
 <div align="center">
 
-# Tuber Studio
+# CueHatch Studio
 
-**Self-hosted AI creative partner & VTuber workbench for Aqua (*Da-Fei-Yu* / 大肥鱼) — 4-pillar metacognitive agent, community ops, Remotion video studio, OBS live stage, and embedded Aqua Pets (0.3.0).**
+**Self-hosted AI creative partner and production workbench — persistent agents, community operations, Remotion video studio, OBS live stage, and replaceable characters, artwork, and voices.**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -12,7 +12,9 @@ English · [简体中文](README.zh-CN.md)
 [![Remotion](https://img.shields.io/badge/Remotion-16%3A9_%2B_9%3A16-0B84F3?style=flat-square)](docs/specs/operations/video-production.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-![Da-Fei-Yu chat pet](assets/whale/talking.gif)
+![Aqua, the bundled example character](assets/whale/talking.gif)
+
+*Aqua (Da-Fei-Yu / 大肥鱼), the bundled example character.*
 
 [Documentation Index](docs/README.md) · [Workstation Handoff](docs/handoff.md) · [Deployment Guide](docs/guides/deployment.md) · [Architecture](docs/specs/foundation/architecture.md)
 
@@ -20,7 +22,7 @@ English · [简体中文](README.zh-CN.md)
 
 ---
 
-Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua** to research material, keep chatting while she works, then open the private result and tell her which part to change. Studio owns the goals, sources, editions, memories, authorizations, and platform receipts, while a separate workstation gateway provides Omni inference, voice, and image generation over an API. You can also bring your own character card, artwork, and voice.
+CueHatch Studio is a self-hosted creative workbench for a channel owner. Choose an AI character, delegate research, keep chatting while the agent works, then review the private result and request changes. Studio owns the goals, sources, editions, memories, authorizations, and platform receipts, while a separate workstation gateway provides Omni inference, voice, and image generation over an API. You can use the bundled Aqua character or bring your own character card, artwork, and voice. The repository retains its `Tuber_Studio` name and existing technical interfaces.
 
 > “Help me prep for my next stream. Watch part two of this video and pick two clips I could open with. Include timestamps and sources, and keep the brief private.”
 
@@ -36,16 +38,16 @@ Tuber Studio is a self-hosted creative partner for a channel owner. Ask **Aqua**
 
 ```mermaid
 flowchart LR
-    UI["Browser / OBS (Aqua Studio React 19)<br/>Embedded Aqua Pets (0.3.0) · Live Stage"] <--> Core["tuber-core (FastAPI L0–L4)<br/>Metacognitive Agent · Control Plane · SQLite"]
+    UI["Browser / OBS (CueHatch Studio React 19)<br/>Embedded Aqua Pets (0.3.0) · Live Stage"] <--> Core["tuber-core (FastAPI L0–L4)<br/>Metacognitive Agent · Control Plane · SQLite"]
     Core <--> Reader["reading-worker<br/>Isolated Chromium"]
     Core <-- "OpenAI-compatible / Realtime WS / Images" --> Omni["omni-avatar-api<br/>LLM (TP=2) · CPU Duplex · TTS · ASR · Klein + LoRA"]
 ```
 
-## The Aqua Ecosystem
+## Related Projects
 
 | Repository | Role | Target Hardware |
 |---|---|---|
-| [**Tuber_Studio**](https://github.com/4everWZ/Tuber_Studio) | Self-hosted AI creative partner & VTuber workbench (agent, ops, OBS stage, Remotion video, embedded Aqua Pets) | Linux / Windows workstation & browser |
+| [**CueHatch Studio**](https://github.com/4everWZ/Tuber_Studio) | Self-hosted AI creative partner & VTuber workbench (agent, ops, OBS stage, Remotion video, embedded Aqua Pets) | Linux / Windows workstation & browser |
 | [**AquaAvatar**](https://github.com/4everWZ/AquaAvatar) | Standalone Windows Tauri 2 desktop companion, WebGL 2.5D shared runtime (`0.3.0`), Blender/WebP pipeline & Jetson 32K edge chat | Windows 11 + Jetson Orin Nano 8GB |
 | [**omni-avatar-api**](https://github.com/4everWZ/omni-avatar-api) | Self-hosted multimodal inference gateway (`TP=2` Qwen4-35B-A3B 262K, CPU full-duplex voice/vision, Qwen3-TTS, faster-whisper, FLUX.2-klein + LoRA) | Dual RTX 3090 Linux workstation |
 
@@ -95,7 +97,7 @@ See [Deployment & Dev Guide](docs/guides/deployment.md#提交前检查) for the 
 
 ## Acknowledgements
 
-Tuber Studio's original code and documentation are licensed under the [MIT License](LICENSE). Bundled third-party code, character artwork, and voice recordings retain the terms listed with their sources.
+CueHatch Studio's original code and documentation are licensed under the [MIT License](LICENSE). Bundled third-party code, character artwork, and voice recordings retain the terms listed with their sources.
 
 See [Codex notices](third_party/openai-codex/NOTICE) for bundled third-party materials.
 

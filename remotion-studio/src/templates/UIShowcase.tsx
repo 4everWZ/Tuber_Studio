@@ -207,7 +207,7 @@ export const UIShowcase: React.FC<SceneTemplateProps> = ({
               color: palette.muted,
             }}
           >
-            {vp.citation_label || "localhost:3000 / Tuber Studio"}
+            {vp.citation_label || "localhost:3000 / CueHatch Studio"}
           </div>
           <div style={{ fontSize: 13, fontFamily: MONO_FONT_STACK, color: palette.accent, fontWeight: 700 }}>
             {curZoom.toFixed(2)}x

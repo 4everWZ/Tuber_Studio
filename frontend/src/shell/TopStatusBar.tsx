@@ -72,7 +72,7 @@ export function TopStatusBar({
   account,
   unreadIssuesCount,
 }: TopStatusBarProps) {
-  const charName = webCharacterName(status?.character) || "Aqua";
+  const charName = webCharacterName(status?.character) || "角色待同步";
   const autoText = automationStateLabel(automation);
   const autoRunning = automation?.state === "running" && !automation.policy?.emergency;
   const profile = account?.profile;

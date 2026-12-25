@@ -640,7 +640,7 @@ describe("ChatPage", () => {
         const url = String(input);
         if (url.startsWith("/api/v1/agent/chat?limit=")) {
           return new Response(
-            JSON.stringify({ character: "Aqua", character_id: "whale", turns: [] }),
+            JSON.stringify({ character: "oc-mira", character_id: "oc-mira", turns: [] }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
@@ -689,13 +689,14 @@ describe("ChatPage", () => {
     );
 
     const { container } = render(
-      <AppSessionProvider value={makeSession()}>
+      <AppSessionProvider value={makeSession({ status: { character: { id: "oc-mira", version: 1, name: "Mira" } } })}>
         <ChatPage />
       </AppSessionProvider>
     );
 
+    expect(container.querySelector("#operator-chat-title")!.textContent).toBe("Mira");
     await waitFor(() => {
-      expect(container.querySelector("#operator-chat-title")!.textContent).toBe("Aqua");
+      expect(container.querySelector("#operator-chat-title")!.textContent).toBe("Mira");
     });
 
     const input = container.querySelector<HTMLTextAreaElement>("#operator-chat-input")!;

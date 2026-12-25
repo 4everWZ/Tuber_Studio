@@ -411,7 +411,7 @@ export const VIDEO_MODE_OPTIONS: Array<{
   {
     value: "self_intro",
     label: "角色 / 工坊自我介绍",
-    hint: "当前角色形象、人设风格与 Tuber Studio 创作工坊正式介绍。",
+    hint: "当前角色形象、人设风格与 CueHatch Studio 创作工作台正式介绍。",
   },
 ];
 

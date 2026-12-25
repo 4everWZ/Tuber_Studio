@@ -10,7 +10,7 @@ import { ApiError, apiDelete, apiGet, apiPost } from "@/shared/api/client";
 import { streamAgentChat } from "@/shared/api/sse";
 import { useAppSession } from "@/shared/hooks/useAppSession";
 import { useCharacterDisplay } from "@/shared/hooks/useCharacterDisplay";
-import { errorMessage, safeMessage } from "@/shared/lib/errors";
+import { errorMessage, safeMessage, webCharacterName } from "@/shared/lib/errors";
 import { dispatchControlSync } from "@/shared/ui/SessionOverrideBanner";
 import {
   calmChatMessage,
@@ -252,7 +252,7 @@ export function useOperatorChatStream({
   const subscribe = companion?.subscribe;
   const setChatActivity = companion?.setChatActivity;
 
-  const [characterTitle, setCharacterTitle] = useState("Aqua");
+  const [characterTitle, setCharacterTitle] = useState("角色待同步");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(null);
   const [olderPending, setOlderPending] = useState(false);
@@ -433,7 +433,7 @@ export function useOperatorChatStream({
       scopeRef.current = nextScope;
       conversationIdRef.current = result.conversation_id || null;
 
-      setCharacterTitle(result.character || "Aqua");
+      setCharacterTitle(result.character || "角色待同步");
       publishHistory?.(result);
 
       if (follow) {
@@ -967,7 +967,7 @@ export function useOperatorChatStream({
   }, [refresh, refreshAttention, refreshCards]);
 
   return {
-    characterTitle,
+    characterTitle: webCharacterName(status?.character) || characterTitle,
     turns,
     transient,
     nextCursor,

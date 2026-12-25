@@ -8,6 +8,7 @@ import {
   type SystemStatus,
 } from "@/shared/hooks/useAppSession";
 import { characterDisplayStore } from "@/shared/hooks/useCharacterDisplay";
+import { STUDIO_NAME, STUDIO_TAGLINE } from "@/shared/lib/branding";
 import { hasAnyUnsavedChanges } from "@/shared/lib/dirtyRegistry";
 import { emitNotice, errorMessage, subscribeWorkspaceIssues } from "@/shared/lib/errors";
 import styles from "@/shared/styles/workbench.module.css";
@@ -20,7 +21,7 @@ import {
   type ParsedRoute,
 } from "./navigation";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
-import { AquaBrandMark, Sidebar, SidebarToggleGlyph } from "./Sidebar";
+import { StudioBrandMark, Sidebar, SidebarToggleGlyph } from "./Sidebar";
 import { StatusFooter } from "./StatusFooter";
 import { SubNav } from "./SubNav";
 import {
@@ -297,7 +298,7 @@ export function AppShell({
 
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.title = `${PAGE_TITLES[route.page]} · Aqua Studio`;
+      document.title = `${PAGE_TITLES[route.page]} · ${STUDIO_NAME}`;
     }
   }, [route.page]);
 
@@ -418,9 +419,9 @@ export function AppShell({
           booting ? (
             <main id="login" className={styles.loginShell} aria-busy="true">
               <div className={styles.loginPanel}>
-                <AquaBrandMark />
-                <h1>Aqua Studio</h1>
-                <p className="muted">Aqua · Personal Agent · 正在连接…</p>
+                <StudioBrandMark />
+                <h1>{STUDIO_NAME}</h1>
+                <p className="muted">{STUDIO_TAGLINE} · 正在连接…</p>
               </div>
             </main>
           ) : (
