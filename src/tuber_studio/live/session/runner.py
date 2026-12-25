@@ -5,13 +5,15 @@ import json
 import logging
 import time
 from datetime import datetime
+from typing import get_args
 
 from ...core.live_plugins import LIVE_SOURCE_PROOF_KEY
-from ...core.models import Event, Reply
+from ...core.models import Animation, Emotion, Event, Reply
 from ...infra.inference.omni_speech import sentences
 from ...infra.inference.providers import public_error
 from ...persona.memory.daily import MemoryChanged
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM
+from ..media import approved_reaction_assets
 from ..replay.events import observe
 from .interaction import audience_reply
 from .poll_director import POLL_CUE_PLATFORM
@@ -292,7 +294,7 @@ class LiveSessionRunnerMixin:
         if self._wind_down.get("farewell_done"):
             await self._finalize_wind_down()
 
-    async def _execute_live_plugin_intent(self, intent) -> None:
+    async def _execute_live_plugin_intent(self, intent, *, silent=False) -> None:
         plugin_id = str(getattr(intent, "plugin_id", "") or "").strip()
         action = str(getattr(intent, "action", "") or "").strip()
         params = dict(getattr(intent, "params", None) or {})
@@ -305,7 +307,7 @@ class LiveSessionRunnerMixin:
         if plugin_id not in cfg.enabled_plugins:
             return
         spec = next((item for item in plugin.manifest.actions if item.action == action), None)
-        if spec is None or not spec.supports_live or spec.requires_confirmation:
+        if spec is None or not spec.supports_live or spec.requires_confirmation or silent and not spec.supports_silent:
             return
         key = (plugin_id, action)
         now_mono = time.monotonic()
@@ -314,7 +316,7 @@ class LiveSessionRunnerMixin:
             return
         before_scene = self.media.scene()
         try:
-            await self.plugin_registry.execute_plugin_action(self, plugin_id, action, params)
+            outcome = await self.plugin_registry.execute_plugin_action(self, plugin_id, action, params)
         except Exception:
             LOGGER.warning(
                 "执行直播 plugin_intent(%s.%s) 失败，已忽略并继续播报",
@@ -324,6 +326,8 @@ class LiveSessionRunnerMixin:
             )
             return
         self._plugin_intent_cooldowns[key] = time.monotonic()
+        if outcome.get("changed") is False:
+            return
         self.record_milestone("plugin_action", f"直播中执行 {plugin.manifest.name}:{spec.label}")
         after_scene = self.media.scene()
         if after_scene != before_scene:
@@ -410,13 +414,21 @@ class LiveSessionRunnerMixin:
                     )
                     if asset is None:
                         raise ValueError("指定的预录音效不存在")
+                    if event["platform"] == "live_reaction" and asset["id"] not in {
+                        item["asset_id"] for item in approved_reaction_assets(self.settings, character)
+                    }:
+                        raise ValueError("当前角色音效授权已变化")
                     if self.settings.data.get("commercial_mode"):
                         raise ValueError("当前原型预录资产未配置商业授权")
                     self.store.update_job(job_id, status="synthesizing")
                     audio = await self.runtime.voices.prerecorded(
                         asset["path"], asset.get("text", "预录音效")
                     )
-                    emotion, animation = "cheerful", "gift"
+                    meta = event.get("metadata") or {}
+                    emotion = meta.get("reaction_emotion", "idle")
+                    animation = meta.get("reaction_animation_id", "idle")
+                    emotion = emotion if emotion in get_args(Emotion) else "idle"
+                    animation = animation if animation in get_args(Animation) else "idle"
                 else:
                     self.store.update_job(job_id, status="generating")
                     meta = event.get("metadata") or {}
@@ -515,6 +527,8 @@ class LiveSessionRunnerMixin:
                             self.timings["llm_ms"] = round((time.perf_counter() - started) * 1000)
                         reply = audience_reply(self, character, event, reply)
                         if getattr(reply, "skip", False):
+                            if intent := getattr(reply, "plugin_intent", None):
+                                await self._execute_live_plugin_intent(intent, silent=True)
                             reason = str(getattr(reply, "reason", "") or "模型判断无需回复")[:120]
                             self.store.update_job(
                                 job_id,

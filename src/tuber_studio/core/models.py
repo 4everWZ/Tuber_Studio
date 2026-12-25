@@ -125,6 +125,7 @@ class LiveReply(Reply):
 class LiveSkipDecision(StrictModel):
     skip: Literal[True] = True
     reason: str = Field(min_length=1, max_length=120)
+    plugin_intent: LivePluginIntent | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PublicMentionRequest(StrictModel):

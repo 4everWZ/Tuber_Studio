@@ -44,7 +44,7 @@ from ..persona.characters.front_persona import front_identity
 from ..persona.characters.pets import PetAppearances
 from ..persona.context.delivery import comment_scope
 from ..persona.context.manager import ContextManager
-from ..persona.context.temporal import format_volatile_clock
+from ..persona.context.situation import read_situation, situation_text
 from ..persona.context.tools import build_default_tool_registry
 from ..persona.control_specs import always_on_activity_enabled
 from ..persona.memory.activity_state import AlwaysOnActivityService
@@ -708,7 +708,8 @@ class Runtime:
                 character["id"], scope="public" if mode == "live" else activity_scope,
                 account_id=activity_account, tz_name=tz_name,
             )
-        local_clock = format_volatile_clock(tz_name=tz_name)
+        situation = read_situation(getattr(self, "plugins", None), tz_name)
+        local_clock = situation["clock"]
         generation_identity = self.identity_snapshot(character, event.get("account_id"))
         if is_live_world_state:
             brain = getattr(self.live, "cognitive_brain", None)
@@ -743,6 +744,8 @@ class Runtime:
             messages = identity_messages(messages, generation_identity)
         else:
             extra = []
+            if calendar_text := situation_text(situation):
+                extra.append({"role": "user", "kind": "context", "content": calendar_text})
             if mode == "operator_chat" and (owner_text := owner_world.text_context()):
                 extra.append({"role": "user", "kind": "context", "content": owner_text})
             if unified_items:

@@ -34,7 +34,9 @@ def _supports_lookup_json(provider) -> bool:
 
 
 class LiveSessionBarrageMixin:
-    async def submit(self, event, *, online_snapshot=None, verified_account_id=None):
+    async def submit(self, event, *, online_snapshot=None, verified_account_id=None, internal=False):
+        if event.platform == "live_reaction" and not internal:
+            raise ValueError("角色音效反应仅由内部直播动作接入")
         if event.platform == HANDOFF_PLATFORM:
             raise ValueError("直播交接须从号主对话发起")
         if event.platform == PRIVATE_LIVE_VOICE_PLATFORM:
@@ -50,7 +52,7 @@ class LiveSessionBarrageMixin:
         self.submissions[key] = finished
         try:
             return await self._submit(
-                event, online_snapshot=online_snapshot, verified_account_id=verified_account_id
+                event, online_snapshot=online_snapshot, verified_account_id=verified_account_id, internal=internal
             )
         finally:
             self.submissions.pop(key, None)
@@ -60,6 +62,13 @@ class LiveSessionBarrageMixin:
         if event.platform == PRIVATE_LIVE_VOICE_PLATFORM:
             raise ValueError("号主语音桥须通过认证导播通道接入")
         session_id = self.session_id
+        initial_role = (self.runtime.character["id"], self.runtime.character["version"])
+        gift_event_id = None
+
+        def same_scope():
+            current = self.runtime.character
+            return session_id == self.session_id and (current["id"], current["version"]) == initial_role
+
         now = datetime.now(UTC)
         age = (now - event.timestamp).total_seconds()
         status, reason = "queued", None
@@ -81,6 +90,8 @@ class LiveSessionBarrageMixin:
             metadata.pop(LIVE_SOURCE_PROOF_KEY, None)
             metadata.pop("farewell_reason", None)
             metadata.pop("_live_entry_welcome", None)
+            metadata.pop("_first_viewer_chat", None)
+            metadata.pop("reaction_source", None)
             metadata.pop("_trusted_entry", None)
             metadata.pop("_live_poll_cue", None)
             metadata.pop("_duplex_priority", None)
@@ -95,7 +106,7 @@ class LiveSessionBarrageMixin:
         if event.platform == HANDOFF_PLATFORM and internal:
             metadata["_handoff_account"] = handoff_account
         original_type, original_text = event.type, event.text
-        if verified_account_id and event.platform == "bilibili":
+        if verified_account_id:
             metadata["_live_account"] = str(verified_account_id)
         if event.platform != HANDOFF_PLATFORM:
             account_id = metadata.get("_live_account", "")
@@ -157,6 +168,8 @@ class LiveSessionBarrageMixin:
                     return rejected
                 if not (entry_meta.get("allow_welcome") is True and self.state == "live" and not self.muted):
                     return {"id": None, "status": "recorded", "reason": rec["reason"], "entry": rec["entry"]}
+                if not self.presence.claim_entry_welcome(rec["entry"]):
+                    return {"id": None, "status": "recorded", "reason": "本场该身份已提供过入场问候机会", "entry": rec["entry"]}
                 welcome_text = str(event.text or f"{event.display_name}进入了直播间").strip()[:200]
                 event = event.model_copy(
                     update={
@@ -191,7 +204,8 @@ class LiveSessionBarrageMixin:
                 and (text := clean_barrage(event.text))
             ):
                 observe(self.runtime, "barrage", event, text)
-                self.presence.record_chat(event)
+                if self.presence.record_chat(event) and self.presence.claim_first_chat_welcome(event):
+                    event = event.model_copy(update={"metadata": event.metadata | {"_first_viewer_chat": True}})
                 self.recent_barrage.append({
                     "platform": event.platform,
                     "room_id": event.room_id,
@@ -271,48 +285,54 @@ class LiveSessionBarrageMixin:
                                             }
                                         )
                     elif event.type == "gift":
+                        if not same_scope():
+                            return {"id": None, "status": "filtered", "reason": "处理期间直播场次已切换"}
+                        # Claim the canonical input in durable storage before effects. Speech cooldown
+                        # must never replay or erase a distinct gift receipt, including after restart.
+                        gift_event_id, fresh = self.store.add_event(event, session_id, "processing_gift")
+                        if not fresh:
+                            return {"id": gift_event_id, "status": "duplicate", "reason": "重复礼物事件"}
+
+                        def effects_allowed():
+                            return same_scope() and self.state == "live"
+
                         gift_resolution = await self.gift_catalog.resolve_and_execute(
-                            self, event, registry=self.plugin_registry
+                            self, event, registry=self.plugin_registry, request_id=f"gift:{gift_event_id}",
+                            verify=effects_allowed,
                         )
-                        if self.presence.record_gift(
+                        meta_update = {**event.metadata, "gift_context": gift_resolution.model_dump()}
+                        event = event.model_copy(update={"metadata": meta_update})
+                        if same_scope() and self.presence.record_gift(
                             event,
                             gift_name=gift_resolution.gift_name,
                             coins=gift_resolution.coins,
                             count=gift_resolution.count,
                         ):
                             self.recent_gifts.append(
-                                {
-                                    "platform": event.platform,
-                                    "room_id": event.room_id,
-                                    "event_id": event.event_id,
-                                    "display_name": event.display_name,
-                                    "gift_name": gift_resolution.gift_name,
-                                    "coins": gift_resolution.coins,
-                                    "count": gift_resolution.count,
-                                    "meaning": gift_resolution.meaning,
-                                    "at": event.timestamp.timestamp(),
-                                }
+                                {"platform": event.platform, "room_id": event.room_id, "event_id": event.event_id,
+                                 "display_name": event.display_name, "gift_name": gift_resolution.gift_name,
+                                 "coins": gift_resolution.coins, "count": gift_resolution.count,
+                                 "meaning": gift_resolution.meaning, "at": event.timestamp.timestamp()}
                             )
-                        outcomes = await self.plugin_registry.dispatch_event(
-                            self, event, gift_resolution=gift_resolution
-                        )
-                        meta_update = {
-                            **event.metadata,
-                            "gift_context": gift_resolution.model_dump(),
-                        }
-                        if outcomes:
-                            meta_update["plugin_outcomes"] = [o.model_dump() for o in outcomes]
-                            for o in outcomes:
-                                if o.kind in LIVE_OUTCOMES and o.data:
-                                    meta_update[o.kind] = dict(o.data)
-                        event = event.model_copy(update={"metadata": meta_update})
+                        if effects_allowed() and not gift_resolution.blocked_reason:
+                            outcomes = await self.plugin_registry.dispatch_event(self, event, gift_resolution=gift_resolution, verify=effects_allowed)
+                            if same_scope() and outcomes:
+                                meta_update["plugin_outcomes"] = [o.model_dump() for o in outcomes]
+                                for o in outcomes:
+                                    if o.kind in LIVE_OUTCOMES and o.data:
+                                        meta_update[o.kind] = dict(o.data)
+                                event = event.model_copy(update={"metadata": meta_update})
                 elif event.type == "song" and "online_id" in event.metadata:
                     online_snapshot = await self.online_songs.selection(event.metadata["online_id"], event)
             except ValueError as error:
                 status, reason = "filtered", str(error)
         age = (datetime.now(UTC) - event.timestamp).total_seconds()
-        if session_id != self.session_id:
-            return {"id": None, "status": "filtered", "reason": "处理期间直播场次已切换"}
+        if not same_scope():
+            reason = "处理期间直播场次或角色已切换"
+            if gift_event_id is not None:
+                self.store.execute("UPDATE events SET payload=?,status='filtered',reason=? WHERE id=? AND session_id=?",
+                                   (event.model_dump_json(), reason, gift_event_id, session_id))
+            return {"id": gift_event_id, "status": "filtered", "reason": reason}
         if self.state == "stopped":
             status, reason = "filtered", "Mock会话未启动"
         elif self.state == "winding_down" and event.type in {"song", "sfx"} and not internal:
@@ -365,11 +385,17 @@ class LiveSessionBarrageMixin:
             event = event.model_copy(update={
                 "metadata": {**event.metadata, "_live_input": {"type": original_type, "text": original_text}},
             })
-        db_id, fresh = self.store.add_event(event, self.session_id, status, reason)
-        if not fresh:
-            return {"id": db_id, "status": "duplicate", "reason": "重复事件，不再入队"}
+        if gift_event_id is not None:
+            db_id = gift_event_id
+            self.store.execute("UPDATE events SET payload=?,status=?,reason=? WHERE id=? AND session_id=?",
+                               (event.model_dump_json(), status, reason, db_id, session_id))
+        else:
+            db_id, fresh = self.store.add_event(event, self.session_id, status, reason)
+            if not fresh:
+                return {"id": db_id, "status": "duplicate", "reason": "重复事件，不再入队"}
         if event.type == "disconnect" and self.state != "stopped":
             self.state, self.runtime.error = "degraded", reason
+            self.plugin_registry.cancel_scoped_actions()
             self.presence.on_disconnect()
             if hasattr(self, "arbiter"):
                 self.arbiter.clear_pending()

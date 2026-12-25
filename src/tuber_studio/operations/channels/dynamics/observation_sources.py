@@ -9,6 +9,7 @@ from typing import Any
 from ....core.observations import is_desktop_observation
 from ....infra.platforms.bilibili.dynamics import validate_text
 from ....infra.platforms.bilibili.urls import comment_href
+from ....persona.context.situation import read_situation
 from ....persona.memory.observations import ObservationLedger, SaliencyGate, observation_policy
 from ....persona.memory.recall import resolve_timezone
 from .materials import MaterialFilter
@@ -22,9 +23,8 @@ def calendar_sources(service, bound_ids, query, *, now=None):
     if bound_ids and not any(key.startswith("calendar:") for key in bound_ids):
         return []
     clock = now or datetime.now(UTC)
-    registry = plugins.get_registry("observation")
     result = []
-    for event in registry.calendar(clock, resolve_timezone(service)):
+    for event in read_situation(plugins, resolve_timezone(service), now=clock)["calendar_opportunities"]:
         key = f"calendar:{event['date']}:{event['id']}"
         if bound_ids and key not in bound_ids:
             continue

@@ -65,7 +65,8 @@ class LivePluginRegistry:
         self._plugins: dict[str, LivePlugin] = {}
         self._runtime_active_slots: dict[str, str] = {}
         self._last_rotation_at: float = time.monotonic()
-        self._action_receipts: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._action_receipts: dict[tuple, dict[str, Any]] = {}
+        self._scoped_actions: set[asyncio.Task] = set()
         self._isolation = PluginRegistry("live")
         self._source_validators = PluginRegistry("live")
         self._entry_sources = PluginRegistry("live")
@@ -449,7 +450,26 @@ class LivePluginRegistry:
             self._runtime_active_slots[slot] = pid
         return self.config()
 
+    def cancel_scoped_actions(self) -> None:
+        for task in tuple(self._scoped_actions):
+            task.cancel()
+
+    async def _in_scope(self, awaitable, verify):
+        if verify is None:
+            return await awaitable
+        task = asyncio.create_task(awaitable)
+        self._scoped_actions.add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if not verify():
+                raise ValueError("插件动作期间场次授权变化，结果待核对") from None
+            raise
+        finally:
+            self._scoped_actions.discard(task)
+
     def clear_runtime_slots(self) -> None:
+        self.cancel_scoped_actions()
         self._runtime_active_slots.clear()
 
     def list_plugins(self, host: LiveSessionHost | None = None) -> list[dict[str, Any]]:
@@ -689,6 +709,7 @@ class LivePluginRegistry:
         event: Any,
         *,
         gift_resolution: GiftResolution | None = None,
+        verify=None,
     ) -> list[PluginEventOutcome]:
         """Dispatch an incoming event across enabled plugins (active slot holders first)."""
         cfg = self.config()
@@ -707,14 +728,18 @@ class LivePluginRegistry:
         ordered_ids = active_priority + [pid for pid in enabled if pid not in active_priority]
         outcomes: list[PluginEventOutcome] = []
         for pid in ordered_ids:
+            if verify is not None and not verify():
+                break
             plugin = self._plugins[pid]
 
             async def _invoke_event(p=plugin):
                 return await _maybe_await(p.on_event(host, event, gift_resolution))
 
-            isolated = await self._isolation.arun_isolated(
+            isolated = await self._in_scope(self._isolation.arun_isolated(
                 pid, _invoke_event, timeout_seconds=15.0, mark_success=False
-            )
+            ), verify)
+            if verify is not None and not verify():
+                break
             if not isolated.ok:
                 LOGGER.warning("Live plugin %s on_event failed and isolated: %s", pid, isolated.error)
                 continue
@@ -780,10 +805,18 @@ class LivePluginRegistry:
         params: dict[str, Any] | None = None,
         *,
         request_id: str | None = None,
+        verify=None,
     ) -> dict[str, Any]:
         """Execute a declarative plugin action with optional idempotency request_id."""
+        def current_scope():
+            char = getattr(getattr(host, "runtime", None), "character", {}) or {}
+            return (getattr(host, "session_id", None), char.get("id"), char.get("version"))
+
+        scope = current_scope()
+        if verify is not None and not verify():
+            raise ValueError("插件动作场次或授权已变化")
         if request_id:
-            cache_key = (plugin_id, action, request_id)
+            cache_key = (*scope, plugin_id, action, request_id)
             if cache_key in self._action_receipts:
                 return deepcopy(self._action_receipts[cache_key])
 
@@ -810,10 +843,9 @@ class LivePluginRegistry:
                         )
 
         try:
-            result = await asyncio.wait_for(
-                _maybe_await(plugin.execute_action(host, action, dict(params or {}))),
-                timeout=15.0,
-            )
+            result = await self._in_scope(asyncio.wait_for(
+                _maybe_await(plugin.execute_action(host, action, dict(params or {}))), timeout=15.0,
+            ), verify)
         except ValueError:
             raise
         except Exception as exc:
@@ -824,12 +856,20 @@ class LivePluginRegistry:
                 last_error=f"{type(exc).__name__}: {exc}",
             )
             raise
+        if current_scope() != scope or verify is not None and not verify():
+            raise ValueError("插件动作期间场次或授权变化，结果待核对，未登记成功回执")
         payload = dict(result or {})
         director = getattr(host, "poll_director", None)
         if (
             director is not None
             and getattr(plugin, "emits_action_receipt", True)
             and action not in stopping_actions
+            and bool(payload)
+            and payload.get("changed") is not False
+            and payload.get("executed") is not False
+            and payload.get("ok") is not False
+            and not payload.get("error")
+            and payload.get("status") not in {"failed", "blocked", "rejected", "uncertain"}
             and hasattr(director, "record_action_receipt")
         ):
             receipt = director.record_action_receipt(
@@ -842,7 +882,7 @@ class LivePluginRegistry:
         if request_id:
             if len(self._action_receipts) >= 256:
                 self._action_receipts.pop(next(iter(self._action_receipts)))
-            self._action_receipts[(plugin_id, action, request_id)] = deepcopy(payload)
+            self._action_receipts[cache_key] = deepcopy(payload)
         return payload
 
     def has_blocking_tasks(self, host: LiveSessionHost) -> list[dict[str, Any]]:
@@ -903,7 +943,11 @@ class LivePluginRegistry:
                 continue
             man = plugin.manifest
             active = bool(self._call_sync_isolated(pid, plugin.is_active, host, default=False)) if host is not None else False
+            available = getattr(plugin, "available_actions", None)
+            offered = self._call_sync_isolated(pid, available, host, default=()) if host is not None and callable(available) else None
             for spec in man.actions:
+                if offered is not None and spec.action not in offered:
+                    continue
                 actions.append(
                     {
                         "plugin_id": man.id,

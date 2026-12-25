@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import Field
+
 from ...core.live_plugins import (
     GiftResolution,
     LiveSessionHost,
@@ -11,6 +13,15 @@ from ...core.live_plugins import (
     PluginEventOutcome,
     PluginManifest,
 )
+from ...core.models import Animation, Emotion, Event, StrictModel, content_hash
+from ...persona.memory.live_receipts import HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM
+from ..media import approved_reaction_assets
+
+
+class MediaReactionRequest(StrictModel):
+    asset_id: str = Field(min_length=1, max_length=100)
+    emotion: Emotion = "idle"
+    animation_id: Animation = "idle"
 
 
 def _event_field(event: Any, key: str, default: Any = "") -> Any:
@@ -32,6 +43,9 @@ class AmbientChatPlugin:
         graceful_boundary="immediate",
         default_enabled=True,
         default_layout="chat",
+        actions=[PluginActionSpec(action="play_reaction", label="播放本角色授权的短音效反应",
+                                  supports_silent=True, params_schema=MediaReactionRequest.model_json_schema(),
+                                  description="仅依据当前真实直播事件和已授权音效语义可选。提交即入队，实际播放以媒体回执为准。")],
     )
 
     def status(self, host: LiveSessionHost) -> dict[str, Any]:
@@ -60,16 +74,54 @@ class AmbientChatPlugin:
     async def on_tick(self, host: LiveSessionHost, *, now: float | None = None) -> dict[str, Any] | None:
         return None
 
-    async def execute_action(
-        self,
-        host: LiveSessionHost,
-        action: str,
-        params: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        raise ValueError(f"弹幕闲聊能力不支持动作: {action}")
+    @staticmethod
+    def _reaction_source(host):
+        if host.state != "live" or not getattr(host, "current_id", None) or not host.session_id:
+            return None
+        job = host.store.job(host.current_id)
+        char = host.runtime.character
+        if (not job or job["session_id"] != host.session_id or job["character_id"] != char["id"]
+                or job["character_version"] != char["version"]):
+            return None
+        source = host.store.event(job["event_id"])["payload"]
+        if source["type"] not in {"chat", "gift", "activity"} or source["platform"] in {
+            HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM, "live_reaction",
+        }:
+            return None
+        return source
 
-    def prompt_context(self, host: LiveSessionHost, event: Any = None) -> dict[str, Any] | None:
-        return None
+    def available_actions(self, host):
+        return ["play_reaction"] if self._reaction_source(host) and approved_reaction_assets(host.settings, host.runtime.character) else []
+
+    async def execute_action(self, host, action, params=None):
+        if action != "play_reaction":
+            raise ValueError(f"弹幕闲聊能力不支持动作: {action}")
+        request = MediaReactionRequest.model_validate(params or {})
+        source = self._reaction_source(host)
+        candidates = approved_reaction_assets(host.settings, host.runtime.character)
+        if source is None or request.asset_id not in {a["asset_id"] for a in candidates}:
+            raise ValueError("缺少本场真实互动来源或已授权角色音效")
+        identity = content_hash([host.session_id, source["platform"], source["room_id"], source["event_id"]])
+        event = Event(type="sfx", platform="live_reaction", room_id=host.session_id,
+                      event_id="reaction:" + identity, display_name="现场音效",
+                      metadata={"asset_id": request.asset_id, "reaction_emotion": request.emotion,
+                                "reaction_animation_id": request.animation_id,
+                                "reaction_source": {k: source[k] for k in ("platform", "room_id", "event_id")}})
+        result = await host.submit(event, internal=True)
+        if result.get("status") == "duplicate":
+            return {"changed": False, "summary": "原互动已提交过音效反应"}
+        if result.get("status") != "queued" or not result.get("job_id"):
+            raise ValueError("音效反应未入队")
+        return {"changed": True, "status": "enqueued", "job_id": result["job_id"], "asset_id": request.asset_id,
+                "summary": "本角色授权音效反应已排队，待实际播放回执"}
+
+    def prompt_context(self, host, event=None):
+        if not self._reaction_source(host):
+            return None
+        assets = approved_reaction_assets(host.settings, host.runtime.character)
+        if not assets:
+            return None
+        return {"reaction_assets": assets, "hint": "自由选择是否使用短音效反应，依据当前真实事件与情绪；不按事件名称强制配音，不把排队当播完。"}
 
 
 class SongPartyPlugin:

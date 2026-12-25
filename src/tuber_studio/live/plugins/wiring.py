@@ -15,6 +15,7 @@ from .builtin_program import LiveProgramPlugin
 from .builtin_shows import DrawAndGuessPlugin, RoastRadioPlugin, TurtleSoupPlugin
 from .entry_sources import build_builtin_entry_source_plugins
 from .registry import LivePluginRegistry
+from .situational_stage import SituationalStagePlugin
 
 
 def register_builtin_live_plugins(
@@ -29,6 +30,7 @@ def register_builtin_live_plugins(
         TurtleSoupPlugin(),
         RoastRadioPlugin(),
         AmbientChatPlugin(),
+        SituationalStagePlugin(),
         LiveProgramPlugin(),
         SongPartyPlugin(),
         OvertimePlugin(),

@@ -45,6 +45,7 @@ def build_live_world_state_messages(
     system_content = SYSTEM_RULES + json.dumps(expressive_persona(character), ensure_ascii=False)
     scene_rules = [
         "当前交流场景：直播弹幕",
+        "当前日期与日历机会可作为自然聊天、自由角色叙事或临时舞台装点的素材，不必每轮强调。只在本轮可信入场或确实第一次互动时按已证实的熟悉度适当地问候，不凭同名、一次礼物或图像猜旧朋友。不把计划/图片描述说成已执行的舞台动作。",
         *situation_evidence_boundaries(character),
         (
             "若上下文包含 gift_context（礼物名称、数量、价值、含义及已执行的效果状态/摘要）或 live_outcome，"

@@ -620,9 +620,14 @@ class LiveFacade:
         *,
         request_id: str | None = None,
     ) -> dict:
-        return await self._session.plugin_registry.execute_plugin_action(
+        before = self._session.media.scene()
+        receipt = await self._session.plugin_registry.execute_plugin_action(
             self._session, plugin_id, action, params, request_id=request_id
         )
+        after = self._session.media.scene()
+        if after != before:
+            receipt = receipt | {"overlay_accepted": await self._session.send_overlay({"type": "scene", "scene": after})}
+        return receipt
 
     def available_chat_games(self) -> list[dict]:
         return self._session.plugin_registry.available_chat_games(self._session)

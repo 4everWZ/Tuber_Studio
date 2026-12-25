@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import re
+import time
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any, Literal
@@ -39,6 +40,24 @@ class Scene(StrictModel):
     title: str = Field(default="直播间舞台", max_length=80)
     background: Literal["aqua_journal", "ocean", "transparent"] = "aqua_journal"
     items: list[SceneItem] = Field(min_length=1, max_length=32)
+
+
+def approved_reaction_assets(settings, character):
+    """Only deliberately marked, described role assets are available to autonomous playback."""
+    if settings.data.get("commercial_mode"):
+        return []
+    candidates = []
+    for item in settings.assets(character):
+        path = str(item.get("path") or "")
+        description = str(item.get("reaction_description") or "").strip()
+        if item.get("live_reaction") is not True or not path.lower().endswith(".wav") or not description or not item.get("id"):
+            continue
+        try:
+            if settings.asset_path(path).is_file():
+                candidates.append({"asset_id": item["id"], "description": description[:240]})
+        except (OSError, ValueError):
+            continue
+    return candidates[:32]
 
 
 class MusicSettings(StrictModel):
@@ -169,6 +188,7 @@ class LiveMedia:
     ):
         self.settings, self.store = settings, store
         self._override_provider = override_provider
+        self._situation_decoration: dict | None = None
         self.directory = settings.runtime / "music"
         if self.directory.is_symlink():
             raise ValueError("音乐目录不能使用链接")
@@ -263,6 +283,11 @@ class LiveMedia:
 
     def save_scene_for(self, layout: str, value) -> dict:
         target = _normalize_layout(layout)
+        # Editor saves never make a temporary scene item permanent.
+        if isinstance(value, dict) and self._situation_decoration:
+            identity = self._situation_decoration["item_id"]
+            if not any(item["id"] == identity for item in self.scene_for(target)["items"]):
+                value = value | {"items": [item for item in value.get("items", []) if item["id"] != identity]}
         scene = _validate_scene_dict(value)
         profiles = self._profiles()
         profiles[target] = scene
@@ -288,19 +313,56 @@ class LiveMedia:
         target = _normalize_layout(layout) if layout is not None else self.base_layout_state()["active_layout"]
         return deepcopy(self.scene_for(target))
 
-    def scene(self, layout: str | None = None):
+    def scene(self, layout: str | None = None, *, include_temporary=True):
         target = _normalize_layout(layout) if layout is not None else self.layout_state()["active_layout"]
         base = deepcopy(self.scene_for(target))
         scene_ov = self._overrides().get("scene")
-        if not isinstance(scene_ov, dict):
-            return base
-        patch = {k: v for k, v in scene_ov.items() if k in {"background", "title", "width", "height"}}
-        if not patch:
-            return base
-        try:
-            return Scene.model_validate(base | patch).model_dump()
-        except Exception:
-            return base
+        if isinstance(scene_ov, dict):
+            patch = {k: v for k, v in scene_ov.items() if k in {"background", "title", "width", "height"}}
+            if patch:
+                try:
+                    base = Scene.model_validate(base | patch).model_dump()
+                except ValueError:
+                    pass
+        decoration = self._situation_decoration
+        if include_temporary and decoration and decoration["expires_at"] > time.time() and target == self.layout_state()["active_layout"]:
+            item = self._decoration_item(base, decoration["item_id"], decoration["text"])
+            if item is not None:
+                base["items"].append(item)
+        return base
+
+    @staticmethod
+    def _decoration_item(scene, identity, text):
+        """Fit a small existing decoration component in real free space, never cover owned items."""
+        if len(scene["items"]) >= 32 or any(item["id"] == identity for item in scene["items"]):
+            return None
+        width, height = min(320, scene["width"] // 3), 56
+        pad = 16
+        for y in (scene["height"] - height - pad, pad):
+            for x in (scene["width"] - width - pad, pad):
+                if any(item["visible"] and x < item["x"] + item["width"] and x + width > item["x"]
+                       and y < item["y"] + item["height"] and y + height > item["y"] for item in scene["items"]):
+                    continue
+                return SceneItem(id=identity, kind="decoration", x=x, y=y, width=width,
+                                 height=height, z=90, locked=True, text=text).model_dump()
+        return None
+
+    def situational_decoration(self):
+        return deepcopy(self._situation_decoration)
+
+    def set_situational_decoration(self, *, scope, opportunity, text, expires_at):
+        identity = "session_situation_decoration"
+        item = self._decoration_item(self.scene(include_temporary=False), identity, text)
+        if item is None or expires_at <= time.time():
+            raise ValueError("当前舞台无可用装饰位置或情境已过期")
+        self._situation_decoration = {"item_id": identity, "scope": scope, "opportunity": opportunity,
+                                      "text": text, "expires_at": expires_at}
+        return item
+
+    def clear_situational_decoration(self):
+        changed = self._situation_decoration is not None
+        self._situation_decoration = None
+        return changed
 
     def save_scene(self, value, layout: str | None = None):
         target = _normalize_layout(layout) if layout is not None else self.layout_state()["active_layout"]

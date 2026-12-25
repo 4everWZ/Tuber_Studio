@@ -34,6 +34,7 @@ class PluginActionSpec(StrictModel):
     params_schema: dict[str, Any] = Field(default_factory=dict)
     supports_chat: bool = True
     supports_live: bool = True
+    supports_silent: bool = False
     requires_confirmation: bool = False
 
 

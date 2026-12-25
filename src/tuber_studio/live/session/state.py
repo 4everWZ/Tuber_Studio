@@ -14,6 +14,7 @@ from uuid import uuid4
 from ...core.control_plane import merge_effective_dict
 from ...core.store import character_card
 from ...persona.characters.performance import performance
+from ...persona.context.situation import read_situation
 from ...persona.memory.live_receipts import (
     HANDOFF_PLATFORM,
     private_live_event_sql,
@@ -202,6 +203,7 @@ class LiveSessionState:
         }
 
     def _clear_session_world_state(self) -> None:
+        self.plugin_registry.cancel_scoped_actions()
         self.session_milestones.clear()
         self._completed_spoken_turns = 0
         self._plugin_intent_cooldowns.clear()
@@ -210,6 +212,7 @@ class LiveSessionState:
         self._runner_live_decisions = False
         self.interrupted_spoken = None
         self.presence.reset(None)
+        self.media.clear_situational_decoration()
         self.poll_director.reset()
         self.cognitive_brain.invalidate()
         if hasattr(self, "arbiter"):
@@ -412,6 +415,7 @@ class LiveSessionState:
         projected = {
             "session_id": self.session_id,
             "state": self.state,
+            "situation": read_situation(getattr(self.runtime, "plugins", None), self.timezone()),
             "muted": bool(self.muted),
             "owner_present": owner_present,
             "plugins": plugins_snap,
@@ -467,6 +471,13 @@ class LiveSessionState:
                 display_name=str(event.get("display_name") or ""),
                 relationship_view=rel_view,
                 impression=impression,
+            )
+        if viewer := projected.get("current_viewer"):
+            # Entry claims refer only to the exact verified, still-recent source.
+            viewer["greeting_opportunity"] = (
+                "verified_entry" if meta.get("_live_entry_welcome") and viewer["can_claim_just_entered"]
+                and viewer["entry_event_id"] == event.get("event_id") else
+                "first_chat" if meta.get("_first_viewer_chat") else "ordinary"
             )
         if self.game_livestream.is_active():
             game_snap = self.game_livestream.planner.get_snapshot(self.game_livestream.active_game_id)
@@ -686,6 +697,7 @@ class LiveSessionState:
             now_ts = time.time()
             deadline = (now_ts + timeout_min * 60.0) if timeout_min > 0 else None
             self.state = "winding_down"
+            self.plugin_registry.cancel_scoped_actions()
             if self.rundown.active and not self.rundown.paused:
                 self.rundown.pause()
             if self.idle_unplayed() or self.poll_cue_unplayed():
@@ -742,6 +754,7 @@ class LiveSessionState:
         elif action == "pause":
             if self.state not in {"stopped", "winding_down"}:
                 self.state = "paused"
+                self.plugin_registry.cancel_scoped_actions()
                 if self.rundown.active and not self.rundown.paused:
                     self.rundown.pause()
                 if self.idle_unplayed() or self.poll_cue_unplayed():
@@ -812,6 +825,7 @@ class LiveSessionState:
         self.cognitive_brain.invalidate()
         if previous_state == "live":
             self.state = "paused"
+            self.plugin_registry.cancel_scoped_actions()
         try:
             self.clear_queue("角色切换")
             await self.cancel_current("角色切换")

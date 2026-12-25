@@ -248,13 +248,19 @@ class LiveLookup:
             )
         schema = _inline_json_schema_defs(schema)
         choices[0] = schema
+        silent_actions = {(item["plugin_id"], item["action"]) for item in filtered_actions if item.get("supports_silent")}
+        skip_schema = SKIP_DECISION_SCHEMA
+        if silent_actions:
+            skip_schema = _inline_json_schema_defs(LiveSkipDecision.model_json_schema())
         if allow_skip:
-            choices.append(SKIP_DECISION_SCHEMA)
+            choices.append(skip_schema)
             instructions.append(
                 "如有需要用 interaction 标记主题和未结事项，pending 指还需要跟进，resolved 仅指本次明确解决的旧问题。"
                 "结合当下话题、关系与表达欲判断。对方在和别人说话、仅仅附和时无需插话。留意未答的问题、约定、新发现与情绪变化。"
                 '如果当前弹幕无需口播回复（如刷屏或应保持沉默），可选 {"skip":true,"reason":"简短原因"}。'
             )
+        if allow_skip and silent_actions:
+            instructions.append("无需口播时，可选择 skip=true 并附带支持静默的 plugin_intent，例如实际可用的短音效反应；未完成的动作不能宣称已完成。")
         extra_tools = []
         for item in plugin_tools or ():
             if isinstance(item, dict) and isinstance(item.get("schema"), dict):
@@ -290,7 +296,7 @@ class LiveLookup:
                 plugin_tools=extra_tools,
                 session_recall_reader=session_recall_reader,
             )
-            second_schema = {"type": "object", "oneOf": [schema, SKIP_DECISION_SCHEMA]} if allow_skip else schema
+            second_schema = {"type": "object", "oneOf": [schema, skip_schema]} if allow_skip else schema
             request = await generate(
                 [*messages, {
                     "role": "user",
@@ -303,7 +309,10 @@ class LiveLookup:
                 max_tokens=maximum,
             )
         if allow_skip and isinstance(request, dict) and request.get("skip") is True:
-            return LiveSkipDecision.model_validate(request)
+            decision = LiveSkipDecision.model_validate(request)
+            if decision.plugin_intent and (decision.plugin_intent.plugin_id, decision.plugin_intent.action) not in silent_actions:
+                raise ValueError("所选动作未获准作为静默反应")
+            return decision
         reply = reply_model.model_validate(request)
         if any(reference != event_id for reference in reply.reply_to):
             raise ValueError("模型引用了其他事件")

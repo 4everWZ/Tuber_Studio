@@ -71,6 +71,7 @@ class LivePresenceLedger:
         self._entry_resolver: LiveEntryResolver | None = entry_resolver
         self._host_provider: Callable[[], Any] | None = host_provider
         self._seen_sources: OrderedDict[tuple[str, str, str, str], float] = OrderedDict()
+        self._welcome_offered: set[tuple[str, str, str]] = set()
         self._trusted_entries: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
         self._recent_entries: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_ENTRIES)
         self._viewers: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
@@ -114,6 +115,7 @@ class LivePresenceLedger:
         self.disconnected_at = None
         self._seen_sources.clear()
         self._trusted_entries.clear()
+        self._welcome_offered.clear()
         self._recent_entries.clear()
         self._viewers.clear()
         self._gift_totals.clear()
@@ -260,6 +262,24 @@ class LivePresenceLedger:
         self._recent_entries.append(record)
         self._ensure_viewer(platform, room_id, uid, display_name, entered_at)
         return {"status": "recorded", "reason": "可信入场已记录", "entry": dict(record)}
+
+    def claim_entry_welcome(self, entry: dict[str, Any]) -> bool:
+        """Offer at most one welcome decision per trusted identity in the current room/session."""
+        if not entry.get("trusted") or entry.get("session_id") != self.session_id:
+            return False
+        return self._claim_welcome((entry["platform"], entry["room_id"], entry["uid"]))
+
+    def _claim_welcome(self, key: tuple[str, str, str]) -> bool:
+        if key in self._welcome_offered or len(self._welcome_offered) >= MAX_TRACKED_VIEWERS:
+            return False
+        self._welcome_offered.add(key)
+        return True
+
+    def claim_first_chat_welcome(self, event: Any) -> bool:
+        """A real first message can invite a greeting, independently of entry evidence."""
+        uid = str(_event_field(event, "platform_user_id", "") or "").strip()
+        key = (str(_event_field(event, "platform", "")), str(_event_field(event, "room_id", "")), uid)
+        return bool(uid and self._viewers.get(key, {}).get("chat_count") == 1 and self._claim_welcome(key))
 
     def record_chat(self, event: Any, *, now: float | None = None) -> bool:
         """Record an admitted in-session chat interaction without fabricating entry status."""
@@ -471,6 +491,8 @@ class LivePresenceLedger:
             "familiarity_faded": fam_faded,
             "distinct_sessions_seen": distinct_sessions,
             "verified_shared_experiences": experiences,
+            "known_viewer": bool(clean_uid and (experiences or (distinct_sessions >= 2 and fam_band == "familiar" and not fam_faded))),
+            "welcome_already_offered": bool(key and key in self._welcome_offered),
             "boundaries": {
                 "entry": "已收到可信入场事件" if trusted_entry else "未收到可信入场事件，不得声称对方刚进场",
                 "leaderboard": "礼物榜单仅统计本场已核验记录，不可冒充平台总榜",

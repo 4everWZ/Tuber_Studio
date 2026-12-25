@@ -14,7 +14,7 @@ from ...core.models import content_hash
 from ...core.store import dump
 from ...core.turns import model_request_guard
 from ...persona.characters.embodiment import visual_self_anchor_enabled
-from ...persona.context.temporal import format_volatile_clock
+from ...persona.context.situation import read_situation, situation_text
 from ...persona.control_specs import effective_scene_mode
 from ...persona.memory.relationships import DEFAULT_OWNER_TIER
 from ...persona.runtime import PersonaPromptCompiler, match_active_lore, normalize_scene_mode
@@ -260,7 +260,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
     if world.audit:
         audit = (audit or {}) | world.audit
         streamable = False
-    local_clock = "" if data.temporary else format_volatile_clock(tz_name=tz_name)
+    situation = read_situation(getattr(runtime, "plugins", None), tz_name) if not data.temporary else {}
+    local_clock = situation.get("clock", "")
     visual_anchor_blocks: list[dict] = []
     embodiment = getattr(runtime, "embodiment", None)
     if (
@@ -297,6 +298,8 @@ async def generate_chat_reply(context: ChatContext, char, account, request_id, d
         compiler=compiler,
         include_directive=False,
     )
+    if calendar_text := situation_text(situation):
+        prefix.append({"role": "user", "content": calendar_text})
     if fictional_life:
         prefix.append({"role": "user", "content": "【角色故事里的虚构日常】\n" + dump(fictional_life)})
     if discussed_facts is not None:
