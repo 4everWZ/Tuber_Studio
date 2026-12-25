@@ -36,6 +36,9 @@ from .validation import endpoint
 Emotion = Literal["idle", "cheerful", "angry", "shy", "confused", "excited"]
 Animation = Literal["idle", "talk", "talk_happy", "angry", "shy", "confused", "gift"]
 
+# Media playback can be completed without a generated conversational utterance.
+NON_SPEECH_LIVE_TYPES = ("song", "sfx")
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)

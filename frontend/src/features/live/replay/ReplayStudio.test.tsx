@@ -45,7 +45,7 @@ function fixture(): ReplayStatus {
   };
 }
 
-function setup(showSpace = false) {
+function setup(showSpace = false, includeMedia = false) {
   const state = fixture();
   const writes: { url: string; body: unknown }[] = [];
   let failure = "";
@@ -90,7 +90,13 @@ function setup(showSpace = false) {
         return Response.json({ job: { id: "video_clip" } });
       }
     }
-    return Response.json(state);
+    return Response.json(includeMedia ? {
+      ...state,
+      recordings: state.recordings.map((item) => ({
+        ...item,
+        events: [...item.events, { kind: "media", at_ms: 7100, speaker: "", text: "音效：短反应", emotion: "" }],
+      })),
+    } : state);
   });
   vi.stubGlobal("fetch", fetcher);
   const result = render(<ReplayStudio showSpace={showSpace} />);
@@ -104,6 +110,15 @@ afterEach(() => {
 });
 
 describe("录播与高光", () => {
+  it("labels confirmed non-verbal media distinctly from existing spoken lines", async () => {
+    const user = userEvent.setup();
+    setup(false, true);
+    await user.click(await screen.findByRole("button", { name: "查看并调整" }));
+    expect(await screen.findByText("媒体播放")).toBeInTheDocument();
+    expect(screen.getByText("音效：短反应")).toBeInTheDocument();
+    expect(screen.getAllByText("已播台词").length).toBeGreaterThan(0);
+  });
+
   it("creates an editable video from the saved highlight using the registered clip ID", async () => {
     const user = userEvent.setup();
     const { writes } = setup();

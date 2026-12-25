@@ -6,8 +6,8 @@ import { ClipEditor } from "./ClipEditor";
 import type { ReplayActions } from "./useReplay";
 import css from "./Replay.module.css";
 
-const kinds: Record<EventItem["kind"], string> = {
-  barrage: "弹幕", speech: "已播台词", emotion: "情绪", gap: "缺段",
+const kinds = {
+  barrage: "弹幕", speech: "已播台词", emotion: "情绪", gap: "缺段", media: "媒体播放",
 };
 
 function eventAt(events: EventItem[], ms: number) {

@@ -7,7 +7,7 @@ import secrets
 import time
 from uuid import uuid4
 
-from ...core.models import Event
+from ...core.models import NON_SPEECH_LIVE_TYPES, Event
 from ...core.store import dump
 from ...persona.memory.live_receipts import PRIVATE_LIVE_VOICE_PLATFORM, spoken_episode
 from ..media import inspect_wav
@@ -257,7 +257,12 @@ class LiveSessionHandoffMixin:
                 self.record_milestone("song_complete", f"播放完成《{title}》")
                 if hasattr(self, "poll_director"):
                     self.poll_director.record_playback_receipt(job["id"], event_type="song", summary=str(title))
-            elif event["type"] != "idle" and event["platform"] not in {HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM}:
+            elif event["type"] == "sfx":
+                label = str(spoken or meta.get("asset_id") or "音效").strip()[:120]
+                self.record_milestone("sfx_complete", f"音效播放完成：{label}")
+            elif event["type"] not in (*NON_SPEECH_LIVE_TYPES, "idle") and event["platform"] not in {
+                HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM,
+            }:
                 if account_id := meta.get("_live_account"):
                     event["account_id"] = account_id
                 confirm_audience_reply(self, character, event)

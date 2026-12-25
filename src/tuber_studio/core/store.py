@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from .models import Character, canonical_voice_id
+from .models import NON_SPEECH_LIVE_TYPES, Character, canonical_voice_id
 
 logger = logging.getLogger(__name__)
 DELETED_CHARACTER = "角色工作室删除"
@@ -646,7 +646,7 @@ class Store(StoreConnection):
                 (spoken_text, time.time(), job_id),
             )
             self.db.execute("UPDATE events SET status='completed' WHERE id=?", (event["id"],))
-            if event["payload"]["type"] in {"song", "idle"}:
+            if event["payload"]["type"] in (*NON_SPEECH_LIVE_TYPES, "idle"):
                 return True
             self.db.execute(
                 "INSERT OR IGNORE INTO conversations(session_id,character_id,user_id,event_text,"

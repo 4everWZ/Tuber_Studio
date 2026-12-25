@@ -1,6 +1,6 @@
 """Operator-only views of the current room and its playback history."""
 
-from ..persona.memory.live_receipts import private_live_event_sql
+from ..persona.memory.live_receipts import non_speech_live_event_sql, private_live_event_sql
 
 
 def room_feed(live):
@@ -37,7 +37,7 @@ def room_feed(live):
             (live.current_id,),
         )
     last_spoken = store.one(
-        projection + "AND j.status='completed' AND json_extract(e.payload,'$.type') <> 'song' "
+        projection + f"AND j.status='completed' AND NOT ({non_speech_live_event_sql('e.payload')}) "
         "ORDER BY j.updated_at DESC LIMIT 1",
         (live.session_id,),
     )
