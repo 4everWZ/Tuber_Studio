@@ -5,7 +5,9 @@ import asyncio
 import hashlib
 import io
 import math
+import tempfile
 import wave
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +16,9 @@ from tuber_studio.app import create_app
 from tuber_studio.core.models import Event, Reply
 from tuber_studio.infra.inference.providers import Audio
 from tuber_studio.live.media import default_scene, inspect_wav
+from tuber_studio.live.replay.models import ReplayPolicy, ReplayUpdate
 from tuber_studio.live.studio import room_feed
+from tuber_studio.persona.memory.live_receipts import public_playback_sql, spoken_episode
 
 
 def pcm(seconds=0.4, silence=False):
@@ -133,6 +137,9 @@ async def test_song_is_real_playback_and_never_enters_dialogue_memory(runtime, s
     player = Player()
     owner = await runtime.live.attach_overlay(player)
     await runtime.control("start")
+    archive = runtime.replays
+    archive.configure(ReplayUpdate(revision=archive.status().revision, policy=ReplayPolicy(enabled=True)))
+    recording = archive.begin(runtime.live.session_id).recording_id
     result = await runtime.submit(Event(type="song", text=song["title"]))
     await wait_for(lambda: any(m["type"] == "play" for m in player.messages))
     message = next(m for m in player.messages if m["type"] == "play")
@@ -155,6 +162,84 @@ async def test_song_is_real_playback_and_never_enters_dialogue_memory(runtime, s
     assert store.job(result["job_id"])["status"] == "completed"
     assert not store.all("SELECT * FROM conversations")
     assert not store.all("SELECT * FROM context_windows")
+    events = archive.recording_view(archive.record(recording)).events
+    assert [e.kind for e in events if e.kind != "emotion"] == ["media"]
+    assert song["title"] in next(e.text for e in events if e.kind == "media")
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
+async def test_reaction_sfx_actual_media_receipt_never_becomes_speech(runtime, store, monkeypatch, outcome):
+    player = Player()
+    owner = await runtime.live.attach_overlay(player)
+    await runtime.control("start")
+    archive = runtime.replays
+    archive.configure(ReplayUpdate(revision=archive.status().revision, policy=ReplayPolicy(enabled=True)))
+    recording = archive.begin(runtime.live.session_id).recording_id
+    char_id = runtime.character["id"]
+    base_assets = runtime.settings.assets
+    label = "测试短反应音"
+    data = pcm(0.25)
+    with tempfile.TemporaryDirectory(dir=runtime.settings.root / "assets") as directory:
+        path = Path(directory) / "reaction.wav"
+        path.write_bytes(data)
+        relative = path.relative_to(runtime.settings.root).as_posix()
+
+        def assets(character=None):
+            existing = base_assets(character)
+            if (character or {}).get("id") == char_id:
+                return existing + [{"id": "reaction_fixture", "path": relative, "text": label}]
+            return existing
+
+        monkeypatch.setattr(runtime.settings, "assets", assets)
+        event = Event(type="sfx", text="短反应", metadata={"asset_id": "reaction_fixture"})
+        result = await runtime.submit(event)
+        job_id = result["job_id"]
+        await wait_for(lambda: any(m.get("job_id") == job_id and m["type"] == "play" for m in player.messages))
+        play = next(m for m in player.messages if m.get("job_id") == job_id and m["type"] == "play")
+        assert play["text"] == label
+        assert (runtime.settings.audio / Path(play["audio_ref"]).name).read_bytes() == data
+        ack = {"job_id": job_id, "playback_token": play["playback_token"]}
+        assert not await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+        assert await runtime.live.acknowledge(owner, ack | {"type": "started"})
+        assert not store.all("SELECT * FROM replay_events WHERE recording_id=? AND kind='media'", (recording,))
+        # Starting media is not a completed receipt.
+        if outcome == "completed":
+            assert await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+        elif outcome == "failed":
+            assert await runtime.live.acknowledge(owner, ack | {"type": "failed"})
+        else:
+            await runtime.live.cancel_current()
+        assert not await runtime.live.acknowledge(owner, ack | {"type": "ended"})
+    assert store.job(job_id)["status"] == outcome
+    assert store.event(result["id"])["status"] == outcome
+    assert not store.all("SELECT * FROM conversations")
+    assert not store.all("SELECT * FROM context_windows")
+    assert runtime.live._completed_spoken_turns == 0
+    assert room_feed(runtime.live)["last_spoken"] is None
+    assert not store.all(
+        f"SELECT j.id FROM jobs j JOIN events e ON e.id=j.event_id WHERE {public_playback_sql()}"
+    )
+    assert not runtime.episodic_fts.search(label, scope="public", source_kinds=["live_spoken_episode"])
+    assert spoken_episode(
+        job_id=job_id, session_id=runtime.live.session_id, character_id=char_id,
+        event=event.model_dump(), spoken=label, check={}, occurred_at=0,
+    ) is None
+    with pytest.raises(ValueError, match="媒体播放回执"):
+        runtime.episodic_fts.index_entry(
+            source_kind="live_spoken_episode", source_key=job_id, content=label, scope="public"
+        )
+    assert not store.all("SELECT * FROM replay_events WHERE recording_id=? AND kind='speech'", (recording,))
+    media = store.all("SELECT * FROM replay_events WHERE recording_id=? AND kind='media'", (recording,))
+    published = archive.recording_view(archive.record(recording)).events
+    assert sum(event.kind == "media" for event in published) == len(media)
+    if outcome == "completed":
+        assert len(media) == 1
+        assert label in media[0]["text"] and job_id in media[0]["source"]
+        assert any(m["kind"] == "sfx_complete" for m in runtime.live.session_milestones)
+        assert room_feed(runtime.live)["dialogue"][0]["type"] == "sfx"
+    else:
+        assert not media
+        assert not any(m["kind"] == "sfx_complete" for m in runtime.live.session_milestones)
 
 
 async def test_live_studio_alert_tracks_actual_playback_recovery(runtime):

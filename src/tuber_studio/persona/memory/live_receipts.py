@@ -1,5 +1,6 @@
 """Source visibility shared by live receipts and memory readers."""
 
+from ...core.models import NON_SPEECH_LIVE_TYPES
 from .sources import has_table
 
 PRIVATE_LIVE_VOICE_PLATFORM = "voice_bridge"
@@ -10,13 +11,26 @@ def private_live_event_sql(payload_column: str) -> str:
     return f"COALESCE(json_extract({payload_column}, '$.platform'), '') IN ('{PRIVATE_LIVE_VOICE_PLATFORM}', '{HANDOFF_PLATFORM}')"
 
 
+def non_speech_live_event_sql(payload_column: str) -> str:
+    """SQL predicate for media receipts, distinct from natural-language speech."""
+    types = ", ".join(f"'{kind}'" for kind in NON_SPEECH_LIVE_TYPES)
+    return f"COALESCE(json_extract({payload_column}, '$.type'), '') IN ({types})"
+
+
+def non_speech_live_job_sql(job_id_column: str) -> str:
+    return (
+        "EXISTS (SELECT 1 FROM jobs media_job JOIN events media_event ON media_event.id=media_job.event_id "
+        f"WHERE media_job.id={job_id_column} AND {non_speech_live_event_sql('media_event.payload')})"
+    )
+
+
 def public_playback_sql() -> str:
     """Predicate for jobs j joined to events e, shared by room recall and activity counts."""
     return (
         "j.status='completed' AND LENGTH(TRIM(j.text))>0 "
         f"AND NOT ({private_live_event_sql('e.payload')}) "
         "AND COALESCE(e.event_id, '') NOT GLOB 'voice:*' "
-        "AND COALESCE(json_extract(e.payload, '$.type'), '') != 'song' "
+        f"AND NOT ({non_speech_live_event_sql('e.payload')}) "
         "AND (json_extract(j.answer_check, '$.fictional_life') IS NULL "
         "OR json_type(j.answer_check, '$.fictional_life.public')='true')"
     )
@@ -75,7 +89,7 @@ def spoken_episode(*, job_id, session_id, character_id, event, spoken, check, oc
     kind = str(event.get("type") or "chat")
     spoken = str(spoken or "").strip()
     if (
-        not spoken or kind == "song" or event_id.startswith("voice:")
+        not spoken or kind in NON_SPEECH_LIVE_TYPES or event_id.startswith("voice:")
         or event.get("platform") in {PRIVATE_LIVE_VOICE_PLATFORM, HANDOFF_PLATFORM}
     ):
         return None

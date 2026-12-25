@@ -24,7 +24,7 @@ class ReplayEvent(StrictModel):
     end_ms: int | None = None
     source_at_ms: int | None = None
     at_ms: int
-    kind: Literal["barrage", "speech", "emotion", "gap"]
+    kind: Literal["barrage", "speech", "emotion", "gap", "media"]
     text: str = ""
     speaker: str = ""
     emotion: str = ""

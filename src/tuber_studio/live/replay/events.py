@@ -3,6 +3,7 @@
 import logging
 import time
 
+from ...core.models import NON_SPEECH_LIVE_TYPES
 from ...persona.memory.live_receipts import HANDOFF_PLATFORM, PRIVATE_LIVE_VOICE_PLATFORM
 from .capture import new_id
 
@@ -78,15 +79,21 @@ class ProgramEvents:
         elif self.private_since is not None:
             self.private_intervals.append((self.private_since, now + 500))
             self.private_since = None
-        elif self.spoken_start is not None and playback.get("text"):
-            self.note(
-                "speech",
-                playback["text"],
-                at_ms=self.spoken_start,
-                end_ms=now if now > self.spoken_start else None,
-                emotion=playback.get("emotion") or "",
-                source=f"{job_id}:{playback.get('generation', 0)}:{self.spoken_start}",
-            )
+        elif self.spoken_start is not None:
+            is_media = source.get("type") in NON_SPEECH_LIVE_TYPES
+            label = "歌曲" if source.get("type") == "song" else "音效"
+            text = playback.get("text")
+            if is_media and not text:
+                text = label
+            if text:
+                self.note(
+                    "media" if is_media else "speech",
+                    f"{label}：{text}" if is_media else text,
+                    at_ms=self.spoken_start,
+                    end_ms=now if now > self.spoken_start else None,
+                    emotion=playback.get("emotion") or "",
+                    source=f"{job_id}:{playback.get('generation', 0)}:{self.spoken_start}",
+                )
             self.spoken_start = None
 
     def playback_stopped(self):

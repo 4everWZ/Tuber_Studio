@@ -21,7 +21,7 @@ from .episodic_sources import (
     _table_exists,
     iter_verified_episodic_records,
 )
-from .live_receipts import private_live_job_sql
+from .live_receipts import non_speech_live_job_sql, private_live_job_sql
 from .sources import memory_transaction
 
 _VALID_SOURCE_KIND_SET = frozenset(VALID_SOURCE_KINDS)
@@ -397,6 +397,8 @@ class EpisodicFtsIndex:
         if kind == "live_spoken_episode" and _table_exists(self.store.db, "jobs") and _table_exists(self.store.db, "events"):
             if self.store.one(f"SELECT 1 WHERE {private_live_job_sql('?')}", (key,)):
                 raise ValueError("号主导播记录不可进入情景索引")
+            if self.store.one(f"SELECT 1 WHERE {non_speech_live_job_sql('?')}", (key,)):
+                raise ValueError("媒体播放回执不可作为台词进入情景索引")
 
         eid = str(entry_id or _canonical_entry_id(kind, key)).strip()
         char = str(character_id or "").strip()
@@ -628,6 +630,7 @@ class EpisodicFtsIndex:
             params.extend(kind_list)
         if _table_exists(self.store.db, "jobs") and _table_exists(self.store.db, "events"):
             clauses.append(f"(e.source_kind!='live_spoken_episode' OR NOT {private_live_job_sql('e.source_key')})")
+            clauses.append(f"(e.source_kind!='live_spoken_episode' OR NOT {non_speech_live_job_sql('e.source_key')})")
         clauses.append(
             "(e.source_kind!='live_spoken_episode' OR "
             "COALESCE(json_extract(e.metadata_json, '$.event_id'), '') NOT GLOB 'voice:*')"
