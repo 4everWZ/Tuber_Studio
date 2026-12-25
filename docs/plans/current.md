@@ -15,6 +15,7 @@
 | 连接器与受限工作区 | 从已有公开 HTTPS 阅读接管、私有附件与受限文件产物，扩展授权连接器及可读写文件格式。 | 按普通交办选取获准输入并取回成果；缩小授权、接管或取消后严格遵守新范围。[浏览器边界](../guides/private-browser.md) · [委派控制](../specs/foundation/agent-runtime.md#精细化委派与控制) |
 | 通用任务与跨任务召回 | 扩展多步自然语言任务的条件组合、跨任务主题归并与按来源溯源召回。 | 核对条件未满足处理、改口交付、撤回引用及来源准确度。[任务控制](../specs/foundation/agent-runtime.md#精细化委派与控制) · [记忆实测](../../evaluations/results/owner-memory-20261119.md) |
 | 视频投稿（Stage 3） | 在工作站已登录授权与合规成片前提下，完成单支成片经 `biliup` / Web 投稿的公开可见与匿名回查实测。 | `video_production.publish_mode` 受控确认后完成端到端投稿、`publish/recheck` 确认 `public_visible` 与零重复投稿。[视频投稿契约](../specs/operations/video-production.md) |
+| 原地动态换图 | 已用隔离原生号主图片附件与工作台入口准备单图替换，保留原文、原平台ID、初次回执；确定与不确定编辑状态回归通过。 | 获号主授权后验证真实平台原地编辑并读回目标图片、原文字与同一ID。见[图片感知发布验收](../../evaluations/results/20261225-owner-image-release.md)。 |
 | 自主运营真实平台复验 | 在操作者授权的窗口内验证多轮自主运营、真实来信、人工修订后平台提交与匿名回查（含不同网络出口）。对评论、私信和动态分别检查选图、配图撤权和保留原正文的结果。 | 核对 `account_writes` 回执、风控退避、消息中心聚合、不可读附件处理、观众遗忘与平台可见性。[自主浏览规范](../specs/operations/autonomous-browsing.md) · [运营草稿配图](../specs/operations/generated-images.md) |
 | 角色动态与虚构日常实地验收 | 用当前角色卡和已授权的脱敏样本回放普通动态与排班收尾，核对选题、上下文来源及写作自然度。验证独立虚构日常的跨日、撤回和角色切换。 | 在隔离运行中检查故事公开资格、草稿依赖、取消或续跑后行为和平台写入计数。[动态规范](../specs/operations/dynamic-operations.md) · [隔离 Omni 回放](../../evaluations/results/20261214-isolated-omni-continuity.md) |
 | 直播、点歌与持续负载 | 复验快慢脑的世界状态、公开回忆与播控，以及插件闭环。完成真实 B 站／抖音开播、礼物与断线恢复、首音 `p50`/`p95`、两小时持续混合负载，以及可选演唱模型与咪咕凭证链路。 | 使用实际播放器和平台回执核对连续两小时混合峰值。演唱模型与点歌凭证单独验收。[直播规范](../specs/live/live-and-media.md#验收) · [播放器回执](../../evaluations/results/live-handoff-ended-20261119.md) |

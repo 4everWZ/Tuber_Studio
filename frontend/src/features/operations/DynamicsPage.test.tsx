@@ -424,6 +424,40 @@ describe("DynamicsPage", () => {
     });
   });
 
+  it("replaces a published dynamic's picture in place without changing caption or creating another post", async () => {
+    const user = userEvent.setup();
+    const replacement = { asset_id: "replacement", sha256: "a".repeat(64), title: "替换图", enabled: true, usage_scope: "all_channels" };
+    let post = makePost(23, { status: "published", content: "原发布正文", meme_id: "old", receipt: { dynamic_id: "1280000000000000001" } });
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/posts")) return jsonResponse([post]);
+      if (url.includes("/api/v1/persona/memes?picker=true")) return jsonResponse({ items: [replacement] });
+      if (url.endsWith("/posts/23/edit")) {
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        post = { ...post, meme_id: replacement.asset_id };
+        return jsonResponse({ request_id: "edit-23", status: "applied", platform_id: "1280000000000000001", replacement_image: replacement });
+      }
+      if (url.endsWith("/policy")) return jsonResponse({ enabled: true });
+      if (url.endsWith("/materials")) return jsonResponse({ sources: [] });
+      return jsonResponse([]);
+    }));
+    const { container } = render(<DynamicsPage route={parseHashRoute("#dynamics")} />);
+    await user.click(screen.getByRole("radio", { name: "历史" }));
+    await user.click(await screen.findByText(/#23 · 已发布/));
+    await user.click(screen.getByRole("button", { name: "选择替换配图" }));
+    await user.click(await screen.findByRole("button", { name: "选用替换图" }));
+    expect(requests).toEqual([]);
+    expect(container.querySelector("[data-published-edit-textarea]")).toBeDisabled();
+    await user.click(container.querySelector("[data-submit-published-edit]") as HTMLButtonElement);
+    await waitFor(() => expect(requests).toEqual([{
+      caption: "原发布正文", replacement_image: { asset_id: replacement.asset_id, sha256: replacement.sha256 }, apply: true,
+    }]));
+    expect(post.id).toBe(23);
+    expect(post.content).toBe("原发布正文");
+  });
+
   it("keeps autoPublish unchecked while loading and surfaces retryable errors when policy or materials fail", async () => {
     const user = userEvent.setup();
     let policyFails = true;

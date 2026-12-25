@@ -362,6 +362,7 @@ interface DynamicEditData {
   original: string;
   caption: string;
   status: string;
+  replacement_image?: { asset_id: string; sha256: string } | null;
   error?: string | null;
 }
 
@@ -386,7 +387,7 @@ function DynamicEditCard({ initial }: { initial: DynamicEditData }) {
         "/api/v1/operations/dynamics/edits/{request_id}/apply",
         { pathParams: { request_id: value.request_id } }
       );
-      setOverride(updated);
+      setOverride({ ...value, ...updated });
     } catch (error) {
       setErrMsg(calmChatMessage(errorMessage(error)));
     } finally {
@@ -402,6 +403,12 @@ function DynamicEditCard({ initial }: { initial: DynamicEditData }) {
         <p className="quoted-text">{value.original}</p>
       </details>
       <p className="quoted-text">{value.caption}</p>
+      {value.replacement_image && (
+        <div><p>仅替换配图，保留原文。</p>
+          <img src={studioPath("/api/v1/persona/memes/" + encodeURIComponent(value.replacement_image.asset_id) + "/preview")}
+            alt="替换配图" style={{ maxWidth: "220px" }} />
+        </div>
+      )}
       <button
         type="button"
         disabled={busy || value.status === "applied"}

@@ -121,6 +121,24 @@ async def dispatch_publication_action(dispatcher, intent, char, request_id, data
         identifiers = set(_DYNAMIC_URL.findall(data.message) or _DYNAMIC_ID.findall(data.message))
         if len(identifiers) != 1:
             return {"reply_text": "请给我一条要修改的动态链接或动态 ID。", "card": None}
-        edit = await propose_dynamic_edit(ctx.dynamics, char, request_id, identifiers.pop(), data.message)
-        return {"reply_text": "已准备好原动态的修订。", "card": {"type": "dynamic_edit", "data": {"request_id": edit["request_id"]}}}
+        identifier = identifiers.pop()
+        replacement = None
+        if data._owner_images:
+            import re
+
+            from fastapi import HTTPException
+            refs = [row for row in data._owner_images if row["asset_id"] == intent.image_asset_id]
+            if (len(refs) != 1 or refs[0]["visibility"] != "gallery" or
+                    not re.search(r"替换|换成|换图|更换|配图", data.message)
+                    or re.search(r"假如|如果|要不要|好不好|怎么样|能否考虑", data.message)):
+                raise HTTPException(409, "请明确指定原动态及本轮要替换的公开配图")
+            ctx.media.resolve(data.image_attachments, char, ctx.account(), ctx.conversation(char), data._owner_authorized)
+            replacement = {key: refs[0][key] for key in ("asset_id", "sha256")}
+        edit = await propose_dynamic_edit(ctx.dynamics, char, request_id, identifier, data.message,
+                                          replacement_image=replacement)
+        result = {"reply_text": "已准备好原动态的修订。", "card": {"type": "dynamic_edit", "data": {"request_id": edit["request_id"]}}}
+        if replacement:
+            result["tool_receipt"] = {"action": "edit_dynamic", "platform_id": identifier, "request_id": edit["request_id"],
+                                      "status": edit["status"], **replacement}
+        return result
     return None

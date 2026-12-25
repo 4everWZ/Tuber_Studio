@@ -83,6 +83,18 @@ class DynamicsAttachmentsMixin:
                 raise ValueError("当前账号或动态渠道不支持这张配图")
         return asset
 
+    def replacement_image(self, row, ref):
+        if (not isinstance(ref, dict) or set(ref) != {"asset_id", "sha256"}
+                or not isinstance(ref["asset_id"], str) or not isinstance(ref["sha256"], str)):
+            raise ValueError("请选择一张已登记的公开配图及内容指纹")
+        if row.get("duplicate_of") or row.get("comment_card"):
+            raise ValueError("仅支持替换原动态的单张普通配图")
+        asset = self._dynamic_asset(row, ref["asset_id"])
+        if asset["sha256"] != ref["sha256"] or asset.get("animated"):
+            raise ValueError("配图内容已变化或不是静态图片")
+        return checked_image(self.memes, ref, row["character_id"],
+                             runtime=self.runtime, scope=image_scope("dynamics", row))
+
     def _comment_card(self, sources, actor):
         browsing = getattr(self.runtime, "browsing", None)
         timezone = browsing.policy().get("business_timezone", "Asia/Taipei") if browsing else "Asia/Taipei"

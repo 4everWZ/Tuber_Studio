@@ -482,7 +482,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
         prefix + "/dynamics/posts/{post_id}/edit", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"]
     )
     async def create_or_apply_dynamic_edit(post_id: int, data: dict = Body(...)):
-        if set(data) - {"caption", "include_source_links", "include_comment_card", "apply"}:
+        if set(data) - {"caption", "include_source_links", "include_comment_card", "replacement_image", "apply"}:
             raise ValueError("未知动态编辑字段")
         caption = data.get("caption")
         if not isinstance(caption, str) or not caption.strip():
@@ -501,12 +501,13 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
             caption,
             include_source_links=include_links,
             include_comment_card=include_card,
+            replacement_image=data.get("replacement_image"),
         )
         if apply_now:
             edit = await dynamics.apply_dynamic_edit(edit["request_id"])
         return {
             key: edit[key]
-            for key in ("request_id", "post_id", "platform_id", "caption", "outgoing", "status", "error")
+            for key in ("request_id", "post_id", "platform_id", "caption", "outgoing", "status", "error", "replacement_image", "replacement_upload")
         }
 
     @app.post(
@@ -528,7 +529,7 @@ def register_operations_channel_routes(app, store, account, comments, browsing, 
     )
     async def apply_dynamic_edit(request_id: UUID):
         edit = await dynamics.apply_dynamic_edit(str(request_id))
-        return {key: edit[key] for key in ("request_id", "platform_id", "status", "error")}
+        return {key: edit[key] for key in ("request_id", "platform_id", "status", "error", "replacement_image", "replacement_upload")}
 
     # --- Direct Messages (10) ---
     @app.get(prefix + "/messages", dependencies=deps, responses=ERROR_RESPONSES, tags=["operations"])

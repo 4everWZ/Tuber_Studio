@@ -123,7 +123,8 @@ class DynamicsRepositoryMixin:
         if "link_source_ids" not in {row[1] for row in store.db.execute("PRAGMA table_info(dynamic_edits)")}:
             store.execute("ALTER TABLE dynamic_edits ADD COLUMN link_source_ids TEXT")
         edit_cols = {row[1] for row in store.db.execute("PRAGMA table_info(dynamic_edits)")}
-        for name, definition in (("include_comment_card", "INTEGER"), ("pictures", "TEXT")):
+        for name, definition in (("include_comment_card", "INTEGER"), ("pictures", "TEXT"),
+                                 ("replacement_image", "TEXT"), ("replacement_upload", "TEXT")):
             if name not in edit_cols:
                 store.execute(f"ALTER TABLE dynamic_edits ADD COLUMN {name} {definition}")
         store.execute("CREATE INDEX IF NOT EXISTS dynamic_due ON dynamic_posts"
@@ -385,6 +386,17 @@ class DynamicsRepositoryMixin:
         post["illustration"] = attachment
         if post["image_ref"] or post.get("meme_id") or snapshot:
             post["image_uploads"] = uploads(self.store, "dynamics", post["id"])
+        if post["status"] == "published":
+            applied = self.store.one(
+                "SELECT request_id,replacement_image,replacement_upload FROM dynamic_edits "
+                "WHERE post_id=? AND account_id=? AND character_id=? AND status='applied' "
+                "AND replacement_image IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                (post["id"], post["account_id"], post["character_id"]),
+            )
+            if applied:
+                post["image_edit"] = {"request_id": applied["request_id"],
+                                      "image": json.loads(applied["replacement_image"]),
+                                      "upload": json.loads(applied["replacement_upload"])}
         card_valid = bool(card_ref) and not (attachment or {}).get("job_id")
         show_card = mode == "comment_card" or (mode == "shared" and card_valid)
         post["comment_card"] = candidate if show_card or (mode is None and not attachment) else None
@@ -490,7 +502,9 @@ class DynamicsRepositoryMixin:
         )
         row["include_comment_card"] = bool(row.get("include_comment_card"))
         row["pictures"] = json.loads(row["pictures"]) if row.get("pictures") is not None else None
-        if row["status"] == "draft":
+        for field in ("replacement_image", "replacement_upload"):
+            row[field] = json.loads(row[field]) if row.get(field) is not None else None
+        if row["status"] == "draft" and not row["replacement_image"]:
             post = self._post(row["post_id"])
             caption = self._edit_caption(post, row["caption"], link_source_ids=row["link_source_ids"])
             row = row | {

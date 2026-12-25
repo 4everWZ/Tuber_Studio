@@ -56,6 +56,7 @@ export const MEME_TIER_LABELS: Record<MemeAccess["tier"], string> = {
 
 export interface MemeAsset {
   asset_id: string;
+  sha256?: string;
   title?: string;
   enabled?: boolean;
   missing?: boolean;

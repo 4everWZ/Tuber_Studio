@@ -368,12 +368,12 @@ class DynamicsDrafterMixin:
                 self._status(saved["post_id"], "pending_review", review)
             return self._post(saved["post_id"])
 
-    async def propose_dynamic_edit(self, character, request_id, identifier, instruction):
+    async def propose_dynamic_edit(self, character, request_id, identifier, instruction, *, replacement_image=None):
         adapter = self.account.adapter
         account = str(await self.account.account_id())
         if self.store.one("SELECT 1 FROM dynamic_edits WHERE request_id=?", (request_id,)):
             previous = self.dynamic_edit(request_id, account, character["id"])
-            if previous["platform_id"] != identifier:
+            if previous["platform_id"] != identifier or previous.get("replacement_image") != replacement_image:
                 raise ValueError("这次修订请求已绑定另一条动态")
             return previous
         post = self.store.one(
@@ -384,6 +384,9 @@ class DynamicsDrafterMixin:
         if not post:
             raise ValueError("找不到当前账号和角色从工作台发布的这条动态")
         row = self._post(post["id"])
+        if replacement_image is not None:
+            return await self.create_manual_dynamic_edit(row["id"], row["content"],
+                                                         request_id=request_id, replacement_image=replacement_image)
         original = await read_dynamic_caption(adapter, identifier, account)
         if not self._valid_sources(row):
             raise ValueError("原动态的公开来源已变化")
@@ -445,6 +448,7 @@ class DynamicsDrafterMixin:
         include_source_links: bool | None = None,
         include_comment_card: bool = False,
         request_id: str | None = None,
+        replacement_image: dict | None = None,
     ):
         adapter = self.account.adapter
         account = str(await self.account.account_id())
@@ -467,6 +471,20 @@ class DynamicsDrafterMixin:
         identifier = str(row["receipt"]["dynamic_id"])
         req_id = request_id or str(uuid4())
         original = await read_dynamic_caption(adapter, identifier, account)
+        if replacement_image is not None:
+            if (caption != row["content"] or include_source_links is not None or include_comment_card
+                    or len(original["pictures"]) != 1 or original["text"] != self._outgoing_text(row, row["content"])):
+                raise ValueError("换图只修改单图动态的配图，正文和链接保持原样")
+            self.replacement_image(row, replacement_image)
+            if adapter is not self.account.adapter or self._post(post_id) != row or self._character() != character:
+                raise ValueError("原动态、账号或角色已变化")
+            self.store.execute(
+                "INSERT INTO dynamic_edits(request_id,post_id,account_id,character_id,platform_id,original,"
+                "caption,outgoing,status,mentions,replacement_image) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (req_id, row["id"], account, character["id"], identifier, _json(original), row["content"],
+                 original["text"], "draft", _json(original.get("mentions", [])), _json(replacement_image)),
+            )
+            return self.dynamic_edit(req_id, account, character["id"])
         link_ids = None
         if include_source_links is True:
             existing_links = (row.get("presentation") or {}).get("link_source_ids")

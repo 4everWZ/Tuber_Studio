@@ -529,8 +529,10 @@ async def create_operator_dynamic_draft(dynamics, character, request_id: str, to
     return await _raw_dynamics(dynamics).create_operator_draft(character, request_id, topic, account=account)
 
 
-async def propose_dynamic_edit(dynamics, character, request_id: str, post_id: str, message: str):
-    return await _raw_dynamics(dynamics).propose_dynamic_edit(character, request_id, post_id, message)
+async def propose_dynamic_edit(dynamics, character, request_id: str, post_id: str, message: str, *, replacement_image=None):
+    return await _raw_dynamics(dynamics).propose_dynamic_edit(
+        character, request_id, post_id, message, replacement_image=replacement_image,
+    )
 
 
 def get_dynamic_edit(dynamics, request_id: str, account: str | None, character_id: str):

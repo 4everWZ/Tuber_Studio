@@ -814,6 +814,11 @@ class Dynamics(
             row = self._post(edit["post_id"])
             identifier = edit["platform_id"]
             original = json.loads(edit["original"])
+            replacement = edit.get("replacement_image")
+            if replacement and (row["status"] != "published" or row["content"] != edit["caption"]
+                                or (row.get("receipt") or {}).get("dynamic_id") != identifier
+                                or (row["character_id"], row["character_version"]) != (character["id"], character["version"])):
+                raise ValueError("原动态正文、账号或角色已变化")
 
             def guard():
                 if (
@@ -829,6 +834,23 @@ class Dynamics(
             mentions = edit["mentions"] if edit["mentions"] is not None else rebase_mentions(edit["outgoing"], original.get("mentions", []))
             card = None
             target_pictures = edit.get("pictures")
+            if replacement and edit["status"] != "pending_verification":
+                if not _same_dynamic_state(actual, original) or not self._valid_sources(row):
+                    raise ValueError("原动态或公开来源已变化，请重新生成修订")
+                if self.store.one("SELECT 1 FROM dynamic_edits WHERE post_id=? AND status IN ('submitting','pending_verification')",
+                                  (row["id"],)):
+                    raise ValueError("这条动态还有待核对的编辑")
+                guard()
+                image = self.replacement_image(row, replacement)
+                if target_pictures is None:
+                    uploaded = await upload_image(adapter, image, authorized=lambda: (guard(), True)[1])
+                    target_pictures = [{"img_src": uploaded["url"], "img_width": uploaded["width"],
+                                        "img_height": uploaded["height"]}]
+                    self.store.execute("UPDATE dynamic_edits SET pictures=?,replacement_upload=? WHERE request_id=?",
+                                       (_json(target_pictures), _json(uploaded), request_id))
+                    actual = await read_dynamic_caption(adapter, identifier, account)
+            if replacement and target_pictures is None:
+                raise ValueError("缺少已提交的替换图凭据，请人工核对")
             if target_pictures is None:
                 if edit.get("include_comment_card"):
                     card = row.get("comment_card") or row.get("source_comment_card") or self._comment_card(
@@ -872,6 +894,8 @@ class Dynamics(
 
                 def reserve():
                     guard()
+                    if replacement:
+                        self.replacement_image(row, replacement)
                     if self._post(row["id"]) != row or not self._valid_sources(row):
                         raise ValueError("原动态的公开来源已变化")
                     self.store.execute(
@@ -906,6 +930,22 @@ class Dynamics(
                     return self.dynamic_edit(request_id, account, character["id"])
             if _same_dynamic_state(actual, expected):
                 guard()
+                if replacement:
+                    presentation = (row.get("presentation") or {}) | {"image_choice": "manual"}
+                    presentation.pop("scene_version", None)
+                    presentation.pop("scene_bytes", None)
+                    payload = {"text": edit["outgoing"], **image_payload(replacement)}
+                    if mentions:
+                        payload["mentions"] = mentions
+                    with self.store.db:
+                        self.store.db.execute(
+                            "UPDATE dynamic_posts SET meme_id=?,image_ref=?,presentation=?,delivery_key=?,updated_at=? WHERE id=?",
+                            (replacement["asset_id"], _json(replacement), _json(presentation),
+                             _delivery_key(payload), time.time(), row["id"]),
+                        )
+                        self.store.db.execute("UPDATE dynamic_edits SET status='applied',error=NULL WHERE request_id=?",
+                                              (request_id,))
+                    return self.dynamic_edit(request_id, account, character["id"])
                 presentation = row.get("presentation")
                 if edit.get("link_source_ids") is not None:
                     presentation = (presentation or {}) | {

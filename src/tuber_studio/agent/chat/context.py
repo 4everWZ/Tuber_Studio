@@ -713,6 +713,8 @@ class ChatContext:
                 "status": edit["status"],
                 "error": edit["error"],
                 "url": f"https://www.bilibili.com/opus/{edit['platform_id']}",
+                "replacement_image": edit.get("replacement_image"),
+                "replacement_upload": edit.get("replacement_upload"),
             }}}
         if card["type"] == "video_browsing":
             row = browsing_round(self.browsing, card["data"]["id"])
