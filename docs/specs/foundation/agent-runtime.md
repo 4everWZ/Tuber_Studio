@@ -4,7 +4,7 @@
 
 ## Chats 的事实、工具与对象
 
-已认证号主可以用自然语言在 `CueHatch Studio`（OpenAI 风格可折叠侧栏工作台，一级入口为 `对话与脉冲`、`渠道活动`、`直播台`、`角色与声音`、`设置`）中查询事实、执行获准操作或交办。Chats 与 `omni.asr.v1` 签名的语音通话采用角色分工与严格单向分层结构（`chat/{models,context,front_dialogue,l2_bridge,sse_events,heartbeat_feed,router/*,dispatcher/*,transport,service}`、`heartbeat/*`、`skills/*`、`voice/*` 与 `tasks/*`）：
+已认证号主可以用自然语言在 `Aqua Studio`（OpenAI 风格可折叠侧栏工作台，一级入口为 `对话与脉冲`、`渠道活动`、`直播台`、`角色与声音`、`设置`）中查询事实、执行获准操作或交办。Chats 与 `omni.asr.v1` 签名的语音通话采用角色分工与严格单向分层结构（`chat/{models,context,front_dialogue,l2_bridge,sse_events,heartbeat_feed,router/*,dispatcher/*,transport,service}`、`heartbeat/*`、`skills/*`、`voice/*` 与 `tasks/*`）：
 
 - **后台路由脑（`llm-default / Responses`，`agent/chat/router/`）：** 在 `OperationTurns` 最高优 `"chat"` 车道（对排队的 `"chat"` 严格抢占所有运营后台车道）上使用平坦 `<= 7` 路工具（`chat` / `delegate_task` / `instant_read` / `direct_action` / `steer_task` / `prepare_publication` / `clarify`，配合 `temperature=0.0`、`parallel_tool_calls=False` 与原生多轮 `recent_dialogue`）统一承接文字分流、多轮指代消歧与语音指令分流；所有四域设置与会话控制（`live` / `operations` / `persona` / `system`）均经 `direct_action(action="configure_control", domains, scope_hint, mode)` 交由 Stage-2 `ControlPlaneEngine` 编译执行，详见[统一控制面规范](control-plane.md)；结合最近对话与编号候选清单，单数模糊指代（「那条」「那个」）跨越同类多候选且未唯一点名时返回 `clarify`（换题时自动忽略上轮 `clarification`），禁止猜选或全选；前文绑定视频或历史对象时不裁剪 `prepare_publication` 等核心路由工具；并在进入前台生成前释放 `"chat"` 路由车道。
 - **两层扁平派发与防套娃（深度 ≤ 1，参考 Dots / Muse）：** 前台路由为第一层（Layer 1），`TaskRuntime` + `delegation.advance()` 为第二层（Layer 2），最大派发深度严格限制为 `1`——`ACTIVE_TASK_EXECUTION`（`ContextVar`）在 `_invoke()` 与 `delegation.advance()` 期间激活，`TaskRuntime.create()` 检测到嵌套调用即拒绝（`ValueError`），且后台工作菜单永不暴露 `delegate_task`。
@@ -57,7 +57,7 @@
 
 [Chats](../tuber-studio.md#号主对话与任务)提供 Higgs 式双工语音会话。语音、文字、获准视觉输入与后台任务接入同一 Agent。实时 Provider 负责感知、重叠语音与输出，Agent 负责状态、统一记忆、授权、后台工具和任务结果。原生双工工具可用时接入同一工具校验与审计。也支持由确认后的用户语句把工作交给后台 Agent，结果按任务 ID 回流，挂断或推理断线后从活动恢复。 [Omni 与 Avatar API](omni-deployment.md) · [Higgs Realtime Duplex](https://www.boson.ai/blog/higgs-realtime-duplex)
 
-Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版本记录。Muse 的对话交办、等待批准及回传结果对应工坊的草稿选择、领域确认和真实回执。CueHatch Studio 管理状态存储、工具权限、终端和模型。 [Meet dots](https://learn.chatgpt.com/docs/dots) · [Dots 权限与活动](https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs) · [Introducing Muse](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/) · [Muse 的控制和批准](https://www.meta.com/help/superintelligence/1385290430137537/)
+Dots 的持续运行和跨入口接续对应工坊同一份任务、活动和版本记录。Muse 的对话交办、等待批准及回传结果对应工坊的草稿选择、领域确认和真实回执。Aqua Studio 管理状态存储、工具权限、终端和模型。 [Meet dots](https://learn.chatgpt.com/docs/dots) · [Dots 权限与活动](https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs) · [Introducing Muse](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/) · [Muse 的控制和批准](https://www.meta.com/help/superintelligence/1385290430137537/)
 
 ## 入口与能力
 

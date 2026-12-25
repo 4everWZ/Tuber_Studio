@@ -42,7 +42,7 @@ describe("AppShell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("authenticates into CueHatch Studio workspace, toggles collapsible sidebar, forwards automation events, enforces dirty guard, and falls back to LoginGate on 401", async () => {
+  it("authenticates into Aqua Studio workspace, toggles collapsible sidebar, forwards automation events, enforces dirty guard, and falls back to LoginGate on 401", async () => {
     let return401 = false;
     let lastSocket: FakeWebSocket | null = null;
     class TrackingWebSocket extends FakeWebSocket {
@@ -106,7 +106,7 @@ describe("AppShell", () => {
         expect(screen.getByTestId("route-slot")).toHaveTextContent("chat");
       });
 
-      expect(document.title).toBe("对话与脉冲 · CueHatch Studio");
+      expect(document.title).toBe("对话与脉冲 · Aqua Studio");
       const workspaceOwner = screen.getByTestId("workspace-owner");
       expect(workspaceOwner).toHaveAttribute("data-authenticated", "true");
       await act(async () => { window.location.hash = "#settings"; });
@@ -148,8 +148,8 @@ describe("AppShell", () => {
       });
       expect(automationEvents.some((d) => (d.automation as { state?: string })?.state === "starting")).toBe(true);
       expect(document.getElementById("workspace-character")?.textContent).toBe("Mira");
-      expect(screen.getByText("CueHatch Studio")).toBeInTheDocument();
-      expect(document.title).toBe("对话与脉冲 · CueHatch Studio");
+      expect(screen.getByText("Aqua Studio")).toBeInTheDocument();
+      expect(document.title).toBe("对话与脉冲 · Aqua Studio");
 
       // Verify beforeunload dirty registry protection
       const unregister = registerDirtySource("test-form", () => true);
@@ -162,7 +162,7 @@ describe("AppShell", () => {
       window.dispatchEvent(cleanEvent);
       expect(cleanEvent.defaultPrevented).toBe(false);
 
-      // 401 from any API call transitions back to CueHatch Studio LoginGate
+      // 401 from any API call transitions back to Aqua Studio LoginGate
       return401 = true;
       await act(async () => {
         await expect(apiGet("/api/v1/system/status")).rejects.toMatchObject({ status: 401 });
@@ -172,7 +172,7 @@ describe("AppShell", () => {
         expect(document.getElementById("login-form")).not.toBeNull();
       });
       expect(screen.queryByTestId("workspace-owner")).not.toBeInTheDocument();
-      expect(screen.getByText("CueHatch Studio")).toBeInTheDocument();
+      expect(screen.getByText("Aqua Studio")).toBeInTheDocument();
     } finally {
       window.removeEventListener("aqua:automation-status", onAutoEvent);
     }

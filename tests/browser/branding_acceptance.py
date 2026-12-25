@@ -24,13 +24,13 @@ def inspect_browser(origin, token):
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(origin + "/")
-            expect(page.locator("#login-form h1")).to_have_text("CueHatch Studio")
+            expect(page.locator("#login-form h1")).to_have_text("Aqua Studio")
             page.get_by_label("管理令牌").fill(token)
             page.get_by_role("button", name="登录工作台").click()
             brand = page.locator("#workspace-sidebar .brand-name")
-            expect(brand).to_have_text("CueHatch Studio")
+            expect(brand).to_have_text("Aqua Studio")
             expect(page.locator("#workspace-character")).to_have_text("Aqua")
-            expect(page).to_have_title("对话与脉冲 · CueHatch Studio")
+            expect(page).to_have_title("对话与脉冲 · Aqua Studio")
             assert page.evaluate('''() => {
                 const a = document.querySelector("#workspace-sidebar .brand-name");
                 const b = document.querySelector("#collapse-workspace-sidebar");
@@ -43,19 +43,19 @@ def inspect_browser(origin, token):
             page.get_by_role("button", name="创建角色卡").click()
             page.get_by_role("button", name=re.compile(r"^(激活此角色|保存并激活)$")).click()
             expect(page.locator("#workspace-character")).to_have_text("Mira")
-            expect(brand).to_have_text("CueHatch Studio")
-            expect(page).to_have_title(re.compile(r" · CueHatch Studio$"))
+            expect(brand).to_have_text("Aqua Studio")
+            expect(page).to_have_title(re.compile(r" · Aqua Studio$"))
             page.locator('#workspace-sidebar a[href="#chat"]').first.click()
             expect(page.locator("#operator-chat-title")).to_have_text("Mira")
             page.reload()
             expect(page.locator("#workspace-character")).to_have_text("Mira")
-            expect(brand).to_have_text("CueHatch Studio")
+            expect(brand).to_have_text("Aqua Studio")
             assert not errors
 
             for path, title in [
-                ("/live", "直播工作台 · CueHatch Studio"),
-                ("/overlay", "CueHatch Studio · Overlay"),
-                ("/overlay/draw-guess", "你画我猜 · CueHatch Studio"),
+                ("/live", "直播工作台 · Aqua Studio"),
+                ("/overlay", "Aqua Studio · Overlay"),
+                ("/overlay/draw-guess", "你画我猜 · Aqua Studio"),
             ]:
                 page.goto(origin + path)
                 expect(page).to_have_title(title)

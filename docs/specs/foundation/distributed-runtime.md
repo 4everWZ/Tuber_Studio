@@ -4,7 +4,7 @@
 
 ## 职责与部署模式
 
-CueHatch Studio 通过已配置的 API 使用 Omni 推理和 Avatar 服务。业务容器是账号、平台授权、记忆和任务的唯一活动写入者。浏览器和 OBS 使用业务及媒体入口，终端可关机再接续。迁移前的业务实例保有写入权，切换后原卷作为已退役的恢复来源。 [Omni 与 Avatar 接口](omni-deployment.md)
+Aqua Studio 通过已配置的 API 使用 Omni 推理和 Avatar 服务。业务容器是账号、平台授权、记忆和任务的唯一活动写入者。浏览器和 OBS 使用业务及媒体入口，终端可关机再接续。迁移前的业务实例保有写入权，切换后原卷作为已退役的恢复来源。 [Omni 与 Avatar 接口](omni-deployment.md)
 
 | 主体 | 目标职责 |
 | --- | --- |

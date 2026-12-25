@@ -1,6 +1,6 @@
-# CueHatch Studio 仓库工作约定
+# Aqua Studio 仓库工作约定
 
-本仓库交付号主与可替换 AI 角色共同使用的 CueHatch Studio 创作工作台；Aqua 是内置示例角色。仓库和内部接口仍使用 Tuber_Studio 现有技术标识。工坊持有角色、记忆、任务、作品、授权和回执，推理通过同一外部 Omni 网关接入。服务方管理模型、资源调度和 Avatar 媒体。[文档索引](docs/README.md)
+本仓库交付号主与可替换 AI 角色共同使用的 Aqua Studio 创作工作台；Aqua Studio 是平台品牌，Aqua 是内置默认角色之一。仓库和内部接口仍使用 Tuber_Studio 现有技术标识。工坊持有角色、记忆、任务、作品、授权和回执，推理通过同一外部 Omni 网关接入。服务方管理模型、资源调度和 Avatar 媒体。[文档索引](docs/README.md)
 
 ## 改业务时保留的边界
 

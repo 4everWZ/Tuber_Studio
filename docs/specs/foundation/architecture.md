@@ -1,6 +1,6 @@
 # 仓库分层架构与工程契约
 
-本文档维护 CueHatch Studio（仓库 `Tuber_Studio`，后端 `src/tuber_studio/`、前端 `frontend/`、测试 `tests/`、评测 `evaluations/`）的分层边界、API/OpenAPI 契约与自动化架构守卫规范。核心架构选择的背景与权衡见[分层架构决策记录](../../design/2026-11-22-layered-architecture-design.md)。
+本文档维护 Aqua Studio（仓库 `Tuber_Studio`，后端 `src/tuber_studio/`、前端 `frontend/`、测试 `tests/`、评测 `evaluations/`）的分层边界、API/OpenAPI 契约与自动化架构守卫规范。核心架构选择的背景与权衡见[分层架构决策记录](../../design/2026-11-22-layered-architecture-design.md)。
 
 ## 验收现状
 

@@ -94,7 +94,7 @@ describe("shell workspace navigation", () => {
     const sidebarEl = document.getElementById("workspace-sidebar");
     expect(sidebarEl).not.toBeNull();
     expect(sidebarEl?.className).not.toContain("win-explorer-tree");
-    expect(screen.getByText("CueHatch Studio")).toBeInTheDocument();
+    expect(screen.getByText("Aqua Studio")).toBeInTheDocument();
     expect(screen.getByText("AI 创作工作台")).toBeInTheDocument();
     expect(document.getElementById("workspace-character")?.textContent).toBe("角色待同步");
 

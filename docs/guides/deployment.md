@@ -35,7 +35,7 @@ GitHub Actions 工作流（`.github/workflows/ci.yml`）按 `song-component`、`
 
 ## 业务部署与服务接入
 
-CueHatch Studio 的正式入口部署在工作站。Core（`src/tuber_studio/app/__init__.py`）在同一进程提供打包后的 React 前端（`src/tuber_studio/web_dist/`）、静态资源与 `/api/v1/*` 业务 API，工作站同时承载数据库、推理与 Avatar。笔电浏览器打开如 `https://192.0.2.10:18443/dafeiyu/` 的带端口 HTTPS 地址。端口由 `TUBER_WORKSTATION_HTTPS_PORT` 控制，麦克风需要信任该 IP 对应的服务器证书。切换后同步更新书签和 OBS 浏览器源。 [工作站 IP 部署](../../deploy/omni/README.md#工作站-ip-入口)
+Aqua Studio 的正式入口部署在工作站。Core（`src/tuber_studio/app/__init__.py`）在同一进程提供打包后的 React 前端（`src/tuber_studio/web_dist/`）、静态资源与 `/api/v1/*` 业务 API，工作站同时承载数据库、推理与 Avatar。笔电浏览器打开如 `https://192.0.2.10:18443/dafeiyu/` 的带端口 HTTPS 地址。端口由 `TUBER_WORKSTATION_HTTPS_PORT` 控制，麦克风需要信任该 IP 对应的服务器证书。切换后同步更新书签和 OBS 浏览器源。 [工作站 IP 部署](../../deploy/omni/README.md#工作站-ip-入口)
 
 工作站生产构造遵循统一代码目录与运行时隔离约定：
 

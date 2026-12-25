@@ -1,6 +1,6 @@
 # 统一控制面与风险分层规范（Control Plane）
 
-本文档定义 CueHatch Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、确认／取消／撤销回滚机制以及防漂移架构守卫。
+本文档定义 Aqua Studio 面向对话控制、工作台界面与定时排班的统一控制面（Control Plane）架构：涵盖 `live` / `operations` / `persona` / `system` 四域契约、风险分级（`T0` / `T1` / `T2`）、Base + Override 临时覆盖生命周期、Stage-1 / Stage-2 两阶段路由编译、确认／取消／撤销回滚机制以及防漂移架构守卫。
 
 每日自主运营窗口由 `operations` 域的 `browsing.autonomous_window` 统一管理，T1，仅持久生效。设置页与 Chat 共同读取是否启用、时区、开始及结束时间。关闭限制会放开全天时段，停用自主运营请关闭总开关。窗口不授予发布权限，开启窗口也不会清除急停。详见[运营指南](../../guides/operations.md)。
 
